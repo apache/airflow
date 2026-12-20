@@ -27,6 +27,46 @@
 Changelog
 ---------
 
+15.6.0
+......
+
+.. note::
+  The Azure Service Bus connection now keeps its connection string in the password field, labeled
+  "Connection String" in the connection form, where it is masked like any other password. The schema
+  field, which held it before and is returned unmasked, is now labeled "Legacy Connection String"
+  and is still used when Connection String is empty. Move the connection string of existing
+  connections to Connection String and clear Legacy Connection String.
+
+  The hooks read the password field first, and log a warning when both fields are set. A connection
+  that has a value in the password field as well as its connection string in the schema field now
+  uses the password value. The form never showed the password field for this connection type, so this
+  is unlikely, but a connection defined through an environment variable, a secrets backend or the CLI
+  could have one; clear it, or move the connection string to the password field.
+
+Features
+~~~~~~~~
+
+* ``Add load_bytes and aload_bytes to AzureDataLakeStorageV2Hook (#75815)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Reject object names resolving outside blob_prefix in Azure transfers (#78260, #79288)``
+* ``Mark credential connection extras as password fields (#78226)``
+* ``Handle Azure SDK errors in AzureContainerInstancesOperator (#78924)``
+* ``Fix WasbBlobSensor ignoring public_read when poking (#77951)``
+* ``Keep the Azure Service Bus connection string in the password field (#78364)``
+
+Misc
+~~~~
+
+* ``Use the shared Dag bundle logging context in WASB Dag bundles (#69859)``
+* ``Remove unused provider dependencies (#77289)``
+* ``Bump minimum Azure SDK versions and adapt AzureContainerInstancesOperator to azure-mgmt-containerinstance 11 (#78151)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 15.5.0
 ......
 

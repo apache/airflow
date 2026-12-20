@@ -21,10 +21,12 @@ import contextlib
 import json
 import logging
 import os
+import re
 import textwrap
 import time
 from datetime import UTC, datetime as dt, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import ANY, call
 
@@ -32,11 +34,12 @@ import boto3
 import pendulum
 import pytest
 import time_machine
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError
 from moto import mock_aws
 from pydantic import TypeAdapter
 from watchtower import CloudWatchLogHandler
 
+from airflow.jobs.job import Job, JobState
 from airflow.models import DAG, DagRun, TaskInstance
 from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
 from airflow.providers.amazon.aws.log.cloudwatch_task_handler import (
@@ -132,6 +135,53 @@ class TestCloudWatchRemoteLogIOFromConfig:
         with pytest.raises(ValueError, match="remote_task_handler_kwargs"):
             CloudWatchRemoteLogIO.from_config()
 
+    @conf_vars(
+        {
+            ("logging", "remote_base_log_folder"): (
+                "cloudwatch://arn:aws:logs:us-west-2:123456789098:log-group:log_group_name"
+            ),
+            ("logging", "remote_task_handler_kwargs"): (
+                '{"log_level": "warning", "write_to_cloudwatch": false}'
+            ),
+        }
+    )
+    def test_from_config_applies_log_level_and_write_to_cloudwatch(self):
+        subject = CloudWatchRemoteLogIO.from_config()
+
+        assert subject.log_level == logging.WARNING
+        assert subject.write_to_cloudwatch is False
+
+    @pytest.mark.parametrize("log_level", ['"verbose"', "null", "true"])
+    def test_from_config_rejects_invalid_log_level(self, log_level):
+        with conf_vars(
+            {
+                ("logging", "remote_base_log_folder"): (
+                    "cloudwatch://arn:aws:logs:us-west-2:123456789098:log-group:log_group_name"
+                ),
+                ("logging", "remote_task_handler_kwargs"): f'{{"log_level": {log_level}}}',
+            }
+        ):
+            with pytest.raises(ValueError, match=re.escape(f"log_level {json.loads(log_level)!r}")):
+                CloudWatchRemoteLogIO.from_config()
+
+    @pytest.mark.parametrize("write_to_cloudwatch", ['"false"', "0", "null"])
+    def test_from_config_rejects_invalid_write_to_cloudwatch(self, write_to_cloudwatch):
+        with conf_vars(
+            {
+                ("logging", "remote_base_log_folder"): (
+                    "cloudwatch://arn:aws:logs:us-west-2:123456789098:log-group:log_group_name"
+                ),
+                (
+                    "logging",
+                    "remote_task_handler_kwargs",
+                ): f'{{"write_to_cloudwatch": {write_to_cloudwatch}}}',
+            }
+        ):
+            with pytest.raises(
+                ValueError, match=re.escape(f"write_to_cloudwatch {json.loads(write_to_cloudwatch)!r}")
+            ):
+                CloudWatchRemoteLogIO.from_config()
+
     @conf_vars({("logging", "remote_base_log_folder"): "cloudwatch://"})
     def test_from_config_rejects_remote_base_without_log_group_arn(self):
         with pytest.raises(ValueError, match="log group ARN"):
@@ -213,6 +263,12 @@ def _put_events(group, streams):
 
 def _events(logs):
     return [json.loads(line)["event"] for stream in logs for line in stream]
+
+
+_real_list_log_stream_names = CloudWatchRemoteLogIO._list_log_stream_names
+_spy_list_log_stream_names = mock.patch.object(
+    CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True, side_effect=_real_list_log_stream_names
+)
 
 
 # We only test this directly on Airflow 3
@@ -336,6 +392,66 @@ class TestCloudRemoteLogIO:
         with conf_vars({("logging", "base_log_folder"): self.local_log_location.as_posix()}):
             self.subject.handler.close()
 
+    def test_upload_deletes_only_the_file_directly_under_base_log_folder(self):
+        log_file = self.local_log_location / "a.log"
+        log_file.touch()
+
+        with mock.patch.object(self.subject, "close", autospec=True):
+            self.subject.upload("a.log", self.ti)
+
+        assert not log_file.exists()
+        assert (self.local_log_location / "dag_id=a").exists()
+
+    @pytest.mark.parametrize("path", [".", "dag_id=a/.."])
+    def test_upload_of_base_log_folder_itself_deletes_nothing(self, path):
+        with mock.patch.object(self.subject, "close", autospec=True):
+            self.subject.upload(path, self.ti)
+
+        assert (self.local_log_location / "dag_id=a").exists()
+
+    def test_write_to_cloudwatch_false_writes_and_deletes_nothing_but_reads(self):
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=self.local_log_location,
+            log_group_arn=f"arn:aws:logs:{self.region_name}:11111111:log-group:{self.remote_log_group}",
+            write_to_cloudwatch=False,
+        )
+        conn = boto3.client("logs", region_name=self.region_name)
+        conn.create_log_stream(logGroupName=self.remote_log_group, logStreamName="dag_id=a/0_0.log")
+        conn.put_log_events(
+            logGroupName=self.remote_log_group,
+            logStreamName="dag_id=a/0_0.log",
+            logEvents=[{"timestamp": int(time.time() * 1000), "message": '{"event": "Hi"}'}],
+        )
+
+        assert subject.processors == ()
+        subject.upload(self.task_log_path, self.ti)
+
+        assert subject._cached_handler is None
+        assert (self.local_log_location / "dag_id=a").exists()
+        _, logs = subject.read(self.task_log_path, None)
+        assert [json.loads(line)["event"] for line in logs] == ["Hi"]
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            pytest.param({}, False, id="sends-every-line"),
+            pytest.param({"delete_local_copy": False}, False, id="sends-every-line-and-keeps-files"),
+            pytest.param({"write_to_cloudwatch": False}, True, id="writes-nowhere"),
+            pytest.param(
+                {"log_level": "WARNING", "delete_local_copy": False}, True, id="below-log-level-kept"
+            ),
+            pytest.param({"log_level": "WARNING"}, False, id="below-log-level-deleted"),
+        ],
+    )
+    def test_local_files_are_kept_when_they_hold_lines_not_sent(self, kwargs, expected):
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=self.local_log_location,
+            log_group_arn=f"arn:aws:logs:{self.region_name}:11111111:log-group:{self.remote_log_group}",
+            **kwargs,
+        )
+
+        assert subject.keeps_local_files is expected
+
     def test_upload_skips_deletion_outside_base_log_folder(self):
         """upload() logs a warning and skips deletion for paths outside base_log_folder."""
         outside_path = "/tmp/evil/../../../etc/passwd"
@@ -386,7 +502,7 @@ class TestCloudRemoteLogIO:
                 f"Reading remote log from Cloudwatch log_group: log_group_name log_stream: {stream_name}"
             ]
             assert logs == [
-                '{"foo": "bar", "event": "Hi", "level": "info", "timestamp": "2025-03-27T21:58:01.002000+00:00"}\n'
+                '{"foo": "bar", "event": "Hi", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "info"}\n'
             ]
 
     @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
@@ -414,7 +530,117 @@ class TestCloudRemoteLogIO:
             stream_name = self.task_log_path.replace(":", "_")
             _, logs = self.subject.read(stream_name, self.ti)
             assert logs == [
-                '{"foo": "bar", "event": "Hi", "level": "info", "timestamp": "2025-03-27T21:58:01.002000+00:00"}\n'
+                '{"foo": "bar", "event": "Hi", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "info"}\n'
+            ]
+
+    @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
+    def test_interleave_logs_dedupes_local_and_cloudwatch_lines(self, tmp_path):
+        import structlog
+
+        from airflow.utils.log.file_task_handler import _interleave_logs
+
+        rel = "dag_id=d/run_id=r/task_id=t/attempt=1.log"
+        local_file = tmp_path / rel
+        local_file.parent.mkdir(parents=True)
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path,
+            log_group_arn=TASKS_ARN,
+            delete_local_copy=False,
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            with local_file.open("w+") as fh:
+                logger = structlog.wrap_logger(
+                    structlog.PrintLogger(file=fh),
+                    processors=[
+                        structlog.processors.add_log_level,
+                        structlog.processors.TimeStamper(fmt="iso", utc=True),
+                        subject.processors[0],
+                        structlog.processors.JSONRenderer(),
+                    ],
+                )
+                logger.info("before defer")
+            subject.close()
+            subject.handler.close()
+
+            local_lines = local_file.read_text().splitlines()
+            _, cw_streams = subject.stream(rel, None)
+            merged = list(_interleave_logs(iter(local_lines), cw_streams[0]))
+
+        assert len(merged) == 1
+        assert merged[0].event == "before defer"
+
+    @pytest.mark.parametrize(
+        ("raw_message", "expected_timestamp"),
+        [
+            pytest.param(
+                json.dumps({"event": "stored-ts", "timestamp": "2025-03-27T21:58:01.002345Z"}),
+                "2025-03-27T21:58:01.002345Z",
+                id="preserves-stored-timestamp",
+            ),
+            pytest.param(
+                json.dumps({"event": "legacy-no-ts"}),
+                "2025-03-27T21:58:01.002000+00:00",
+                id="falls-back-when-missing",
+            ),
+            pytest.param(
+                "plain text line",
+                "2025-03-27T21:58:01.002000+00:00",
+                id="falls-back-for-non-json",
+            ),
+        ],
+    )
+    def test_parse_log_event_preserves_stored_timestamp(self, raw_message, expected_timestamp):
+        ts_ms = datetime_to_epoch_utc_ms(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345))
+        parsed = json.loads(
+            _subject()._parse_log_event_as_dumped_json({"timestamp": ts_ms, "message": raw_message})
+        )
+        assert parsed["timestamp"] == expected_timestamp
+
+    @time_machine.travel(timezone.datetime(2025, 3, 27, 22, 0, 0), tick=False)
+    def test_datetime_timestamp_sets_cloudwatch_event_time(self, tmp_path):
+        import structlog
+
+        rel = "dag_id=d/run_id=r/task_id=t/attempt=1.log"
+        local_file = tmp_path / rel
+        local_file.parent.mkdir(parents=True)
+        event_dt = timezone.datetime(2025, 3, 27, 21, 58, 1, 2345)
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path,
+            log_group_arn=TASKS_ARN,
+            delete_local_copy=False,
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            with local_file.open("w+") as fh:
+                proc(structlog.PrintLogger(file=fh), "info", {"event": "from task", "timestamp": event_dt})
+            subject.close()
+            subject.handler.close()
+
+        events = boto3.client("logs", region_name="us-west-2").get_log_events(
+            logGroupName="tasks", logStreamName=rel
+        )["events"]
+        assert len(events) == 1
+        assert events[0]["timestamp"] == datetime_to_epoch_utc_ms(event_dt)
+
+    @pytest.mark.parametrize("log_level", ["WARNING", logging.WARNING])
+    @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
+    def test_log_message_below_log_level_is_not_sent(self, log_level):
+        self.subject.log_level = log_level
+        with conf_vars({("logging", "base_log_folder"): self.local_log_location.as_posix()}):
+            import structlog
+
+            log = structlog.get_logger()
+            log.info("Dropped")
+            log.warning("Kept")
+            self.subject.close()
+
+            _, logs = self.subject.read(self.task_log_path.replace(":", "_"), self.ti)
+            assert logs == [
+                '{"event": "Kept", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "warning"}\n'
             ]
 
     def test_handler_not_rebuilt_after_close(self):
@@ -461,18 +687,6 @@ class TestCloudRemoteLogIO:
         with pytest.raises(ClientError, match="AccessDenied"):
             _subject().stream("triggers/7/3/", None)
 
-    @mock.patch.object(CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True)
-    def test_stream_of_a_file_does_not_list_log_streams(self, mock_list):
-        _put_events("tasks", {"dag_id=a/attempt=1.log": ["task line"]})
-
-        messages, logs = _subject().stream("dag_id=a/attempt=1.log", None)
-
-        mock_list.assert_not_called()
-        assert messages == [
-            "Reading remote log from Cloudwatch log_group: tasks log_stream: dag_id=a/attempt=1.log"
-        ]
-        assert _events(logs) == ["task line"]
-
     @pytest.mark.parametrize(
         ("tail_lines", "page_limit", "expected_calls"),
         [
@@ -517,6 +731,566 @@ class TestCloudRemoteLogIO:
             events = subject.get_cloudwatch_logs_tail("triggers/trigger_id=7/x.log", None, tail_lines=10)
             with pytest.raises(ClientError, match="AccessDeniedException"):
                 list(events)
+
+    def test_stream_dedupes_retried_put_log_events_batch(self, tmp_path):
+        rel = TRIGGER_STREAM
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_group(logGroupName="tasks")
+        conn.create_log_stream(logGroupName="tasks", logStreamName=rel)
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path, log_group_arn=TASKS_ARN, delete_local_copy=False
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            client = subject.handler.cwl_client
+            real_put = client.put_log_events
+            failed = False
+
+            def flaky_put(**kwargs):
+                nonlocal failed
+                response = real_put(**kwargs)
+                if not failed:
+                    failed = True
+                    raise ConnectionClosedError(endpoint_url="https://logs.us-west-2.amazonaws.com")
+                return response
+
+            with mock.patch.object(client, "put_log_events", autospec=True, side_effect=flaky_put):
+                logger = SimpleNamespace(_file=SimpleNamespace(name=str(tmp_path / rel), fileno=lambda: 99))
+                proc(logger, "info", {"event": "line 1"})
+                proc(logger, "info", {"event": "line 2"})
+                subject.close()
+            subject.handler.close()
+
+            _, logs = subject.stream(rel, None)
+            assert _events(logs) == ["line 1", "line 2"]
+
+    def test_get_cloudwatch_logs_dedupes_same_timestamp_and_preserves_distinct_timestamps(self):
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_group(logGroupName="tasks")
+        conn.create_log_stream(logGroupName="tasks", logStreamName=TRIGGER_STREAM)
+        now = int(time.time() * 1000)
+        batch = [
+            {"timestamp": now, "message": json.dumps({"event": "a"})},
+            {"timestamp": now, "message": json.dumps({"event": "b"})},
+        ]
+        # Same-millisecond batch sent twice (simulating one retry), plus the same message at a later ms.
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=batch)
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=batch)
+        conn.put_log_events(
+            logGroupName="tasks",
+            logStreamName=TRIGGER_STREAM,
+            logEvents=[{"timestamp": now + 1000, "message": json.dumps({"event": "a"})}],
+        )
+
+        _, logs = _subject().stream(TRIGGER_STREAM, None)
+        assert _events(logs) == ["a", "b", "a"]
+
+    def test_get_cloudwatch_logs_collapses_identical_events_in_same_millisecond(self):
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_group(logGroupName="tasks")
+        conn.create_log_stream(logGroupName="tasks", logStreamName=TRIGGER_STREAM)
+        now = int(time.time() * 1000)
+        event = {"timestamp": now, "message": json.dumps({"event": "dup"})}
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=[event, event])
+
+        _, logs = _subject().stream(TRIGGER_STREAM, None)
+        assert _events(logs) == ["dup"]
+
+    def test_stream_with_tail_lines_dedupes_retried_batch(self):
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_group(logGroupName="tasks")
+        conn.create_log_stream(logGroupName="tasks", logStreamName=TRIGGER_STREAM)
+        now = int(time.time() * 1000)
+        early = [
+            {"timestamp": now - 10, "message": json.dumps({"event": "line 0"})},
+            {"timestamp": now - 9, "message": json.dumps({"event": "line 1"})},
+        ]
+        tail_batch = [
+            {"timestamp": now - 8, "message": json.dumps({"event": "line 2"})},
+            {"timestamp": now - 7, "message": json.dumps({"event": "line 3"})},
+            {"timestamp": now - 6, "message": json.dumps({"event": "line 4"})},
+        ]
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=early)
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=tail_batch)
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=tail_batch)
+
+        _, logs = _subject().stream(TRIGGER_STREAM, None, tail_lines=4)
+        assert _events(logs) == ["line 1", "line 2", "line 3", "line 4"]
+
+    @pytest.mark.parametrize(
+        ("state", "next_method", "suffixes"),
+        [
+            pytest.param(None, None, [""], id="no-ti"),
+            pytest.param(State.SUCCESS, None, ["", ".trigger.3.log", ".trigger.4.log"], id="finished"),
+            pytest.param(State.DEFERRED, "resume", ["", ".trigger.3.log", ".trigger.4.log"], id="deferred"),
+            pytest.param(State.RUNNING, "resume", ["", ".trigger.3.log", ".trigger.4.log"], id="resumed"),
+            pytest.param(State.RUNNING, None, [""], id="never-deferred"),
+        ],
+    )
+    @_spy_list_log_stream_names
+    def test_stream_reads_the_trigger_log_streams_of_a_task_log(
+        self, mock_list, state, next_method, suffixes
+    ):
+        names = [f"dag_id=a/attempt=1.log{suffix}" for suffix in ("", ".trigger.3.log", ".trigger.4.log")]
+        _put_events("tasks", {name: [name] for name in [*names, "dag_id=a/attempt=10.log"]})
+        ti = (
+            None
+            if state is None
+            else mock.create_autospec(
+                TaskInstance,
+                instance=True,
+                state=state,
+                next_method=next_method,
+                triggerer_job=mock.Mock(spec=Job, id=4, is_alive=lambda: True),
+                end_date=None,
+            )
+        )
+
+        messages, logs = _subject().stream("dag_id=a/attempt=1.log", ti)
+
+        assert mock_list.called is (suffixes != [""])
+
+        expected = [f"dag_id=a/attempt=1.log{suffix}" for suffix in suffixes]
+        assert messages == [
+            f"Reading remote log from Cloudwatch log_group: tasks log_stream: {name}" for name in expected
+        ]
+        assert _events(logs) == expected
+
+    @mock.patch.object(CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True)
+    def test_stream_reads_the_exact_stream_when_listing_fails(self, mock_list):
+        mock_list.side_effect = ClientError({"Error": {"Code": "ThrottlingException"}}, "DescribeLogStreams")
+        _put_events("tasks", {"dag_id=a/attempt=1.log": ["w"]})
+        ti = mock.create_autospec(TaskInstance, instance=True, state=State.SUCCESS, end_date=None)
+
+        messages, logs = _subject().stream("dag_id=a/attempt=1.log", ti)
+
+        assert messages[0].startswith("Could not list Cloudwatch log streams under dag_id=a/attempt=1.log: ")
+        assert messages[1:] == [
+            "Reading remote log from Cloudwatch log_group: tasks log_stream: dag_id=a/attempt=1.log"
+        ]
+        assert _events(logs) == ["w"]
+
+    @staticmethod
+    def _deferred_ti(state=State.DEFERRED, job_id=4, triggerer_job=None):
+        return mock.create_autospec(
+            TaskInstance,
+            instance=True,
+            state=state,
+            next_method="resume",
+            try_number=1,
+            triggerer_job=triggerer_job or mock.Mock(spec=Job, id=job_id, is_alive=lambda: True),
+            end_date=None,
+        )
+
+    @staticmethod
+    def _put_trigger_streams():
+        names = [f"dag_id=a/attempt=1.log{suffix}" for suffix in ("", ".trigger.3.log", ".trigger.4.log")]
+        _put_events("tasks", {name: [name] for name in names})
+        return names
+
+    @_spy_list_log_stream_names
+    def test_stream_lists_a_deferred_task_log_once(self, mock_list):
+        names = self._put_trigger_streams()
+        subject = _subject()
+
+        subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        boto3.client("logs", region_name="us-west-2").put_log_events(
+            logGroupName="tasks",
+            logStreamName=names[1],
+            logEvents=[{"timestamp": int(time.time() * 1000), "message": json.dumps({"event": "new"})}],
+        )
+        _, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+
+        assert mock_list.call_count == 1
+        assert _events(logs) == [names[0], names[1], "new", names[2]]
+
+    @_spy_list_log_stream_names
+    def test_stream_reads_the_live_trigger_stream_by_name(self, mock_list):
+        names = [f"dag_id=a/attempt=1.log{suffix}" for suffix in ("", ".trigger.3.log")]
+        _put_events("tasks", {name: [name] for name in names})
+        subject = _subject()
+
+        messages, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        # Until the trigger's first upload, its stream does not exist, and that is no notice.
+        assert _events(logs) == names
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_stream(logGroupName="tasks", logStreamName="dag_id=a/attempt=1.log.trigger.4.log")
+        conn.put_log_events(
+            logGroupName="tasks",
+            logStreamName="dag_id=a/attempt=1.log.trigger.4.log",
+            logEvents=[{"timestamp": int(time.time() * 1000), "message": json.dumps({"event": "live"})}],
+        )
+        _, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+
+        assert mock_list.call_count == 1
+        assert messages[-1] == (
+            "Reading remote log from Cloudwatch log_group: tasks log_stream: dag_id=a/attempt=1.log.trigger.4.log"
+        )
+        assert _events(logs) == [*names, "live"]
+
+    def test_stream_with_tail_lines_reads_the_live_trigger_stream(self):
+        names = self._put_trigger_streams()
+
+        _, logs = _subject().stream("dag_id=a/attempt=1.log", self._deferred_ti(), tail_lines=5)
+
+        assert _events(logs) == names
+
+    @pytest.mark.parametrize(
+        "served", [pytest.param(True, id="served"), pytest.param(False, id="not-served")]
+    )
+    @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
+    def test_deferred_task_log_shows_each_trigger_line_once(self, tmp_path, served):
+        import structlog
+
+        from airflow.utils.log.file_task_handler import FileTaskHandler
+
+        lines = [f"trigger line {i}" for i in range(3)]
+        writer_dir, reader_dir = tmp_path / "triggerer", tmp_path / "api-server"
+        rel = "dag_id=d/run_id=r/task_id=t/attempt=1.log"
+        trigger_file = writer_dir / f"{rel}.trigger.4.log"
+        trigger_file.parent.mkdir(parents=True)
+        reader_dir.mkdir()
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
+        writer = CloudWatchRemoteLogIO(base_log_folder=writer_dir, log_group_arn=TASKS_ARN)
+        with conf_vars({("logging", "base_log_folder"): writer_dir.as_posix()}):
+            with trigger_file.open("w+") as fh:
+                logger = structlog.wrap_logger(
+                    structlog.PrintLogger(file=fh),
+                    processors=[
+                        structlog.processors.add_log_level,
+                        structlog.processors.TimeStamper(fmt="iso", utc=True),
+                        writer.processors[0],
+                        structlog.processors.JSONRenderer(),
+                    ],
+                )
+                for event in lines:
+                    logger.info(event)
+            writer.close()
+            writer.handler.close()
+        served_logs = (
+            (
+                [f"http://triggerer:8794/log/{rel}.trigger.4.log"],
+                [iter(trigger_file.read_text().splitlines())],
+            )
+            if served
+            else (["Could not read served logs: timed out"], [])
+        )
+        handler = FileTaskHandler(base_log_folder=reader_dir.as_posix())
+        ti = self._deferred_ti()
+        reader = _subject()
+
+        with (
+            mock.patch.object(
+                handler,
+                "_read_remote_logs",
+                autospec=True,
+                side_effect=lambda ti, *_: reader.stream(rel, ti),
+            ),
+            mock.patch.object(handler, "_render_filename", autospec=True, return_value=rel),
+            mock.patch.object(handler, "_read_from_logs_server", autospec=True, return_value=served_logs),
+        ):
+            stream, _ = handler._read(ti, 1)
+            events = [message.event for message in stream]
+
+        assert [event for event in events if event.startswith("trigger line")] == lines
+
+    @pytest.mark.parametrize(
+        "job_state",
+        [
+            pytest.param(JobState.SUCCESS, id="graceful-stop"),
+            pytest.param(JobState.RUNNING, id="stale-heartbeat"),
+        ],
+    )
+    def test_stream_reads_the_triggerer_stream_when_its_job_is_not_alive(self, job_state):
+        names = self._put_trigger_streams()
+        subject = _subject()
+        job = Job(
+            id=4,
+            job_type="TriggererJob",
+            state=job_state,
+            latest_heartbeat=pendulum.datetime(2020, 1, 1, tz="UTC"),
+        )
+        ti = self._deferred_ti(triggerer_job=job)
+
+        assert not job.is_alive()
+
+        _, logs = subject.stream("dag_id=a/attempt=1.log", ti)
+
+        assert _events(logs) == names
+
+    @pytest.mark.parametrize(
+        "second_ti",
+        [
+            pytest.param({"job_id": 5}, id="trigger-moved"),
+            pytest.param({"state": State.RUNNING}, id="resumed"),
+        ],
+    )
+    @_spy_list_log_stream_names
+    def test_stream_lists_again_when_the_state_or_triggerer_job_changes(self, mock_list, second_ti):
+        names = self._put_trigger_streams()
+        subject = _subject()
+
+        subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        _, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti(**second_ti))
+
+        assert mock_list.call_count == 2
+        assert _events(logs) == names
+
+    @mock.patch("airflow.providers.amazon.aws.log.cloudwatch_task_handler._STREAM_NAMES_TTL", 0)
+    @_spy_list_log_stream_names
+    def test_stream_lists_again_once_the_listing_expires(self, mock_list):
+        self._put_trigger_streams()
+        subject = _subject()
+
+        subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+
+        assert mock_list.call_count == 2
+
+    @mock.patch.object(CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True)
+    def test_stream_does_not_keep_a_failed_listing(self, mock_list):
+        names = self._put_trigger_streams()
+        mock_list.side_effect = [
+            ClientError({"Error": {"Code": "ThrottlingException"}}, "DescribeLogStreams"),
+            names,
+        ]
+        subject = _subject()
+
+        subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        messages, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+
+        assert mock_list.call_count == 2
+        assert not any(message.startswith("Could not list") for message in messages)
+        assert _events(logs) == names
+
+    @pytest.mark.parametrize(
+        ("path", "expected_calls"),
+        [
+            pytest.param("dag_id=a/", 2, id="folder"),
+            pytest.param("dag_id=a/attempt=1.log", 0, id="no-ti"),
+        ],
+    )
+    @_spy_list_log_stream_names
+    def test_stream_does_not_keep_a_folder_or_no_ti_listing(self, mock_list, path, expected_calls):
+        self._put_trigger_streams()
+        subject = _subject()
+
+        subject.stream(path, None)
+        subject.stream(path, None)
+
+        assert mock_list.call_count == expected_calls
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="This path only works on Airflow 3")
+class TestCloudWatchPerStreamFlush:
+    @pytest.fixture(autouse=True)
+    def _close_handlers(self, logmock):
+        # Depend on logmock so teardown closes watchtower handlers before mock_aws exits.
+        self._ios: list[CloudWatchRemoteLogIO] = []
+        yield
+        for io in self._ios:
+            if isinstance(io._cached_handler, CloudWatchLogHandler):
+                io._cached_handler.close()
+
+    def _make_io(self, tmp_path: Path) -> CloudWatchRemoteLogIO:
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
+        io = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path,
+            log_group_arn=TASKS_ARN,
+            delete_local_copy=False,
+        )
+        self._ios.append(io)
+        return io
+
+    @staticmethod
+    def _emit(proc, base: Path, rel_path: str, event: str) -> None:
+        logger = SimpleNamespace(_file=SimpleNamespace(name=str(base / rel_path), fileno=lambda: 99))
+        proc(logger, "info", {"event": event})
+
+    def test_upload_flushes_only_its_own_stream(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        paths = [f"triggers/trigger_id={i}/triggerer_job_id=1/trigger.log" for i in range(50)]
+        boto3.client("logs", region_name="us-west-2").create_log_stream(
+            logGroupName="tasks", logStreamName=paths[0]
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            client = subject.handler.cwl_client
+            with mock.patch.object(
+                client, "put_log_events", autospec=True, side_effect=client.put_log_events
+            ) as mock_put:
+                for i, rel in enumerate(paths):
+                    self._emit(proc, tmp_path, rel, f"line-{i}")
+
+                subject.upload(paths[0], None)
+
+            assert mock_put.call_count == 1
+            assert mock_put.call_args.kwargs["logStreamName"] == paths[0]
+            _, logs = subject.stream(paths[0], None)
+            assert _events(logs) == ["line-0"]
+
+    def test_n_uploads_flush_n_times_not_n_squared(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        paths = [f"triggers/trigger_id={i}/triggerer_job_id=1/trigger.log" for i in range(20)]
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            handler = subject.handler
+            with (
+                mock.patch.object(
+                    handler, "_submit_batch", autospec=True, side_effect=handler._submit_batch
+                ) as mock_submit,
+                mock.patch.object(handler, "flush", autospec=True) as mock_flush,
+            ):
+                for i, rel in enumerate(paths):
+                    self._emit(proc, tmp_path, rel, f"line-{i}")
+
+                for rel in paths:
+                    subject.upload(rel, None)
+
+            assert mock_submit.call_count == len(paths)
+            mock_flush.assert_not_called()
+
+    def test_upload_flushes_exact_task_stream_among_siblings(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream_a = "dag_id=a/run_id=r/task_id=t/attempt=1:0.log"
+        stream_b = "dag_id=a/run_id=r/task_id=t/attempt=2:0.log"
+        boto3.client("logs", region_name="us-west-2").create_log_stream(
+            logGroupName="tasks", logStreamName=stream_a.replace(":", "_")
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            client = subject.handler.cwl_client
+            with mock.patch.object(
+                client, "put_log_events", autospec=True, side_effect=client.put_log_events
+            ) as mock_put:
+                self._emit(proc, tmp_path, stream_a, "from-a")
+                self._emit(proc, tmp_path, stream_b, "from-b")
+
+                subject.upload(stream_a, None)
+
+            assert mock_put.call_count == 1
+            assert mock_put.call_args.kwargs["logStreamName"] == stream_a.replace(":", "_")
+            _, logs = subject.stream(stream_a, None)
+            assert _events(logs) == ["from-a"]
+
+    def test_upload_with_absolute_path_flushes_its_stream(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        rel = "dag_id=a/attempt=1.log"
+        other = "dag_id=b/attempt=1.log"
+        boto3.client("logs", region_name="us-west-2").create_log_stream(
+            logGroupName="tasks", logStreamName=rel
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            client = subject.handler.cwl_client
+            with mock.patch.object(
+                client, "put_log_events", autospec=True, side_effect=client.put_log_events
+            ) as mock_put:
+                self._emit(proc, tmp_path, rel, "abs-line")
+                self._emit(proc, tmp_path, other, "other-line")
+
+                subject.upload(tmp_path / rel, None)
+
+            assert mock_put.call_count == 1
+            assert mock_put.call_args.kwargs["logStreamName"] == rel
+            _, logs = subject.stream(rel, None)
+            assert _events(logs) == ["abs-line"]
+
+    @pytest.mark.parametrize(
+        "upload_paths",
+        [
+            pytest.param(
+                [
+                    "triggers/trigger_id=7/triggerer_job_id=3/rotated/trigger.log",
+                    TRIGGER_STREAM,
+                ],
+                id="rotated-then-live",
+            ),
+            pytest.param(
+                ["triggers/trigger_id=7/triggerer_job_id=3/rotated/trigger.000001.log"],
+                id="numbered-rotated-keep-live",
+            ),
+            pytest.param(
+                ["triggers/trigger_id=7/triggerer_job_id=3/trigger.held.log"],
+                id="held-keep-live",
+            ),
+        ],
+    )
+    def test_upload_of_rotated_or_held_watcher_file_flushes_live_stream(self, tmp_path, upload_paths):
+        subject = self._make_io(tmp_path)
+        other = "triggers/trigger_id=8/triggerer_job_id=3/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            client = subject.handler.cwl_client
+            with mock.patch.object(
+                client, "put_log_events", autospec=True, side_effect=client.put_log_events
+            ) as mock_put:
+                self._emit(proc, tmp_path, TRIGGER_STREAM, "before-rotate")
+                self._emit(proc, tmp_path, TRIGGER_STREAM, "after-rotate")
+                self._emit(proc, tmp_path, other, "other-watcher")
+
+                for rel in upload_paths:
+                    subject.upload(rel, None)
+
+            flushed_streams = {c.kwargs["logStreamName"] for c in mock_put.call_args_list}
+            assert flushed_streams == {TRIGGER_STREAM}
+            _, logs = subject.stream(TRIGGER_STREAM, None)
+            assert _events(logs) == ["before-rotate", "after-rotate"]
+
+    def test_upload_of_path_that_never_wrote_is_noop(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        written = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
+        unwritten = "triggers/trigger_id=99/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            handler = subject.handler
+            client = handler.cwl_client
+            with (
+                mock.patch.object(client, "put_log_events", autospec=True) as mock_put,
+                mock.patch.object(handler, "flush", autospec=True) as mock_flush,
+            ):
+                self._emit(proc, tmp_path, written, "still-queued")
+
+                subject.upload(unwritten, None)
+
+            mock_put.assert_not_called()
+            mock_flush.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "extra_attrs",
+        [
+            pytest.param({}, id="missing-queues"),
+            pytest.param(
+                {"queues": {TRIGGER_STREAM: object()}, "FLUSH": object(), "FLUSH_TIMEOUT": 10},
+                id="unexpected-queue-type",
+            ),
+        ],
+    )
+    def test_upload_falls_back_to_handler_flush_when_watchtower_shape_changes(self, tmp_path, extra_attrs):
+        subject = self._make_io(tmp_path)
+        base_spec = ["log_stream_name", "handle", "flush", "shutting_down"]
+        fake_handler = mock.Mock(spec=[*base_spec, *extra_attrs], shutting_down=False, **extra_attrs)
+        subject._cached_handler = fake_handler
+
+        with (
+            conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}),
+            mock.patch.object(subject.log, "warning", autospec=True) as mock_warn,
+        ):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, TRIGGER_STREAM, "fallback-line")
+
+            subject.upload(TRIGGER_STREAM, None)
+            subject.upload(TRIGGER_STREAM, None)
+
+        assert fake_handler.flush.call_count == 2
+        mock_warn.assert_called_once()
 
 
 @pytest.mark.db_test
@@ -678,6 +1452,23 @@ class TestCloudwatchTaskHandler:
                     )
                 ]
             ]
+
+    # TODO: Remove when we stop testing for 2.11 compatibility
+    @conf_vars({("core", "use_historical_filename_templates"): "True"})
+    @mock.patch.object(CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True)
+    def test_read_remote_logs_does_not_list_log_streams(self, mock_list):
+        generate_log_events(
+            self.conn,
+            self.remote_log_group,
+            self.remote_log_stream,
+            [{"timestamp": int(time.time()) * 1000, "message": "First"}],
+        )
+
+        _, logs = self.cloudwatch_task_handler._read_remote_logs(self.ti, self.ti.try_number)
+
+        assert len(logs) == 1
+        assert logs[0].endswith("] First")
+        mock_list.assert_not_called()
 
     @pytest.mark.parametrize(
         ("end_date", "expected_end_time"),

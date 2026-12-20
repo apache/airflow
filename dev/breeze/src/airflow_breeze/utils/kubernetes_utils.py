@@ -203,15 +203,15 @@ def _download_kind_if_needed():
 def _download_kubectl_if_needed():
     import requests
 
-    kubectl_version = requests.get(
-        "https://storage.googleapis.com/kubernetes-release/release/stable.txt"
-    ).text
+    response = requests.get("https://dl.k8s.io/release/stable.txt", timeout=30)
+    response.raise_for_status()
+    kubectl_version = response.text.strip()
     _download_tool_if_needed(
         tool="kubectl",
         version=kubectl_version,
         version_pattern=r".*gitVersion:[^\d].*(\d+\.\d+\.\d+)[^\d]*",
         version_flag=["version", "--client", "--output", "yaml"],
-        url=f"https://storage.googleapis.com/kubernetes-release/release/"
+        url=f"https://dl.k8s.io/release/"
         f"{kubectl_version}/bin/{get_host_os()}/{get_architecture_string_for_urls()}/kubectl",
         path=KUBECTL_BIN_PATH,
     )

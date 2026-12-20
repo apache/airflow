@@ -197,8 +197,6 @@ class TestPythonPackages:
             "azure.keyvault.secrets",
             "azure.kusto.data",
             "azure.mgmt.containerinstance",
-            "azure.mgmt.datalake.store",
-            "azure.mgmt.resource",
             "azure.storage",
         ],
         "celery": ["celery", "flower", "vine"],
@@ -276,9 +274,12 @@ class TestPythonPackages:
         )
         assert output == "0"
 
-    def test_prek_is_not_installed(self, default_docker_image):
+    def test_prek_tool_environment_is_not_installed(self, default_docker_image):
+        # An image built from sources installs the dev dependency group, where apache-airflow-breeze
+        # brings prek in as a dependency. What the PROD image must not have is prek's own uv tool
+        # environment, with its second copy of uv.
         output = run_bash_in_docker(
-            "command -v prek; ls -d ~/.local/share/uv/tools/prek 2>/dev/null; true",
+            "ls -d ~/.local/share/uv/tools/prek 2>/dev/null; true",
             image=default_docker_image,
         )
         assert output == ""

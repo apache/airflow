@@ -65,12 +65,14 @@ Hook-based tools
 ----------------
 
 Wrap any Airflow Hook's methods as agent tools using ``HookToolset``. Only
-methods you explicitly list are exposed; there is no auto-discovery.
+methods you explicitly list are exposed; there is no auto-discovery. This agent can
+list and read one S3 bucket and nothing else (it needs the Amazon provider). See :ref:`hook-toolset-restricted` for how
+to check that a method is safe to expose.
 
-.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent.py
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_hook_toolset.py
     :language: python
-    :start-after: [START howto_operator_agent_hook]
-    :end-before: [END howto_operator_agent_hook]
+    :start-after: [START howto_toolset_hook_restricted]
+    :end-before: [END howto_toolset_hook_restricted]
 
 TaskFlow decorator
 ------------------
@@ -375,10 +377,9 @@ Parameters
   templating.
 - ``output_type``: Expected output type (default: ``str``). Set to a Pydantic
   ``BaseModel`` for structured output.
-- ``toolsets``: List of pydantic-ai toolsets (``SQLToolset``, ``HookToolset``,
-  ``AgentSkillsToolset`` for :ref:`agent-skills`, etc.).
+- ``toolsets``: List of pydantic-ai toolsets (``SQLToolset``, ``HookToolset``, etc.).
 - ``capabilities``: List of pydantic-ai capabilities (``Thinking``, ``WebSearch``, guardrails,
-  etc.). See :ref:`capabilities`.
+  ``AgentSkills`` for :ref:`agent-skills`, etc.). See :ref:`capabilities`.
 - ``enable_tool_logging``: Append a
   :class:`~airflow.providers.common.ai.toolsets.logging.ToolLoggingCapability`, which
   wraps the assembled function toolset, so that tools supplied through ``toolsets=``,
@@ -415,6 +416,10 @@ Parameters
   per-attempt headroom this cross-attempt total used to give each attempt on
   its own, scale each limit by ``retries + 1``, or use ``usage_limits=None``
   to opt back out.
+
+  A retry after a request, token or cost limit trips fails before its first model
+  request, because the spent total carries over.
+  To fail the task without those retries, see :ref:`retry-policy-spent-usage-budget`.
 
   Clearing and rerunning a *finished* (failed or succeeded) task instance
   gets a fresh budget automatically; clearing a *running* task instance does
@@ -468,6 +473,7 @@ Parameters
 - ``emit_message_history``: Push the post-run transcript to XCom under the key
   ``message_history``. Defaults to ``True`` when ``message_history`` is set and ``False``
   otherwise; ``True`` records a single-turn run without seeding it. See :doc:`../message_history`.
+  With ``enable_hitl_review``, both push the transcript only once the reviewer approves.
 - ``serialize_output``: If ``True``, an output that is itself a Pydantic ``BaseModel`` is dumped with
   ``model_dump()`` before being pushed to XCom, so ``date`` and ``Decimal`` fields keep their types.
   Default ``False``: a model whose class the worker registers from ``output_type`` flows through XCom
@@ -477,8 +483,10 @@ Parameters
 **HITL review parameters**: ``enable_hitl_review``, ``max_hitl_iterations``,
 ``hitl_timeout`` and ``hitl_poll_interval`` turn on and bound the iterative review
 loop, which needs the ``hitl_review`` plugin. On Airflow 3.3+ the task waits for the
-reviewer in the ``awaiting_input`` state and holds no worker slot. :doc:`../hitl_review`
-documents each parameter and the review workflow.
+reviewer in the ``awaiting_input`` state and holds no worker slot, and
+``hitl_assigned_users`` limits who can answer it. ``fail_on_reject`` and
+``ignore_downstream_trigger_rules`` choose whether a rejection fails the task or skips its
+downstream tasks. :doc:`../hitl_review` documents each parameter and the review workflow.
 
 Logging
 -------

@@ -306,7 +306,7 @@ class AwsAuthManagerAmazonVerifiedPermissionsFacade(LoggingMixin):
                 },
                 "resource": {
                     "entityType": get_entity_type(request["entity_type"]),
-                    "entityId": request.get("entity_id", "*"),
+                    "entityId": request.get("entity_id") or "*",
                 },
                 "context": self._build_context(context),
             }

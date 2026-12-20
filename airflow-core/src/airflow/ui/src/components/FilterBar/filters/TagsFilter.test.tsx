@@ -37,7 +37,7 @@ vi.mock("openapi/requests/services.gen", async (importOriginal) => {
 
   return {
     ...mod,
-    DagService: { ...mod.DagService, getDagTags: vi.fn() },
+    DagService: { getDagTags: vi.fn() },
   };
 });
 
@@ -139,5 +139,19 @@ describe("TagsFilter advanced search", () => {
     fireEvent.click(await screen.findByTestId("add-filter-teams"));
 
     expect(screen.queryByTestId("advanced-search-toggle")).not.toBeInTheDocument();
+  });
+
+  it("renders the multiselect editor with responsive width rather than a fixed pixel width", async () => {
+    getDagTagsMock.mockResolvedValue({
+      tags: ["very_long_tag_name_that_exceeds_300px_and_needs_dynamic_width"],
+      total_entries: 1,
+    });
+    render(<FilterBar configs={[tagsConfig]} onFiltersChange={vi.fn()} />, { wrapper });
+
+    await openTagsEditor();
+
+    const pillEditor = await screen.findByTestId("tags-pill-editor");
+
+    expect(pillEditor).toHaveStyle({ maxWidth: "100%", width: "fit-content" });
   });
 });

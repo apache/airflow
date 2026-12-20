@@ -10,7 +10,6 @@
 .airflowignore
 .babelrc
 .coverage
-.codecov.yml
 .codespellignorelines
 .eslintignore
 .eslintrc

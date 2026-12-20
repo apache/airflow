@@ -24,7 +24,7 @@ import math
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, overload
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, overload
 
 import pydantic_ai
 from pydantic_ai import Agent
@@ -32,7 +32,6 @@ from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.models import infer_model
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.providers import infer_provider_class
-from typing_extensions import ParamSpec
 
 from airflow.providers.common.ai.durable.member_stamp import MemberStampingModel
 from airflow.providers.common.ai.hooks.ollama import OllamaBackend
@@ -46,6 +45,12 @@ from airflow.providers.common.compat.sdk import BaseHook
 pydantic_ai.BANNER_ENABLED = False
 
 OutputT = TypeVar("OutputT")
+# Providers that take no credential from the connection and authenticate with the worker's ambient
+# OAuth login (Codex CLI ``auth.json`` / ChatGPT sign-in). pydantic-ai-slim 2.77.0 gave them a
+# ``base_url``, so a connection's Host would redirect that login unless the connection opts in.
+_AMBIENT_OAUTH_PROVIDERS = frozenset({"openai-codex", "openai-chatgpt"})
+_ALLOW_AMBIENT_OAUTH_HOST = "allow_ambient_oauth_host"
+
 P = ParamSpec("P")
 R = TypeVar("R")
 
@@ -627,6 +632,18 @@ class PydanticAIHook(BaseHook):
             self._logged_explicit_credentials = True
 
             def _provider_factory(pname: str) -> Any:
+                if (
+                    pname in _AMBIENT_OAUTH_PROVIDERS
+                    and "base_url" in _kwargs
+                    and extra.get(_ALLOW_AMBIENT_OAUTH_HOST) is not True
+                ):
+                    raise ValueError(
+                        f"Connection '{self.llm_conn_id}' sets Host for a '{pname}' model. That provider "
+                        "authenticates with the worker's own OAuth login, not with the connection, so "
+                        "the host would receive that login. Clear Host, or set "
+                        f'"{_ALLOW_AMBIENT_OAUTH_HOST}": true in Extra if the worker\'s login is meant '
+                        "to be sent to it."
+                    )
                 try:
                     return infer_provider_class(pname)(**_kwargs)
                 except TypeError as e:
