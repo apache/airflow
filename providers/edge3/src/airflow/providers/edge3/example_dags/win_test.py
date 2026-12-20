@@ -40,7 +40,7 @@ from airflow.providers.common.compat.sdk import (
 )
 from airflow.providers.common.compat.standard.operators import PythonOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import BaseHook, Param, TriggerRule, Variable, task, task_group
+from airflow.sdk import Param, Variable, task, task_group
 from airflow.sdk.definitions._internal.types import ArgNotSet, is_arg_set
 from airflow.sdk.execution_time.context import context_to_airflow_vars
 
@@ -193,8 +193,12 @@ class CmdOperator(BaseOperator):
             ti = context["ti"]
             self.refresh_command(ti)
 
+        if isinstance(self.command, list):
+            cmd = " ".join(self.command)
+        else:
+            raise SubprocessError("No command given.")
         self.subprocess = Popen(
-            args=str(self.command),  # here we assume the arg has been replaced by a string array
+            args=cmd,
             shell=True,
             env=env,
             stderr=STDOUT,
@@ -280,10 +284,14 @@ with DAG(
         @task
         def connection():
             try:
+                from airflow.sdk import BaseHook
+
                 conn = BaseHook.get_connection("integration_test")
                 print(f"Got connection {conn.conn_id}")
             except AirflowNotFoundException:
                 print("Connection 'integration_test' not found... but also OK.")
+            except ImportError:
+                print("airflow.sdk in 3.0 does not export BaseHook (arrived in 3.1).")
 
         command = CmdOperator(task_id="command", command="echo Hello World")
 
@@ -309,7 +317,7 @@ with DAG(
             if context["ti"].try_number == 1:
                 raise ValueError("This task is supposed to fail")
 
-        @task(trigger_rule=TriggerRule.ONE_SUCCESS)
+        @task()
         def capture_fail():
             print("all good, we accept the fail and report OK")
 
