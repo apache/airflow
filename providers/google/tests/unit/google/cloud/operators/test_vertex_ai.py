@@ -198,6 +198,7 @@ TEST_DEPLOYED_MODEL = {
 }
 TEST_DEPLOYED_MODEL_ID = "test_deployed_model_id"
 TEST_HYPERPARAMETER_TUNING_JOB_ID = "test_hyperparameter_tuning_job_id"
+TEST_CUSTOM_JOB_ID = "test_custom_job_id"
 
 TEST_OUTPUT_CONFIG = {
     "artifact_destination": {"output_uri_prefix": "gcs_destination_output_uri_prefix"},
@@ -3299,6 +3300,64 @@ class TestVertexAIDeleteRayClusterOperator:
 
 
 class TestVertexAICreateCustomJobOperator:
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJob.to_dict"))
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CreateCustomJobOperator.defer"), autospec=True)
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"))
+    def test_deferrable_threads_cancel_on_kill_false_into_trigger(
+        self, mock_hook, mock_defer_method, to_dict_mock
+    ):
+        """cancel_on_kill=False reaches the trigger, so a deferred kill leaves the job running."""
+        op = CreateCustomJobOperator(
+            task_id=TASK_ID,
+            region=GCP_LOCATION,
+            project_id=GCP_PROJECT,
+            custom_job=TEST_CUSTOM_JOB,
+            deferrable=True,
+            cancel_on_kill=False,
+        )
+        op.execute(context={"ti": mock.MagicMock(), "task": mock.MagicMock()})
+
+        assert mock_defer_method.call_args.kwargs["trigger"].cancel_on_kill is False
+
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"))
+    def test_on_kill_cancels_the_job(self, mock_hook):
+        op = CreateCustomJobOperator(
+            task_id=TASK_ID,
+            region=GCP_LOCATION,
+            project_id=GCP_PROJECT,
+            custom_job=TEST_CUSTOM_JOB,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
+        )
+        op.custom_job_id = TEST_CUSTOM_JOB_ID
+
+        op.on_kill()
+
+        mock_hook.return_value.cancel_custom_job.assert_called_once_with(
+            project_id=GCP_PROJECT,
+            region=GCP_LOCATION,
+            custom_job=TEST_CUSTOM_JOB_ID,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
+        )
+
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"))
+    def test_on_kill_respects_cancel_on_kill_false(self, mock_hook):
+        op = CreateCustomJobOperator(
+            task_id=TASK_ID,
+            region=GCP_LOCATION,
+            project_id=GCP_PROJECT,
+            custom_job=TEST_CUSTOM_JOB,
+            cancel_on_kill=False,
+        )
+        op.custom_job_id = TEST_CUSTOM_JOB_ID
+
+        op.on_kill()
+
+        mock_hook.return_value.cancel_custom_job.assert_not_called()
+
     @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJob.to_dict"))
     @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"))
     def test_execute(self, mock_hook, to_dict_mock):
