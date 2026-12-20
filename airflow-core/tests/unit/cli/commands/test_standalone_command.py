@@ -273,6 +273,7 @@ class TestStandaloneCommand:
 
     @conf_vars({("api", "port"): "9999"})
     @mock.patch("airflow.cli.commands.standalone_command.SubCommand", autospec=True)
+    @mock.patch.object(StandaloneCommand, "stop_components", autospec=True)
     @mock.patch.object(StandaloneCommand, "initialize_database")
     @mock.patch.object(StandaloneCommand, "find_user_info")
     @mock.patch.object(StandaloneCommand, "calculate_env", return_value={})
@@ -349,16 +350,23 @@ class TestStandaloneCommand:
         assert called
 
     @staticmethod
-    def _record_killpg(monkeypatch) -> list[tuple[int, int]]:
+    def _record_signals(monkeypatch) -> list[tuple[int, int]]:
+        """Record process-group signals, and session kills as ``(pid, SIGKILL)``, instead of sending them."""
         calls: list[tuple[int, int]] = []
         monkeypatch.setattr(
             "airflow.cli.commands.standalone_command.os.killpg",
             lambda pgid, signum: calls.append((pgid, signum)),
         )
+
+        def kill_session(command: SubCommand) -> None:
+            if command.process is not None:
+                calls.append((command.process.pid, signal.SIGKILL))
+
+        monkeypatch.setattr(SubCommand, "_kill_session", kill_session)
         return calls
 
     def test_subcommand_run_appends_output(self, monkeypatch):
-        self._record_killpg(monkeypatch)
+        self._record_signals(monkeypatch)
         parent = mock.Mock(spec=StandaloneCommand)
         parent.output_queue = deque()
         fake_process = mock.Mock(spec=subprocess.Popen, pid=1000)
@@ -387,7 +395,7 @@ class TestStandaloneCommand:
 
     @mock.patch("airflow.cli.commands.standalone_command.time", autospec=True)
     def test_subcommand_run_restarts_exited_process_with_backoff(self, mock_time, monkeypatch):
-        killpg = self._record_killpg(monkeypatch)
+        killpg = self._record_signals(monkeypatch)
         parent = mock.Mock(spec=StandaloneCommand)
         parent.output_queue = deque()
         cmd = SubCommand(parent, "triggerer", ["triggerer"], {})
@@ -414,11 +422,11 @@ class TestStandaloneCommand:
             process.wait.assert_called_once()
         assert all(call.kwargs["start_new_session"] is True for call in popen.call_args_list)
         # Whatever each run left behind in its process group is killed before the next one.
-        assert killpg == [(1, signal.SIGKILL), (2, signal.SIGKILL), (3, signal.SIGTERM), (3, signal.SIGKILL)]
+        assert killpg == [(1, signal.SIGKILL), (2, signal.SIGKILL), (3, signal.SIGINT), (3, signal.SIGKILL)]
 
     @mock.patch("airflow.cli.commands.standalone_command.time", autospec=True)
     def test_subcommand_run_resets_backoff_after_a_stable_run(self, mock_time, monkeypatch):
-        self._record_killpg(monkeypatch)
+        self._record_signals(monkeypatch)
         parent = mock.Mock(spec=StandaloneCommand)
         parent.output_queue = deque()
         cmd = SubCommand(parent, "scheduler", ["scheduler"], {})
@@ -440,7 +448,8 @@ class TestStandaloneCommand:
         assert delays == [1.0, 1.0]
 
     def test_subcommand_run_does_not_restart_after_stop_during_backoff(self, monkeypatch):
-        self._record_killpg(monkeypatch)
+        """Nor does it signal the reaped process's group, whose ID may have been reused by then."""
+        killpg = self._record_signals(monkeypatch)
         parent = mock.Mock(spec=StandaloneCommand)
         parent.output_queue = deque()
         popen = mock.Mock(spec=subprocess.Popen, return_value=self._exiting_process(1))
@@ -457,6 +466,8 @@ class TestStandaloneCommand:
         cmd.run()
 
         popen.assert_called_once()
+        assert killpg == [(1000, signal.SIGKILL)]
+        assert cmd.process is None
 
     def test_subcommand_run_does_not_spawn_after_stop(self, monkeypatch):
         popen = mock.Mock(spec=subprocess.Popen)
@@ -562,17 +573,17 @@ class TestStandaloneCommand:
     def test_subcommand_describe_exit(self, returncode: int, expected: str):
         assert SubCommand._describe_exit(returncode) == expected
 
-    def test_subcommand_stop_terminates_the_process_group(self, monkeypatch):
-        killpg = self._record_killpg(monkeypatch)
+    def test_subcommand_stop_interrupts_the_process_group(self, monkeypatch):
+        killpg = self._record_signals(monkeypatch)
         cmd = SubCommand(mock.Mock(spec=StandaloneCommand), "scheduler", ["scheduler"], {})
         cmd.process = mock.Mock(spec=subprocess.Popen, pid=1234)
         cmd.stop()
 
-        assert killpg == [(1234, signal.SIGTERM)]
+        assert killpg == [(1234, signal.SIGINT)]
 
     def test_subcommand_stop_does_not_block_siblings_when_a_process_never_started(self, monkeypatch):
         """Shutdown stops each component in turn, so one that never spawned must not abort the loop."""
-        killpg = self._record_killpg(monkeypatch)
+        killpg = self._record_signals(monkeypatch)
         never_started = SubCommand(mock.Mock(spec=StandaloneCommand), "scheduler", ["scheduler"], {})
         running = SubCommand(mock.Mock(spec=StandaloneCommand), "triggerer", ["triggerer"], {})
         running.process = mock.Mock(spec=subprocess.Popen, pid=1234)
@@ -581,7 +592,7 @@ class TestStandaloneCommand:
         for command in (never_started, running):
             command.stop()
 
-        assert killpg == [(1234, signal.SIGTERM)]
+        assert killpg == [(1234, signal.SIGINT)]
 
     @pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
     def test_subcommand_stop_ignores_an_already_gone_process_group(self, monkeypatch, error: type[OSError]):
@@ -592,6 +603,260 @@ class TestStandaloneCommand:
         cmd.process = mock.Mock(spec=subprocess.Popen, pid=1234)
 
         cmd.stop()
+
+    def test_subcommand_kill_kills_the_process_group_and_stops_restarts(self, monkeypatch):
+        killpg = self._record_signals(monkeypatch)
+        cmd = SubCommand(mock.Mock(spec=StandaloneCommand), "scheduler", ["scheduler"], {})
+        cmd.process = mock.Mock(spec=subprocess.Popen, pid=1234)
+        popen = mock.Mock(spec=subprocess.Popen)
+        monkeypatch.setattr("airflow.cli.commands.standalone_command.subprocess.Popen", popen)
+
+        cmd.kill()
+        cmd.run()
+
+        assert killpg == [(1234, signal.SIGKILL)]
+        popen.assert_not_called()
+
+    @staticmethod
+    def _fake_session(
+        monkeypatch, table: dict[int, tuple[int, str]], unkillable: frozenset[int] = frozenset()
+    ) -> list[int]:
+        """
+        Fake the process table ``pid -> (session ID, status)``; return the PIDs sent SIGKILL.
+
+        Killing 1300 makes it fork 1250 first, a PID the scan has already passed.
+        """
+        killed: list[int] = []
+
+        def process_iter(attrs: list[str]) -> list[mock.Mock]:
+            return [
+                mock.Mock(spec=psutil.Process, pid=pid, info={"status": status})
+                for pid, (_, status) in sorted(table.items())
+            ]
+
+        def getsid(pid: int) -> int:
+            if pid not in table:
+                raise ProcessLookupError
+            return table[pid][0]
+
+        def kill(pid: int, signum: int) -> None:
+            assert signum == signal.SIGKILL
+            killed.append(pid)
+            if pid in unkillable:
+                raise PermissionError
+            del table[pid]
+            if pid == 1300:
+                table[1250] = (1234, psutil.STATUS_RUNNING)
+
+        monkeypatch.setattr("airflow.cli.commands.standalone_command.psutil.process_iter", process_iter)
+        monkeypatch.setattr("airflow.cli.commands.standalone_command.os.getsid", getsid)
+        monkeypatch.setattr("airflow.cli.commands.standalone_command.os.kill", kill)
+        return killed
+
+    def test_subcommand_kill_session_kills_the_session_until_nothing_new_turns_up(self, monkeypatch):
+        table = {
+            1234: (1234, psutil.STATUS_RUNNING),
+            1300: (1234, psutil.STATUS_SLEEPING),
+            1301: (1, psutil.STATUS_RUNNING),
+            1302: (1234, psutil.STATUS_ZOMBIE),
+        }
+        killed = self._fake_session(monkeypatch, table)
+        cmd = SubCommand(mock.Mock(spec=StandaloneCommand), "scheduler", ["scheduler"], {})
+        cmd.process = mock.Mock(spec=subprocess.Popen, pid=1234)
+
+        cmd._kill_session()
+
+        assert sorted(killed[:2]) == [1234, 1300]
+        assert killed[2:] == [1250]
+        assert set(table) == {1301, 1302}
+
+    def test_subcommand_kill_session_returns_despite_a_process_it_cannot_kill(self, monkeypatch):
+        table = {1234: (1234, psutil.STATUS_RUNNING), 1400: (1234, psutil.STATUS_RUNNING)}
+        killed = self._fake_session(monkeypatch, table, unkillable=frozenset({1400}))
+        cmd = SubCommand(mock.Mock(spec=StandaloneCommand), "scheduler", ["scheduler"], {})
+        cmd.process = mock.Mock(spec=subprocess.Popen, pid=1234)
+
+        cmd._kill_session()
+
+        assert sorted(killed) == [1234, 1400]
+
+    def test_subcommand_kills_descendants_that_moved_to_their_own_process_group(self, monkeypatch):
+        """Task runners call setpgid(0, 0); they must die with their component all the same."""
+        real_popen = subprocess.Popen
+        spawned: list[subprocess.Popen[bytes]] = []
+        orphan_pids: list[int] = []
+        grandchild = "import os, time; os.setpgid(0, 0); time.sleep(300)"
+        # Exit only once the grandchild is in its own process group, then report its PID.
+        script = (
+            "import os, subprocess, sys, time; "
+            f"c = subprocess.Popen([sys.executable, '-c', {grandchild!r}]); "
+            "exec('while os.getpgid(c.pid) != c.pid: time.sleep(0.01)'); "
+            "print(c.pid, flush=True); sys.exit(3)"
+        )
+
+        def popen(_args: list[str], **kwargs) -> subprocess.Popen[bytes]:
+            process = real_popen([sys.executable, "-c", script], **kwargs)
+            spawned.append(process)
+            return process
+
+        class StopOnSecondRun(deque):
+            def append(self, item: tuple[str, bytes]) -> None:
+                super().append(item)
+                if item[1].strip().isdigit():
+                    orphan_pids.append(int(item[1]))
+                    if len(orphan_pids) == 2:
+                        cmd.stop()
+
+        parent = mock.Mock(spec=StandaloneCommand)
+        parent.output_queue = StopOnSecondRun()
+        monkeypatch.setattr("airflow.cli.commands.standalone_command.subprocess.Popen", popen)
+        monkeypatch.setattr(SubCommand, "restart_backoff_initial", 0.01)
+        monkeypatch.setattr(SubCommand, "stop_grace_seconds", 0.5)
+        cmd = SubCommand(parent, "scheduler", ["scheduler"], {})
+
+        cmd.start()
+        cmd.join(timeout=30)
+
+        assert not cmd.is_alive()
+        assert len(spawned) == 2
+        assert len(orphan_pids) == 2
+        for pid in orphan_pids:
+            assert self._wait_until_gone(pid), f"process {pid} in its own process group survived"
+
+    @staticmethod
+    def _component(name: str, *, alive_after_join: bool) -> mock.Mock:
+        command = mock.Mock(spec=SubCommand)
+        command.name = name
+        command.is_alive.return_value = alive_after_join
+        return command
+
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_stop_components_stops_and_waits_for_every_component(self, _):
+        cmd = StandaloneCommand()
+        cmd.subcommands = {
+            "scheduler": self._component("scheduler", alive_after_join=False),
+            "triggerer": self._component("triggerer", alive_after_join=False),
+        }
+
+        cmd.stop_components()
+
+        for command in cmd.subcommands.values():
+            command.stop.assert_called_once_with()
+            command.join.assert_called_once()
+            command.kill.assert_not_called()
+
+    @conf_vars({("core", "killed_task_cleanup_time"): "7"})
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_stop_components_kills_components_still_running_after_the_timeout(self, mock_print_output):
+        cmd = StandaloneCommand()
+        stuck = self._component("scheduler", alive_after_join=True)
+        done = self._component("triggerer", alive_after_join=False)
+        cmd.subcommands = {"scheduler": stuck, "triggerer": done}
+
+        cmd.stop_components()
+
+        stuck.kill.assert_called_once_with()
+        assert stuck.join.call_args_list == [mock.call(pytest.approx(7, abs=1)), mock.call()]
+        done.kill.assert_not_called()
+        mock_print_output.assert_any_call(cmd, "standalone", "Killing scheduler")
+
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_stop_components_kills_components_on_a_second_interrupt(self, _):
+        """Even one reported stopped: an interrupted join() can mark a running thread as stopped."""
+        cmd = StandaloneCommand()
+        stuck = self._component("scheduler", alive_after_join=False)
+        stuck.join.side_effect = [KeyboardInterrupt, None]
+        cmd.subcommands = {"scheduler": stuck}
+
+        cmd.stop_components()
+
+        stuck.kill.assert_called_once_with()
+
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_stop_components_kills_all_components_on_an_interrupt_while_stopping_them(self, _):
+        cmd = StandaloneCommand()
+        interrupted = self._component("scheduler", alive_after_join=False)
+        interrupted.stop.side_effect = KeyboardInterrupt
+        never_stopped = self._component("triggerer", alive_after_join=False)
+        cmd.subcommands = {"scheduler": interrupted, "triggerer": never_stopped}
+
+        cmd.stop_components()
+
+        never_stopped.stop.assert_not_called()
+        interrupted.kill.assert_called_once_with()
+        never_stopped.kill.assert_called_once_with()
+
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_stop_components_does_not_wait_again_on_an_interrupt_after_killing(self, _):
+        cmd = StandaloneCommand()
+        stuck = self._component("scheduler", alive_after_join=True)
+        stuck.join.side_effect = [None, KeyboardInterrupt]
+        cmd.subcommands = {"scheduler": stuck}
+
+        cmd.stop_components()
+
+        stuck.kill.assert_called_once_with()
+
+    @mock.patch.object(
+        StandaloneCommand, "print_output", autospec=True, side_effect=OSError(5, "Input/output error")
+    )
+    def test_stop_components_goes_on_when_output_is_gone(self, _):
+        cmd = StandaloneCommand()
+        command = self._component("scheduler", alive_after_join=False)
+        cmd.subcommands = {"scheduler": command}
+
+        cmd.stop_components()
+
+        command.stop.assert_called_once_with()
+
+    @mock.patch("airflow.cli.commands.standalone_command.SubCommand", autospec=True)
+    @mock.patch.object(StandaloneCommand, "stop_components", autospec=True)
+    @mock.patch.object(StandaloneCommand, "initialize_database", autospec=True)
+    @mock.patch.object(StandaloneCommand, "find_user_info", autospec=True)
+    @mock.patch.object(StandaloneCommand, "calculate_env", autospec=True, return_value={})
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_run_stops_components_when_output_fails(self, _print, _env, _user, _db, mock_stop, _sub):
+        cmd = StandaloneCommand()
+        with mock.patch.object(cmd, "update_output", autospec=True, side_effect=BrokenPipeError):
+            with pytest.raises(BrokenPipeError):
+                cmd.run()
+
+        mock_stop.assert_called_once_with(cmd)
+
+    @mock.patch("airflow.cli.commands.standalone_command.SubCommand", autospec=True)
+    @mock.patch.object(StandaloneCommand, "stop_components", autospec=True)
+    @mock.patch.object(StandaloneCommand, "initialize_database", autospec=True)
+    @mock.patch.object(StandaloneCommand, "find_user_info", autospec=True)
+    @mock.patch.object(StandaloneCommand, "calculate_env", autospec=True, return_value={})
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_run_prints_component_output_logged_while_shutting_down(
+        self, mock_print, _env, _user, _db, mock_stop, _sub
+    ):
+        cmd = StandaloneCommand()
+        mock_stop.side_effect = lambda self: self.output_queue.append(("scheduler", b"Exiting gracefully\n"))
+
+        with mock.patch.object(cmd, "is_ready", autospec=True, side_effect=KeyboardInterrupt):
+            cmd.run()
+
+        mock_print.assert_any_call(cmd, "scheduler", "Exiting gracefully")
+
+    @mock.patch("airflow.cli.commands.standalone_command.SubCommand", autospec=True)
+    @mock.patch.object(StandaloneCommand, "stop_components", autospec=True)
+    @mock.patch.object(StandaloneCommand, "initialize_database", autospec=True)
+    @mock.patch.object(StandaloneCommand, "find_user_info", autospec=True)
+    @mock.patch.object(StandaloneCommand, "calculate_env", autospec=True, return_value={})
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_run_stops_components_on_an_interrupt_while_starting_them(
+        self, _print, _env, _user, _db, mock_stop, mock_sub_command
+    ):
+        mock_sub_command.return_value.start.side_effect = KeyboardInterrupt
+        previous = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGHUP)}
+        cmd = StandaloneCommand()
+
+        cmd.run()
+
+        mock_stop.assert_called_once_with(cmd)
+        assert {signum: signal.getsignal(signum) for signum in previous} == previous
 
     @mock.patch("airflow.cli.commands.standalone_command.ExecutorLoader.import_default_executor_cls")
     @mock.patch("airflow.cli.commands.standalone_command.conf.get")

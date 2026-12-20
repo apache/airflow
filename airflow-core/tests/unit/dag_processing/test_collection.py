@@ -99,6 +99,8 @@ from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.timetables.simple import PartitionedAtRuntime
 from airflow.timetables.trigger import CronTriggerTimetable
 from airflow.triggers.base import BaseEventTrigger
+from airflow.utils.session import create_session
+from airflow.utils.sqlalchemy import is_lock_not_available_error
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -1957,6 +1959,109 @@ class TestUpdateDagParsingResults:
         assert dag_in_bundle_b.bundle_name == "bundle_b"
         assert dag_in_bundle_a.has_import_errors is True
         assert dag_in_bundle_b.has_import_errors is False
+
+    @pytest.mark.usefixtures("clean_db")
+    @mock.patch("airflow.utils.sqlalchemy.USE_ROW_LEVEL_LOCKING", False)
+    @mock.patch("airflow.dag_processing.collection._update_import_errors", autospec=True)
+    def test_import_error_writer_prevents_concurrent_deactivation(self, write_errors):
+        name = "concurrent-deactivation"
+        with create_session(scoped=False) as setup:
+            setup.add(DagBundleModel(name=name))
+
+        def try_deactivation(**_):
+            with create_session(scoped=False) as other:
+                if other.get_bind().dialect.name == "sqlite":
+                    connection = other.connection()
+                    timeout = connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+                    connection.exec_driver_sql("PRAGMA busy_timeout=0")
+                    try:
+                        with pytest.raises(OperationalError, match="locked"):
+                            other.execute(
+                                update(DagBundleModel).where(DagBundleModel.name == name).values(active=False)
+                            )
+                    finally:
+                        connection.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
+                else:
+                    with pytest.raises(OperationalError) as exc:
+                        other.scalar(
+                            select(DagBundleModel.name)
+                            .where(DagBundleModel.name == name)
+                            .with_for_update(nowait=True)
+                        )
+                    assert is_lock_not_available_error(exc.value)
+                other.rollback()
+
+        write_errors.side_effect = try_deactivation
+        with create_session(scoped=False) as writer:
+            update_dag_parsing_results_in_db(
+                bundle_name=name,
+                bundle_version=None,
+                dags=[],
+                import_errors={(name, "dag.py"): "error"},
+                parse_duration=None,
+                warnings=set(),
+                session=writer,
+                atomic=True,
+            )
+        write_errors.assert_called_once()
+
+    @pytest.mark.usefixtures("clean_db")
+    @mock.patch.object(ParseImportError, "full_file_path", autospec=True)
+    def test_bundle_lookup_for_listener_cannot_release_lock_between_error_writes(self, full_path):
+        name = "listener-deactivation"
+        with create_session() as setup:
+            setup.add(DagBundleModel(name=name))
+
+        def resolve_path(error):
+            if error.filename == "first.py":
+                # A provider resolving a Connection can commit and close the scoped session.
+                with create_session():
+                    pass
+                with create_session(scoped=False) as other:
+                    other.execute(
+                        update(DagBundleModel).where(DagBundleModel.name == name).values(active=False)
+                    )
+                    other.execute(delete(ParseImportError).where(ParseImportError.bundle_name == name))
+            return f"/bundle/{error.filename}"
+
+        full_path.side_effect = resolve_path
+        with create_session() as writer:
+            update_dag_parsing_results_in_db(
+                bundle_name=name,
+                bundle_version=None,
+                dags=[],
+                warnings=set(),
+                import_errors={(name, "first.py"): "first", (name, "second.py"): "second"},
+                parse_duration=None,
+                session=writer,
+                atomic=True,
+            )
+        assert full_path.call_count == 2
+        with create_session() as verify:
+            assert not verify.scalar(select(DagBundleModel.active).where(DagBundleModel.name == name))
+            assert not verify.scalar(select(ParseImportError.id).where(ParseImportError.bundle_name == name))
+
+    @pytest.mark.parametrize(("active", "expected_files"), [(False, []), (None, ["abc.py"])])
+    def test_only_explicitly_inactive_bundles_suppress_import_errors(self, session, active, expected_files):
+        name = "nullable-activity"
+        session.execute(DagBundleModel.__table__.insert().values(name=name, active=active))
+
+        update_dag_parsing_results_in_db(
+            bundle_name=name,
+            bundle_version=None,
+            dags=[],
+            import_errors={(name, "abc.py"): "error"},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+            resolve_bundle_paths=False,
+            files_parsed={(name, "abc.py")},
+        )
+
+        files = session.scalars(
+            select(ParseImportError.filename).where(ParseImportError.bundle_name == name)
+        ).all()
+        assert files == expected_files
 
     @pytest.mark.need_serialized_dag(False)
     @pytest.mark.parametrize(

@@ -18,14 +18,17 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import logging
 import tempfile
 import threading
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import call, patch
 
 import pytest
+import structlog
 import time_machine
 
 from airflow._shared.timezones import timezone as tz
@@ -36,6 +39,7 @@ from airflow.dag_processing.bundles.base import (
     BundleVersionLock,
     get_bundle_storage_root_path,
 )
+from airflow.dag_processing.bundles.local import LocalDagBundle
 
 from tests_common.test_utils.config import conf_vars
 
@@ -311,6 +315,41 @@ class TestBundleUsageTrackingManager:
                 bundle_folders = list(b.versions_dir.iterdir())
                 assert len(bundle_folders) == expected_remaining
 
+    @patch.object(LocalDagBundle, "supports_versioning", True)
+    @patch.object(BundleUsageTrackingManager, "remove_stale_bundle_versions_for_bundle", autospec=True)
+    def test_repeated_cleanup_includes_reloaded_bundles(self, mock_remove, tmp_path):
+        config_file = tmp_path / "bundles.json"
+
+        def write_bundles(*names):
+            config_file.write_text(
+                json.dumps(
+                    [
+                        {
+                            "name": name,
+                            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                            "kwargs": {"path": str(tmp_path)},
+                        }
+                        for name in names
+                    ]
+                )
+            )
+
+        write_bundles("a")
+        with conf_vars(
+            {
+                ("core", "load_examples"): "False",
+                ("dag_processor", "dag_bundle_config_list"): None,
+                ("dag_processor", "dag_bundle_config_list_cmd"): f"cat {config_file}",
+                ("dag_processor", "bundle_refresh_check_interval"): "0",
+            }
+        ):
+            manager = BundleUsageTrackingManager()
+            manager.remove_stale_bundle_versions()
+            write_bundles("a", "b")
+            manager.remove_stale_bundle_versions()
+
+        assert [c.kwargs["bundle_name"] for c in mock_remove.call_args_list] == ["a", "a", "b"]
+
 
 class TestBundleVersion:
     def test_bundle_version_with_version_only(self):
@@ -351,3 +390,65 @@ def test_version_data_defaults_to_none():
     """Test that version_data defaults to None when not provided."""
     bundle = BasicBundle(name="test")
     assert bundle.version_data is None
+
+
+class BundleWithContext(BaseDagBundle):
+    @property
+    def path(self) -> Path:
+        return Path("/tmp")
+
+    def get_current_version(self) -> str | None: ...
+
+    def refresh(self) -> None: ...
+
+    def _get_log_context(self) -> dict[str, Any]:
+        return {"custom_key": "custom_value"}
+
+
+def test_log_is_lazy_and_cached():
+    """_log is only created on first access and the same object is returned on repeated access."""
+    with patch("airflow.dag_processing.bundles.base.structlog.get_logger", autospec=True) as get_logger:
+        bundle = BasicBundle(name="lazy-test")
+        get_logger.assert_not_called()
+        first = bundle._log
+        assert bundle._log is first
+    get_logger.assert_called_once_with(BasicBundle.__module__)
+
+
+def test_log_includes_bundle_name_and_version():
+    """_log is bound with bundle_name and version."""
+    bundle = BasicBundle(name="ctx-bundle", version="v1.2.3")
+    with structlog.testing.capture_logs() as cap:
+        bundle._log.info("test event")
+    assert cap[0]["bundle_name"] == "ctx-bundle"
+    assert cap[0]["version"] == "v1.2.3"
+
+
+def test_log_includes_subclass_context():
+    """Keys returned by _get_log_context() are merged into the bound logger."""
+    bundle = BundleWithContext(name="ctx-bundle", version="v2")
+    with structlog.testing.capture_logs() as cap:
+        bundle._log.info("test event")
+    assert cap[0]["custom_key"] == "custom_value"
+
+
+def test_log_setter_allows_direct_assignment():
+    """Assigning self._log directly (as legacy providers do) must not raise AttributeError."""
+    bundle = BasicBundle(name="setter-test")
+    custom_logger = structlog.get_logger("custom").bind(bundle_name="setter-test")
+    bundle._log = custom_logger
+    assert bundle._log is custom_logger
+
+
+def test_log_assigned_before_base_constructor_is_kept():
+    """A logger a subclass assigns before calling the base constructor is not replaced by the lazy one."""
+
+    class EarlyLogBundle(BasicBundle):
+        def __init__(self, **kwargs) -> None:
+            self._log = structlog.get_logger("custom").bind(custom_key="custom_value")
+            super().__init__(**kwargs)
+
+    bundle = EarlyLogBundle(name="early-log")
+    with structlog.testing.capture_logs() as cap:
+        bundle._log.info("test event")
+    assert cap[0]["custom_key"] == "custom_value"
