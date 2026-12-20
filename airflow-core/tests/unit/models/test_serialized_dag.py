@@ -50,6 +50,7 @@ from airflow.sdk.definitions.deadline import (
 )
 from airflow.serialization.dag_dependency import DagDependency
 from airflow.serialization.definitions.dag import SerializedDAG
+from airflow.serialization.definitions.deadline import DeadlineAlertFields
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 from airflow.settings import json
 from airflow.utils.hashlib_wrapper import md5
@@ -1136,7 +1137,7 @@ class TestSerializedDagModel:
         SDM.write_dag(LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session)
         session.commit()
 
-        new_serdag = session.scalar(select(SDM).where(SDM.dag_id == dag_id).order_by(SDM.created_at.desc()))
+        new_serdag = SDM.get(dag_id, session=session)
         new_alert = session.scalar(select(DAM).where(DAM.serialized_dag_id == new_serdag.id))
 
         # A new serdag holds a new alert with the new multiplier; the original alert is unchanged.
@@ -1147,6 +1148,50 @@ class TestSerializedDagModel:
         session.refresh(orig_alert)
         assert orig_alert.serialized_dag_id == orig_serdag.id
         assert orig_alert.reference == orig_reference
+
+    @pytest.mark.parametrize(
+        "stored_multiplier", [None, 1.0], ids=["multiplier-omitted", "multiplier-stored"]
+    )
+    def test_custom_reference_does_not_reuse_builtin_alert(
+        self, testing_dag_bundle, session, stored_multiplier
+    ):
+        """A custom reference with a built-in's name and settings must not reuse the built-in's alert."""
+        dag_id = "test_custom_reference_reuse"
+        dag = DAG(
+            dag_id=dag_id,
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.AVERAGE_RUNTIME(),
+                interval=timedelta(minutes=5),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            ),
+        )
+        EmptyOperator(task_id="task1", dag=dag)
+        sync_dag_to_db(dag, session=session)
+        session.commit()
+        serdag = SDM.get(dag_id, session=session)
+        alert = session.scalar(select(DAM).where(DAM.serialized_dag_id == serdag.id))
+        if stored_multiplier is not None:
+            alert.reference = {**alert.reference, "multiplier": stored_multiplier}
+            session.flush()
+
+        builtin_reference = {key: value for key, value in alert.reference.items() if key != "multiplier"}
+        builtin_data = {
+            DeadlineAlertFields.REFERENCE: builtin_reference,
+            DeadlineAlertFields.INTERVAL: alert.interval,
+            DeadlineAlertFields.CALLBACK: alert.callback_def,
+            DeadlineAlertFields.NAME: alert.name,
+        }
+        custom_data = {
+            **builtin_data,
+            DeadlineAlertFields.REFERENCE: {
+                **builtin_reference,
+                "__class_path": "my_plugin.AverageRuntimeDeadline",
+            },
+        }
+
+        # The built-in reference with the same settings reuses the alert; the custom one does not.
+        assert SDM._try_reuse_deadline_uuids([str(alert.id)], [builtin_data], session=session) is not None
+        assert SDM._try_reuse_deadline_uuids([str(alert.id)], [custom_data], session=session) is None
 
     def test_deadline_name_change_updates_db_and_returns_true(self, testing_dag_bundle, session):
         """Name-only deadline change: UUID reused, DB row updated, write_dag returns True."""

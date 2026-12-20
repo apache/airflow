@@ -143,7 +143,7 @@ Airflow provides several built-in reference points that you can use with Deadlin
         # Strict: require exactly 15 runs to calculate
         DeadlineReference.AVERAGE_RUNTIME(max_runs=15, min_runs=15)
 
-        # Scale the average: 1.5 times the average runtime of the last 20 successful runs
+        # Scale the average: 1.5 times the average runtime of up to 20 recent successful runs
         DeadlineReference.AVERAGE_RUNTIME(max_runs=20, min_runs=5, multiplier=1.5)
 
 Here's an example using average runtime:

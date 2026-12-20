@@ -704,7 +704,7 @@ class TestCalculatedDeadlineReferences:
             )
 
         expected = DEFAULT_DATE + timedelta(seconds=4200 * multiplier) + interval
-        assert result.replace(microsecond=0) == expected.replace(microsecond=0)
+        assert abs(result - expected) < timedelta(seconds=1)
 
     def test_average_runtime_excludes_non_successful_runs(self, session, dag_maker):
         """Only SUCCESSFUL runs contribute to the average; FAILED runs must be ignored.

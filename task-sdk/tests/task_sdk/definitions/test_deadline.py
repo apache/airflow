@@ -171,6 +171,21 @@ class TestDeadlineAlert:
         assert first != second
         assert len({first, second}) == 2
 
+    def test_alert_stays_in_set_after_reference_settings_change(self):
+        alert = DeadlineAlert(
+            reference=DeadlineReference.AVERAGE_RUNTIME(max_runs=10),
+            interval=timedelta(hours=1),
+            callback=TEST_DEADLINE_CALLBACK,
+        )
+        alerts = {alert}
+
+        alert.reference.max_runs = 20
+        alert.reference.multiplier = 1.5
+
+        assert alert in alerts
+        alerts.remove(alert)
+        assert not alerts
+
     @pytest.mark.parametrize(
         ("test_callback", "expected_name", "expected_pass"),
         [
@@ -385,6 +400,7 @@ class TestAverageRuntimeMultiplier:
             pytest.param(-1.5, id="negative"),
             pytest.param(float("nan"), id="nan"),
             pytest.param(float("inf"), id="inf"),
+            pytest.param(10**400, id="int-too-large-for-float"),
         ],
     )
     def test_invalid_multiplier_value(self, multiplier):

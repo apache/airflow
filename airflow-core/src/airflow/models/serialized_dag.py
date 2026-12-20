@@ -511,6 +511,9 @@ class SerializedDagModel(Base):
             # upgrade alone must be refreshed in place to preserve deadlines of running Dag runs.
             stored_reference = existing.reference
             new_reference = deadline_data[DeadlineAlertFields.REFERENCE]
+            # A custom reference can share its name with a built-in one, so its class path must match too.
+            if new_reference.get("__class_path") != stored_reference.get("__class_path"):
+                return False
             if "__class_path" not in stored_reference and (
                 defaults := existing.reference_class.omitted_defaults
             ):

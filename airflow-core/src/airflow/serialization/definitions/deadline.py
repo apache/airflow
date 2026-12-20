@@ -205,11 +205,15 @@ class SerializedReferenceModels:
             # bool is a subclass of int, but ``multiplier=True`` is almost certainly a mistake.
             if isinstance(self.multiplier, bool) or not isinstance(self.multiplier, (int, float)):
                 raise TypeError(f"multiplier must be a number, not {type(self.multiplier).__name__}")
-            if not math.isfinite(self.multiplier) or self.multiplier <= 0:
+            try:
+                multiplier = float(self.multiplier)
+            except OverflowError:  # An int too large for a float.
+                multiplier = math.inf
+            if not math.isfinite(multiplier) or multiplier <= 0:
                 raise ValueError(
                     f"multiplier must be a finite number greater than 0, got {self.multiplier!r}"
                 )
-            self.multiplier = float(self.multiplier)
+            self.multiplier = multiplier
 
         @provide_session
         def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:

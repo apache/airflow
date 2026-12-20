@@ -145,6 +145,7 @@ class TestAverageRuntimeMultiplierSerialization:
             pytest.param(-2.0, ValueError, id="negative"),
             pytest.param(float("nan"), ValueError, id="nan"),
             pytest.param(float("inf"), ValueError, id="inf"),
+            pytest.param(10**400, ValueError, id="int-too-large-for-float"),
             pytest.param("2", TypeError, id="str"),
             pytest.param(True, TypeError, id="bool"),
         ],

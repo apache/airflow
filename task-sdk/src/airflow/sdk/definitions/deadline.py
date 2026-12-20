@@ -140,9 +140,13 @@ def _validate_average_runtime_multiplier(multiplier: Any) -> float:
     # bool is a subclass of int, but ``multiplier=True`` is almost certainly a mistake.
     if isinstance(multiplier, bool) or not isinstance(multiplier, (int, float)):
         raise TypeError(f"multiplier must be a number, not {type(multiplier).__name__}")
-    if not math.isfinite(multiplier) or multiplier <= 0:
+    try:
+        value = float(multiplier)
+    except OverflowError:  # An int too large for a float.
+        value = math.inf
+    if not math.isfinite(value) or value <= 0:
         raise ValueError(f"multiplier must be a finite number greater than 0, got {multiplier!r}")
-    return float(multiplier)
+    return value
 
 
 @dataclass
@@ -150,8 +154,8 @@ class AverageRuntimeDeadline(BaseDeadlineReference):
     """
     A deadline that calculates the average runtime from past Dag runs.
 
-    The average is scaled by ``multiplier`` before it is used, so ``multiplier=1.5`` sets the
-    deadline at one and a half times the average runtime.
+    The average is scaled by ``multiplier`` before the alert's ``interval`` is added, so
+    ``multiplier=1.5`` sets the deadline at one and a half times the average runtime plus the interval.
     """
 
     DEFAULT_LIMIT = 10
@@ -277,10 +281,11 @@ class DeadlineAlert:
         )
 
     def __hash__(self) -> int:
+        # Reference settings are compared in __eq__ but left out of the hash, because they can be
+        # changed after the alert is put in a set or used as a dict key.
         return hash(
             (
                 type(self.reference).__name__,
-                self._get_reference_settings(),
                 self.interval,
                 self.callback,
             )
