@@ -30,6 +30,27 @@ from airflow.sdk.providers_manager_runtime import ProvidersManagerTaskRuntime
 
 log = logging.getLogger(__name__)
 
+PORT_MIN = 0
+PORT_MAX = 65535
+
+
+def _coerce_and_validate_port(port: int | str | None) -> int | None:
+    """Coerce ``port`` to an int (if given as a string) and validate it is a valid TCP/UDP port."""
+    if port is None or port == "":
+        return None
+    if isinstance(port, str):
+        try:
+            port = int(port)
+        except ValueError:
+            raise ValueError(f"Expected integer value for `port`, but got {port!r} instead.") from None
+    if type(port) is not int:
+        raise ValueError(f"Expected integer value for `port`, but got {port!r} instead.")
+    if not PORT_MIN <= port <= PORT_MAX:
+        raise ValueError(
+            f"Expected value for `port` in the range {PORT_MIN}-{PORT_MAX}, but got {port!r} instead."
+        )
+    return port
+
 
 def _parse_netloc_to_hostname(uri_parts):
     """
@@ -118,7 +139,7 @@ class Connection:
     schema: str | None = None
     login: str | None = None
     password: str | None = None
-    port: int | None = None
+    port: int | None = attrs.field(default=None, converter=_coerce_and_validate_port)
     extra: str | None = None
 
     EXTRA_KEY = "__extra__"
@@ -425,12 +446,6 @@ class Connection:
         conn_type = kwargs.pop("conn_type", None)
         if conn_type:
             kwargs["conn_type"] = cls._normalize_conn_type(conn_type)
-        port = kwargs.pop("port", None)
-        if port:
-            try:
-                kwargs["port"] = int(port)
-            except ValueError:
-                raise ValueError(f"Expected integer value for `port`, but got {port!r} instead.")
         return cls(conn_id=conn_id, **kwargs)
 
     def as_json(self) -> str:

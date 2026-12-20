@@ -383,6 +383,16 @@ class TestPostConnection(TestConnectionEndpoint):
             ]
         }
 
+    @pytest.mark.parametrize("port", [-1, 65536, 99999999])
+    def test_post_should_respond_422_for_out_of_range_port(self, test_client, port):
+        response = test_client.post(
+            "/connections",
+            json={"connection_id": TEST_CONN_ID, "conn_type": TEST_CONN_TYPE, "port": port},
+        )
+        assert response.status_code == 422
+        detail = response.json()["detail"][0]
+        assert detail["loc"] == ["body", "port"]
+
     @pytest.mark.parametrize(
         "body",
         [

@@ -549,3 +549,37 @@ class TestConnectionFromUri:
             original_extra = json.loads(conn_from_original.extra)
             roundtrip_extra = json.loads(conn_from_roundtrip.extra)
             assert original_extra == roundtrip_extra
+
+
+class TestConnectionPortValidation:
+    @pytest.mark.parametrize("port", [0, 1, 5432, 65535])
+    def test_valid_port_accepted(self, port):
+        conn = Connection(conn_id="test_conn", conn_type="postgres", port=port)
+        assert conn.port == port
+
+    def test_string_port_is_coerced_to_int(self):
+        conn = Connection(conn_id="test_conn", conn_type="postgres", port="5432")
+        assert conn.port == 5432
+
+    def test_none_port_is_kept(self):
+        conn = Connection(conn_id="test_conn", conn_type="postgres")
+        assert conn.port is None
+
+    @pytest.mark.parametrize("port", [-1, 65536, 99999999])
+    def test_out_of_range_port_rejected(self, port):
+        with pytest.raises(ValueError, match="in the range 0-65535"):
+            Connection(conn_id="test_conn", conn_type="postgres", port=port)
+
+    def test_non_integer_port_rejected(self):
+        with pytest.raises(ValueError, match="Expected integer value for `port`"):
+            Connection(conn_id="test_conn", conn_type="postgres", port="not-a-port")
+
+    def test_out_of_range_port_rejected_via_from_json(self):
+        json_data = json.dumps({"conn_type": "postgres", "port": 70000})
+        with pytest.raises(ValueError, match="in the range 0-65535"):
+            Connection.from_json(json_data, conn_id="test_conn")
+
+    def test_out_of_range_port_rejected_via_from_uri(self):
+        # urlsplit itself rejects the out-of-range port before Connection ever sees it.
+        with pytest.raises(ValueError, match="Port out of range"):
+            Connection.from_uri("postgres://user:pass@host:70000/db", conn_id="test_conn")

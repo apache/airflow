@@ -1,0 +1,1 @@
+The connection ``port`` field now rejects values outside the valid TCP/UDP port range (0-65535) when a connection is created through the Task SDK connection definition or the public REST API, matching the validation already enforced by the core connection model.
