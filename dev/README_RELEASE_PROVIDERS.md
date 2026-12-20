@@ -1176,10 +1176,11 @@ re-cut as 2026-12-20 after its PyPI publish run failed on a workflow bug. Merge 
   number; one whose previous candidate was never uploaded keeps it. Check PyPI and the existing
   `providers-<provider-id>/<version>rcN` tags
   (`git ls-remote --tags ${APACHE_REMOTE} 'refs/tags/providers-*rc*'`), and pass the suffix
-  explicitly: breeze only moves past an `rcN` whose tag exists locally. If the wave's providers are
-  at different candidate numbers, publish each group with its own suffix.
+  explicitly: breeze only moves past an `rcN` whose tag exists locally. The trusted publish workflow
+  needs no grouping: its `rc_suffix` is the number to start from, and each provider whose tag for
+  that number exists moves to the next one, so a single run publishes the wave at mixed numbers.
 * Push the new RC tags at `${WAVE_SHA}`, republish the staging docs, and generate the testing issue
-  for the new date.
+  for the new date once the publish has finished.
 
 Once the vote email is out, do not do this: cancel the vote and run a new wave, or remove the
 provider from it. When you cancel, remove the cancelled wave's staged files as above, and keep its
