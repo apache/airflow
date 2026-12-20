@@ -46,6 +46,11 @@ Changelog
   Pass ``durable=False`` to keep the old behaviour. Durable execution needs Airflow 3.3 or later and
   does not apply to ``deferrable=True``.
 
+.. note::
+  ``DynamoDBValueSensorTrigger`` can no longer be used in an ``AssetWatcher``. It stops after the first
+  match, so as a watcher it was recreated and kept emitting asset events while the attribute matched.
+  A Dag that uses it in an ``AssetWatcher`` now fails to load.
+
 Features
 ~~~~~~~~
 
@@ -63,6 +68,7 @@ Features
 Bug Fixes
 ~~~~~~~~~
 
+* ``Prevent 'DynamoDBValueSensorTrigger' from being used as an asset watcher (#79314)``
 * ``Fix task state lookup for mapped tasks in the EMR Serverless trigger (#77498)``
 * ``Forward log_events_on_startup to GKE and EKS deferrable triggers (#75479)``
 * ``Fix 'S3VectorsCreateVectorBucketOperator' failing when the bucket exists (#79153)``
@@ -93,6 +99,7 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-18 (#79320)``
    * ``Create the Azure container in the azure_blob_to_s3 system test (#78939)``
    * ``Fix S3 to FTP and SFTP system tests missing their source object (#78718)``
    * ``Fix invalid resource names in the azure_blob_to_s3 system test (#77748)``
