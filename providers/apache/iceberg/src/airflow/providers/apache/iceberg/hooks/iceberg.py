@@ -18,24 +18,19 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Collection
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
 
-import pyarrow as pa
-import pyarrow.compute as pc
-import pyarrow.dataset as ds
 import requests
 from pyiceberg.catalog import load_catalog
 from pyiceberg.expressions import AlwaysTrue, BooleanExpression
 from pyiceberg.expressions.parser import parse as parse_expression
-from pyiceberg.expressions.visitors import bind
-from pyiceberg.io.pyarrow import expression_to_pyarrow
-from pyiceberg.table import DOWNCAST_NS_TIMESTAMP_TO_US_ON_WRITE
-from pyiceberg.utils.config import Config
 
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, BaseHook
 
 if TYPE_CHECKING:
+    import pyarrow as pa
     from pyiceberg.catalog import Catalog
     from pyiceberg.table import Table
 
@@ -56,6 +51,11 @@ _AWS_CREDENTIAL_KEYS = frozenset(
 # Snapshot summary key holding a value unique to each write, so the snapshot a write created can be
 # found even when other writers commit to the same table at the same time.
 WRITE_ID_PROPERTY = "airflow.write_id"
+
+# Writing needs pyarrow and a pyiceberg recent enough to retry conflicting commits itself. They come
+# with the ``write`` extra, so that catalog-only users can stay on older pyiceberg versions.
+WRITE_EXTRA_INSTALL = "pip install 'apache-airflow-providers-apache-iceberg[write]'"
+_MIN_WRITE_PYICEBERG_VERSION = "0.12.0"
 
 # A timestamp string that ends in a zone offset, such as ``2026-11-30 10:00:00+02:00`` or ``...Z``.
 _TIMESTAMP_WITH_OFFSET = r"\d:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}(?::?\d{2})?)$"
@@ -348,8 +348,11 @@ class IcebergHook(BaseHook):
         and then appends all of ``data``, so a row outside the filter would be appended again
         on every rerun.
 
-        ``upsert`` updates whole rows, so ``data`` must have every top-level column of the table;
-        a column missing from the source would otherwise be set to null on every matched row.
+        ``upsert`` updates whole rows, so ``data`` must have every column of the table, including
+        every field of a struct; one missing from the source would otherwise be set to null on
+        every matched row.
+
+        Writing needs the ``write`` extra.
 
         ``dynamic_partition_overwrite`` needs a table partitioned only by identity transforms.
 
@@ -382,10 +385,11 @@ class IcebergHook(BaseHook):
             raise ValueError("overwrite_filter is only supported with mode='overwrite'.")
         if upsert_keys is not None and mode != "upsert":
             raise ValueError("upsert_keys is only supported with mode='upsert'.")
+        require_write_dependencies()
 
         table = self.load_table(table_name)
         if mode == "upsert":
-            missing = [field.name for field in table.schema().fields if field.name not in data.column_names]
+            missing = missing_column_paths(table.schema().as_arrow(), column_paths(data.schema))
             if missing:
                 raise ValueError(
                     f"upsert replaces whole rows, but the data is missing column(s) of {table_name}: "
@@ -436,6 +440,7 @@ class IcebergHook(BaseHook):
             because no rows matched.
         """
         expression = self.parse_filter(delete_filter, purpose="delete")
+        require_write_dependencies()
         table = self.load_table(table_name)
         write_id = uuid.uuid4().hex
         properties = {**(snapshot_properties or {}), WRITE_ID_PROPERTY: write_id}
@@ -447,15 +452,20 @@ class IcebergHook(BaseHook):
         """
         Return ``data`` with exactly the table's columns, in order, cast to the table schema.
 
-        Optional top-level columns missing from ``data`` are filled with nulls; nested fields
-        must already match. Columns that are not in the table are dropped and logged as a
-        warning, since they are usually a typo. String columns are parsed into ``date``,
+        Optional columns missing from ``data`` are filled with nulls, including fields of a
+        struct. Columns that are not in the table are dropped and logged as a warning, since
+        they are usually a typo. String columns are parsed into ``date``,
         ``time``, ``timestamptz`` (a value without an offset is taken as UTC), ``uuid`` and
         ``fixed`` columns. Nanosecond timestamps are truncated to microseconds only when
         pyiceberg's ``downcast-ns-timestamp-to-us-on-write`` setting is on, as pyiceberg does.
 
-        :raises ValueError: If a required column is missing or has nulls.
+        :raises ValueError: If a required column or struct field is missing or has nulls.
         """
+        import pyarrow as pa
+        from pyiceberg.table import DOWNCAST_NS_TIMESTAMP_TO_US_ON_WRITE
+        from pyiceberg.utils.config import Config
+
+        require_write_dependencies()
         target = table.schema().as_arrow()
         table_name = ".".join(table.name())
         present = set(data.column_names)
@@ -471,7 +481,9 @@ class IcebergHook(BaseHook):
             if field.name not in present:
                 columns.append(pa.nulls(data.num_rows, type=field.type))
                 continue
-            column = _cast_column(data.column(field.name), field.type, downcast_ns=downcast_ns)
+            column = _cast_column(
+                data.column(field.name), field.type, downcast_ns=downcast_ns, path=field.name
+            )
             # Casting to a non-nullable field does not check the values, so check them here.
             if not field.nullable and column.null_count:
                 raise ValueError(
@@ -495,6 +507,10 @@ class IcebergHook(BaseHook):
     @staticmethod
     def _check_rows_match_filter(data: pa.Table, expression: BooleanExpression, table: Table) -> None:
         """Raise if a row of ``data`` falls outside the overwrite filter."""
+        import pyarrow.dataset as ds
+        from pyiceberg.expressions.visitors import bind
+        from pyiceberg.io.pyarrow import expression_to_pyarrow
+
         schema = table.schema()
         pyarrow_filter = expression_to_pyarrow(bind(schema, expression, case_sensitive=True), schema)
         outside = data.num_rows - ds.dataset(data).count_rows(filter=pyarrow_filter)
@@ -520,30 +536,138 @@ class IcebergHook(BaseHook):
         ).snapshot_id
 
 
+def require_write_dependencies() -> None:
+    """Raise if the ``write`` extra is not installed, with the command that installs it."""
+    import pyiceberg
+    from packaging.version import Version
+
+    if Version(pyiceberg.__version__) < Version(_MIN_WRITE_PYICEBERG_VERSION):
+        raise AirflowOptionalProviderFeatureException(
+            f"Writing to Iceberg tables needs pyiceberg {_MIN_WRITE_PYICEBERG_VERSION} or later, "
+            f"but {pyiceberg.__version__} is installed. Install the write extra: {WRITE_EXTRA_INSTALL}"
+        )
+    try:
+        import pyarrow  # noqa: F401
+    except ImportError as e:
+        raise AirflowOptionalProviderFeatureException(
+            f"Writing to Iceberg tables needs pyarrow. Install the write extra: {WRITE_EXTRA_INSTALL}"
+        ) from e
+
+
+def column_paths(schema: pa.Schema) -> list[str]:
+    """
+    Return the dotted path of every column and struct field in ``schema``, parents first.
+
+    Fields of a struct inside a list are named through the list, so ``addresses.city`` is the
+    ``city`` field of each struct in the ``addresses`` list.
+    """
+    import pyarrow as pa
+
+    def walk(fields, prefix: str) -> list[str]:
+        paths = []
+        for field in fields:
+            path = f"{prefix}{field.name}"
+            paths.append(path)
+            field_type = field.type
+            while pa.types.is_list(field_type) or pa.types.is_large_list(field_type):
+                field_type = field_type.value_type
+            if pa.types.is_struct(field_type):
+                paths.extend(walk(field_type, f"{path}."))
+        return paths
+
+    return walk(schema, "")
+
+
+def missing_column_paths(
+    target: pa.Schema, supplied: Collection[str], provided_columns: Collection[str] = ()
+) -> list[str]:
+    """
+    Return the columns and struct fields of ``target`` that are not in ``supplied``.
+
+    Only the outermost missing path is listed, and columns in ``provided_columns`` count as
+    supplied with all their fields.
+    """
+    missing: list[str] = []
+    for path in column_paths(target):
+        if path in supplied or path.split(".")[0] in provided_columns:
+            continue
+        if any(path.startswith(f"{parent}.") for parent in missing):
+            continue
+        missing.append(path)
+    return missing
+
+
 def _cast_column(
-    column: pa.ChunkedArray, target: pa.DataType, *, downcast_ns: bool
-) -> pa.Array | pa.ChunkedArray:
-    """Cast one column to ``target``, including the string conversions pyarrow's cast lacks."""
-    source = column.type
-    if source == target:
+    column: pa.ChunkedArray, target: pa.DataType, *, downcast_ns: bool, path: str
+) -> pa.ChunkedArray:
+    """Cast one column to ``target``, including the conversions pyarrow's cast lacks."""
+    import pyarrow as pa
+
+    if column.type == target:
         return column
+    return pa.chunked_array(
+        [_cast_array(chunk, target, downcast_ns=downcast_ns, path=path) for chunk in column.chunks],
+        type=target,
+    )
+
+
+def _cast_array(array: pa.Array, target: pa.DataType, *, downcast_ns: bool, path: str) -> pa.Array:
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    source = array.type
+    if source == target:
+        return array
+    if pa.types.is_struct(source) and pa.types.is_struct(target):
+        # pyarrow before 19 cannot cast a struct that lacks a field, so build it field by field.
+        # flatten() also nulls the fields of null structs, which may hold placeholder values.
+        source_children = array.flatten()
+        children = []
+        for field in target:
+            field_path = f"{path}.{field.name}"
+            if source.get_field_index(field.name) == -1:
+                if not field.nullable:
+                    raise ValueError(f"Data is missing required field {field_path}.")
+                children.append(pa.nulls(len(array), type=field.type))
+                continue
+            child = _cast_array(
+                source_children[source.get_field_index(field.name)],
+                field.type,
+                downcast_ns=downcast_ns,
+                path=field_path,
+            )
+            if not field.nullable:
+                nulls = pc.sum(pc.and_(child.is_null(), array.is_valid())).as_py() or 0
+                if nulls:
+                    raise ValueError(f"Required field {field_path} has {nulls} null value(s).")
+            children.append(child)
+        return pa.StructArray.from_arrays(children, fields=list(target), mask=array.is_null())
+    if _is_list(source) and _is_list(target):
+        values = _cast_array(array.values, target.value_type, downcast_ns=downcast_ns, path=path)
+        if pa.types.is_large_list(target):
+            return pa.LargeListArray.from_arrays(
+                array.offsets.cast(pa.int64()), values, type=target, mask=array.is_null()
+            )
+        return pa.ListArray.from_arrays(
+            array.offsets.cast(pa.int32()), values, type=target, mask=array.is_null()
+        )
     if pa.types.is_string(source) or pa.types.is_large_string(source):
         if pa.types.is_time(target):
             # pyarrow cannot cast a string to a time, but can cast a timestamp to one.
-            day = pc.binary_join_element_wise("1970-01-01 ", column, "")
+            day = pc.binary_join_element_wise("1970-01-01 ", array, "")
             return day.cast(pa.timestamp(target.unit)).cast(target)
         if isinstance(target, pa.BaseExtensionType) and target.extension_name == "arrow.uuid":
             storage = pa.array(
-                [None if value is None else uuid.UUID(value).bytes for value in column.to_pylist()],
+                [None if value is None else uuid.UUID(value).bytes for value in array.to_pylist()],
                 type=target.storage_type,
             )
             return pa.ExtensionArray.from_storage(target, storage)
         if pa.types.is_timestamp(target) and target.tz is not None:
             # pyarrow needs an offset in every value for a zoned timestamp; take naive values as UTC.
-            has_offset = pc.match_substring_regex(column, _TIMESTAMP_WITH_OFFSET)
+            has_offset = pc.match_substring_regex(array, _TIMESTAMP_WITH_OFFSET)
             no_value = pa.scalar(None, type=source)
-            with_offset = pc.if_else(has_offset, column, no_value).cast(target)
-            naive = pc.if_else(has_offset, no_value, column).cast(pa.timestamp(target.unit)).cast(target)
+            with_offset = pc.if_else(has_offset, array, no_value).cast(target)
+            naive = pc.if_else(has_offset, no_value, array).cast(pa.timestamp(target.unit)).cast(target)
             return pc.coalesce(with_offset, naive)
     if (
         downcast_ns
@@ -552,5 +676,11 @@ def _cast_column(
         and source.unit == "ns"
         and target.unit == "us"
     ):
-        return column.cast(target, safe=False)
-    return column.cast(target)
+        return array.cast(target, safe=False)
+    return array.cast(target)
+
+
+def _is_list(arrow_type: pa.DataType) -> bool:
+    import pyarrow as pa
+
+    return pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type)
