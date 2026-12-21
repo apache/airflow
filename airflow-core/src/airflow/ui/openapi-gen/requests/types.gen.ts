@@ -225,6 +225,13 @@ export type AssetStateStoreResponse = {
 export type AssetStateStoreWriterKind = 'task' | 'watcher' | 'api';
 
 /**
+ * Payload for pausing or resuming an asset watcher.
+ */
+export type AssetWatcherPatchBody = {
+    is_paused: boolean;
+};
+
+/**
  * Asset watcher serializer for responses.
  */
 export type AssetWatcherResponse = {
@@ -238,6 +245,7 @@ export type AssetWatcherResponse = {
      * Status of the watcher's trigger, as in `GET /triggers`.
      */
     status: TriggerStatus;
+    is_paused: boolean;
 };
 
 /**
@@ -2757,6 +2765,7 @@ export type TriggerAssetWatcherReferenceResponse = {
     asset_name: string;
     asset_uri: string;
     watcher_name: string;
+    is_paused: boolean;
     /**
      * The Dags scheduled on the asset (directly or by an asset name or URI reference), which the watcher's events run; only those the caller can read.
      */
@@ -2889,7 +2898,7 @@ export type TriggerResponse = {
 /**
  * How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat.
  */
-export type TriggerStatus = 'pending' | 'running' | 'failing' | 'orphaned' | 'finished';
+export type TriggerStatus = 'pending' | 'running' | 'failing' | 'orphaned' | 'finished' | 'paused';
 
 /**
  * The task instance a trigger runs for.
@@ -4181,6 +4190,14 @@ export type DeleteDagAssetQueuedEventData = {
 };
 
 export type DeleteDagAssetQueuedEventResponse = void;
+
+export type PatchAssetWatcherData = {
+    assetId: number;
+    requestBody: AssetWatcherPatchBody;
+    triggerId: number;
+};
+
+export type PatchAssetWatcherResponse = AssetWatcherResponse;
 
 export type GetAssetsUiData = {
     dagIds?: Array<(string)>;
@@ -6001,7 +6018,7 @@ export type GetTriggersData = {
      */
     orderBy?: Array<(string)>;
     /**
-     * Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference.
+     * Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference. With a status filter that leaves out ``paused``, only the triggers of those watchers that are not paused.
      */
     scheduledDagId?: string | null;
     /**
@@ -6544,9 +6561,9 @@ export type $OpenApiTs = {
                  */
                 404: HTTPExceptionResponse;
                 /**
-                 * Validation Error
+                 * Unprocessable Entity
                  */
-                422: HTTPValidationError;
+                422: HTTPExceptionResponse;
             };
         };
     };
@@ -6749,6 +6766,33 @@ export type $OpenApiTs = {
                  * Bad Request
                  */
                 400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/assets/{asset_id}/watchers/{trigger_id}': {
+        patch: {
+            req: PatchAssetWatcherData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: AssetWatcherResponse;
                 /**
                  * Unauthorized
                  */

@@ -1,4 +1,3 @@
-#
 # Licensed to the Apache Software Foundation (ASF) under one
 # or more contributor license agreements.  See the NOTICE file
 # distributed with this work for additional information
@@ -17,12 +16,11 @@
 # under the License.
 
 """
-Add source_trigger_id and source_watcher_name columns to asset_event.
+Add is_paused to asset_watcher.
 
-Revision ID: a7f3e21b9c04
+Revision ID: c0d0fcb49ef0
 Revises: 4ab694e831b7
-Create Date: 2026-12-15 11:25:00.000000
-
+Create Date: 2026-11-22 07:15:00.000000
 """
 
 from __future__ import annotations
@@ -30,27 +28,20 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-from airflow.migrations.utils import disable_sqlite_fkeys
-
-# revision identifiers, used by Alembic.
-revision = "a7f3e21b9c04"
+revision = "c0d0fcb49ef0"
 down_revision = "4ab694e831b7"
 branch_labels = None
 depends_on = None
 airflow_version = "3.5.0"
 
 
-def upgrade() -> None:
-    """Add source_trigger_id and source_watcher_name to asset_event."""
-    with disable_sqlite_fkeys(op):
-        with op.batch_alter_table("asset_event", schema=None) as batch_op:
-            batch_op.add_column(sa.Column("source_trigger_id", sa.Integer(), nullable=True))
-            batch_op.add_column(sa.Column("source_watcher_name", sa.String(length=1500), nullable=True))
+def upgrade():
+    """Add is_paused to asset_watcher table."""
+    with op.batch_alter_table("asset_watcher", schema=None) as batch_op:
+        batch_op.add_column(sa.Column("is_paused", sa.Boolean(), nullable=False, server_default=sa.false()))
 
 
-def downgrade() -> None:
-    """Remove source_trigger_id and source_watcher_name from asset_event."""
-    with disable_sqlite_fkeys(op):
-        with op.batch_alter_table("asset_event", schema=None) as batch_op:
-            batch_op.drop_column("source_watcher_name")
-            batch_op.drop_column("source_trigger_id")
+def downgrade():
+    """Remove is_paused from asset_watcher table."""
+    with op.batch_alter_table("asset_watcher", schema=None) as batch_op:
+        batch_op.drop_column("is_paused")
