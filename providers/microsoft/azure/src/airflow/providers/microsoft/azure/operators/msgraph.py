@@ -372,7 +372,7 @@ class MSGraphAsyncOperator(BaseAsyncOperator):
         """
         Request and process every page on the running event loop.
 
-        The hook's request adapter is left open, as other coroutines on the loop may be using it.
+        The hook's request adapter is left open, as other code on the event loop may still be using it.
         """
         url, query_parameters = self.url, self.query_parameters
         results: list[Any] = []
