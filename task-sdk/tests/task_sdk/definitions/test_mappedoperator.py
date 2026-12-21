@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import gc
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -188,6 +189,26 @@ def test_map_unknown_arg_raises():
         BaseOperator.partial(task_id="a").expand(file=[1, 2, {"a": "b"}])
 
 
+@pytest.mark.parametrize(
+    "consume",
+    [
+        pytest.param(lambda partial: partial.expand(file=[1]), id="expand"),
+        pytest.param(lambda partial: partial.expand_kwargs(1), id="expand_kwargs"),
+        pytest.param(lambda partial: partial.iterate(file=[1]), id="iterate"),
+        pytest.param(lambda partial: partial.iterate_kwargs(1), id="iterate_kwargs"),
+    ],
+)
+def test_partial_whose_mapping_is_rejected_does_not_warn_never_mapped(consume, recwarn):
+    partial = BaseOperator.partial(task_id="a")
+    with pytest.raises(TypeError):
+        consume(partial)
+
+    del partial
+    gc.collect()
+
+    assert not [w for w in recwarn.list if "was never mapped" in str(w.message)]
+
+
 def test_map_xcom_arg():
     """Test that dependencies are correct when mapping with an XComArg"""
     with DAG("test-dag"):
@@ -226,6 +247,28 @@ def test_partial_on_class_invalid_ctor_args() -> None:
     """
     with pytest.raises(TypeError, match=r"arguments 'foo', 'bar'"):
         MockOperator.partial(task_id="a", foo="bar", bar=2)
+
+
+class _RefusesDeepcopy(str):
+    """A JSON-serializable param value, as every param value must be, that ``copy.deepcopy`` refuses."""
+
+    def __deepcopy__(self, memo):
+        raise TypeError("cannot be deep-copied")
+
+
+def test_unmap_shares_the_partial_params_values() -> None:
+    """
+    A mapped task instance is the only operator built in its process, so unmapping copies the params
+    shallowly: a param value that refuses ``copy.deepcopy`` still unmaps. ``.iterate()``, which builds
+    every indexed task in one process, gives each its own deep copy itself.
+    """
+    value = _RefusesDeepcopy("shared")
+    with DAG("test_dag", schedule=None, start_date=DEFAULT_DATE):
+        mapped = MockOperator.partial(task_id="a", params={"client": value}).expand(arg1=["x", "y"])
+
+    unmapped = mapped.unmap({"arg1": "x"})
+
+    assert unmapped.params["client"] is value
 
 
 def test_partial_on_invalid_pool_slots_raises() -> None:
@@ -1077,3 +1120,20 @@ def test_mapped_operator_in_task_group_no_duplicate_prefix():
 
     # The unmapped operator should have the same task_id, not a duplicate prefix
     assert unmapped.task_id == "tg1.mapped_task", f"Expected 'tg1.mapped_task' but got '{unmapped.task_id}'"
+
+
+def test_deserialization_allowed_values_are_read_from_the_partial_kwargs():
+    """Not expanded yet, the operator class's __init__ has not set the declared fields."""
+
+    class DeclaringOperator(BaseOperator):
+        deserialization_allowed_class_fields = ("output_type",)
+
+        def __init__(self, *, output_type=None, value=None, **kwargs):
+            super().__init__(**kwargs)
+            self.output_type = output_type
+            self.value = value
+
+    with DAG("declaring_dag"):
+        mapped = DeclaringOperator.partial(task_id="mapped", output_type=int).expand(value=[1, 2])
+
+    assert mapped.deserialization_allowed_values() == [int]

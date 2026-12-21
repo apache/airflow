@@ -34,7 +34,8 @@ from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     from sqlalchemy.orm.session import Session
-    from sqlalchemy.sql import Select
+
+    from airflow.utils.sqlalchemy import Select
 
 logger = logging.getLogger(__name__)
 
@@ -238,7 +239,7 @@ class Pool(Base):
             )
         else:
             state_count_query = cast(
-                "Select[tuple[str, str | None, int]]",
+                "Select[str, str | None, int]",
                 select(Pool.pool, TaskInstance.state, func.sum(TaskInstance.pool_slots))
                 .join(TaskInstance, TaskInstance.pool == Pool.pool)
                 .filter(TaskInstance.state.in_(allowed_execution_states))

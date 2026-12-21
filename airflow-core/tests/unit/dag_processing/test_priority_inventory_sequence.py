@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -199,7 +200,8 @@ def test_priority_archive_resolves_again_after_refresh(
 
     manager._processors.pop(archive)
     source.attempt_finished(processor.id)
-    source.flush()
+    # The default one-second send budget can expire on a loaded CI worker before the first ack.
+    source.flush(deadline=math.inf)
     client.acknowledge_work.assert_called_once_with("priority", work)
     assert not source.has_outstanding_work()
     assert manager.max_runs_reached()

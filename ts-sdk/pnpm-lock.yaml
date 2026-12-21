@@ -69,7 +69,7 @@ packages:
 
   '@apache-airflow/ts-sdk@file:':
     resolution: {directory: '', type: directory}
-    engines: {node: '>=22'}
+    engines: {node: '>=22.12'}
     hasBin: true
     peerDependencies:
       esbuild: ^0.28.2

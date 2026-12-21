@@ -710,6 +710,20 @@ def test_add_to_another_group():
     assert str(ctx.value) == "cannot add 'section_2.task' to 'section_1' (already in group 'section_2')"
 
 
+def test_add_task_group_from_another_dag():
+    first = DAG("first_dag", schedule=None, start_date=pendulum.parse("20200101"))
+    second = DAG("second_dag", schedule=None, start_date=pendulum.parse("20200101"))
+    outer = TaskGroup("outer", dag=first)
+    inner = TaskGroup("inner", dag=second)
+
+    with pytest.raises(ValueError, match="Cannot mix TaskGroups") as ctx:
+        outer.add(inner)
+
+    assert str(ctx.value) == (
+        "Cannot mix TaskGroups from different Dags: <DAG: first_dag> and <DAG: second_dag>"
+    )
+
+
 def test_task_group_edge_modifier_chain():
     from airflow.sdk import Label, chain
 

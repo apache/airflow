@@ -45,6 +45,7 @@ EVALUATION_TIMING_FIELD = "evaluation_timing"
 # Values stored under EVALUATION_TIMING_FIELD; they mirror the DeadlineReference.TYPES names.
 DAGRUN_CREATED_TIMING = "DAGRUN_CREATED"
 DAGRUN_QUEUED_TIMING = "DAGRUN_QUEUED"
+DAGRUN_EXECUTION_STARTED_TIMING = "DAGRUN_EXECUTION_STARTED"
 
 
 class BaseDeadlineReference(ABC):
@@ -103,7 +104,13 @@ class DagRunLogicalDateDeadline(BaseDeadlineReference):
 class DagRunQueuedAtDeadline(BaseDeadlineReference):
     """A deadline that returns when a DagRun was queued."""
 
-    evaluation_timing: str = DAGRUN_QUEUED_TIMING
+    evaluation_timing = DAGRUN_QUEUED_TIMING
+
+
+class DagRunExecutionStartedDeadline(BaseDeadlineReference):
+    """A deadline reference based on when the DagRun enters the running state."""
+
+    evaluation_timing = DAGRUN_EXECUTION_STARTED_TIMING
 
 
 @dataclass
@@ -306,16 +313,22 @@ class DeadlineReference:
             (DagRunQueuedAtDeadline,), DAGRUN_QUEUED_TIMING
         )
 
+        # Deadlines that should be created when the DagRun starts running.
+        DAGRUN_EXECUTION_STARTED: DeadlineReferenceTypes = _ClassifiedReferenceTypes(
+            (DagRunExecutionStartedDeadline,),
+            DAGRUN_EXECUTION_STARTED_TIMING,
+        )
         # All DagRun-related deadline types.
-        DAGRUN: DeadlineReferenceTypes = DAGRUN_CREATED + DAGRUN_QUEUED
+        DAGRUN: DeadlineReferenceTypes = DAGRUN_CREATED + DAGRUN_QUEUED + DAGRUN_EXECUTION_STARTED
 
         # The attributes above that a custom reference can be classified under.  DAGRUN is their
         # union rather than a classification of its own, so it is deliberately absent.  Each name
         # is also the evaluation_timing value stored for references classified under it.
-        _CLASSIFICATIONS = (DAGRUN_CREATED_TIMING, DAGRUN_QUEUED_TIMING)
+        _CLASSIFICATIONS = (DAGRUN_CREATED_TIMING, DAGRUN_QUEUED_TIMING, DAGRUN_EXECUTION_STARTED_TIMING)
 
     DAGRUN_LOGICAL_DATE: DeadlineReferenceType = DagRunLogicalDateDeadline()
     DAGRUN_QUEUED_AT: DeadlineReferenceType = DagRunQueuedAtDeadline()
+    DAGRUN_EXECUTION_STARTED: DeadlineReferenceType = DagRunExecutionStartedDeadline()
 
     # These map short class name to qualname(s); used to handle custom reference name collisions.
     _custom_reference_name_map: dict[str, str] = {}
@@ -457,7 +470,9 @@ class DeadlineReference:
         reference_class.evaluation_timing = classification
 
         # Refresh the combined DAGRUN tuple
-        cls.TYPES.DAGRUN = cls.TYPES.DAGRUN_CREATED + cls.TYPES.DAGRUN_QUEUED
+        cls.TYPES.DAGRUN = (
+            cls.TYPES.DAGRUN_CREATED + cls.TYPES.DAGRUN_QUEUED + cls.TYPES.DAGRUN_EXECUTION_STARTED
+        )
 
         return reference_class
 
