@@ -26,7 +26,7 @@ from uuid import UUID
 
 import structlog
 import uuid6
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid, select, update
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid, and_, case, select, update
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 # Re-exporting as _accepts_context for backward compatibility
@@ -42,9 +42,11 @@ from airflow.executors.workloads.callback import (
     CALLBACK_KWARGS_ENCODING_KEY,
     CALLBACK_REQUEST_DATA_KEY,
     DEADLINE_CONTEXT_KEY,
+    EXECUTION_TIMEOUT_KEY,
     SERDE_KWARGS_ENCODING,
     STARTED_BY_KEY,
     CallbackFetchMethod,
+    get_callback_report_window,
 )
 from airflow.models import Base
 from airflow.models.base import StringID
@@ -133,15 +135,23 @@ class Callback(Base, BaseWorkload):
     __tablename__ = "callback"
     id: Mapped[UUID] = mapped_column(Uuid(), primary_key=True, default=uuid6.uuid7)
 
-    # This is used by SQLAlchemy to be able to deserialize DB rows to subclasses
-    __mapper_args__ = {
-        "polymorphic_identity": "callback",
-        "polymorphic_on": "type",
-    }
     type: Mapped[str] = mapped_column(String(20), nullable=False)
 
     # Method used to fetch the callback, of type: CallbackFetchMethod
     fetch_method: Mapped[str] = mapped_column(String(20), nullable=False)
+
+    # Used by SQLAlchemy to deserialize DB rows to subclasses. Keep the stored type readable by older
+    # schedulers: the fetch method distinguishes the two executor callback classes.
+    __mapper_args__ = {
+        "polymorphic_identity": "callback",
+        "polymorphic_on": case(
+            (
+                and_(type == CallbackType.EXECUTOR, fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE),
+                "dag_attribute_executor",
+            ),
+            else_=type,
+        ),
+    }
 
     # Used by subclasses to store information about how to run the callback
     data: Mapped[dict] = mapped_column(ExtendedJSON, nullable=False)
@@ -157,7 +167,8 @@ class Callback(Base, BaseWorkload):
     # State of the Callback of type: CallbackState. Can be null for instances of DagProcessorCallback.
     state: Mapped[str | None] = mapped_column(String(10))
     started_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
-    # The latest time to hear from the worker of a running callback; ``None`` when it is not monitored.
+    # The latest time to hear from the worker of a running callback, or for a Dag-attribute callback
+    # to report its outcome; ``None`` when it is not monitored.
     state_deadline: Mapped[datetime | None] = mapped_column(UtcDateTime)
     processor_job_id: Mapped[int | None] = mapped_column(
         ForeignKey("job.id", ondelete="SET NULL"), nullable=True, index=True
@@ -208,6 +219,8 @@ class Callback(Base, BaseWorkload):
         :param prefix: Optional prefix for metric names
         :param kwargs: Additional data emitted in metric tags
         """
+        # SQLAlchemy can't derive the type from an expression discriminator.
+        self.type = self.__mapper__.polymorphic_identity
         self.state = CallbackState.SCHEDULED
         self.priority_weight = priority_weight
         self.data = kwargs  # kwargs can be used to include additional info in metric tags
@@ -314,7 +327,18 @@ class Callback(Base, BaseWorkload):
 
         The scheduler can fail a callback stuck in queued at the same moment, so the claim is a
         conditional update rather than a read followed by a write.
+
+        A Dag-attribute callback with an execution timeout has until its report window ends to report
+        its outcome; other callbacks are monitored only while their worker heartbeats.
         """
+        timeout = (
+            self.data.get(EXECUTION_TIMEOUT_KEY)
+            if self.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
+            else None
+        )
+        report_window = (
+            timedelta(seconds=get_callback_report_window(timeout)) if timeout else heartbeat_timeout
+        )
         claimed = cast(
             "CursorResult",
             session.execute(
@@ -323,7 +347,7 @@ class Callback(Base, BaseWorkload):
                 .values(
                     state=CallbackState.RUNNING,
                     started_at=when,
-                    state_deadline=when + heartbeat_timeout if heartbeat_timeout else None,
+                    state_deadline=when + report_window if report_window else None,
                     data={**self.data, STARTED_BY_KEY: started_by},
                 )
                 .execution_options(synchronize_session=False)
@@ -443,6 +467,8 @@ class ExecutorCallback(Callback):
         """
         from airflow.serialization.encoders import encode_stored_callback_kwargs
 
+        if fetch_method != CallbackFetchMethod.IMPORT_PATH:
+            raise ValueError("Use DagAttributeExecutorCallback for a Dag-attribute request")
         super().__init__(**kwargs)
         self.fetch_method = fetch_method
         self.data |= callback_def.serialize()
@@ -460,6 +486,33 @@ class ExecutorCallback(Callback):
         return (
             f"{self.data['path']}({_format_kwargs_for_display(self.data['kwargs'])}) "
             f"on {self.data.get('executor', 'default')} executor"
+        )
+
+
+class DagAttributeExecutorCallback(ExecutorCallback):
+    """A Dag processor callback request that runs on an executor."""
+
+    __mapper_args__ = {"polymorphic_identity": "dag_attribute_executor"}
+
+    def __init__(self, request: CallbackRequest):
+        Callback.__init__(self)
+        # Stored as an executor callback: the polymorphic identity is only derived when loading.
+        self.type = CallbackType.EXECUTOR
+        self.fetch_method = CallbackFetchMethod.DAG_ATTRIBUTE
+        self.bundle_name = request.bundle_name
+        self.data |= request.serialize()
+
+    def get_dag_id(self) -> str | None:
+        if dag_id := super().get_dag_id():
+            return dag_id
+        if (request := self.get_callback_request()) is None:
+            return None
+        return request.get_routing_info()[0]
+
+    def __repr__(self):
+        return (
+            f"{self.data.get('req_class')} for Dag {self.get_dag_id()} "
+            f"on {self.data.get('executor') or 'default'} executor"
         )
 
 
