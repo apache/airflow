@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -524,26 +525,32 @@ func (d *DagRef) markRegistered() {
 }
 
 // checkGroupExitsLocked rejects an edge out of a group that holds tasks but leaves from none of
-// them, and that finds no task upstream of the group to leave from either. Only setups and
-// teardowns leave a group like that, since a teardown is never a last task and the edge from a
-// setup to its own teardown is not followed. Python steps up to the root group and makes the task
-// after the group depend on itself, which its cycle check rejects. An edge out of a group that
-// holds no task is left as it was before setups and teardowns. d.mu must be held.
+// them, finds no task upstream of the group or of a group that holds it either, and leads to a
+// task that is not a teardown. Only setups and teardowns leave a group like that, since a teardown
+// is never a last task and the edge from a teardown back to its setups is not followed. Python
+// steps up to the root group and makes the task after the group depend on itself, which its cycle
+// check rejects. A teardown is never a leaf of Python's root group, so Python accepts an edge that
+// leads only to teardowns; such an edge, like one out of a group that holds no task, draws
+// nothing. A cycle inside the group is reported by the cycle check, which runs first. d.mu must be
+// held.
 func (d *DagRef) checkGroupExitsLocked() error {
 	for _, edge := range d.groupEdges {
 		group := edge.upstream.group
-		if group == nil || len(edge.upstreamTasks) > 0 || len(group.members()) == 0 {
+		if group == nil || len(edge.upstreamTasks) > 0 || len(group.members()) == 0 ||
+			!slices.ContainsFunc(edge.downstreamTasks, isNotTeardown) {
 			continue
 		}
 		return fmt.Errorf(
-			"the edge from task group %q to %s leaves from no task: the group holds only setups "+
-				"and teardowns, and no task is upstream of it. Add a task to the group that is not "+
-				"a setup or a teardown, or an upstream to the group",
+			"the edge from task group %q to %s leaves from no task: each last task of the group is a "+
+				"teardown that follows only setups, and no task is upstream of the group. Add a task "+
+				"after the setups that is not a teardown, or an upstream to the group",
 			group.groupID, edge.downstream.describe(),
 		)
 	}
 	return nil
 }
+
+func isNotTeardown(task *TaskRef) bool { return !task.isTeardown }
 
 // checkSetupDownstreamLocked ports Python's DAG.validate_setup_teardown: a task directly downstream
 // of a setup has to run with the trigger rule all_success, unless it is a teardown. An unset

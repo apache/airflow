@@ -380,6 +380,9 @@ type groupEdge struct {
 	// the edge. When both ends are groups, a serialized Dag lists these tasks as upstream tasks of
 	// the downstream group, where Python lists the last tasks of the upstream group.
 	upstreamTasks []*TaskRef
+	// downstreamTasks holds the tasks that the downstream end stood for when registration
+	// expanded the edge.
+	downstreamTasks []*TaskRef
 }
 
 // addGroupEdgeLocked records one edge of d that has a task group at one end or both. The caller
@@ -399,9 +402,9 @@ func (d *DagRef) addGroupEdgeLocked(upstream, downstream nodeEndpoint, label str
 }
 
 // expandGroupEdgesLocked records the edges between tasks that the group edges of d stand for, and
-// returns the keys of the edges it added. It also sets upstreamTasks on every group edge. A
-// registration that fails leaves those values behind, and the next registration replaces all of
-// them. The caller holds d.mu.
+// returns the keys of the edges it added. It also sets upstreamTasks and downstreamTasks on every
+// group edge. A registration that fails leaves those values behind, and the next registration
+// replaces all of them. The caller holds d.mu.
 //
 // It expands the group edges in the order they were first declared, each from the Dag as it stands
 // by then: every task, every edge between two tasks, and the edges that the group edges before it
@@ -416,6 +419,7 @@ func (d *DagRef) expandGroupEdgesLocked() []expandedEdge {
 		upstreams := expansion.tasksAt(edge.upstream, false)
 		downstreams := expansion.tasksAt(edge.downstream, true)
 		d.groupEdges[i].upstreamTasks = upstreams
+		d.groupEdges[i].downstreamTasks = downstreams
 		// Python's extract >> Label("rows") >> transform also labels the edge from extract to each
 		// first task of transform when no group holds extract.
 		var label string

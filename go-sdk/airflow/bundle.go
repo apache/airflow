@@ -99,8 +99,9 @@ type Registerable interface{ registerable() }
 // [DagRef.Switch] without a case from [SwitchRef.Case]. It panics, too, for a task directly
 // downstream of a setup from [DagRef.Setup] that is not a teardown and sets a TriggerRule other
 // than all_success, which Python's DAG.validate_setup_teardown rejects, and for an edge out of a
-// task group that holds only setups and teardowns when no task is upstream of the group, which
-// Python rejects as a cycle.
+// task group that finds no task to leave from and leads to a task that is not a teardown, which
+// Python rejects as a cycle. A group finds none when each of its last tasks is a teardown that
+// follows only setups and no task is upstream of it or of a group that holds it.
 func (b *BundleRef) Register(items ...Registerable) {
 	if b.closed.Load() {
 		panic(

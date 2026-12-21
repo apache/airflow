@@ -244,12 +244,52 @@ func TestRegisterRejectsAnEdgeOutOfAGroupOfASetupAndItsTeardown(t *testing.T) {
 	// itself and raises a cycle error.
 	assert.Equal(t,
 		`airflow.BundleRef.Register: Dag "etl": the edge from task group "job" to task "finish" `+
-			`leaves from no task: the group holds only setups and teardowns, and no task is upstream `+
-			`of it. Add a task to the group that is not a setup or a teardown, or an upstream to the group`,
+			`leaves from no task: each last task of the group is a teardown that follows only setups, `+
+			`and no task is upstream of the group. Add a task after the setups that is not a teardown, `+
+			`or an upstream to the group`,
 		panicMessage(t, func() { Bundle().Register(dag) }),
 	)
 	assert.False(t, dag.registered)
 	assert.Empty(t, reported.upstreams)
+}
+
+func TestRegisterRejectsAnEdgeOutOfAGroupWhoseTaskLeadsOnlyToASetup(t *testing.T) {
+	dag := Dag("etl")
+	job := dag.TaskGroup("job")
+	inspected := job.Task(inspectCluster)
+	created := job.Setup(createCluster)
+	created.After(inspected)
+	job.Teardown(deleteCluster, Inputs(created))
+	job.Before(dag.Task(finish))
+
+	// inspectCluster is followed by the setup, so the group still has no last task to leave from,
+	// and Python raises a cycle error here too.
+	assert.Contains(t, panicMessage(t, func() { Bundle().Register(dag) }),
+		`the edge from task group "job" to task "finish" leaves from no task`)
+}
+
+func TestAnEdgeOutOfAGroupOfASetupAndItsTeardownToTeardownsDrawsNothing(t *testing.T) {
+	// Python accepts both Dags: a teardown is never a leaf of its root group, so no task comes to
+	// depend on itself.
+	t.Run("task", func(t *testing.T) {
+		dag := Dag("etl")
+		job := dag.TaskGroup("job")
+		job.Teardown(deleteCluster, Inputs(job.Setup(createCluster)))
+		cleaned := dag.Teardown(loopCleanup)
+		job.Before(cleaned)
+		Bundle().Register(dag)
+		assert.Empty(t, cleaned.upstreams)
+	})
+	t.Run("group", func(t *testing.T) {
+		dag := Dag("etl")
+		job := dag.TaskGroup("job")
+		job.Teardown(deleteCluster, Inputs(job.Setup(createCluster)))
+		after := dag.TaskGroup("after")
+		cleaned := after.Teardown(loopCleanup)
+		job.Before(after)
+		Bundle().Register(dag)
+		assert.Empty(t, cleaned.upstreams)
+	})
 }
 
 func TestAnEdgeOutOfAGroupOfASetupAndItsTeardownLeavesFromTheTaskBeforeIt(t *testing.T) {
