@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urljoin
 
 from requests.adapters import HTTPAdapter
 from requests.auth import AuthBase
@@ -28,7 +29,7 @@ from urllib3.util.retry import Retry
 
 from airflow.providers.common.compat.sdk import AirflowFailException
 from airflow.providers.http.exceptions import RemoteAirflowApiUnavailableException
-from airflow.providers.http.hooks.http import HttpHook, _parse_retry_after
+from airflow.providers.http.hooks.http import HttpHook, _parse_retry_after, _redirect_leaves_origin
 
 if TYPE_CHECKING:
     from requests import PreparedRequest, Response
@@ -83,6 +84,29 @@ def _validate_api_version(api_version: str) -> None:
             f"api_version must be one of {SUPPORTED_API_VERSIONS}: "
             "'v1' for a remote Airflow 2, 'v2' for a remote Airflow 3."
         )
+
+
+def _redirect_error(response: Response) -> AirflowFailException:
+    return AirflowFailException(
+        f"{response.request.method} {response.url} returned {response.status_code}, a redirect to "
+        f"{response.headers.get('Location')}. Set the final address of the remote Airflow in the connection."
+    )
+
+
+def _check_post_redirect(response: Response, **kwargs: Any) -> None:
+    """
+    Let a POST follow a redirect only within its origin, as ``HttpHook`` sends headers of the connection.
+
+    The body of a POST holds the login and password, or the run to trigger. 307 and 308 send it again to
+    the new address, which is safe only within the origin (``http`` to ``https`` on default ports included).
+    301, 302 and 303 turn the request into a GET without its body, for which any page answers 200.
+    """
+    if not response.is_redirect:
+        return
+    target = urljoin(response.url, response.headers["Location"])
+    if response.status_code in (307, 308) and not _redirect_leaves_origin(response.url, target):
+        return
+    raise _redirect_error(response)
 
 
 class _BearerTokenAuth(AuthBase):
@@ -152,13 +176,8 @@ class RemoteAirflowApiMixin:
                 endpoint,
                 data=params,
                 json=json,
-                extra_options={
-                    "check_response": False,
-                    "timeout": self._request_timeout,
-                    # A redirected POST would take the login and password to another address (307, 308), or
-                    # arrive as a GET without its body, for which any page answers 200 (301, 302, 303).
-                    "allow_redirects": method != "POST",
-                },
+                extra_options={"check_response": False, "timeout": self._request_timeout},
+                hooks={"response": [_check_post_redirect]} if method == "POST" else {},
             )
 
         response = send()
@@ -194,10 +213,7 @@ class RemoteAirflowApiMixin:
         if response.status_code < 300:
             return
         if response.status_code < 400:
-            raise AirflowFailException(
-                f"{response.request.method} {response.url} returned {response.status_code}, a redirect to "
-                f"{response.headers.get('Location')}. Set the final address of the remote Airflow in the connection."
-            )
+            raise _redirect_error(response)
         message = (
             f"{response.request.method} {response.url} returned {response.status_code}: {response.text[:500]}"
         )

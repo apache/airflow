@@ -18,12 +18,14 @@
 from __future__ import annotations
 
 import pytest
+from requests import Request, Response
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowFailException
 from airflow.providers.http.utils.remote_airflow import (
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
     RemoteAirflowApiMixin,
+    _check_post_redirect,
 )
 
 REMOTE = "http://remote-airflow:8080"
@@ -84,32 +86,66 @@ class TestRemoteAirflowApiMixin:
         with pytest.raises(AirflowFailException, match="returned 409"):
             Remote()._send("GET", "path", expected_errors={404})
 
-    @pytest.mark.parametrize("status_code", [301, 302, 303, 307, 308])
-    def test_login_is_not_sent_to_the_target_of_a_redirect(self, requests_mock, status_code):
+    @pytest.mark.parametrize("status_code", [307, 308])
+    def test_login_follows_a_redirect_within_the_origin(self, requests_mock, status_code):
         requests_mock.post(
-            f"{REMOTE}/auth/token", status_code=status_code, headers={"Location": "http://elsewhere/token"}
+            f"{REMOTE}/auth/token", status_code=status_code, headers={"Location": "/new/token"}
         )
-        elsewhere = requests_mock.register_uri("ANY", "http://elsewhere/token", json={"access_token": "jwt"})
+        new = requests_mock.post(f"{REMOTE}/new/token", json={"access_token": "jwt"})
+        remote = Remote()
 
-        with pytest.raises(
-            AirflowFailException, match=f"{status_code}, a redirect to http://elsewhere/token"
-        ):
+        remote._connect_to_remote()
+
+        assert remote._access_token == "jwt"
+        assert new.last_request.json() == {"username": "bot", "password": "secret"}
+
+    @pytest.mark.parametrize("status_code", [301, 302, 303, 307, 308])
+    @pytest.mark.parametrize(
+        "target",
+        ["http://elsewhere/token", "http://remote-airflow:9090/token", "https://remote-airflow:8080/token"],
+    )
+    def test_login_is_not_sent_out_of_the_origin(self, requests_mock, status_code, target):
+        requests_mock.post(f"{REMOTE}/auth/token", status_code=status_code, headers={"Location": target})
+        elsewhere = requests_mock.register_uri("ANY", target, json={"access_token": "jwt"})
+
+        with pytest.raises(AirflowFailException, match=f"{status_code}, a redirect to {target}"):
             Remote()._connect_to_remote()
 
         assert elsewhere.call_count == 0
 
-    def test_redirected_post_is_not_a_success(self, requests_mock):
-        requests_mock.post(f"{REMOTE}/path", status_code=302, headers={"Location": f"{REMOTE}/login"})
+    @pytest.mark.parametrize("status_code", [301, 302, 303])
+    def test_post_that_a_redirect_would_turn_into_a_get_fails(self, requests_mock, status_code):
+        requests_mock.post(f"{REMOTE}/path", status_code=status_code, headers={"Location": f"{REMOTE}/login"})
         login_page = requests_mock.get(f"{REMOTE}/login", text="<html>")
 
-        with pytest.raises(AirflowFailException, match="302, a redirect to .*/login"):
+        with pytest.raises(AirflowFailException, match=f"{status_code}, a redirect to .*/login"):
             Remote()._send("POST", "path", json={})
 
         assert login_page.call_count == 0
 
+    @pytest.mark.parametrize(
+        ("source", "target", "follows"),
+        [
+            pytest.param("http://airflow/a", "https://airflow/a", True, id="to-https"),
+            pytest.param("http://airflow:80/a", "https://airflow:443/a", True, id="to-https-explicit-ports"),
+            pytest.param("https://airflow/a", "http://airflow/a", False, id="to-http"),
+            pytest.param("https://airflow/a", "https://other/a", False, id="other-host"),
+        ],
+    )
+    def test_origin_of_a_redirect(self, source, target, follows):
+        response = Response()
+        response.status_code, response.url, response.headers["Location"] = 307, source, target
+        response.request = Request("POST", source).prepare()
+
+        if follows:
+            _check_post_redirect(response)
+        else:
+            with pytest.raises(AirflowFailException, match="a redirect"):
+                _check_post_redirect(response)
+
     def test_get_follows_redirects(self, requests_mock):
-        requests_mock.get(f"{REMOTE}/path", status_code=308, headers={"Location": f"{REMOTE}/new"})
-        requests_mock.get(f"{REMOTE}/new", json={"ok": True})
+        requests_mock.get(f"{REMOTE}/path", status_code=308, headers={"Location": "http://elsewhere/new"})
+        requests_mock.get("http://elsewhere/new", json={"ok": True})
 
         assert Remote()._send("GET", "path").json() == {"ok": True}
 

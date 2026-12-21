@@ -136,9 +136,10 @@ mapped task is rerun with fewer items); one map index in ``failed_states`` or ``
 fail or skip the sensor. For a task inside a loop (Airflow 3.4+), only its latest pass counts, as for
 ``ExternalTaskSensor``.
 
-Set the final address of the remote Airflow in the connection, for example with ``https``: redirects of ``POST``
-requests are not followed. These are the request that sends the login and password, and, with ``api_version="v1"``, the
-one that reads the states of tasks.
+``POST`` requests, such as the one that sends the login and password and, with ``api_version="v1"``, the one that
+reads the states of tasks, follow a redirect only within the same host, as ``HttpHook`` sends the headers of the
+connection: a 307 or 308 from ``http`` to ``https`` on the default ports is followed. Any other redirect of a ``POST``
+fails the task; set the final address of the remote Airflow in the connection then.
 
 Requests to the remote Airflow time out after 60 seconds, or after ``timeout`` from the connection extra
 (seconds, or a ``[connect, read]`` pair). Connection errors, read timeouts, 429 and 5xx answers are retried
