@@ -1310,8 +1310,11 @@ class TestSchedulerJob:
                 deadline_alert_id=None,
             ).callback
             callback.state = state
-            callback.data["dag_run_id"] = dag_run.id
-            callback.data["dag_id"] = dag_run.dag_id
+            callback.data.update(
+                dag_run_id=dag_run.id,
+                dag_id=dag_run.dag_id,
+                kwargs={"context": {"dag_run": {"dag_id": dag_run.dag_id, "dag_run_id": dag_run.run_id}}},
+            )
             return callback
 
         with dag_maker(dag_id="test_callback_states"):
@@ -1321,8 +1324,10 @@ class TestSchedulerJob:
         scheduled_callback = create_callback_in_state(CallbackState.SCHEDULED)
         pending_callback = create_callback_in_state(CallbackState.PENDING)
         queued_callback = create_callback_in_state(CallbackState.QUEUED)
+        orphan = create_callback_in_state(CallbackState.PENDING)
+        orphan.data["kwargs"]["context"]["dag_run"]["dag_run_id"] = "deleted-run"
         running_callback = create_callback_in_state(CallbackState.RUNNING)
-        session.add_all([scheduled_callback, pending_callback, queued_callback, running_callback])
+        session.add_all([scheduled_callback, pending_callback, queued_callback, running_callback, orphan])
         session.flush()
 
         scheduler_job = Job()
@@ -1337,6 +1342,8 @@ class TestSchedulerJob:
         assert session.get(ExecutorCallback, pending_callback.id).state == CallbackState.QUEUED
         assert pending_callback.queued_at == DEFAULT_DATE
         assert pending_callback.queued_by_job_id == 42
+        assert orphan.state == CallbackState.FAILED
+        assert orphan.output == "The original Dag run could not be found"
 
         # Other callbacks should remain in their original states
         assert session.get(ExecutorCallback, scheduled_callback.id).state == CallbackState.SCHEDULED
