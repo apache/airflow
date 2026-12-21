@@ -44,21 +44,27 @@ from typing import TYPE_CHECKING, Any
 import attrs
 import structlog
 
-from airflow.sdk import DAG, BaseOperator, XComArg, literal, task as task_decos
+from airflow.sdk import DAG, BaseOperator, TaskGroup, XComArg, literal, task as task_decos
 from airflow.sdk._shared.module_loading import import_string
+from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg
 from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer, coerce_temporal
 from airflow.sdk.importers.yaml_importer.models import (
+    DAG_CALLBACK_KEYS,
+    IMPORT_KEY,
+    TASK_ASSET_IO_KEYS,
+    TASK_CALLBACK_KEYS,
     ExpandPlaceholder,
     ExpandRef,
+    ImportRef,
     TimetableSchedule,
     is_marker_key,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from typing import TypeVar
+    from collections.abc import Callable, Iterable, Iterator
+    from typing import Self, TypeVar
 
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
     from airflow.sdk.definitions._internal.templater import LiteralValue
@@ -89,11 +95,16 @@ log = structlog.get_logger(__name__)
 def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBundle) -> DAG:
     """Build a validated document into a :class:`DAG`."""
     _reject_reserved_extra_keys(doc.model_extra or {})
-    extras = coerce_temporal(doc.model_extra or {}, DAG)
-    with DAG(dag_id=doc.dag_id, schedule=_build_schedule(doc.schedule), **extras) as dag:
-        builder = _TaskBuilder(dag=dag, definition=definition)
+    builder = _Builder(definition=definition)
+    with DAG(
+        dag_id=doc.dag_id,
+        schedule=_build_schedule(doc.schedule),
+        **coerce_temporal(doc.model_extra or {}, DAG),
+        **builder.build_callbacks(doc, DAG_CALLBACK_KEYS),
+    ) as dag:
+        task_builder = _TaskBuilder.derive(builder, dag=dag)
         for task in _topological_order(doc.tasks):
-            builder.build(task)
+            task_builder.build(task)
 
         for task in doc.tasks:
             for upstream in sorted(task.get_dependency_ids()):
@@ -185,7 +196,9 @@ def _iter_stub_handler_problems(
 
 class _StubCallables(dict[tuple[str, ...], types.FunctionType]):
     """
-    The placeholder callables for ``@task.stub``, compiled on first use per parameter list.
+    The placeholder callables for ``@task.stub``.
+
+    Each is compiled on first use, once per parameter list.
 
     Each declares exactly the run arguments as a fixed, ordered parameter list
     with an empty body; ``@task.stub`` reads the source to check the body is
@@ -207,17 +220,146 @@ class _StubCallables(dict[tuple[str, ...], types.FunctionType]):
 
 
 @attrs.define(kw_only=True)
-class _TaskBuilder:
+class _Builder:
+    """
+    Build values at parse time: ``$f`` files, and ``$import``.
+
+    This builds things that do not depend on a Dag, and may be used for
+    arguments ``DAG`` takes.
+    """
+
+    _definition: DagDefinition
+
+    def build_xcom_arg(self, ref: XComRef) -> XComArg:
+        # Validation rejects $x where there is no Dag (Dag-level values, and
+        # the arguments of an $import).
+        raise YamlDagBuildError(f"$x {ref.target!r} cannot be used here")
+
+    def read_file(self, path: str) -> str:
+        """Read a ``$f`` at build time, relative to the document."""
+        try:
+            return self._definition.sibling(path).read_bytes().decode("utf-8")
+        except (OSError, ValueError) as exc:
+            raise YamlDagBuildError(f"cannot read $f {path!r}: {exc}") from exc
+
+    def ensure_literal(self, value: _T, *, rendered: bool) -> _T | LiteralValue:
+        """
+        Wrap *value* in :class:`LiteralValue` if the enclosing field renders.
+
+        A rendered field passes every value in it through Jinja, so a value
+        that should stay literal (``$f``, ``$const``, ``$import``, a plain
+        literal) must be protected; otherwise it is returned as-is.
+        """
+        return literal(value) if rendered else value
+
+    def evaluate_import(self, ref: ImportRef) -> Any:
+        """
+        Import the object *ref* names, and call it if *ref* says to.
+
+        An error raised while importing is left as-is, so a module's own
+        failure (e.g. a missing dependency) is reported unchanged.
+        """
+        if isinstance(ref.target, ImportRef):
+            obj = self.evaluate_import(ref.target)
+        else:
+            obj = import_string(ref.target)
+        if not ref.called:
+            return obj
+        args = [value.as_operator_argument(self, rendered=False) for value in ref.args or ()]
+        kwargs = {
+            name: value.as_operator_argument(self, rendered=False)
+            for name, value in (ref.kwargs or {}).items()
+        }
+        # Not cached: a nested $import's result need not be hashable.
+        call_args, call_kwargs = FieldCoercer.build_for(obj).coerce_call(args, kwargs)
+        registered = self._get_registered_node_ids()
+        try:
+            result = obj(*call_args, **call_kwargs)
+        except Exception as exc:
+            raise YamlDagBuildError(
+                f"$import {ref.import_path!r}: the call raised {type(exc).__name__}: {exc}"
+            ) from exc
+        if isinstance(result, (AbstractOperator, TaskGroup)) or self._get_registered_node_ids() != registered:
+            raise YamlDagBuildError(
+                f"$import {ref.import_path!r}: the call created a task or task group; "
+                f"add a task to the Dag in 'tasks:' instead"
+            )
+        return result
+
+    def _get_registered_node_ids(self) -> tuple[set[str], set[str]]:
+        """
+        Ids of the Dag's tasks, and of its top-level tasks and task groups.
+
+        There are none before the Dag exists.
+        """
+        return set(), set()
+
+    def build_python_objects(self, model: Task, keys: Iterable[str]) -> dict[str, Any]:
+        """Build the Python objects *model* sets on the keys in *keys*."""
+        return self._build_import_values(model, keys, lambda _, ref: self.evaluate_import(ref))
+
+    def build_callbacks(self, model: Task | DagDocument, keys: Iterable[str]) -> dict[str, Any]:
+        """Build the callbacks *model* sets on *keys*; each must be callable."""
+        return self._build_import_values(model, keys, self._build_callback)
+
+    @staticmethod
+    def _build_import_values(
+        model: Task | DagDocument,
+        keys: Iterable[str],
+        build_one: Callable[[str, ImportRef], Any],
+    ) -> dict[str, Any]:
+        """
+        Build the ``$import`` values *model* sets on *keys* with *build_one*.
+
+        Each is an object or a list of them, as a Python Dag takes it.
+        """
+        return {
+            key: (
+                [build_one(key, ref) for ref in value] if isinstance(value, list) else build_one(key, value)
+            )
+            for key in sorted(keys)
+            if (value := getattr(model, key)) is not None
+        }
+
+    def _build_callback(self, key: str, ref: ImportRef) -> Any:
+        callback = self.evaluate_import(ref)
+        if ref.called and not callable(callback):
+            raise YamlDagBuildError(
+                f"{key}: calling $import {ref.import_path!r} returned a {type(callback).__name__}, "
+                f"which is not callable; to use {ref.import_path!r} itself, drop 'args' and 'kwargs'"
+            )
+        return callback
+
+
+@attrs.define(kw_only=True)
+class _DagBoundBuilder(_Builder):
+    """Build values in *dag*, which may reference its already-built tasks."""
+
+    _dag: DAG
+
+    def build_xcom_arg(self, ref: XComRef) -> XComArg:
+        """Build an :class:`XComArg` to an already-built upstream task."""
+        return XComArg(self._dag.get_task(ref.target), key=ref.key)
+
+    def _get_registered_node_ids(self) -> tuple[set[str], set[str]]:
+        return set(self._dag.task_dict), set(self._dag.task_group.children)
+
+
+@attrs.define(kw_only=True)
+class _TaskBuilder(_DagBoundBuilder):
     """
     Build a document's tasks into *dag*.
 
-    One instance is used per Dag. It holds the state building its tasks shares,
-    such as the stub callables, and is the context a value is built in.
+    One instance is used per Dag. It holds the state building its tasks
+    shares, such as the stub callables.
     """
 
-    _dag: DAG
-    _definition: DagDefinition
     _stub_callables: _StubCallables = attrs.field(factory=_StubCallables, init=False)
+
+    @classmethod
+    def derive(cls, builder: _Builder, *, dag: DAG) -> Self:
+        """Create a task builder for *dag* from *builder*."""
+        return cls(definition=builder._definition, dag=dag)
 
     def build(self, task: Task) -> None:
         """Build *task* into the Dag; the operator registers itself with it."""
@@ -236,7 +378,7 @@ class _TaskBuilder:
             op_cls = import_string(task.uses)
 
         template_fields = set(getattr(op_cls, "template_fields", ()))
-        coercer = FieldCoercer.for_target(op_cls)
+        coercer = FieldCoercer.for_class(op_cls)
         kwargs: dict[str, Any] = {}
         expanded: dict[str, Any] = {}
         render_fields: list[str] = []
@@ -257,6 +399,8 @@ class _TaskBuilder:
             )
         if task.model_extra:  # Merge in task-level arguments (never templated).
             kwargs.update(coerce_temporal(task.model_extra, BaseOperator))
+        kwargs.update(self.build_callbacks(task, TASK_CALLBACK_KEYS))
+        kwargs.update(self.build_python_objects(task, TASK_ASSET_IO_KEYS))
 
         operator: Operator
         if expanded:
@@ -322,7 +466,11 @@ class _TaskBuilder:
             stub(**partial_kwargs)
 
     def _build_run_argument(self, task_id: str, name: str, value: Value) -> Any:
-        """Build one value a ``run:`` handler binds: a top-level upstream return value, or a literal."""
+        """
+        Build one value a ``run:`` handler binds.
+
+        This is a top-level upstream return value, or a literal.
+        """
         return _check_run_literal(task_id, name, value.as_operator_argument(self, rendered=False))
 
     def _build_expand_kwargs(
@@ -352,45 +500,12 @@ class _TaskBuilder:
                 )
             return self._build_field_value(key, value, coercer, renders=key in template_fields)
 
-        ctx = _LiteralRowContext(self, self._dag, template_fields) if template_fields else self
+        ctx = _LiteralRowBuilder.derive(self, litkeys=template_fields) if template_fields else self
         return kwargs_source.as_expand_kwargs_argument(ctx, build_row_value)
 
     def _build_field_value(self, name: str, value: Value, coercer: FieldCoercer, *, renders: bool) -> Any:
-        """
-        Build *value* for operator field *name*; *renders* is whether the field is rendered.
-
-        A value without a marker is coerced to the field's type and, if the
-        field renders, kept literal. A marked value is built as it says.
-        """
-        if value.build_marker_flags().has_marker:
-            return value.as_operator_argument(self, rendered=renders)
-        arg = coercer.coerce(name, value.as_operator_argument(self, rendered=False))
-        return self.ensure_literal(arg, rendered=renders)
-
-    def build_xcom_arg(self, ref: XComRef) -> XComArg:
-        """
-        Build an :class:`XComArg` from an :class:`XComRef`.
-
-        This looks up the upstream operator among the already-built ones.
-        """
-        return XComArg(self._dag.get_task(ref.target), key=ref.key)
-
-    def read_file(self, path: str) -> str:
-        """Read a ``$f`` at build time, relative to the document."""
-        try:
-            return self._definition.sibling(path).read_bytes().decode("utf-8")
-        except (OSError, ValueError) as exc:
-            raise YamlDagBuildError(f"cannot read $f {path!r}: {exc}") from exc
-
-    def ensure_literal(self, value: _T, *, rendered: bool) -> _T | LiteralValue:
-        """
-        Wrap *value* in :class:`LiteralValue` if the enclosing field renders.
-
-        A rendered field passes every value in it through Jinja, so a value
-        that should stay literal (``$f``, ``$const``, a plain literal) must be
-        protected; otherwise it is returned as-is.
-        """
-        return literal(value) if rendered else value
+        """Build *value* for operator field *name*, which *renders* or not."""
+        return value.as_field_argument(self, functools.partial(coercer.coerce, name), rendered=renders)
 
     def _stub_callable(self, param_names: tuple[str, ...], defaults: dict[str, Any]) -> types.FunctionType:
         """
@@ -409,33 +524,35 @@ class _TaskBuilder:
         return with_defaults
 
 
-@attrs.define
-class _LiteralRowContext:
+@attrs.define(kw_only=True)
+class _LiteralRowBuilder(_DagBoundBuilder):
     """
     Build the XCom references of an ``expand_kwargs()`` source.
 
     Each reference keeps the values of its rows' *litkeys* literal. Only the
     source's own references, such as ``$x`` as the source or as a whole row,
-    go through this context. A value inside a literal row is built by the task
-    builder, so an ``$x`` there stays a plain reference.
+    go through this builder. A value inside a literal row is built by the
+    task builder, so an ``$x`` there stays a plain reference.
     """
 
-    builder: _TaskBuilder
-    dag: DAG
-    litkeys: set[str]
+    _litkeys: set[str]
+
+    @classmethod
+    def derive(cls, builder: _DagBoundBuilder, *, litkeys: set[str]) -> Self:
+        """Create a builder from *builder* that keeps *litkeys* literal."""
+        return cls(definition=builder._definition, dag=builder._dag, litkeys=litkeys)
 
     def build_xcom_arg(self, ref: XComRef) -> XComArg:
-        return LiteralKeysXComArg(self.dag.get_task(ref.target), ref.key, litkeys=self.litkeys)
-
-    def read_file(self, path: str) -> str:
-        return self.builder.read_file(path)
-
-    def ensure_literal(self, value: _T, *, rendered: bool) -> _T | LiteralValue:
-        return self.builder.ensure_literal(value, rendered=rendered)
+        task = self._dag.get_task(ref.target)
+        return LiteralKeysXComArg(task, ref.key, litkeys=self._litkeys)
 
 
 def _check_run_literal(task_id: str, name: str, value: _T) -> _T:
-    """Return *value* if a ``run:`` handler can bind it: an XCom reference, or a JSON-serializable literal."""
+    """
+    Return *value* if a ``run:`` handler can bind it.
+
+    That is an XCom reference, or a JSON-serializable literal.
+    """
     if isinstance(value, XComArg):
         return value
     try:
@@ -467,7 +584,12 @@ def _restrict_template_fields(op: Operator, *, keep: set[str]) -> None:
 
 
 def _check_task_level_args(task: Task) -> None:
-    """Check *task* puts task-level (``BaseOperator``) arguments at task level, and others under ``with:``."""
+    """
+    Check *task* puts each argument where it belongs.
+
+    Task-level (``BaseOperator``) arguments go at task level, and the others
+    under ``with:``.
+    """
     if reserved := sorted(_UNSUPPORTED_TASK_ARGS & {*task.with_, *(task.model_extra or {})}):
         raise YamlDagBuildError(
             f"task {task.id_!r}: {reserved} are set by the importer; the task id comes from 'id'"
@@ -481,7 +603,9 @@ def _check_task_level_args(task: Task) -> None:
 
 def _reject_reserved_extra_keys(extras: Any) -> None:
     """
-    Reject a marker key (``$x``, ``$expand``, ...) nested in Dag- or task-level arguments.
+    Reject a marker key nested in Dag- or task-level arguments.
+
+    A marker key is one such as ``$x`` or ``$expand``.
 
     These arguments pass straight to ``DAG`` or the operator, never through the
     value grammar, so a marker written there (e.g. ``params: {p: {$f: x}}``)
@@ -491,7 +615,10 @@ def _reject_reserved_extra_keys(extras: Any) -> None:
     """
     if isinstance(extras, dict):
         for key, val in extras.items():
-            if is_marker_key(key):
+            # An $import mapping is a literal here. Rejecting it would change
+            # what an existing document means, which needs a format version
+            # change (YAML ADR-0002).
+            if is_marker_key(key) and key != IMPORT_KEY:
                 raise YamlDagBuildError(f"marker key {key!r} may only be used in 'with:' or 'run:'")
             _reject_reserved_extra_keys(val)
     elif isinstance(extras, list):

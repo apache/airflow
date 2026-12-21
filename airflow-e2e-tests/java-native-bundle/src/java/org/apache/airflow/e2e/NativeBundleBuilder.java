@@ -23,7 +23,9 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.util.List;
 import org.apache.airflow.e2e.nativedag.AnnotationDag;
+import org.apache.airflow.e2e.nativedag.CappedLoopDag;
 import org.apache.airflow.e2e.nativedag.DynamicDags;
+import org.apache.airflow.e2e.nativedag.LoopDag;
 import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationDag;
 import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationLenientDag;
 import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationStrictDag;
@@ -154,7 +156,9 @@ public class NativeBundleBuilder {
             .register(SetupTeardownDag.buildTeardownFailure(SetupTeardownDag.LENIENT_DAG_ID, false))
             .register(SetupTeardownAnnotationStrictDag.class)
             .register(SetupTeardownAnnotationLenientDag.class)
-            .register(TargetDag.build());
+            .register(TargetDag.build())
+            .register(LoopDag.class)
+            .register(CappedLoopDag.build());
     DynamicDags.load().forEach(bundle::register);
     return bundle;
   }
