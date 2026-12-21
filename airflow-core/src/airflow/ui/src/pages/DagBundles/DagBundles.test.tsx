@@ -78,9 +78,9 @@ const serveAutoRefreshInterval = (seconds: number) => {
  * React Query schedules refetches on `setInterval`, so the tick has to be faked to be observable
  * without waiting in real time. The awaits let the resulting fetch and re-render settle.
  */
-const advance = async (ms: number) => {
+const advance = async (milliseconds: number) => {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
+    await vi.advanceTimersByTimeAsync(milliseconds);
   });
 };
 

@@ -502,6 +502,52 @@ def test_get_count_by_matched_states(
 
 
 @pytest.mark.parametrize(
+    ("run_id_task_state_map", "states", "any_instance", "expected_count"),
+    [
+        pytest.param(
+            {"r1": {"g.a": "failed", "g.b": "running"}, "r2": {"g.a": "success", "g.b": "success"}},
+            ["failed"],
+            True,
+            1,
+            id="any-instance-one-failed",
+        ),
+        pytest.param({"r1": {}}, ["failed"], True, 0, id="any-instance-no-task-instances"),
+        pytest.param(
+            {"r1": {"g.m_0": "success", "g.m_1": "removed"}},
+            ["success"],
+            False,
+            1,
+            id="removed-map-index-ignored",
+        ),
+        pytest.param(
+            {"r1": {"g.m_0": "removed", "g.m_1": "removed"}},
+            ["success"],
+            False,
+            0,
+            id="only-removed-map-indexes",
+        ),
+        pytest.param(
+            {"r1": {"g.m_0": "removed", "g.m_1": "removed"}},
+            ["removed"],
+            False,
+            1,
+            id="removed-when-asked-for",
+        ),
+    ],
+)
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test only for AF3")
+def test_get_count_by_matched_states_any_instance_and_removed(
+    run_id_task_state_map, states, any_instance, expected_count
+):
+    from airflow.providers.standard.utils.sensor_helper import _get_count_by_matched_states
+
+    count = _get_count_by_matched_states(
+        run_id_task_state_map=run_id_task_state_map, states=states, any_instance=any_instance
+    )
+    assert count == expected_count
+
+
+@pytest.mark.parametrize(
     ("key", "task_ids", "expected"),
     [
         pytest.param("a", ["a"], "a", id="unmapped"),

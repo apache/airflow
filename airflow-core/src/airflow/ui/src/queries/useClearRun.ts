@@ -47,7 +47,7 @@ export const useClearDagRun = ({
     createErrorToaster(
       error,
       {
-        params: { type: translate("dagRun_one") },
+        params: { type: translate("common:dagRun_one") },
         titleKey: "dags:runAndTaskActions.clear.error",
       },
       translate,
