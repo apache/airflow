@@ -12879,6 +12879,31 @@ class TestSchedulerJob:
         assert session.scalars(select(AssetWatcherModel.name)).all() == []
         assert session.scalars(select(Trigger.id)).all() == []
 
+    def test_asset_orphaning_keeps_watchers_of_dag_with_import_errors(self, session, testing_dag_bundle):
+        """A Dag whose file fails to import comes back on the next good parse, so its paused watcher stays."""
+        self.job_runner = SchedulerJobRunner(job=Job())
+        asset = Asset(
+            name="watched",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/watched"))],
+        )
+        sync_dag_to_db(DAG(dag_id="consumer", start_date=DEFAULT_DATE, schedule=[asset]), session=session)
+        session.execute(update(AssetWatcherModel).values(is_paused=True))
+        trigger_ids = session.scalars(select(Trigger.id)).all()
+        # What the Dag processor does when the Dag's file has an import error.
+        session.execute(
+            update(DagModel)
+            .where(DagModel.dag_id == "consumer")
+            .values(is_stale=True, has_import_errors=True)
+        )
+
+        self.job_runner._update_asset_orphanage(session=session)
+        self.job_runner._remove_unreferenced_triggers(session=session)
+
+        assert session.execute(select(AssetWatcherModel.name, AssetWatcherModel.is_paused)).all() == [
+            ("watcher", True)
+        ]
+        assert session.scalars(select(Trigger.id)).all() == trigger_ids
+
     def test_asset_orphaning_keeps_watchers_of_remaining_dag(self, session, testing_dag_bundle):
         """Removing one of the Dags scheduled on an asset leaves the asset's watcher to the others."""
         self.job_runner = SchedulerJobRunner(job=Job())

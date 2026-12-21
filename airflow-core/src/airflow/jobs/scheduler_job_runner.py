@@ -6001,6 +6001,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         The Dag processor updates an asset's watchers while it parses a Dag file, so once the file is
         removed no parse may come to drop them, and their triggers would keep running.
         :meth:`_remove_unreferenced_triggers` then cleans up the triggers.
+
+        A Dag that is stale because its file fails to import still counts: the next good parse brings
+        it back, and its watchers keep their state, such as being paused, in the meantime.
         """
         session.execute(
             delete(AssetWatcherModel)
@@ -6008,7 +6011,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 ~exists().where(
                     DagScheduleAssetReference.asset_id == AssetWatcherModel.asset_id,
                     DagScheduleAssetReference.dag_id == DagModel.dag_id,
-                    ~DagModel.is_stale,
+                    or_(~DagModel.is_stale, DagModel.has_import_errors.is_(True)),
                 )
             )
             .execution_options(synchronize_session=False)
