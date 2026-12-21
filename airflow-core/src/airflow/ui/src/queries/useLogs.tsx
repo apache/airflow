@@ -111,6 +111,7 @@ type Props = {
 
 type ParseLogsProps = {
   data: TaskInstancesLogResponse["content"];
+  limit?: number;
   logLevelFilters?: Array<string>;
   showLogLevel?: boolean;
   showSource?: boolean;
@@ -121,8 +122,11 @@ type ParseLogsProps = {
   tryNumber: number;
 };
 
+const isGroupMarker = (text: string) => text.includes("::group::") || text.includes("::endgroup::");
+
 export const parseLogs = ({
   data,
+  limit,
   logLevelFilters,
   showLogLevel,
   showSource,
@@ -135,6 +139,9 @@ export const parseLogs = ({
   let warning;
   let parsedLines;
   const sources: Array<string> = [];
+  const lines = limit !== undefined && limit > 0 && limit < data.length ? data.slice(-limit) : data;
+  // Preview links point into the full log, whose line numbers exclude group markers.
+  const offset = data.length - lines.length;
 
   const logSearch = new URLSearchParams({ try_number: String(tryNumber) });
 
@@ -147,22 +154,26 @@ export const parseLogs = ({
     : "";
 
   try {
-    let lineNumber = 0;
-    const lineNumbers = data.map((datum) => {
-      const text = typeof datum === "string" ? datum : datum.event;
+    let nextLineNumber = 0;
 
-      if (text.includes("::group::") || text.includes("::endgroup::")) {
-        return undefined;
+    for (let index = 0; index < offset; index += 1) {
+      const skipped = data[index];
+      const text = typeof skipped === "string" ? skipped : skipped?.event;
+
+      if (typeof text !== "string" || !isGroupMarker(text)) {
+        nextLineNumber += 1;
       }
-      const current = lineNumber;
+    }
 
-      lineNumber += 1;
-
-      return current;
-    });
-
-    parsedLines = data
+    parsedLines = lines
       .map((datum, index) => {
+        const text = typeof datum === "string" ? datum : datum.event;
+        const lineNumber = isGroupMarker(text) ? undefined : nextLineNumber;
+
+        if (lineNumber !== undefined) {
+          nextLineNumber += 1;
+        }
+
         if (typeof datum !== "string" && "logger" in datum) {
           const source = datum.logger as string;
 
@@ -173,7 +184,7 @@ export const parseLogs = ({
 
         return {
           element: renderStructuredLog({
-            index: lineNumbers[index] ?? index,
+            index: lineNumber ?? offset + index,
             logLevelFilters,
             logLink,
             logMessage: datum,
@@ -184,7 +195,7 @@ export const parseLogs = ({
             sourceFilters,
             translate,
           }),
-          lineNumber: lineNumbers[index],
+          lineNumber,
           logMessage: datum,
         };
       })
@@ -196,7 +207,7 @@ export const parseLogs = ({
     console.warn(`Error parsing logs: ${errorMessage}`);
     warning = "Unable to show logs. There was an error parsing logs.";
 
-    return { data, warning };
+    return { data: lines, warning };
   }
 
   const flatEntries: Array<ParsedLogEntry> = (() => {
@@ -269,7 +280,7 @@ export const parseLogs = ({
   // Extract TI identity fields from the first structured log line and insert a single preamble
   // entry after the "Pre Execute" group header (or at position 0 if absent), so they
   // appear once rather than repeated on every line.
-  const tiContext = extractTIContext(data);
+  const tiContext = extractTIContext(lines);
 
   if (tiContext !== undefined) {
     let insertAt = 0;
@@ -303,23 +314,6 @@ export const parseLogs = ({
     parsedLogs: flatEntries,
     sources,
     warning,
-  };
-};
-
-// Log truncation is performed in the frontend because the backend
-// does not support yet pagination / limits on logs reading endpoint
-const truncateData = (data: TaskInstancesLogResponse | undefined, limit?: number) => {
-  if (!data?.content || limit === undefined || limit <= 0) {
-    return data;
-  }
-
-  const streamingContent = parseStreamingLogContent(data);
-  const truncatedContent =
-    streamingContent.length > limit ? streamingContent.slice(-limit) : streamingContent;
-
-  return {
-    ...data,
-    content: truncatedContent,
   };
 };
 
@@ -377,7 +371,8 @@ export const useLogs = (
   );
 
   const parsedData = parseLogs({
-    data: parseStreamingLogContent(truncateData(data, limit)),
+    data: parseStreamingLogContent(data),
+    limit,
     logLevelFilters,
     showLogLevel,
     showSource,
