@@ -28,6 +28,8 @@ from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
+    import datetime
+
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import Select
 
@@ -224,7 +226,8 @@ def _read_task_group_states(
     *,
     dag_id: str,
     task_group_id: str,
-    **runs: Any,
+    logical_dates: list[datetime.datetime] | None = None,
+    run_ids: list[str] | None = None,
 ) -> TaskStatesByRun:
     """
     Read the states of a task group, with an entry for each of its task instances.
@@ -238,14 +241,19 @@ def _read_task_group_states(
     a map index in the group. This takes a group with ``prefix_group_id=False``.
 
     :param ti: what to call ``get_task_states`` and ``get_ti_count`` on.
-    :param runs: ``logical_dates`` or ``run_ids`` of the external runs.
+    :param logical_dates: the logical dates of the external runs, or None to use ``run_ids``.
+    :param run_ids: the run ids of the external runs, or None to use ``logical_dates``.
     :return: like ``get_task_states``, but the keys of states read again are only unique, not meaningful.
     """
-    task_states_by_run = ti.get_task_states(dag_id=dag_id, task_group_id=task_group_id, **runs)
+    task_states_by_run = ti.get_task_states(
+        dag_id=dag_id, task_group_id=task_group_id, logical_dates=logical_dates, run_ids=run_ids
+    )
     candidates = _task_ids_behind_shared_keys(task_states_by_run)
     if not candidates:
         return task_states_by_run
-    ti_count = ti.get_ti_count(dag_id=dag_id, task_group_id=task_group_id, **runs)
+    ti_count = ti.get_ti_count(
+        dag_id=dag_id, task_group_id=task_group_id, logical_dates=logical_dates, run_ids=run_ids
+    )
     if ti_count == sum(len(task_states) for task_states in task_states_by_run.values()):
         return task_states_by_run
 
@@ -257,7 +265,10 @@ def _read_task_group_states(
         # The ids go into the URL of the request, and a mapped task adds one per map index.
         for start in range(0, len(task_ids), MAX_TASK_IDS_PER_REQUEST):
             response = ti.get_task_states(
-                dag_id=dag_id, task_ids=task_ids[start : start + MAX_TASK_IDS_PER_REQUEST], **runs
+                dag_id=dag_id,
+                task_ids=task_ids[start : start + MAX_TASK_IDS_PER_REQUEST],
+                logical_dates=logical_dates,
+                run_ids=run_ids,
             )
             for run_id, task_states in response.items():
                 complete.setdefault(run_id, {}).update(

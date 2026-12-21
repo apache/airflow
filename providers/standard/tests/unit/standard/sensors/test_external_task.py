@@ -1370,7 +1370,7 @@ class TestExternalTaskSensorV3:
 
         # The run IDs for the External Dag link come from the states already read for the checks.
         self.context["ti"].get_task_states.assert_called_once_with(
-            dag_id="test_dag_parent", logical_dates=[DEFAULT_DATE], task_group_id="test_group"
+            dag_id="test_dag_parent", logical_dates=[DEFAULT_DATE], run_ids=None, task_group_id="test_group"
         )
         self.context["ti"].xcom_push.assert_called_once_with(key=XCOM_EXTERNAL_RUN_IDS, value=["run_id"])
         assert op.external_dates_filter == DEFAULT_DATE.isoformat()
@@ -1607,7 +1607,7 @@ class TestExternalTaskSensorV3:
 
         # The run IDs for the External Dag link come from the states already read for the checks.
         self.context["ti"].get_task_states.assert_called_once_with(
-            dag_id="test_dag_parent", logical_dates=[DEFAULT_DATE], task_group_id="test_group"
+            dag_id="test_dag_parent", logical_dates=[DEFAULT_DATE], run_ids=None, task_group_id="test_group"
         )
         self.context["ti"].xcom_push.assert_called_once_with(key=XCOM_EXTERNAL_RUN_IDS, value=["run_id"])
         assert op.external_dates_filter == DEFAULT_DATE.isoformat()
@@ -1769,7 +1769,7 @@ class TestExternalTaskSensorV3:
 
         # One read for the failed, skipped and allowed checks and for the run IDs of the External Dag link.
         ti.get_task_states.assert_called_once_with(
-            dag_id=EXTERNAL_DAG_ID, task_group_id="group", logical_dates=[DEFAULT_DATE]
+            dag_id=EXTERNAL_DAG_ID, task_group_id="group", logical_dates=[DEFAULT_DATE], run_ids=None
         )
         if expected is False:
             ti.xcom_push.assert_not_called()
@@ -1813,7 +1813,7 @@ class TestExternalTaskSensorV3:
             assert op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti}) is expected
 
         ti.get_ti_count.assert_called_once_with(
-            dag_id=EXTERNAL_DAG_ID, task_group_id="group", logical_dates=[DEFAULT_DATE]
+            dag_id=EXTERNAL_DAG_ID, task_group_id="group", logical_dates=[DEFAULT_DATE], run_ids=None
         )
         if expected is False:
             ti.xcom_push.assert_not_called()
