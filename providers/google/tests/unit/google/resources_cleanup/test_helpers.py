@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
 import pytest
 from airflow_google_provider_resource_cleanup import constants as c, helpers
@@ -253,12 +253,12 @@ async def test_run_command_async():
 
 @pytest.mark.anyio
 async def test_run_command_async_with_stderr():
-    process = AsyncMock()
+    process = create_autospec(helpers.asyncio.subprocess.Process, instance=True)
     process.returncode = 1
     process.communicate.return_value = (b"", b"NOT_FOUND: resource does not exist")
 
     with patch.object(
-        helpers.asyncio, "create_subprocess_shell", AsyncMock(return_value=process)
+        helpers.asyncio, "create_subprocess_shell", autospec=True, return_value=process
     ) as mock_create:
         return_code, stderr = await helpers.run_command_async_with_stderr("command")
 

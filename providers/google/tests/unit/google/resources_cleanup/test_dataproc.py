@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import subprocess
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from airflow_google_provider_resource_cleanup.handlers import dataproc
@@ -30,7 +30,9 @@ async def test_delete_job():
         "location": "us-central1",
     }
 
-    with patch.object(dataproc, "run_command_async_with_stderr", AsyncMock(return_value=(0, ""))) as mock_run:
+    with patch.object(
+        dataproc, "run_command_async_with_stderr", autospec=True, return_value=(0, "")
+    ) as mock_run:
         await dataproc._delete_job(resource, "[1/1] ")
 
     mock_run.assert_awaited_once_with(
@@ -49,7 +51,7 @@ async def test_serverless_batch_job_record_is_skipped(capsys):
         "location": "us-central1",
     }
 
-    with patch.object(dataproc, "run_command_async_with_stderr", AsyncMock()) as mock_run:
+    with patch.object(dataproc, "run_command_async_with_stderr", autospec=True) as mock_run:
         result = await dataproc._delete_job(resource, "[1/1] ")
 
     assert result is False
@@ -67,7 +69,8 @@ async def test_missing_dataproc_resource_is_skipped(capsys):
     with patch.object(
         dataproc,
         "run_command_async_with_stderr",
-        AsyncMock(return_value=(1, "ERROR: NOT_FOUND: batch was not found")),
+        autospec=True,
+        return_value=(1, "ERROR: NOT_FOUND: batch was not found"),
     ):
         result = await dataproc._delete_batch(resource, "[1/1] ")
 
@@ -86,7 +89,8 @@ async def test_dataproc_delete_failure_is_raised():
         patch.object(
             dataproc,
             "run_command_async_with_stderr",
-            AsyncMock(return_value=(1, "ERROR: PERMISSION_DENIED")),
+            autospec=True,
+            return_value=(1, "ERROR: PERMISSION_DENIED"),
         ),
         pytest.raises(subprocess.CalledProcessError),
     ):

@@ -47,6 +47,8 @@ async def run_command_async_with_stderr(cmd: str, log_prefix: str = "") -> tuple
         print(f"{log_prefix}Stdout:\n{stdout.decode().strip()}")
     if stderr:
         print(f"{log_prefix}Stderr:\n{stderr_text}")
+    if process.returncode is None:
+        raise RuntimeError(f'Command "{cmd}" finished without a return code.')
     return process.returncode, stderr_text
 
 
