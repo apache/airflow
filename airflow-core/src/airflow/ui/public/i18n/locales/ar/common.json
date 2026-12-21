@@ -43,6 +43,7 @@
     "deadlines": "المواعيد النهائية",
     "jobs": "الوظائف",
     "requiredActions": "إجراءات مطلوبة",
+    "triggers": "المُحفِّزات",
     "xcoms": "(XComs) إكس كوم"
   },
   "collapseAllExtra": "طي جميع الJSON الإضافية",
@@ -146,6 +147,7 @@
     "home": "الصفحة الرئيسية",
     "invalidUrl": "الصفحة غير موجودة. يرجى التحقق من الرابط والمحاولة مرة أخرى.",
     "notFound": "غير موجود",
+    "reload": "إعادة تحميل الصفحة",
     "title": "خطأ"
   },
   "errors": {
@@ -178,6 +180,7 @@
   "filters": {
     "addFilter": "إضافة فلتر",
     "allIterations": "الكل",
+    "clearInput": "مسح {{label}}",
     "completedAt": "اكتمل في",
     "date": "التاريخ",
     "durationFrom": "المدة من",
@@ -193,6 +196,7 @@
     "maxActiveRunsFrom": "الحد الأقصى للتشغيلات النشطة من",
     "maxActiveRunsTo": "الحد الأقصى للتشغيلات النشطة إلى",
     "removeFilter": "إزالة الفلتر",
+    "removeNamedFilter": "إزالة فلتر {{label}}",
     "runAfterFrom": "من تشغيل بعد",
     "runAfterTo": "إلى تشغيل بعد",
     "searchAsset": "بحث عن أصل",
@@ -228,6 +232,7 @@
     },
     "save": "حفظ"
   },
+  "moreTabs": "المزيد",
   "nav": {
     "admin": "إدارة",
     "assets": "أصول",
@@ -242,6 +247,7 @@
   },
   "no": "لا",
   "noItemsFound": "لم يتم العثور على {{modelName}}",
+  "none": "لا شيء",
   "note": {
     "add": "إضافة",
     "dagRun": "تشغيل Dag",
@@ -253,6 +259,10 @@
     "write": "كتابة"
   },
   "overallStatus": "الحالة العامة",
+  "pagination": {
+    "nextPage": "الصفحة التالية",
+    "previousPage": "الصفحة السابقة"
+  },
   "partition_few": "تقسيمات",
   "partition_many": "تقسيمات",
   "partition_one": "تقسيم",
@@ -299,6 +309,7 @@
     "asset_triggered": "مُشغل بواسطة الأصل",
     "backfill": "تعبئة رجعية",
     "manual": "يدوي",
+    "operator_triggered": "تم تحفيز المشغّل",
     "scheduled": "مجدول"
   },
   "scroll": {
@@ -311,7 +322,9 @@
   "search": {
     "advanced": {
       "description": "طابِق في أي موضع داخل القيمة (بحث عن سلسلة جزئية). يكون أبطأ في البيئات الكبيرة لأنه لا يمكنه استخدام فهرس B-tree الافتراضي. راجع قسم الوثائق الخاص بفهارس البيانات الوصفية المخصصة للتفاصيل.",
-      "title": "مطابقة في أي موضع"
+      "noResultsHint": "يبحث النظام افتراضياً في بداية القيمة فقط. إذا كنت تتوقع نتائج، فعّل خيار «المطابقة في أي موضع». قد يكون البحث أبطأ في البيئات الكبيرة لأنه لا يستخدم فهارس قاعدة البيانات الافتراضية.",
+      "title": "مطابقة في أي موضع",
+      "toggleLabel": "تفعيل أو إيقاف المطابقة في أي موضع"
     }
   },
   "security": {
@@ -425,10 +438,12 @@
       "scrollBottom": "التمرير إلى الأسفل",
       "scrollTop": "التمرير إلى الأعلى",
       "searchDags": "البحث في $t(dag_other)",
+      "selectGridCellRange": "تحديد نطاق من $t(taskInstance_other) أو $t(taskGroup_other)",
       "showHelp": "إظهار $t(shortcuts.title)",
       "toggleExpand": "توسيع أو طي جميع المجموعات",
       "toggleFullscreen": "تبديل ملء الشاشة",
       "toggleGraphGrid": "التبديل بين عرض الرسم البياني والشبكة",
+      "toggleGridCellSelection": "إضافة $t(taskInstance_one) أو $t(taskGroup_one) إلى التحديد أو إزالته منه",
       "toggleLogLevel": "تبديل مستويات السجل",
       "toggleSource": "تبديل المصدر",
       "toggleTaskGroup": "توسيع أو طي $t(taskGroup_one)",
@@ -483,6 +498,7 @@
   "switchDag": "تبديل $t(dag_one)",
   "switchDagRun": "تبديل $t(dagRun_one)",
   "switchMapIndex": "تبديل $t(mapIndex)",
+  "switchTask": "تبديل $t(task_one)",
   "table": {
     "completedAt": "اكتمل في",
     "createdAt": "تم الإنشاء في",
@@ -551,6 +567,7 @@
     "queue": "طابور",
     "queuedWhen": "في الطابور في",
     "renderedMapIndex": "فهرس الخريطة المعروض",
+    "retryAt": "إعادة المحاولة في",
     "scheduledWhen": "مجدول في",
     "stateReason": "سبب الحالة",
     "stateReasonSummary": {
@@ -672,6 +689,12 @@
     "tokenShownOnce": "سيتم عرض هذا الرمز مرة واحدة فقط. انسخه الآن."
   },
   "total": "إجمالي {{state}}",
+  "trigger_few": "مُحفِّزات",
+  "trigger_many": "مُحفِّزات",
+  "trigger_one": "مُحفِّز",
+  "trigger_other": "مُحفِّزات",
+  "trigger_two": "مُحفِّزان",
+  "trigger_zero": "لا يوجد أي مُحفِّز",
   "triggered": "مُشغل",
   "tryNumber": "محاولة رقم",
   "unpause": "استئناف",

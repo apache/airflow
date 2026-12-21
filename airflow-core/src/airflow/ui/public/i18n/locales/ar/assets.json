@@ -58,6 +58,7 @@
     },
     "title": "إنشاء حدث أصل لـ {{name}}"
   },
+  "description": "الوصف",
   "events": "الأحداث",
   "filters": {
     "groupPlaceholder": "البحث عن مجموعة",
@@ -67,6 +68,14 @@
   "group": "المجموعة",
   "lastAssetEvent": "آخر حدث أصل",
   "name": "الاسم",
+  "partitions": {
+    "consumerRuns": "تشغيلات المستهلكين",
+    "consumerRunsHelp": "تشغيلات Dag التي استهلكت آخر حدث أصل للتقسيم",
+    "lastProducerRun": "آخر تشغيل للمُنتِج",
+    "status": {
+      "in_progress": "قيد التنفيذ"
+    }
+  },
   "producingTasks": "المهام المنتجة",
   "scheduledDags": "Dags المجدولة",
   "scheduling": "الجدولة",
@@ -78,5 +87,17 @@
   "watcher_other": "مراقبون",
   "watcher_two": "مراقبان",
   "watcher_zero": "لا يوجد أي مراقب",
+  "watcherFailing_few": "مراقبون متعطّلون",
+  "watcherFailing_many": "مراقب متعطّل",
+  "watcherFailing_one": "مراقب متعطّل",
+  "watcherFailing_other": "مراقب متعطّل",
+  "watcherFailing_two": "مراقبان متعطّلان",
+  "watcherFailing_zero": "لا يوجد أي مراقب متعطّل",
+  "watcherOrphaned_few": "مراقبون غير مرتبطين",
+  "watcherOrphaned_many": "مراقب غير مرتبط",
+  "watcherOrphaned_one": "مراقب غير مرتبط",
+  "watcherOrphaned_other": "مراقب غير مرتبط",
+  "watcherOrphaned_two": "مراقبان غير مرتبطين",
+  "watcherOrphaned_zero": "لا يوجد أي مراقب غير مرتبط",
   "watchers": "المراقبون"
 }
