@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import time
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from unittest import mock
@@ -1015,9 +1016,51 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
             self.ecs.execute(mock_context)
 
         expected_deadline = start_date.timestamp() + timedelta(minutes=40).total_seconds()
+        assert isinstance(deferred.value.trigger.execution_deadline, float)
         assert deferred.value.trigger.execution_deadline == expected_deadline
         # The trigger timeout is a backstop that fires a minute after the remaining 30 minutes.
         assert deferred.value.timeout.total_seconds() == pytest.approx(31 * 60, abs=5)
+
+    def _defer_with_start_date(self, monkeypatch, start_date, **operator_kwargs):
+        monkeypatch.setattr(
+            self.client,
+            "run_task",
+            mock.create_autospec(self.client.run_task, return_value=RESPONSE_WITHOUT_FAILURES),
+        )
+        self.set_up_operator(deferrable=True, **operator_kwargs)
+        mock_ti = mock.MagicMock(spec=["xcom_push", "start_date"])
+        mock_ti.start_date = start_date
+        mock_context = {"ti": mock_ti, "task_instance": mock_ti}
+        with pytest.raises(TaskDeferred) as deferred:
+            self.ecs.execute(mock_context)
+        return deferred.value
+
+    def test_with_defer_after_execution_deadline_waits_only_for_slack(self, monkeypatch):
+        start_date = datetime.now(UTC) - timedelta(hours=2)
+        deferred = self._defer_with_start_date(
+            monkeypatch, start_date, execution_timeout=timedelta(minutes=40), waiter_delay=100
+        )
+
+        assert deferred.trigger.execution_deadline == start_date.timestamp() + 40 * 60
+        # Slack is two poll intervals when that is longer than a minute.
+        assert deferred.timeout == timedelta(seconds=200)
+
+    def test_with_defer_without_start_date_anchors_deadline_on_now(self, monkeypatch):
+        deferred = self._defer_with_start_date(monkeypatch, None, execution_timeout=timedelta(minutes=40))
+
+        assert deferred.trigger.execution_deadline == pytest.approx(time.time() + 40 * 60, abs=5)
+        assert deferred.timeout.total_seconds() == pytest.approx(41 * 60, abs=5)
+
+    def test_with_defer_keeps_waiter_timeout_when_shorter(self, monkeypatch):
+        deferred = self._defer_with_start_date(
+            monkeypatch,
+            datetime.now(UTC),
+            execution_timeout=timedelta(days=1),
+            waiter_delay=6,
+            waiter_max_attempts=10,
+        )
+
+        assert deferred.timeout == timedelta(seconds=10 * 6 + 60)
 
     def test_with_defer_without_execution_timeout(self, monkeypatch):
         monkeypatch.setattr(

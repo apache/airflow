@@ -351,11 +351,15 @@ class TestTaskDoneTrigger:
             execution_deadline=time.time() - 1,
         )
 
-        response: TriggerEvent = await trigger.run().asend(None)
+        generator = trigger.run()
+        response: TriggerEvent = await generator.asend(None)
 
         assert response.payload["status"] == "timeout"
         assert response.payload["task_arn"] == "task_arn"
         assert response.payload["cluster"] == "cluster"
+        assert "execution_timeout" in response.payload["message"]
+        with pytest.raises(StopAsyncIteration):
+            await generator.asend(None)
         waiter.wait.assert_not_awaited()
         if stops_task:
             ecs_client.stop_task.assert_awaited_once_with(
