@@ -29,8 +29,10 @@ from click.testing import CliRunner
 from airflow_breeze import global_constants
 from airflow_breeze.commands import release_management_commands
 from airflow_breeze.commands.release_management_commands import (
+    KEEP_EXPLICIT_NONE_FIELDS,
     _build_local_build_image,
     _ensure_default_python_for_reproducible_client,
+    _insert_after_model_dump,
     _is_initial_provider_release,
     _should_include_provider_in_issue,
     find_linked_issue_numbers,
@@ -304,6 +306,83 @@ def test_ensure_default_python_for_reproducible_client_exits_on_mismatch(monkeyp
     with pytest.raises(SystemExit) as exc_info:
         _ensure_default_python_for_reproducible_client()
     assert exc_info.value.code == 1
+
+
+GENERATED_MODEL_SOURCE = """
+from types import SimpleNamespace
+
+
+class Body:
+    model_fields = {
+        "connection_id": SimpleNamespace(alias=None),
+        "host": SimpleNamespace(alias=None),
+        "port": SimpleNamespace(alias=None),
+        "var_schema": SimpleNamespace(alias="schema"),
+        "logical_date": SimpleNamespace(alias=None),
+    }
+
+    excluded = set()
+
+    def __init__(self, **kwargs):
+        self.values = kwargs
+        self.model_fields_set = set(kwargs)
+
+    def __getattr__(self, name):
+        return self.values.get(name)
+
+    def model_dump(self, by_alias, exclude, exclude_none):
+        return {
+            self.model_fields[name].alias or name: value
+            for name, value in self.values.items()
+            if value is not None and name not in exclude
+        }
+
+    def to_dict(self):
+        excluded_fields = set(self.excluded)
+        _dict = self.model_dump(by_alias=True, exclude=excluded_fields, exclude_none=True)
+        return _dict
+"""
+
+
+def _patched_model(statements: str):
+    namespace: dict = {}
+    exec(_insert_after_model_dump(GENERATED_MODEL_SOURCE, statements), namespace)
+    return namespace["Body"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"connection_id": "c"}, {"connection_id": "c"}),
+        (
+            {"connection_id": "c", "host": None, "port": None, "var_schema": None},
+            {"connection_id": "c", "host": None, "port": None, "schema": None},
+        ),
+        (
+            {"connection_id": "c", "host": "h", "var_schema": None},
+            {"connection_id": "c", "host": "h", "schema": None},
+        ),
+    ],
+)
+def test_keep_explicit_none_fields_sends_only_fields_that_were_set(fields, expected):
+    body = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)(**fields)
+    assert body.to_dict() == expected
+
+
+def test_keep_explicit_none_fields_keeps_field_order():
+    body = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)(var_schema=None, connection_id="c", port=None)
+    assert list(body.to_dict()) == ["connection_id", "port", "schema"]
+
+
+def test_keep_explicit_none_fields_leaves_excluded_values_out():
+    model = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)
+    model.excluded = {"host"}
+    assert model(connection_id="c", host="h", port=None).to_dict() == {"connection_id": "c", "port": None}
+
+
+def test_insert_after_model_dump_adds_logical_date():
+    model = _patched_model('if "logical_date" not in _dict:\n    _dict["logical_date"] = None')
+    assert model(connection_id="c").to_dict() == {"connection_id": "c", "logical_date": None}
 
 
 # A short provider id must not be matched as a prefix of a longer one. The classic trap is
