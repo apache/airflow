@@ -232,7 +232,7 @@ Everything this provider ships that is not in the table above is experimental.
        (:doc:`operators/llm_batch`)
      - No package outside this provider implements the contract yet, so it has not been
        tested by a second implementation.
-   * - :class:`~airflow.providers.common.ai.workspaces.ObjectStorageWorkspace`
+   * - :class:`~airflow.providers.common.ai.workspaces.object_storage.ObjectStorageWorkspace`
        (:doc:`memory`)
      - It is built on pydantic-ai-harness's ``FileMemoryStore`` and pydantic-ai's workspace
        protocol; the harness is before its 1.0 release.

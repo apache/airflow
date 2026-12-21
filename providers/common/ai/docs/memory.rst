@@ -117,7 +117,7 @@ Keep memory in object storage
 
     ``ObjectStorageWorkspace`` is experimental; see :doc:`stability`.
 
-:class:`~airflow.providers.common.ai.workspaces.ObjectStorageWorkspace` stores the
+:class:`~airflow.providers.common.ai.workspaces.object_storage.ObjectStorageWorkspace` stores the
 agent's files under a path that Airflow's :class:`~airflow.sdk.ObjectStoragePath` can
 open, with the credentials from an Airflow connection. Pass it to ``FileMemoryStore`` as its
 ``workspace``. The store is created in the Dag file and passed to ``AgentOperator``;
