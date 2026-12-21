@@ -33,7 +33,7 @@ from collections import Counter, deque
 from collections.abc import Callable, Generator, Hashable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, suppress
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from socket import SHUT_RD, socket
 from traceback import format_exception
@@ -768,6 +768,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     _shutdown_deadline: float = attrs.field(init=False, default=math.inf)
     _events_for_redelivery: int = attrs.field(init=False, default=0)
     _runner_comms_silence_logged: bool = attrs.field(init=False, default=False)
+    _claim_skipped_no_heartbeat_logged: bool = attrs.field(init=False, default=False)
 
     decoder: ClassVar[TypeAdapter[ToTriggerSupervisor]] = TypeAdapter(ToTriggerSupervisor)
 
@@ -1275,23 +1276,39 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
         self.emit_metrics()
 
+    def _is_runner_silent(self) -> bool:
+        """Return whether the subprocess watchdog considers the runner deadlocked."""
+        if self.runner_health_check_threshold <= 0:
+            return False
+        elapsed = self.clock() - self._last_runner_comms
+        return (
+            elapsed > self.runner_health_check_threshold
+            # During the final drain we no longer service the runner, so silence is expected.
+            and not self._is_shutting_down()
+            # The work of this loop since the sockets were last read can outlast the threshold on its
+            # own. The runner is not silent while a request from it is still waiting to be read.
+            and not self._has_unread_runner_request()
+        )
+
+    def _is_job_heartbeating(self) -> bool:
+        """Return whether this supervisor's Job is still within its heartbeat threshold."""
+        if self.job is None:
+            return False
+        return (
+            self.job.end_date is None
+            and self.job.latest_heartbeat is not None
+            and self.job.latest_heartbeat > timezone.utcnow() - timedelta(seconds=self.health_check_threshold)
+        )
+
     def heartbeat(self):
         if self.job is None:
             raise RuntimeError(
                 "TriggerRunnerSupervisor.heartbeat() requires a Job; "
                 "subclasses without a metadata-DB Job must override this method."
             )
-        elapsed = self.clock() - self._last_runner_comms
-        if (
-            self.runner_health_check_threshold > 0
-            and elapsed > self.runner_health_check_threshold
-            # During the final drain we no longer service the runner, so silence is expected.
-            and not self._is_shutting_down()
-            # The work of this loop since the sockets were last read can outlast the threshold on its
-            # own. The runner is not silent while a request from it is still waiting to be read.
-            and not self._has_unread_runner_request()
-        ):
+        if self._is_runner_silent():
             if not self._runner_comms_silence_logged:
+                elapsed = self.clock() - self._last_runner_comms
                 log.error(
                     "TriggerRunner subprocess event loop appears deadlocked: no communication received "
                     "for %.1fs (threshold: %.1fs). Skipping heartbeat so the triggerer appears unhealthy "
@@ -1320,13 +1337,22 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 "TriggerRunnerSupervisor.load_triggers() requires a Job; "
                 "subclasses without a metadata-DB Job must override this method."
             )
-        Trigger.assign_unassigned(
-            self.job.id,
-            self.capacity,
-            self.health_check_threshold,
-            queues=self.queues,
-            team_name=self.team_name,
-        )
+        if self._is_runner_silent() or not self._is_job_heartbeating():
+            if not self._claim_skipped_no_heartbeat_logged:
+                log.warning(
+                    "Triggerer %s is not heartbeating; skipping unassigned trigger claims.",
+                    self.job.id,
+                )
+                self._claim_skipped_no_heartbeat_logged = True
+        else:
+            self._claim_skipped_no_heartbeat_logged = False
+            Trigger.assign_unassigned(
+                self.job.id,
+                self.capacity,
+                self.health_check_threshold,
+                queues=self.queues,
+                team_name=self.team_name,
+            )
         ids = Trigger.ids_for_triggerer(self.job.id, queues=self.queues, team_name=self.team_name)
         self.update_triggers(set(ids))
         self.release_resumed_discards(set(ids))

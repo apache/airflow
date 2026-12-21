@@ -1349,6 +1349,89 @@ def test_load_triggers_passes_team_name(supervisor_builder, mocker):
     ids_for_triggerer.assert_called_once_with(proc.job.id, queues=proc.queues, team_name="team_x")
 
 
+def test_load_triggers_skips_assign_unassigned_when_runner_silent(supervisor_builder, mocker):
+    """When the runner watchdog skips heartbeats due to silence, load_triggers must not claim triggers."""
+    proc = supervisor_builder()
+    proc._last_runner_comms = time.monotonic() - 9999.0
+
+    assign_unassigned = mocker.patch(
+        "airflow.jobs.triggerer_job_runner.Trigger.assign_unassigned", autospec=True
+    )
+    ids_for_triggerer = mocker.patch(
+        "airflow.jobs.triggerer_job_runner.Trigger.ids_for_triggerer",
+        autospec=True,
+        return_value=[1, 2],
+    )
+    update_triggers = mocker.patch.object(TriggerRunnerSupervisor, "update_triggers", autospec=True)
+
+    proc.load_triggers()
+
+    assign_unassigned.assert_not_called()
+    ids_for_triggerer.assert_called_once_with(proc.job.id, queues=proc.queues, team_name=proc.team_name)
+    update_triggers.assert_called_once_with(proc, {1, 2})
+
+    # Once the runner communicates again, claiming resumes.
+    proc._last_runner_comms = time.monotonic()
+    proc.load_triggers()
+    assign_unassigned.assert_called_once()
+
+
+def test_load_triggers_skips_assign_unassigned_when_job_not_heartbeating(supervisor_builder, mocker):
+    """A triggerer whose Job heartbeat is older than health_check_threshold must not claim triggers."""
+    proc = supervisor_builder()
+    proc.job.latest_heartbeat = timezone.utcnow() - datetime.timedelta(
+        seconds=proc.health_check_threshold + 10
+    )
+
+    assign_unassigned = mocker.patch(
+        "airflow.jobs.triggerer_job_runner.Trigger.assign_unassigned", autospec=True
+    )
+    mocker.patch(
+        "airflow.jobs.triggerer_job_runner.Trigger.ids_for_triggerer", autospec=True, return_value=[]
+    )
+    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers", autospec=True)
+
+    proc.load_triggers()
+    assign_unassigned.assert_not_called()
+
+    proc.job.latest_heartbeat = timezone.utcnow()
+    proc.load_triggers()
+    assign_unassigned.assert_called_once()
+
+
+def test_load_triggers_logs_skip_warning_once_per_stretch(supervisor_builder, mocker):
+    """Skipping unassigned trigger claims logs a warning once per non-heartbeating stretch."""
+    proc = supervisor_builder()
+    proc._last_runner_comms = time.monotonic() - 9999.0
+
+    mocker.patch("airflow.jobs.triggerer_job_runner.Trigger.assign_unassigned", autospec=True)
+    mocker.patch(
+        "airflow.jobs.triggerer_job_runner.Trigger.ids_for_triggerer", autospec=True, return_value=[]
+    )
+    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers", autospec=True)
+    warn_mock = mocker.patch("airflow.jobs.triggerer_job_runner.log.warning", autospec=True)
+
+    # Repeated loops while not heartbeating log only once.
+    proc.load_triggers()
+    proc.load_triggers()
+    proc.load_triggers()
+    assert warn_mock.call_count == 1
+    assert proc._claim_skipped_no_heartbeat_logged is True
+
+    # Heartbeating resumes -> flag resets.
+    proc._last_runner_comms = time.monotonic()
+    proc.load_triggers()
+    assert proc._claim_skipped_no_heartbeat_logged is False
+    assert warn_mock.call_count == 1
+
+    # Dropping again logs once more for the new stretch.
+    proc._last_runner_comms = time.monotonic() - 9999.0
+    proc.load_triggers()
+    proc.load_triggers()
+    assert warn_mock.call_count == 2
+    assert proc._claim_skipped_no_heartbeat_logged is True
+
+
 def test_create_workload_uses_supervisor_id_without_job(jobless_supervisor, mocker):
     """_create_workload() should fall back to self.id for the log filename when job is None."""
     trigger = mocker.Mock()
