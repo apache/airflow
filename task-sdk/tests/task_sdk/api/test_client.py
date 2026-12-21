@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import pickle
+import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest import mock
@@ -2851,22 +2853,67 @@ class TestAssetStateOperations:
 class TestCallbackOperations:
     TOKEN_ALREADY_USED = "Callback token already used, possibly by an earlier attempt of this exchange"
 
-    def test_run_exchanges_token(self):
+    @mock.patch("tenacity.nap.time.sleep", autospec=True)
+    @mock.patch("airflow.sdk.api.client.get_hostname", autospec=True, return_value="worker-1")
+    def test_run_exchanges_token(self, _hostname, _sleep):
+        """Retries of one exchange identify the same attempt; another exchange is a new attempt."""
         callback_id = uuid7()
+        bodies = []
 
         def handle_request(request: httpx2.Request) -> httpx2.Response:
             assert request.method == "PATCH"
             assert request.url.path == f"/callbacks/{callback_id}/run"
-            return httpx2.Response(
-                status_code=204,
-                headers={"Refreshed-API-Token": "execution-token"},
-            )
+            assert request.headers["Prefer"] == "callback-heartbeat"
+            bodies.append(json.loads(request.read()))
+            if len(bodies) == 1:
+                return httpx2.Response(status_code=500)
+            return httpx2.Response(status_code=204, headers={"Refreshed-API-Token": "execution-token"})
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
-        client.callbacks.run(callback_id)
+        assert client.callbacks.run(callback_id) is None
+        assert client.callbacks.run(callback_id) is None
 
         assert client.auth is not None
         assert client.auth.token == "execution-token"
+        first_attempt, retried, second_attempt = bodies
+        assert first_attempt == {"hostname": "worker-1", "pid": os.getpid(), "attempt_id": mock.ANY}
+        assert uuid.UUID(first_attempt["attempt_id"])
+        assert retried == first_attempt
+        assert second_attempt["attempt_id"] != first_attempt["attempt_id"]
+
+    def test_run_returns_the_heartbeat_timeout_the_server_enabled(self):
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                status_code=204,
+                headers={
+                    "Refreshed-API-Token": "execution-token",
+                    "Airflow-Callback-Heartbeat-Timeout": "300",
+                },
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        assert client.callbacks.run(uuid7()) == 300
+
+    @pytest.mark.parametrize(("budget", "expected_timeout"), [(1, 1), (10, 5)])
+    @mock.patch("airflow.sdk.api.client.API_TIMEOUT", 5)
+    def test_heartbeat_observes_its_remaining_budget_and_never_retries(self, budget, expected_timeout):
+        callback_id = uuid7()
+        requests = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            requests.append(request)
+            return httpx2.Response(503)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        with pytest.raises(httpx2.HTTPStatusError) as err:
+            client.callbacks.heartbeat(callback_id, timeout=budget)
+
+        assert err.value.response.status_code == 503
+        [request] = requests
+        assert request.method == "PUT"
+        assert request.url.path == f"/callbacks/{callback_id}/heartbeat"
+        assert set(request.extensions["timeout"].values()) == {expected_timeout}
 
     @pytest.mark.parametrize(
         "connect_error",
