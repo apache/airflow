@@ -28,6 +28,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.workspaces import WorkspaceRef
 from pydantic_ai.workspaces.conformance import WorkspaceBackendSuite
+from pydantic_ai_harness.memory import FileMemoryStore, Memory
 
 from airflow.providers.common.ai.operators.agent import AgentOperator
 from airflow.providers.common.ai.workspaces import ObjectStorageWorkspace
@@ -38,13 +39,6 @@ if AIRFLOW_V_3_0_PLUS:
     from airflow.sdk.io.store import _STORE_CACHE, ObjectStore
 else:
     from airflow.io.store import _STORE_CACHE, ObjectStore  # type: ignore[no-redef]
-
-try:
-    from pydantic_ai_harness.memory import FileStore, Memory
-except ImportError:
-    FileStore = Memory = None  # type: ignore[assignment,misc]
-
-requires_harness = pytest.mark.skipif(FileStore is None, reason="pydantic-ai-harness is not installed")
 
 MARKER = ".airflow-workspace-dir"
 _REFUSED = "not an absolute path|is outside /workspace|is reserved|wildcard"
@@ -267,14 +261,13 @@ class TestConstruction:
             assert repr(clone) == repr(backend)
             assert clone.ref == backend.ref
 
-    @requires_harness
     def test_agent_operator_with_memory_can_be_deep_copied(self):
         backend = ObjectStorageWorkspace("s3://team-bucket/agent-memory", conn_id="aws_default")
         operator = AgentOperator(
             task_id="t",
             prompt="p",
             llm_conn_id="llm",
-            capabilities=[Memory(FileStore(".", workspace=backend))],
+            capabilities=[Memory(FileMemoryStore(".", workspace=backend))],
         )
 
         assert copy.deepcopy(operator).task_id == "t"
@@ -442,26 +435,24 @@ class TestUploadErrors:
             await _run_operation(backend, operation, "/workspace/a/b")
 
 
-@requires_harness
 @pytest.mark.anyio
-class TestFileStoreIgnoresTheMarker:
+class TestFileMemoryStoreIgnoresTheMarker:
     async def test_marker_is_not_in_the_memory_listing(self, flat_fs, flat_backend):
         await flat_backend.make_dir("/workspace/topics")
-        store = FileStore(".", workspace=flat_backend)
+        store = FileMemoryStore(".", workspace=flat_backend)
         await store.write("MEMORY.md", NOTE, expected_version=None)
 
         assert flat_fs.exists(f"/bucket-{flat_fs.conn_id}/memory/topics/{MARKER}")
         assert await store.list_paths("", limit=10) == ["MEMORY.md"]
 
 
-@requires_harness
 @pytest.mark.anyio
 class TestMemoryAcrossInstances:
     async def test_file_store_reads_back_through_a_new_backend(self, make_backend):
-        first = FileStore(".", workspace=make_backend())
+        first = FileMemoryStore(".", workspace=make_backend())
         await first.write("MEMORY.md", NOTE, expected_version=None)
 
-        second = FileStore(".", workspace=make_backend())
+        second = FileMemoryStore(".", workspace=make_backend())
         found = await second.read("MEMORY.md", max_chars=1000)
 
         assert found is not None
@@ -477,7 +468,7 @@ class TestMemoryAcrossInstances:
 
         first = Agent(
             FunctionModel(write_note),
-            capabilities=[Memory(FileStore(".", workspace=make_backend()))],
+            capabilities=[Memory(FileMemoryStore(".", workspace=make_backend()))],
         )
         await first.run("remember this")
 
@@ -489,7 +480,7 @@ class TestMemoryAcrossInstances:
 
         second = Agent(
             FunctionModel(capture),
-            capabilities=[Memory(FileStore(".", workspace=make_backend()))],
+            capabilities=[Memory(FileMemoryStore(".", workspace=make_backend()))],
         )
         await second.run("what do you remember?")
 

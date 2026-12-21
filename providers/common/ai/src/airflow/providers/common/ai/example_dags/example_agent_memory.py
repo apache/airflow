@@ -36,7 +36,7 @@ from airflow.providers.common.compat.sdk import BaseHook, dag, task
 
 try:
     from pydantic_ai_harness import Memory
-    from pydantic_ai_harness.memory import FileStore, PostgresMemoryStore, SqliteMemoryStore
+    from pydantic_ai_harness.memory import FileMemoryStore, PostgresMemoryStore, SqliteMemoryStore
 except ImportError:
     Memory = None  # type: ignore[assignment,misc]
 
@@ -158,7 +158,7 @@ if Memory is not None and ObjectStorageWorkspace is not None:
             # The notes live in object storage, so any worker that runs the task can read them.
             capabilities=[
                 Memory(
-                    FileStore(
+                    FileMemoryStore(
                         ".",
                         workspace=ObjectStorageWorkspace(MEMORY_URL, conn_id=MEMORY_STORAGE_CONN_ID),
                     )

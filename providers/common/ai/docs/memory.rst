@@ -48,8 +48,8 @@ Install the ``memory`` extra:
     pip install "apache-airflow-providers-common-ai[memory]"
 
 ``Memory`` and its SQLite, Postgres and in-memory stores are in ``pydantic-ai-harness``
-0.24.0 and later. ``FileStore(..., workspace=...)``, which
-:ref:`keeps memory in object storage <howto/memory:object-storage>`, needs 0.66.0, the
+0.24.0 and later. ``FileMemoryStore(..., workspace=...)``, which
+:ref:`keeps memory in object storage <howto/memory:object-storage>`, needs 0.69.0, the
 extra's lower bound.
 
 ``pydantic-ai-harness`` is pre-1.0, and its API can change between minor releases.
@@ -77,7 +77,7 @@ the worker's local disk is not there for the next run:
         deployment. The file's directory must exist.
     * - ``PostgresMemoryStore(pool)``
       - Tasks run on several machines, or several tasks write the same memory at once.
-    * - ``FileStore(".", workspace=ObjectStorageWorkspace(url, conn_id=...))``
+    * - ``FileMemoryStore(".", workspace=ObjectStorageWorkspace(url, conn_id=...))``
       - Tasks run on several machines, one task at a time writes the memory, and you want
         the storage credentials to come from an Airflow connection. It can be built in the
         Dag file.
@@ -119,7 +119,7 @@ Keep memory in object storage
 
 :class:`~airflow.providers.common.ai.workspaces.ObjectStorageWorkspace` stores the
 agent's files under a path that Airflow's :class:`~airflow.sdk.ObjectStoragePath` can
-open, with the credentials from an Airflow connection. Pass it to ``FileStore`` as its
+open, with the credentials from an Airflow connection. Pass it to ``FileMemoryStore`` as its
 ``workspace``. The store is created in the Dag file and passed to ``AgentOperator``;
 nothing is read from storage, and no connection is looked up, until the task runs:
 
@@ -129,7 +129,7 @@ nothing is read from storage, and no connection is looked up, until the task run
     :end-before: [END howto_agent_memory_object_storage]
 
 In storage the notebook is Markdown files under the path you gave, plus a write-receipt
-file that ``FileStore`` keeps its write records in. On object stores, a directory the
+file that ``FileMemoryStore`` keeps its write records in. On object stores, a directory the
 backend had to create empty also holds a hidden ``.airflow-workspace-dir`` file, since
 object stores have no empty directories. The agent never sees it: it is not listed, and
 the backend refuses any path with a part of that name.
@@ -187,13 +187,13 @@ What to watch for
   write to the store.
 - Namespaces separate customers in the agent's tools. They are not access control on
   the database: anyone with the connection's credentials can read every namespace.
-- Write each ``FileStore`` directory from one place at a time. ``FileStore`` serializes its
+- Write each ``FileMemoryStore`` directory from one place at a time. ``FileMemoryStore`` serializes its
   own operations, so two stores, or two processes, writing one directory can drop updates.
   Mapped tasks that write one directory can lose write receipts even with different
   namespaces, because the receipts for the whole directory are kept in one write-receipt
   file; a tool call that is sent again can then be applied twice. A note itself is lost only
   if two writers write the same file. For concurrent writers use ``PostgresMemoryStore``.
-- ``ObjectStorageWorkspace`` has no shell, so ``FileStore`` cannot stage a file and rename
+- ``ObjectStorageWorkspace`` has no shell, so ``FileMemoryStore`` cannot stage a file and rename
   it. It overwrites each file in place, as one upload of the whole file. On ``file://``, an
   interrupted write can leave a half-written file.
 - The stores have no expiry. What is injected is bounded: the guidance, ``MEMORY.md``

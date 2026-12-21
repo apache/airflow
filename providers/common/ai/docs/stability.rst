@@ -234,7 +234,7 @@ Everything this provider ships that is not in the table above is experimental.
        tested by a second implementation.
    * - :class:`~airflow.providers.common.ai.workspaces.ObjectStorageWorkspace`
        (:doc:`memory`)
-     - It is built on pydantic-ai-harness's ``FileStore`` and pydantic-ai's workspace
+     - It is built on pydantic-ai-harness's ``FileMemoryStore`` and pydantic-ai's workspace
        protocol; the harness is before its 1.0 release.
    * - Code mode (:doc:`code_mode`) and the ``shields`` extra (used in
        :doc:`capabilities`)
