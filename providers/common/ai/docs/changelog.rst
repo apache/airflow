@@ -79,6 +79,14 @@ Changelog
     returns for a connection without a password, is now refused on every backend before the
     sandbox is created. Before, only some backends refused it. Convert it with ``str()``.
 
+.. warning::
+  **The generic** ``pydanticai`` **connection now passes** ``account`` **from Extra to the provider class**
+
+  The ``account`` key in Extra (a non-empty string) is now sent to the provider class, for
+  example Snowflake's; every other Extra key is still ignored. A provider class that does not
+  accept ``account`` makes ``get_conn()`` raise ``ValueError``. Remove ``account`` from Extra
+  to return to the previous behaviour.
+
 1.3.0
 .....
 
