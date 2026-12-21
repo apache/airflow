@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
 
 import requests
-from sqlalchemy import not_, select
+from sqlalchemy import select
 
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf
@@ -69,6 +69,13 @@ from airflow.utils.log.trigger_log import (
     get_trigger_log_rotated_path,
     list_trigger_log_files,
     parse_trigger_log_dir_id,
+)
+from airflow.utils.log.trigger_log_hosts import (
+    HISTORICAL_LOG_READ_BUDGET,
+    HISTORICAL_LOG_TIMEOUT,
+    READ_MAX_JOBS,
+    get_triggerer_job_ids,
+    get_triggerer_log_hosts,
 )
 
 if TYPE_CHECKING:
@@ -137,7 +144,6 @@ LOG_SERVER_GONE_SECONDS = 30
 _log_servers_gone: dict[tuple[str, str], float] = {}
 _log_servers_gone_lock = threading.Lock()
 # Most triggerer jobs looked at for a watcher: each costs a remote read, and every triggerer start is a job.
-READ_MAX_JOBS = 50
 # Recent lines remembered to drop copies read from another source.
 _SEEN_MAX = 10_000
 # While set, where each live file read ends (just past its last whole line), and a mark of the line before.
@@ -250,9 +256,13 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
         try_log = render_task_log_filename(ti, ti.try_number, context=context)
         prefix = f"{FileTaskHandler.add_triggerer_suffix(try_log)}."
         live = FileTaskHandler.add_triggerer_suffix(try_log, job_id=owner[0]) if owner else None
-        if _is_remote_handler_streaming() and (
-            job_ids := _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS)
-        ):
+        job_ids = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS)
+        earlier = [
+            (FileTaskHandler.add_triggerer_suffix(try_log, job_id=job_id), host)
+            for job_id, host in get_triggerer_log_hosts(job_ids, session=session).items()
+            if owner is None or job_id != owner[0]
+        ]
+        if _is_remote_handler_streaming() and job_ids:
             return _read_task_trigger_streams(
                 str(ti.id),
                 try_log,
@@ -261,11 +271,18 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
                 live=live,
                 owner=owner,
                 live_late=stale,
+                earlier=earlier,
                 tail_lines=tail_lines,
                 session=session,
             )
         return _read_tail(
-            stored=prefix, local=[prefix], live=live, owner=owner, live_late=stale, tail_lines=tail_lines
+            stored=prefix,
+            local=[prefix],
+            live=live,
+            owner=owner,
+            live_late=stale,
+            earlier=earlier,
+            tail_lines=tail_lines,
         )
     if (
         kind == TriggerKind.CALLBACK
@@ -277,8 +294,20 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
                 validate_log_path_component(component)
         except ValueError:
             return [StructuredLogMessage(event=f"Not reading a log outside the log folder: {path}")]
+        job_ids = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS)
+        hosts = get_triggerer_log_hosts(job_ids, session=session)
+        # A callback uses the same filename for every job on a host.
+        earlier = [
+            (path, host) for host in dict.fromkeys(hosts.values()) if owner is None or host != owner[1]
+        ]
         return _read_tail(
-            stored=path, local=[path], live=path, owner=owner, live_late=stale, tail_lines=tail_lines
+            stored=path,
+            local=[path],
+            live=path,
+            owner=owner,
+            live_late=stale,
+            earlier=earlier,
+            tail_lines=tail_lines,
         )
     return _read_watcher_tail(trigger, owner=owner, tail_lines=tail_lines, session=session)
 
@@ -1000,6 +1029,7 @@ def _read_task_trigger_streams(
     live: str | None,
     owner: tuple[int, str | None] | None,
     live_late: bool,
+    earlier: Sequence[tuple[str, str]],
     tail_lines: int,
     session: Session,
 ) -> list[StructuredLogMessage]:
@@ -1024,6 +1054,7 @@ def _read_task_trigger_streams(
         live=live,
         owner=owner,
         live_late=live_late,
+        earlier=earlier,
         tail_lines=tail_lines,
         max_bytes=READ_MAX_BYTES - sum(job_size for _, _, job_size in first.values()),
         remote=False,
@@ -1086,7 +1117,7 @@ def _read_watcher_tail(
     last_job_id = owner[0] if owner else stopped_owner_id
     # The owner (or last stopped job) first, then the last to heartbeat: a watcher moves to an older job when a newer one stops.
     job_ids = list(dict.fromkeys([*([last_job_id] if last_job_id is not None else []), *newest, *local_only]))
-    dead_on_live_host = _get_last_dead_jobs_on_live_hosts(newest, session=session)
+    log_hosts = get_triggerer_log_hosts(newest, session=session)
     if not job_ids:
         # The trailing slash keeps "trigger_id=1/" from also matching "trigger_id=10/".
         return _read_tail(stored=f"{get_trigger_log_dir(trigger.id)}/", local=jobless, tail_lines=tail_lines)
@@ -1135,7 +1166,7 @@ def _read_watcher_tail(
         if is_owner:
             live_on = owner
         else:
-            live_on = (job_id, dead_on_live_host[job_id]) if job_id in dead_on_live_host else None
+            live_on = (job_id, log_hosts[job_id]) if job_id in log_hosts else None
         live = get_trigger_log_relative_path(trigger.id, job_id) if live_on else None
         job_sources, job_lines, size = _read_sources(
             # A streaming handler keeps one stream per job, named after the live file: read it by name.
@@ -1182,42 +1213,7 @@ def _is_a_little_late(job: Job) -> bool:
 
 
 def _get_triggerer_job_ids(trigger: Trigger, *, session: Session, limit: int | None = None) -> list[int]:
-    """Return the triggerer jobs that ran while the trigger existed, the last to heartbeat first."""
-    return list(
-        session.scalars(
-            select(Job.id)
-            .where(Job.job_type == "TriggererJob", Job.latest_heartbeat >= trigger.created_date)
-            .order_by(Job.latest_heartbeat.desc(), Job.id.desc())
-            .limit(limit)
-        )
-    )
-
-
-def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> dict[int, str]:
-    """
-    Return the last of these triggerer jobs to stop on each host a live triggerer runs on, with that host.
-
-    A triggerer restarted in place uploads the killed job's files a health check threshold after it starts;
-    until then its log server serves them.
-    """
-    if not job_ids:
-        return {}
-    alive = Job.is_alive_clause(["TriggererJob"])
-    rows = session.execute(
-        select(Job.id, Job.hostname)
-        .where(
-            Job.id.in_(job_ids),
-            not_(alive),
-            Job.hostname.in_(select(Job.hostname).where(Job.job_type == "TriggererJob", alive)),
-        )
-        .order_by(Job.latest_heartbeat.desc(), Job.id.desc())
-    )
-    last: dict[str, int] = {}
-    for job_id, hostname in rows:
-        if hostname is None:
-            continue
-        last.setdefault(hostname, job_id)
-    return {job_id: hostname for hostname, job_id in last.items()}
+    return get_triggerer_job_ids(trigger.created_date, session=session, limit=limit)
 
 
 def _get_triggerer_job_ends(job_ids: Iterable[int], *, session: Session) -> dict[int, datetime.datetime]:
@@ -1257,6 +1253,7 @@ def _read_sources(
     trigger_id: int | None = None,
     live_missing_ok: bool = False,
     live_late: bool = False,
+    earlier: Sequence[tuple[str, str]] = (),
     jobless_only: bool = False,
     unreadable_left: int = READ_MAX_UNREADABLE_FILES,
 ) -> tuple[list[str], list[list[str]], int]:
@@ -1438,6 +1435,27 @@ def _read_sources(
         # No line on the triggerer to mark, only a streaming store's: a cursor reads on after its newest.
         stream_end = _get_line_bytes(max(stream_ends, key=lambda line: _get_stream_mark(line)[:1]))
         ends[live] = (len(stream_end), _mark(stream_end))
+    if earlier:
+        # A callback's previous servers use the same path as its owner. Keep the cursor on the owner.
+        token = _live_ends.set(None)
+        try:
+            deadline = time.monotonic() + HISTORICAL_LOG_READ_BUDGET
+            for path, host in earlier:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                older, source = _read_live_tail_lines(
+                    path,
+                    host,
+                    tail_lines=tail_lines,
+                    missing_ok=True,
+                    timeout=min(remaining, HISTORICAL_LOG_TIMEOUT),
+                )
+                if source:
+                    sources.append(source)
+                    streams.append(older)
+        finally:
+            _live_ends.reset(token)
     sources.extend([*remote_sources, *local_sources])
     kept = [*remote_kept, *(_keep_newest(stream, max_bytes, max_lines=tail_lines) for stream in streams)]
     kept.extend(local_kept)

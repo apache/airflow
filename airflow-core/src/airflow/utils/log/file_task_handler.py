@@ -23,6 +23,7 @@ import heapq
 import io
 import logging
 import os
+import time
 from collections import OrderedDict
 from collections.abc import Generator, Iterator
 from contextlib import suppress
@@ -42,6 +43,14 @@ from airflow.executors.executor_loader import ExecutorLoader
 from airflow.utils.log.log_stream_accumulator import LogStreamAccumulator
 from airflow.utils.log.logging_mixin import SetContextPropagate
 from airflow.utils.log.non_caching_file_handler import NonCachingRotatingFileHandler
+from airflow.utils.log.trigger_log_hosts import (
+    HISTORICAL_LOG_READ_BUDGET,
+    HISTORICAL_LOG_TIMEOUT,
+    READ_MAX_JOBS,
+    get_triggerer_job_ids,
+    get_triggerer_log_hosts,
+)
+from airflow.utils.session import create_session
 from airflow.utils.state import State, TaskInstanceState
 
 if TYPE_CHECKING:
@@ -675,6 +684,17 @@ class FileTaskHandler(logging.Handler):
         if ti.state in (TaskInstanceState.RUNNING, TaskInstanceState.DEFERRED) and not has_executor_log:
             sources, served_logs = self._read_from_logs_server(ti, worker_log_rel_path)
             source_list.extend(sources)
+            if (
+                ti.state == TaskInstanceState.DEFERRED
+                and try_number == ti.try_number
+                and (job := ti.triggerer_job)
+                and ti.start_date
+            ):
+                sources, earlier_logs = self._read_from_previous_triggerers(
+                    worker_log_rel_path, ti.start_date, job.id
+                )
+                source_list.extend(sources)
+                served_logs.extend(earlier_logs)
         elif (ti.state not in State.unfinished or ti.state in _STATES_WITH_COMPLETED_ATTEMPT) and not (
             local_logs or remote_logs
         ):
@@ -977,6 +997,46 @@ class FileTaskHandler(logging.Handler):
                 sources.append(f"Could not read served logs: {e}")
                 logger.exception("Could not read served logs")
         return sources, log_streams
+
+    def _read_from_previous_triggerers(
+        self, worker_log_rel_path: str, started_at: datetime, owner_id: int
+    ) -> StreamingLogResponse:
+        with create_session(scoped=False) as session:
+            job_ids = get_triggerer_job_ids(started_at, session=session, limit=READ_MAX_JOBS)
+            hosts = get_triggerer_log_hosts(job_ids, session=session)
+
+        def stream_response(response: Response) -> RawLogStream:
+            with response, io.TextIOWrapper(cast("IO[bytes]", response.raw)) as text:
+                yield from _stream_lines_by_chunk(text)
+
+        sources: LogSourceInfo = []
+        streams: list[RawLogStream] = []
+        deadline = time.monotonic() + HISTORICAL_LOG_READ_BUDGET
+        for job_id, host in hosts.items():
+            if job_id == owner_id:
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            path = self.add_triggerer_suffix(worker_log_rel_path, job_id=job_id)
+            url = get_log_server_url(host, path, LogType.TRIGGER)
+            response = None
+            try:
+                response = fetch_logs_from_service(url, path, timeout=min(remaining, HISTORICAL_LOG_TIMEOUT))
+                if response.status_code == 404:
+                    response.close()
+                    continue
+                response.raise_for_status()
+                if int(response.headers.get("Content-Length", 0)) > 0:
+                    sources.append(url)
+                    streams.append(stream_response(response))
+                else:
+                    response.close()
+            except Exception as e:
+                if response is not None:
+                    response.close()
+                sources.append(f"Could not read {url}: {e}")
+        return sources, streams
 
     def _read_remote_logs(self, ti, try_number, metadata=None) -> LogResponse | StreamingLogResponse:
         """

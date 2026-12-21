@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime
 import functools
+import io
 import itertools
 import json
 import threading
@@ -39,15 +40,17 @@ from airflow.utils.log import trigger_log_reader
 from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.trigger_log import get_trigger_log_dir, get_trigger_log_rotated_mark_path
 from airflow.utils.log.trigger_log_reader import (
-    _get_last_dead_jobs_on_live_hosts,
     _get_triggerer_job_ends,
     _get_triggerer_job_ids,
+    get_triggerer_log_hosts,
     read_trigger_logs,
     read_trigger_logs_since,
     read_trigger_logs_with_cursor,
 )
+from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.file_task_handler import extract_events
 
 TRY_LOG = "dag_id=d/run_id=r/task_id=t/attempt=2.log"
 
@@ -147,9 +150,9 @@ def triggerer_job_ends():
 
 
 @pytest.fixture(autouse=True)
-def dead_jobs_on_live_hosts():
+def triggerer_log_hosts():
     with mock.patch.object(
-        trigger_log_reader, "_get_last_dead_jobs_on_live_hosts", autospec=True, return_value={}
+        trigger_log_reader, "get_triggerer_log_hosts", autospec=True, return_value={}
     ) as jobs:
         yield jobs
 
@@ -525,6 +528,89 @@ def test_a_callback_trigger_reads_the_callback_log(fetch, base_log_folder, no_re
     no_remote.assert_called_once_with("triggerer_callbacks/d/r/0199/callback.log", tail_lines=10)
 
 
+@pytest.mark.parametrize("kind", [TriggerKind.TASK, TriggerKind.CALLBACK], ids=["task", "deadline-callback"])
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_trigger_logs_survive_a_triggerer_handoff(
+    fetch, task_trigger, triggerer_jobs, triggerer_log_hosts, kind
+):
+    triggerer_jobs.return_value = [3, 4]
+    if kind == TriggerKind.TASK:
+        make_trigger = task_trigger
+        before_path = f"{TRY_LOG}.trigger.3.log"
+        after_path = f"{TRY_LOG}.trigger.4.log"
+    else:
+        data = {"dag_id": "d", "kwargs": {"context": {"dag_run": {"dag_run_id": "r"}}}}
+        callback = mock.Mock(spec=Callback, id="0199", data=data)
+
+        def make_trigger(owner):
+            return _trigger(6, owner, kind, callback=callback)
+
+        before_path = after_path = "triggerer_callbacks/d/r/0199/callback.log"
+
+    served = {
+        _url(before_path): _line(1, "before handoff"),
+        f"http://trig-b:8794/log/{after_path}": _line(5, "after handoff"),
+    }
+
+    def serve(url, relative_path, **kwargs):
+        return _live(served[url]) if url in served else _response(404, "")
+
+    fetch.side_effect = serve
+    assert _events(_read(trigger=make_trigger((3, "trig-a")))) == ["before handoff"]
+    fetch.reset_mock()
+    triggerer_log_hosts.return_value = {2: "trig-a", 3: "trig-a", 4: "trig-b"}
+    messages, cursor = _read(trigger=make_trigger((4, "trig-b")), read=read_trigger_logs_with_cursor)
+    assert _events(messages) == ["before handoff", "after handoff"]
+    assert cursor is not None
+    assert cursor["offset"] == len(_line(5, "after handoff")) + 1
+    assert cursor["job_id"] == 4
+    assert [call.args[0] for call in fetch.call_args_list].count(_url(before_path)) == 1
+
+
+def test_deferred_task_attempt_logs_survive_a_triggerer_handoff(base_log_folder):
+    handler = FileTaskHandler(base_log_folder=str(base_log_folder))
+    ti = mock.Mock(spec=TaskInstance, state=TaskInstanceState.DEFERRED, try_number=2, start_date=_at(0))
+    previous_job = mock.Mock(spec=Job, id=3, hostname="trig-a")
+    current_job = mock.Mock(spec=Job, id=4, hostname="trig-b")
+    served = {
+        _url(f"{TRY_LOG}.trigger.3.log"): _line(1, "before handoff"),
+        f"http://trig-b:8794/log/{TRY_LOG}.trigger.4.log": _line(5, "after handoff"),
+    }
+
+    def serve(url, relative_path, **kwargs):
+        response = requests.Response()
+        response.status_code = 404
+        response.raw = io.BytesIO()
+        if url in served:
+            body = (served[url] + "\n").encode()
+            response.status_code = 200
+            response.headers["Content-Length"] = str(len(body))
+            response.raw = io.BytesIO(body)
+        return response
+
+    with (
+        mock.patch.object(handler, "_render_filename", return_value=TRY_LOG, autospec=True),
+        mock.patch(
+            "airflow.utils.log.file_task_handler.fetch_logs_from_service", side_effect=serve, autospec=True
+        ),
+        mock.patch("airflow.utils.log.file_task_handler.create_session", autospec=True),
+        mock.patch(
+            "airflow.utils.log.file_task_handler.get_triggerer_job_ids", return_value=[3, 4], autospec=True
+        ),
+        mock.patch(
+            "airflow.utils.log.file_task_handler.get_triggerer_log_hosts", return_value={}, autospec=True
+        ) as hosts,
+    ):
+        ti.triggerer_job = previous_job
+        stream, _ = handler._read(ti, 2)
+        assert extract_events(stream) == ["before handoff"]
+
+        ti.triggerer_job = current_job
+        hosts.return_value = {2: "trig-c", 3: "trig-a", 4: "trig-b"}
+        stream, _ = handler._read(ti, 2)
+        assert extract_events(stream) == ["before handoff", "after handoff"]
+
+
 @pytest.mark.usefixtures("base_log_folder")
 def test_a_callback_log_path_outside_the_log_folder_is_not_read(no_remote):
     callback = mock.Mock(spec=Callback, id="0199", data={"dag_id": "..", "kwargs": {}})
@@ -595,6 +681,27 @@ def test_a_watcher_moved_to_an_older_triggerer_is_read_there_first(fetch, no_rem
     assert messages[0].sources[-1] == "Older logs, of triggerer job 5, were not read."
 
 
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_watchers_logs_are_read_from_its_previous_triggerer_after_it_recovers(
+    fetch, triggerer_jobs, triggerer_log_hosts
+):
+    # Job 3 missed heartbeats and job 5 took over. Both jobs are now healthy, but job 5 still owns the watcher.
+    triggerer_jobs.return_value = [3, 5]
+    triggerer_log_hosts.return_value = {3: "trig-a", 5: "trig-b"}
+    served = {
+        _url(f"{_dir(3)}/trigger.log"): _line(1, "before handoff"),
+        f"http://trig-b:8794/log/{_dir(5)}/trigger.log": _line(5, "after handoff"),
+    }
+
+    def serve(url, relative_path, **kwargs):
+        return _live(served[url]) if url in served else _response(404, "")
+
+    fetch.side_effect = serve
+    watcher = _trigger(7, (5, "trig-b"), triggerer_id=5)
+
+    assert _events(_read(trigger=watcher)) == ["before handoff", "after handoff"]
+
+
 @pytest.mark.parametrize(
     ("job_5", "live", "expected"),
     [
@@ -648,12 +755,12 @@ def test_a_job_that_ended_before_the_oldest_line_kept_is_not_read(
 @pytest.mark.usefixtures("base_log_folder")
 @pytest.mark.parametrize("uploaded", [False, True])
 def test_a_killed_triggerers_files_are_read_through_the_triggerer_restarted_on_its_host(
-    fetch, no_remote, triggerer_jobs, dead_jobs_on_live_hosts, uploaded
+    fetch, no_remote, triggerer_jobs, triggerer_log_hosts, uploaded
 ):
     # Job 3 was killed on trig-a and restarted there as job 4, which has not uploaded job 3's files yet unless
     # ``uploaded``; the watcher moved to job 5 on trig-b.
     triggerer_jobs.return_value = [5, 4, 3]
-    dead_jobs_on_live_hosts.return_value = {3: "trig-a"}
+    triggerer_log_hosts.return_value = {3: "trig-a"}
     no_remote.side_effect = _remote({f"{_dir(3)}/trigger.log": [_line(1, "job 3, a")]})
     served = {
         f"http://trig-b:8794/log/{_dir(5)}/trigger.log": [_line(5, "job 5")],
@@ -901,7 +1008,7 @@ def test_a_triggerer_job_ended_at_its_end_else_its_last_heartbeat_and_the_health
 
 
 @pytest.mark.db_test
-def test_the_last_job_to_stop_on_each_host_a_live_triggerer_runs_on_is_found(session):
+def test_triggerer_log_hosts_include_live_jobs_and_the_last_stopped_job_on_each_live_host(session):
     now = timezone.utcnow()
 
     def add_job(hostname, seconds_ago, state=JobState.RUNNING):
@@ -917,11 +1024,11 @@ def test_the_last_job_to_stop_on_each_host_a_live_triggerer_runs_on_is_found(ses
     alive_elsewhere = add_job("trig-b", 0)
     killed_alone = add_job("trig-c", 60)
 
-    found = _get_last_dead_jobs_on_live_hosts(
+    found = get_triggerer_log_hosts(
         [job.id for job in (restarted, killed, killed_before, alive_elsewhere, killed_alone)], session=session
     )
 
-    assert found == {killed.id: "trig-a"}
+    assert found == {restarted.id: "trig-a", killed.id: "trig-a", alive_elsewhere.id: "trig-b"}
     session.rollback()
 
 
