@@ -3506,9 +3506,10 @@ async def test_stop_all_does_not_ack_event_bound_after_eviction():
         assert key not in manager._groups
         assert not stop_task.done()
 
-        # Subscriber tries to bind a trigger event for event 2 after eviction and
+        # Subscriber binds a trigger event for event 2 after eviction and
         # moves on, closing the open window while the pump is still draining.
-        assert manager.bind_pending_event(trigger_id=1, key=key) is None
+        seq = manager.bind_pending_event(trigger_id=1, key=key)
+        assert seq is not None
         next_task = await _resume_past_yield(it)
 
         advance_release.set()
@@ -3520,6 +3521,7 @@ async def test_stop_all_does_not_ack_event_bound_after_eviction():
     finally:
         advance_release.set()
         await _cancel_quietly(next_task)
+        await manager.unsubscribe(1, key)
 
 
 @pytest.mark.asyncio
@@ -3577,9 +3579,10 @@ async def test_poll_failure_does_not_ack_event_bound_after_eviction():
             await asyncio.sleep(0)
         assert key not in manager._groups
 
-        # Subscriber tries to bind event 2 after eviction, then resumes the stream
+        # Subscriber binds event 2 after eviction, then resumes the stream
         # (closing event 2's window before hitting the queued _PollFailure).
-        assert manager.bind_pending_event(trigger_id=1, key=key) is None
+        seq = manager.bind_pending_event(trigger_id=1, key=key)
+        assert seq is not None
         with pytest.raises(RuntimeError, match="poll boom"):
             await asyncio.wait_for(it.__anext__(), timeout=1.0)
 
@@ -3592,3 +3595,4 @@ async def test_poll_failure_does_not_ack_event_bound_after_eviction():
     finally:
         fail_poll.set()
         advance_release.set()
+        await manager.unsubscribe(1, key)

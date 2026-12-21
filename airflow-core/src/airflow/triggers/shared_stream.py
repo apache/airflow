@@ -563,10 +563,6 @@ class _SharedStreamGroup:
         # Set to True by _fail_group; guards against double-broadcast when both
         # the pump's advance failure and _poll's finally reach the terminal path.
         self._terminated: bool = False
-        # Set synchronously the moment the group leaves SharedStreamManager._groups,
-        # so still-open windows cannot resolve as acked after bind_pending_event
-        # starts returning None for this group.
-        self._evicted: bool = False
 
     def start(self) -> None:
         """Start the underlying poll loop. Call exactly once per group."""
@@ -586,10 +582,6 @@ class _SharedStreamGroup:
         """
         self._pump_stopping = True
         self._advance_wakeup.set()
-
-    def mark_evicted(self) -> None:
-        """Mark the group evicted from the manager so no open window resolves as acked."""
-        self._evicted = True
 
     def _fail_group(self, exc: BaseException) -> None:
         """
@@ -888,8 +880,6 @@ class _SharedStreamGroup:
 
     def _maybe_complete(self, *, event_id: int, trigger_id: int) -> None:
         """Resolve the subscriber as acknowledged once the window is closed and all persist confirmations are in."""
-        if self._evicted:
-            return
         entry = self._outstanding.get(event_id)
         if entry is None:
             return
@@ -1223,6 +1213,10 @@ class SharedStreamManager:
         self._cohort_grace_period = cohort_grace_period
         self._now = _now
         self._groups: dict[Hashable, _SharedStreamGroup] = {}
+        # (trigger_id, key) -> group the subscriber joined, kept until
+        # unsubscribe so bind_pending_event can still bind against a group
+        # whose key was evicted from _groups while its window is still open.
+        self._subscriber_groups: dict[tuple[int, Hashable], _SharedStreamGroup] = {}
         # Allocator for trigger-event persist-confirmation seqs; unique per
         # manager (= per runner process), shared across groups. Gaps are fine.
         self._seq_counter: Iterator[int] = itertools.count()
@@ -1259,7 +1253,9 @@ class SharedStreamManager:
             self._groups[key] = group
             group.start()
             self.log.debug("Shared stream group started", key=key)
-        return group.subscribe(trigger_id)
+        stream = group.subscribe(trigger_id)
+        self._subscriber_groups[(trigger_id, key)] = group
+        return stream
 
     def bind_pending_event(self, *, trigger_id: int, key: Hashable) -> int | None:
         """
@@ -1267,12 +1263,12 @@ class SharedStreamManager:
 
         Returns the persist-confirmation seq the runner must report through
         :meth:`confirm_persisted` once the event is stored, or ``None`` when
-        there is nothing to gate — the group is gone, the stream is not in
-        ack mode, or the subscriber has no open binding window. Synchronous
-        and O(1); call it between taking the event off the trigger and
-        queueing it outbound, with no ``await`` in between.
+        there is nothing to gate — the subscriber has unsubscribed, the stream
+        is not in ack mode, or the subscriber has no open binding window.
+        Synchronous and O(1); call it between taking the event off the trigger
+        and queueing it outbound, with no ``await`` in between.
         """
-        if (group := self._groups.get(key)) is None:
+        if (group := self._subscriber_groups.get((trigger_id, key))) is None:
             return None
         return group.bind_pending_event(trigger_id=trigger_id, seq_counter=self._seq_counter)
 
@@ -1300,13 +1296,12 @@ class SharedStreamManager:
         arriving while we wait for cancellation builds a fresh group rather
         than attaching to the dying one.
         """
-        group = self._groups.get(key)
-        if group is None:
+        group = self._subscriber_groups.pop((trigger_id, key), None)
+        if group is None or self._groups.get(key) is not group:
             return
         group.unsubscribe(trigger_id)
         if group.is_empty():
             del self._groups[key]
-            group.mark_evicted()
             await group.stop()
             self.log.debug("Shared stream group stopped", key=key)
 
@@ -1314,8 +1309,6 @@ class SharedStreamManager:
         """Cancel every active group; used during triggerer shutdown."""
         groups = list(self._groups.values())
         self._groups.clear()
-        for group in groups:
-            group.mark_evicted()
         for group in groups:
             await group.stop()
 
@@ -1331,4 +1324,3 @@ class SharedStreamManager:
         """
         if self._groups.get(group.key) is group:
             del self._groups[group.key]
-        group.mark_evicted()
