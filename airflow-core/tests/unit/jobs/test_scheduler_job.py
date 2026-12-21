@@ -327,6 +327,19 @@ def _delete_running_ti_after_commit(session: Session, dag_id: str) -> Iterator[l
         sa_event.remove(session, "after_commit", _listener)
 
 
+def _record_task_instance_reloads(mocker) -> list[tuple[str, bool | None]]:
+    """Record each task instance reload with whether it asked for a row lock, as ``("reload", locked)``."""
+    events: list[tuple[str, bool | None]] = []
+    refresh_from_db = TaskInstance.refresh_from_db
+
+    def record_reload(ti, **kwargs):
+        events.append(("reload", kwargs.get("lock_for_update", False)))
+        return refresh_from_db(ti, **kwargs)
+
+    mocker.patch.object(TaskInstance, "refresh_from_db", autospec=True, side_effect=record_reload)
+    return events
+
+
 @pytest.fixture(scope="class")
 def disable_load_example():
     with conf_vars({("core", "load_examples"): "false"}):
@@ -1840,14 +1853,7 @@ class TestSchedulerJob:
         ti.queued_by_job_id = scheduler_job.id
         executor.event_buffer[TaskInstanceUuid(ti.id)] = State.FAILED, None
         session.commit()
-        calls: list[tuple[str, bool | None]] = []
-        refresh_from_db = TaskInstance.refresh_from_db
-
-        def record_reload(ti, **kwargs):
-            calls.append(("reload", kwargs.get("lock_for_update", False)))
-            return refresh_from_db(ti, **kwargs)
-
-        mocker.patch.object(TaskInstance, "refresh_from_db", autospec=True, side_effect=record_reload)
+        calls = _record_task_instance_reloads(mocker)
         mocker.patch.object(
             executor,
             "send_callback",
@@ -1858,6 +1864,30 @@ class TestSchedulerJob:
         self.job_runner._process_executor_events(executor=executor, session=session)
 
         assert calls == [("reload", True), ("notify", None), ("reload", True)]
+
+    def test_purge_task_instances_without_heartbeats_locks_the_task_instance_it_fails(
+        self, dag_maker, session, mocker
+    ):
+        """The commit after one failure releases the scan's row locks, so each failure locks its own row."""
+        with dag_maker(dag_id="heartbeat_timeout_locked_ti"):
+            EmptyOperator(task_id="task")
+        dr = dag_maker.create_dagrun()
+        scheduler_job = Job()
+        session.add(scheduler_job)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(scheduler_job, executors=[MockExecutor(do_update=False)])
+        ti = dr.task_instances[0]
+        ti.state = State.RUNNING
+        ti.queued_by_job_id = scheduler_job.id
+        ti.last_heartbeat_at = DEFAULT_DATE
+        session.commit()
+        reloads = _record_task_instance_reloads(mocker)
+
+        self.job_runner._purge_task_instances_without_heartbeats(
+            self.job_runner._find_task_instances_without_heartbeats(session=session), session=session
+        )
+
+        assert reloads == [("reload", True), ("reload", True)]
 
     def test_purge_task_instances_without_heartbeats_skips_deleted_task_instance(self, dag_maker, session):
         """A row deleted after an earlier heartbeat-timeout failure commits must not stop the scheduler."""

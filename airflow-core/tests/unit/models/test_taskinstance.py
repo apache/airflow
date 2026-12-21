@@ -2977,6 +2977,7 @@ class TestTaskInstance:
             task = EmptyOperator(task_id="mytask")
         dr = dag_maker.create_dagrun()
         ti = dr.get_task_instance(task.task_id, session=session)
+        ti.state = State.RUNNING
         session.commit()
         with create_session(scoped=False) as other:
             other.execute(delete(TI).where(TI.id == ti.id))
@@ -3005,6 +3006,40 @@ class TestTaskInstance:
             select(TI).where(TI.dag_id == ti.dag_id).execution_options(include_all_attempts=True)
         ).all()
         assert remaining == []
+
+    def test_handle_failure_skips_a_task_instance_deleted_while_its_siblings_are_stopped(
+        self, dag_maker, session
+    ):
+        """Stopping a fail_fast Dag's running sibling must not commit and release the failing row's lock."""
+        dag_id = "test_handle_failure_fail_fast_deleted"
+        with dag_maker(dag_id=dag_id, fail_fast=True):
+            EmptyOperator(task_id="failing")
+            EmptyOperator(task_id="sibling")
+        dr = dag_maker.create_dagrun(session=session)
+        tis = {ti.task_id: ti for ti in dr.task_instances}
+        for ti in tis.values():
+            ti.state = State.RUNNING
+        session.commit()
+        failing = tis["failing"]
+        deleted = []
+
+        def delete_failing_row(_session):
+            if deleted:
+                return
+            deleted.append(failing.id)
+            with create_session(scoped=False) as other:
+                other.execute(delete(TI).where(TI.id == failing.id))
+
+        event.listen(session, "after_commit", delete_failing_row)
+        try:
+            failing.handle_failure("boom", session=session)
+        finally:
+            event.remove(session, "after_commit", delete_failing_row)
+        session.commit()
+
+        session.expire_all()
+        remaining = session.execute(select(TI.task_id, TI.state).where(TI.dag_id == dag_id)).all()
+        assert remaining == [("sibling", State.FAILED)]
 
     @mock.patch("airflow.models.taskinstance._log_state", autospec=True)
     def test_handle_failure_logs_the_attempt_that_continues(self, mock_log_state, dag_maker, session):

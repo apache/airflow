@@ -5614,8 +5614,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # committed state before emitting any side effect: a worker can commit a terminal state
             # (e.g. SUCCESS) around the same time the scan runs. Failing the TI here would clobber
             # that terminal state and emit a spurious failure callback. Mirrors the lock-then-recheck
-            # guard in process_executor_events.
-            ti.refresh_from_db(session=session)
+            # guard in process_executor_events. An earlier failure's commit released the scan's lock,
+            # so the row is locked again here.
+            ti.refresh_from_db(session=session, lock_for_update=True)
             if ti.state not in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING):
                 self.log.info(
                     "Task instance %s is no longer running (state=%s); skipping heartbeat-timeout purge",

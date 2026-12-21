@@ -1595,12 +1595,14 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         """
         Force the task instance's state to FAILED in the database.
 
+        The change is flushed, not committed, so a caller that holds a row lock keeps it.
+
         :param session: SQLAlchemy ORM Session
         """
         self.log.error("Recording the task instance as FAILED")
         self.state = TaskInstanceState.FAILED
         session.merge(self)
-        session.commit()
+        session.flush()
 
     @classmethod
     @provide_session
