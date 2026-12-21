@@ -242,7 +242,8 @@ func TestAGroupOfASetupAndItsTeardownHasNoLastTask(t *testing.T) {
 	job.Before(reported)
 	Bundle().Register(dag)
 
-	// Python finds no leaf for the group, and then steps over it as it does over an empty group.
+	// Python finds no leaf for the group. With nothing upstream of it, Python makes report depend on
+	// itself and raises a cycle error; Go, as for an empty group, draws no edge.
 	assert.Empty(t, reported.upstreams)
 }
 
