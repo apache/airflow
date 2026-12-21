@@ -56,6 +56,19 @@ SERDE_KWARGS_ENCODING = "serde"
 DEADLINE_CONTEXT_KEY = "deadline_context"
 # Holds the serialized callback request of a Dag processor callback.
 CALLBACK_REQUEST_DATA_KEY = "req_data"
+# Identifies the worker allowed to repeat its token exchange after losing the API response.
+STARTED_BY_KEY = "started_by"
+# Only schedulers that reap lost callback workers set this on the callbacks they enqueue.
+HEARTBEAT_SUPPORTED_KEY = "heartbeat_supported"
+
+
+class CallbackLaunchUnconfirmed(Exception):
+    """
+    The executor could not confirm that the worker it launched for a callback never started.
+
+    Passed as the ``info`` of a failed callback event, it fails the callback only if no worker with
+    a heartbeat has started it.
+    """
 
 
 class CallbackDTO(BaseModel):

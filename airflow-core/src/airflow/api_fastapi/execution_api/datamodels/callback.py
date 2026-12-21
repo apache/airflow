@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from uuid import UUID
 
 from airflow.api_fastapi.core_api.base import StrictBaseModel
 
@@ -26,6 +27,15 @@ class CallbackTerminalState(str, Enum):
 
     SUCCESS = "success"
     FAILED = "failed"
+
+
+class CallbackRunPayload(StrictBaseModel):
+    """The attempt exchanging a callback's token, so a retry of its own exchange is recognized."""
+
+    hostname: str
+    pid: int
+    attempt_id: UUID
+    """Generated once per attempt to run the callback, so no other attempt matches it."""
 
 
 class CallbackTerminalStatePayload(StrictBaseModel):

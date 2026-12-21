@@ -290,6 +290,13 @@ metrics:
     legacy_name: "-"
     name_variables: []
 
+  - name: "scheduler.executor_callbacks.reaped"
+    description: "Number of running executor callbacks the scheduler failed because their worker did
+    not heartbeat within ``[scheduler] task_instance_heartbeat_timeout``. Metric with team_name tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "scheduler.loop_exceptions"
     description: "Number of times the scheduler loop exited with an unhandled exception.
     Metric with exception_class tagging."
