@@ -25,7 +25,7 @@ import os
 import re
 import ssl
 from typing import TYPE_CHECKING, cast
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, NoSuchModuleError
@@ -74,6 +74,16 @@ _BROKER_TRANSPORT_DICT_OPTIONS = [
 _LOCAL_HOST_NAMES = frozenset({"", "localhost", "127.0.0.1", "::1"})
 
 _LOCAL_BROKER = "the broker is local"
+
+_CHECK_HOSTNAME_OFF_WARNING = (
+    "SSL_CHECK_HOSTNAME is False. The broker certificate will not be checked against the broker host name."
+)
+
+_REDIS_URL_SSL_OPTIONS_WARNING = (
+    "The broker URL sets ssl_* query parameters, so the broker connection uses only those: the "
+    "[celery] SSL options, SSL_CACERT, SSL_CERT, SSL_KEY and SSL_CHECK_HOSTNAME included, are not "
+    "applied. Set every SSL option the connection needs in the URL."
+)
 
 
 def _find_why_amqp_host_name_is_unchecked(broker_url: Any, *, read_url: Any, write_url: Any) -> str | None:
@@ -155,6 +165,23 @@ def drop_unverifiable_amqp_server_hostname(config: dict[str, Any]) -> dict[str, 
         **config,
         "broker_use_ssl": {key: value for key, value in broker_use_ssl.items() if key != "server_hostname"},
     }
+
+
+def _has_redis_url_ssl_options(broker_url: str) -> bool:
+    """
+    Tell whether a Redis broker URL carries ``ssl_*`` query parameters.
+
+    kombu then builds the connection's SSL options from those parameters alone and uses them in
+    place of ``broker_use_ssl``, on every redis-py version.
+    """
+    for url in broker_url.split(";"):
+        try:
+            query = urlsplit(url.strip()).query
+        except ValueError:
+            continue
+        if any(key.casefold().startswith("ssl_") for key, _ in parse_qsl(query, keep_blank_values=True)):
+            return True
+    return False
 
 
 def _broker_supports_visibility_timeout(url):
@@ -346,15 +373,12 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
                     "Set SSL_MUTUAL_TLS=True if you intend to use mutual TLS."
                 )
 
-            broker_use_ssl: dict[str, str | int | None] = {}
+            broker_use_ssl: dict[str, str | int | bool | None] = {}
 
             if broker_url and re.search(r"amqps?://", broker_url):
                 broker_use_ssl["cert_reqs"] = ssl.CERT_REQUIRED
                 if not ssl_check_hostname:
-                    log.warning(
-                        "SSL_CHECK_HOSTNAME is False. The broker certificate will not be checked "
-                        "against the broker host name."
-                    )
+                    log.warning(_CHECK_HOSTNAME_OFF_WARNING)
                 else:
                     # ``config`` includes any ``extra_celery_config`` overrides.
                     effective_url, read_url, write_url = _find_effective_broker_urls(config)
@@ -374,6 +398,13 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
                     broker_use_ssl["certfile"] = ssl_cert
             elif broker_url and re.search("rediss?://|sentinel://", broker_url):
                 broker_use_ssl["ssl_cert_reqs"] = ssl.CERT_REQUIRED
+                # Set explicitly: redis-py checks the host name by default only from version 6.0 on.
+                broker_use_ssl["ssl_check_hostname"] = ssl_check_hostname
+                effective_url = _find_effective_broker_urls(config)[0]
+                if isinstance(effective_url, str) and _has_redis_url_ssl_options(effective_url):
+                    log.warning(_REDIS_URL_SSL_OPTIONS_WARNING)
+                elif not ssl_check_hostname:
+                    log.warning(_CHECK_HOSTNAME_OFF_WARNING)
                 if ssl_cacert:
                     broker_use_ssl["ssl_ca_certs"] = ssl_cacert
                 if ssl_mutual_tls:
