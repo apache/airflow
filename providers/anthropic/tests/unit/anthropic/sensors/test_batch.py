@@ -30,6 +30,8 @@ from airflow.providers.anthropic.sensors.batch import AnthropicBatchSensor
 from airflow.providers.anthropic.triggers.batch import AnthropicBatchTrigger
 from airflow.providers.common.compat.sdk import AirflowSensorTimeout, AirflowSkipException
 
+from tests_common.test_utils.version_compat import get_base_airflow_version_tuple
+
 pytest.importorskip("anthropic")
 
 
@@ -101,7 +103,19 @@ class TestAnthropicBatchSensorDeferrable:
         with pytest.raises(AirflowSensorTimeout, match="slow"):
             sensor.execute_complete({}, {"status": "timeout", "batch_id": "b1", "message": "slow"})
 
-    @pytest.mark.parametrize("flag", ["soft_fail", "never_fail"])
+    @pytest.mark.parametrize(
+        "flag",
+        [
+            "soft_fail",
+            pytest.param(
+                "never_fail",
+                marks=pytest.mark.skipif(
+                    (3, 0, 0) <= get_base_airflow_version_tuple() < (3, 1, 8),
+                    reason="BaseSensorOperator.resume_execution ignores never_fail on Airflow 3.0.0-3.1.7",
+                ),
+            ),
+        ],
+    )
     def test_resume_on_timeout_skips_when_flag_set(self, flag):
         sensor = AnthropicBatchSensor(task_id="s", batch_id="b1", deferrable=True, **{flag: True})
         event = {"status": "timeout", "batch_id": "b1", "message": "slow"}
