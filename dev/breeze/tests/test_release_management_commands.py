@@ -321,19 +321,24 @@ class Body:
         "logical_date": SimpleNamespace(alias=None),
     }
 
+    excluded = set()
+
     def __init__(self, **kwargs):
         self.values = kwargs
         self.model_fields_set = set(kwargs)
+
+    def __getattr__(self, name):
+        return self.values.get(name)
 
     def model_dump(self, by_alias, exclude, exclude_none):
         return {
             self.model_fields[name].alias or name: value
             for name, value in self.values.items()
-            if value is not None
+            if value is not None and name not in exclude
         }
 
     def to_dict(self):
-        excluded_fields = set()
+        excluded_fields = set(self.excluded)
         _dict = self.model_dump(by_alias=True, exclude=excluded_fields, exclude_none=True)
         return _dict
 """
@@ -367,6 +372,12 @@ def test_keep_explicit_none_fields_sends_only_fields_that_were_set(fields, expec
 def test_keep_explicit_none_fields_keeps_field_order():
     body = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)(var_schema=None, connection_id="c", port=None)
     assert list(body.to_dict()) == ["connection_id", "port", "schema"]
+
+
+def test_keep_explicit_none_fields_leaves_excluded_values_out():
+    model = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)
+    model.excluded = {"host"}
+    assert model(connection_id="c", host="h", port=None).to_dict() == {"connection_id": "c", "port": None}
 
 
 def test_insert_after_model_dump_adds_logical_date():

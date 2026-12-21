@@ -4270,7 +4270,11 @@ FILES_TO_COPY_TO_CLIENT_REPO = [
 KEEP_EXPLICIT_NONE_FIELDS = (
     "for _field_name, _field in type(self).model_fields.items():\n"
     "    _alias = _field.alias or _field_name\n"
-    "    if _field_name in self.model_fields_set and _alias not in _dict:\n"
+    "    if (\n"
+    "        _field_name in self.model_fields_set\n"
+    "        and _alias not in _dict\n"
+    "        and getattr(self, _field_name) is None\n"
+    "    ):\n"
     "        _dict[_alias] = None"
 )
 
