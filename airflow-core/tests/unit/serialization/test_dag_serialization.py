@@ -61,7 +61,7 @@ from airflow.models.asset import AssetModel
 from airflow.models.connection import Connection
 from airflow.models.taskinstance import TaskInstance as TI
 from airflow.models.xcom import XCOM_RETURN_KEY, XComModel
-from airflow.providers.cncf.kubernetes.pod_generator import PodGenerator
+from airflow.providers.cncf.kubernetes.pod_generator import PodGenerator  # noqa: TID251
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import (
     DAG,

@@ -25,7 +25,6 @@ import time_machine
 from moto import mock_aws
 
 from airflow.models import DAG, DagRun, TaskInstance
-from airflow.models.variable import Variable
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.sensors.s3 import S3KeySensor, S3KeysUnchangedSensor
 from airflow.providers.common.compat.sdk import AirflowException
@@ -116,11 +115,11 @@ class TestS3KeySensor:
     @pytest.mark.db_test
     @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
     def test_parse_bucket_key_from_jinja(
-        self, mock_head_object, session, clean_dags_dagruns_and_dagbundles, testing_dag_bundle
+        self, mock_head_object, monkeypatch, clean_dags_dagruns_and_dagbundles, testing_dag_bundle
     ):
         mock_head_object.return_value = None
 
-        Variable.set("test_bucket_key", "s3://bucket/key", session=session)
+        monkeypatch.setenv("AIRFLOW_VAR_TEST_BUCKET_KEY", "s3://bucket/key")
 
         logical_date = timezone.datetime(2020, 1, 1)
 
@@ -164,12 +163,12 @@ class TestS3KeySensor:
     @pytest.mark.db_test
     @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
     def test_parse_list_of_bucket_keys_from_jinja(
-        self, mock_head_object, session, clean_dags_dagruns_and_dagbundles, testing_dag_bundle
+        self, mock_head_object, monkeypatch, clean_dags_dagruns_and_dagbundles, testing_dag_bundle
     ):
         mock_head_object.return_value = None
         mock_head_object.side_effect = [{"ContentLength": 0}, {"ContentLength": 0}]
 
-        Variable.set("test_bucket_key", ["s3://bucket/file1", "s3://bucket/file2"], session=session)
+        monkeypatch.setenv("AIRFLOW_VAR_TEST_BUCKET_KEY", str(["s3://bucket/file1", "s3://bucket/file2"]))
 
         logical_date = timezone.datetime(2020, 1, 1)
 
