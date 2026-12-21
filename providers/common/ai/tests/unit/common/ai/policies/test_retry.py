@@ -51,6 +51,7 @@ from airflow.providers.common.ai.policies.retry import (
     ClassifierRetryPolicy,
     ErrorCategory,
     ErrorClassification,
+    FailureContext,
     LLMRetryPolicy,
     redact_registered_secrets,
 )
@@ -945,14 +946,10 @@ class TestExtraContext:
     @pytest.mark.parametrize("policy_cls", POLICY_CLASSES)
     @patch(HOOK, autospec=True)
     def test_text_is_added_after_the_error_in_a_fenced_block(self, mock_hook_cls, policy_cls):
-        context = {"task_instance": "ti"}
-        extra_context = create_autospec(lambda context: None, return_value="line 1\nline 2")
+        extra_context = create_autospec(lambda failure: None, return_value="line 1\nline 2")
 
-        prompt = _prompt_for(
-            mock_hook_cls, policy_cls, ValueError("bad"), context=context, extra_context=extra_context
-        )
+        prompt = _prompt_for(mock_hook_cls, policy_cls, ValueError("bad"), extra_context=extra_context)
 
-        extra_context.assert_called_once_with(context)
         head, _, _ = prompt.partition("\n\nAdditional context")
         assert head == f"{PROMPT_HEADER}ValueError: bad"
         match = self.BLOCK.search(prompt)
@@ -960,20 +957,32 @@ class TestExtraContext:
         assert match["body"] == "line 1\nline 2"
 
     @pytest.mark.parametrize("policy_cls", POLICY_CLASSES)
+    @pytest.mark.parametrize("context", [pytest.param({"ti": "ti"}, id="with-context"), None])
     @patch(HOOK, autospec=True)
-    def test_callable_gets_none_when_evaluated_without_a_context(self, mock_hook_cls, policy_cls):
-        extra_context = create_autospec(lambda context: None, return_value="tail")
+    def test_callable_gets_the_failure_and_the_context(self, mock_hook_cls, policy_cls, context):
+        error = ValueError("bad")
+        extra_context = create_autospec(lambda failure: None, return_value="tail")
 
-        _prompt_for(mock_hook_cls, policy_cls, ValueError("bad"), extra_context=extra_context)
+        _prompt_for(
+            mock_hook_cls,
+            policy_cls,
+            error,
+            try_number=2,
+            max_tries=4,
+            context=context,
+            extra_context=extra_context,
+        )
 
-        extra_context.assert_called_once_with(None)
+        extra_context.assert_called_once_with(
+            FailureContext(context=context, exception=error, try_number=2, max_tries=4)
+        )
 
     @pytest.mark.parametrize("returned", [pytest.param(None, id="none"), pytest.param("  \n", id="blank")])
     @pytest.mark.parametrize("policy_cls", POLICY_CLASSES)
     @patch(HOOK, autospec=True)
     def test_nothing_to_add_leaves_the_prompt_alone(self, mock_hook_cls, policy_cls, returned):
         prompt = _prompt_for(
-            mock_hook_cls, policy_cls, ValueError("bad"), extra_context=lambda context: returned
+            mock_hook_cls, policy_cls, ValueError("bad"), extra_context=lambda failure: returned
         )
 
         assert prompt == f"{PROMPT_HEADER}ValueError: bad"
@@ -981,7 +990,7 @@ class TestExtraContext:
     @pytest.mark.parametrize("policy_cls", POLICY_CLASSES)
     @patch(HOOK, autospec=True)
     def test_a_failing_callable_does_not_stop_the_decision(self, mock_hook_cls, policy_cls):
-        def broken(context):
+        def broken(failure):
             raise RuntimeError("log store down")
 
         prompt = _prompt_for(mock_hook_cls, policy_cls, ValueError("bad"), extra_context=broken)
@@ -1000,30 +1009,34 @@ class TestExtraContext:
             ClassifierRetryPolicy,
             ValueError("bad"),
             redactor=redactor,
-            extra_context=lambda context: f"head {secret} tail-of-log",
-            max_extra_context_length=11,
+            extra_context=lambda failure: f"head {secret}end",
+            max_extra_context_length=len("***end"),
         )
 
-        body = self.BLOCK.search(prompt)["body"]
-        assert body == "(truncated) ...tail-of-log"
+        assert self.BLOCK.search(prompt)["body"] == "(truncated) ...***end"
         assert secret not in prompt
 
+    @pytest.mark.enable_redact
     @patch(HOOK, autospec=True)
     def test_redaction_can_be_switched_off_for_the_text_with_the_exception(self, mock_hook_cls):
+        reset_secrets_masker()
+        secret = "s3cr3t-token"
+        mask_secret(secret)
+
         prompt = _prompt_for(
             mock_hook_cls,
             ClassifierRetryPolicy,
             ValueError("bad"),
             redact_exception=False,
-            extra_context=lambda context: "plain text",
+            extra_context=lambda failure: f"token {secret}",
         )
 
-        assert self.BLOCK.search(prompt)["body"] == "plain text"
+        assert self.BLOCK.search(prompt)["body"] == f"token {secret}"
 
     @patch(HOOK, autospec=True)
     def test_every_evaluation_gets_its_own_block_tag(self, mock_hook_cls):
         agent = _install(mock_hook_cls, _agent("data"))
-        policy = ClassifierRetryPolicy(llm_conn_id="test", extra_context=lambda context: "tail")
+        policy = ClassifierRetryPolicy(llm_conn_id="test", extra_context=lambda failure: "tail")
 
         for _ in range(3):
             policy.evaluate(ValueError("bad"), try_number=2, max_tries=4)
@@ -1045,7 +1058,7 @@ class TestExtraContext:
     @patch(HOOK, autospec=True)
     def test_a_non_string_return_leaves_the_prompt_alone(self, mock_hook_cls, policy_cls, returned):
         prompt = _prompt_for(
-            mock_hook_cls, policy_cls, ValueError("bad"), extra_context=lambda context: returned
+            mock_hook_cls, policy_cls, ValueError("bad"), extra_context=lambda failure: returned
         )
 
         assert prompt == f"{PROMPT_HEADER}ValueError: bad"
