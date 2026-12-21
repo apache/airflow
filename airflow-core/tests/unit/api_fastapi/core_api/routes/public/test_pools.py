@@ -1480,6 +1480,10 @@ class TestBulkPools(TestPoolsEndpoint):
                 id="default_pool_only",
             ),
             pytest.param(
+                [{"name": "default_pool", "slots": 128, "team_name": "test"}],
+                id="default_pool_team_name",
+            ),
+            pytest.param(
                 [
                     {"name": POOL1_NAME, "slots": 7, "description": "changed"},
                     {"name": "default_pool", "slots": 128, "description": "changed"},
@@ -1488,12 +1492,13 @@ class TestBulkPools(TestPoolsEndpoint):
             ),
         ],
     )
+    @conf_vars({("core", "multi_team"): "True"})
     def test_bulk_create_overwrite_rejects_default_pool_restricted_fields(
         self, test_client, session, entities
     ):
         self.create_pools()
         before = {
-            pool.pool: (pool.slots, pool.description)
+            pool.pool: (pool.slots, pool.description, pool.team_name)
             for pool in session.scalars(select(Pool).where(Pool.pool.in_([e["name"] for e in entities])))
         }
 
@@ -1516,10 +1521,40 @@ class TestBulkPools(TestPoolsEndpoint):
         }
         session.expire_all()
         after = {
-            pool.pool: (pool.slots, pool.description)
+            pool.pool: (pool.slots, pool.description, pool.team_name)
             for pool in session.scalars(select(Pool).where(Pool.pool.in_([e["name"] for e in entities])))
         }
         assert after == before
+
+    def test_bulk_create_overwrite_accepts_default_pool_with_unchanged_restricted_fields(
+        self, test_client, session
+    ):
+        self.create_pools()
+        default_pool = session.scalar(select(Pool).where(Pool.pool == Pool.DEFAULT_POOL_NAME))
+        description = default_pool.description
+        entity = {
+            "name": Pool.DEFAULT_POOL_NAME,
+            "slots": default_pool.slots + 1,
+            "description": description,
+            "include_deferred": not default_pool.include_deferred,
+            "team_name": None,
+        }
+
+        response = test_client.patch(
+            "/pools",
+            json={
+                "actions": [{"action": "create", "action_on_existence": "overwrite", "entities": [entity]}]
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["create"] == {"success": [Pool.DEFAULT_POOL_NAME], "errors": []}
+        session.expire_all()
+        default_pool = session.scalar(select(Pool).where(Pool.pool == Pool.DEFAULT_POOL_NAME))
+        assert default_pool.slots == entity["slots"]
+        assert default_pool.include_deferred == entity["include_deferred"]
+        assert default_pool.description == description
+        assert default_pool.team_name is None
 
     @pytest.mark.parametrize(
         ("pool_count"),
