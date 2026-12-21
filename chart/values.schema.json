@@ -1006,12 +1006,17 @@
                     "additionalProperties": false,
                     "properties": {
                         "repository": {
-                            "type": "string"
+                            "description": "The OTel Collector image repository.",
+                            "type": "string",
+                            "default": "otel/opentelemetry-collector-contrib"
                         },
                         "tag": {
-                            "type": "string"
+                            "description": "The OTel Collector image tag.",
+                            "type": "string",
+                            "default": "0.70.0"
                         },
                         "pullPolicy": {
+                            "description": "The OTel Collector image pull policy.",
                             "type": "string",
                             "enum": [
                                 "Always",
@@ -1779,6 +1784,7 @@
                                 "null",
                                 "object"
                             ],
+                            "$ref": "#/definitions/io.k8s.api.apps.v1.DeploymentStrategy",
                             "default": {
                                 "rollingUpdate": {
                                     "maxSurge": "100%",
