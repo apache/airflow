@@ -33,7 +33,7 @@ Python's task runner drives every operator the same way. It renders `template_fi
 ([task_runner.py#L2499](https://github.com/apache/airflow/blob/b181181061355ac2e4dbd63211ee9ef4090cc013/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L2499)). A stub task skips the operator hooks and only runs its handler
 ([task_runner.py#L3288-L3289](https://github.com/apache/airflow/blob/b181181061355ac2e4dbd63211ee9ef4090cc013/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3288-L3289)).
 
-On main, a Lang SDK runs task functions and stub TaskHandlers, plus a few built-ins such as `triggerDagRun`. Each
+On main, a Lang SDK runs task functions and the handlers behind `@task.stub` tasks, plus a few built-ins such as `triggerDagRun`. Each
 has only `execute`, and there is no interface for a provider operator.
 
 ## Decision
@@ -61,7 +61,7 @@ has only `execute`, and there is no interface for a provider operator.
    An error in `preExecute`, `execute` or `postExecute` fails the task, or retries it, and pushes no XCom.
    `postExecute` gets no result, because Python's runner calls an overridden `post_execute` without one
    ([task_runner.py#L3420-L3421](https://github.com/apache/airflow/blob/b181181061355ac2e4dbd63211ee9ef4090cc013/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3420-L3421)).
-4. **A normal task runs as a `TaskOperator`.** A task function, a stub TaskHandler and a Java `Task` keep their
+4. **A normal task runs as a `TaskOperator`.** A task function, the handler behind a `@task.stub` task and a Java `Task` keep their
    authoring shape. `TaskOperator` gives them `execute`, which returns the task's result, and `onKill` where the
    SDK already has one (Java's `StoppableTask`). They get no template fields, `preExecute` or `postExecute`, as
    Python's stub path does.
