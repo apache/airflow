@@ -25,6 +25,7 @@ import pytest
 from openlineage.client.constants import __version__
 from packaging.version import parse
 
+from airflow.models.taskinstance import TaskInstance
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, timezone
 from airflow.providers.dbt.cloud.hooks.dbt import DBT_CAUSE_MAX_LENGTH, DbtCloudHook
 from airflow.providers.dbt.cloud.operators.dbt import DbtCloudRunJobOperator
@@ -39,6 +40,9 @@ from airflow.utils.state import TaskInstanceState
 
 TASK_ID = "dbt_test"
 DAG_ID = "dbt_dag"
+# ``get_template_context`` exists only on the runtime task instance, not on the ORM ``TaskInstance`` model,
+# so the task instance mocks that need it are specced with the attribute names the code under test reads.
+TASK_INSTANCE_ATTRS = ["task_id", "dag_id", "dag_run", "get_template_context"]
 TASK_UUID = "01481cfa-0ff7-3692-9bba-79417cf498c2"
 DAG_UUID = "01481cfa-1a1a-2b2b-3c3c-79417cf498c2"
 
@@ -115,8 +119,8 @@ def test_previous_version_openlineage_provider(value, is_error):
             return value
         raise Exception("Unexpected package")
 
-    mock_operator = MagicMock()
-    mock_task_instance = MagicMock()
+    mock_operator = MagicMock(spec=DbtCloudRunJobOperator, run_id=1234, account_id=None)
+    mock_task_instance = MagicMock(spec=TaskInstance)
 
     expected_err = (
         f"OpenLineage provider version `{value}` is lower than required `2.16.0`, "
@@ -124,11 +128,11 @@ def test_previous_version_openlineage_provider(value, is_error):
     )
 
     if is_error:
-        with patch("importlib.metadata.version", side_effect=_mock_version):
+        with patch("importlib.metadata.version", side_effect=_mock_version, autospec=True):
             with pytest.raises(AirflowOptionalProviderFeatureException, match=expected_err):
                 generate_openlineage_events_from_dbt_cloud_run(mock_operator, mock_task_instance)
     else:
-        with patch("importlib.metadata.version", side_effect=_mock_version):
+        with patch("importlib.metadata.version", side_effect=_mock_version, autospec=True):
             # Error that would certainly not happen on version checking
             mock_operator.hook.get_job_run.side_effect = ZeroDivisionError("error for test")
             with pytest.raises(ZeroDivisionError, match="error for test"):
@@ -137,8 +141,11 @@ def test_previous_version_openlineage_provider(value, is_error):
 
 def test_get_parent_run_metadata():
     logical_date = timezone.datetime(2025, 1, 1)
-    dr = MagicMock(logical_date=logical_date, clear_number=0)
+    dr = MagicMock(
+        spec=["logical_date", "clear_number", "conf"], logical_date=logical_date, clear_number=0, conf={}
+    )
     mock_ti = MagicMock(
+        spec=TASK_INSTANCE_ATTRS,
         dag_id="dag_id",
         task_id="task_id",
         map_index=1,
@@ -160,13 +167,13 @@ def test_get_parent_run_metadata():
 
 
 class TestGenerateOpenLineageEventsFromDbtCloudRun:
-    @patch("importlib.metadata.version", return_value="3.0.0")
-    @patch("airflow.providers.openlineage.api.emit")
-    @patch("airflow.providers.openlineage.plugins.macros.lineage_run_id")
-    @patch("airflow.providers.openlineage.plugins.macros.lineage_root_run_id")
-    @patch.object(DbtCloudHook, "get_job_run")
-    @patch.object(DbtCloudHook, "get_project")
-    @patch.object(DbtCloudHook, "get_job_run_artifact")
+    @patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+    @patch("airflow.providers.openlineage.api.emit", autospec=True)
+    @patch("airflow.providers.openlineage.plugins.macros.lineage_run_id", autospec=True)
+    @patch("airflow.providers.openlineage.plugins.macros.lineage_root_run_id", autospec=True)
+    @patch.object(DbtCloudHook, "get_job_run", autospec=True)
+    @patch.object(DbtCloudHook, "get_project", autospec=True)
+    @patch.object(DbtCloudHook, "get_job_run_artifact", autospec=True)
     def test_generate_events(
         self,
         mock_get_job_run_artifact,
@@ -206,7 +213,7 @@ class TestGenerateOpenLineageEventsFromDbtCloudRun:
         mock_operator.task_id = TASK_ID
         mock_operator.run_id = 188471607
 
-        mock_task_instance = MagicMock()
+        mock_task_instance = MagicMock(spec=TASK_INSTANCE_ATTRS)
         mock_task_instance.task_id = TASK_ID
         mock_task_instance.dag_id = DAG_ID
         mock_task_instance.dag_run.clear_number = 0
@@ -221,7 +228,7 @@ class TestGenerateOpenLineageEventsFromDbtCloudRun:
     def test_do_not_raise_error_if_runid_not_set_on_operator(self):
         operator = DbtCloudRunJobOperator(task_id="dbt-job-runid-taskid", job_id=1500)
         assert operator.run_id is None
-        assert operator.get_openlineage_facets_on_complete(MagicMock()) == OperatorLineage()
+        assert operator.get_openlineage_facets_on_complete(MagicMock(spec=TaskInstance)) == OperatorLineage()
 
 
 PARENT_RUN_ID = "01941f29-7c00-7087-8906-40e512c257bd"
@@ -240,11 +247,11 @@ def _fake_metadata(namespace="default", job_name="dag.task", root_job_name="dag"
 
 
 class TestInjectParentJobInformationIntoDbtCloudCause:
-    @patch("airflow.providers.dbt.cloud.utils.openlineage._get_parent_run_metadata")
+    @patch("airflow.providers.dbt.cloud.utils.openlineage._get_parent_run_metadata", autospec=True)
     def test_parent_and_root_when_it_fits(self, mock_metadata):
         mock_metadata.return_value = _fake_metadata()
 
-        result = inject_parent_job_information_into_dbt_cloud_cause("my reason", MagicMock())
+        result = inject_parent_job_information_into_dbt_cloud_cause("my reason", MagicMock(spec=TaskInstance))
 
         payload = json.loads(result)
         assert payload == {
@@ -261,29 +268,35 @@ class TestInjectParentJobInformationIntoDbtCloudCause:
         assert "reason" not in payload
         assert "my reason" not in result
 
-    @patch("airflow.providers.dbt.cloud.utils.openlineage._get_parent_run_metadata")
+    @patch("airflow.providers.dbt.cloud.utils.openlineage._get_parent_run_metadata", autospec=True)
     def test_root_dropped_when_parent_and_root_too_long(self, mock_metadata):
         mock_metadata.return_value = _fake_metadata(namespace="N" * 90)
 
-        result = inject_parent_job_information_into_dbt_cloud_cause("original cause", MagicMock())
+        result = inject_parent_job_information_into_dbt_cloud_cause(
+            "original cause", MagicMock(spec=TaskInstance)
+        )
 
         payload = json.loads(result)
         assert len(result) <= DBT_CAUSE_MAX_LENGTH
         assert "root" not in payload
         assert payload["parent"]["run"]["runId"] == PARENT_RUN_ID
 
-    @patch("airflow.providers.dbt.cloud.utils.openlineage._get_parent_run_metadata")
+    @patch("airflow.providers.dbt.cloud.utils.openlineage._get_parent_run_metadata", autospec=True)
     def test_injection_skipped_when_parent_alone_too_long(self, mock_metadata):
         mock_metadata.return_value = _fake_metadata(namespace="N" * 250)
 
-        result = inject_parent_job_information_into_dbt_cloud_cause("original cause", MagicMock())
+        result = inject_parent_job_information_into_dbt_cloud_cause(
+            "original cause", MagicMock(spec=TaskInstance)
+        )
 
         assert result == "original cause"
 
-    @patch("airflow.providers.dbt.cloud.utils.openlineage._get_parent_run_metadata")
+    @patch("airflow.providers.dbt.cloud.utils.openlineage._get_parent_run_metadata", autospec=True)
     def test_injection_skipped_when_openlineage_unavailable(self, mock_metadata):
         mock_metadata.side_effect = ImportError("no openlineage")
 
-        result = inject_parent_job_information_into_dbt_cloud_cause("original cause", MagicMock())
+        result = inject_parent_job_information_into_dbt_cloud_cause(
+            "original cause", MagicMock(spec=TaskInstance)
+        )
 
         assert result == "original cause"

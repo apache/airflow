@@ -686,16 +686,6 @@ providers/databricks/tests/unit/databricks/triggers/test_databricks.py::48
 providers/databricks/tests/unit/databricks/utils/test_databricks.py::24
 providers/databricks/tests/unit/databricks/utils/test_mixins.py::6
 providers/databricks/tests/unit/databricks/utils/test_openlineage.py::80
-providers/datadog/tests/unit/datadog/hooks/test_datadog.py::8
-providers/datadog/tests/unit/datadog/sensors/test_datadog.py::6
-providers/dbt/cloud/tests/unit/dbt/cloud/hooks/test_dbt.py::105
-providers/dbt/cloud/tests/unit/dbt/cloud/operators/test_dbt.py::77
-providers/dbt/cloud/tests/unit/dbt/cloud/sensors/test_dbt.py::8
-providers/dbt/cloud/tests/unit/dbt/cloud/triggers/test_dbt.py::8
-providers/dbt/cloud/tests/unit/dbt/cloud/utils/test_openlineage.py::23
-providers/dingding/tests/unit/dingding/operators/test_dingding.py::1
-providers/discord/tests/unit/discord/hooks/test_discord_webhook.py::3
-providers/discord/tests/unit/discord/notifications/test_discord.py::4
 providers/docker/tests/conftest.py::1
 providers/docker/tests/unit/docker/hooks/test_docker.py::1
 providers/docker/tests/unit/docker/operators/test_docker.py::12
@@ -1066,7 +1056,6 @@ providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_synapse_pipeline
 providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_wasb.py::38
 providers/microsoft/azure/tests/unit/microsoft/azure/log/test_wasb_task_handler.py::16
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_create.py::1
-providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_delete.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_list.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adx.py::4
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_ai_agents.py::2
@@ -1090,7 +1079,7 @@ providers/microsoft/azure/tests/unit/microsoft/azure/sensors/test_msgraph.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/sensors/test_wasb.py::16
 providers/microsoft/azure/tests/unit/microsoft/azure/test_utils.py::12
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_gcs_to_wasb.py::36
-providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_local_to_adls.py::3
+providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_local_to_adls.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_oracle_to_azure_data_lake.py::3
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_s3_to_wasb.py::13
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_sftp_to_wasb.py::9

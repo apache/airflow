@@ -34,6 +34,7 @@ from typing import Any, NamedTuple, NewType
 from unittest.mock import ANY, MagicMock, PropertyMock, call, patch
 from uuid import UUID
 
+import jinja2.nativetypes
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 from pydantic_ai import Agent, DeferredToolRequests, RunContext, Tool, ToolOutput
@@ -103,12 +104,14 @@ from airflow.providers.common.ai.sandbox.base import (
     AttachableSandboxBackend,
     SandboxBackend,
     SandboxExecResult,
+    SandboxSpec,
+    SandboxTerminalError,
 )
 from airflow.providers.common.ai.skills import AgentSkills
 from airflow.providers.common.ai.toolsets.hook import HookToolset
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
-from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
+from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
 from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY, SKILLS_XCOM_KEY
 from airflow.providers.common.ai.utils.prompt_cache import PromptCaching
@@ -146,6 +149,7 @@ from unit.common.ai.durable.capabilities import (
 from unit.common.ai.durable.memory_storage import MemoryStorage
 from unit.common.ai.durable.skill_scripts import load_run_then_answer, write_counting_skill
 from unit.common.ai.durable.test_capability import Calls
+from unit.common.ai.sandbox.fake_network import refuse_open_network
 from unit.common.ai.sandbox.fake_tags import TaggedBackend
 from unit.common.ai.skills_xcom_parts import GET_CONTEXT, FakeTaskInstance
 from unit.common.ai.tool_parts import is_tool_retry
@@ -490,6 +494,390 @@ class TestAgentOperatorToolsetTemplating:
         assert rendered._exports == {"out/report.csv": "s3://reports/acme/report.csv"}
         assert rendered._export_conn_id == "s3_acme"
         assert toolset._exports == {"out/report.csv": "s3://reports/{{ params.customer }}/report.csv"}
+
+    def test_sandbox_spec_env_values_are_rendered_on_a_copy(self):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(
+                env={"PREFIX": "{{ params.customer }}", "FIXED": "x", "{{ params.customer }}_KEY": "v"},
+                block_network=False,
+            ),
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._spec_env == {"PREFIX": "acme", "FIXED": "x", "{{ params.customer }}_KEY": "v"}
+        assert rendered._effective_spec.env == rendered._spec_env
+        assert rendered._effective_spec.block_network is False
+        assert toolset._spec_env == {
+            "PREFIX": "{{ params.customer }}",
+            "FIXED": "x",
+            "{{ params.customer }}_KEY": "v",
+        }
+
+    @staticmethod
+    def _build_operator_in_dag(native, **kwargs):
+        """Build the operator in a Dag, the one place every supported Airflow takes the native flag."""
+        with DAG(dag_id="t", schedule=None, render_template_as_native_obj=native):
+            return AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **kwargs)
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize("literal", ["8080", "", "True", "${HOME}/bin"])
+    def test_sandbox_spec_env_literals_are_passed_through_unrendered(self, native, literal):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": literal}, block_network=False))
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": literal}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    def test_sandbox_spec_env_raw_block_keeps_the_marker_text(self, native):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"K": "{% raw %}{{ x }}{% endraw %}"}, block_network=False),
+        )
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": "{{ x }}"}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    def test_sandbox_spec_env_template_rendering_a_number_is_passed_as_a_string(self, native):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"PORT": "{{ params.port }}"}, block_network=False)
+        )
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields({"params": {"port": 8080}})
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"PORT": "8080"}
+
+    @pytest.mark.parametrize(
+        ("native", "template"),
+        [
+            pytest.param(False, "{{ params.password }}", id="default-whole-value"),
+            pytest.param(False, "Bearer {{ params.password }}", id="default-inside-text"),
+            pytest.param(True, "{{ params.password }}", id="native-whole-value"),
+            pytest.param(True, "Bearer {{ params.password }}", id="native-inside-text"),
+        ],
+    )
+    def test_sandbox_spec_env_template_rendering_none_is_refused_naming_only_the_key(self, native, template):
+        secret = "hunter2-not-a-real-secret"
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            # OTHER renders first, so its value has been rendered by the time API_TOKEN fails.
+            spec=SandboxSpec(env={"OTHER": "{{ params.other }}", "API_TOKEN": template}, block_network=False),
+        )
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        with pytest.raises(SandboxTerminalError, match="API_TOKEN") as exc_info:
+            op.render_template_fields({"params": {"password": None, "other": secret}})
+
+        message = str(exc_info.value)
+        assert secret not in message
+        assert "params.other" not in message
+        assert template not in message
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize(
+        ("template", "expected"),
+        [
+            pytest.param("{% if false %}x{% endif %}", "", id="nothing-rendered"),
+            pytest.param("{{ 'None' }}", "None", id="the-text-None"),
+            pytest.param("{{ '0x1F' }}", "0x1F", id="hex-looking"),
+            pytest.param("{{ '1_000' }}", "1_000", id="underscore-number"),
+            pytest.param("{{ 'True' }}", "True", id="bool-looking"),
+            pytest.param("{{ [1, 2] }}", "[1, 2]", id="list-looking"),
+            pytest.param("{{ 1 }}", "1", id="whole-value-number"),
+            pytest.param("{% raw %}{{ 1 }}{% endraw %}", "{{ 1 }}", id="raw-block-of-a-number"),
+        ],
+    )
+    def test_sandbox_spec_env_template_result_reaches_the_sandbox_as_its_text(
+        self, native, template, expected
+    ):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": template}, block_network=False))
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": expected}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize(
+        ("dag_kwargs", "template", "expected"),
+        [
+            pytest.param(
+                {"user_defined_filters": {"shout": lambda value: f"{value.upper()}!"}},
+                "{{ params.name | shout }}",
+                "ACME!",
+                id="filter",
+            ),
+            pytest.param(
+                {"user_defined_macros": {"tag": lambda value: f"[{value}]"}},
+                "{{ tag(params.name) }}",
+                "[acme]",
+                id="macro",
+            ),
+            pytest.param(
+                {"jinja_environment_kwargs": {"trim_blocks": True}},
+                "{% if true %}\nx{% endif %}",
+                "x",
+                id="jinja-environment-kwargs",
+            ),
+        ],
+    )
+    def test_sandbox_spec_env_template_uses_the_dags_jinja_settings(
+        self, native, dag_kwargs, template, expected
+    ):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": template}, block_network=False))
+        with DAG(dag_id="t", schedule=None, render_template_as_native_obj=native, **dag_kwargs):
+            op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        op.render_template_fields({"params": {"name": "acme"}})
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": expected}
+
+    def test_sandbox_spec_env_template_outside_a_dag_is_rendered_to_text(self):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"K": "{{ '0x1F' }}"}, block_network=False)
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        # The caller's environment may be native; the env value must not follow it.
+        op.render_template_fields(self.CONTEXT, jinja_env=jinja2.nativetypes.NativeEnvironment())
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": "0x1F"}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize(
+        ("template", "expected"),
+        [
+            pytest.param("{{ params.password or '' }}", "", id="or-empty"),
+            pytest.param("{{ params.password | default('', true) }}", "", id="default-true"),
+        ],
+    )
+    def test_sandbox_spec_env_none_can_be_replaced_inside_the_template(self, native, template, expected):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": template}, block_network=False))
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields({"params": {"password": None}})
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": expected}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize(
+        ("value", "fragment"),
+        [
+            pytest.param("${#arr[@]}", "arr", id="shell-length"),
+            pytest.param("x{%hunter2", "hunter2", id="unknown-tag"),
+            pytest.param("x{{ab cd", "cd", id="unclosed-expression"),
+        ],
+    )
+    def test_sandbox_spec_env_template_that_does_not_parse_is_refused_naming_only_the_key(
+        self, native, value, fragment
+    ):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"LEN": value}, block_network=False))
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        with pytest.raises(SandboxTerminalError, match="LEN") as exc_info:
+            op.render_template_fields(self.CONTEXT)
+
+        assert fragment not in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            pytest.param(
+                SandboxSpec(env={"API_TOKEN": "{{ conn.my_api.password }}"}, block_network=False),
+                id="env-template",
+            ),
+            pytest.param(lambda ctx: SandboxSpec(block_network=False), id="callable-spec"),
+        ],
+    )
+    def test_templated_sandbox_inside_a_wrapper_capability_is_refused_when_the_dag_loads(self, spec):
+        wrapped = PrefixTools(wrapped=Toolset(SandboxToolset(_NoopBackend(), spec=spec)), prefix="box")
+
+        with pytest.raises(ValueError, match="contributed by a PrefixTools capability is not rendered"):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[wrapped])
+
+    def test_templated_sandbox_inside_a_combined_capability_is_refused_when_the_dag_loads(self):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"API_TOKEN": "{{ conn.my_api.password }}"}, block_network=False),
+        )
+        combined = CombinedCapability([Thinking(), Toolset(toolset)])
+
+        with pytest.raises(
+            ValueError, match="contributed by a CombinedCapability capability is not rendered"
+        ):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[combined])
+
+    def test_the_load_error_names_the_env_keys_and_never_a_value(self):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"API_TOKEN": "{{ conn.my_api.password }}", "PLAIN": "p4ss"}),
+        )
+        wrapped = PrefixTools(wrapped=Toolset(toolset), prefix="box")
+
+        with pytest.raises(ValueError, match=r"\['API_TOKEN'\]") as exc_info:
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[wrapped])
+
+        assert "PLAIN" not in str(exc_info.value)
+        assert "p4ss" not in str(exc_info.value)
+
+    def test_templated_sandbox_from_a_top_level_custom_capability_is_refused(self):
+        class ContributesToolset(AbstractCapability):
+            def get_toolset(self):
+                return SandboxToolset(
+                    _NoopBackend(), spec=SandboxSpec(env={"K": "{{ params.k }}"}, block_network=False)
+                )
+
+        with pytest.raises(ValueError, match="contributed by a ContributesToolset capability"):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[ContributesToolset()])
+
+    def test_a_capability_whose_get_toolset_fails_does_not_fail_the_dag_load(self, caplog):
+        class NeedsWorkerKey(AbstractCapability):
+            def get_toolset(self):
+                raise RuntimeError("only a worker has the key")
+
+        with caplog.at_level(logging.WARNING):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[NeedsWorkerKey()])
+
+        (message,) = [m for m in caplog.messages if "NeedsWorkerKey" in m]
+        assert "not rendered" in message
+        assert "only a worker has the key" not in message
+
+    @pytest.mark.parametrize("durable", [False, True], ids=["default", "durable"])
+    @pytest.mark.parametrize("kind", ["template-string", "xcom-arg"])
+    def test_agent_params_that_is_not_a_mapping_does_not_fail_the_dag_load(self, kind, durable):
+        if kind == "template-string":
+            agent_params = "{{ ti.xcom_pull('build_params') }}"
+        else:
+            with DAG(dag_id="up", schedule=None):
+                agent_params = AgentOperator(task_id="up", prompt="p", llm_conn_id="llm").output
+
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", agent_params=agent_params, durable=durable)
+
+    def test_literal_static_sandbox_inside_a_wrapper_capability_is_accepted(self):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"PORT": "8080", "EMPTY": ""}, block_network=False)
+        )
+        wrapped = PrefixTools(wrapped=Toolset(toolset), prefix="box")
+
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[wrapped])
+
+    @pytest.mark.parametrize(
+        "kwargs_for",
+        [
+            pytest.param(lambda ts: {"toolsets": [ts]}, id="toolsets"),
+            pytest.param(lambda ts: {"toolsets": [ts.prefixed("box")]}, id="prefixed-toolset"),
+            pytest.param(lambda ts: {"capabilities": [Toolset(ts)]}, id="top-level-toolset-capability"),
+        ],
+    )
+    def test_templated_sandbox_that_is_rendered_is_accepted(self, kwargs_for):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"API_TOKEN": "{{ params.customer }}"}, block_network=False),
+        )
+
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **kwargs_for(toolset))
+
+    def test_sandbox_callable_spec_is_called_with_the_context_on_a_copy(self):
+        calls = []
+
+        def build(context):
+            calls.append(context)
+            return SandboxSpec(block_network=context["params"]["offline"], env={"K": "{{ not_rendered }}"})
+
+        toolset = SandboxToolset(_NoopBackend(), spec=build)
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+        context = {"params": {"offline": False}}
+
+        op.render_template_fields(context)
+        op.render_template_fields(context)
+
+        (rendered,) = op.toolsets
+        assert len(calls) == 1
+        assert calls[0] is context
+        assert rendered._effective_spec.block_network is False
+        assert rendered._effective_spec.env == {"K": "{{ not_rendered }}"}
+        assert isinstance(toolset._spec_factory, _SpecFactory)
+
+    @pytest.mark.parametrize(
+        "wrap",
+        [
+            pytest.param(lambda ts: {"toolsets": [ts.prefixed("box")]}, id="prefixed"),
+            pytest.param(lambda ts: {"capabilities": [Toolset(ts)]}, id="toolset-capability"),
+            pytest.param(lambda ts: {"agent_params": {"toolsets": [ts]}}, id="agent-params"),
+        ],
+    )
+    def test_sandbox_callable_spec_is_resolved_wherever_the_toolset_sits(self, wrap):
+        toolset = SandboxToolset(_NoopBackend(), spec=lambda ctx: SandboxSpec(block_network=False))
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **wrap(toolset))
+
+        op.render_template_fields(self.CONTEXT)
+
+        found = find_toolset(
+            [
+                *(op.toolsets or []),
+                *(c.toolset for c in op._declared_capabilities if isinstance(c, Toolset)),
+                *op.agent_params.get("toolsets", []),
+            ],
+            SandboxToolset,
+        )
+        assert found is not None
+        assert found._effective_spec.block_network is False
+        assert isinstance(toolset._spec_factory, _SpecFactory)
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_0_PLUS,
+        reason="Airflow 2's MappedOperator resolves expansions through the metadata database and a task session",
+    )
+    def test_each_map_index_gets_its_own_sandbox_spec(self):
+        shared = SandboxToolset(
+            _NoopBackend(), spec=lambda ctx: SandboxSpec(block_network=ctx["ti"].map_index == 0)
+        )
+        with DAG("d", schedule=None) as dag:
+            mapped = AgentOperator.partial(task_id="m", llm_conn_id="llm", toolsets=[shared]).expand(
+                prompt=["acme", "globex"]
+            )
+
+        policies = []
+        for map_index in (0, 1):
+            context: dict = {
+                "ti": SimpleNamespace(map_index=map_index),
+                "params": {},
+                "dag": dag,
+                "dag_run": SimpleNamespace(conf={}),
+            }
+            mapped.render_template_fields(context, dag.get_template_env())
+            policies.append(context["task"].toolsets[0]._effective_spec.block_network)
+
+        assert policies == [True, False]
+        assert isinstance(shared._spec_factory, _SpecFactory)
+
+    def test_sandbox_callable_spec_in_a_callable_capability_is_left_unresolved(self):
+        toolset = SandboxToolset(_NoopBackend(), spec=lambda ctx: SandboxSpec(block_network=False))
+        capability = Toolset(lambda ctx: toolset)
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[capability])
+
+        op.render_template_fields(self.CONTEXT)
+
+        assert op.capabilities[0] is capability
+        assert isinstance(toolset._spec_factory, _SpecFactory)
+        with pytest.raises(SandboxTerminalError, match="AgentOperator"):
+            toolset._effective_spec
 
     def test_only_what_picks_the_connection_is_templated(self):
         """allowed_tables is validated and canonicalised in __init__, so rendering it later
@@ -1865,6 +2253,56 @@ class TestAgentOperatorCapabilities:
 
         assert "Thinking" not in json.dumps(serialized, default=str)
 
+    def test_sandbox_callable_spec_does_not_reach_the_rendered_fields(self):
+        """
+        What the Airflow UI shows: ``agent_params`` is a template field, so a toolset in it is
+        walked by the rendered-fields serializer, before and after the callable is resolved.
+        """
+        task_runner = pytest.importorskip("airflow.sdk.execution_time.task_runner")
+        _serialize_template_field = getattr(task_runner, "_serialize_template_field", None)
+        if _serialize_template_field is None:
+            pytest.skip("task_runner._serialize_template_field is missing from this Airflow version")
+
+        def build_secret_named_spec(context):
+            return SandboxSpec(env={"TOKEN": "sekrit-value"}, allow_egress_to_cidrs=["203.0.113.7/32"])
+
+        toolset = SandboxToolset(_NoopBackend(), spec=build_secret_named_spec)
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [toolset]})
+
+        before = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+        op.render_template_fields({})
+        (rendered,) = op.agent_params["toolsets"]
+        after = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+
+        # The secrets now sit on the rendered copy; the view must still not show them.
+        assert rendered._effective_spec.env == {"TOKEN": "sekrit-value"}
+        for shown in (before, after, repr(rendered), repr(toolset)):
+            assert "build_secret_named_spec" not in shown
+            assert "sekrit-value" not in shown
+            assert "203.0.113.7" not in shown
+
+    def test_sandbox_spec_env_rendered_value_does_not_reach_the_rendered_fields(self):
+        """The same view as the callable-spec test, for an ``env`` template on a spec given directly."""
+        task_runner = pytest.importorskip("airflow.sdk.execution_time.task_runner")
+        _serialize_template_field = getattr(task_runner, "_serialize_template_field", None)
+        if _serialize_template_field is None:
+            pytest.skip("task_runner._serialize_template_field is missing from this Airflow version")
+
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"TOKEN": "{{ params.token }}"}, block_network=False)
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [toolset]})
+
+        before = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+        op.render_template_fields({"params": {"token": "sekrit-value"}})
+        (rendered,) = op.agent_params["toolsets"]
+        after = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+
+        # The value now sits on the rendered copy; the serialized view must still not show it.
+        assert rendered._effective_spec.env == {"TOKEN": "sekrit-value"}
+        for serialized in (before, after):
+            assert "sekrit-value" not in serialized
+
     def test_durable_accepts_a_code_mode_capability(self, fake_harness):
         code_mode = _FakeCodeMode()
 
@@ -2977,6 +3415,15 @@ class _AttachedRunBackend(TaggedBackend):
         return SandboxExecResult(exit_code=0, stdout="ok\n", stderr="")
 
 
+def _run_ls_then_answer_done(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """Call ``run_command`` once, then answer once the tool has returned."""
+    if any(part.part_kind == "tool-return" for message in messages for part in message.parts):
+        return ModelResponse(parts=[TextPart(content="done")])
+    return ModelResponse(
+        parts=[ToolCallPart(tool_name="run_command", args={"command": "ls"}, tool_call_id="c1")]
+    )
+
+
 class _TaskInstanceWithHandle:
     """A plain object rather than a mock: Jinja's sandbox refuses to call a Mock."""
 
@@ -3130,6 +3577,30 @@ class TestAgentOperatorSandboxContinuityGuards:
                 task_id="t", prompt="p", llm_conn_id="c", durable=True, toolsets=[_attached_sandbox_toolset()]
             )
 
+    def test_durable_is_refused_at_run_time_for_a_sandbox_that_a_templated_agent_params_renders_to(
+        self, task_state_store_accessor
+    ):
+        # The Dag loads with agent_params unrendered, so the load-time check cannot see the sandbox.
+        op = AgentOperator(
+            task_id="t", prompt="p", llm_conn_id="c", durable=True, agent_params="{{ params.agent }}"
+        )
+        op.agent_params = {"toolsets": [_sandbox_toolset()]}  # what rendering the template yields
+
+        with pytest.raises(ValueError, match="durable execution cannot be used with a SandboxToolset"):
+            op._decide_durable(_durable_context(task_state_store_accessor))
+
+    def test_durable_runs_when_a_templated_agent_params_renders_to_something_compatible(
+        self, task_state_store_accessor
+    ):
+        op = AgentOperator(
+            task_id="t", prompt="p", llm_conn_id="c", durable=True, agent_params="{{ params.agent }}"
+        )
+        op.agent_params = {"retries": 1}
+
+        op._decide_durable(_durable_context(task_state_store_accessor))
+
+        assert op._is_durable_run is True
+
 
 class TestAgentOperatorSandboxHandleTemplating:
     """
@@ -3170,13 +3641,6 @@ class TestAgentOperatorSandboxHandleTemplating:
         attach on enter, the command on the given handle, release on exit.
         """
 
-        def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            if any(part.part_kind == "tool-return" for message in messages for part in message.parts):
-                return ModelResponse(parts=[TextPart(content="done")])
-            return ModelResponse(
-                parts=[ToolCallPart(tool_name="run_command", args={"command": "ls"}, tool_call_id="c1")]
-            )
-
         backend = _AttachedRunBackend(tags={"sb-42": {OWNER_TAG: "me"}})
         op = AgentOperator(
             task_id="t",
@@ -3185,7 +3649,7 @@ class TestAgentOperatorSandboxHandleTemplating:
             toolsets=[SandboxToolset(backend, attach_to=TEMPLATE, owner="me")],
         )
         hook = MagicMock(spec=["create_agent"])
-        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(_run_ls_then_answer_done), **kw)
         op.llm_hook = hook
         op.render_template_fields({"ti": _TaskInstanceWithHandle("sb-42")})
 
@@ -3194,6 +3658,86 @@ class TestAgentOperatorSandboxHandleTemplating:
         assert result == "done"
         assert backend.commands == [("sb-42", "ls")]
         assert HOLDER_TAG not in backend.tags["sb-42"], "the run must release its claim"
+
+
+class _EnvRecordingBackend(_AttachedRunBackend):
+    """Provisions a sandbox and keeps the spec it was asked to provision with."""
+
+    name = "env-recording"
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.specs: list[SandboxSpec | None] = []
+
+    def create(self, *, spec=None):
+        self.specs.append(spec)
+        return "sb-new"
+
+    def destroy(self, sandbox):
+        pass
+
+
+class TestSandboxSpecEnvRenderToExecute:
+    def test_execute_provisions_with_the_rendered_env(self):
+        backend = _EnvRecordingBackend()
+        toolset = SandboxToolset(
+            backend,
+            spec=SandboxSpec(env={"PREFIX": "{{ params.customer }}"}, allow_egress_to=["pypi.org"]),
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="c", toolsets=[toolset])
+        hook = MagicMock(spec=["create_agent"])
+        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(_run_ls_then_answer_done), **kw)
+        op.llm_hook = hook
+        op.render_template_fields({"params": {"customer": "acme"}})
+
+        result = op.execute(context=_make_context())
+
+        assert result == "done"
+        (spec,) = backend.specs
+        assert spec.env == {"PREFIX": "acme"}
+        assert list(spec.allow_egress_to) == ["pypi.org"]
+        assert toolset._spec_env == {"PREFIX": "{{ params.customer }}"}
+
+
+class _RefusingEnvRecordingBackend(_EnvRecordingBackend):
+    name = "refusing-env-recording"
+
+    def create(self, *, spec=None):
+        refuse_open_network(spec)
+        return super().create(spec=spec)
+
+
+class TestSandboxCallableSpecRenderToExecute:
+    @staticmethod
+    def _build_op(backend):
+        toolset = SandboxToolset(
+            backend,
+            spec=lambda ctx: SandboxSpec(block_network=ctx["params"]["offline"], env={"A": "1"}),
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="c", toolsets=[toolset])
+        hook = MagicMock(spec=["create_agent"])
+        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(_run_ls_then_answer_done), **kw)
+        op.llm_hook = hook
+        return op
+
+    def test_execute_provisions_with_the_spec_the_callable_returned(self):
+        backend = _EnvRecordingBackend()
+        op = self._build_op(backend)
+        op.render_template_fields({"params": {"offline": False}})
+
+        assert op.execute(context=_make_context()) == "done"
+
+        (spec,) = backend.specs
+        assert spec.block_network is False
+        assert spec.env == {"A": "1"}
+
+    def test_a_backend_refusal_fails_the_task(self):
+        backend = _RefusingEnvRecordingBackend()
+        op = self._build_op(backend)
+        op.render_template_fields({"params": {"offline": False}})
+
+        with pytest.raises(SandboxTerminalError, match="unrestricted network"):
+            op.execute(context=_make_context())
 
 
 def _agent_op(model_fn, **kwargs: Any) -> AgentOperator:

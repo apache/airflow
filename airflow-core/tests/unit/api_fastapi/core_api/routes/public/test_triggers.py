@@ -25,7 +25,7 @@ import pytest
 import requests
 import time_machine
 from itsdangerous import URLSafeSerializer
-from sqlalchemy import delete, event
+from sqlalchemy import delete, event, update
 from sqlalchemy.engine import Engine
 
 from airflow._shared.timezones import timezone
@@ -324,6 +324,7 @@ class TestGetTriggers:
                 "asset_name": "to_failing_asset",
                 "asset_uri": "s3://bucket/failing",
                 "watcher_name": "failing_watcher",
+                "is_paused": False,
                 "scheduled_dag_ids": ["dag_sensor"],
             }
         ]
@@ -623,6 +624,46 @@ class TestGetTriggers:
         assert body["total_entries"] == len(expected)
 
     @pytest.mark.parametrize(
+        ("statuses", "paused", "found"),
+        [
+            pytest.param(["failing"], True, False, id="failing-paused"),
+            pytest.param(["failing"], False, True, id="failing-active"),
+            pytest.param([], True, True, id="any-status-paused"),
+            pytest.param(["failing", "paused"], True, True, id="failing-or-paused-paused"),
+        ],
+    )
+    def test_filter_by_a_scheduled_dag_leaves_out_its_paused_watchers_only_for_other_statuses(
+        self, test_client, session, triggers, statuses, paused, found
+    ):
+        # dag_queued's own watcher shares the failing trigger, which keeps failing for the other watcher.
+        asset = _watcher(session, "paused", triggers["failing"])
+        session.execute(
+            update(AssetWatcherModel).where(AssetWatcherModel.asset_id == asset.id).values(is_paused=paused)
+        )
+        _schedule(session, "dag_queued", asset, "direct")
+        session.commit()
+        params = {"kind": "asset_watcher", "status": statuses, "scheduled_dag_id": "dag_queued"}
+
+        body = test_client.get("/triggers", params=params).json()
+
+        assert (triggers["failing"].id in [t["id"] for t in body["triggers"]]) is found
+
+    def test_filter_by_a_scheduled_dag_finds_its_paused_triggers(self, test_client, session, triggers):
+        trigger = _trigger(session, "all_paused")
+        asset = _watcher(session, "all_paused", trigger)
+        session.execute(
+            update(AssetWatcherModel).where(AssetWatcherModel.asset_id == asset.id).values(is_paused=True)
+        )
+        _schedule(session, "dag_queued", asset, "direct")
+        session.commit()
+        params = {"kind": "asset_watcher", "status": "paused", "scheduled_dag_id": "dag_queued"}
+
+        body = test_client.get("/triggers", params=params).json()
+
+        assert [t["id"] for t in body["triggers"]] == [trigger.id]
+        assert [t["status"] for t in body["triggers"]] == ["paused"]
+
+    @pytest.mark.parametrize(
         ("readable", "expected", "never_sent"),
         [
             # A deployment can have thousands of readable Dags, and the UI asks again on every auto-refresh.
@@ -808,6 +849,7 @@ class TestGetTriggers:
                 "asset_name": asset.name,
                 "asset_uri": asset.uri,
                 "watcher_name": "finished_watcher_watcher",
+                "is_paused": False,
                 "scheduled_dag_ids": [],
             }
         ]
@@ -974,6 +1016,7 @@ def test_get_asset_lists_its_watchers_with_their_status_and_trigger(test_client,
             "trigger_id": triggers["failing"].id,
             "created_date": "2026-10-21T12:00:00Z",
             "status": "failing",
+            "is_paused": False,
         }
     ]
 
