@@ -3515,6 +3515,7 @@ async def test_ack_mode_backpressure_pauses_for_all_subscribers_and_recovers():
     finally:
         await manager.stop_all()
 
+
 @pytest.mark.asyncio
 async def test_ack_mode_backpressure_resumes_when_full_subscriber_unsubscribes():
     """Unsubscribing a stalled subscriber releases the producer's capacity wait."""
