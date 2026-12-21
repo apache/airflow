@@ -60,7 +60,9 @@ Resumable jobs (`ResumableJobMixin`) are covered by ADR-0030.
 
 - A long wait in a Lang SDK task holds a worker slot. Authors can use sensors in reschedule mode (ADR-0028), run poke-mode sensors in a dedicated pool on a high-concurrency worker, or split the work across tasks.
 - Adding a public `defer` later is additive. The protocol already carries `DeferTask`.
-- Every Lang SDK hardcodes the classpath of `DagStateTrigger`, the keys of its `serialize()` and the shape of the event it fires. A standard provider release that changes any of them, major or not, breaks `TriggerDagRun` in those SDKs until they release a matching change.
+- Every Lang SDK hardcodes the classpath of `DagStateTrigger`, the keys of its `serialize()` and the shape of the event it fires. A standard provider release that changes any of them, major or not, breaks `TriggerDagRun` in those SDKs until they release a matching change. Two ways to catch this:
+  - A unit test that fails when that interface changes.
+  - A "standard" provider on the Lang SDK runtime side: a small shim that works like the Python standard provider.
 
 ## Rejected alternatives
 
