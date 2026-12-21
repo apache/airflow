@@ -56,6 +56,7 @@ Bug Fixes
 * ``Handle Azure SDK errors in AzureContainerInstancesOperator (#78924)``
 * ``Fix WasbBlobSensor ignoring public_read when poking (#77951)``
 * ``Keep the Azure Service Bus connection string in the password field (#78364)``
+* ``Fix GCS, HDFS, S3, WASB, and OSS delete_local_logs deleting shared attempt directory on retry (#78955)``
 
 Misc
 ~~~~
