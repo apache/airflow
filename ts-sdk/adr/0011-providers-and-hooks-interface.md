@@ -80,9 +80,9 @@ export type HookClass = (new (connId?: string) => Hook<unknown>) & { readonly co
 
 /** What a provider registers when its entry module is imported. Each value loads its module on first use. */
 export interface ProviderInfo {
-  /** The provider ID, such as "ts.amazon". */
+  /** The provider ID, such as "ts.playwright". */
   readonly provider: string;
-  /** The Python wrapper distribution, when the provider has one. */
+  /** The Python binding distribution, when the provider has one. */
   readonly pythonPackage?: string;
   /** Keyed by the Python class path of the operator. */
   readonly operators?: Readonly<Record<string, () => Promise<ProviderOperator<never, unknown>>>>;
@@ -96,10 +96,13 @@ export function registerProvider(info: ProviderInfo): void;
 ```
 
 ```ts
+/** A `useOperator` argument: a JSON value, a datetime, or another task's result as the whole argument. */
+export type OperatorArg = JsonValue | Date | TaskRef;
+
 /** Adds any operator by its Python class path. The arguments take their Python names and are not checked. */
 export function useOperator<TResult = unknown>(
   classpath: string,
-  kwargs?: TaskInputs<Record<string, unknown>>,
+  kwargs?: Readonly<Record<string, OperatorArg>>,
 ): OperatorTask<TResult>;
 ```
 
@@ -135,99 +138,117 @@ export function loadProviderRegistry(nodeModules: readonly string[]): Promise<Pr
 
 ## Example
 
-The provider's hook, operator and entry module:
+The provider's hook, operator and entry module. The hook reads a `playwright` connection, which the provider's Python
+binding declares (core ADR-0026):
 
 ```ts
-// @apache-airflow/providers-amazon, hooks/s3.ts
+// @apache-airflow/providers-playwright, hooks/playwright.ts
 import { Hook } from "@apache-airflow/ts-sdk";
-import { S3Client } from "@aws-sdk/client-s3";
+import { chromium, type BrowserContext } from "playwright";
 
-export class S3Hook extends Hook<S3Client> {
-  static override readonly connTypes = ["aws"];
+export class PlaywrightHook extends Hook<BrowserContext> {
+  static override readonly connTypes = ["playwright"];
 
-  constructor(connId = "aws_default") {
+  constructor(connId = "playwright_default") {
     super(connId);
   }
 
-  async getConn(): Promise<S3Client> {
+  /** A new browser context on the connection's site. Close its browser when done. */
+  async getConn(): Promise<BrowserContext> {
     const conn = await this.getConnection();
-    const extra = JSON.parse(conn.extra ?? "{}") as { region_name?: string };
-    return new S3Client({
-      region: extra.region_name,
-      credentials: { accessKeyId: conn.login ?? "", secretAccessKey: conn.password ?? "" },
+    const browser = await chromium.launch();
+    return browser.newContext({
+      baseURL: `${conn.schema ?? "https"}://${conn.host ?? ""}`,
+      httpCredentials: conn.login ? { username: conn.login, password: conn.password ?? "" } : undefined,
     });
   }
 }
 ```
 
 ```ts
-// @apache-airflow/providers-amazon, operators/s3.ts
+// @apache-airflow/providers-playwright, operators/test.ts
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { BaseOperator, defineProviderOperator } from "@apache-airflow/ts-sdk";
-import { ListObjectsV2Command } from "@aws-sdk/client-s3";
-import { S3Hook } from "../hooks/s3.js";
 
-export interface S3ListOperatorArgs {
-  readonly bucket: string;
-  readonly prefix?: string;
-  readonly awsConnId?: string;
+export interface PlaywrightTestOperatorArgs {
+  readonly testDir: string;
+  readonly grep?: string;
+  /** Passed to the suite as `PLAYWRIGHT_BASE_URL`. */
+  readonly baseUrl?: string;
 }
 
-class S3List extends BaseOperator<S3ListOperatorArgs, string[]> {
-  async execute({ bucket, prefix, awsConnId }: S3ListOperatorArgs): Promise<string[]> {
-    const s3 = await new S3Hook(awsConnId).getConn();
-    const out = await s3.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix }));
-    return (out.Contents ?? []).map((object) => object.Key ?? "");
+export interface PlaywrightTestSummary {
+  readonly passed: number;
+  readonly flaky: number;
+}
+
+class PlaywrightTest extends BaseOperator<PlaywrightTestOperatorArgs, PlaywrightTestSummary> {
+  async execute({ testDir, grep, baseUrl }: PlaywrightTestOperatorArgs): Promise<PlaywrightTestSummary> {
+    const args = ["playwright", "test", testDir, "--reporter=json", ...(grep ? ["--grep", grep] : [])];
+    const env = { ...process.env, ...(baseUrl ? { PLAYWRIGHT_BASE_URL: baseUrl } : {}) };
+    // A failed test exits non-zero, which rejects and fails the task.
+    const { stdout } = await promisify(execFile)("npx", args, { env });
+    const { stats } = JSON.parse(stdout) as { stats: { expected: number; flaky: number } };
+    return { passed: stats.expected, flaky: stats.flaky };
   }
 }
 
-export const S3ListOperator = defineProviderOperator<S3ListOperatorArgs, string[]>(
+export const PlaywrightTestOperator = defineProviderOperator<PlaywrightTestOperatorArgs, PlaywrightTestSummary>(
   {
-    module: "airflow.providers.ts.amazon.operators.s3",
-    className: "S3ListOperator",
+    module: "airflow.providers.ts.playwright.operators.test",
+    className: "PlaywrightTestOperator",
     params: {
-      bucket: { name: "bucket", required: true },
-      prefix: { name: "prefix" },
-      awsConnId: { name: "aws_conn_id" },
+      testDir: { name: "test_dir", required: true },
+      grep: { name: "grep" },
+      baseUrl: { name: "base_url" },
     },
-    templateFields: ["bucket", "prefix"],
+    templateFields: ["test_dir", "grep", "base_url"],
   },
-  S3List,
+  PlaywrightTest,
 );
 ```
 
 ```ts
-// @apache-airflow/providers-amazon, index.ts
+// @apache-airflow/providers-playwright, index.ts
 import { registerProvider } from "@apache-airflow/ts-sdk";
 
 registerProvider({
-  provider: "ts.amazon",
-  pythonPackage: "apache-airflow-providers-ts-amazon",
+  provider: "ts.playwright",
+  pythonPackage: "apache-airflow-providers-ts-playwright",
   operators: {
-    "airflow.providers.ts.amazon.operators.s3.S3ListOperator": async () =>
-      (await import("./operators/s3.js")).S3ListOperator,
+    "airflow.providers.ts.playwright.operators.test.PlaywrightTestOperator": async () =>
+      (await import("./operators/test.js")).PlaywrightTestOperator,
   },
-  hooks: { aws: async () => (await import("./hooks/s3.js")).S3Hook },
+  hooks: { playwright: async () => (await import("./hooks/playwright.js")).PlaywrightHook },
 });
 ```
 
-A Dag definition installs it with `npm install @apache-airflow/providers-amazon` and imports what it uses. It
+A Dag definition installs it with `npm install @apache-airflow/providers-playwright` and imports what it uses. It
 imports the entry module too only when the runtime has to find something by name, such as a storage backend.
 `airflow-ts-pack` builds it into the bundle, so workers need nothing more:
 
 ```ts
 import { Dag } from "@apache-airflow/ts-sdk";
-import { S3Hook } from "@apache-airflow/providers-amazon/hooks/s3";
-import { S3ListOperator } from "@apache-airflow/providers-amazon/operators/s3";
-import { ListObjectsV2Command } from "@aws-sdk/client-s3";
+import { PlaywrightHook } from "@apache-airflow/providers-playwright/hooks/playwright";
+import { PlaywrightTestOperator } from "@apache-airflow/providers-playwright/operators/test";
 
-export const dag = new Dag("s3_report", { schedule: "@daily" });
+export const dag = new Dag("shop_checks", { schedule: "@hourly" });
 
-dag.task("list_reports", S3ListOperator({ bucket: "reports", prefix: "daily/{{ ds }}/" }))();
+dag.task(
+  "smoke_checkout",
+  PlaywrightTestOperator({ testDir: "e2e", grep: "@checkout", baseUrl: "{{ var.value.shop_url }}" }),
+);
 
-dag.task("count_reports", async () => {
-  const s3 = await new S3Hook().getConn();
-  const out = await s3.send(new ListObjectsV2Command({ Bucket: "reports", Prefix: "daily/" }));
-  return out.KeyCount ?? 0;
+dag.task("read_banner", async () => {
+  const context = await new PlaywrightHook("shop").getConn();
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    return await page.locator(".banner").innerText();
+  } finally {
+    await context.browser()?.close();
+  }
 });
 ```
 
@@ -237,7 +258,7 @@ For Python Dags and other SDKs, the worker image installs the SDK and the provid
 coordinator's `node_modules_path` names it:
 
 ```bash
-npm install --prefix /opt/airflow/ts @apache-airflow/ts-sdk @apache-airflow/providers-amazon
+npm install --prefix /opt/airflow/ts @apache-airflow/ts-sdk @apache-airflow/providers-playwright
 ```
 
 ```json

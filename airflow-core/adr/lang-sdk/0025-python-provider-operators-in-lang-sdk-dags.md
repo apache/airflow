@@ -33,7 +33,7 @@ SDK.
 ## Decision
 
 1. **Each SDK has one binding package per Python provider, versioned as the provider.** A binding is named with the
-   language that implements the provider, `python`, as ADR-0026 names every wrapper and binding. This replaces the
+   language that implements the provider, `python`, as ADR-0026 names every binding. This replaces the
    `go-sdk/airflowprovider/` namespace of ADR-0009:
 
    | | TypeScript | Go | Java |
@@ -52,7 +52,8 @@ SDK.
    ```
    providers/amazon/src/airflow/providers/amazon/aws/operators/s3.py
      prek: spec hook          imports the class, reads __init__ and template_fields,
-                              skips an operator that has a required argument JSON cannot hold
+                              skips an operator that has a required argument JSON cannot hold,
+                              and drops an optional argument JSON cannot hold
    providers/amazon/operator-spec.json
      prek: TS generator    -> ts-sdk/providers/python/amazon/      @apache-airflow/providers-python-amazon
      prek: Go generator    -> go-sdk/providers/python/amazon/      package amazon
@@ -84,8 +85,9 @@ SDK.
    }
    ```
 
-   A union keeps its members that JSON can hold, so `data: str | bytes` becomes a string. The generators map each
-   schema type to the SDK's type:
+   A union keeps its members that JSON can hold, so `data: str | bytes` becomes a string. Because each argument has
+   its SDK's type, a wrong argument fails when the Dag project is type checked or compiled, before the Dag is
+   deployed. The generators map each schema type to the SDK's type:
 
    | Python | JSON Schema | TypeScript | Go | Java |
    |---|---|---|---|---|
@@ -112,17 +114,18 @@ SDK.
    `pre_execute`, `execute` and `post_execute` run, and the result is pushed as `return_value`.
 6. **Users install each half where it runs.** The binding is a dependency of the Dag project. The Python provider is
    pip-installed in the Python worker image, at the version the binding was generated from.
-7. **Each SDK has an untyped escape hatch, `useOperator`, for an operator without a binding.** It takes an
-   operator's Python class path and the arguments by their Python names, and writes the same task as a binding does
-   (decision 3). It accepts any class path that the worker can load: a provider operator, a custom operator in the
-   worker image, or an operator implemented in any Lang SDK (ADR-0026). So it sits in each SDK's root package, not
-   in a Python namespace. Nothing checks the class path or the arguments before the task runs. Like a binding's
-   task, it takes `[operators] default_queue` unless the task sets a queue, and an operator implemented in a Lang SDK
-   needs that SDK's queue:
+7. **Each SDK has an untyped escape hatch, `useOperator`, for an operator without a binding.** Bindings cover the
+   operators of released providers. `useOperator` covers the rest, such as an operator from a newer provider version
+   or a custom operator in the worker image. It takes the operator's Python class path and the arguments by their
+   Python names. The class path can name an operator implemented in any language (ADR-0026), so a Go Dag can use an
+   operator implemented in TypeScript the same way, and `useOperator` sits in each SDK's root package. It writes the
+   same task as a binding (decision 3), so switching to a binding later changes only the Dag code. Nothing checks
+   the class path or the arguments before the task runs. The task's queue must be one that the implementing runtime
+   serves. Without one set on the task, it takes `[operators] default_queue`, as a binding's task does:
 
    | | TypeScript | Go | Java | Python |
    |---|---|---|---|---|
-   | Call | `useOperator(classpath, kwargs)` | `airflow.UseOperator(classpath, kwargs)` | `OperatorTask.useOperator(classpath, kwargs)` | `use_operator(classpath, kwargs, task_id=...)` |
+   | Call | `useOperator(classpath, kwargs)` | `airflow.UseOperator(classpath, kwargs)` | `OperatorTask.useOperator(classpath, kwargs)` | `use_operator(classpath, kwargs, task_id=..., ...)` |
    | Import | `@apache-airflow/ts-sdk` | `github.com/apache/airflow/go-sdk/airflow` | `org.apache.airflow.sdk.OperatorTask` | `airflow.sdk` (ADR-0026) |
 
    A value is a JSON value, a datetime or timedelta of the SDK's own type, or another task's result as the whole
@@ -153,11 +156,11 @@ import { Dag } from "@apache-airflow/ts-sdk";
 import { S3CreateObjectOperator } from "@apache-airflow/providers-python-amazon/aws/operators/s3";
 
 const dag = new Dag("store_report", { queue: "typescript" });
-const report = dag.task("build_report", async (): Promise<string> => JSON.stringify({ total: 120 }))();
+const report = dag.task("build_report", async (): Promise<string> => JSON.stringify({ total: 120 }));
 dag.task(
   "write_report",
   S3CreateObjectOperator({ s3Bucket: "reports", s3Key: "runs/{{ run_id }}.json", data: report }),
-)();
+);
 ```
 
 Go:

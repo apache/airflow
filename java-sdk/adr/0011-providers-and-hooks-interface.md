@@ -89,6 +89,10 @@ public @interface Param {
   String description() default "";
   String[] choices() default {};
 }
+```
+
+```java
+package org.apache.airflow.sdk;
 
 /** What a binding's build() returns. dag.task(id, operatorTask) adds it. */
 public interface OperatorTask<R> {
@@ -125,80 +129,88 @@ interface ProviderRegistry {
 `META-INF/airflow/provider.json`:
 
 ```json
-{"provider": "java.amazon",
- "pythonPackage": "apache-airflow-providers-java-amazon",
- "operators": {"airflow.providers.java.amazon.operators.s3.S3ListOperator":
-               "org.apache.airflow.providers.amazon.operators.S3List"},
- "hooks": {"aws": "org.apache.airflow.providers.amazon.hooks.S3Hook"}}
+{"provider": "java.jdbc",
+ "pythonPackage": "apache-airflow-providers-java-jdbc",
+ "operators": {"airflow.providers.java.jdbc.operators.jdbc.JdbcQueryOperator":
+               "org.apache.airflow.providers.jdbc.operators.JdbcQuery"},
+ "hooks": {"jdbc": "org.apache.airflow.providers.jdbc.hooks.JdbcHook"}}
 ```
 
 ## Example
 
-The provider's hook and operator:
+The provider's hook and operator. The hook reads the `jdbc` connection that the Python `jdbc` provider defines, whose
+host is the JDBC URL:
 
 ```java
-package org.apache.airflow.providers.amazon.hooks;
+package org.apache.airflow.providers.jdbc.hooks;
 
-public final class S3Hook extends Hook<S3Client> {
-  public S3Hook(Client client) {
-    this(client, "aws_default");
+public final class JdbcHook extends Hook<java.sql.Connection> {
+  public JdbcHook(Client client) {
+    this(client, "jdbc_default");
   }
 
-  public S3Hook(Client client, String connId) {
-    super(client, connId, Set.of("aws"));
+  public JdbcHook(Client client, String connId) {
+    super(client, connId, Set.of("jdbc"));
   }
 
   @Override
-  public S3Client getConn() {
+  public java.sql.Connection getConn() throws SQLException {
     var conn = getConnection();
-    return S3Client.builder()
-        .credentialsProvider(StaticCredentialsProvider.create(
-            AwsBasicCredentials.create(conn.login, conn.password)))
-        .build();
+    return DriverManager.getConnection(conn.host, conn.login, conn.password);
   }
 }
 ```
 
 ```java
-package org.apache.airflow.providers.amazon.operators;
+package org.apache.airflow.providers.jdbc.operators;
 
-@ProviderOperator(module = "airflow.providers.java.amazon.operators.s3", name = "S3ListOperator")
-public class S3List implements Operator<List<String>> {
+@ProviderOperator(module = "airflow.providers.java.jdbc.operators.jdbc", name = "JdbcQueryOperator")
+public class JdbcQuery implements Operator<List<List<Object>>> {
   @Param(required = true, templated = true)
-  public String bucket;
+  public String sql;
 
-  @Param(templated = true)
-  public String prefix = "";
-
-  @Param public String awsConnId = "aws_default";
+  @Param public String jdbcConnId = "jdbc_default";
 
   @Override
-  public List<String> execute(Context context, Client client) {
-    try (var s3 = new S3Hook(client, awsConnId).getConn()) {
-      var request = ListObjectsV2Request.builder().bucket(bucket).prefix(prefix).build();
-      return s3.listObjectsV2(request).contents().stream().map(S3Object::key).collect(Collectors.toList());
+  public List<List<Object>> execute(Context context, Client client) throws SQLException {
+    try (var conn = new JdbcHook(client, jdbcConnId).getConn();
+        var rows = conn.createStatement().executeQuery(sql)) {
+      var result = new ArrayList<List<Object>>();
+      int columns = rows.getMetaData().getColumnCount();
+      while (rows.next()) {
+        var row = new ArrayList<Object>(columns);
+        for (int i = 1; i <= columns; i++) {
+          row.add(rows.getObject(i));
+        }
+        result.add(row);
+      }
+      return result;
     }
   }
 }
 ```
 
-The processor generates `org.apache.airflow.providers.amazon.operators.S3ListOperator`. A Dag definition
-adds `implementation("org.apache.airflow:airflow-provider-amazon:<version>")` to its build. The bundle carries
-the jar, so workers need nothing more. Annotation style:
+The processor generates `org.apache.airflow.providers.jdbc.operators.JdbcQueryOperator`. A Dag definition adds
+`implementation("org.apache.airflow:airflow-provider-jdbc:<version>")` and the vendor driver to its build. The bundle
+carries the jars, so workers need nothing more. Annotation style:
 
 ```java
-@Airflow.Dag(id = "s3_report", schedule = "@daily")
-public class S3ReportAnnotation {
-  @Airflow.Task(id = "list_reports")
-  public OperatorTask<List<String>> listReports() {
-    return S3ListOperator.builder().bucket("reports").prefix("daily/{{ ds }}/").build();
+@Airflow.Dag(id = "ledger_report", schedule = "@daily")
+public class LedgerReportAnnotation {
+  @Airflow.Task(id = "daily_totals")
+  public OperatorTask<List<List<Object>>> dailyTotals() {
+    return JdbcQueryOperator.builder()
+        .sql("SELECT account, SUM(amount) FROM ledger WHERE day = DATE '{{ ds }}' GROUP BY account")
+        .jdbcConnId("ledger_db2")
+        .build();
   }
 
-  @Airflow.Task(id = "count_reports")
-  public int countReports(Client client) {
-    try (var s3 = new S3Hook(client).getConn()) {
-      var request = ListObjectsV2Request.builder().bucket("reports").prefix("daily/").build();
-      return s3.listObjectsV2(request).keyCount();
+  @Airflow.Task(id = "count_entries")
+  public long countEntries(Client client) throws SQLException {
+    try (var conn = new JdbcHook(client, "ledger_db2").getConn();
+        var rows = conn.createStatement().executeQuery("SELECT COUNT(*) FROM ledger")) {
+      rows.next();
+      return rows.getLong(1);
     }
   }
 }
@@ -207,21 +219,25 @@ public class S3ReportAnnotation {
 Interface style:
 
 ```java
-public class S3ReportInterface {
-  public static class CountReports implements Task {
+public class LedgerReportInterface {
+  public static class CountEntries implements Task {
     @Override
-    public void execute(Context context, Client client) {
-      try (var s3 = new S3Hook(client).getConn()) {
-        var request = ListObjectsV2Request.builder().bucket("reports").prefix("daily/").build();
-        client.setXCom(s3.listObjectsV2(request).keyCount());
+    public void execute(Context context, Client client) throws Exception {
+      try (var conn = new JdbcHook(client, "ledger_db2").getConn();
+          var rows = conn.createStatement().executeQuery("SELECT COUNT(*) FROM ledger")) {
+        rows.next();
+        client.setXCom(rows.getLong(1));
       }
     }
   }
 
   public static DagDef build() {
-    var dag = new DagDef("s3_report").config("schedule", "@daily");
-    dag.task("list_reports", S3ListOperator.builder().bucket("reports").prefix("daily/{{ ds }}/").build());
-    dag.task("count_reports", CountReports.class);
+    var dag = new DagDef("ledger_report").config("schedule", "@daily");
+    dag.task("daily_totals", JdbcQueryOperator.builder()
+        .sql("SELECT account, SUM(amount) FROM ledger WHERE day = DATE '{{ ds }}' GROUP BY account")
+        .jdbcConnId("ledger_db2")
+        .build());
+    dag.task("count_entries", CountEntries.class);
     return dag;
   }
 }
@@ -234,7 +250,8 @@ directory under `java_providers_path`:
 
 ```
 /opt/airflow/java-providers/sdk/...
-/opt/airflow/java-providers/amazon/airflow-provider-amazon-<version>.jar
+/opt/airflow/java-providers/jdbc/airflow-provider-jdbc-<version>.jar
+/opt/airflow/java-providers/jdbc/db2jcc-<version>.jar
 ```
 
 ```

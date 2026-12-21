@@ -62,7 +62,7 @@ package airflow
 
 // Hook turns an Airflow connection into a client. A provider's hook embeds it.
 type Hook struct {
-    // ConnID names the connection, such as "aws_default".
+    // ConnID names the connection, such as "kubernetes_default".
     ConnID string
     // ConnTypes lists the Python conn_type values the hook accepts.
     ConnTypes []string
@@ -95,9 +95,9 @@ func Define[A, R any](meta Meta, newOperator func() airflow.Operator[A, R]) func
 
 // Registration is what a provider package registers from init(). Each factory runs on first use.
 type Registration struct {
-    // ID is the provider ID, such as "go.amazon".
+    // ID is the provider ID, such as "go.helm".
     ID string
-    // PythonPackage is the Python wrapper distribution, or empty when there is none.
+    // PythonPackage is the Python binding distribution, or empty when there is none.
     PythonPackage string
     // Operators is keyed by the operator's Python class path. A factory returns what Define returned.
     Operators map[string]func() any
@@ -147,116 +147,113 @@ type Registry interface {
 
 ## Example
 
-The provider registers itself and exports the hook and the operator:
+The provider registers itself and exports the hook and the operator. The hook reads the `kubernetes` connection that
+the Python `cncf.kubernetes` provider defines:
 
 ```go
-// github.com/apache/airflow/go-sdk/providers/amazon
+// github.com/apache/airflow/go-sdk/providers/helm
 func init() {
     provider.Register(provider.Registration{
-        ID:            "go.amazon",
-        PythonPackage: "apache-airflow-providers-go-amazon",
+        ID:            "go.helm",
+        PythonPackage: "apache-airflow-providers-go-helm",
         Operators: map[string]func() any{
-            "airflow.providers.go.amazon.operators.s3.S3ListOperator": func() any { return operators.S3ListOperator },
+            "airflow.providers.go.helm.operators.helm.HelmUpgradeOperator": func() any { return operators.HelmUpgradeOperator },
         },
-        Hooks: map[string]func(string) any{"aws": func(id string) any { return hooks.NewS3Hook(id) }},
+        Hooks: map[string]func(string) any{"kubernetes": func(id string) any { return hooks.NewHelmHook(id) }},
     })
 }
 ```
 
 ```go
-// github.com/apache/airflow/go-sdk/providers/amazon/hooks
-type S3Hook struct{ airflow.Hook }
+// github.com/apache/airflow/go-sdk/providers/helm/hooks
+type HelmHook struct{ airflow.Hook }
 
-var _ airflow.ConnHook[*s3.Client] = (*S3Hook)(nil)
+var _ airflow.ConnHook[*action.Configuration] = (*HelmHook)(nil)
 
-// NewS3Hook returns a hook for connID, or for "aws_default" when connID is "".
-func NewS3Hook(connID string) *S3Hook {
+// NewHelmHook returns a hook for connID, or for "kubernetes_default" when connID is "".
+func NewHelmHook(connID string) *HelmHook {
     if connID == "" {
-        connID = "aws_default"
+        connID = "kubernetes_default"
     }
-    return &S3Hook{airflow.Hook{ConnID: connID, ConnTypes: []string{"aws"}}}
+    return &HelmHook{airflow.Hook{ConnID: connID, ConnTypes: []string{"kubernetes"}}}
 }
 
-func (h *S3Hook) Conn(actx airflow.Context) (*s3.Client, error) {
+func (h *HelmHook) Conn(actx airflow.Context) (*action.Configuration, error) {
     conn, err := h.Connection(actx)
     if err != nil {
         return nil, err
     }
-    region, _ := conn.Extra["region_name"].(string)
-    login, password := "", ""
-    if conn.Login != nil {
-        login = *conn.Login
+    kubeConfig, _ := conn.Extra["kube_config_path"].(string)
+    namespace, _ := conn.Extra["namespace"].(string)
+    flags := genericclioptions.NewConfigFlags(false)
+    flags.KubeConfig, flags.Namespace = &kubeConfig, &namespace
+    cfg := new(action.Configuration)
+    if err := cfg.Init(flags, namespace, "secret", func(string, ...any) {}); err != nil {
+        return nil, err
     }
-    if conn.Password != nil {
-        password = *conn.Password
-    }
-    return s3.New(s3.Options{
-        Region:      region,
-        Credentials: credentials.NewStaticCredentialsProvider(login, password, ""),
-    }), nil
+    return cfg, nil
 }
 ```
 
 ```go
-// github.com/apache/airflow/go-sdk/providers/amazon/operators
-type S3ListOperatorArgs struct {
-    Bucket    airflow.Templated[string] `airflow:"bucket,required"`
-    Prefix    airflow.Templated[string] `airflow:"prefix"`
-    AwsConnID string                    `airflow:"aws_conn_id"`
+// github.com/apache/airflow/go-sdk/providers/helm/operators
+type HelmUpgradeOperatorArgs struct {
+    Release          airflow.Templated[string] `airflow:"release,required"`
+    Chart            airflow.Templated[string] `airflow:"chart,required"`
+    Values           map[string]any            `airflow:"values"`
+    KubernetesConnID string                    `airflow:"kubernetes_conn_id"`
 }
 
-type s3List struct{}
+type helmUpgrade struct{}
 
-func (s3List) Execute(actx airflow.Context, args S3ListOperatorArgs) ([]string, error) {
-    client, err := hooks.NewS3Hook(args.AwsConnID).Conn(actx)
+// Execute upgrades the release to the local chart, rolls back if the upgrade fails, and returns the new revision.
+func (helmUpgrade) Execute(actx airflow.Context, args HelmUpgradeOperatorArgs) (int, error) {
+    cfg, err := hooks.NewHelmHook(args.KubernetesConnID).Conn(actx)
     if err != nil {
-        return nil, err
+        return 0, err
     }
-    out, err := client.ListObjectsV2(actx, &s3.ListObjectsV2Input{
-        Bucket: aws.String(args.Bucket.Value()),
-        Prefix: aws.String(args.Prefix.Value()),
-    })
+    chart, err := loader.Load(args.Chart.Value())
     if err != nil {
-        return nil, err
+        return 0, err
     }
-    keys := make([]string, 0, len(out.Contents))
-    for _, object := range out.Contents {
-        keys = append(keys, aws.ToString(object.Key))
+    upgrade := action.NewUpgrade(cfg)
+    upgrade.Atomic = true
+    rel, err := upgrade.Run(args.Release.Value(), chart, args.Values)
+    if err != nil {
+        return 0, err
     }
-    return keys, nil
+    return rel.Version, nil
 }
 
-var S3ListOperator = provider.Define(provider.Meta{
-    Module: "airflow.providers.go.amazon.operators.s3", ClassName: "S3ListOperator",
-}, func() airflow.Operator[S3ListOperatorArgs, []string] { return s3List{} })
+var HelmUpgradeOperator = provider.Define(provider.Meta{
+    Module: "airflow.providers.go.helm.operators.helm", ClassName: "HelmUpgradeOperator",
+}, func() airflow.Operator[HelmUpgradeOperatorArgs, int] { return helmUpgrade{} })
 ```
 
-A Dag definition adds it with `go get github.com/apache/airflow/go-sdk/providers/amazon` and imports what it uses.
-The provider is linked into the bundle executable, so workers need nothing more:
+A Dag definition adds it with `go get github.com/apache/airflow/go-sdk/providers/helm` and imports what it uses. The
+provider is linked into the bundle executable, so workers need nothing more:
 
 ```go
-func countReports(actx airflow.Context) (int32, error) {
-    client, err := hooks.NewS3Hook("").Conn(actx)
+func countReleases(actx airflow.Context) (int, error) {
+    cfg, err := hooks.NewHelmHook("").Conn(actx)
     if err != nil {
         return 0, err
     }
-    out, err := client.ListObjectsV2(actx, &s3.ListObjectsV2Input{
-        Bucket: aws.String("reports"),
-        Prefix: aws.String("daily/"),
-    })
+    releases, err := action.NewList(cfg).Run()
     if err != nil {
         return 0, err
     }
-    return *out.KeyCount, nil
+    return len(releases), nil
 }
 
 func main() {
-    dag := airflow.Dag("s3_report", airflow.DagSpec{Schedule: "@daily"})
-    dag.Task(operators.S3ListOperator(operators.S3ListOperatorArgs{
-        Bucket: airflow.Of("reports"),
-        Prefix: airflow.Of("daily/{{ ds }}/"),
-    }), airflow.TaskSpec{TaskID: "list_reports"})
-    dag.Task(countReports)
+    dag := airflow.Dag("deploy_shop", airflow.DagSpec{Schedule: "@daily"})
+    dag.Task(operators.HelmUpgradeOperator(operators.HelmUpgradeOperatorArgs{
+        Release: airflow.Of("shop"),
+        Chart:   airflow.Of("/opt/charts/shop"),
+        Values:  map[string]any{"image": map[string]any{"tag": "1.4.2"}},
+    }), airflow.TaskSpec{TaskID: "upgrade_shop"})
+    dag.Task(countReleases)
 
     bundle := airflow.Bundle()
     bundle.Register(dag)
@@ -274,7 +271,7 @@ worker image holds the runner and one directory per provider under `go_providers
 
 ```
 /opt/airflow/go-providers/airflow-provider-runner
-/opt/airflow/go-providers/amazon/airflow-provider-amazon
+/opt/airflow/go-providers/helm/airflow-provider-helm
 ```
 
 ```

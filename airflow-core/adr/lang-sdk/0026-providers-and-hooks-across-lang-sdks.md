@@ -35,8 +35,9 @@ Some integrations need a library that only exists in another language. This ADR 
 Lang SDK: how it declares operators and hooks, how a runtime finds its code, naming, and installation. ADR-0025 covers
 Python providers used from a Lang SDK Dag. ADR-0027 defines the operator interface, and ADR-0031 storage backends.
 
-Amazon in this ADR is an example. Airflow does not reimplement its Python providers in Lang SDKs. A Lang SDK provider
-is added only where that language's library gives users something the Python provider cannot.
+Airflow does not reimplement its Python providers in Lang SDKs. A Lang SDK provider is added only where that
+language's library gives users something the Python provider cannot. The examples use a TypeScript Playwright
+provider, and the per-SDK ADRs use each SDK's first candidate below.
 
 ## Candidates
 
@@ -59,67 +60,68 @@ is added only where that language's library gives users something the Python pro
    ```
    used from                 gets
    Dag in the same SDK       the native package
-   Python Dag                the generated Python wrapper
+   Python Dag                the generated Python binding
    Dag in another SDK        a binding generated from the provider's spec
    ```
 
    The task always runs on the implementing SDK's runtime. A Lang SDK task cannot call a Python hook. It uses a Lang
    SDK hook that reads the same Airflow connection.
 
-2. **A native package has no language segment. A wrapper or binding names the language that implements the
-   provider.** A provider implemented in a Lang SDK gets the ID `<lang>.<name>`. For an `amazon` provider implemented
-   in Go, and the Python `common.ai` provider (ADR-0025):
+2. **A native package has no language segment. A binding names the language that implements the provider.** A
+   provider implemented in a Lang SDK gets the ID `<lang>.<name>`. For the Python `amazon` provider (ADR-0025), and a
+   `playwright` provider implemented in TypeScript:
 
    | Implemented in | Python | TypeScript | Go | Java |
    |---|---|---|---|---|
-   | Go | `apache-airflow-providers-go-amazon` | `@apache-airflow/providers-go-amazon` | `github.com/apache/airflow/go-sdk/providers/amazon` | `org.apache.airflow:airflow-provider-go-amazon` |
-   | Python | `apache-airflow-providers-common-ai` | `@apache-airflow/providers-python-common-ai` | `github.com/apache/airflow/go-sdk/providers/python/common/ai` | `org.apache.airflow:airflow-provider-python-common-ai` |
+   | Python (`amazon`) | `apache-airflow-providers-amazon` (native) | `@apache-airflow/providers-python-amazon` | `github.com/apache/airflow/go-sdk/providers/python/amazon` | `org.apache.airflow:airflow-provider-python-amazon` |
+   | TypeScript (`playwright`) | `apache-airflow-providers-ts-playwright` | `@apache-airflow/providers-playwright` (native) | `github.com/apache/airflow/go-sdk/providers/ts/playwright` | `org.apache.airflow:airflow-provider-ts-playwright` |
 
-   The Python wrapper's code is `airflow.providers.<lang>.<name>`, and every operator class path starts with it. A
-   native package's code and its entry in the coordinator providers path:
+   The Python binding's code is `airflow.providers.<lang>.<name>`, and every operator class path starts with it. A
+   native package's code and its entry in the coordinator providers path, for each SDK's first candidate:
 
-   | | TypeScript | Go | Java |
+   | | TypeScript (`playwright`) | Go (`helm`) | Java (`jdbc`) |
    |---|---|---|---|
-   | Code | subpaths `hooks/s3`, `operators/s3` | packages `amazon/hooks`, `amazon/operators` | `org.apache.airflow.providers.amazon` |
-   | Providers path entry | `node_modules_path/@apache-airflow/providers-amazon/` | `<go_providers_path>/amazon/` | `<java_providers_path>/amazon/` |
+   | Code | subpaths `hooks/playwright`, `operators/test` | packages `helm/hooks`, `helm/operators` | `org.apache.airflow.providers.jdbc` |
+   | Providers path entry | `node_modules_path/@apache-airflow/providers-playwright/` | `<go_providers_path>/helm/` | `<java_providers_path>/jdbc/` |
 
-   Hook and operator class names match Python's, such as `S3Hook`. A provider needs the Python wrapper only when
-   Python Dags or other SDKs use its operators, or when it adds a connection type.
+   A hook or operator has the same class name in every language, such as `PlaywrightTestOperator`. A provider needs
+   the Python binding only when Python Dags or other SDKs use its operators, or when it adds a connection type.
 
 3. **A provider declares each operator with its Python class path.** TypeScript has `defineProviderOperator(meta,
    OperatorClass)`, Go `provider.Define(meta, newOperator)`, and Java a class annotated with `@ProviderOperator`. The
    per-SDK ADRs show the signatures, and ADR-0027 defines the operator they implement.
 
-4. **The Python wrapper and other SDKs' bindings are generated from the provider's operator spec.** A prek hook
+4. **The Python binding and other SDKs' bindings are generated from the provider's operator spec.** A prek hook
    exports the spec from the provider's declarations, in the format of ADR-0025. A Python generator writes the
-   wrapper, one operator class per declaration, which serializes its arguments as ADR-0025's bindings do. The SDK
-   generators of ADR-0025 write the bindings. Everything generated is committed, and prek fails when it drifts:
+   Python binding, one operator class per declaration, which serializes its arguments as ADR-0025's bindings do. The
+   SDK generators of ADR-0025 write the other bindings. Everything generated is committed, and prek fails when it
+   drifts:
 
    ```
-   go-sdk/providers/amazon/                       provider.Define(meta, newOperator), with airflow:"..." field tags
+   ts-sdk/providers/playwright/                   defineProviderOperator(meta, OperatorClass)
      prek: spec export    TypeScript   airflow-ts-provider-spec reads TArgs with the TypeScript compiler
                           Go           the provider executable's --airflow-metadata, from the argument struct
                           Java         the annotation processor, from @Param fields
-   go-sdk/providers/amazon/operator-spec.json
-     prek: Python generator  -> providers/go/amazon/                  apache-airflow-providers-go-amazon
-     prek: TS generator      -> ts-sdk/providers/go/amazon/           @apache-airflow/providers-go-amazon
-     prek: Java generator    -> java-sdk/providers/go/amazon/         org.apache.airflow:airflow-provider-go-amazon
+   ts-sdk/providers/playwright/operator-spec.json
+     prek: Python generator  -> providers/ts/playwright/                apache-airflow-providers-ts-playwright
+     prek: Go generator      -> go-sdk/providers/ts/playwright/         package playwright
+     prek: Java generator    -> java-sdk/providers/ts/playwright/       org.apache.airflow:airflow-provider-ts-playwright
    ```
 
    The generated Python class keeps the class name and argument names:
 
    ```python
-   class S3ListOperator(LangSdkBinding):
-       template_fields = ("bucket", "prefix")
+   class PlaywrightTestOperator(LangSdkBinding):
+       template_fields = ("test_dir", "grep", "base_url")
 
-       def __init__(self, *, bucket: str, prefix: str = "", aws_conn_id: str = "aws_default", **kwargs): ...
+       def __init__(self, *, test_dir: str, grep: str | None = None, base_url: str | None = None, **kwargs): ...
    ```
 
    `LangSdkBinding` is a Task SDK base class, internal and not exported from `airflow.sdk`. It writes `task_type`,
    `_task_module`, `_operator_kwargs` and `is_stub`, as ADR-0025's bindings do, and runs nothing in Python. A
    generated class extends it and fills in the class path. A Python Dag uses `use_operator` from `airflow.sdk`, the
    Python spelling of ADR-0025's `useOperator`, for an operator implemented in a Lang SDK without installing the
-   Python wrapper:
+   Python binding:
 
    ```python
    def use_operator(
@@ -142,7 +144,7 @@ is added only where that language's library gives users something the Python pro
 
    ```
    Hook<Client>
-     connId           the connection ID, with a default such as "aws_default"
+     connId           the connection ID, with a default such as "playwright_default"
      connTypes        the Python conn_type values it accepts
      getConnection()  reads the connection through the task's client, once per hook
      getConn()        returns the library client
@@ -151,10 +153,12 @@ is added only where that language's library gives users something the Python pro
    A task builds a hook when it needs one. A hook keeps no state between tasks.
 
 6. **Connection types and their UI forms stay in Python.** A Lang SDK provider that adds a connection type declares
-   it in its Python wrapper, released with the same version as the native package.
+   it in its Python binding, released with the same version as the native package. The API server shows that
+   connection form only when the Python binding is installed there. Without it, users still create the connection
+   with the CLI, the REST API or an environment variable, and tasks read it as usual.
 
 7. **Each runtime has a provider registry, which plays the role of `ProvidersManager`.** It is internal, and Dag
-   authors never call it. A provider registers its ID, its Python wrapper, and three maps of lazy entries: operators
+   authors never call it. A provider registers its ID, its Python binding, and three maps of lazy entries: operators
    by Python class path, hooks by `conn_type`, and storage backends by scheme. The registry reads providers from two
    places:
 
@@ -172,7 +176,7 @@ is added only where that language's library gives users something the Python pro
    that no bundle declares, the coordinator starts the provider runner in place of a bundle:
 
    ```
-   Python Dag        S3ListOperator(...)            the Python wrapper writes the class path and arguments
+   Python Dag        PlaywrightTestOperator(...)    the Python binding writes the class path and arguments
    worker            coordinator of the implementing SDK, no bundle declares the task
      provider runner   lists the providers path     loads no provider code
                        looks up the class path      loads only that operator
@@ -189,35 +193,51 @@ is added only where that language's library gives users something the Python pro
    | Used from | Install |
    |---|---|
    | Dag definition in the same SDK | a dependency of the Dag project, built into its bundle. Workers need nothing more |
-   | Python Dag, or another SDK's Dag | pip for the wrapper, plus the native package in the coordinator's providers path, set in `[sdk] coordinators` |
+   | Python Dag, or another SDK's Dag | the binding in the Dag project, plus the native package in the coordinator's providers path on the workers that run its tasks, set in `[sdk] coordinators` |
 
 11. **The Provider Registry lists a provider once, with one package per language.** Its data model has one PyPI
     package per provider today, and each module has a Python import path. Lines marked `+` are new, and `~` is an
-    existing field with a new source. `binding` covers the Python wrapper and the SDK bindings:
+    existing field with a new source:
 
     ```
       Provider                     one entry per provider, id "amazon" or "ts.playwright"
     +   implementation_language    python | typescript | go | java
     +   packages[]                 language, kind (native | binding), package name, index URL, version, install command
-        Module                     id is the Python class path
+        Module
+          import_path              the Python class path
           type                     operator | hook | sensor | ...
-    +     languages                import statement per language where the module is usable
+    +     import_statements        the import statement for each language the module can be used from
     ~     parameters               read from operator-spec.json, with types shown per language
     ```
 
+    A Python operator in `modules.json`, other fields left out:
+
+    ```json
+    {
+      "import_path": "airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator",
+      "type": "operator",
+      "import_statements": {
+        "python": "from airflow.providers.amazon.aws.operators.s3 import S3CreateObjectOperator",
+        "typescript": "import { S3CreateObjectOperator } from \"@apache-airflow/providers-python-amazon/aws/operators/s3\";",
+        "go": "import \"github.com/apache/airflow/go-sdk/providers/python/amazon\"",
+        "java": "import org.apache.airflow.providers.python.amazon.aws.operators.s3.S3CreateObjectOperator;"
+      }
+    }
+    ```
+
     The extraction reads two new inputs next to `provider.yaml`. Every Lang SDK provider has a `provider.yaml` through
-    its Python wrapper, so `provider.yaml` stays the Registry's single source of providers:
+    its Python binding, so `provider.yaml` stays the Registry's single source of providers:
 
     ```
-    providers/*/provider.yaml           (Python providers and Python wrappers) ┐
+    providers/*/provider.yaml           (Python providers and Python bindings) ┐
     providers/**/operator-spec.json                                            ├─> extract ─> providers.json   + implementation_language, packages[]
-    generated bindings in each SDK                                             ┘              modules.json     + languages
+    generated bindings in each SDK                                             ┘              modules.json     + import_statements
                                                                                               versions/{id}/{version}/parameters.json
     ```
 
     The Registry changes in this order:
 
-    1. Add `implementation_language`, `packages[]` and `Module.languages` to the contract models.
+    1. Add `implementation_language`, `packages[]` and `Module.import_statements` to the contract models.
     2. Read `operator-spec.json` and the generated bindings in the extraction scripts, for per-language imports and
        parameters.
     3. Match the release filter, which keeps only versions with a `providers-<id>/<version>` tag, to the tags of
@@ -229,7 +249,7 @@ is added only where that language's library gives users something the Python pro
 
 ## Spike results
 
-Each SDK ran a local check with a fake `amazon` provider and no cloud services:
+Each SDK ran a local check with a fake provider and no external services:
 
 | | Linked into the Dag's artifact | Coordinator providers path |
 |---|---|---|
@@ -243,6 +263,6 @@ one package per Python provider against narrower packages, such as one storage p
 
 ## Consequences
 
-- A provider is installed in the language it is implemented in. Other languages get a generated wrapper or binding.
-- A Lang SDK hook cannot add a connection form on its own. It needs a Python wrapper.
+- A provider is installed in the language it is implemented in. Other languages get a generated binding.
+- A Lang SDK hook cannot add a connection form on its own. It needs a Python binding.
 - Each SDK finds code its own way, but every registry holds the same three maps.
