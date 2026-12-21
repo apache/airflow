@@ -64,6 +64,21 @@ async function runHandler(dag: Dag, taskId: string, args: unknown = {}) {
 }
 
 describe("dag.switch", () => {
+  it("takes its id first, as dag.task does", () => {
+    const dag = new Dag("d");
+    const long = dag.task("handle_long", async () => undefined);
+    const routed = dag.task("handle_routed", async () => undefined);
+    dag.switch("pick_path", async () => long).case(long);
+    dag
+      .taskGroup("routing")
+      .switch("pick", async () => routed)
+      .case(routed);
+
+    expect(dag.taskIds).toEqual(
+      expect.arrayContaining(["pick_path", "routing.pick", "handle_long", "handle_routed"]),
+    );
+  });
+
   it("marks the decider as deciding skips, which Airflow reads on a clear", () => {
     const { dag, long, short, decider } = branchedDag();
     decider.case(long).case(short);
@@ -205,7 +220,7 @@ describe("dag.switch", () => {
     decider.case(long).case(short);
     const gate = dag.if(async () => true, undefined, { taskId: "has_rows" });
 
-    gate.then(decider);
+    gate.whenTrue(decider);
 
     expect(getDagOrderEdges(dag)).toContainEqual({ upstream: "has_rows", downstream: "pick_path" });
   });

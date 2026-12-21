@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import signal
 import socket
@@ -37,6 +38,7 @@ import pytest
 import structlog
 from task_sdk import make_client
 
+from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.sdk import DAG, BaseNotifier, CallbackMeta, CallbackSource, DeadlineContext, Param, timezone
 from airflow.sdk._shared.module_loading import get_unique_dag_module_name
 from airflow.sdk.api.client import API_TIMEOUT, CallbackOperations, Client
@@ -1103,6 +1105,39 @@ class TestParseCallbackDag:
         assert dag is not None
         assert dag.dag_id == "my_dag"
         assert dag.user_defined_macros == {"team": "data"}
+
+    def test_callback_uses_accepted_importers_when_bundle_source_disappears(self, tmp_path):
+        (tmp_path / "my_dag.custom").write_text(
+            "from airflow.sdk import DAG\nwith DAG('my_dag'):\n    pass\n"
+        )
+        config_file = tmp_path / "bundles.json"
+        config = {
+            "name": "callback-bundle",
+            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+            "kwargs": {"path": str(tmp_path)},
+            "importers": [
+                {"classpath": "airflow.sdk.importers.PythonDagImporter", "extensions": [".custom"]}
+            ],
+        }
+        config_file.write_text(json.dumps([config]))
+        with conf_vars(
+            {
+                ("core", "load_examples"): "False",
+                ("dag_processor", "dag_bundle_config_list"): None,
+                ("dag_processor", "dag_bundle_config_list_cmd"): f"cat {config_file}",
+            }
+        ):
+            bundle = DagBundlesManager().get_bundle("callback-bundle")
+            config_file.unlink()
+            dag = _parse_callback_dag(
+                "my_dag",
+                Path("my_dag.custom"),
+                str(bundle.path),
+                BundleInfo(name=bundle.name, version=None),
+                LOG,
+            )
+        assert dag is not None
+        assert dag.dag_id == "my_dag"
 
     def test_missing_dag_returns_none(self, tmp_path, captured_logs):
         (tmp_path / "other.py").write_text("x = 1\n")

@@ -119,15 +119,15 @@ Each tab below declares the same Dag, ``orders_daily``:
             const loaded = dag.task("load", load, { total, table: "warehouse.orders" });
             const alerted = dag.task("alert", async () => console.log("No orders today"));
 
-            // if / else: the side not taken is skipped.
+            // if, with whenTrue / whenFalse: the side not taken is skipped.
             const hasOrders = async ({ total }: { total: number }) => total > 0;
-            dag.if(hasOrders, { total }, { taskId: "has_orders" }).then(loaded).else(alerted);
+            dag.if("has_orders", hasOrders, { total }).whenTrue(loaded).whenFalse(alerted);
 
             // switch / case: the decider returns the task to run.
             const full = dag.task("report_full", async () => console.log("Full report"));
             const brief = dag.task("report_brief", async () => console.log("Brief report"));
             const pickReport = async ({ total }: { total: number }) => (total > 1000 ? full : brief);
-            dag.switch(pickReport, { total }, { taskId: "pick_report" }).case(full).case(brief);
+            dag.switch("pick_report", pickReport, { total }).case(full).case(brief);
 
             // Trigger another Dag after the load, on a labeled edge.
             const triggered = dag.task("trigger_finance", triggerDagRun({ dagId: "finance_close" }));
@@ -525,8 +525,8 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.0.0
      - ✓ 1.0.0
    * - ``task-loops`` (MAY †)
-     - ✗
-     - ✗
+     - ✓ 1.1.0
+     - ✓ 1.1.0
      - ✓ 1.1.0
    * - ``if-else-branching`` (SHOULD †)
      - ✓ 1.0.0

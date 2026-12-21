@@ -476,6 +476,84 @@ sides of a condition get theirs. A new label replaces the old one:
 import. Pass the value ``on`` returns only to ``before`` and ``after``: calling ``before`` or ``after`` on it fails. On
 an edge to or from a task group, the UI shows the label on the group's node.
 
+Task loops
+~~~~~~~~~~
+
+A task loop runs a task group again and again, up to ``maxIterations`` times, until its gate says stop. In the
+annotation style, ``@Airflow.Loop`` is ``@Airflow.TaskGroup`` with a bound, and ``@Airflow.Until`` marks its gate. A
+task method in the loop declares a ``Loop<T>`` parameter, where ``T`` is what the loop's terminal task returns, to read
+its iteration and the previous iteration's result:
+
+.. code-block:: java
+
+    @Airflow.Loop(id = "refine", maxIterations = 10)
+    static class Refine {
+      @Airflow.Task(id = "improve")
+      public double improve(Loop<Metrics> loop) {
+        double estimate = loop.previous == null ? 1.0 : loop.previous.estimate;
+        return (estimate + 2.0 / estimate) / 2.0;
+      }
+
+      @Airflow.Task(id = "evaluate")
+      public Metrics evaluate(double estimate) { ... }
+
+      @Airflow.Until(id = "accurate_enough")
+      public LoopDecision accurateEnough(Metrics result) {
+        return new LoopDecision(result.error < 1e-6, String.format("error %.2g", result.error));
+      }
+    }
+
+    @Airflow.Task(id = "report")
+    public void report(XComSequence<Metrics> history) { ... }
+
+    @Airflow.Deps
+    static class Wiring implements RefineEstimateDeps {
+      void depends() {
+        var metrics = refine().evaluate(refine().improve());
+        refine().accurateEnough(metrics); // the gate, and the terminal result it decides on
+        report(metrics);                  // every iteration's Metrics
+        refine().before(cleanup());       // after the whole loop
+      }
+    }
+
+The body of a loop ends in exactly one task, its terminal task, and the gate runs after it. A gate returns a
+``LoopDecision``, or a ``boolean`` for a decision with no reason. A decision to continue at the last iteration fails
+the gate without a retry, and an exception from the gate fails it like any other task. A loop with no ``@Airflow.Until``
+method runs ``maxIterations`` times, with a gate called ``__loop_gate``.
+
+A body task's handle reads as one iteration's result inside the loop, and as every iteration's result, an
+``XComSequence``, in a task outside it, which runs once the loop has stopped. The Dag fails to register when a task
+outside the loop declares one iteration's type, or when a ``Loop<T>`` does not take what the terminal task returns.
+An edge that only orders cannot leave a body task; order the whole loop instead. Loops do not nest.
+
+In the interface style, ``dag.loop(id, maxIterations)`` returns a ``LoopRef``, a task group that also declares its gate
+with ``until``, from a class that implements ``UntilTask``:
+
+.. code-block:: java
+
+    LoopRef refine = dag.loop("refine", 10);
+    TaskRef<Void> improve = refine.task("improve", Improve.class);
+    improve.before(refine.task("evaluate", Evaluate.class));
+    refine.until("accurate_enough", AccurateEnough.class);
+    refine.before(dag.task("report", Report.class));
+
+    public static class AccurateEnough implements UntilTask {
+      @Override
+      public LoopDecision check(Context context, Client client) {
+        Metrics result = context.loop().getResult(Metrics.class);
+        return new LoopDecision(result.error < 1e-6, String.format("error %.2g", result.error));
+      }
+    }
+
+``context.loop()`` gives a body task or the gate its iteration, ``getPrevious(Metrics.class)`` the previous
+iteration's result, and a gate's ``getResult(Metrics.class)`` this iteration's. A task outside the loop reads every
+iteration with ``client.getXComSequence(Metrics.class, "refine.evaluate")``. See :ref:`loops-and-mapped-tasks` for
+when to use a loop.
+
+The gate is a task like any other, except that registration refuses a gate that sets ``trigger_rule``,
+``depends_on_past``, ``start_date`` or ``end_date``: each would change when the gate runs, and it has to run after
+every iteration.
+
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
