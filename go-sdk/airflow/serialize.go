@@ -464,10 +464,10 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 	if spec.Queue == "" {
 		spec.Queue = d.spec.Queue
 	}
-	switch task.role {
-	case roleSetup:
+	if task.isSetup {
 		data["is_setup"] = true
-	case roleTeardown:
+	}
+	if task.isTeardown {
 		// A teardown runs once its upstream tasks are done and at least one of its setups succeeded.
 		// Python sets the rule itself and does not let a teardown set another.
 		data["is_teardown"] = true

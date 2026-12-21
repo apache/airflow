@@ -126,8 +126,9 @@ type conformanceTask struct {
 	Branch        *conformanceBranch `yaml:"branch"`
 	TriggerDagRun yaml.Node          `yaml:"trigger_dag_run"`
 	Spec          yaml.Node          `yaml:"spec"`
-	// Role is "setup" or "teardown" for a task that Setup or Teardown adds.
-	Role string `yaml:"role"`
+	// IsSetup is set for a task that Setup adds, and IsTeardown for one that Teardown adds.
+	IsSetup    bool `yaml:"is_setup"`
+	IsTeardown bool `yaml:"is_teardown"`
 }
 
 // conformanceBranch makes a task a condition, when it has Then, or a switch, when it has Cases.
@@ -219,20 +220,19 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 			fullID = task.Group + "." + task.TaskID
 		}
 		taskGroups[fullID] = task.Group
-		if task.Role != "" {
-			require.Nil(t, task.Branch, "%s: role cannot be combined with branch", label)
+		require.False(t, task.IsSetup && task.IsTeardown,
+			"%s: is_setup and is_teardown cannot both be set", label)
+		if task.IsSetup || task.IsTeardown {
+			require.Nil(t, task.Branch, "%s: a setup or a teardown cannot be combined with branch", label)
 		}
 		add := func(fn any, opts ...airflow.TaskOption) *airflow.TaskRef {
-			switch task.Role {
-			case "":
-				return adder.Task(fn, opts...)
-			case "setup":
+			switch {
+			case task.IsSetup:
 				return adder.Setup(fn, opts...)
-			case "teardown":
+			case task.IsTeardown:
 				return adder.Teardown(fn, opts...)
 			}
-			require.Failf(t, "unknown role", "%s: %q is not setup or teardown", label, task.Role)
-			return nil
+			return adder.Task(fn, opts...)
 		}
 		switch {
 		case task.TriggerDagRun.Kind != 0:

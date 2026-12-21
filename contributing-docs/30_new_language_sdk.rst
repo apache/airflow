@@ -550,8 +550,10 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     - ``on_failure_fail_dagrun`` set to true on a task that is not a teardown, which Python's setter
       rejects;
     - a task directly downstream of a setup that is not a teardown and has a trigger rule other than
-      ``all_success``, with Python's ``DAG.validate_setup_teardown`` message, "Setup tasks must be
-      followed with trigger rule ALL_SUCCESS";
+      ``all_success``, as Python's ``DAG.validate_setup_teardown`` does, naming the rule as the SDK
+      spells it;
+    - an edge out of a task group that holds only setups and teardowns, with no task upstream of the
+      group to leave from instead, which Python rejects as a cycle;
     - in an SDK with ``task-loops``, a setup or teardown task inside a loop body.
 
     See `ADR-0023 <https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md>`__.

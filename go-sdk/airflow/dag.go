@@ -179,22 +179,10 @@ type TaskRef struct {
 	// decider is the IfRef or the SwitchRef that an If or a Switch method returned for the task. It
 	// is nil for a task from DagRef.Task or TaskGroupRef.Task.
 	decider decider
-	// role is roleSetup for a task from Setup, roleTeardown for a task from Teardown, and roleNone
-	// for every other task.
-	role taskRole
+	// isSetup is true for a task from Setup, and isTeardown for a task from Teardown, as Python
+	// keeps is_setup and is_teardown on an operator.
+	isSetup, isTeardown bool
 }
-
-// taskRole is the part a task plays in setup and teardown, which is the verb that added the task.
-type taskRole int
-
-const (
-	roleNone taskRole = iota
-	roleSetup
-	roleTeardown
-)
-
-func (t *TaskRef) isSetup() bool    { return t.role == roleSetup }
-func (t *TaskRef) isTeardown() bool { return t.role == roleTeardown }
 
 // Task adds a task that runs fn to the Dag and returns the new task.
 //
@@ -241,7 +229,7 @@ func (t *TaskRef) isTeardown() bool { return t.role == roleTeardown }
 //     takes it
 //   - the Dag is already registered
 func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.Task", nil, fn, opts, nil, roleNone)
+	return d.addTask("airflow.DagRef.Task", nil, fn, opts, nil, false, false)
 }
 
 // Setup adds a setup task to the Dag and returns it, as Python's @setup does. It takes what
@@ -258,7 +246,7 @@ func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef {
 // A task from [TriggerDagRun] can be a setup or a teardown. A condition from [DagRef.If] or a
 // switch from [DagRef.Switch] cannot.
 func (d *DagRef) Setup(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.Setup", nil, fn, opts, nil, roleSetup)
+	return d.addTask("airflow.DagRef.Setup", nil, fn, opts, nil, true, false)
 }
 
 // Teardown adds a teardown task to the Dag and returns it, as Python's @teardown does. It takes
@@ -277,7 +265,7 @@ func (d *DagRef) Setup(fn any, opts ...TaskOption) *TaskRef {
 // Set OnFailureFailDagrun in the [TaskSpec] to fail the Dag run when the teardown fails. Teardown
 // also panics if the TaskSpec sets TriggerRule, as Python's @teardown decorator does.
 func (d *DagRef) Teardown(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.Teardown", nil, fn, opts, nil, roleTeardown)
+	return d.addTask("airflow.DagRef.Teardown", nil, fn, opts, nil, false, true)
 }
 
 // decider is the IfRef that If returns or the SwitchRef that Switch returns. addTask uses it to
@@ -296,7 +284,8 @@ type decider interface {
 // task, and nil when it is not a condition or a switch. role says whether Setup or Teardown added
 // the task.
 func (d *DagRef) addTask(
-	method string, group *TaskGroupRef, fn any, opts []TaskOption, decider decider, role taskRole,
+	method string, group *TaskGroupRef, fn any, opts []TaskOption, decider decider,
+	isSetup, isTeardown bool,
 ) *TaskRef {
 	trigger, isTrigger := fn.(TriggerDagRunTask)
 	var triggerSpec *TriggerDagRunSpec
@@ -398,7 +387,7 @@ func (d *DagRef) addTask(
 	if err := checkTaskSpec(cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
 	}
-	if err := checkTaskRole(role, cfg.spec); err != nil {
+	if err := checkTeardownSpec(isTeardown, cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
 	}
 	if _, exists := d.tasksByID[taskID]; exists {
@@ -444,7 +433,8 @@ func (d *DagRef) addTask(
 		task:          wrapped,
 		triggerDagRun: triggerSpec,
 		decider:       decider,
-		role:          role,
+		isSetup:       isSetup,
+		isTeardown:    isTeardown,
 	}
 	if decider != nil {
 		decider.bind(task)
@@ -520,11 +510,39 @@ func (d *DagRef) markRegistered() {
 		undoLoops()
 		panic(cycleMessage(d.dagID, cycle, through) + gates)
 	}
+	if err := d.checkGroupExitsLocked(); err != nil {
+		d.removeEdgesLocked(expanded)
+		undoLoops()
+		panic(fmt.Sprintf("airflow.BundleRef.Register: Dag %q: %v", d.dagID, err))
+	}
 	if err := d.checkSetupDownstreamLocked(); err != nil {
 		d.removeEdgesLocked(expanded)
+		undoLoops()
 		panic(fmt.Sprintf("airflow.BundleRef.Register: Dag %q: %v", d.dagID, err))
 	}
 	d.registered = true
+}
+
+// checkGroupExitsLocked rejects an edge out of a group that holds tasks but leaves from none of
+// them, and that finds no task upstream of the group to leave from either. Only setups and
+// teardowns leave a group like that, since a teardown is never a last task and the edge from a
+// setup to its own teardown is not followed. Python steps up to the root group and makes the task
+// after the group depend on itself, which its cycle check rejects. An edge out of a group that
+// holds no task is left as it was before setups and teardowns. d.mu must be held.
+func (d *DagRef) checkGroupExitsLocked() error {
+	for _, edge := range d.groupEdges {
+		group := edge.upstream.group
+		if group == nil || len(edge.upstreamTasks) > 0 || len(group.members()) == 0 {
+			continue
+		}
+		return fmt.Errorf(
+			"the edge from task group %q to %s leaves from no task: the group holds only setups "+
+				"and teardowns, and no task is upstream of it. Add a task to the group that is not "+
+				"a setup or a teardown, or an upstream to the group",
+			group.groupID, edge.downstream.describe(),
+		)
+	}
+	return nil
 }
 
 // checkSetupDownstreamLocked ports Python's DAG.validate_setup_teardown: a task directly downstream
@@ -532,17 +550,17 @@ func (d *DagRef) markRegistered() {
 // TriggerRule is all_success. d.mu must be held.
 func (d *DagRef) checkSetupDownstreamLocked() error {
 	for _, task := range d.tasks {
-		if !task.isSetup() {
+		if !task.isSetup {
 			continue
 		}
 		for _, down := range task.downstreams {
-			if down.isTeardown() {
+			if down.isTeardown {
 				continue
 			}
 			if rule := down.spec.TriggerRule; rule != "" && rule != TriggerRuleAllSuccess {
 				return fmt.Errorf(
 					"task %q is downstream of setup %q and has the trigger rule %q: "+
-						"Setup tasks must be followed with trigger rule ALL_SUCCESS",
+						"Setup tasks must be followed with trigger rule airflow.TriggerRuleAllSuccess",
 					down.taskID, task.taskID, rule,
 				)
 			}

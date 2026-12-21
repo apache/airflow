@@ -172,17 +172,17 @@ func checkTaskSpec(spec TaskSpec) error {
 	return checkTime("airflow.TaskSpec.EndDate", spec.EndDate)
 }
 
-// checkTaskRole rejects a TaskSpec that Python rejects for the role of the task. Python's
-// on_failure_fail_dagrun setter raises unless the task is a teardown, and its @teardown decorator
-// raises when it is given a trigger rule, since a teardown's rule is not configurable.
-func checkTaskRole(role taskRole, spec TaskSpec) error {
-	if spec.OnFailureFailDagrun && role != roleTeardown {
+// checkTeardownSpec rejects a TaskSpec that Python rejects for whether the task is a teardown.
+// Python's on_failure_fail_dagrun setter raises unless the task is a teardown, and its @teardown
+// decorator raises when it is given a trigger rule, since a teardown's rule is not configurable.
+func checkTeardownSpec(isTeardown bool, spec TaskSpec) error {
+	if spec.OnFailureFailDagrun && !isTeardown {
 		return errors.New(
 			"airflow.TaskSpec.OnFailureFailDagrun is true, and only a task from DagRef.Teardown " +
 				"or TaskGroupRef.Teardown may set it",
 		)
 	}
-	if role == roleTeardown && spec.TriggerRule != "" {
+	if isTeardown && spec.TriggerRule != "" {
 		return fmt.Errorf(
 			"airflow.TaskSpec.TriggerRule is %q, but a teardown always runs with the trigger "+
 				"rule %q and Python does not let it set another",

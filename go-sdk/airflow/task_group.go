@@ -124,7 +124,7 @@ func (g *TaskGroupRef) TaskGroup(groupID string, spec ...TaskGroupSpec) *TaskGro
 // TaskGroupRef.TaskGroup returned, for example a copy of it.
 func (g *TaskGroupRef) Task(fn any, opts ...TaskOption) *TaskRef {
 	const method = "airflow.TaskGroupRef.Task"
-	return g.groupDag(method).addTask(method, g, fn, opts, nil, roleNone)
+	return g.groupDag(method).addTask(method, g, fn, opts, nil, false, false)
 }
 
 // Setup adds a setup task to the Dag of g, inside g, and returns it. It is [DagRef.Setup] for a
@@ -134,7 +134,7 @@ func (g *TaskGroupRef) Task(fn any, opts ...TaskOption) *TaskRef {
 // Setup panics for the reasons that DagRef.Setup and TaskGroupRef.Task list.
 func (g *TaskGroupRef) Setup(fn any, opts ...TaskOption) *TaskRef {
 	const method = "airflow.TaskGroupRef.Setup"
-	return g.groupDag(method).addTask(method, g, fn, opts, nil, roleSetup)
+	return g.groupDag(method).addTask(method, g, fn, opts, nil, true, false)
 }
 
 // Teardown adds a teardown task to the Dag of g, inside g, and returns it. It is
@@ -147,7 +147,7 @@ func (g *TaskGroupRef) Setup(fn any, opts ...TaskOption) *TaskRef {
 // Teardown panics for the reasons that DagRef.Teardown and TaskGroupRef.Task list.
 func (g *TaskGroupRef) Teardown(fn any, opts ...TaskOption) *TaskRef {
 	const method = "airflow.TaskGroupRef.Teardown"
-	return g.groupDag(method).addTask(method, g, fn, opts, nil, roleTeardown)
+	return g.groupDag(method).addTask(method, g, fn, opts, nil, false, true)
 }
 
 // If adds a condition to the Dag of g, inside g, and returns it. It is [DagRef.If] for a
@@ -601,7 +601,7 @@ func (e *groupExpansion) leaves(group *TaskGroupRef) []*TaskRef {
 	members, inside := e.membersOf(group)
 	hasNonTeardownDownstream := func(task, exclude *TaskRef) bool {
 		return slices.ContainsFunc(task.downstreams, func(down *TaskRef) bool {
-			return down != exclude && inside[down] && !down.isTeardown()
+			return down != exclude && inside[down] && !down.isTeardown
 		})
 	}
 	var found []*TaskRef
@@ -623,9 +623,9 @@ func (e *groupExpansion) leaves(group *TaskGroupRef) []*TaskRef {
 		for _, upstream := range task.upstreams {
 			switch {
 			case !inside[upstream]:
-			case upstream.isTeardown():
+			case upstream.isTeardown:
 				firstNonTeardown(upstream)
-			case task.isTeardown() && upstream.isSetup():
+			case task.isTeardown && upstream.isSetup:
 			case !hasNonTeardownDownstream(upstream, task):
 				add(upstream)
 			}
@@ -635,7 +635,7 @@ func (e *groupExpansion) leaves(group *TaskGroupRef) []*TaskRef {
 		if slices.ContainsFunc(task.downstreams, func(down *TaskRef) bool { return inside[down] }) {
 			continue
 		}
-		if task.isTeardown() {
+		if task.isTeardown {
 			firstNonTeardown(task)
 		} else {
 			add(task)

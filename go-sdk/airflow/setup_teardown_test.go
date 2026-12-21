@@ -68,9 +68,9 @@ func TestSetupAndTeardownTakeWhatTaskTakes(t *testing.T) {
 	assert.Equal(t, "job.create", created.taskID)
 	assert.Equal(t, "job.delete", deleted.taskID)
 	assert.Same(t, group, deleted.group)
-	assert.True(t, created.isSetup())
-	assert.True(t, deleted.isTeardown())
-	assert.True(t, triggered.isTeardown())
+	assert.True(t, created.isSetup)
+	assert.True(t, deleted.isTeardown)
+	assert.True(t, triggered.isTeardown)
 
 	out := serializedDag(t, dag)
 	// A setup may set a trigger rule.
@@ -125,7 +125,7 @@ func TestRegisterRejectsATaskDownstreamOfASetupWithAnotherTriggerRule(t *testing
 	want := func(setup string) string {
 		return `airflow.BundleRef.Register: Dag "etl": task "runQuery" is downstream of setup ` +
 			`"` + setup + `" and has the trigger rule "all_done": ` +
-			`Setup tasks must be followed with trigger rule ALL_SUCCESS`
+			`Setup tasks must be followed with trigger rule airflow.TriggerRuleAllSuccess`
 	}
 	for name, tc := range map[string]struct {
 		build func(*DagRef)
@@ -232,18 +232,59 @@ func TestGroupLeavesLookThroughChainedTeardowns(t *testing.T) {
 	assert.ElementsMatch(t, []string{"job.runQuery", "job.inspectCluster"}, taskIDs(reported.upstreams))
 }
 
-func TestAGroupOfASetupAndItsTeardownHasNoLastTask(t *testing.T) {
+func TestRegisterRejectsAnEdgeOutOfAGroupOfASetupAndItsTeardown(t *testing.T) {
 	dag := Dag("etl")
 	job := dag.TaskGroup("job")
 	created := job.Setup(createCluster)
 	job.Teardown(deleteCluster, Inputs(created))
 	reported := dag.Task(finish)
 	job.Before(reported)
+
+	// Python finds no leaf for the group. With nothing upstream of it, Python makes finish depend on
+	// itself and raises a cycle error.
+	assert.Equal(t,
+		`airflow.BundleRef.Register: Dag "etl": the edge from task group "job" to task "finish" `+
+			`leaves from no task: the group holds only setups and teardowns, and no task is upstream `+
+			`of it. Add a task to the group that is not a setup or a teardown, or an upstream to the group`,
+		panicMessage(t, func() { Bundle().Register(dag) }),
+	)
+	assert.False(t, dag.registered)
+	assert.Empty(t, reported.upstreams)
+}
+
+func TestAnEdgeOutOfAGroupOfASetupAndItsTeardownLeavesFromTheTaskBeforeIt(t *testing.T) {
+	dag := Dag("etl")
+	extracted := dag.Task(inspectCluster)
+	job := dag.TaskGroup("job")
+	created := job.Setup(createCluster)
+	job.Teardown(deleteCluster, Inputs(created))
+	reported := dag.Task(finish)
+	extracted.Before(job)
+	job.Before(reported)
 	Bundle().Register(dag)
 
-	// Python finds no leaf for the group. With nothing upstream of it, Python makes report depend on
-	// itself and raises a cycle error; Go, as for an empty group, draws no edge.
-	assert.Empty(t, reported.upstreams)
+	assert.Equal(t, []string{"inspectCluster"}, taskIDs(reported.upstreams))
+}
+
+func TestLoopPanicsOnASetupOrTeardownInItsBody(t *testing.T) {
+	for kind, add := range map[string]func(*TaskGroupRef){
+		"setup":    func(g *TaskGroupRef) { g.Setup(createCluster) },
+		"teardown": func(g *TaskGroupRef) { g.Teardown(loopCleanup) },
+		"nested setup": func(g *TaskGroupRef) {
+			g.TaskGroup("inner").Setup(createCluster)
+		},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			dag := Dag("etl")
+			body := dag.TaskGroup("refine")
+			add(body)
+			body.Task(loopStep)
+			msg := panicMessage(t, func() { body.Loop(3) })
+			assert.Contains(t, msg, `airflow.TaskGroupRef.Loop: task group "refine" of Dag "etl" holds `)
+			assert.Contains(t, msg, "; a loop body cannot hold a setup or teardown task")
+			assert.Nil(t, body.loop)
+		})
+	}
 }
 
 func TestGroupLeavesSkipTeardownsOfNestedGroups(t *testing.T) {
