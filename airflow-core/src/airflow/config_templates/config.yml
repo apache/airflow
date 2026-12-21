@@ -3314,7 +3314,10 @@ triggerer:
         lines. With remote logging, each rotated file is uploaded, and a rotation waits for the previous
         upload to finish (and one retry if it failed), so while the remote store is slow or unreachable the
         live file can grow past this. A rotated file whose upload and retry both failed is deleted by the
-        next rotation, so lines can be lost while the store is down. Set to 0 to disable the cap.
+        next rotation, so lines can be lost while the store is down. A remote handler that keeps the local
+        files, as Cloudwatch's does with ``write_to_cloudwatch`` false, or with ``log_level`` set and
+        ``[logging] delete_local_logs`` off, has each rotated file kept under its own number instead, and
+        none of them deleted. Set to 0 to disable the cap.
       version_added: 3.5.0
       type: integer
       example: ~
