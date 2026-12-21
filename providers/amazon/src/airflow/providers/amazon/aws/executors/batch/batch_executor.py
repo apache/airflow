@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections import deque
 from collections.abc import Sequence
@@ -42,6 +43,9 @@ from airflow.providers.amazon.version_compat import (
 from airflow.providers.common.compat.sdk import AirflowException, Stats, timezone
 from airflow.utils.helpers import merge_dicts, prune_dict
 
+if AIRFLOW_V_3_3_PLUS:
+    from airflow.models.callback import CallbackKey
+
 if AIRFLOW_V_3_4_PLUS:
     from airflow.executors.workloads.base import WorkloadType
 
@@ -49,10 +53,15 @@ if AIRFLOW_V_3_4_PLUS:
         {WorkloadType.EXECUTE_TASK, WorkloadType.EXECUTE_CALLBACK, WorkloadType.TEST_CONNECTION}
     )
 
+if hasattr(BaseExecutor, "supports_routed_callbacks"):
+    from airflow.executors.workloads.callback import CallbackFetchMethod, CallbackLaunchUnconfirmed
+    from airflow.utils.state import CallbackState
+
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.executors import workloads
+    from airflow.models.callback import ExecutorCallback
     from airflow.models.taskinstance import TaskInstance
     from airflow.providers.amazon.aws.executors.batch.utils import BatchJobWorkloadKey
 
@@ -103,6 +112,7 @@ class AwsBatchExecutor(BaseExecutor):
     """
 
     supports_multi_team: bool = True
+    supports_routed_callbacks: bool = True
     supports_task_instance_uuid = hasattr(BaseExecutor, "get_task_key")
     if AIRFLOW_V_3_4_PLUS:
         supported_workload_types: frozenset[WorkloadType] = _SUPPORTED_WORKLOAD_TYPES
@@ -117,6 +127,9 @@ class AwsBatchExecutor(BaseExecutor):
         super().__init__(*args, **kwargs)
         self.active_workers = BatchJobCollection()
         self.pending_jobs: deque = deque()
+        # The scheduler routes a replacement for a routed callback that fails before it starts, so these
+        # are not submitted again here.
+        self._routed_callback_keys: set[CallbackKey] = set()
 
         # Check if self has the ExecutorConf set on the self.conf attribute, and if not, set it to the global
         # configuration object. This allows the changes to be backwards compatible with older versions of
@@ -186,7 +199,17 @@ class AwsBatchExecutor(BaseExecutor):
                     del self.executor_queues[WorkloadType.EXECUTE_CALLBACK][callback_key]
                 else:
                     del self.queued_callbacks[callback_key]
-                self.execute_async(key=callback_key, command=callback_command, queue=queue)  # type: ignore[arg-type]
+                if (
+                    hasattr(BaseExecutor, "supports_routed_callbacks")
+                    and workload.callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
+                ):
+                    self._routed_callback_keys.add(callback_key)
+                self.execute_async(
+                    key=callback_key,
+                    command=callback_command,  # type: ignore[arg-type]
+                    queue=queue,
+                    executor_config=getattr(workload, "executor_config", None),
+                )
                 self.running.add(callback_key)
             elif AIRFLOW_V_3_3_PLUS and isinstance(workload, workloads.TestConnection):
                 connection_test_command = [workload]
@@ -296,6 +319,42 @@ class AwsBatchExecutor(BaseExecutor):
             # up and kill the scheduler process
             self.log.exception("Failed to sync %s", self.__class__.__name__)
 
+    def change_state(self, key, state, info=None, remove_running=True) -> None:
+        if remove_running:
+            self._routed_callback_keys.discard(key)
+        super().change_state(key, state, info, remove_running)
+
+    def release_callback(self, key: CallbackKey) -> None:
+        """Stop submitting or tracking a callback settled by the scheduler."""
+        if job_id := self._forget_callback(key):
+            try:
+                # CancelJob only affects queued jobs. A worker already running can finish reporting.
+                self.batch.cancel_job(jobId=job_id, reason="Airflow settled this callback")
+            except Exception:
+                self.log.exception("Failed to cancel Batch job %s for released callback %s", job_id, key)
+        super().release_callback(key)
+
+    def revoke_callback(self, *, callback: ExecutorCallback) -> None:
+        """Terminate the Batch job of a callback that never started, and stop tracking it."""
+        key = callback.key
+        if job_id := self._forget_callback(key):
+            # The scheduler revokes only a callback it fails while still queued, so ``/run`` refuses any
+            # worker of this job. TerminateJob also stops a job already starting or running.
+            try:
+                self.batch.terminate_job(jobId=job_id, reason="Airflow revoked this callback")
+            except Exception:
+                self.log.exception("Failed to terminate Batch job %s of revoked callback %s", job_id, key)
+        self.executor_queues[WorkloadType.EXECUTE_CALLBACK].pop(key, None)
+        self.running.discard(key)
+
+    def _forget_callback(self, key: CallbackKey) -> str | None:
+        """Drop a callback's pending and active Batch jobs, returning the active job's ID."""
+        self._routed_callback_keys.discard(key)
+        self.pending_jobs = deque(job for job in self.pending_jobs if job.key != key)
+        if job_id := self.active_workers.key_to_id.pop(key, None):
+            self.active_workers.remove_job(job_id)
+        return job_id
+
     def sync_running_jobs(self):
         all_job_ids = self.active_workers.get_all_jobs()
         if not all_job_ids:
@@ -355,11 +414,26 @@ class AwsBatchExecutor(BaseExecutor):
         # Airflow, which will be handled separately.
         job_info = self.active_workers.id_to_job_info[job.job_id]
         workload_key = self.active_workers.id_to_key[job.job_id]
+        if (
+            hasattr(BaseExecutor, "supports_routed_callbacks")
+            and isinstance(workload_key, CallbackKey)
+            and job.exit_code == os.EX_TEMPFAIL
+        ):
+            # Keep the logical slot until the admitted callback reports or its lease expires.
+            self.active_workers.pop_by_id(job.job_id)
+            return
         workload_cmd = job_info.cmd
         queue = job_info.queue
         exec_info = job_info.config
         failure_count = self.active_workers.failure_count_by_id(job_id=job.job_id)
-        if int(failure_count) < int(self.max_submit_job_attempts):
+        if workload_key in self._routed_callback_keys:
+            # A worker may have started it, so submitting it again would only be refused by ``/run``.
+            self.log.error(
+                "Airflow callback %s failed due to %s on %s", workload_key, job.status_reason, job.job_id
+            )
+            self.active_workers.pop_by_id(job.job_id)
+            self.fail(workload_key)
+        elif int(failure_count) < int(self.max_submit_job_attempts):
             self.log.warning(
                 "Airflow workload %s failed due to %s. Failure %s out of %s occurred on %s. Rescheduling.",
                 workload_key,
@@ -424,7 +498,18 @@ class AwsBatchExecutor(BaseExecutor):
                 failure_reason = str(e)
 
             if failure_reason:
-                if attempt_number >= int(self.max_submit_job_attempts):
+                if workload_key in self._routed_callback_keys:
+                    self.log.error(
+                        "Batch could not submit callback %s. Reason: %s", workload_key, failure_reason
+                    )
+                    # A failed SubmitJob call may still have queued a job, so a worker may report the callback.
+                    self.change_state(
+                        workload_key,
+                        CallbackState.FAILED,
+                        info=CallbackLaunchUnconfirmed(failure_reason),
+                        remove_running=False,
+                    )
+                elif attempt_number >= int(self.max_submit_job_attempts):
                     self.log.error(
                         (
                             "This job has been unsuccessfully attempted too many times (%s). "
@@ -439,7 +524,17 @@ class AwsBatchExecutor(BaseExecutor):
                         f"Dropping the workload. Reason: {failure_reason}",
                         ti_key=workload_key,
                     )
-                    self.fail(key=workload_key)
+                    if hasattr(BaseExecutor, "supports_routed_callbacks") and isinstance(
+                        workload_key, CallbackKey
+                    ):
+                        self.change_state(
+                            workload_key,
+                            CallbackState.FAILED,
+                            info=CallbackLaunchUnconfirmed(failure_reason),
+                            remove_running=False,
+                        )
+                    else:
+                        self.fail(key=workload_key)
                 else:
                     batch_job.next_attempt_time = timezone.utcnow() + calculate_next_attempt_delay(
                         attempt_number
