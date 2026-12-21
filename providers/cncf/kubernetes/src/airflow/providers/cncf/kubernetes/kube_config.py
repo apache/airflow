@@ -55,6 +55,9 @@ class KubeConfig:
         self.delete_worker_pods_on_failure = self._conf.getboolean(
             self.kubernetes_section, "delete_worker_pods_on_failure"
         )
+        self.delete_zombie_kpo_pods = self._conf.getboolean(
+            self.kubernetes_section, "delete_zombie_kpo_pods", fallback=False
+        )
         self.worker_pod_pending_fatal_container_state_reasons: list[str] = []
         fatal_reasons = self._conf.get(
             self.kubernetes_section, "worker_pod_pending_fatal_container_state_reasons", fallback=""

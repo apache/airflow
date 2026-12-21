@@ -3125,6 +3125,235 @@ class TestKubernetesExecutor:
             "_alive_other_scheduler_job_ids closed/detached the caller's scoped session"
         )
 
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor."
+        "KubernetesExecutor._cleanup_zombie_kpo_pods"
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor."
+        "KubernetesExecutor._adopt_completed_pods"
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor.DynamicClient")
+    def test_try_adopt_task_instances_respects_delete_zombie_kpo_pods_config(
+        self, mock_kube_dynamic_client, mock_adopt_completed_pods, mock_cleanup_zombie_kpo
+    ):
+        executor = self.kubernetes_executor
+        executor.kube_client = mock.MagicMock()
+
+        executor.kube_config.delete_zombie_kpo_pods = False
+        executor.try_adopt_task_instances([])
+        mock_cleanup_zombie_kpo.assert_not_called()
+
+        executor.kube_config.delete_zombie_kpo_pods = True
+        executor.try_adopt_task_instances([])
+        mock_cleanup_zombie_kpo.assert_called_once_with(executor.kube_client)
+
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor."
+        "KubernetesExecutor._active_ti_try_numbers"
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor.DynamicClient")
+    def test_cleanup_zombie_kpo_pods_deletes_zombies_and_keeps_active(
+        self, mock_kube_dynamic_client, mock_active_ti_try_numbers
+    ):
+        executor = self.kubernetes_executor
+        mock_kube_client = mock.MagicMock()
+        executor.kube_client = mock_kube_client
+        executor.kube_config.kube_namespace = "somens"
+        mock_pod_resource = mock.MagicMock()
+        mock_kube_dynamic_client.return_value.resources.get.return_value = mock_pod_resource
+
+        def make_pod(name, labels):
+            return k8s.V1Pod(metadata=k8s.V1ObjectMeta(name=name, namespace="somens", labels=labels))
+
+        # Normalized active TIs: unmapped healthy (try 1), unmapped retrying (try 2), mapped index 1 (try 1)
+        mock_active_ti_try_numbers.return_value = {
+            ("dag_a", "healthy_task", "run_1", None): 1,
+            ("dag_a", "retry_task", "run_1", None): 2,
+            ("dag_a", "mapped_task", "run_1", "1"): 1,
+        }
+        mock_kube_dynamic_client.return_value.get.return_value.items = [
+            # Active unmapped pod -> keep
+            make_pod(
+                "pod-healthy",
+                {
+                    "kubernetes_pod_operator": "True",
+                    "dag_id": "dag_a",
+                    "task_id": "healthy_task",
+                    "run_id": "run_1",
+                    "try_number": "1",
+                },
+            ),
+            # Terminal/missing TI unmapped pod -> zombie, delete
+            make_pod(
+                "pod-terminal-zombie",
+                {
+                    "kubernetes_pod_operator": "True",
+                    "dag_id": "dag_a",
+                    "task_id": "finished_task",
+                    "run_id": "run_1",
+                    "try_number": "1",
+                },
+            ),
+            # Stale retry pod (try 1 < active try 2) -> zombie, delete
+            make_pod(
+                "pod-stale-retry",
+                {
+                    "kubernetes_pod_operator": "True",
+                    "dag_id": "dag_a",
+                    "task_id": "retry_task",
+                    "run_id": "run_1",
+                    "try_number": "1",
+                },
+            ),
+            # Current retry pod (try 2 == active try 2) -> keep
+            make_pod(
+                "pod-current-retry",
+                {
+                    "kubernetes_pod_operator": "True",
+                    "dag_id": "dag_a",
+                    "task_id": "retry_task",
+                    "run_id": "run_1",
+                    "try_number": "2",
+                },
+            ),
+            # Mapped zombie pod (map_index 0 has no active TI) -> delete
+            make_pod(
+                "pod-mapped-zombie",
+                {
+                    "kubernetes_pod_operator": "True",
+                    "dag_id": "dag_a",
+                    "task_id": "mapped_task",
+                    "run_id": "run_1",
+                    "map_index": "0",
+                    "try_number": "1",
+                },
+            ),
+            # Mapped active pod (map_index 1 is active) -> keep
+            make_pod(
+                "pod-mapped-healthy",
+                {
+                    "kubernetes_pod_operator": "True",
+                    "dag_id": "dag_a",
+                    "task_id": "mapped_task",
+                    "run_id": "run_1",
+                    "map_index": "1",
+                    "try_number": "1",
+                },
+            ),
+            # Pod missing required TI labels -> never touch
+            make_pod("pod-unlabeled", {"kubernetes_pod_operator": "True"}),
+        ]
+
+        executor._cleanup_zombie_kpo_pods(mock_kube_client)
+
+        mock_kube_dynamic_client.return_value.get.assert_called_once_with(
+            resource=mock_pod_resource,
+            namespace="somens",
+            field_selector="status.phase=Running",
+            label_selector="kubernetes_pod_operator=True,already_checked!=True",
+            header_params={"Accept": "application/json;as=PartialObjectMetadataList;v=v1;g=meta.k8s.io"},
+        )
+        deleted_names = [
+            call.kwargs["name"] for call in mock_kube_client.delete_namespaced_pod.call_args_list
+        ]
+        assert deleted_names == ["pod-terminal-zombie", "pod-stale-retry", "pod-mapped-zombie"]
+        for call in mock_kube_client.delete_namespaced_pod.call_args_list:
+            assert call.kwargs["namespace"] == "somens"
+            assert call.kwargs["body"].grace_period_seconds == 0
+
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor."
+        "KubernetesExecutor._active_ti_try_numbers"
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor.DynamicClient")
+    def test_cleanup_zombie_kpo_pods_skips_db_when_no_running_kpo_pods(
+        self, mock_kube_dynamic_client, mock_active_ti_try_numbers
+    ):
+        executor = self.kubernetes_executor
+        mock_kube_client = mock.MagicMock()
+        executor.kube_client = mock_kube_client
+        executor.kube_config.kube_namespace = "somens"
+        mock_kube_dynamic_client.return_value.get.return_value.items = []
+
+        executor._cleanup_zombie_kpo_pods(mock_kube_client)
+
+        mock_active_ti_try_numbers.assert_not_called()
+        mock_kube_client.delete_namespaced_pod.assert_not_called()
+
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor."
+        "KubernetesExecutor._active_ti_try_numbers",
+        return_value=None,
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor.DynamicClient")
+    def test_cleanup_zombie_kpo_pods_aborts_on_db_error(
+        self, mock_kube_dynamic_client, mock_active_ti_try_numbers
+    ):
+        executor = self.kubernetes_executor
+        mock_kube_client = mock.MagicMock()
+        executor.kube_client = mock_kube_client
+        executor.kube_config.kube_namespace = "somens"
+        mock_kube_dynamic_client.return_value.get.return_value.items = [
+            k8s.V1Pod(
+                metadata=k8s.V1ObjectMeta(
+                    name="pod-1",
+                    namespace="somens",
+                    labels={
+                        "kubernetes_pod_operator": "True",
+                        "dag_id": "dag_a",
+                        "task_id": "task_a",
+                        "run_id": "run_1",
+                    },
+                )
+            )
+        ]
+
+        executor._cleanup_zombie_kpo_pods(mock_kube_client)
+
+        mock_kube_client.delete_namespaced_pod.assert_not_called()
+
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor."
+        "KubernetesExecutor._active_ti_try_numbers",
+        return_value={},
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor.DynamicClient")
+    def test_cleanup_zombie_kpo_pods_continues_on_delete_api_exception(
+        self, mock_kube_dynamic_client, mock_active_ti_try_numbers
+    ):
+        executor = self.kubernetes_executor
+        mock_kube_client = mock.MagicMock()
+        executor.kube_client = mock_kube_client
+        executor.kube_config.kube_namespace = "somens"
+        mock_kube_dynamic_client.return_value.get.return_value.items = [
+            k8s.V1Pod(
+                metadata=k8s.V1ObjectMeta(
+                    name=name,
+                    namespace="somens",
+                    labels={
+                        "kubernetes_pod_operator": "True",
+                        "dag_id": "dag_a",
+                        "task_id": name,
+                        "run_id": "run_1",
+                    },
+                )
+            )
+            for name in ("pod-404", "pod-500", "pod-ok")
+        ]
+        mock_kube_client.delete_namespaced_pod.side_effect = [
+            ApiException(status=404),
+            ApiException(status=500),
+            None,
+        ]
+
+        executor._cleanup_zombie_kpo_pods(mock_kube_client)
+
+        deleted_names = [
+            call.kwargs["name"] for call in mock_kube_client.delete_namespaced_pod.call_args_list
+        ]
+        assert deleted_names == ["pod-404", "pod-500", "pod-ok"]
+
     @pytest.mark.db_test
     @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
