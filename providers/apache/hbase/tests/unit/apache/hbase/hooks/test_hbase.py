@@ -444,8 +444,15 @@ class TestHBaseThriftHookMethods:
         # Test batch_put_rows
         with patch.object(hook._get_strategy(), "batch_put_rows", autospec=True) as mock_batch_put:
             rows = [{"row_key": "row1", "cf1:col1": "value1"}]
-            hook.batch_put_rows("test_table", rows, batch_size=100, max_workers=2, batch_delay=0.25)
-            mock_batch_put.assert_called_once_with("test_table", rows, 100, 2, 0.25)
+            hook.batch_put_rows(
+                "test_table",
+                rows,
+                batch_size=100,
+                max_workers=2,
+                batch_delay=0.25,
+                chunk_size_warning_threshold=50,
+            )
+            mock_batch_put.assert_called_once_with("test_table", rows, 100, 2, 0.25, 50)
 
         # Test batch_get_rows
         with patch.object(

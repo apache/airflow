@@ -209,6 +209,9 @@ Insert multiple rows in batch.
      - Parallel workers (default: 4).
    * - ``batch_delay``
      - Pause in seconds after each chunk (default: 0.1; set to 0 to disable).
+   * - ``chunk_size_warning_threshold``
+     - Warn when the total length of row string representations in a chunk exceeds this value
+       (default: 67,108,864 characters). The chunk is still sent.
 
 ``HBaseThriftHook.batch_put_rows`` and ``batch_delete_rows`` also accept
 ``batch_delay``

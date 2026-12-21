@@ -217,6 +217,47 @@ class TestPooledThrift2StrategyBatching:
             assert len(deletes) <= 200
 
 
+@pytest.mark.parametrize("pooled", [False, True])
+@pytest.mark.parametrize(("offset", "warns"), [(-1, True), (0, False), (1, False)])
+def test_batch_put_chunk_size_warning(pooled, offset, warns, caplog):
+    client = create_autospec(HBaseThrift2Client, instance=True)
+    if pooled:
+        pool = create_autospec(Thrift2ConnectionPool, instance=True)
+        pool.size = 1
+
+        @contextmanager
+        def connection():
+            yield client
+
+        pool.connection.side_effect = connection
+        strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
+    else:
+        strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
+
+    row = {"row_key": "one", "cf:col": "café"}
+    threshold = len(str(row)) + offset
+    with caplog.at_level(logging.WARNING, logger="test"):
+        strategy.batch_put_rows(
+            "table", [row], max_workers=1, batch_delay=0, chunk_size_warning_threshold=threshold
+        )
+
+    warnings = [record for record in caplog.records if "exceeding warning threshold" in record.message]
+    assert len(warnings) == int(warns)
+    if warns:
+        assert f"{len(str(row))} characters" in warnings[0].message
+        assert f"threshold {threshold}" in warnings[0].message
+    client.put_multiple.assert_called_once_with("table", [("one", {"cf:col": "café"})])
+
+
+@pytest.mark.parametrize("threshold", [-1, True, 1.5, "10", None])
+def test_batch_put_rejects_invalid_chunk_size_warning_threshold(threshold):
+    client = create_autospec(HBaseThrift2Client, instance=True)
+    strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
+    with pytest.raises(ValueError, match="chunk_size_warning_threshold"):
+        strategy.batch_put_rows("table", [{"row_key": "one"}], chunk_size_warning_threshold=threshold)
+    client.put_multiple.assert_not_called()
+
+
 @pytest.mark.parametrize("operation", ["put", "delete"])
 @pytest.mark.parametrize("pooled", [False, True])
 @pytest.mark.parametrize(

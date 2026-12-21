@@ -25,7 +25,10 @@ from typing import Any
 
 from airflow.providers.apache.hbase.hooks.hbase import HBaseThriftHook
 from airflow.providers.apache.hbase.hooks.hbase_cli import HBaseCLIHook
-from airflow.providers.apache.hbase.hooks.hbase_strategy import DEFAULT_BATCH_DELAY
+from airflow.providers.apache.hbase.hooks.hbase_strategy import (
+    DEFAULT_BATCH_DELAY,
+    DEFAULT_CHUNK_SIZE_WARNING_THRESHOLD,
+)
 from airflow.providers.apache.hbase.utils.data_conversion import (
     convert_batch_results_to_serializable,
     convert_scan_results_to_serializable,
@@ -234,6 +237,7 @@ class HBaseBatchPutOperator(BaseOperator):
     :param batch_size: Number of rows per batch chunk (default: 200).
     :param max_workers: Number of parallel workers (default: 4).
     :param batch_delay: Pause in seconds after each chunk (default: 0.1; 0 disables the pause).
+    :param chunk_size_warning_threshold: Warning threshold for the total length of row strings per chunk.
     :param hbase_conn_id: The connection ID to use for HBase connection.
     """
 
@@ -247,6 +251,7 @@ class HBaseBatchPutOperator(BaseOperator):
         max_workers: int = 4,
         hbase_conn_id: str = HBaseThriftHook.default_conn_name,
         batch_delay: float = DEFAULT_BATCH_DELAY,
+        chunk_size_warning_threshold: int = DEFAULT_CHUNK_SIZE_WARNING_THRESHOLD,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -255,6 +260,7 @@ class HBaseBatchPutOperator(BaseOperator):
         self.batch_size = batch_size
         self.max_workers = max_workers
         self.batch_delay = batch_delay
+        self.chunk_size_warning_threshold = chunk_size_warning_threshold
         self.hbase_conn_id = hbase_conn_id
 
     def execute(self, context: Context | None = None) -> None:
@@ -262,7 +268,14 @@ class HBaseBatchPutOperator(BaseOperator):
         if not self.table_name:
             raise ValueError("table_name cannot be empty")
         hook = HBaseThriftHook(hbase_conn_id=self.hbase_conn_id)
-        hook.batch_put_rows(self.table_name, self.rows, self.batch_size, self.max_workers, self.batch_delay)
+        hook.batch_put_rows(
+            self.table_name,
+            self.rows,
+            self.batch_size,
+            self.max_workers,
+            self.batch_delay,
+            self.chunk_size_warning_threshold,
+        )
 
 
 class HBaseBatchGetOperator(BaseOperator):

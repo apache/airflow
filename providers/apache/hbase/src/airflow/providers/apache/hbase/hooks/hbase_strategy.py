@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import math
-import os
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -36,7 +35,7 @@ if TYPE_CHECKING:
     from airflow.providers.apache.hbase.thrift2_pool import Thrift2ConnectionPool
 
 DEFAULT_BATCH_DELAY = 0.1
-MAX_CHUNK_BYTES = int(os.getenv("HBASE_MAX_CHUNK_BYTES", str(64 * 1024 * 1024)))
+DEFAULT_CHUNK_SIZE_WARNING_THRESHOLD = 64 * 1024 * 1024
 
 
 class Thrift2Strategy:
@@ -160,8 +159,10 @@ class Thrift2Strategy:
         batch_size: int = 200,
         max_workers: int | None = None,
         batch_delay: float = DEFAULT_BATCH_DELAY,
+        chunk_size_warning_threshold: int = DEFAULT_CHUNK_SIZE_WARNING_THRESHOLD,
     ) -> None:
         self._validate_batch_delay(batch_delay)
+        self._validate_chunk_size_warning_threshold(chunk_size_warning_threshold)
         if self.pool is None:
             if max_workers and max_workers > 1:
                 self.log.warning(
@@ -179,14 +180,17 @@ class Thrift2Strategy:
 
         def process_chunk(chunk):
             """Prepare valid rows and write the chunk using the Thrift2 batch API"""
-            chunk_bytes = sum(len(str(row)) for row in chunk)
-            if chunk_bytes > MAX_CHUNK_BYTES:
+            chunk_chars = sum(len(str(row)) for row in chunk)
+            if chunk_chars > chunk_size_warning_threshold:
                 self.log.warning(
-                    "Chunk payload ~%d bytes exceeds limit %d bytes. Consider reducing batch_size.",
-                    chunk_bytes,
-                    MAX_CHUNK_BYTES,
+                    "Chunk string representations contain %d characters, exceeding warning threshold %d. "
+                    "Consider reducing batch_size.",
+                    chunk_chars,
+                    chunk_size_warning_threshold,
                 )
-            self.log.info("Processing chunk: %d rows, ~%d bytes", len(chunk), chunk_bytes)
+            self.log.info(
+                "Processing chunk: %d rows, %d characters in string representations", len(chunk), chunk_chars
+            )
             try:
                 with self._connection() as client:
                     puts = []
@@ -233,6 +237,11 @@ class Thrift2Strategy:
             raise ValueError("batch_delay must be a non-negative finite number")
         if not math.isfinite(batch_delay) or batch_delay < 0:
             raise ValueError("batch_delay must be a non-negative finite number")
+
+    @staticmethod
+    def _validate_chunk_size_warning_threshold(threshold: int) -> None:
+        if isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 0:
+            raise ValueError("chunk_size_warning_threshold must be a non-negative integer")
 
     def batch_delete_rows(
         self,

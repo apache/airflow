@@ -24,7 +24,11 @@ import os
 from typing import Any
 
 from airflow.providers.apache.hbase.client import HBaseThrift2Client
-from airflow.providers.apache.hbase.hooks.hbase_strategy import DEFAULT_BATCH_DELAY, Thrift2Strategy
+from airflow.providers.apache.hbase.hooks.hbase_strategy import (
+    DEFAULT_BATCH_DELAY,
+    DEFAULT_CHUNK_SIZE_WARNING_THRESHOLD,
+    Thrift2Strategy,
+)
 from airflow.providers.apache.hbase.thrift2_pool import get_or_create_thrift2_pool
 from airflow.providers.common.compat.sdk import BaseHook
 
@@ -194,9 +198,17 @@ class HBaseThriftHook(BaseHook):
         batch_size: int = 200,
         max_workers: int = 4,
         batch_delay: float = DEFAULT_BATCH_DELAY,
+        chunk_size_warning_threshold: int = DEFAULT_CHUNK_SIZE_WARNING_THRESHOLD,
     ) -> None:
-        """Insert multiple rows in batch; batch_delay is the pause per chunk in seconds."""
-        self._get_strategy().batch_put_rows(table_name, rows, batch_size, max_workers, batch_delay)
+        """
+        Insert multiple rows in batch.
+
+        :param batch_delay: Pause per chunk in seconds.
+        :param chunk_size_warning_threshold: Warning threshold for the total length of row strings.
+        """
+        self._get_strategy().batch_put_rows(
+            table_name, rows, batch_size, max_workers, batch_delay, chunk_size_warning_threshold
+        )
         self.log.info(
             "Batch put %d rows into table %s (batch_size=%d, workers=%d)",
             len(rows),
