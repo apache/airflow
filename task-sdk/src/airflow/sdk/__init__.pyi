@@ -79,6 +79,7 @@ from airflow.sdk.definitions.edges import EdgeModifier as EdgeModifier, Label as
 from airflow.sdk.definitions.external_clear import ExternalClearTarget as ExternalClearTarget
 from airflow.sdk.definitions.loop import LoopDecision as LoopDecision
 from airflow.sdk.definitions.param import Param as Param
+from airflow.sdk.definitions.parse_warning import emit_dag_warning as emit_dag_warning
 from airflow.sdk.definitions.partition_mappers.allowed_key import AllowedKeyMapper
 from airflow.sdk.definitions.partition_mappers.base import PartitionMapper, RollupMapper
 from airflow.sdk.definitions.partition_mappers.chain import ChainMapper
@@ -184,6 +185,7 @@ __all__ = [
     "DeltaDataIntervalTimetable",
     "DeltaTriggerTimetable",
     "EdgeModifier",
+    "emit_dag_warning",
     "EventsTimetable",
     "ExceptionRetryPolicy",
     "ExternalClearTarget",

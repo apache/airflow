@@ -74,9 +74,9 @@ def cleanup_processor_metadata(batch_size: int = 500) -> None:
         with create_session() as session:
             warning_query = (
                 select(DagWarning.dag_id, DagWarning.warning_type)
-                .join(DagModel)
                 .where(
-                    DagModel.is_stale.is_(True),
+                    DagWarning.dag_id.in_(select(DagModel.dag_id).where(DagModel.is_stale.is_(True))),
+                    DagWarning.bundle_name.is_(None),
                 )
                 .order_by(DagWarning.dag_id, DagWarning.warning_type)
                 .limit(key_batch_size)
