@@ -149,6 +149,8 @@ if Memory is not None and ObjectStorageWorkspace is not None:
     def example_agent_memory_object_storage():
         AgentOperator(
             task_id="triage_failures",
+            # The memory guide asks for one writer per FileMemoryStore directory at a time.
+            max_active_tis_per_dag=1,
             llm_conn_id=LLM_CONN_ID,
             prompt="Triage the failed tasks from {{ ds }}.",
             system_prompt=(
