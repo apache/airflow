@@ -117,7 +117,7 @@ Extra (JSON, optional)
     automatically.
 
     Besides the keys the hook reads itself (``model``, ``model_provider``,
-    ``fallback_conn_ids``, ``allow_ambient_oauth_host``, ``request_retries``), the only key passed to the
+    ``fallback_conn_ids``, ``allow_ambient_oauth_host``), the only key passed to the
     provider class is ``account`` (Snowflake's), as a constructor keyword argument.
     Every other key is ignored, including ``api_key``, ``base_url`` and any provider
     constructor parameter. ``account`` is passed only when it is a non-empty string;
@@ -170,13 +170,42 @@ Fallback Connections
     ``pydanticai`` connection type, so one chain can span vendors. See
     :doc:`/provider_fallback`.
 
-Request Retries
-    How many times a ``google:`` or ``google-cloud:`` model retries a failed request
-    (408, 429, 5xx, timeouts and connection errors), with exponential backoff.
-    Stored in ``extra["request_retries"]`` as a non-negative integer; ``0`` turns
-    retries off. Without it the hook uses ``2``, the default of the OpenAI and
-    Anthropic SDKs: the google-genai SDK does not retry on its own. Other providers
-    keep their SDK's own retries and ignore this key with a warning.
+.. _pydantic-ai-request-retries:
+
+Request retries
+---------------
+
+A model request that fails is sent again before the error reaches the task. The OpenAI and
+Anthropic SDKs retry twice by default. The ``google-genai`` SDK does not retry unless asked
+to, so the hook asks it for two retries on ``google:`` and ``google-cloud:`` models, with
+exponential backoff.
+
+To change the number for one task on any of these three, set ``max_retries`` in pydantic-ai's
+model settings; ``0`` sends each request once:
+
+.. code-block:: python
+
+    LLMOperator(
+        task_id="summarize",
+        prompt="Summarize yesterday's incidents.",
+        llm_conn_id="my_gemini_conn",
+        model_settings={"max_retries": 0},
+    )
+
+``AgentOperator`` takes the same setting as
+``agent_params={"model_settings": {"max_retries": 0}}``. pydantic-ai does not apply it to every
+provider: Bedrock and ``google-interactions:`` models keep their own retries.
+
+What counts as retryable is up to each SDK. For Google it is a 408, 429, 500, 502, 503 or
+504 response, a timeout, or a connection that could not be opened; newer ``google-genai``
+releases add 529. Unlike the OpenAI and
+Anthropic SDKs, ``google-genai`` does not retry a 501, or a connection the server closes
+without answering.
+
+Two kinds of Gemini model do not get the default and send each request once, because the hook
+does not build their provider: one reached through Pydantic AI Gateway
+(``gateway/google-cloud:``), and one named in an agent spec file. Set ``max_retries`` to retry
+there.
 
 Examples
 --------
