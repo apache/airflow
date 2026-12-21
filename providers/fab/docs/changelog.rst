@@ -20,6 +20,38 @@
 Changelog
 ---------
 
+3.12.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix DetachedInstanceError in FAB update_user for detached User instances (#78632)``
+* ``Delete a user's database sessions however large the session table is (#78269)``
+* ``Keep the FAB Security pages in sync with the UI theme (#78983)``
+
+Misc
+~~~~
+
+* ``Bump prettier to 3.10.3 (#79364)``
+* ``Bump eslint to 10.17.0 (#79192)``
+* ``Bump @babel/core and @babel/eslint-parser to 8.1.7 (#79089)``
+* ``Declare the 'msgspec' dependency the provider imports directly (#78925)``
+* ``Bump @babel/plugin-transform-runtime to 8.1.6 and webpack-cli to 7.3.3 (#78989)``
+* ``Bump @babel packages to 8.1.5, prettier to 3.10.2, stylelint to 18.2.0 and webpack-cli to 7.3.2 (#78709)``
+* ``Bump @babel/core and @babel/preset-env to 8.1.4 (#78052)``
+
+Doc-only
+~~~~~~~~
+
+* ``Test and document the OAuth redirect URI scheme behind a reverse proxy (#70029)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-18 (#79320)``
+   * ``Sync pnpm to 10.34.9 everywhere it is pinned (#77219)``
+   * ``[main] CI: Upgrade important CI environment (#78151)``
+
 3.12.0
 ......
 
