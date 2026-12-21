@@ -24,10 +24,9 @@ import pytest
 
 from airflow.models.dag import DAG
 from airflow.models.dagrun import DagRun
-from airflow.providers.common.compat.sdk import timezone
+from airflow.providers.common.compat.sdk import DagRunState, timezone
 from airflow.providers.standard.triggers.external_task import DagStateTrigger, WorkflowTrigger
 from airflow.triggers.base import TriggerEvent
-from airflow.utils.state import DagRunState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 

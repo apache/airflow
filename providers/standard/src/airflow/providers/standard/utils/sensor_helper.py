@@ -23,9 +23,9 @@ from sqlalchemy import func, select, tuple_
 
 from airflow.models import DagRun, TaskInstance
 from airflow.models.serialized_dag import SerializedDagModel
+from airflow.providers.common.compat.sdk import TaskInstanceState
 from airflow.providers.standard.version_compat import AIRFLOW_V_3_0_PLUS
 from airflow.utils.session import NEW_SESSION, provide_session
-from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session

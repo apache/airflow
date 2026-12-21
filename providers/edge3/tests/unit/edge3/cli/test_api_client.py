@@ -37,7 +37,7 @@ from airflow.providers.edge3.cli.api_client import (
     logs_push,
 )
 from airflow.providers.edge3.worker_api import auth
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
 from tests_common.test_utils.aiohttp import MockAiohttpClientResponse
 from tests_common.test_utils.config import conf_vars

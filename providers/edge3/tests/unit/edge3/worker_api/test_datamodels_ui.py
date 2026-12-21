@@ -31,7 +31,7 @@ from airflow.providers.edge3.worker_api.datamodels_ui import (
     Worker,
     WorkerCollectionResponse,
 )
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
 
 def _make_worker() -> Worker:

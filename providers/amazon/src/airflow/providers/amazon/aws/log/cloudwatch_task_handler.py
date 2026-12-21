@@ -42,10 +42,9 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
 from airflow.providers.amazon.aws.utils import datetime_to_epoch_utc_ms
-from airflow.providers.common.compat.sdk import conf
+from airflow.providers.common.compat.sdk import TaskInstanceState, conf
 from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.logging_mixin import LoggingMixin
-from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     import structlog.typing

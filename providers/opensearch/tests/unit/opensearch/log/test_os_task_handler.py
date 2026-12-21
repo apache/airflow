@@ -32,7 +32,7 @@ import pendulum
 import pytest
 from opensearchpy.exceptions import NotFoundError
 
-from airflow.providers.common.compat.sdk import conf, timezone
+from airflow.providers.common.compat.sdk import DagRunState, TaskInstanceState, conf, timezone
 from airflow.providers.opensearch.log.os_json_formatter import OpensearchJSONFormatter
 from airflow.providers.opensearch.log.os_response import OpensearchResponse
 from airflow.providers.opensearch.log.os_task_handler import (
@@ -49,7 +49,6 @@ from airflow.providers.opensearch.log.os_task_handler import (
     getattr_nested,
 )
 from airflow.utils.log.file_task_handler import FileTaskHandler
-from airflow.utils.state import DagRunState, TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs

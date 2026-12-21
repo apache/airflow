@@ -22,8 +22,7 @@ import pytest
 
 from airflow.providers.amazon.aws.hooks.mwaa import MwaaHook
 from airflow.providers.amazon.aws.sensors.mwaa import MwaaDagRunSensor, MwaaTaskSensor
-from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
-from airflow.utils.state import DagRunState, TaskInstanceState
+from airflow.providers.common.compat.sdk import AirflowException, DagRunState, TaskDeferred, TaskInstanceState
 
 SENSOR_DAG_RUN_KWARGS = {
     "task_id": "test_mwaa_sensor",

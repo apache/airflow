@@ -47,7 +47,7 @@ from airflow.providers.amazon.aws.executors.batch.utils import (
 )
 from airflow.providers.common.compat.sdk import AirflowException, conf
 from airflow.utils.helpers import convert_camel_to_snake
-from airflow.utils.state import State, TaskInstanceState
+from airflow.utils.state import State, TaskInstanceState  # noqa: TID251
 from airflow.version import version as airflow_version_str
 
 from tests_common import RUNNING_TESTS_AGAINST_AIRFLOW_PACKAGES

@@ -30,14 +30,19 @@ from airflow.models.dag import DagModel
 from airflow.models.dagrun import DagRun
 from airflow.models.log import Log
 from airflow.models.taskinstance import TaskInstance
-from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred, conf
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    DagRunState,
+    TaskDeferred,
+    TaskInstanceState,
+    conf,
+)
 from airflow.providers.standard.operators.trigger_dagrun import (
     TriggerDagRunLink,
     TriggerDagRunOperator,
 )
 from airflow.providers.standard.triggers.external_task import DagStateTrigger
 from airflow.utils.session import create_session
-from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.db import parse_and_sync_to_db

@@ -34,8 +34,8 @@ if typing.TYPE_CHECKING:
 
     from sqlalchemy.orm import Session
 
+    from airflow.providers.common.compat.sdk import DagRunState
     from airflow.providers.standard.utils.sensor_helper import StatesByRunAndTask, TaskStatesByRun
-    from airflow.utils.state import DagRunState
 
 
 class WorkflowTrigger(BaseTrigger):

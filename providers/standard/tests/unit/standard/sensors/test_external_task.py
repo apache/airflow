@@ -38,7 +38,9 @@ from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowSensorTimeout,
     AirflowSkipException,
+    DagRunState,
     TaskDeferred,
+    TaskInstanceState,
     XCom,
     timezone,
 )
@@ -66,7 +68,9 @@ from airflow.providers.standard.sensors.time import TimeSensor
 from airflow.providers.standard.triggers.external_task import WorkflowTrigger
 from airflow.timetables.base import DataInterval
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
-from airflow.utils.state import DagRunState, State
+
+# create_dagrun seeds rows through the core model, which is typed with the core enum.
+from airflow.utils.state import DagRunState as CoreDagRunState  # noqa: TID251
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.compat import DagSerialization, OperatorSerialization
@@ -152,7 +156,7 @@ class TestExternalTaskSensorV2:
         op.run(start_date=DEFAULT_DATE, end_date=DEFAULT_DATE, ignore_ti_state=True)
 
     def add_fake_task_group(self, target_states=None):
-        target_states = [State.SUCCESS] * 2 if target_states is None else target_states
+        target_states = [TaskInstanceState.SUCCESS] * 2 if target_states is None else target_states
         with self.dag as dag:
             with TaskGroup(group_id=TEST_TASK_GROUP_ID) as task_group:
                 _ = [EmptyOperator(task_id=f"task{i}") for i in range(len(target_states))]
@@ -171,7 +175,7 @@ class TestExternalTaskSensorV2:
             ti.run(ignore_ti_state=True, mark_success=True)
             ti.set_state(target_states[idx])
 
-    def add_fake_task_group_with_dynamic_tasks(self, target_state=State.SUCCESS):
+    def add_fake_task_group_with_dynamic_tasks(self, target_state=TaskInstanceState.SUCCESS):
         map_indexes = range(5)
         with self.dag as dag:
             with TaskGroup(group_id=TEST_TASK_GROUP_ID) as task_group:
@@ -299,20 +303,20 @@ class TestExternalTaskSensorV2:
             task_id="test_external_task_sensor_check",
             external_dag_id=TEST_DAG_ID,
             external_task_group_id=TEST_TASK_GROUP_ID,
-            failed_states=[State.FAILED],
+            failed_states=[TaskInstanceState.FAILED],
             dag=self.dag,
         )
         op.run(start_date=DEFAULT_DATE, end_date=DEFAULT_DATE, ignore_ti_state=True)
 
     def test_external_task_group_sensor_failed_states(self):
-        ti_states = [State.FAILED, State.FAILED]
+        ti_states = [TaskInstanceState.FAILED, TaskInstanceState.FAILED]
         self.add_time_sensor()
         self.add_fake_task_group(ti_states)
         op = ExternalTaskSensor(
             task_id="test_external_task_sensor_check",
             external_dag_id=TEST_DAG_ID,
             external_task_group_id=TEST_TASK_GROUP_ID,
-            failed_states=[State.FAILED],
+            failed_states=[TaskInstanceState.FAILED],
             dag=self.dag,
         )
         with pytest.raises(
@@ -327,8 +331,8 @@ class TestExternalTaskSensorV2:
                 task_id="test_external_task_sensor_check",
                 external_dag_id=TEST_DAG_ID,
                 external_task_id=TEST_TASK_ID,
-                allowed_states=[State.SUCCESS],
-                failed_states=[State.SUCCESS],
+                allowed_states=[TaskInstanceState.SUCCESS],
+                failed_states=[TaskInstanceState.SUCCESS],
                 dag=self.dag,
             )
 
@@ -381,8 +385,8 @@ class TestExternalTaskSensorV2:
             task_id="test_external_task_sensor_check",
             external_dag_id=TEST_DAG_ID,
             external_task_id=TEST_TASK_ID,
-            allowed_states=[State.FAILED],
-            failed_states=[State.SUCCESS],
+            allowed_states=[TaskInstanceState.FAILED],
+            failed_states=[TaskInstanceState.SUCCESS],
             soft_fail=True,
             dag=self.dag,
         )
@@ -394,7 +398,7 @@ class TestExternalTaskSensorV2:
         session = settings.Session()
         task_instances: list[TI] = session.scalars(select(TI).where(TI.task_id == op.task_id)).all()
         assert len(task_instances) == 1, "Unexpected number of task instances"
-        assert task_instances[0].state == State.SKIPPED, "Unexpected external task state"
+        assert task_instances[0].state == TaskInstanceState.SKIPPED, "Unexpected external task state"
 
     def test_external_task_sensor_skipped_states_as_skipped(self, session):
         self.add_time_sensor()
@@ -402,8 +406,8 @@ class TestExternalTaskSensorV2:
             task_id="test_external_task_sensor_check",
             external_dag_id=TEST_DAG_ID,
             external_task_id=TEST_TASK_ID,
-            allowed_states=[State.FAILED],
-            skipped_states=[State.SUCCESS],
+            allowed_states=[TaskInstanceState.FAILED],
+            skipped_states=[TaskInstanceState.SUCCESS],
             dag=self.dag,
         )
 
@@ -413,7 +417,7 @@ class TestExternalTaskSensorV2:
         # then
         task_instances: list[TI] = session.scalars(select(TI).where(TI.task_id == op.task_id)).all()
         assert len(task_instances) == 1, "Unexpected number of task instances"
-        assert task_instances[0].state == State.SKIPPED, "Unexpected external task state"
+        assert task_instances[0].state == TaskInstanceState.SKIPPED, "Unexpected external task state"
 
     def test_external_task_sensor_external_task_id_param(self, caplog):
         """Test external_task_ids is set properly when external_task_id is passed as a template"""
@@ -508,8 +512,8 @@ class TestExternalTaskSensorV2:
             task_id="test_external_dag_sensor_check",
             external_dag_id="other_dag",
             external_task_id=None,
-            allowed_states=[State.FAILED],
-            failed_states=[State.SUCCESS],
+            allowed_states=[TaskInstanceState.FAILED],
+            failed_states=[TaskInstanceState.SUCCESS],
             soft_fail=True,
             dag=self.dag,
         )
@@ -520,7 +524,7 @@ class TestExternalTaskSensorV2:
         # then
         task_instances: list[TI] = session.scalars(select(TI).where(TI.task_id == op.task_id)).all()
         assert len(task_instances) == 1, "Unexpected number of task instances"
-        assert task_instances[0].state == State.SKIPPED, "Unexpected external task state"
+        assert task_instances[0].state == TaskInstanceState.SKIPPED, "Unexpected external task state"
 
     def test_external_task_sensor_fn_multiple_logical_dates(self):
         bash_command_code = """
@@ -557,7 +561,7 @@ exit 0
             failed_tis = session.scalars(
                 select(TI).where(
                     TI.dag_id == dag_external_id,
-                    TI.state == State.FAILED,
+                    TI.state == TaskInstanceState.FAILED,
                     TI.execution_date == DEFAULT_DATE + timedelta(seconds=1),
                 )
             ).all()
@@ -848,19 +852,19 @@ exit 0
             task_id="test_external_task_sensor_check",
             external_dag_id=TEST_DAG_ID,
             external_task_group_id=TEST_TASK_GROUP_ID,
-            failed_states=[State.FAILED],
+            failed_states=[TaskInstanceState.FAILED],
             dag=self.dag,
         )
         op.run(start_date=DEFAULT_DATE, end_date=DEFAULT_DATE, ignore_ti_state=True)
 
     def test_external_task_group_with_mapped_tasks_failed_states(self):
         self.add_time_sensor()
-        self.add_fake_task_group_with_dynamic_tasks(State.FAILED)
+        self.add_fake_task_group_with_dynamic_tasks(TaskInstanceState.FAILED)
         op = ExternalTaskSensor(
             task_id="test_external_task_sensor_check",
             external_dag_id=TEST_DAG_ID,
             external_task_group_id=TEST_TASK_GROUP_ID,
-            failed_states=[State.FAILED],
+            failed_states=[TaskInstanceState.FAILED],
             dag=self.dag,
         )
         with pytest.raises(
@@ -872,12 +876,12 @@ exit 0
     def test_external_task_group_when_there_is_no_TIs(self):
         """Test that the sensor does not fail when there are no TIs to check."""
         self.add_time_sensor()
-        self.add_fake_task_group_with_dynamic_tasks(State.FAILED)
+        self.add_fake_task_group_with_dynamic_tasks(TaskInstanceState.FAILED)
         op = ExternalTaskSensor(
             task_id="test_external_task_sensor_check",
             external_dag_id=TEST_DAG_ID,
             external_task_group_id=TEST_TASK_GROUP_ID,
-            failed_states=[State.FAILED],
+            failed_states=[TaskInstanceState.FAILED],
             dag=self.dag,
             poke_interval=1,
             timeout=3,
@@ -895,7 +899,7 @@ exit 0
             (
                 {
                     "external_task_ids": [TEST_TASK_ID, TEST_TASK_ID_ALTERNATE],
-                    "failed_states": [State.FAILED],
+                    "failed_states": [TaskInstanceState.FAILED],
                 },
                 f"Some of the external tasks {re.escape(str([TEST_TASK_ID, TEST_TASK_ID_ALTERNATE]))}"
                 f" in DAG {TEST_DAG_ID} failed.",
@@ -903,13 +907,13 @@ exit 0
             (
                 {
                     "external_task_group_id": [TEST_TASK_ID, TEST_TASK_ID_ALTERNATE],
-                    "failed_states": [State.FAILED],
+                    "failed_states": [TaskInstanceState.FAILED],
                 },
                 f"The external task_group '{re.escape(str([TEST_TASK_ID, TEST_TASK_ID_ALTERNATE]))}'"
                 f" in DAG '{TEST_DAG_ID}' failed.",
             ),
             (
-                {"failed_states": [State.FAILED]},
+                {"failed_states": [TaskInstanceState.FAILED]},
                 f"The external DAG {TEST_DAG_ID} failed.",
             ),
         ),
@@ -1242,11 +1246,11 @@ class TestExternalTaskSensorV3:
                 task_id="test_external_task_sensor_check",
                 external_dag_id="test_dag_parent",
                 external_task_id="test_external_task_sensor_failure",
-                failed_states=[State.FAILED],
+                failed_states=[TaskInstanceState.FAILED],
             )
 
         self.context["ti"].get_task_states.return_value = {
-            "run_id": {"test_external_task_sensor_failure": State.FAILED}
+            "run_id": {"test_external_task_sensor_failure": TaskInstanceState.FAILED}
         }
 
         with pytest.raises(ExternalTaskFailedError):
@@ -1267,12 +1271,12 @@ class TestExternalTaskSensorV3:
                 task_id="test_external_task_sensor_check",
                 external_dag_id="test_dag_parent",
                 external_task_id="test_external_task_sensor_soft_fail",
-                failed_states=[State.FAILED],
+                failed_states=[TaskInstanceState.FAILED],
                 soft_fail=True,
             )
 
         self.context["ti"].get_task_states.return_value = {
-            "run_id": {"test_external_task_sensor_soft_fail": State.FAILED}
+            "run_id": {"test_external_task_sensor_soft_fail": TaskInstanceState.FAILED}
         }
 
         with pytest.raises(AirflowSkipException):
@@ -1312,11 +1316,11 @@ class TestExternalTaskSensorV3:
                 task_id="test_external_task_sensor_check",
                 external_dag_id="test_dag_parent",
                 external_task_id="test_external_task_sensor_skipped_states",
-                skipped_states=[State.SKIPPED],
+                skipped_states=[TaskInstanceState.SKIPPED],
             )
 
         self.context["ti"].get_task_states.return_value = {
-            "run_id": {"test_external_task_sensor_skipped_states": State.SKIPPED}
+            "run_id": {"test_external_task_sensor_skipped_states": TaskInstanceState.SKIPPED}
         }
         with pytest.raises(AirflowSkipException):
             op.execute(context=self.context)
@@ -1365,7 +1369,9 @@ class TestExternalTaskSensorV3:
                 allowed_states=["success"],
             )
 
-        self.context["ti"].get_task_states.return_value = {"run_id": {"test_group.task_id": State.SUCCESS}}
+        self.context["ti"].get_task_states.return_value = {
+            "run_id": {"test_group.task_id": TaskInstanceState.SUCCESS}
+        }
         op.execute(context=self.context)
 
         # The run IDs for the External Dag link come from the states already read for the checks.
@@ -1597,10 +1603,12 @@ class TestExternalTaskSensorV3:
                 task_id="test_external_task_sensor_check",
                 external_dag_id="test_dag_parent",
                 external_task_group_id="test_group",
-                failed_states=[State.FAILED],
+                failed_states=[TaskInstanceState.FAILED],
             )
 
-        self.context["ti"].get_task_states.return_value = {"run_id": {"test_group.task_id": State.FAILED}}
+        self.context["ti"].get_task_states.return_value = {
+            "run_id": {"test_group.task_id": TaskInstanceState.FAILED}
+        }
 
         with pytest.raises(ExternalTaskGroupFailedError):
             op.execute(context=self.context)
@@ -1617,8 +1625,8 @@ class TestExternalTaskSensorV3:
             task_id=TASK_ID,
             external_dag_id=EXTERNAL_DAG_ID,
             external_task_id=EXTERNAL_TASK_ID,
-            failed_states=[State.FAILED],
-            skipped_states=[State.SKIPPED],
+            failed_states=[TaskInstanceState.FAILED],
+            skipped_states=[TaskInstanceState.SKIPPED],
         )
         ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "xcom_push"])
         ti.get_task_states.return_value = {}
@@ -1635,12 +1643,14 @@ class TestExternalTaskSensorV3:
         ("sensor_kwargs", "expectation"),
         [
             pytest.param(
-                {"failed_states": [State.FAILED], "soft_fail": True},
+                {"failed_states": [TaskInstanceState.FAILED], "soft_fail": True},
                 pytest.raises(AirflowSkipException),
                 id="failed-soft-fail",
             ),
             pytest.param(
-                {"skipped_states": [State.SKIPPED]}, pytest.raises(AirflowSkipException), id="skipped"
+                {"skipped_states": [TaskInstanceState.SKIPPED]},
+                pytest.raises(AirflowSkipException),
+                id="skipped",
             ),
             pytest.param({}, contextlib.nullcontext(), id="success"),
         ],
@@ -1653,7 +1663,9 @@ class TestExternalTaskSensorV3:
             **sensor_kwargs,
         )
         ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "xcom_push"])
-        state = sensor_kwargs.get("failed_states", sensor_kwargs.get("skipped_states", [State.SUCCESS]))[0]
+        state = sensor_kwargs.get(
+            "failed_states", sensor_kwargs.get("skipped_states", [TaskInstanceState.SUCCESS])
+        )[0]
         ti.get_task_states.return_value = {"run_id": {EXTERNAL_TASK_ID: state}}
         ti.xcom_push.side_effect = RuntimeError("Execution API unavailable")
 
@@ -1757,8 +1769,8 @@ class TestExternalTaskSensorV3:
             task_id=TASK_ID,
             external_dag_id=EXTERNAL_DAG_ID,
             external_task_group_id="group",
-            failed_states=[State.FAILED],
-            skipped_states=[State.SKIPPED],
+            failed_states=[TaskInstanceState.FAILED],
+            skipped_states=[TaskInstanceState.SKIPPED],
         )
         ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "xcom_push"])
         ti.get_task_states.return_value = {"run_id": task_states}
@@ -1816,19 +1828,19 @@ class TestExternalTaskSensorV3:
         [
             pytest.param(
                 {"a_0": "success", "a_1": "failed", "b": "running"},
-                {"failed_states": [State.FAILED]},
+                {"failed_states": [TaskInstanceState.FAILED]},
                 pytest.raises(ExternalTaskFailedError),
                 id="one-failed-map-index-fails",
             ),
             pytest.param(
                 {"a": "failed", "b": "success"},
-                {"failed_states": [State.FAILED]},
+                {"failed_states": [TaskInstanceState.FAILED]},
                 pytest.raises(ExternalTaskFailedError),
                 id="one-of-two-tasks-failed",
             ),
             pytest.param(
                 {"a": "skipped", "b": "success"},
-                {"skipped_states": [State.SKIPPED]},
+                {"skipped_states": [TaskInstanceState.SKIPPED]},
                 pytest.raises(AirflowSkipException),
                 id="one-of-two-tasks-skipped",
             ),
@@ -2500,7 +2512,7 @@ def run_tasks(
                 run_after=logical_date,
                 run_type=DagRunType.MANUAL,
                 triggered_by=DagRunTriggeredByType.TEST,
-                state=DagRunState.RUNNING,
+                state=CoreDagRunState.RUNNING,
                 start_date=logical_date,
                 session=session,
             )
@@ -2514,7 +2526,7 @@ def run_tasks(
                 execution_date=logical_date,
                 data_interval=data_interval,
                 run_type=DagRunType.MANUAL,
-                state=DagRunState.RUNNING,
+                state=CoreDagRunState.RUNNING,
                 start_date=logical_date,
                 session=session,
             )
@@ -2529,7 +2541,7 @@ def run_tasks(
             ti.run(session=session)
             session.flush()
             session.merge(ti)
-            assert_ti_state_equal(ti, State.SUCCESS)
+            assert_ti_state_equal(ti, TaskInstanceState.SUCCESS)
 
     return runs, tis
 
@@ -2577,8 +2589,8 @@ def test_external_task_marker_transitive(dag_bag_ext):
     clear_tasks(dag_bag_ext, dag_0, task_a_0)
     ti_a_0 = tis["task_a_0"]
     ti_b_3 = tis["task_b_3"]
-    assert_ti_state_equal(ti_a_0, State.NONE)
-    assert_ti_state_equal(ti_b_3, State.NONE)
+    assert_ti_state_equal(ti_a_0, None)
+    assert_ti_state_equal(ti_b_3, None)
 
 
 @pytest.mark.skipif(AIRFLOW_V_3_0_PLUS, reason="Different test for 3.0+")
@@ -2597,7 +2609,7 @@ def test_external_task_marker_clear_activate(dag_bag_parent_child):
         # Assert that dagruns of all the affected dags are set to SUCCESS before tasks are cleared.
         for dag, execution_date in itertools.product(dag_bag.dags.values(), [day_1, day_2]):
             dagrun = dag.get_dagrun(execution_date=execution_date, session=session)
-            dagrun.set_state(State.SUCCESS)
+            dagrun.set_state(DagRunState.SUCCESS)
         session.flush()
 
         dag_0 = dag_bag.get_dag("parent_dag_0")
@@ -2611,10 +2623,10 @@ def test_external_task_marker_clear_activate(dag_bag_parent_child):
         dagrun_1_1 = dag_bag.get_dag("child_dag_1").get_dagrun(execution_date=day_1, session=session)
         dagrun_1_2 = dag_bag.get_dag("child_dag_1").get_dagrun(execution_date=day_2, session=session)
 
-    assert dagrun_0_1.state == State.QUEUED
-    assert dagrun_0_2.state == State.QUEUED
-    assert dagrun_1_1.state == State.QUEUED
-    assert dagrun_1_2.state == State.SUCCESS
+    assert dagrun_0_1.state == DagRunState.QUEUED
+    assert dagrun_0_2.state == DagRunState.QUEUED
+    assert dagrun_1_1.state == DagRunState.QUEUED
+    assert dagrun_1_2.state == DagRunState.SUCCESS
 
 
 @pytest.mark.skipif(AIRFLOW_V_3_0_PLUS, reason="Different test for 3.0+")
@@ -2637,9 +2649,9 @@ def test_external_task_marker_future(dag_bag_ext):
     ti_a_0_date_0 = tis_date_0["task_a_0"]
     ti_b_3_date_0 = tis_date_0["task_b_3"]
     ti_b_3_date_1 = tis_date_1["task_b_3"]
-    assert_ti_state_equal(ti_a_0_date_0, State.NONE)
-    assert_ti_state_equal(ti_b_3_date_0, State.NONE)
-    assert_ti_state_equal(ti_b_3_date_1, State.NONE)
+    assert_ti_state_equal(ti_a_0_date_0, None)
+    assert_ti_state_equal(ti_b_3_date_0, None)
+    assert_ti_state_equal(ti_b_3_date_1, None)
 
 
 @pytest.mark.skipif(AIRFLOW_V_3_0_PLUS, reason="Different test for 3.0+")
@@ -2960,7 +2972,7 @@ class TestExternalDagLink:
         sensor_dr = dag_maker.create_dagrun(run_type=DagRunType.MANUAL, logical_date=DEFAULT_DATE)
 
         ti = dag_maker.run_ti("wait", sensor_dr)
-        assert ti.state == State.SUCCESS
+        assert ti.state == TaskInstanceState.SUCCESS
 
         url = dag_maker.serialized_dag.get_task("wait").get_extra_links(ti, ExternalDagLink.name)
         assert url.endswith(f"/dags/external_dag/runs/{external_dr.run_id}")
@@ -2985,7 +2997,7 @@ class TestExternalDagLink:
         sensor_dr = dag_maker.create_dagrun(run_type=DagRunType.MANUAL, logical_date=DEFAULT_DATE)
 
         ti = dag_maker.run_ti("wait", sensor_dr)
-        assert ti.state == State.SUCCESS
+        assert ti.state == TaskInstanceState.SUCCESS
 
         url = dag_maker.serialized_dag.get_task("wait").get_extra_links(ti, ExternalDagLink.name)
         assert url.endswith("/dags/external_dag/runs")
@@ -2996,13 +3008,13 @@ class TestExternalDagLink:
             pytest.param(
                 {"failed_states": [DagRunState.FAILED]},
                 pytest.raises(ExternalDagFailedError),
-                State.FAILED,
+                TaskInstanceState.FAILED,
                 id="failed_states",
             ),
             pytest.param(
                 {"skipped_states": [DagRunState.FAILED]},
                 contextlib.nullcontext(),
-                State.SKIPPED,
+                TaskInstanceState.SKIPPED,
                 id="skipped_states",
             ),
         ],

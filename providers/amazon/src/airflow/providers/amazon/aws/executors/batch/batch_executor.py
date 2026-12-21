@@ -69,7 +69,7 @@ from airflow.providers.amazon.aws.executors.batch.utils import (
     BatchJobCollection,
     BatchQueuedJob,
 )
-from airflow.utils.state import State
+from airflow.utils.state import State  # noqa: TID251
 
 CommandType = Sequence[str]
 ExecutorConfigType = dict[str, Any]

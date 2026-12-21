@@ -22,3 +22,4 @@ src = ["..", "../src"]
 [lint.flake8-tidy-imports.extend-banned-api]
 "airflow.models.Variable".msg = "Import Variable from `airflow.providers.common.compat.sdk` (or `airflow.sdk` in providers that require Airflow 3)."
 "airflow.models.variable".msg = "Import Variable from `airflow.providers.common.compat.sdk` (or `airflow.sdk` in providers that require Airflow 3)."
+"airflow.utils.state".msg = "Import DagRunState/TaskInstanceState from `airflow.providers.common.compat.sdk` (or `airflow.sdk` in providers that require Airflow 3)."

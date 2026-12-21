@@ -23,11 +23,10 @@ from unittest.mock import patch
 import pytest
 
 from airflow.models import DagRun, TaskInstance
-from airflow.providers.common.compat.sdk import timezone
+from airflow.providers.common.compat.sdk import DagRunState, TaskInstanceState, timezone
 from airflow.providers.redis.log.redis_task_handler import RedisTaskHandler
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.utils.session import create_session
-from airflow.utils.state import State
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.dag import sync_dag_to_db
@@ -76,7 +75,7 @@ class TestRedisTaskHandler:
                 run_type="scheduled",
             )
 
-        dag_run.set_state(State.RUNNING)
+        dag_run.set_state(DagRunState.RUNNING)
         with create_session() as session:
             session.add(dag_run)
             session.flush()
@@ -104,7 +103,7 @@ class TestRedisTaskHandler:
             ti = TaskInstance(task=task, run_id=dag_run.run_id)
         ti.dag_run = dag_run
         ti.try_number = 1
-        ti.state = State.RUNNING
+        ti.state = TaskInstanceState.RUNNING
 
         yield ti
 

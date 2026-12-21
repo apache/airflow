@@ -35,6 +35,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowSkipException,
     Context,
     TaskDeferred,
+    TaskInstanceState,
     timezone,
 )
 from airflow.providers.common.compat.standard.triggers import TimeDeltaTrigger
@@ -43,7 +44,6 @@ from airflow.providers.microsoft.azure.operators.msgraph import MSGraphAsyncOper
 from airflow.providers.microsoft.azure.sensors.msgraph import MSGraphSensor
 from airflow.providers.microsoft.azure.triggers.msgraph import MSGraphTrigger
 from airflow.triggers.base import TriggerEvent
-from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.file_loading import load_json_from_resources
 from tests_common.test_utils.operators.run_deferrable import execute_operator

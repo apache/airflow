@@ -25,8 +25,7 @@ from airflow.providers.amazon.aws.sensors.base_aws import AwsBaseSensor
 from airflow.providers.amazon.aws.triggers.mwaa import MwaaDagRunCompletedTrigger, MwaaTaskCompletedTrigger
 from airflow.providers.amazon.aws.utils import validate_execute_complete_event
 from airflow.providers.amazon.aws.utils.mixins import aws_template_fields
-from airflow.providers.common.compat.sdk import AirflowException, conf
-from airflow.utils.state import DagRunState, TaskInstanceState
+from airflow.providers.common.compat.sdk import AirflowException, DagRunState, TaskInstanceState, conf
 
 if TYPE_CHECKING:
     from airflow.sdk import Context
@@ -48,9 +47,9 @@ class MwaaDagRunSensor(AwsBaseSensor[MwaaHook]):
         (templated)
     :param external_dag_run_id: The Dag Run ID in the external MWAA environment that you want to wait for (templated)
     :param success_states: Collection of Dag Run states that would make this task marked as successful, default is
-        ``{airflow.utils.state.DagRunState.SUCCESS}`` (templated)
+        ``{airflow.sdk.DagRunState.SUCCESS}`` (templated)
     :param failure_states: Collection of Dag Run states that would make this task marked as failed and raise an
-        AirflowException, default is ``{airflow.utils.state.DagRunState.FAILED}`` (templated)
+        AirflowException, default is ``{airflow.sdk.DagRunState.FAILED}`` (templated)
     :param airflow_version: The Airflow major version the MWAA environment runs.
             This parameter is only used if the local web token method is used to call Airflow API. (templated)
     :param deferrable: If True, the sensor will operate in deferrable mode. This mode requires aiobotocore
@@ -188,9 +187,9 @@ class MwaaTaskSensor(AwsBaseSensor[MwaaHook]):
     :param external_dag_run_id: The Dag Run ID in the external MWAA environment that you want to wait for (templated)
     :param external_task_id: The Task ID in the external MWAA environment that you want to wait for (templated)
     :param success_states: Collection of task instance states that would make this task marked as successful, default is
-        ``{airflow.utils.state.TaskInstanceState.SUCCESS}`` (templated)
+        ``{airflow.sdk.TaskInstanceState.SUCCESS}`` (templated)
     :param failure_states: Collection of task instance states that would make this task marked as failed and raise an
-        AirflowException, default is ``{airflow.utils.state.TaskInstanceState.FAILED}`` (templated)
+        AirflowException, default is ``{airflow.sdk.TaskInstanceState.FAILED}`` (templated)
     :param airflow_version: The Airflow major version the MWAA environment runs.
             This parameter is only used if the local web token method is used to call Airflow API. (templated)
     :param deferrable: If True, the sensor will operate in deferrable mode. This mode requires aiobotocore

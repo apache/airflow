@@ -32,7 +32,14 @@ from msgraph_core import APIVersion
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models.trigger import Trigger
-from airflow.providers.common.compat.sdk import DAG, AirflowException, Context, TaskDeferred, timezone
+from airflow.providers.common.compat.sdk import (
+    DAG,
+    AirflowException,
+    Context,
+    TaskDeferred,
+    TaskInstanceState,
+    timezone,
+)
 from airflow.providers.microsoft.azure.exceptions import (
     MSGraphPageNotInTaskStateStoreError,
     ThrottledRequestError,
@@ -46,7 +53,6 @@ from airflow.providers.microsoft.azure.operators.msgraph import (
 )
 from airflow.providers.microsoft.azure.triggers.msgraph import MSGraphTrigger
 from airflow.triggers.base import TriggerEvent
-from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.file_loading import load_file_from_resources, load_json_from_resources
 from tests_common.test_utils.mock_context import mock_context

@@ -37,6 +37,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowSkipException,
     BaseOperatorLink,
+    DagRunState,
     ResumableJobMixin,
     XCom,
     conf,
@@ -50,7 +51,6 @@ from airflow.providers.standard.version_compat import (
     BaseOperator,
     is_arg_set,
 )
-from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunType
 
 try:

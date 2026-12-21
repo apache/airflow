@@ -42,7 +42,7 @@ def get_additional_test_facet(
         return None
     return {
         "additional_run_facet": MyCustomRunFacet(
-            name=f"test-lineage-namespace-{ti_state}",
+            name=f"test-lineage-namespace-{ti_state.value}",
             cluster=f"TEST_{task_instance.dag_id}.{task_instance.task_id}",
         )
     }

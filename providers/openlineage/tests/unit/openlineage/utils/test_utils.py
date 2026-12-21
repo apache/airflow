@@ -39,7 +39,14 @@ from airflow import DAG
 from airflow.models.dagrun import DagRun
 from airflow.models.taskinstance import TaskInstance, TaskInstanceState
 from airflow.providers.common.compat.assets import Asset, AssetAlias
-from airflow.providers.common.compat.sdk import BaseOperator, TaskGroup, task, task_group, timezone
+from airflow.providers.common.compat.sdk import (
+    BaseOperator,
+    DagRunState,
+    TaskGroup,
+    task,
+    task_group,
+    timezone,
+)
 from airflow.providers.openlineage.conf import namespace
 from airflow.providers.openlineage.plugins.facets import AirflowDagRunFacet, AirflowJobFacet
 from airflow.providers.openlineage.utils.utils import (
@@ -98,7 +105,6 @@ from airflow.timetables.events import EventsTimetable
 from airflow.timetables.trigger import CronTriggerTimetable
 from airflow.utils.edgemodifier import Label
 from airflow.utils.session import create_session
-from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.asserts import assert_queries_count
@@ -2434,7 +2440,7 @@ def test_get_user_provided_run_facets_with_function_definition(mock_custom_facet
         )
     result = get_user_provided_run_facets(sample_ti, TaskInstanceState.RUNNING)
     assert len(result) == 1
-    assert result["additional_run_facet"].name == f"test-lineage-namespace-{TaskInstanceState.RUNNING}"
+    assert result["additional_run_facet"].name == "test-lineage-namespace-running"
     assert result["additional_run_facet"].cluster == "TEST_test-dag.test-task"
 
 
@@ -2497,7 +2503,7 @@ def test_get_user_provided_run_facets_with_multiple_function_definition(mock_cus
         )
     result = get_user_provided_run_facets(sample_ti, TaskInstanceState.RUNNING)
     assert len(result) == 2
-    assert result["additional_run_facet"].name == f"test-lineage-namespace-{TaskInstanceState.RUNNING}"
+    assert result["additional_run_facet"].name == "test-lineage-namespace-running"
     assert result["additional_run_facet"].cluster == "TEST_test-dag.test-task"
     assert result["another_run_facet"] == {"name": "another-lineage-namespace"}
 
@@ -2529,7 +2535,7 @@ def test_get_user_provided_run_facets_with_duplicate_facet_keys(mock_custom_face
         )
     result = get_user_provided_run_facets(sample_ti, TaskInstanceState.RUNNING)
     assert len(result) == 1
-    assert result["additional_run_facet"].name == f"test-lineage-namespace-{TaskInstanceState.RUNNING}"
+    assert result["additional_run_facet"].name == "test-lineage-namespace-running"
     assert result["additional_run_facet"].cluster == "TEST_test-dag.test-task"
 
 

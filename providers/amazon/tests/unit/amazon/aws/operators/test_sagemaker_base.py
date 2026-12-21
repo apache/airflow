@@ -29,8 +29,7 @@ from airflow.providers.amazon.aws.operators.sagemaker import (
     SageMakerBaseOperator,
     SageMakerCreateExperimentOperator,
 )
-from airflow.providers.common.compat.sdk import AirflowException
-from airflow.utils.state import DagRunState
+from airflow.providers.common.compat.sdk import AirflowException, DagRunState
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.compat import timezone

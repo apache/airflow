@@ -26,7 +26,11 @@ import pytest
 import time_machine
 
 from airflow.providers.common.compat.openlineage.facet import SQLJobFacet
-from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, timezone
+from airflow.providers.common.compat.sdk import (
+    AirflowOptionalProviderFeatureException,
+    TaskInstanceState,
+    timezone,
+)
 from airflow.providers.databricks.hooks.databricks import DatabricksHook
 from airflow.providers.databricks.hooks.databricks_sql import DatabricksSqlHook
 from airflow.providers.databricks.utils.openlineage import (
@@ -40,7 +44,6 @@ from airflow.providers.databricks.utils.openlineage import (
     inject_openlineage_properties_into_databricks_job,
 )
 from airflow.providers.openlineage.conf import namespace
-from airflow.utils.state import TaskInstanceState
 
 FROZEN_NOW = timezone.datetime(2025, 1, 1, 12, 0, 0)
 

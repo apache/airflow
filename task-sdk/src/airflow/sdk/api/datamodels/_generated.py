@@ -21,7 +21,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
@@ -119,7 +119,7 @@ class ResultMessage(RootModel[str]):
     root: Annotated[str, Field(max_length=2000, title="Result Message")]
 
 
-class ConnectionTestState(str, Enum):
+class ConnectionTestState(StrEnum):
     """
     All possible states of a connection test.
     """
@@ -276,7 +276,7 @@ class DagRunNoteUpdatePayload(BaseModel):
     note: Annotated[Note | None, Field(title="Note")] = None
 
 
-class DagRunState(str, Enum):
+class DagRunState(StrEnum):
     """
     All possible states that a DagRun can be in.
 
@@ -299,7 +299,7 @@ class DagRunStateResponse(BaseModel):
     state: DagRunState
 
 
-class DagRunType(str, Enum):
+class DagRunType(StrEnum):
     """
     Class with DagRun types.
     """
@@ -442,7 +442,7 @@ class JobRegisterResponse(BaseModel):
     ]
 
 
-class JobState(str, Enum):
+class JobState(StrEnum):
     """
     All possible states that a Job can be in.
     """
@@ -729,7 +729,7 @@ class TaskInstance(BaseModel):
     queue: Annotated[str | None, Field(title="Queue")] = "default"
 
 
-class TaskInstanceState(str, Enum):
+class TaskInstanceState(StrEnum):
     """
     All possible states that a Task Instance can be in.
 
@@ -916,7 +916,7 @@ class BundleInfo(BaseModel):
     version_data: Annotated[dict[str, Any] | None, Field(title="Version Data")] = None
 
 
-class TerminalTIState(str, Enum):
+class TerminalTIState(StrEnum):
     SUCCESS = "success"
     FAILED = "failed"
     SKIPPED = "skipped"
@@ -924,13 +924,13 @@ class TerminalTIState(str, Enum):
     REMOVED = "removed"
 
 
-class WeightRule(str, Enum):
+class WeightRule(StrEnum):
     DOWNSTREAM = "downstream"
     UPSTREAM = "upstream"
     ABSOLUTE = "absolute"
 
 
-class TriggerRule(str, Enum):
+class TriggerRule(StrEnum):
     ALL_SUCCESS = "all_success"
     ALL_FAILED = "all_failed"
     ALL_DONE = "all_done"

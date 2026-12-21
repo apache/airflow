@@ -274,7 +274,7 @@ use-schema-description=true  # Desc becomes class doc comment
 use-standard-collections=true # list[] not List[]
 use-subclass-enum=true # enum, not union of Literals
 use-union-operator=true # annotations, not `Union[]`
-use-specialized-enum=false # (str, Enum), not StrEnum: str() and format() keep returning `Class.MEMBER`
+use-specialized-enum=false # (str, Enum); dev/datamodel_code_formatter.py makes the enums in STR_ENUMS StrEnum
 custom-formatters = ['datamodel_code_formatter']
 
 url = 'http://0.0.0.0:8080/execution/openapi.json'

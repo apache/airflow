@@ -42,9 +42,8 @@ from airflow.providers.cncf.kubernetes.version_compat import (
     AIRFLOW_V_3_0_PLUS,
     AIRFLOW_V_3_3_PLUS,
 )
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, TaskInstanceState
 from airflow.triggers.base import BaseTrigger, TriggerEvent
-from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     from kubernetes.client.models import V1Pod as SyncV1Pod

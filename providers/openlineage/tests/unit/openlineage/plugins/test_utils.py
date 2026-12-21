@@ -47,7 +47,6 @@ from airflow.providers.openlineage.utils.utils import (
     is_operator_disabled,
 )
 from airflow.serialization.enums import DagAttributeTypes, Encoding
-from airflow.utils.state import State
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.compat import (
@@ -137,7 +136,7 @@ def test_get_dagrun_start_end(dag_maker):
     else:
         dagrun_kwargs = {"execution_date": data_interval.start}
     dagrun = dag.create_dagrun(
-        state=State.NONE,
+        state=None,
         run_id=run_id,
         run_type=DagRunType.MANUAL,
         data_interval=data_interval,

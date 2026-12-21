@@ -45,7 +45,7 @@ from airflow.providers.edge3.worker_api.datamodels import WorkerQueuesBody
 from airflow.providers.edge3.worker_api.routes import jobs
 from airflow.providers.edge3.worker_api.routes.jobs import fetch, parse_command, state
 from airflow.utils.session import create_session
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
 

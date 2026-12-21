@@ -40,7 +40,7 @@ from airflow.providers.databricks.version_compat import (
     AIRFLOW_V_3_1_1_PLUS,
 )
 from airflow.utils.log.logging_mixin import LoggingMixin
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
 if TYPE_CHECKING:
     from sqlalchemy.orm.session import Session

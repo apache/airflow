@@ -29,12 +29,12 @@ from kubernetes.client import models as k8s
 from airflow.executors import executor_loader
 from airflow.models.dag import DAG
 from airflow.models.taskinstance import TaskInstance
+from airflow.providers.common.compat.sdk import DagRunState, TaskInstanceState
 from airflow.utils.log.file_task_handler import (
     FileTaskHandler,
 )
 from airflow.utils.log.log_reader import TaskLogReader
 from airflow.utils.log.logging_mixin import set_context
-from airflow.utils.state import State, TaskInstanceState
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.compat import PythonOperator
@@ -138,7 +138,7 @@ class TestFileTaskLogHandler:
         dagrun = dag.create_dagrun(
             run_id="test",
             run_type=DagRunType.MANUAL,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=dag.timetable.infer_manual_data_interval(run_after=DEFAULT_DATE),
             **dagrun_kwargs,
         )

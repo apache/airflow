@@ -25,12 +25,11 @@ from sqlalchemy import delete
 
 from airflow.models.dagrun import DagRun
 from airflow.models.taskinstance import TaskInstance as TI
-from airflow.providers.common.compat.sdk import AirflowException, timezone
+from airflow.providers.common.compat.sdk import AirflowException, DagRunState, TaskInstanceState, timezone
 from airflow.providers.standard.operators.datetime import BranchDateTimeOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.timetables.base import DataInterval
 from airflow.utils.session import create_session
-from airflow.utils.state import State
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_1, AIRFLOW_V_3_0_PLUS
 
@@ -82,7 +81,7 @@ class TestBranchDateTimeOperator:
             run_id="manual__",
             start_date=DEFAULT_DATE,
             logical_date=DEFAULT_DATE,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
         )
 
@@ -136,9 +135,9 @@ class TestBranchDateTimeOperator:
 
             self._assert_task_ids_match_states(
                 {
-                    "datetime_branch": State.SUCCESS,
-                    "branch_1": State.NONE,
-                    "branch_2": State.SKIPPED,
+                    "datetime_branch": TaskInstanceState.SUCCESS,
+                    "branch_1": None,
+                    "branch_2": TaskInstanceState.SKIPPED,
                 }
             )
 
@@ -171,9 +170,9 @@ class TestBranchDateTimeOperator:
 
                 self._assert_task_ids_match_states(
                     {
-                        "datetime_branch": State.SUCCESS,
-                        "branch_1": State.SKIPPED,
-                        "branch_2": State.NONE,
+                        "datetime_branch": TaskInstanceState.SUCCESS,
+                        "branch_1": TaskInstanceState.SKIPPED,
+                        "branch_2": None,
                     }
                 )
 
@@ -196,9 +195,9 @@ class TestBranchDateTimeOperator:
 
             self._assert_task_ids_match_states(
                 {
-                    "datetime_branch": State.SUCCESS,
-                    "branch_1": State.NONE,
-                    "branch_2": State.SKIPPED,
+                    "datetime_branch": TaskInstanceState.SUCCESS,
+                    "branch_1": None,
+                    "branch_2": TaskInstanceState.SKIPPED,
                 }
             )
 
@@ -221,9 +220,9 @@ class TestBranchDateTimeOperator:
 
             self._assert_task_ids_match_states(
                 {
-                    "datetime_branch": State.SUCCESS,
-                    "branch_1": State.NONE,
-                    "branch_2": State.SKIPPED,
+                    "datetime_branch": TaskInstanceState.SUCCESS,
+                    "branch_1": None,
+                    "branch_2": TaskInstanceState.SKIPPED,
                 }
             )
 
@@ -246,9 +245,9 @@ class TestBranchDateTimeOperator:
 
             self._assert_task_ids_match_states(
                 {
-                    "datetime_branch": State.SUCCESS,
-                    "branch_1": State.SKIPPED,
-                    "branch_2": State.NONE,
+                    "datetime_branch": TaskInstanceState.SUCCESS,
+                    "branch_1": TaskInstanceState.SKIPPED,
+                    "branch_2": None,
                 }
             )
 
@@ -271,9 +270,9 @@ class TestBranchDateTimeOperator:
 
             self._assert_task_ids_match_states(
                 {
-                    "datetime_branch": State.SUCCESS,
-                    "branch_1": State.SKIPPED,
-                    "branch_2": State.NONE,
+                    "datetime_branch": TaskInstanceState.SUCCESS,
+                    "branch_1": TaskInstanceState.SKIPPED,
+                    "branch_2": None,
                 }
             )
 
@@ -290,7 +289,7 @@ class TestBranchDateTimeOperator:
             run_id="manual_exec_date__",
             start_date=in_between_date,
             logical_date=in_between_date,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(in_between_date, in_between_date),
         )
 
@@ -308,9 +307,9 @@ class TestBranchDateTimeOperator:
 
             self._assert_task_ids_match_states(
                 {
-                    "datetime_branch": State.SUCCESS,
-                    "branch_1": State.NONE,
-                    "branch_2": State.SKIPPED,
+                    "datetime_branch": TaskInstanceState.SUCCESS,
+                    "branch_1": None,
+                    "branch_2": TaskInstanceState.SKIPPED,
                 }
             )
 
@@ -340,7 +339,7 @@ class TestBranchDateTimeOperator:
         dr = dag_maker.create_dagrun(
             run_id="manual__run_after",
             start_date=DEFAULT_DATE,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             **{"run_after": timezone.datetime(2020, 8, 7)},
         )
         assert branch_op.choose_branch(context={"dag_run": dr}) == "branch_1"

@@ -27,8 +27,7 @@ from hdfs import HdfsError
 
 from airflow.providers.apache.hdfs.hooks.webhdfs import WebHDFSHook
 from airflow.providers.apache.hdfs.log.hdfs_task_handler import HdfsRemoteLogIO, HdfsTaskHandler
-from airflow.providers.common.compat.sdk import timezone
-from airflow.utils.state import TaskInstanceState
+from airflow.providers.common.compat.sdk import TaskInstanceState, timezone
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs

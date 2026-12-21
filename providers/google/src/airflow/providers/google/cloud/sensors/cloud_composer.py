@@ -34,6 +34,8 @@ from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowSkipException,
     BaseSensorOperator,
+    DagRunState,
+    TaskInstanceState,
     conf,
 )
 from airflow.providers.google.cloud.hooks.cloud_composer import CloudComposerHook
@@ -48,7 +50,6 @@ from airflow.providers.standard.exceptions import (
     ExternalTaskFailedError,
     ExternalTaskGroupFailedError,
 )
-from airflow.utils.state import State, TaskInstanceState
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
@@ -466,17 +467,18 @@ class CloudComposerExternalTaskSensor(BaseSensorOperator):
             )
 
         if composer_external_task_ids or composer_external_task_group_id:
-            if not self._total_states <= set(State.task_states):
+            task_states = (None, *TaskInstanceState)
+            if not self._total_states <= set(task_states):
                 raise ValueError(
                     "Valid values for `allowed_states`, `skipped_states` and `failed_states` "
                     "when `composer_external_task_id` or `composer_external_task_ids` or "
-                    f"`composer_external_task_group_id` is not `None`: {State.task_states}"
+                    f"`composer_external_task_group_id` is not `None`: {task_states}"
                 )
-        elif not self._total_states <= set(State.dag_states):
+        elif not self._total_states <= set(DagRunState):
             raise ValueError(
                 "Valid values for `allowed_states`, `skipped_states` and `failed_states` "
                 f"when `composer_external_task_id` and `composer_external_task_group_id` is `None`: "
-                f"{State.dag_states}"
+                f"{tuple(DagRunState)}"
             )
 
         self.composer_external_task_ids = composer_external_task_ids

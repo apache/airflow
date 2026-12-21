@@ -40,7 +40,7 @@ from airflow.providers.amazon.aws.triggers.emr import (
     EmrStepSensorTrigger,
     EmrTerminateJobFlowTrigger,
 )
-from airflow.utils.state import TaskInstanceState
+from airflow.providers.common.compat.sdk import TaskInstanceState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 

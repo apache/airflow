@@ -45,7 +45,7 @@ from airflow.models.taskinstance import TaskInstance, TaskInstanceKey
 from airflow.providers.celery.executors import celery_executor, celery_executor_utils, default_celery
 from airflow.providers.celery.executors.celery_executor import CeleryExecutor
 from airflow.providers.common.compat.sdk import AirflowTaskTimeout, conf
-from airflow.utils.state import State
+from airflow.utils.state import State  # noqa: TID251
 
 from tests_common.test_utils import db
 from tests_common.test_utils.config import conf_vars

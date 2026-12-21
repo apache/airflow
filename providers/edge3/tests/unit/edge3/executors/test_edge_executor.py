@@ -43,7 +43,7 @@ from airflow.providers.edge3.models.edge_worker import EdgeWorkerModel, EdgeWork
 from airflow.providers.edge3.models.types import EXECUTE_CALLBACK_TAG, TEST_CONNECTION_TAG
 from airflow.providers.edge3.worker_api.routes.jobs import state as set_job_state
 from airflow.utils.session import create_session
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.compat import EmptyOperator
@@ -59,7 +59,7 @@ if AIRFLOW_V_3_3_PLUS:
     )
     from airflow.executors.workloads.callback import CallbackDTO
     from airflow.models.connection_test import ConnectionTestState
-    from airflow.utils.state import CallbackState
+    from airflow.utils.state import CallbackState  # noqa: TID251
 
 pytestmark = pytest.mark.db_test
 

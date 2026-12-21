@@ -30,8 +30,7 @@ from jinja2 import StrictUndefined
 from airflow.models import DAG, DagRun, TaskInstance
 from airflow.providers.amazon.aws.operators.emr import EmrAddStepsOperator
 from airflow.providers.amazon.aws.triggers.emr import EmrAddStepsTrigger
-from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
-from airflow.utils.state import DagRunState
+from airflow.providers.common.compat.sdk import AirflowException, DagRunState, TaskDeferred
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.compat import timezone

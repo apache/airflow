@@ -28,8 +28,8 @@ import pytest
 
 from airflow.providers.apache.kafka.hooks.client import KafkaAdminClientHook
 from airflow.providers.apache.kafka.hooks.consume import KafkaConsumerHook
+from airflow.providers.common.compat.sdk import DagRunState
 from airflow.sdk import Connection
-from airflow.utils.state import State
 
 from tests_common.test_utils.integration_setup import (
     serialize_and_get_dags,
@@ -144,7 +144,7 @@ class TestEventProducer:
         run_id = unpause_trigger_dag_and_get_run_id(dag_id=dag_id)
 
         state = wait_for_dag_runs([(dag_id, run_id)], max_wait_time=90)[(dag_id, run_id)]
-        assert state == State.SUCCESS, f"Dag run did not complete successfully. Final state: {state}."
+        assert state == DagRunState.SUCCESS, f"Dag run did not complete successfully. Final state: {state}."
 
         expected_events = [
             "dag_run.running",

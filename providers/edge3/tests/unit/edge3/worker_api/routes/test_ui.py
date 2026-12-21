@@ -24,7 +24,7 @@ from sqlalchemy import delete
 
 from airflow.providers.edge3.models.edge_job import EdgeJobModel
 from airflow.providers.edge3.models.edge_worker import EdgeWorkerModel, EdgeWorkerState
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS
 

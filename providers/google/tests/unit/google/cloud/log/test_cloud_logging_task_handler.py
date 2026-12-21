@@ -36,13 +36,12 @@ from google.logging.type import log_severity_pb2
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models.taskinstance import TaskInstance
-from airflow.providers.common.compat.sdk import timezone
+from airflow.providers.common.compat.sdk import TaskInstanceState, timezone
 from airflow.providers.google.cloud.log.cloud_logging_task_handler import (
     CloudLoggingRemoteLogIO,
     CloudLoggingTaskHandler,
     _task_instance_to_labels,
 )
-from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs

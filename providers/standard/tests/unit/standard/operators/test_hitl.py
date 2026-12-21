@@ -39,7 +39,12 @@ from sqlalchemy import select
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import TaskInstance, Trigger
 from airflow.models.hitl import HITLDetail
-from airflow.providers.common.compat.sdk import AirflowException, DownstreamTasksSkipped, ParamValidationError
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    DownstreamTasksSkipped,
+    ParamValidationError,
+    TaskInstanceState,
+)
 from airflow.providers.standard.exceptions import HITLRejectException, HITLTimeoutError, HITLTriggerEventError
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.hitl import (
@@ -51,7 +56,6 @@ from airflow.providers.standard.operators.hitl import (
 from airflow.sdk import Param, timezone
 from airflow.sdk.definitions.param import ParamsDict
 from airflow.sdk.execution_time.hitl import HITLUser
-from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_3_PLUS

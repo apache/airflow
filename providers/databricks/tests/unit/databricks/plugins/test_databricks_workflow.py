@@ -761,7 +761,7 @@ class TestDatabricksWorkflowPluginAirflow3:
         from airflow.models.serialized_dag import SerializedDagModel
         from airflow.providers.databricks.plugins import databricks_workflow as m
         from airflow.providers.standard.operators.empty import EmptyOperator
-        from airflow.utils.state import TaskInstanceState
+        from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
         with dag_maker("clear_downstream", serialized=True):
             upstream = EmptyOperator(task_id="upstream")

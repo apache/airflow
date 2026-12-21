@@ -25,8 +25,7 @@ from typing import Any
 
 import pytest
 
-from airflow.providers.common.compat.sdk import timezone
-from airflow.utils.state import TaskInstanceState
+from airflow.providers.common.compat.sdk import TaskInstanceState, timezone
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 

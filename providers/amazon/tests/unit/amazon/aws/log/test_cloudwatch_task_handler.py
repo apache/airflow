@@ -49,8 +49,7 @@ from airflow.providers.amazon.aws.log.cloudwatch_task_handler import (
     CloudwatchTaskHandler,
 )
 from airflow.providers.amazon.aws.utils import datetime_to_epoch_utc_ms
-from airflow.providers.common.compat.sdk import timezone
-from airflow.utils.state import State
+from airflow.providers.common.compat.sdk import TaskInstanceState, timezone
 
 from tests_common.test_utils.compat import EmptyOperator
 from tests_common.test_utils.config import conf_vars
@@ -825,10 +824,16 @@ class TestCloudRemoteLogIO:
         ("state", "next_method", "suffixes"),
         [
             pytest.param(None, None, [""], id="no-ti"),
-            pytest.param(State.SUCCESS, None, ["", ".trigger.3.log", ".trigger.4.log"], id="finished"),
-            pytest.param(State.DEFERRED, "resume", ["", ".trigger.3.log", ".trigger.4.log"], id="deferred"),
-            pytest.param(State.RUNNING, "resume", ["", ".trigger.3.log", ".trigger.4.log"], id="resumed"),
-            pytest.param(State.RUNNING, None, [""], id="never-deferred"),
+            pytest.param(
+                TaskInstanceState.SUCCESS, None, ["", ".trigger.3.log", ".trigger.4.log"], id="finished"
+            ),
+            pytest.param(
+                TaskInstanceState.DEFERRED, "resume", ["", ".trigger.3.log", ".trigger.4.log"], id="deferred"
+            ),
+            pytest.param(
+                TaskInstanceState.RUNNING, "resume", ["", ".trigger.3.log", ".trigger.4.log"], id="resumed"
+            ),
+            pytest.param(TaskInstanceState.RUNNING, None, [""], id="never-deferred"),
         ],
     )
     @_spy_list_log_stream_names
@@ -864,7 +869,7 @@ class TestCloudRemoteLogIO:
     def test_stream_reads_the_exact_stream_when_listing_fails(self, mock_list):
         mock_list.side_effect = ClientError({"Error": {"Code": "ThrottlingException"}}, "DescribeLogStreams")
         _put_events("tasks", {"dag_id=a/attempt=1.log": ["w"]})
-        ti = mock.create_autospec(TaskInstance, instance=True, state=State.SUCCESS, end_date=None)
+        ti = mock.create_autospec(TaskInstance, instance=True, state=TaskInstanceState.SUCCESS, end_date=None)
 
         messages, logs = _subject().stream("dag_id=a/attempt=1.log", ti)
 
@@ -875,7 +880,7 @@ class TestCloudRemoteLogIO:
         assert _events(logs) == ["w"]
 
     @staticmethod
-    def _deferred_ti(state=State.DEFERRED, job_id=4, triggerer_job=None):
+    def _deferred_ti(state=TaskInstanceState.DEFERRED, job_id=4, triggerer_job=None):
         return mock.create_autospec(
             TaskInstance,
             instance=True,
@@ -1026,7 +1031,7 @@ class TestCloudRemoteLogIO:
         "second_ti",
         [
             pytest.param({"job_id": 5}, id="trigger-moved"),
-            pytest.param({"state": State.RUNNING}, id="resumed"),
+            pytest.param({"state": TaskInstanceState.RUNNING}, id="resumed"),
         ],
     )
     @_spy_list_log_stream_names
@@ -1489,7 +1494,7 @@ class TestCloudwatchTaskHandler:
             self.ti = TaskInstance(task=task, run_id=dag_run.run_id)
         self.ti.dag_run = dag_run
         self.ti.try_number = 1
-        self.ti.state = State.RUNNING
+        self.ti.state = TaskInstanceState.RUNNING
         session.add(self.ti)
         session.commit()
 
