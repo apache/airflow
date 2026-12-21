@@ -30,7 +30,7 @@ export const DownloadButton = ({ name }: { readonly name: string }) => {
 
   const onClick = async () => {
     // Ensure the graph fits before taking screenshot
-    await fitView({ duration: 0, padding: 0.1 });
+    await fitView({ duration: 0, padding: "4.5%" });
 
     // Method obtained from https://reactflow.dev/examples/misc/download-image
     const container = document.querySelector(".react-flow__viewport");

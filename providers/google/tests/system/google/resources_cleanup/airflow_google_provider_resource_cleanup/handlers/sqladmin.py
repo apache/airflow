@@ -18,13 +18,27 @@
 from __future__ import annotations
 
 from airflow_google_provider_resource_cleanup.handlers._base import BaseDeleteHandler
-from airflow_google_provider_resource_cleanup.helpers import curl, get_resource_path, run_command_async
+from airflow_google_provider_resource_cleanup.helpers import get_resource_path, run_command_async
+
+
+def _extract_instance_params(resource: dict) -> tuple[str, str]:
+    path_parts = get_resource_path(resource).split("/")
+    project_id = path_parts[1]
+    instance = path_parts[-1]
+    return instance, project_id
+
+
+def _extract_backup_run_params(resource: dict) -> tuple[str, str, str]:
+    path_parts = get_resource_path(resource).split("/")
+    project_id = path_parts[1]
+    instance = path_parts[3]
+    backup_run_id = path_parts[-1]
+    return backup_run_id, instance, project_id
 
 
 async def _delete_instance(resource: dict, log_prefix: str):
-    name = get_resource_path(resource)
-    project_id = name.split("/")[1]
-    cmd = f"gcloud sql instances delete {name} --project={project_id} --quiet"
+    instance, project_id = _extract_instance_params(resource)
+    cmd = f"gcloud sql instances delete {instance} --project={project_id} --quiet"
     await run_command_async(cmd, log_prefix)
 
 
@@ -36,9 +50,9 @@ async def _delete_backup(resource: dict, log_prefix: str):
 
 
 async def _delete_backup_run(resource: dict, log_prefix: str):
-    name = get_resource_path(resource)
-    url = f"https://sqladmin.googleapis.com/sql/v1beta4/{name}"
-    await curl(url, log_prefix=log_prefix)
+    backup_run_id, instance, project_id = _extract_backup_run_params(resource)
+    cmd = f"gcloud sql backups delete {backup_run_id} --instance={instance} --project={project_id} --quiet"
+    await run_command_async(cmd, log_prefix)
 
 
 class CloudSQLDeleteHandler(BaseDeleteHandler):

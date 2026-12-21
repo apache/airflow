@@ -113,7 +113,9 @@ export const ClearGroupTaskInstanceDialog = ({ onClose, open, taskInstance }: Pr
     options: {
       enabled: open,
       refetchInterval: (query) =>
-        query.state.data?.task_instances.some((ti: TaskInstanceResponse) => isStatePending(ti.state))
+        query.state.data?.task_instances.some((instance: TaskInstanceResponse) =>
+          isStatePending(instance.state),
+        )
           ? refetchInterval
           : false,
       refetchOnMount: "always",

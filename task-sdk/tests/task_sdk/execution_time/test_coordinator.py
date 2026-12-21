@@ -185,6 +185,27 @@ class TestCoordinatorManager:
         with pytest.raises(InvalidCoordinatorError, match=r"'boom' sets task_handler_bundle_name="):
             CoordinatorManager.from_config()
 
+    def test_from_config_leaves_task_handler_bundle_name_of_reloaded_bundle_list_to_launch(self, sdk_config):
+        sdk_config(
+            coordinators=json.dumps(
+                {
+                    "boom": {
+                        "classpath": f"{_ExplodingCoordinator.__module__}._ExplodingCoordinator",
+                        "kwargs": {"task_handler_bundle_name": "ghost"},
+                    }
+                }
+            ),
+            queue_to_coordinator=json.dumps({"queue-boom": "boom"}),
+        )
+        with conf_vars(
+            {
+                ("dag_processor", "dag_bundle_config_list"): None,
+                ("dag_processor", "dag_bundle_config_list_cmd"): "echo []",
+            }
+        ):
+            manager = CoordinatorManager.from_config()
+        assert manager._queue_to_coordinator == {"queue-boom": "boom"}
+
     def test_from_config_accepts_configured_task_handler_bundle_name(self, sdk_config):
         sdk_config(
             coordinators=json.dumps(
@@ -223,11 +244,9 @@ class TestCoordinatorManager:
         manager = CoordinatorManager.from_config()
         assert set(manager._coordinator_specs) == {"boom"}
 
-    @mock.patch(
-        "airflow.sdk.execution_time.coordinator.DagBundlesManager.is_bundle_configured", autospec=True
-    )
+    @mock.patch("airflow.sdk.execution_time.coordinator._get_bundle_config_source", autospec=True)
     def test_from_config_skips_bundle_lookup_without_task_handler_bundle_name(
-        self, is_bundle_configured, sdk_config
+        self, mock_get_bundle_config_source, sdk_config
     ):
         sdk_config(
             coordinators=json.dumps(
@@ -236,7 +255,7 @@ class TestCoordinatorManager:
             queue_to_coordinator=json.dumps({"queue-a": "alpha"}),
         )
         CoordinatorManager.from_config()
-        is_bundle_configured.assert_not_called()
+        mock_get_bundle_config_source.assert_not_called()
 
     @pytest.mark.parametrize(
         ("coordinator_spec", "expected_match"),

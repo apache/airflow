@@ -21,9 +21,10 @@ import dataclasses
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, create_autospec, patch
 
 import pytest
+import requests
 from jwt import InvalidTokenError
 from keycloak import KeycloakPostError
 
@@ -61,11 +62,6 @@ else:
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
 from airflow.api_fastapi.common.types import MenuItem
 from airflow.exceptions import AirflowProviderDeprecationWarning
-
-try:
-    from airflow.providers.common.compat.sdk import AirflowException
-except ModuleNotFoundError:
-    from airflow.exceptions import AirflowException
 from airflow.providers.keycloak.auth_manager import cache as cache_module
 from airflow.providers.keycloak.auth_manager.constants import (
     CONF_CLIENT_ID_KEY,
@@ -75,6 +71,10 @@ from airflow.providers.keycloak.auth_manager.constants import (
     CONF_SECTION_NAME,
     CONF_SERVER_URL_KEY,
     CONF_TEAM_LEVEL_AUTHORIZATION_KEY,
+)
+from airflow.providers.keycloak.auth_manager.exceptions import (
+    KeycloakAuthorizationRequestError,
+    KeycloakUnexpectedResponseError,
 )
 from airflow.providers.keycloak.auth_manager.keycloak_auth_manager import (
     RESOURCE_ID_ATTRIBUTE_NAME,
@@ -295,6 +295,22 @@ class TestKeycloakAuthManager:
                 # Keycloak JWTs should be included in JWT claims
                 assert result == mock_user
 
+    @pytest.mark.parametrize(
+        "refresh_token",
+        [
+            pytest.param(keycloak_token("someone_else"), id="another-subject"),
+            pytest.param("not-a-jwt", id="unparsable"),
+        ],
+    )
+    def test_attach_keycloak_tokens_rejects_refresh_token_of_another_subject(self, refresh_token):
+        """A refresh token that does not name the session's subject must not attach to it."""
+        user = KeycloakAuthManagerUser(user_id="user_id", name="name", access_token="", refresh_token=None)
+
+        with pytest.raises(InvalidTokenError, match="refresh token does not belong to this Airflow session"):
+            KeycloakAuthManager._attach_keycloak_tokens(user, keycloak_token("user_id"), refresh_token)
+
+        assert user.refresh_token is None
+
     @pytest.mark.asyncio
     async def test_get_user_from_token_rejects_another_subjects_token(self, auth_manager):
         """A Keycloak token naming a different subject must not attach to this session."""
@@ -357,9 +373,10 @@ class TestKeycloakAuthManager:
         CliLoginMethods is None, reason="CLI login discovery is not available in this Airflow"
     )
     @pytest.mark.parametrize(
-        ("authorization_code_enabled", "expected"),
+        ("authorization_code_enabled", "device_code_enabled", "expected"),
         [
             (
+                "False",
                 "False",
                 {
                     "grant_types_supported": ["password", "refresh_token"],
@@ -371,6 +388,7 @@ class TestKeycloakAuthManager:
             ),
             (
                 "True",
+                "False",
                 {
                     "grant_types_supported": ["password", "refresh_token", "authorization_code"],
                     "code_challenge_methods_supported": ["S256"],
@@ -379,10 +397,48 @@ class TestKeycloakAuthManager:
                     "token_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli",
                 },
             ),
+            (
+                "False",
+                "True",
+                {
+                    "grant_types_supported": [
+                        "password",
+                        "refresh_token",
+                        "urn:ietf:params:oauth:grant-type:device_code",
+                    ],
+                    "code_challenge_methods_supported": [],
+                    "authorization_endpoint": None,
+                    "device_authorization_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli/device",
+                    "token_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli",
+                },
+            ),
+            (
+                "True",
+                "True",
+                {
+                    "grant_types_supported": [
+                        "password",
+                        "refresh_token",
+                        "authorization_code",
+                        "urn:ietf:params:oauth:grant-type:device_code",
+                    ],
+                    "code_challenge_methods_supported": ["S256"],
+                    "authorization_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login/cli",
+                    "device_authorization_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli/device",
+                    "token_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli",
+                },
+            ),
         ],
     )
-    def test_get_cli_login_methods(self, auth_manager, authorization_code_enabled, expected):
-        with conf_vars({(CONF_SECTION_NAME, "cli_authorization_code_enabled"): authorization_code_enabled}):
+    def test_get_cli_login_methods(
+        self, auth_manager, authorization_code_enabled, device_code_enabled, expected
+    ):
+        with conf_vars(
+            {
+                (CONF_SECTION_NAME, "cli_authorization_code_enabled"): authorization_code_enabled,
+                (CONF_SECTION_NAME, "cli_device_code_enabled"): device_code_enabled,
+            }
+        ):
             assert dataclasses.asdict(auth_manager.get_cli_login_methods()) == expected
 
     @patch.object(KeycloakAuthManager, "_token_expired")
@@ -612,10 +668,8 @@ class TestKeycloakAuthManager:
                     )
                 )
 
-            with pytest.raises(AirflowException) as e:
+            with pytest.raises(KeycloakUnexpectedResponseError, match="Unexpected error"):
                 getattr(auth_manager, function)(method="GET", user=user)
-
-            assert "Unexpected error" in str(e.value)
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="team_name not supported before Airflow 3.2.0")
     @conf_vars({("core", "multi_team"): "True"})
@@ -673,10 +727,11 @@ class TestKeycloakAuthManager:
                     )
                 )
 
-            with pytest.raises(AirflowException) as e:
+            with pytest.raises(
+                KeycloakAuthorizationRequestError,
+                match="Request not recognized by Keycloak. invalid_scope. Invalid scopes: GET",
+            ):
                 getattr(auth_manager, function)(method="GET", user=user)
-
-            assert "Request not recognized by Keycloak. invalid_scope. Invalid scopes: GET" in str(e.value)
 
     @pytest.mark.parametrize(
         ("method", "access_entity", "details", "permission", "attributes"),
@@ -1017,11 +1072,13 @@ class TestKeycloakAuthManager:
             ("AUDIT_LOGS_ALL", "True", "AdminView#GET"),
             ("IMPORT_ERRORS_ALL", "True", "AdminView#GET"),
             ("REPARSE_ALL", "True", "AdminView#GET"),
-            ("AUDIT_LOGS_ALL", "False", "View#GET"),
+            ("AUDIT_LOGS_ALL", "False", "AdminView#GET"),
+            ("IMPORT_ERRORS_ALL", "False", "AdminView#GET"),
+            ("REPARSE_ALL", "False", "AdminView#GET"),
             ("IMPORT_ERRORS", "True", "View#GET"),
             ("PLUGINS", "True", "View#GET"),
             ("DAG_BUNDLES", "True", "AdminView#GET"),
-            ("DAG_BUNDLES", "False", "View#GET"),
+            ("DAG_BUNDLES", "False", "OpView#GET"),
         ],
     )
     def test_is_authorized_view_resource(
@@ -1047,19 +1104,60 @@ class TestKeycloakAuthManager:
             timeout=5,
         )
 
-    @pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="AccessView.AUDIT_LOGS_ALL not available")
-    @conf_vars({("core", "multi_team"): "True"})
-    def test_is_authorized_view_missing_admin_view_resource(self, auth_manager, user, caplog):
-        resp = Mock()
-        resp.status_code = 400
-        resp.text = '{"error": "invalid_resource", "error_description": "Resource with id [AdminView] does not exist."}'
-        auth_manager.http_session.post = Mock(return_value=resp)
+    @conf_vars({("core", "multi_team"): "False"})
+    def test_is_authorized_view_falls_back_to_admin_view_without_op_view(self, auth_manager, user, caplog):
+        if not hasattr(AccessView, "DAG_BUNDLES"):
+            pytest.skip("AccessView.DAG_BUNDLES is not available in this Airflow version")
+        missing = Mock(spec=requests.Response, status_code=400)
+        missing.text = (
+            '{"error": "invalid_resource", "error_description": "Resource with id [OpView] does not exist."}'
+        )
+        allowed = Mock(spec=requests.Response, status_code=200)
+        auth_manager.http_session.post = create_autospec(
+            requests.Session().post, side_effect=[missing, allowed]
+        )
+
+        assert auth_manager.is_authorized_view(access_view=AccessView.DAG_BUNDLES, user=user) is True
+
+        assert {
+            "event": "Keycloak authorization resource OpView is missing; checking AdminView instead. Re-run "
+            "`airflow keycloak-auth-manager create-all` to create it.",
+            "log_level": "warning",
+        } in caplog
+
+        assert [c.kwargs["data"] for c in auth_manager.http_session.post.call_args_list] == [
+            auth_manager._get_payload("client_id", permission, {RESOURCE_ID_ATTRIBUTE_NAME: "DAG_BUNDLES"})
+            for permission in ["OpView#GET", "AdminView#GET"]
+        ]
+
+    @pytest.mark.parametrize(
+        ("view_name", "multi_team", "resource"),
+        [
+            ("AUDIT_LOGS_ALL", "True", "AdminView"),
+            ("AUDIT_LOGS_ALL", "False", "AdminView"),
+            ("DAG_BUNDLES", "False", "OpView"),
+        ],
+    )
+    def test_is_authorized_view_missing_view_resource(
+        self, view_name, multi_team, resource, auth_manager, user, caplog
+    ):
+        access_view = getattr(AccessView, view_name, None)
+        if access_view is None:
+            pytest.skip(f"AccessView.{view_name} is not available in this Airflow version")
+        resp = Mock(spec=requests.Response, status_code=400)
+        resp.text = f'{{"error": "invalid_resource", "error_description": "Resource with id [{resource}] does not exist."}}'
+        auth_manager.http_session.post = create_autospec(requests.Session().post, return_value=resp)
         caplog.set_level("WARNING", logger="airflow.providers.keycloak.auth_manager.keycloak_auth_manager")
 
-        result = auth_manager.is_authorized_view(access_view=AccessView.AUDIT_LOGS_ALL, user=user)
+        with conf_vars({("core", "multi_team"): multi_team}):
+            result = auth_manager.is_authorized_view(access_view=access_view, user=user)
 
         assert result is False
-        assert "Keycloak authorization resource is missing; denying access" in caplog.text
+        assert {
+            "event": "Keycloak authorization resource is missing; denying access. Re-run "
+            f"`airflow keycloak-auth-manager create-all` to create it. Response: {resp.text}",
+            "log_level": "warning",
+        } in caplog
 
     @pytest.mark.parametrize(
         ("status_code", "expected"),
@@ -1123,10 +1221,12 @@ class TestKeycloakAuthManager:
         assert set(result) == expected
 
     @pytest.mark.parametrize(
-        "status_code",
-        [400, 500],
+        ("status_code", "expected_exception"),
+        [(400, KeycloakAuthorizationRequestError), (500, KeycloakUnexpectedResponseError)],
     )
-    def test_filter_authorized_menu_items_with_failure(self, status_code, auth_manager, user):
+    def test_filter_authorized_menu_items_with_failure(
+        self, status_code, expected_exception, auth_manager, user
+    ):
         resp = Mock()
         resp.status_code = status_code
         resp.text = json.dumps({})
@@ -1134,7 +1234,7 @@ class TestKeycloakAuthManager:
 
         menu_items = [MenuItem.ASSETS, MenuItem.CONNECTIONS]
 
-        with pytest.raises(AirflowException):
+        with pytest.raises(expected_exception):
             auth_manager.filter_authorized_menu_items(menu_items, user=user)
 
         token_url = auth_manager._get_token_url("server_url", "realm")
@@ -1213,6 +1313,19 @@ class TestKeycloakAuthManager:
         )
         assert client == mock_keycloak_openid.return_value
 
+    @patch("airflow.providers.keycloak.auth_manager.keycloak_auth_manager.KeycloakOpenID")
+    def test_get_keycloak_client_with_connection_settings(self, mock_keycloak_openid, auth_manager):
+        auth_manager.get_keycloak_client(timeout=5, max_retries=0)
+
+        mock_keycloak_openid.assert_called_once_with(
+            server_url="server_url",
+            realm_name="realm",
+            client_id="client_id",
+            client_secret_key="client_secret",
+            timeout=5,
+            max_retries=0,
+        )
+
     @pytest.mark.parametrize(
         ("client_id", "permission", "attributes", "expected_claims"),
         [
@@ -1246,6 +1359,7 @@ class TestKeycloakAuthManager:
         assert payload["grant_type"] == "urn:ietf:params:oauth:grant-type:uma-ticket"
         assert payload["audience"] == client_id
         assert payload["permission"] == permission
+        assert payload["response_mode"] == "decision"
 
         if attributes is None:
             # When no attributes, claim_token should not be present

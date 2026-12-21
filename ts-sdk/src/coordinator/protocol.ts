@@ -65,6 +65,9 @@ export type {
   PutVariable,
   DeleteVariable,
   GetXCom,
+  GetXComCount,
+  GetXComSequenceItem,
+  GetXComSequenceSlice,
   SetXCom,
   GetConnection,
   SkipDownstreamTasks,
@@ -113,7 +116,7 @@ export function asMsgFromSupervisor(raw: unknown): MsgFromSupervisor {
     case "StartupDetails":
     case "DagFileParseRequest":
     case "ErrorResponse":
-      return body as unknown as MsgFromSupervisor;
+      return body as MsgFromSupervisor;
     default:
       throw new Error(`Unsupported supervisor message type: ${JSON.stringify(body.type)}`);
   }

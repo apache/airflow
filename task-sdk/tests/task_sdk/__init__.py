@@ -16,12 +16,26 @@
 # under the License.
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import httpx2
 
 from airflow.sdk.api.client import Client
 from airflow.sdk.execution_time.comms import BundleInfo
 
+if TYPE_CHECKING:
+    from pydantic import BaseModel
+
 FAKE_BUNDLE = BundleInfo(name="anything", version="any")
+
+
+def model_spec(model: type[BaseModel]) -> list[str]:
+    """
+    Return the names a mock of ``model`` may have: its fields and its class attributes.
+
+    ``spec=model`` misses the fields, which pydantic keeps off the class.
+    """
+    return [*model.model_fields, *dir(model)]
 
 
 def make_client(transport: httpx2.MockTransport) -> Client:

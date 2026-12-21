@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 from shutil import which
+from typing import Any
 
 from airflow_breeze.global_constants import MIN_GH_VERSION
 from airflow_breeze.utils.console import console_print
@@ -176,6 +177,59 @@ def wait_for_new_workflow_run(workflow_name: str, repo: str, previous_run_id: in
         time.sleep(NEW_RUN_POLL_SECONDS)
 
 
+def wait_for_follow_up_workflow_run(workflow_name: str, repo: str, triggering_run_id: int) -> int:
+    """
+    Wait until the run that ``triggering_run_id`` started through ``workflow_run`` shows up.
+
+    GitHub keeps no link between the two runs that ``gh run list`` can show, so the follow-up
+    workflow names its run after the one that triggered it: its ``run-name`` must end with
+    ``of run ${{ github.event.workflow_run.id }}``.
+
+    :param workflow_name: The workflow that runs on completion of the triggering one.
+    :param repo: The repository in the format 'owner/repo'.
+    :param triggering_run_id: The id of the run whose completion starts the follow-up.
+    """
+    title_suffix = f" of run {triggering_run_id}"
+    command = [
+        "gh",
+        "run",
+        "list",
+        "--workflow",
+        workflow_name,
+        "--repo",
+        repo,
+        "--event",
+        "workflow_run",
+        "--limit",
+        "20",
+        "--json",
+        "databaseId,displayTitle",
+    ]
+    deadline = time.monotonic() + NEW_RUN_TIMEOUT_SECONDS
+    while True:
+        result = run_gh_command(command, capture_output=True)
+        if result.returncode != 0:
+            console_print(
+                f"[yellow]Error listing runs of {workflow_name}: {result.stderr} - retrying.[/yellow]"
+            )
+        else:
+            for run in json.loads(result.stdout.strip() or "[]"):
+                if run.get("displayTitle", "").endswith(title_suffix):
+                    run_id = run["databaseId"]
+                    console_print(
+                        f"[blue]Running workflow {workflow_name} at "
+                        f"https://github.com/{repo}/actions/runs/{run_id}[/blue]",
+                    )
+                    return run_id
+        if time.monotonic() >= deadline:
+            console_print(
+                f"[red]Timed out after {NEW_RUN_TIMEOUT_SECONDS}s waiting for the run of {workflow_name} "
+                f"in {repo} that follows run {triggering_run_id}.[/red]"
+            )
+            sys.exit(1)
+        time.sleep(NEW_RUN_POLL_SECONDS)
+
+
 def get_workflow_run_info(run_id: str, repo: str, fields: str) -> dict:
     """
     Get the workflow information for a specific run ID and return the specified fields.
@@ -244,8 +298,20 @@ def monitor_workflow_run(run_id: str, repo: str):
 
 
 def trigger_workflow_and_monitor(
-    workflow_name: str, repo: str, branch: str = "main", monitor=True, **workflow_fields
+    workflow_name: str,
+    repo: str,
+    branch: str = "main",
+    monitor=True,
+    follow_up_workflow: str | None = None,
+    **workflow_fields,
 ):
+    """
+    Dispatch a workflow and, with ``monitor``, wait until its run has succeeded.
+
+    :param follow_up_workflow: A workflow that the dispatched one starts through ``workflow_run``
+        and whose run is part of the outcome (as the upload of what the dispatched run built). Its run
+        is waited for as well; see ``wait_for_follow_up_workflow_run`` for the run name it needs.
+    """
     make_sure_gh_is_installed()
     previous_run_id = None if get_dry_run() else get_latest_workflow_run_id(workflow_name, repo)
     tigger_workflow(
@@ -275,6 +341,12 @@ def trigger_workflow_and_monitor(
         run_id=str(workflow_run_id),
         repo=repo,
     )
+
+    if follow_up_workflow:
+        follow_up_run_id = wait_for_follow_up_workflow_run(
+            workflow_name=follow_up_workflow, repo=repo, triggering_run_id=workflow_run_id
+        )
+        monitor_workflow_run(run_id=str(follow_up_run_id), repo=repo)
 
 
 def get_staging_only_commits(repo: str) -> list[str]:
@@ -330,9 +402,10 @@ def mirror_hardened_base_images(
     console_print("[blue]Mirroring the latest hardened base images[/blue]")
     # The mirror is shared by every branch, and main mirrors every Python version an active release
     # branch still builds on.
+    workflow_fields: dict[str, Any] = {
+        "trigger-upgrade-check": trigger_upgrade_check,
+        "build-os-deps-images": build_os_deps_images,
+    }
     trigger_workflow_and_monitor(
-        workflow_name=HARDENED_BASE_IMAGES_MIRROR_WORKFLOW,
-        repo=repo,
-        branch="main",
-        **{"trigger-upgrade-check": trigger_upgrade_check, "build-os-deps-images": build_os_deps_images},
+        workflow_name=HARDENED_BASE_IMAGES_MIRROR_WORKFLOW, repo=repo, branch="main", **workflow_fields
     )

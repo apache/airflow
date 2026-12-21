@@ -17,16 +17,16 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 import inspect
 import os
-import shutil
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 import attrs
-from azure.core.exceptions import HttpResponseError
+from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 
 from airflow.providers.common.compat.sdk import conf
 from airflow.providers.microsoft.azure.version_compat import AIRFLOW_V_3_0_PLUS
@@ -103,7 +103,10 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
             log = local_loc.read_text()
             has_uploaded = self.write(log, remote_loc)
             if has_uploaded and self.delete_local_copy:
-                shutil.rmtree(os.path.dirname(local_loc))
+                local_loc.unlink(missing_ok=True)
+                if local_loc.parent != self.base_log_folder:
+                    with contextlib.suppress(OSError):
+                        local_loc.parent.rmdir()
             elif has_uploaded:
                 local_loc.write_text("")
 
@@ -162,7 +165,13 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
         prefix = os.path.join(self.remote_base, relative_path)
         blob_names = []
         try:
-            blob_names = self.hook.get_blobs_list(container_name=self.wasb_container, prefix=prefix)
+            if relative_path.endswith("/"):
+                # Every blob under the directory, such as the rotated/ parts of an asset watcher's log.
+                blob_names = self.hook.get_blobs_list_recursive(
+                    container_name=self.wasb_container, prefix=prefix
+                )
+            else:
+                blob_names = self.hook.get_blobs_list(container_name=self.wasb_container, prefix=prefix)
         except HttpResponseError as e:
             messages.append(f"tried listing blobs with prefix={prefix} and container={self.wasb_container}")
             messages.append(f"could not list blobs {e}")
@@ -229,10 +238,24 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
         :param log: the log to write to the remote_log_location
         :param remote_log_location: the log's location in remote storage
         :param append: if False, any existing log file is overwritten. If True,
-            the new log is appended to any existing logs.
+            the new log is appended to any existing logs; if the existing log cannot be
+            read, nothing is written and ``False`` is returned.
         """
-        if append and self.wasb_log_exists(remote_log_location):
-            old_log = self.wasb_read(remote_log_location)
+        if append:
+            try:
+                old_log = self.hook.read_file(self.wasb_container, remote_log_location)
+            except ResourceNotFoundError:
+                old_log = ""
+            except Exception as e:
+                # Uploading only the new content here would replace the existing blob and lose the
+                # log history already stored in it. Keep the local log and let the next upload retry.
+                self.log.warning(
+                    "Refusing to overwrite remote log %s: could not read existing content (%s). "
+                    "Keeping local logs for later retry.",
+                    remote_log_location,
+                    e,
+                )
+                return False
             if old_log:
                 sep = "" if old_log.endswith("\n") else "\n"
                 log = f"{old_log}{sep}{log}"
