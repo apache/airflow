@@ -458,6 +458,10 @@ class TestPositionMustBeReadable:
         with pytest.raises(ValueError, match="only work on GET requests"):
             next_link_pagination(path="next")(response)
 
+    def test_next_link_without_query_is_followed_on_post(self, requests_mock):
+        response = _post(requests_mock, f"{BASE}/search", {"next": "/search/page/2"})
+        assert next_link_pagination(path="next")(response) == {"endpoint": "/search/page/2"}
+
     def test_non_get_last_page_does_not_raise(self, requests_mock):
         """Nothing loops when there is no next page, so a single-page POST still succeeds."""
         response = _post(requests_mock, f"{BASE}/rows", [1])
@@ -666,7 +670,7 @@ class TestHttpOperatorWithHelpers:
         assert operator.execute({}) == expected_ids
 
     def test_next_link_replaces_operator_data_instead_of_repeating_it(self, requests_mock):
-        """The operator's ``data`` and the link's query must not both be sent (review of #76533)."""
+        """The operator's ``data`` and the link's query must not both be sent."""
 
         def payload(request):
             query = _query(request)

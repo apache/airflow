@@ -30,11 +30,12 @@ so the limit also covers a hand-written callback.
 
 ``HttpHook`` sends ``data`` as query parameters for GET and as a body
 otherwise, so these helpers only work on GET listings. ``HttpOperator``
-defaults to POST: set ``method="GET"``. A callback raises ``ValueError``
-instead of requesting another page when the request was not a GET, or when the
-paging parameter appears more than once in the query string (for example
-because ``endpoint`` already carries it), since in both cases the position read
-from ``response.url`` would never advance.
+defaults to POST: set ``method="GET"``. The one exception is
+:func:`next_link_pagination` when the next link has no query string. A callback
+raises ``ValueError`` instead of requesting another page when the request was
+not a GET, or when the paging parameter appears more than once in the query
+string (for example because ``endpoint`` already carries it), since in both
+cases the position read from ``response.url`` would never advance.
 
 Every ``*_key`` and ``*_path`` argument is a dotted path (``meta.next_cursor``)
 or a sequence of keys (``("meta", "next_cursor")``). A dotted path first looks
@@ -301,6 +302,9 @@ def next_link_pagination(
     parameters that every page needs there, or put the initial query in
     ``endpoint``.
 
+    A next link without a query string is followed whatever the request method,
+    since the path alone names the next page. A link with one needs GET.
+
     The request stays on the connection host, so connection credentials are not
     sent to another host. A next URL whose host differs from ``response.url`` is
     ignored with a warning: a payload must not redirect a credentialed client at
@@ -329,7 +333,6 @@ def next_link_pagination(
         resolved = urljoin(response.url, nxt.strip())
         if resolved == response.url:
             return None
-        _require_advancing_request(response, None)
         target = urlparse(resolved)
         if target.netloc.casefold() != current.netloc.casefold():
             log.warning(
@@ -338,6 +341,8 @@ def next_link_pagination(
                 current.netloc,
             )
             return None
+        if target.query:
+            _require_advancing_request(response, None)
         endpoint = target.path or "/"
         if prefix and (endpoint == prefix or endpoint.startswith(f"{prefix}/")):
             endpoint = endpoint[len(prefix) :] or "/"

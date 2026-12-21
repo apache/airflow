@@ -296,8 +296,9 @@ dots that sits below another key.
 helpers only work on GET listings: set ``method="GET"``, since ``HttpOperator`` defaults to ``POST``. The
 helpers read the position of the page just served from ``response.url``, so instead of requesting the same
 page forever they raise ``ValueError`` when the request was not a GET, or when the paging parameter appears
-more than once in the query string. Pass the first page through ``data``, not in ``endpoint``. A cursor that
-lives only in a POST body, or a next link in the ``Link`` response header
+more than once in the query string. The exception is ``next_link_pagination``: a next link without a query
+string, such as ``/search/page/2``, is followed whatever the method. Pass the first page through ``data``,
+not in ``endpoint``. A cursor that lives only in a POST body, or a next link in the ``Link`` response header
 (`RFC 8288 <https://www.rfc-editor.org/rfc/rfc8288>`__), still needs a custom callback.
 
 .. exampleinclude:: /../../http/tests/system/http/example_http.py
