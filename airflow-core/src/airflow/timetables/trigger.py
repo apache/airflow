@@ -17,10 +17,7 @@
 from __future__ import annotations
 
 import datetime
-import functools
-import math
 import operator
-import time
 from types import NoneType
 from typing import TYPE_CHECKING, Any
 
@@ -81,6 +78,14 @@ class _TriggerTimetable(Timetable):
     def _get_prev(self, current: DateTime) -> DateTime:
         raise NotImplementedError()
 
+    def _get_next_catchup_time(self, last_run: DateTime | None, earliest: DateTime | None) -> DateTime:
+        if last_run is None:
+            return self._calc_first_run() if earliest is None else self._align_to_next(earliest)
+        next_time = self._get_next(last_run)
+        if earliest is not None and next_time < earliest:
+            return self._align_to_next(earliest)
+        return next_time
+
     def next_dagrun_info(
         self,
         *,
@@ -88,12 +93,10 @@ class _TriggerTimetable(Timetable):
         restriction: TimeRestriction,
     ) -> DagRunInfo | None:
         if restriction.catchup:
-            if last_automated_data_interval is not None:
-                next_start_time = self._get_next(last_automated_data_interval.end)
-            elif restriction.earliest is None:
-                next_start_time = self._calc_first_run()
-            else:
-                next_start_time = self._align_to_next(restriction.earliest)
+            next_start_time = self._get_next_catchup_time(
+                last_automated_data_interval.end if last_automated_data_interval else None,
+                restriction.earliest,
+            )
         else:
             start_time_candidates = [self._align_to_prev(coerce_datetime(utcnow()))]
             if last_automated_data_interval is not None:
@@ -312,53 +315,30 @@ class MultipleCronTriggerTimetable(Timetable):
         last_automated_data_interval: DataInterval | None,
         restriction: TimeRestriction,
     ) -> DagRunInfo | None:
-        infos = (
-            timetable.next_dagrun_info(
+        now = None if restriction.catchup else utcnow()
+        latest_due: DagRunInfo | None = None
+        earliest_upcoming: DagRunInfo | None = None
+        for timetable in self._timetables:
+            info = timetable.next_dagrun_info(
                 last_automated_data_interval=last_automated_data_interval,
                 restriction=restriction,
             )
-            for timetable in self._timetables
-        )
-        if restriction.catchup:
-            select_key = self._dagrun_info_sort_key_catchup
-        else:
-            select_key = functools.partial(self._dagrun_info_sort_key_no_catchup, now=time.time())
-        return min(infos, key=select_key)
-
-    @staticmethod
-    def _dagrun_info_sort_key_catchup(info: DagRunInfo | None) -> float:
-        """
-        Sort key for DagRunInfo values when catchup=True.
-
-        This is passed as the sort key to ``min`` in ``next_dagrun_info`` to
-        find the next closest run, ordered by logical date.
-
-        The sort is done by simply returning the logical date converted to a
-        Unix timestamp. If the input is *None* (no next run), *inf* is returned
-        so it's selected last.
-        """
-        if info is None or info.logical_date is None:
-            return math.inf
-        return info.logical_date.timestamp()
-
-    @staticmethod
-    def _dagrun_info_sort_key_no_catchup(info: DagRunInfo | None, *, now: float) -> float:
-        """
-        Sort key for DagRunInfo values when catchup=False.
-
-        When catchup is disabled, we want to ignore as many runs as possible
-        without going over the current time, but if no runs should happen right
-        now, we want to choose the earliest opportunity.
-
-        Combining with the ``min`` sorter in ``next_dagrun_info``, we should
-        order values by ``-logical_date`` if they are earlier than or at current
-        time, but ``+logical_date`` if later.
-        """
-        if info is None or info.logical_date is None:
-            return math.inf
-        if (ts := info.logical_date.timestamp()) <= now:
-            return -ts
-        return ts
+            if info is None:
+                continue
+            # A future trigger's data interval can already have started.
+            if now is not None and info.run_after <= now:
+                if latest_due is None or info.run_after > latest_due.run_after:
+                    latest_due = info
+            elif earliest_upcoming is None:
+                earliest_upcoming = info
+            elif restriction.catchup and info.logical_date == earliest_upcoming.logical_date:
+                # A calendar interval can give two triggers the same logical date. Only one
+                # DagRun can have that date, so advance past both triggers when catching up.
+                if info.run_after > earliest_upcoming.run_after:
+                    earliest_upcoming = info
+            elif info.run_after < earliest_upcoming.run_after:
+                earliest_upcoming = info
+        return latest_due or earliest_upcoming
 
 
 class CronPartitionTimetable(CronTriggerTimetable):
@@ -554,12 +534,9 @@ class CronPartitionTimetable(CronTriggerTimetable):
         # at a time. Backfill iterates partitions directly via timetable.iter_partition_dagrun_infos.
 
         if restriction.catchup:
-            if last_dagrun_info is not None:
-                next_start_time = self._get_next(last_dagrun_info.run_after)
-            elif restriction.earliest is None:
-                next_start_time = self._calc_first_run()
-            else:
-                next_start_time = self._align_to_next(restriction.earliest)
+            next_start_time = self._get_next_catchup_time(
+                last_dagrun_info.run_after if last_dagrun_info else None, restriction.earliest
+            )
         else:
             prev_candidate = self._align_to_prev(coerce_datetime(utcnow()))
             start_time_candidates = [prev_candidate]
