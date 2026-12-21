@@ -436,9 +436,13 @@ def _resolve_bundle_name(dag_run: DagRun, current_bundle_name: str) -> str:
     # bundle: once a version has task instances, a changed bundle name starts a new DagVersion.
     # Unpinned runs follow the Dag's current bundle.
     dag_version = dag_run.created_dag_version
-    if dag_version is not None and dag_version.bundle_name is not None and dag_run.bundle_version is not None:
-        return dag_version.bundle_name
-    return current_bundle_name
+    # A renamed bundle is no longer configured, and its new name can check out the pinned version.
+    # Only Dag processors that own every bundle deactivate a dropped one, so a processor started with
+    # ``--bundle-name`` leaves it active and a run for it still fails.
+    bundle = dag_version.bundle if dag_version is not None and dag_run.bundle_version is not None else None
+    if bundle is None or bundle.active is False:
+        return current_bundle_name
+    return bundle.name
 
 
 def _resolve_ti_callback_bundle_info(

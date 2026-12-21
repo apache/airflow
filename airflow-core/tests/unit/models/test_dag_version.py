@@ -306,6 +306,12 @@ class TestResolveVersionData:
         assert _resolve_version_data(dag_version, bundle_version) == expected
 
 
+def _bundle(*, active):
+    bundle = mock.Mock(spec=DagBundleModel, active=active)
+    bundle.name = "old-bundle"
+    return bundle
+
+
 class TestResolveBundleName:
     """Unit tests for the _resolve_bundle_name helper and its use for task callbacks."""
 
@@ -313,15 +319,52 @@ class TestResolveBundleName:
         ("dag_version", "bundle_version", "expected"),
         [
             pytest.param(
-                mock.Mock(spec=DagVersion, bundle_name="old-bundle"), "abc123", "old-bundle", id="pinned"
+                mock.Mock(
+                    spec=DagVersion,
+                    bundle_name="old-bundle",
+                    bundle=_bundle(active=True),
+                ),
+                "abc123",
+                "old-bundle",
+                id="pinned-active-bundle",
             ),
             pytest.param(
-                mock.Mock(spec=DagVersion, bundle_name="old-bundle"), None, "current-bundle", id="unpinned"
+                mock.Mock(
+                    spec=DagVersion,
+                    bundle_name="old-bundle",
+                    bundle=_bundle(active=None),
+                ),
+                "abc123",
+                "old-bundle",
+                id="pinned-bundle-without-active-flag",
+            ),
+            pytest.param(
+                mock.Mock(
+                    spec=DagVersion,
+                    bundle_name="old-bundle",
+                    bundle=_bundle(active=False),
+                ),
+                "abc123",
+                "current-bundle",
+                id="pinned-inactive-bundle",
+            ),
+            pytest.param(
+                mock.Mock(spec=DagVersion, bundle_name="old-bundle", bundle=None),
+                "abc123",
+                "current-bundle",
+                id="pinned-bundle-without-row",
+            ),
+            pytest.param(
+                mock.Mock(
+                    spec=DagVersion,
+                    bundle_name="old-bundle",
+                    bundle=_bundle(active=True),
+                ),
+                None,
+                "current-bundle",
+                id="unpinned",
             ),
             pytest.param(None, "abc123", "current-bundle", id="missing-dag-version"),
-            pytest.param(
-                mock.Mock(spec=DagVersion, bundle_name=None), "abc123", "current-bundle", id="no-bundle-name"
-            ),
         ],
     )
     def test_resolve_bundle_name(self, dag_version, bundle_version, expected):
@@ -339,7 +382,8 @@ class TestResolveBundleName:
     def test_resolve_ti_callback_bundle_info_name(self, bundle_version, expected):
         ti = mock.Mock(spec=TaskInstance)
         ti.dag_run.bundle_version = bundle_version
-        ti.dag_run.created_dag_version.bundle_name = "run-bundle"
+        ti.dag_run.created_dag_version.bundle.name = "run-bundle"
+        ti.dag_run.created_dag_version.bundle.active = True
         ti.dag_run.created_dag_version.bundle_version = bundle_version
         ti.dag_version.bundle_name = "ti-bundle"
 

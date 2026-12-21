@@ -5553,7 +5553,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             .options(selectinload(TI.dag_model))
             .options(asset_loader)
             .options(alias_loader)
-            .options(joinedload(TI.dag_run).selectinload(DagRun.created_dag_version))
+            .options(
+                joinedload(TI.dag_run).selectinload(DagRun.created_dag_version).joinedload(DagVersion.bundle)
+            )
             .options(selectinload(TI.dag_version))
             .with_hint(TI, "USE INDEX (ti_state)", dialect_name="mysql")
             .join(DM, TI.dag_id == DM.dag_id)
