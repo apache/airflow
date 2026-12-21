@@ -259,11 +259,63 @@ internal class SetupTeardownTest {
     val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
 
     assertEquals(
-      "The edge from task group 'job' to task 'report' leaves from no task: the group holds only setups and " +
-        "teardowns, and no task is upstream of it. Add a task to the group that is not a setup or a teardown, " +
-        "or an upstream to the group, in Dag 'd'",
+      "The edge from task group 'job' to task 'report' leaves from no task: each last task of the group is a " +
+        "teardown that follows only setups, and no task is upstream of the group. Add a task after the setups " +
+        "that is not a teardown, or an upstream to the group, in Dag 'd'",
       error.message,
     )
+  }
+
+  @Test
+  @DisplayName("Should reject an edge out of a group whose task leads only to a setup, with nothing upstream")
+  fun shouldRejectEdgeOutOfGroupWhoseTaskLeadsOnlyToSetup() {
+    val dag = DagDef("d")
+    val job = dag.taskGroup("job")
+    val inspect = job.task<Unit>("inspect", NoopTask::class.java)
+    val create = job.setup<Unit>("create", NoopTask::class.java).after(inspect)
+    job.teardown<Unit>("delete", NoopTask::class.java).after(create)
+    job.before(dag.task<Unit>("report", NoopTask::class.java))
+
+    // inspect is followed by the setup, so the group still has no last task, and Python raises a cycle
+    // error here too.
+    val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
+    assertTrue(error.message!!.startsWith("The edge from task group 'job' to task 'report' leaves from no task"))
+  }
+
+  @Test
+  @DisplayName("Should draw nothing from a group of only a setup and its teardown to teardowns")
+  fun shouldDrawNothingFromGroupOfOnlySetupAndTeardownToTeardowns() {
+    // Python accepts both Dags: a teardown is never a leaf of its root group, so no task comes to depend
+    // on itself.
+    val toTask = DagDef("d")
+    val job = toTask.taskGroup("job")
+    job.teardown<Unit>("delete", NoopTask::class.java).after(job.setup<Unit>("create", NoopTask::class.java))
+    val cleanup = toTask.teardown<Unit>("cleanup", NoopTask::class.java)
+    job.before(cleanup)
+    Bundle().register(toTask)
+    assertEquals(emptySet<String>(), expansion(toTask).upstreamsOf(cleanup.def))
+
+    val toGroup = DagDef("e")
+    val first = toGroup.taskGroup("job")
+    first.teardown<Unit>("delete", NoopTask::class.java).after(first.setup<Unit>("create", NoopTask::class.java))
+    val after = toGroup.taskGroup("after")
+    val cleanupInGroup = after.teardown<Unit>("cleanup", NoopTask::class.java)
+    first.before(after)
+    Bundle().register(toGroup)
+    assertEquals(emptySet<String>(), expansion(toGroup).upstreamsOf(cleanupInGroup.def))
+  }
+
+  @Test
+  @DisplayName("Should report a cycle in a group of plain tasks as a cycle")
+  fun shouldReportCycleInGroupOfPlainTasksAsCycle() {
+    val dag = DagDef("d")
+    val group = dag.taskGroup("g")
+    val a = group.task<Unit>("a", NoopTask::class.java)
+    a.after(group.task<Unit>("b", NoopTask::class.java).after(a))
+    group.before(dag.task<Unit>("report", NoopTask::class.java))
+
+    val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
+    assertTrue(error.message!!.contains("contain a cycle"), error.message)
   }
 
   @Test
