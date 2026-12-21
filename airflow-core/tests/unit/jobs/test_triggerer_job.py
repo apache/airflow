@@ -4658,6 +4658,56 @@ class TestTriggerRunner:
             "name": "mock_name",
         } in cap_structlog
 
+    @pytest.mark.parametrize(
+        ("cancel_msg", "expected_entry"),
+        [
+            pytest.param(
+                _USER_ACTION_CANCEL_MSG,
+                {"event": "Trigger cancelled due to timeout", "log_level": "error"},
+                id="user_action_after_timeout",
+            ),
+            pytest.param(
+                _REASSIGNED_CANCEL_MSG,
+                {
+                    "event": "Trigger reassigned to another triggerer, dropping it without on_kill",
+                    "log_level": "info",
+                    "name": "mock_name",
+                },
+                id="reassigned_after_timeout",
+            ),
+        ],
+    )
+    def test_run_trigger_cancel_after_timeout(
+        self, session, cap_structlog, cancel_msg, expected_entry
+    ) -> None:
+        """Reassignment stays a drop after timeout_after; _USER_ACTION_CANCEL_MSG hits timeout without on_kill()."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError(cancel_msg)
+        mock_trigger.task_instance = MagicMock(spec=TaskInstance)
+        mock_trigger.task_instance.map_index = -1
+        mock_trigger.on_kill = AsyncMock(spec=BaseTrigger.on_kill)
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(
+                trigger_runner.run_trigger(
+                    1, mock_trigger, timeout_after=timezone.utcnow() - datetime.timedelta(hours=1)
+                )
+            )
+
+        mock_trigger.on_kill.assert_not_called()
+        assert expected_entry in cap_structlog
+        if cancel_msg == _REASSIGNED_CANCEL_MSG:
+            assert all(entry.get("event") != "Trigger cancelled due to timeout" for entry in cap_structlog)
+        else:
+            assert all(
+                entry.get("event") != "Trigger cancelled by user action, invoking on_kill"
+                for entry in cap_structlog
+            )
+
     @pytest.mark.asyncio
     async def test_cancel_triggers_uses_distinct_messages_for_user_action_and_reassignment(self) -> None:
         trigger_runner = TriggerRunner()
