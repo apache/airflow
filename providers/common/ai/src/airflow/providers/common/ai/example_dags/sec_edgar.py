@@ -15,13 +15,14 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-SEC EDGAR as a source of documents, for any spec with a ``source.sec_edgar`` section.
+SEC EDGAR as a source of documents: which filings to fetch, and how EDGAR's fields fill their metadata.
 
-Nothing here is specific to one form type: the spec says which forms to fetch, how EDGAR's fields
-fill its metadata, and what each filing must contain. Each filing is saved as a file for
-``DocumentLoaderOperator`` to parse, and its documents are checked against the spec afterwards.
-The 10-K examples import this module, which has no Dag, and pass it the ``User-Agent`` for SEC's
-requests: SEC requires a contact name and email on every EDGAR request.
+Nothing here is specific to one form type: an :class:`EdgarSource` says which forms to fetch and
+how EDGAR's fields fill each filing's metadata, and :data:`FORM_10K` is the one the 10-K examples
+use. Each filing is saved as a file for ``DocumentLoaderOperator`` to parse, and its documents are
+checked against a document spec afterwards, which describes the document, not where it comes
+from. The 10-K examples import this module, which has no Dag, and pass it the ``User-Agent`` for
+SEC's requests: SEC requires a contact name and email on every EDGAR request.
 """
 
 from __future__ import annotations
@@ -31,14 +32,36 @@ import logging
 import urllib.request
 import uuid
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any
+from typing import Any
+
+from pydantic import BaseModel
 
 from airflow.providers.common.compat.sdk import AirflowFailException, ObjectStoragePath
 
-if TYPE_CHECKING:
-    from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec, EdgarSource, SpecCheck
-
 log = logging.getLogger(__name__)
+
+
+class EdgarSource(BaseModel, extra="forbid", frozen=True):
+    """Which SEC EDGAR filings to fetch, and how EDGAR's fields fill each filing's metadata."""
+
+    # Form types to fetch, such as "10-K"; a company's latest filings of any of them are taken.
+    forms: list[str]
+    # Metadata key: field in EDGAR's list of a company's filings, such as "reportDate".
+    metadata: dict[str, str] = {}
+
+
+# The 10-K examples' source: each company's latest 10-Ks, with the fields the 10-K spec asks for.
+# Every filing also gets its company's CIK, ticker and name, and ``fiscal_year_end``, the month and
+# day the company's fiscal year ends, such as "0927".
+FORM_10K = EdgarSource(
+    forms=["10-K"],
+    metadata={
+        "form_type": "form",
+        "fiscal_period_end": "reportDate",
+        "filing_date": "filingDate",
+        "accession_number": "accessionNumber",
+    },
+)
 
 
 def _edgar_get_json(url: str, user_agent: str) -> Any:
@@ -123,39 +146,35 @@ def _find_filings(cik: int, source: EdgarSource, user_agent: str, count: int) ->
     return filings
 
 
-def download_filing(ticker: str, folder: str, spec: DocumentSpec, user_agent: str) -> dict[str, Any]:
+def download_filing(ticker: str, folder: str, source: EdgarSource, user_agent: str) -> dict[str, Any]:
     """
-    Save a company's latest filing of the forms ``spec`` names under ``folder``, unless it is there.
+    Save a company's latest filing of the forms ``source`` names under ``folder``, unless it is there.
 
     Each filing has a path of its own, ``<cik>/<accession number>/<document>``, so a filing saved by
     an earlier run is not downloaded again. ``user_agent`` is sent with every request to SEC, and
     must give a name and contact email. Returns the loader's arguments for the filing: the file,
-    and the metadata the spec's source maps from EDGAR's fields.
+    and the metadata ``source`` maps from EDGAR's fields.
     """
-    return download_recent_filings(ticker, folder, spec, user_agent, count=1)[0]
+    return download_recent_filings(ticker, folder, source, user_agent, count=1)[0]
 
 
 def download_recent_filings(
-    ticker: str, folder: str, spec: DocumentSpec, user_agent: str, count: int
+    ticker: str, folder: str, source: EdgarSource, user_agent: str, count: int
 ) -> list[dict[str, Any]]:
     """
-    Save a company's latest ``count`` filings of the forms ``spec`` names, newest first.
+    Save a company's latest ``count`` filings of the forms ``source`` names, newest first.
 
     Like :func:`download_filing`, for each of the filings: each is saved under its own path,
     once, and the loader's arguments are returned for each. A company with fewer such filings gets
     the ones it has, and a warning in the log.
     """
-    if spec.source is None or spec.source.sec_edgar is None:
-        # A setting to fix, which a retry would read the same way.
-        raise AirflowFailException(
-            f"The {spec.document_type} spec has no source.sec_edgar section to fetch from"
-        )
     if count < 1:
+        # A setting to fix, which a retry would read the same way.
         raise AirflowFailException(f"count must be at least 1, got {count}")
     cik, company_name = _resolve_ticker(ticker, user_agent)
     return [
         _save_filing(cik, ticker, company_name, filing, folder, user_agent)
-        for filing in _find_filings(cik, spec.source.sec_edgar, user_agent, count)
+        for filing in _find_filings(cik, source, user_agent, count)
     ]
 
 
@@ -181,26 +200,3 @@ def _save_filing(
             **filing["metadata"],
         },
     }
-
-
-def check_filing(documents: list[dict], spec: DocumentSpec) -> SpecCheck:
-    """
-    Check a loaded filing against ``spec``, and cut it into the items the spec requires.
-
-    Returns the spec check: one labeled document per item in ``passed``, or, when the filing
-    breaks the spec, nothing passed and the reasons in ``held_back``. Embedding a filing whose
-    items cannot be found would index its cover pages and boilerplate instead.
-    """
-    report = spec.check(documents, by_section=True)
-    if report.held_back:
-        # Any of these may be what is missing, which is a reason to hold the filing back.
-        metadata = documents[0]["metadata"]
-        ticker = metadata.get("ticker")
-        log.warning(
-            "Held back %s %s (%s): %s",
-            f"{ticker}'s" if ticker else "a",
-            metadata.get("form_type", "filing"),
-            metadata.get("file_name"),
-            "; ".join(reason for reasons in report.held_back.values() for reason in reasons),
-        )
-    return report
