@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import ssl
 import sys
 import uuid
@@ -52,6 +53,7 @@ from airflow.sdk.api.datamodels._generated import (
     AssetResponse,
     AssetStateStorePutBody,
     AssetStateStoreResponse,
+    CallbackRunPayload,
     CallbackTerminalState,
     CallbackTerminalStatePayload,
     ConnectionResponse,
@@ -1316,13 +1318,18 @@ class CallbackOperations:
     def __init__(self, client: Client):
         self.client = client
 
-    def run(self, callback_id: uuid.UUID) -> None:
+    def run(self, callback_id: uuid.UUID) -> int | None:
         """
         Exchange the single-use callback token for an execution token.
 
-        The server uses up the token on the first request it handles, and a retry after that gets a 409.
-        So give a slow server longer to answer, and keep retrying for longer while it is down.
+        Retries resend the same attempt ID, so the server accepts a retry whose first response was lost,
+        but not a second delivery of the callback. An older server uses up the token on the first request
+        it handles, and a retry after that gets a 409. So give a slow server longer to answer, and keep
+        retrying for longer while it is down.
+
+        :return: The worker heartbeat timeout in seconds if the server enabled heartbeats, else ``None``.
         """
+        body = CallbackRunPayload(hostname=get_hostname(), pid=os.getpid(), attempt_id=uuid.uuid4())
         reached_server = False
 
         def before_sleep(retry_state) -> None:
@@ -1340,11 +1347,13 @@ class CallbackOperations:
             reraise=True,
         )
         try:
-            retrying(
+            response = retrying(
                 self.client.request,
                 "PATCH",
                 f"callbacks/{callback_id}/run",
                 retry=False,
+                content=body.model_dump_json(),
+                headers={"content-type": "application/json", "Prefer": "callback-heartbeat"},
                 timeout=httpx2.Timeout(API_TIMEOUT, read=API_CALLBACK_RUN_READ_TIMEOUT),
             )
         except httpx2.HTTPStatusError as e:
@@ -1355,6 +1364,14 @@ class CallbackOperations:
                     attempts=retrying.statistics["attempt_number"],
                 )
             raise
+        timeout = response.headers.get("Airflow-Callback-Heartbeat-Timeout")
+        return int(timeout) if timeout is not None else None
+
+    def heartbeat(self, callback_id: uuid.UUID, *, timeout: float) -> None:
+        """Renew the worker lease. The supervision loop retries transient errors."""
+        self.client.request(
+            "PUT", f"callbacks/{callback_id}/heartbeat", retry=False, timeout=min(timeout, API_TIMEOUT)
+        )
 
     def finish(self, callback_id: uuid.UUID, state: CallbackTerminalState, output: str | None = None) -> None:
         """Report the terminal state of a callback to the API server."""

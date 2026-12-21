@@ -23,6 +23,7 @@ import os
 import signal
 import sys
 import time
+from http import HTTPStatus
 from importlib import import_module
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -39,6 +40,7 @@ from airflow.sdk._shared.module_loading import (
     accepts_keyword_args,
     get_unique_dag_module_name,
 )
+from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import CallbackTerminalState
 from airflow.sdk.bases.notifier import BaseNotifier
 from airflow.sdk.exceptions import ErrorType
@@ -296,6 +298,45 @@ def _parse_callback_dag(
     return dag
 
 
+@attrs.define
+class _CallbackHeartbeat:
+    """Keep a running callback's worker lease alive, so the scheduler can tell a lost worker apart."""
+
+    timeout: int
+    last_success: float
+    last_attempt: float
+
+    def renew_if_due(self, client: Client, callback_id: UUID) -> float:
+        """Renew if needed and return how long the supervisor can wait for the next attempt."""
+        interval = min(max(1, MIN_HEARTBEAT_INTERVAL), self.timeout / 3)
+        now = time.monotonic()
+        if (remaining := self.last_attempt + interval - now) > 0:
+            return remaining
+
+        timeout = self.last_success + self.timeout - now
+        if timeout <= 0:
+            raise TimeoutError("Lost the callback worker heartbeat")
+        try:
+            client.callbacks.heartbeat(callback_id, timeout=timeout)
+        except Exception as e:
+            # The callback was settled or is no longer this worker's to run: retrying cannot help.
+            if isinstance(e, ServerResponseError) and e.response.status_code in (
+                HTTPStatus.UNAUTHORIZED,
+                HTTPStatus.FORBIDDEN,
+                HTTPStatus.NOT_FOUND,
+                HTTPStatus.CONFLICT,
+                HTTPStatus.GONE,
+            ):
+                raise
+            if time.monotonic() - self.last_success >= self.timeout:
+                raise TimeoutError("Lost the callback worker heartbeat") from e
+            log.warning("Failed to heartbeat callback", callback_id=callback_id, exc_info=True)
+        else:
+            self.last_success = now
+        self.last_attempt = now
+        return max(0.0, now + interval - time.monotonic())
+
+
 @attrs.define(kw_only=True)
 class CallbackSubprocess(WatchedSubprocess):
     """
@@ -311,6 +352,8 @@ class CallbackSubprocess(WatchedSubprocess):
     """
 
     client: Client  # The HTTP client to use for communication with the API server.
+    heartbeat: _CallbackHeartbeat | None = None
+    """Renews the worker lease while the callback runs, when the API server enabled heartbeats."""
 
     decoder: ClassVar[TypeAdapter[CallbackToSupervisor]] = TypeAdapter(CallbackToSupervisor)
 
@@ -423,8 +466,8 @@ class CallbackSubprocess(WatchedSubprocess):
         """
         Wait for the callback subprocess to complete.
 
-        Mirrors the structure of ActivitySubprocess.wait() but without heartbeating
-        or task API state management.
+        Mirrors the structure of ActivitySubprocess.wait() but without task API state management.
+        The caller uploads the logs once it has reported the outcome.
         """
         if self._exit_code is not None:
             return self._exit_code
@@ -435,9 +478,6 @@ class CallbackSubprocess(WatchedSubprocess):
             self.selector.close()
 
         self._exit_code = self._exit_code if self._exit_code is not None else 1
-
-        self._upload_logs()
-
         return self._exit_code
 
     def _get_callback_execution_timeout(self) -> int:
@@ -462,8 +502,9 @@ class CallbackSubprocess(WatchedSubprocess):
         """
         Monitor the subprocess until it exits.
 
-        A simplified version of ActivitySubprocess._monitor_subprocess() without heartbeating
-        or timeout handling, just process output monitoring and stuck-socket cleanup.
+        A simplified version of ActivitySubprocess._monitor_subprocess(): process output monitoring,
+        stuck-socket cleanup, and the worker heartbeat when the API server enabled it. If the
+        heartbeat is lost, the subprocess is killed, since the scheduler fails the callback.
 
         If ``[callbacks] callback_execution_timeout`` is set to a positive value, the subprocess
         is killed after that many seconds.
@@ -472,7 +513,15 @@ class CallbackSubprocess(WatchedSubprocess):
         start_monotonic = time.monotonic()
 
         while self._exit_code is None or self._open_sockets:
-            self._service_subprocess(max_wait_time=MIN_HEARTBEAT_INTERVAL)
+            max_wait_time: float = MIN_HEARTBEAT_INTERVAL
+            if self.heartbeat is not None:
+                try:
+                    max_wait_time = min(max_wait_time, self.heartbeat.renew_if_due(self.client, self.id))
+                except Exception:
+                    if self._exit_code is None:
+                        self.kill(signal.SIGTERM, escalation_delay=5.0, force=True)
+                    raise
+            self._service_subprocess(max_wait_time=max_wait_time)
 
             # Enforce execution timeout if configured.
             if timeout > 0 and self._exit_code is None:
@@ -610,10 +659,16 @@ def supervise_callback(
         # A failure here leaves the row QUEUED; the scheduler's executor-event fallback in
         # _process_executor_events is what marks it failed, so finish() is deliberately not
         # reached on this path.
-        client.callbacks.run(UUID(id))
+        heartbeat_timeout = client.callbacks.run(UUID(id))
+        heartbeat = (
+            _CallbackHeartbeat(heartbeat_timeout, last_success=time.monotonic(), last_attempt=start)
+            if heartbeat_timeout
+            else None
+        )
 
         terminal_state = CallbackTerminalState.FAILED
         terminal_output: str | None = None
+        process: CallbackSubprocess | None = None
 
         try:
             process = CallbackSubprocess.start(
@@ -631,6 +686,7 @@ def supervise_callback(
                 client=client,
                 logger=logger,
                 subprocess_logs_to_stdout=True,
+                heartbeat=heartbeat,
             )
 
             exit_code = process.wait()
@@ -654,6 +710,10 @@ def supervise_callback(
                 client.callbacks.finish(UUID(id), state=terminal_state, output=terminal_output)
             except Exception:
                 log.exception("Failed to report final callback state", workload_id=id)
+            # Reported first: no heartbeat is sent meanwhile, so a slow upload could otherwise
+            # outlast the heartbeat timeout and have the scheduler fail a callback that succeeded.
+            if process is not None:
+                process._upload_logs()
 
             if log_path and log_file_descriptor:
                 log_file_descriptor.close()

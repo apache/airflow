@@ -19,18 +19,21 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
 import signal
 import socket
 import sys
+import time
 import types
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 from operator import attrgetter
 from typing import Any
+from unittest import mock
 from unittest.mock import ANY, Mock, patch
 
 import httpx2
@@ -41,12 +44,13 @@ from task_sdk import make_client
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.sdk import DAG, BaseNotifier, CallbackMeta, CallbackSource, DeadlineContext, Param, timezone
 from airflow.sdk._shared.module_loading import get_unique_dag_module_name
-from airflow.sdk.api.client import API_TIMEOUT, CallbackOperations, Client
+from airflow.sdk.api.client import API_TIMEOUT, CallbackOperations, Client, ServerResponseError
 from airflow.sdk.api.datamodels._generated import CallbackTerminalState, DagRunState, DagRunType, XComResponse
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.callback_supervisor import (
     CallbackSubprocess,
     Path,
+    _CallbackHeartbeat,
     _parse_callback_dag,
     execute_callback,
     supervise_callback,
@@ -503,18 +507,6 @@ class TestUploadLogs:
         read_end.close()
         write_end.close()
 
-    def test_wait_calls_upload_logs_after_subprocess_completes(self, callback_subprocess, mocker):
-        """wait() should call _upload_logs() after the subprocess finishes."""
-        mock_upload = mocker.patch(
-            "airflow.sdk.execution_time.callback_supervisor.CallbackSubprocess._upload_logs"
-        )
-        mocker.patch("airflow.sdk.execution_time.callback_supervisor.CallbackSubprocess._monitor_subprocess")
-        mocker.patch.object(callback_subprocess, "selector")
-
-        callback_subprocess.wait()
-
-        mock_upload.assert_called_once()
-
     def test_upload_logs_delegates_to_upload_to_remote(self, callback_subprocess, mocker):
         """_upload_logs calls upload_to_remote with the process logger and no ti."""
         mock_upload = mocker.patch("airflow.sdk.log.upload_to_remote")
@@ -604,6 +596,108 @@ class TestCallbackExecutionTimeout:
         proc._monitor_subprocess()
 
         mock_kill.assert_called_once_with(proc, signal.SIGTERM, escalation_delay=5.0, force=True)
+
+
+class TestCallbackHeartbeat:
+    """A callback whose API server enabled heartbeats renews its worker lease while it runs."""
+
+    @pytest.fixture
+    def callback_subprocess(self, mocker):
+        mocker.patch.object(
+            CallbackSubprocess, "_get_callback_execution_timeout", autospec=True, return_value=0
+        )
+        read_end, write_end = socket.socketpair()
+        proc = CallbackSubprocess(
+            process_log=mocker.MagicMock(),
+            id="12345678-1234-5678-1234-567812345678",
+            pid=12345,
+            stdin=write_end,
+            client=mocker.Mock(),
+            process=mocker.Mock(),
+        )
+        yield proc
+        read_end.close()
+        write_end.close()
+
+    @pytest.mark.parametrize("lost", [False, True])
+    @patch("airflow.sdk.execution_time.callback_supervisor.MIN_HEARTBEAT_INTERVAL", 5)
+    @patch("airflow.sdk.execution_time.callback_supervisor.time.monotonic", autospec=True)
+    @patch.object(CallbackSubprocess, "_service_subprocess", autospec=True)
+    @patch.object(CallbackSubprocess, "kill", autospec=True)
+    def test_renews_through_transient_errors_until_the_worker_is_lost(
+        self, kill, service, monotonic, callback_subprocess, lost
+    ):
+        proc = callback_subprocess
+        proc.heartbeat = _CallbackHeartbeat(timeout=9, last_attempt=0, last_success=0)
+        monotonic.return_value = 0
+        proc.client.callbacks.heartbeat.side_effect = [OSError("unreachable"), None]
+
+        def advance(proc, *, max_wait_time):
+            monotonic.return_value += max_wait_time
+            if proc.client.callbacks.heartbeat.call_count == 2:
+                if lost:
+                    monotonic.return_value += 9
+                else:
+                    proc._exit_code = 0
+
+        service.side_effect = advance
+        if lost:
+            with pytest.raises(TimeoutError, match="Lost the callback worker heartbeat"):
+                proc._monitor_subprocess()
+            kill.assert_called_once_with(proc, signal.SIGTERM, escalation_delay=5.0, force=True)
+        else:
+            proc._monitor_subprocess()
+            kill.assert_not_called()
+        assert proc.client.callbacks.heartbeat.call_count == 2
+        # Each renewal gets only what is left of the lease.
+        assert [call.kwargs["timeout"] for call in proc.client.callbacks.heartbeat.call_args_list] == [6, 3]
+
+    @patch("airflow.sdk.execution_time.callback_supervisor.time.monotonic", autospec=True, return_value=3)
+    @patch.object(CallbackSubprocess, "kill", autospec=True)
+    def test_settled_callback_rejects_renewal_and_stops_the_worker(self, kill, _clock, callback_subprocess):
+        proc = callback_subprocess
+        proc.heartbeat = _CallbackHeartbeat(timeout=9, last_attempt=0, last_success=0)
+        error = ServerResponseError(
+            "Callback is terminal",
+            response=httpx2.Response(409),
+            request=httpx2.Request("PUT", "http://test/heartbeat"),
+        )
+        proc.client.callbacks.heartbeat.side_effect = error
+
+        with pytest.raises(ServerResponseError) as exc:
+            proc._monitor_subprocess()
+
+        assert exc.value is error
+        kill.assert_called_once_with(proc, signal.SIGTERM, escalation_delay=5.0, force=True)
+
+    @patch.object(CallbackSubprocess, "kill", autospec=True)
+    @patch.object(CallbackSubprocess, "_service_subprocess", autospec=True)
+    def test_heartbeat_continues_while_draining_a_successful_child(self, service, kill, callback_subprocess):
+        proc = callback_subprocess
+        now = time.monotonic()
+        proc._exit_code = 0
+        proc._open_sockets[proc.stdin] = "stdout"
+        proc._process_exit_monotonic = now
+        proc.heartbeat = _CallbackHeartbeat(timeout=3, last_success=now, last_attempt=now - 1)
+        service.side_effect = lambda process, **kwargs: process._open_sockets.clear()
+
+        proc._monitor_subprocess()
+
+        proc.client.callbacks.heartbeat.assert_called_once()
+        kill.assert_not_called()
+        assert proc._exit_code == 0
+
+    @patch.object(CallbackSubprocess, "_service_subprocess", autospec=True)
+    def test_waits_no_longer_than_the_next_renewal(self, service, callback_subprocess):
+        proc = callback_subprocess
+        proc.heartbeat = mock.create_autospec(_CallbackHeartbeat, instance=True)
+        proc.heartbeat.renew_if_due.return_value = 0.25
+        service.side_effect = lambda process, **kwargs: setattr(process, "_exit_code", 0)
+
+        proc._monitor_subprocess()
+
+        proc.heartbeat.renew_if_due.assert_called_once_with(proc.client, proc.id)
+        service.assert_called_once_with(proc, max_wait_time=0.25)
 
 
 class TestCallbackSubprocessStart:
@@ -906,6 +1000,8 @@ class TestCallbackSubprocessStart:
 def callback_client():
     client = Mock(spec=Client)
     client.callbacks = Mock(spec=CallbackOperations)
+    # The API server did not enable a heartbeat.
+    client.callbacks.run.return_value = None
     return client
 
 
@@ -980,6 +1076,24 @@ class TestSuperviseCallbackExchangesTokenFirst:
 
         assert exchanges == 1
         mock_start.assert_called_once()
+
+    @pytest.mark.parametrize("heartbeat_timeout", [None, 300])
+    @patch("airflow.sdk.execution_time.callback_supervisor.time.monotonic", autospec=True, return_value=50.0)
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
+    @patch.object(CallbackSubprocess, "start", autospec=True)
+    def test_heartbeat_is_kept_only_when_the_server_enabled_it(
+        self, mock_start, _nondumpable, _clock, callback_client, heartbeat_timeout
+    ):
+        callback_client.callbacks.run.return_value = heartbeat_timeout
+        mock_start.return_value.wait.return_value = 0
+
+        self._supervise(callback_client)
+
+        heartbeat = mock_start.call_args.kwargs["heartbeat"]
+        if heartbeat_timeout is None:
+            assert heartbeat is None
+        else:
+            assert heartbeat == _CallbackHeartbeat(300, last_success=50.0, last_attempt=50.0)
 
     @pytest.mark.parametrize("callback_kwargs_encoding", [None, "serde"])
     @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable")
@@ -1077,6 +1191,42 @@ class TestSuperviseCallbackReportsTerminalState:
             state=CallbackTerminalState.FAILED,
             output="Callback supervisor error: ValueError: boom",
         )
+
+    @pytest.mark.parametrize("exit_code", [0, 3])
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
+    @patch.object(CallbackSubprocess, "start", autospec=True)
+    def test_outcome_is_reported_before_the_logs_are_uploaded(
+        self, mock_start, _nondumpable, callback_client, exit_code
+    ):
+        """No heartbeat is sent while logs upload, so a slow upload must not delay the report."""
+        calls: list[str] = []
+        callback_client.callbacks.finish.side_effect = lambda *args, **kwargs: calls.append("report")
+        process = mock_start.return_value
+        process.wait.return_value = exit_code
+        process._upload_logs.side_effect = lambda: calls.append("upload")
+
+        with pytest.raises(RuntimeError) if exit_code else contextlib.nullcontext():
+            self._supervise(callback_client)
+
+        assert calls == ["report", "upload"]
+
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
+    @patch.object(CallbackSubprocess, "start", autospec=True)
+    def test_lost_heartbeat_reports_failed_and_still_uploads_logs(
+        self, mock_start, _nondumpable, callback_client
+    ):
+        process = mock_start.return_value
+        process.wait.side_effect = TimeoutError("Lost the callback worker heartbeat")
+
+        with pytest.raises(TimeoutError, match="Lost the callback worker heartbeat"):
+            self._supervise(callback_client)
+
+        callback_client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID),
+            state=CallbackTerminalState.FAILED,
+            output="Callback supervisor error: TimeoutError: Lost the callback worker heartbeat",
+        )
+        process._upload_logs.assert_called_once_with()
 
     @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable")
     @patch.object(CallbackSubprocess, "start")
