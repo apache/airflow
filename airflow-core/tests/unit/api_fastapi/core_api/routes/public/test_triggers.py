@@ -1265,7 +1265,7 @@ class TestGetTriggerLogs:
             pytest.param("queued", 403, id="task-of-another-dag"),
             pytest.param("callback", 200, id="callback-of-the-dag"),
             pytest.param("failing", 200, id="watcher-of-an-asset-the-dag-is-scheduled-on"),
-            pytest.param("pending", 403, id="watcher-no-dag-is-scheduled-on"),
+            pytest.param("pending", 200, id="watcher-no-dag-is-scheduled-on"),
         ],
     )
     @pytest.mark.usefixtures("log_folder")
@@ -1363,11 +1363,91 @@ class TestGetTriggerLogs:
 
     @conf_vars({("core", "multi_team"): "True"})
     @mock.patch("airflow.models.dag.DagModel.get_dag_id_to_team_name_mapping", autospec=True)
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
     @pytest.mark.usefixtures("log_folder")
-    def test_a_watchers_logs_need_a_dag_in_the_triggers_team(self, team_mapping, test_client, triggers):
-        team_mapping.return_value = {"dag_sensor": "team_x"}
+    def test_a_watchers_logs_need_a_dag_in_the_triggers_team(
+        self, is_authorized_dag, team_mapping, test_client, session, triggers
+    ):
+        """Task log access to a Dag of another team, scheduled on the asset, is not enough."""
+        # dag_queued, of the trigger's team (none), is also scheduled on the asset.
+        session.add(DagScheduleAssetReference(dag_id="dag_queued", asset_id=triggers["failing_asset"].id))
+        session.commit()
+        team_mapping.return_value = {"dag_sensor": "team_x", "dag_queued": None}
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.TASK_LOGS or details.id == "dag_sensor"
+        )
 
         assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 403
+
+    @pytest.mark.parametrize("finished", [False, True], ids=["in-use", "finished"])
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    def test_a_watchers_logs_are_readable_when_no_dag_is_scheduled_on_its_asset(
+        self, _, test_client, session, triggers, finished
+    ):
+        trigger = triggers["failing"]
+        session.execute(delete(DagScheduleAssetReference))
+        if finished:
+            session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+        if finished:
+            Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get(f"/triggers/{trigger.id}/logs", params={"tail_lines": 2})
+
+        assert response.status_code == 200
+        assert self._events(response) == ["failing 3", "failing 4"]
+
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
+    def test_a_watchers_logs_need_only_asset_read_access_when_no_dag_is_scheduled_on_its_asset(
+        self, is_authorized_dag, get_authorized_assets, _, test_client, session, triggers
+    ):
+        session.execute(delete(DagScheduleAssetReference))
+        session.commit()
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.TASK_LOGS
+        )
+        get_authorized_assets.return_value = {triggers["failing_asset"].id}
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 200
+        get_authorized_assets.return_value = set()
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 404
+
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
+    def test_a_watchers_logs_are_hidden_while_a_dag_is_scheduled_on_an_asset_the_caller_cannot_read(
+        self, get_authorized_assets, test_client, session, triggers
+    ):
+        second = _watcher(session, "second", triggers["failing"])
+        session.execute(delete(DagScheduleAssetReference))
+        session.add(DagScheduleAssetReference(dag_id="dag_queued", asset_id=second.id))
+        session.commit()
+        get_authorized_assets.return_value = {triggers["failing_asset"].id}
+
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 403
+
+    @conf_vars({("core", "multi_team"): "True"})
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    @mock.patch("airflow.models.dag.DagModel.get_dag_id_to_team_name_mapping", autospec=True)
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
+    def test_a_watchers_logs_need_only_asset_read_access_when_only_another_teams_dag_is_left(
+        self, is_authorized_dag, team_mapping, _, test_client, session, triggers
+    ):
+        """Another team's Dag scheduled on the asset counts as no Dag left for the trigger's team."""
+        session.add(Team(name="team_x"))
+        session.flush()
+        triggers["failing"].team_name = "team_x"
+        session.commit()
+        team_mapping.return_value = {"dag_sensor": "team_y"}
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.TASK_LOGS
+        )
+
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 200
 
     @mock.patch(f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True)
     @pytest.mark.usefixtures("log_folder")
