@@ -186,7 +186,7 @@ class TestSqsSensor:
         mocked_client.return_value.receive_message.side_effect = mock_receive_message
 
         def mock_delete_message_batch(**kwargs):
-            return {"Successful"}
+            return {"Successful": [{"Id": entry["Id"]} for entry in kwargs["Entries"]], "Failed": []}
 
         mocked_client.return_value.delete_message_batch.side_effect = mock_delete_message_batch
 
@@ -231,7 +231,7 @@ class TestSqsSensor:
         mocked_client.return_value.receive_message.side_effect = mock_receive_message
 
         def mock_delete_message_batch(**kwargs):
-            return {"Successful"}
+            return {"Successful": [{"Id": entry["Id"]} for entry in kwargs["Entries"]], "Failed": []}
 
         mocked_client.return_value.delete_message_batch.side_effect = mock_delete_message_batch
 
@@ -275,7 +275,7 @@ class TestSqsSensor:
         mocked_client.return_value.receive_message.side_effect = mock_receive_message
 
         def mock_delete_message_batch(**kwargs):
-            return {"Successful"}
+            return {"Successful": [{"Id": entry["Id"]} for entry in kwargs["Entries"]], "Failed": []}
 
         mocked_client.return_value.delete_message_batch.side_effect = mock_delete_message_batch
 
@@ -319,7 +319,7 @@ class TestSqsSensor:
         mocked_client.return_value.receive_message.side_effect = mock_receive_message
 
         def mock_delete_message_batch(**kwargs):
-            return {"Successful"}
+            return {"Successful": [{"Id": entry["Id"]} for entry in kwargs["Entries"]], "Failed": []}
 
         mocked_client.return_value.delete_message_batch.side_effect = mock_delete_message_batch
 
@@ -362,7 +362,7 @@ class TestSqsSensor:
         mocked_client.return_value.receive_message.side_effect = mock_receive_message
 
         def mock_delete_message_batch(**kwargs):
-            return {"Successful"}
+            return {"Successful": [{"Id": entry["Id"]} for entry in kwargs["Entries"]], "Failed": []}
 
         mocked_client.return_value.delete_message_batch.side_effect = mock_delete_message_batch
 
@@ -426,6 +426,53 @@ class TestSqsSensor:
 
         mocked_client.delete_message_batch.assert_not_called()
 
+    @mock.patch("airflow.providers.amazon.aws.sensors.sqs.SqsSensor.poll_sqs", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn", spec=["delete_message_batch"])
+    def test_poke_leaves_out_messages_whose_delete_failed(self, mocked_client, poll_sqs, caplog):
+        messages = [{"MessageId": str(i), "ReceiptHandle": f"handle-{i}", "Body": "hello"} for i in range(2)]
+        failed = {"Id": "1", "SenderFault": True, "Code": "ReceiptHandleIsInvalid", "Message": "expired"}
+        poll_sqs.side_effect = [{"Messages": messages}]
+        mocked_client.delete_message_batch.side_effect = [{"Successful": [{"Id": "0"}], "Failed": [failed]}]
+        context = {"ti": mock.MagicMock(spec=["xcom_push"])}
+
+        assert SqsSensor(**self.default_op_kwargs).poke(context=context) is True
+        context["ti"].xcom_push.assert_called_once_with(key="messages", value=[messages[0]])
+        assert "ReceiptHandleIsInvalid" in caplog.text
+
+    @mock.patch("airflow.providers.amazon.aws.sensors.sqs.SqsSensor.poll_sqs", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn", spec=["delete_message_batch"])
+    def test_poke_keeps_deleted_messages_when_a_later_delete_fails(self, mocked_client, poll_sqs, caplog):
+        messages = [{"MessageId": str(i), "ReceiptHandle": f"handle-{i}", "Body": "hello"} for i in range(11)]
+        poll_sqs.side_effect = [{"Messages": messages[:10]}, {"Messages": messages[10:]}]
+        mocked_client.delete_message_batch.side_effect = [
+            {"Successful": [{"Id": str(i)} for i in range(10)], "Failed": []},
+            RuntimeError("throttled"),
+        ]
+        context = {"ti": mock.MagicMock(spec=["xcom_push"])}
+
+        assert SqsSensor(**self.default_op_kwargs, num_batches=2).poke(context=context) is True
+        context["ti"].xcom_push.assert_called_once_with(key="messages", value=messages[:10])
+        assert "throttled" in caplog.text
+
+    @pytest.mark.parametrize(
+        "delete_result",
+        [
+            pytest.param(RuntimeError("throttled"), id="call-raises"),
+            pytest.param(
+                {"Successful": [], "Failed": [{"Id": "0", "SenderFault": True, "Code": "Denied"}]},
+                id="every-entry-fails",
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.amazon.aws.sensors.sqs.SqsSensor.poll_sqs", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn", spec=["delete_message_batch"])
+    def test_poke_raises_when_the_first_delete_fails(self, mocked_client, poll_sqs, delete_result):
+        poll_sqs.side_effect = [{"Messages": [{"MessageId": "0", "ReceiptHandle": "handle-0", "Body": "hi"}]}]
+        mocked_client.delete_message_batch.side_effect = [delete_result]
+
+        with pytest.raises((RuntimeError, AirflowException)):
+            SqsSensor(**self.default_op_kwargs).poke(context={})
+
     def test_sqs_deferrable(self):
         sensor = SqsSensor(**self.default_op_kwargs, deferrable=True)
         with pytest.raises(TaskDeferred):
@@ -442,12 +489,12 @@ class TestSqsSensor:
     @mock.patch("airflow.providers.amazon.aws.sensors.sqs.process_response")
     @mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn")
     def test_fail_poke(self, mocked_client, process_response, poll_sqs):
-        response = "error message"
+        response = {"Successful": [], "Failed": [{"Id": "1", "SenderFault": True, "Code": "Denied"}]}
         messages = [{"MessageId": "1", "ReceiptHandle": "test"}]
         poll_sqs.return_value = response
         process_response.return_value = messages
         mocked_client.delete_message_batch.return_value = response
-        error_message = f"Delete SQS Messages failed {response} for messages"
+        error_message = "Delete SQS Messages failed"
 
         sensor = SqsSensor(**self.default_op_kwargs)
         with pytest.raises(AirflowException, match=error_message):

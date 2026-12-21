@@ -20,6 +20,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from airflow.providers.common.compat.sdk import AirflowException
+
 from tests_common.test_utils.common_msg_queue import (
     collect_queue_param_deprecation_warning,
     mark_common_msg_queue_test,
@@ -132,7 +134,7 @@ class TestSqsTriggers:
             spec=["__call__"], side_effect=[{"Messages": [first]}, {"Messages": [redelivered, second]}]
         )
         mock_client.delete_message_batch = AsyncMock(
-            spec=["__call__"], return_value={"Successful": [{"Id": "1"}]}
+            spec=["__call__"], return_value={"Successful": [{"Id": "1"}, {"Id": "2"}], "Failed": []}
         )
 
         messages = await self.sqs_trigger.poke(client=mock_client)
@@ -150,6 +152,53 @@ class TestSqsTriggers:
                 {"Id": "2", "ReceiptHandle": "handle-2"},
             ],
         )
+
+    def _client_for(self, received, deletes):
+        self.sqs_trigger.num_batches = len(received)
+        self.sqs_trigger.delete_message_on_reception = True
+        self.sqs_trigger.message_filtering = None
+        mock_client = AsyncMock(spec=["receive_message", "delete_message_batch"])
+        mock_client.receive_message = AsyncMock(
+            spec=["__call__"], side_effect=[{"Messages": batch} for batch in received]
+        )
+        mock_client.delete_message_batch = AsyncMock(spec=["__call__"], side_effect=deletes)
+        return mock_client
+
+    @pytest.mark.asyncio
+    async def test_poke_leaves_out_messages_whose_delete_failed(self, caplog):
+        messages = [{"MessageId": str(i), "ReceiptHandle": f"handle-{i}", "Body": "test"} for i in range(2)]
+        failed = {"Id": "1", "SenderFault": True, "Code": "ReceiptHandleIsInvalid", "Message": "expired"}
+        mock_client = self._client_for([messages], [{"Successful": [{"Id": "0"}], "Failed": [failed]}])
+
+        assert await self.sqs_trigger.poke(client=mock_client) == [messages[0]]
+        assert "ReceiptHandleIsInvalid" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_poke_keeps_deleted_messages_when_a_later_delete_fails(self, caplog):
+        messages = [{"MessageId": str(i), "ReceiptHandle": f"handle-{i}", "Body": "test"} for i in range(11)]
+        deleted = {"Successful": [{"Id": str(i)} for i in range(10)], "Failed": []}
+        mock_client = self._client_for([messages[:10], messages[10:]], [deleted, RuntimeError("throttled")])
+
+        assert await self.sqs_trigger.poke(client=mock_client) == messages[:10]
+        assert "throttled" in caplog.text
+
+    @pytest.mark.parametrize(
+        "delete_result",
+        [
+            pytest.param(RuntimeError("throttled"), id="call-raises"),
+            pytest.param(
+                {"Successful": [], "Failed": [{"Id": "0", "SenderFault": True, "Code": "Denied"}]},
+                id="every-entry-fails",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_poke_raises_when_the_first_delete_fails(self, delete_result):
+        messages = [{"MessageId": "0", "ReceiptHandle": "handle-0", "Body": "test"}]
+        mock_client = self._client_for([messages], [delete_result])
+
+        with pytest.raises((RuntimeError, AirflowException)):
+            await self.sqs_trigger.poke(client=mock_client)
 
 
 @mark_common_msg_queue_test

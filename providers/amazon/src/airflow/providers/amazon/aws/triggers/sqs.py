@@ -62,7 +62,8 @@ class SqsSensorTrigger(BaseEventTrigger):
         such as `'foo[*].baz'`. Messages with a Body which does not match are ignored.
     :param delete_message_on_reception: Default to `True`, the messages are deleted from the queue
         as soon as being consumed. Otherwise, the messages remain in the queue after consumption and
-        should be deleted manually.
+        should be deleted manually. A message whose delete fails stays in the queue and is left out, so it
+        is received again later.
     :param waiter_delay: The time in seconds to wait between calls to the SQS API to receive messages.
     """
 
@@ -194,6 +195,8 @@ class SqsSensorTrigger(BaseEventTrigger):
         # Delete only once every batch is received, so a failure in a later batch
         # leaves the earlier ones in the queue instead of losing them.
         if self.delete_message_on_reception:
+            # Only deleted messages go out: one whose delete failed stays in the queue and comes back later.
+            deleted: list[Any] = []
             for start in range(0, len(message_batch), 10):
                 messages = message_batch[start : start + 10]
                 self.log.info("Deleting %d messages from queue '%s'", len(messages), self.sqs_queue)
@@ -202,12 +205,34 @@ class SqsSensorTrigger(BaseEventTrigger):
                     {"Id": message["MessageId"], "ReceiptHandle": message["ReceiptHandle"]}
                     for message in messages
                 ]
-                response = await client.delete_message_batch(QueueUrl=self.sqs_queue, Entries=entries)
+                try:
+                    response = await client.delete_message_batch(QueueUrl=self.sqs_queue, Entries=entries)
+                except Exception:
+                    if not deleted:
+                        raise
+                    self.log.exception(
+                        "Could not delete %d message(s) from queue '%s'; "
+                        "they stay in the queue and are left out",
+                        len(messages),
+                        self.sqs_queue,
+                    )
+                    continue
 
-                if "Successful" not in response:
+                deleted_ids = {entry["Id"] for entry in response.get("Successful", [])}
+                if not deleted_ids and not deleted:
                     raise AirflowException(f"Delete SQS Messages failed {response} for messages {messages}")
+                deleted.extend(message for message in messages if message["MessageId"] in deleted_ids)
+                if failed := response.get("Failed"):
+                    self.log.warning(
+                        "Could not delete %d message(s) from queue '%s'; "
+                        "they stay in the queue and are left out: %s",
+                        len(failed),
+                        self.sqs_queue,
+                        failed,
+                    )
 
-                self.log.debug("Successfully deleted %d messages", len(messages))
+                self.log.debug("Successfully deleted %d messages", len(deleted_ids))
+            message_batch = deleted
 
         if message_batch:
             self.log.info("Completed poke operation: collected %d total message(s)", len(message_batch))

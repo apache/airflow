@@ -71,7 +71,8 @@ class SqsSensor(AwsBaseSensor[SqsHook]):
         such as `'foo[*].baz'`. Messages with a Body which does not match are ignored.
     :param delete_message_on_reception: Default to `True`, the messages are deleted from the queue
         as soon as being consumed. Otherwise, the messages remain in the queue after consumption and
-        should be deleted manually.
+        should be deleted manually. A message whose delete fails stays in the queue and is left out, so it
+        is received again later.
     :param deferrable: If True, the sensor will operate in deferrable mode. This mode requires aiobotocore
         module to be installed.
         (default: False, but can be overridden in config file by setting default_deferrable to True)
@@ -212,6 +213,8 @@ class SqsSensor(AwsBaseSensor[SqsHook]):
         # Delete only once every batch is received, so a failure in a later batch
         # leaves the earlier ones in the queue instead of losing them.
         if self.delete_message_on_reception:
+            # Only deleted messages go out: one whose delete failed stays in the queue and comes back later.
+            deleted: list[Any] = []
             for start in range(0, len(message_batch), 10):
                 messages = message_batch[start : start + 10]
                 self.log.info("Deleting %d messages", len(messages))
@@ -220,10 +223,28 @@ class SqsSensor(AwsBaseSensor[SqsHook]):
                     {"Id": message["MessageId"], "ReceiptHandle": message["ReceiptHandle"]}
                     for message in messages
                 ]
-                response = self.hook.conn.delete_message_batch(QueueUrl=self.sqs_queue, Entries=entries)
+                try:
+                    response = self.hook.conn.delete_message_batch(QueueUrl=self.sqs_queue, Entries=entries)
+                except Exception:
+                    if not deleted:
+                        raise
+                    self.log.exception(
+                        "Could not delete %d message(s); they stay in the queue and are left out",
+                        len(messages),
+                    )
+                    continue
 
-                if "Successful" not in response:
+                deleted_ids = {entry["Id"] for entry in response.get("Successful", [])}
+                if not deleted_ids and not deleted:
                     raise AirflowException(f"Delete SQS Messages failed {response} for messages {messages}")
+                deleted.extend(message for message in messages if message["MessageId"] in deleted_ids)
+                if failed := response.get("Failed"):
+                    self.log.warning(
+                        "Could not delete %d message(s); they stay in the queue and are left out: %s",
+                        len(failed),
+                        failed,
+                    )
+            message_batch = deleted
         if message_batch:
             context["ti"].xcom_push(key="messages", value=message_batch)
             return True
