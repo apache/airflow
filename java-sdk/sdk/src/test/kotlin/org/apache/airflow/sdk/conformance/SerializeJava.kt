@@ -243,7 +243,7 @@ private fun buildDag(case: JsonNode): DagDef {
     }
     // on_failure_fail_dagrun is a setting of a teardown alone, so the generated task table leaves it out.
     task.path("spec").fields().forEach { (key, value) ->
-      ref.config(key, if (key == "on_failure_fail_dagrun") value.asBoolean() else toValue(SchemaFields.TASK, key, value))
+      ref.config(key, if (key == "on_failure_fail_dagrun") strictBoolean(key, value) else toValue(SchemaFields.TASK, key, value))
     }
     // A task's `upstream` handles and its `literals` are its call arguments, in that order, so the
     // Dag carries the binding spec a stub call would. Names are positional, as the Go SDK names
@@ -276,6 +276,15 @@ private fun buildDag(case: JsonNode): DagDef {
     node(edge[0].asText()).before(labeled)
   }
   return dag
+}
+
+/** Reads a yaml boolean as it is, rather than as JsonNode.asBoolean, which also takes "true" or 1. */
+private fun strictBoolean(
+  key: String,
+  value: JsonNode,
+): Boolean {
+  require(value.isBoolean) { "$key is not a boolean: $value" }
+  return value.booleanValue()
 }
 
 /** Reads the template fields of a TriggerDagRunOperator from a task of test_dags.yaml. */

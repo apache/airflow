@@ -256,6 +256,8 @@ internal class SetupTeardownTest {
     job.before(report)
 
     // Python does not go through the path from a setup to its teardown, so no task of the group is a leaf.
+    // With nothing upstream of the group, Python then makes report depend on itself and raises a cycle
+    // error; Java, as for an empty group, draws no edge. That fallback predates setup and teardown.
     assertEquals(emptySet<String>(), expansion(dag).upstreamsOf(report.def))
   }
 

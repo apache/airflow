@@ -105,8 +105,10 @@ class Bundle(
         }
       }
     }
-    checkNoCycle(dag)
-    checkSetupDownstream(dag, dag.expandGroupEdges())
+    // Both checks read the task edges that the group edges expand into, so expand them once.
+    val expansion = dag.expandGroupEdges()
+    checkNoCycle(dag, expansion)
+    checkSetupDownstream(dag, expansion)
     require(dags.putIfAbsent(dag.id, dag) == null) {
       "Dags in bundle have duplicate ID: ${dag.id}"
     }
@@ -221,8 +223,10 @@ private val DECIDER_TYPES = listOf(ConditionTask::class.java, SwitchTask::class.
 // Reject cycles produced by before and after at registration time. This is (non-tailrec-eligible)
 // recursive and could blow up with deep dependency chains. I kept the recursive implementation
 // for readability since the scenario is unlikely; feel free to rewrite if it blows up for you.
-private fun checkNoCycle(dag: DagDef) {
-  val expansion = dag.expandGroupEdges()
+private fun checkNoCycle(
+  dag: DagDef,
+  expansion: GroupExpansion,
+) {
   val visiting = mutableSetOf<String>()
   val done = mutableSetOf<String>()
 
