@@ -526,6 +526,20 @@ def test_keycloak_auth_manager_adds_keycloak_extra_for_released_airflow():
     assert shell_params.airflow_extras == "keycloak"
 
 
+@pytest.mark.parametrize("profile", ["default", "my-profile"])
+def test_colima_on_macos_mounts_the_socket_inside_the_vm(profile, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("airflow_breeze.params.shell_params.get_host_os", lambda: "darwin")
+    monkeypatch.setattr("airflow_breeze.params.shell_params.SCRIPTS_CI_DOCKER_COMPOSE_PATH", tmp_path)
+    monkeypatch.setattr(Path, "is_socket", lambda self: True)
+    socket = tmp_path / ".colima" / profile / "docker.sock"
+    compose_files = []
+
+    ShellParams(docker_host=f"unix://{socket}").add_docker_in_docker(compose_files)
+
+    assert compose_files == [SCRIPTS_CI_DOCKER_COMPOSE_DOCKER_SOCKET_PATH]
+
+
 @patch(
     "airflow_breeze.params.shell_params.get_main_git_dir_for_worktree",
     return_value=Path("/main/.git"),
