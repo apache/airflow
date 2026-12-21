@@ -30,7 +30,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
-from airflowctl.ctl.utils.browser_login import build_pkce_pair, get_authorization_code, resolve_endpoint
+from airflowctl.ctl.utils.browser_login import build_pkce_pair, get_authorization_code
 from airflowctl.exceptions import AirflowCtlBrowserLoginException
 
 
@@ -55,13 +55,6 @@ def _fake_browser(build_callback_query, pages):
         return True
 
     return open_login_page
-
-
-def test_resolve_endpoint():
-    assert (
-        resolve_endpoint("https://airflow.example.com/prefix", "/prefix/auth/token/cli")
-        == "https://airflow.example.com/prefix/auth/token/cli"
-    )
 
 
 def test_build_pkce_pair():

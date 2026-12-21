@@ -20,7 +20,25 @@ from airflow.providers.common.compat.sdk import AirflowException
 
 
 class HttpErrorException(AirflowException):
-    """Exception raised for HTTP error in Http hook."""
+    """
+    Exception raised when a request made by an HTTP hook gets an error status.
+
+    A hook raises it with the message ``"<status>:<reason>"`` and the original ``requests`` or
+    ``aiohttp`` error as its ``__cause__``, for when the response itself is needed. A deferrable
+    ``HttpOperator`` raises it when the task resumes, with a prefixed message and no ``__cause__``.
+
+    :param message: The error message.
+    :param http_status_code: Status of the response. ``None`` when the failure had no response.
+    :param retry_after: Seconds the server asked the caller to wait in its ``Retry-After`` header.
+        ``None`` when the header is missing or unusable.
+    """
+
+    def __init__(
+        self, message: str = "", *, http_status_code: int | None = None, retry_after: float | None = None
+    ) -> None:
+        super().__init__(message)
+        self.http_status_code = http_status_code
+        self.retry_after = retry_after
 
 
 class HttpMethodException(AirflowException):
@@ -29,3 +47,11 @@ class HttpMethodException(AirflowException):
 
 class HttpSrvLookupException(AirflowException):
     """Exception raised when DNS SRV record resolution fails or is misconfigured in Http hook."""
+
+
+class RemoteAirflowApiUnavailableException(HttpErrorException):
+    """Raised when the REST API of a remote Airflow answers 429 or 5xx; task retries may succeed."""
+
+
+class RemoteExternalTaskFailedError(AirflowException):
+    """Raised when the remote DAG run or task instances a RemoteExternalTaskSensor waits for reach failed_states."""

@@ -127,7 +127,7 @@ if TYPE_CHECKING:
             RetryPolicy as RetryPolicy,
             RetryRule as RetryRule,
         )
-    from airflow.sdk import ResumableJobMixin as ResumableJobMixin
+    from airflow.sdk import ResumableJobMixin as ResumableJobMixin, ResumeDecision as ResumeDecision
     from airflow.sdk.execution_time.context import (
         AIRFLOW_VAR_NAME_FORMAT_MAPPING as AIRFLOW_VAR_NAME_FORMAT_MAPPING,
         context_to_airflow_vars as context_to_airflow_vars,
@@ -346,9 +346,10 @@ _IMPORT_MAP: dict[str, str | tuple[str, ...]] = {
     # ============================================================================
     # Resumable jobs (AIP-103)
     # ============================================================================
-    # ResumableJobMixin arrived in Airflow 3.3. The SDK is tried first; below 3.3 the stand-in submits a
-    # new job on every try, so a durable operator still runs there, just without resuming.
-    "ResumableJobMixin": ("airflow.sdk", "airflow.providers.common.compat._resumable_job_mixin"),
+    # The compat module picks the class: the SDK one on 3.5+, the SDK one with get_resume_decision and
+    # persist_job_id added on 3.3 and 3.4, and a stand-in that never resumes below 3.3.
+    "ResumableJobMixin": "airflow.providers.common.compat._resumable_job_mixin",
+    "ResumeDecision": ("airflow.sdk", "airflow.providers.common.compat._resumable_job_mixin"),
 }
 
 # Airflow 3-only exceptions (not available in Airflow 2)

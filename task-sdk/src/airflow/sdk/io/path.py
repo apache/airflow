@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlsplit
@@ -340,14 +341,27 @@ class ObjectStoragePath(ProxyUPath):
         """Size in bytes of the file at this path."""
         return self.fs.size(self.path)
 
+    def _join_contained(self, dst_dir: ObjectStoragePath) -> ObjectStoragePath:
+        """Return ``dst_dir / self.key``, refusing object keys that resolve outside ``dst_dir``."""
+        target = dst_dir / self.key
+        # Symlinks that already exist in a local destination must be followed, or a key
+        # going through one would pass the check and land wherever the link points.
+        resolve = os.path.realpath if dst_dir.protocol in ("", "file", "local") else os.path.abspath
+        base = os.path.normcase(resolve(dst_dir.path))
+        resolved = os.path.normcase(resolve(target.path))
+        if resolved != base and not resolved.startswith(base.rstrip(os.sep) + os.sep):
+            raise ValueError(f"Object key {self.key!r} resolves outside the destination directory {dst_dir}")
+        return target
+
     def _cp_file(self, dst: ObjectStoragePath, **kwargs):
         """Copy a single file from this path to another location by streaming the data."""
         # create the directory or bucket if required
         if dst.key.endswith(self.sep) or not dst.key:
+            target = self._join_contained(dst)
             dst.mkdir(exist_ok=True, parents=True)
-            dst = dst / self.key
+            dst = target
         elif dst.is_dir():
-            dst = dst / self.key
+            dst = self._join_contained(dst)
 
         # streaming copy
         with self.open("rb") as f1, dst.open("wb") as f2:
@@ -399,10 +413,9 @@ class ObjectStoragePath(ProxyUPath):
             if dst.is_file():
                 raise ValueError("Cannot copy directory to a file.")
 
-            dst.mkdir(exist_ok=True, parents=True)
-
             out = self.fs.expand_path(self.path, recursive=True, **kwargs)
 
+            src_files = []
             for path in out:
                 # this check prevents one extra call to is_dir() as
                 # glob returns self as well
@@ -419,6 +432,14 @@ class ObjectStoragePath(ProxyUPath):
                 if src_obj.is_dir():
                     continue
 
+                src_files.append(src_obj)
+
+            # Check every key before writing anything, so a bad key does not leave a partial copy.
+            for src_obj in src_files:
+                src_obj._join_contained(dst)
+
+            dst.mkdir(exist_ok=True, parents=True)
+            for src_obj in src_files:
                 src_obj._cp_file(dst)
             return
 

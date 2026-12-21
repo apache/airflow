@@ -33,6 +33,8 @@ from airflow.providers.keycloak.auth_manager.exceptions import is_keycloak_outag
         pytest.param(KeycloakConnectionError("Can't connect"), True, id="unreachable"),
         pytest.param(KeycloakPostError("Unavailable", response_code=503), True, id="5xx"),
         pytest.param(KeycloakGetError("Server error", response_code=500), True, id="500"),
+        pytest.param(KeycloakPostError("Timeout", response_code=408), True, id="408"),
+        pytest.param(KeycloakPostError("Too many requests", response_code=429), True, id="429"),
         pytest.param(KeycloakPostError("Bad request", response_code=400), False, id="4xx"),
         pytest.param(KeycloakAuthenticationError("Unauthorized", response_code=401), False, id="401"),
         pytest.param(KeycloakPostError("No code"), False, id="no-response-code"),

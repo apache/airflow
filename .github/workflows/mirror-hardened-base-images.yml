@@ -134,6 +134,8 @@ jobs:
     # branch must not be able to replace it. Main mirrors every Python version an active release
     # branch still builds on, so the release branches need no runs of their own.
     if: github.repository == 'apache/airflow' && github.ref == 'refs/heads/main'
+    # Holds the Docker Hub credentials for dhi.io; only main can use it.
+    environment: dockerhub-mirror
     concurrency:
       group: mirror-hardened-base-images
       cancel-in-progress: false
@@ -153,12 +155,12 @@ jobs:
           persist-credentials: false
       - name: "Install Breeze"
         uses: ./.github/actions/breeze
-      # dhi.io accepts any Docker Hub account - the free tier covers the images we mirror - so this
-      # reuses the credentials the DockerHub release workflows already use.
+      # dhi.io accepts any Docker Hub account - the free tier covers the images we mirror. The job only
+      # pulls from it, so the dockerhub-mirror environment holds a read-only token.
       - name: "Login to dhi.io"
         env:
           DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USER }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN_RO }}
         run: echo "${DOCKERHUB_TOKEN}" | docker login dhi.io -u "${DOCKERHUB_USER}" --password-stdin
       - name: "Login to ghcr.io"
         env:
