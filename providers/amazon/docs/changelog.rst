@@ -26,6 +26,11 @@
 Changelog
 ---------
 
+.. note::
+  In deferrable mode, ``EcsRunTaskOperator`` now enforces ``execution_timeout`` while the task is
+  deferred. When it passes, the trigger stops the ECS task, unless ``cancel_on_kill=False``, and the
+  task fails with ``AirflowTaskTimeout``.
+
 9.43.0
 ......
 
