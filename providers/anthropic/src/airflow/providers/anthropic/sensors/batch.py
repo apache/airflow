@@ -22,7 +22,7 @@ from datetime import timedelta
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from airflow.providers.anthropic.exceptions import AnthropicBatchJobError, AnthropicBatchTimeout
+from airflow.providers.anthropic.exceptions import AnthropicBatchJobError
 from airflow.providers.anthropic.hooks.anthropic import (
     AnthropicHook,
     BatchStatus,
@@ -30,7 +30,7 @@ from airflow.providers.anthropic.hooks.anthropic import (
     validate_execute_complete_event,
 )
 from airflow.providers.anthropic.triggers.batch import AnthropicBatchTrigger
-from airflow.providers.common.compat.sdk import BaseSensorOperator, conf
+from airflow.providers.common.compat.sdk import AirflowSensorTimeout, BaseSensorOperator, conf
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
@@ -118,7 +118,7 @@ class AnthropicBatchSensor(BaseSensorOperator):
         event = validate_execute_complete_event(event)
         status = event["status"]
         if status == "timeout":
-            raise AnthropicBatchTimeout(event["message"])
+            raise AirflowSensorTimeout(event["message"])
         if status == "error":
             raise AnthropicBatchJobError(event["message"])
         counts = event.get("request_counts") or {}

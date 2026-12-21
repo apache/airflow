@@ -23,13 +23,12 @@ import pytest
 from airflow.exceptions import TaskDeferred
 from airflow.providers.anthropic.exceptions import (
     AnthropicBatchJobError,
-    AnthropicBatchTimeout,
     AnthropicTriggerEventError,
 )
 from airflow.providers.anthropic.hooks.anthropic import AnthropicHook
 from airflow.providers.anthropic.sensors.batch import AnthropicBatchSensor
 from airflow.providers.anthropic.triggers.batch import AnthropicBatchTrigger
-from airflow.providers.common.compat.sdk import AirflowSkipException
+from airflow.providers.common.compat.sdk import AirflowSensorTimeout, AirflowSkipException
 
 pytest.importorskip("anthropic")
 
@@ -97,10 +96,17 @@ class TestAnthropicBatchSensorDeferrable:
         with pytest.raises(AnthropicBatchJobError, match="boom"):
             sensor.execute_complete({}, {"status": "error", "batch_id": "b1", "message": "boom"})
 
-    def test_execute_complete_timeout_raises(self):
+    def test_execute_complete_timeout_raises_sensor_timeout(self):
         sensor = AnthropicBatchSensor(task_id="s", batch_id="b1")
-        with pytest.raises(AnthropicBatchTimeout):
+        with pytest.raises(AirflowSensorTimeout, match="slow"):
             sensor.execute_complete({}, {"status": "timeout", "batch_id": "b1", "message": "slow"})
+
+    @pytest.mark.parametrize("flag", ["soft_fail", "never_fail"])
+    def test_resume_on_timeout_skips_when_flag_set(self, flag):
+        sensor = AnthropicBatchSensor(task_id="s", batch_id="b1", deferrable=True, **{flag: True})
+        event = {"status": "timeout", "batch_id": "b1", "message": "slow"}
+        with pytest.raises(AirflowSkipException):
+            sensor.resume_execution("execute_complete", {"event": event}, {})
 
     def test_execute_complete_success(self):
         sensor = AnthropicBatchSensor(task_id="s", batch_id="b1")
