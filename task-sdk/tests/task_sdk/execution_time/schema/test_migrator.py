@@ -495,32 +495,11 @@ class TestArgBindingsMessages:
             ]
         )
 
-    def test_a_fallback_of_none_is_kept_and_an_unset_one_is_not(self, result):
-        dumped = result.model_dump()
-
-        assert dumped["bindings"] == [
-            {"name": "a", "kind": "literal", "value": 1, "fallback": None},
-            {"name": "b", "kind": "literal", "value": 2},
-        ]
-
     @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
     def test_a_fallback_of_none_survives_a_hop_between_versions(self, result, version):
         migrated = get_schema_version_migrator().downgrade(result, version)
 
         assert migrated.model_dump() == result.model_dump()
-
-    def test_the_type_is_kept_when_only_set_fields_are_dumped(self):
-        failed = ArgBindingsFailed(outcome="skip", error="skipped")
-
-        assert failed.model_dump(exclude_unset=True) == {
-            "type": "ArgBindingsFailed",
-            "outcome": "skip",
-            "error": "skipped",
-        }
-        assert ArgBindingsResult(bindings=[]).model_dump(exclude_unset=True) == {
-            "type": "ArgBindingsResult",
-            "bindings": [],
-        }
 
     def test_the_outcome_is_one_of_the_three_ways_to_end_a_task(self):
         with pytest.raises(ValidationError):

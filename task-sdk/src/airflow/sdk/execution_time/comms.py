@@ -65,7 +65,16 @@ from uuid import UUID
 import attrs
 import msgspec
 import structlog
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    SerializerFunctionWrapHandler,
+    TypeAdapter,
+    model_serializer,
+)
 
 from airflow.sdk.api.datamodels._generated import (
     AssetEventDagRunReference,
@@ -647,18 +656,6 @@ class XComResult(XComResponse):
         return cls(**xcom_response.model_dump(exclude_defaults=True), type="XComResult")
 
 
-class UnsetSafeMessage(BaseModel):
-    """
-    A message that keeps its ``type`` when dumped with ``exclude_unset=True``.
-
-    A message whose fields mean something by their presence is dumped that way, which drops a ``type``
-    that was left at its default and leaves the receiver unable to tell which message it got.
-    """
-
-    def model_post_init(self, context: Any, /) -> None:
-        self.model_fields_set.add("type")
-
-
 class ResolvedLiteralArgBinding(LiteralArgBinding):
     """A task argument at one map index, with what the runtime still has to do to it."""
 
@@ -677,7 +674,7 @@ class ResolvedLiteralArgBinding(LiteralArgBinding):
     The value when the dict has no ``kwarg`` key.
 
     The signature default, or with ``strict=False`` the ``partial()`` value. Present exactly when
-    there is one, so ``null`` is a fallback of ``None``. Dump with ``exclude_unset=True`` to keep that.
+    there is one, so ``null`` is a fallback of ``None``.
     """
 
     spread: bool = False
@@ -688,22 +685,24 @@ class ResolvedLiteralArgBinding(LiteralArgBinding):
     arguments. ``name`` is then ``**``.
     """
 
+    # No return annotation: with one, the generated schema of this model would be that type instead.
+    @model_serializer(mode="wrap")
+    def _keep_fallback_presence(self, handler: SerializerFunctionWrapHandler):
+        # Here rather than in a message's dump, so every dump path keeps it, a nesting model included.
+        data = handler(self)
+        if "fallback" not in self.model_fields_set:
+            data.pop("fallback", None)
+        return data
 
-class ArgBindingsResult(UnsetSafeMessage):
+
+class ArgBindingsResult(BaseModel):
     """A mapped task's arguments at this map index, as the Python sidecar resolved them."""
 
     type: Literal["ArgBindingsResult"] = "ArgBindingsResult"
     bindings: list[Annotated[ResolvedLiteralArgBinding | XComSequenceArgBinding, Field(discriminator="kind")]]
 
-    # TODO: Move this rule onto ``ResolvedLiteralArgBinding.fallback`` with a field-level serializer, so it holds
-    #  for any dump path, such as a TypeAdapter or a model that nests this one, not only this method.
-    def model_dump(self, **kwargs: Any) -> dict[str, Any]:  # type: ignore[override]
-        # A binding's ``fallback`` means something by its presence alone, so no hop may fill in unset fields.
-        # Not ``super()``: Cadwyn rebuilds this class for an older version and the zero-argument form breaks there.
-        return BaseModel.model_dump(self, **{"exclude_unset": True, **kwargs})
 
-
-class ArgBindingsFailed(UnsetSafeMessage):
+class ArgBindingsFailed(BaseModel):
     """The Python sidecar could not resolve a mapped task's arguments, and what to do about it."""
 
     type: Literal["ArgBindingsFailed"] = "ArgBindingsFailed"
