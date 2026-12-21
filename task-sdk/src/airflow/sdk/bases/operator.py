@@ -143,6 +143,8 @@ def _get_parent_defaults(dag: DAG | None, task_group: TaskGroup | None) -> tuple
         return {}, ParamsDict()
     dag_args = copy.copy(dag.default_args)
     dag_params = copy.deepcopy(dag.params)
+    if not isinstance(dag_params, ParamsDict):
+        dag_params = ParamsDict(dict_obj=dag_params, suppress_exception=False)
     dag_params._fill_missing_param_source("dag")
     if task_group:
         if task_group.default_args and not isinstance(task_group.default_args, collections.abc.Mapping):

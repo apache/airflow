@@ -150,7 +150,8 @@ Human-in-the-Loop Approval
 Set ``require_approval=True`` to pause the task after SQL generation and wait
 for a human reviewer to approve the query before it is returned.
 When ``allow_modifications=True``, the reviewer can also edit the SQL; the
-modified query is re-validated against the same safety rules automatically.
+modified query is re-validated against the same safety rules automatically, unless
+``validate_sql=False``.
 ``approval_timeout`` and ``on_approval_timeout`` behave as on
 :ref:`LLMOperator <howto/operator:llm>`:
 
@@ -172,6 +173,8 @@ By default, the operator validates generated SQL using an allowlist approach:
 
 - Only ``SELECT``, ``UNION``, ``INTERSECT``, and ``EXCEPT`` statements are allowed.
 - Multi-statement SQL (semicolon-separated) is rejected.
+- SQL comments, ``/*+ ... */`` optimizer hints included, and Unicode-escaped identifiers
+  or strings (``U&"..."``, ``U&'...'``) are rejected, also when ``allowed_sql_types`` is customized.
 - Disallowed statements (``INSERT``, ``UPDATE``, ``DELETE``, ``DROP``, etc.) raise
   :class:`~airflow.providers.common.ai.utils.sql_validation.SQLSafetyError`.
 
@@ -199,7 +202,6 @@ an unqualified entry only matches unqualified references: ``orders`` does not ma
 SQL that cannot be checked against the list is refused as well. In practice that
 mostly means:
 
-- SQL comments, such as a trailing ``-- per customer``;
 - quoted identifiers, such as ``FROM "orders"``, because a quoted name is
   case-sensitive on the database while the list is matched case-insensitively;
 - functions sqlglot does not recognize, such as Postgres' ``age`` or
@@ -208,7 +210,7 @@ mostly means:
   rather than a parenthesized list, which SQLite reads as a table.
 
 When ``allowed_tables`` is set, the prompt lists the allowed tables and asks for
-unquoted table names and no comments. If the model's answer is still refused, the
+unquoted table names. If the model's answer is still refused, the
 refusal is sent back to the model, which can rewrite the query as many times as
 ``output_retries`` allows; if it is refused every time, the task fails with
 :class:`~airflow.providers.common.ai.utils.sql_validation.SQLSafetyError`. SQL edited

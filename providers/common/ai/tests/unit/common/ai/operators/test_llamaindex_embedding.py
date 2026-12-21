@@ -539,7 +539,10 @@ class TestEmbeddingOperatorVectorStore:
 
     @pytest.mark.parametrize(
         ("document_id", "problem"),
-        [("filings/O'Neil 10-K.htm", "a quote or a backslash"), ("doc :1", "a colon that starts a word")],
+        [
+            ("filings/O'Neil 10-K.htm", "a single quote or a backslash"),
+            ("doc :1", "a colon that starts a word"),
+        ],
     )
     def test_a_document_id_a_store_could_misread_fails_before_anything_is_embedded(
         self, document_id, problem

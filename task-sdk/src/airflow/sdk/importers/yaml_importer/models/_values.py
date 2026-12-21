@@ -49,7 +49,11 @@ if TYPE_CHECKING:
 
     from airflow.sdk import XComArg
     from airflow.sdk.definitions._internal.templater import LiteralValue
-    from airflow.sdk.importers.yaml_importer.models._protocols import ArgumentContext, OperatorArgument
+    from airflow.sdk.importers.yaml_importer.models._protocols import (
+        ArgumentContext,
+        OperatorArgument,
+        ValueNode,
+    )
 
 XCOM_KEYS = ("$x", "$xcom")
 TEMPLATE_KEYS = ("$t", "$template")
@@ -59,6 +63,7 @@ EXPAND_KEY = "$expand"
 ZIP_KEY = "$zip"
 CONCAT_KEY = "$concat"
 MAP_KEY = "$map"
+IMPORT_KEY = "$import"
 KEYWORD_KEY = "$"
 EXPAND_KEYWORD = "expand"
 
@@ -68,12 +73,12 @@ _MISPLACED_MARKER_ERRORS = {
     KEYWORD_KEY: "{$: expand} is only valid as an argument's whole value in a 'run:' task",
     ZIP_KEY: "$zip is only valid inside $expand",
     CONCAT_KEY: "$concat is only valid inside $expand",
-    MAP_KEY: "$map is not supported yet, since YAML cannot reference a callable",
+    MAP_KEY: "$map is not supported yet; return the values you need from an upstream task, and expand over its $x",
+    IMPORT_KEY: "$import cannot be expanded over or passed to a 'run:' task",
     **{key: f"{key} is not supported in a 'run:' task" for key in TEMPLATE_KEYS},
 }
 
-# Every reserved marker key; each marker class adds its own when it is defined.
-_registered_marker_keys: set[str] = set(_MISPLACED_MARKER_ERRORS)
+_registered_marker_keys: set[str] = {MAP_KEY}
 
 
 def is_marker_key(key: object) -> bool:
@@ -160,8 +165,13 @@ class _MarkerRef(BaseModel):
         options = {name for name in cls.model_fields if name != cls._operand_field}
         if not (unknown := [k for k in data if k not in options and k not in cls._marker_keys]):
             return data
+        raise ValueError(cls._get_unknown_option_error(marker, unknown[0], options))
+
+    @classmethod
+    def _get_unknown_option_error(cls, marker: str, option: str, options: set[str]) -> str:
+        """Explain that *option*, written beside *marker*, is not in *options*."""
         expected = f"expected one of {sorted(options)}" if options else "it takes no options"
-        raise ValueError(f"{unknown[0]!r} is not an option of {marker}; {expected}")
+        return f"{option!r} is not an option of {marker}; {expected}"
 
     @classmethod
     def _process_value_schema(cls, field_schema: JsonSchemaValue) -> JsonSchemaValue:
@@ -201,7 +211,44 @@ class _MarkerRef(BaseModel):
         return schema
 
 
-class XComRef(_MarkerRef):
+class _BuildsOwnFieldValue:
+    """
+    A value that builds itself as written.
+
+    Its marker decides what it becomes, not the field's type, so it is not
+    coerced. See :meth:`ValueNode.as_field_argument`.
+    """
+
+    def as_field_argument(
+        self: ValueNode,
+        ctx: ArgumentContext,
+        coerce: Callable[[Any], Any],
+        *,
+        rendered: bool,
+    ) -> OperatorArgument:
+        return self.as_operator_argument(ctx, rendered=rendered)
+
+
+class _CoercedToFieldType:
+    """
+    A plain YAML value, converted to the field's type.
+
+    It is kept literal if the field renders. See
+    :meth:`ValueNode.as_field_argument`.
+    """
+
+    def as_field_argument(
+        self: ValueNode,
+        ctx: ArgumentContext,
+        coerce: Callable[[Any], Any],
+        *,
+        rendered: bool,
+    ) -> OperatorArgument:
+        value = coerce(self.as_operator_argument(ctx, rendered=False))
+        return ctx.ensure_literal(value, rendered=rendered)
+
+
+class XComRef(_BuildsOwnFieldValue, _MarkerRef):
     """An upstream task's XCom output."""
 
     _marker_keys = XCOM_KEYS
@@ -267,7 +314,7 @@ class XComRef(_MarkerRef):
         return ctx.build_xcom_arg(self)
 
 
-class TemplateRef(_MarkerRef):
+class TemplateRef(_BuildsOwnFieldValue, _MarkerRef):
     """
     A Jinja template, rendered when the task runs.
 
@@ -314,7 +361,7 @@ class TemplateRef(_MarkerRef):
         return self.source
 
 
-class FileRef(_MarkerRef):
+class FileRef(_BuildsOwnFieldValue, _MarkerRef):
     """
     A file input (AIP-80 FileTemplate).
 
@@ -356,7 +403,7 @@ class FileRef(_MarkerRef):
         return ctx.ensure_literal(ctx.read_file(self.path), rendered=rendered)
 
 
-class ConstRef(_MarkerRef):
+class ConstRef(_CoercedToFieldType, _MarkerRef):
     """Force a literal; the value is taken verbatim."""
 
     _marker_keys = (CONST_KEY,)
@@ -379,6 +426,95 @@ class ConstRef(_MarkerRef):
 
     def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> Any:
         return ctx.ensure_literal(self.value, rendered=rendered)
+
+
+class ImportRef(_BuildsOwnFieldValue, _MarkerRef):
+    """
+    A Python object by import path, or the result of calling it.
+
+    The object is called if ``args`` or ``kwargs`` is given, even as null.
+    """
+
+    _marker_keys = (IMPORT_KEY,)
+    _operand_field = "target"
+    _unset_options = ("args", "kwargs")
+
+    target: str | ImportRef = Field(
+        serialization_alias=IMPORT_KEY,
+        validation_alias=AliasChoices(IMPORT_KEY),
+        title="Import path, or a nested $import",
+    )
+    args: list[ImportArgumentValue] | None = Field(default=None, title="Positional arguments")
+    kwargs: dict[str, ImportArgumentValue] | None = Field(default=None, title="Keyword arguments")
+
+    @classmethod
+    def _process_value_schema(cls, field_schema: JsonSchemaValue) -> JsonSchemaValue:
+        return _as_exclusive_union(field_schema)  # A string and an $import object are disjoint.
+
+    @classmethod
+    def _get_unknown_option_error(cls, marker: str, option: str, options: set[str]) -> str:
+        # The likely mistake is an argument written beside the marker, as
+        # {$import: f, x: 1}, so say where it goes.
+        return f"{option!r} is not an option of {marker}; put it under 'kwargs:' to pass it as an argument"
+
+    @field_validator("target", mode="before")
+    @classmethod
+    def _check_target(cls, v: Any) -> Any:
+        match v:
+            case "":
+                raise ValueError("$import needs an import path")
+            case str():
+                return v
+            case ImportRef():
+                return v
+        if _get_marker_key(v) == IMPORT_KEY:
+            return v
+        raise ValueError(f"$import takes an import path or a nested $import, not {v!r}")
+
+    @property
+    def called(self) -> bool:
+        """Whether to call the object; ``args`` or ``kwargs`` is set, even null."""
+        return not self.model_fields_set.isdisjoint(("args", "kwargs"))
+
+    @property
+    def import_path(self) -> str:
+        """The import path this resolves from, through any nesting."""
+        target = self.target
+        return target if isinstance(target, str) else target.import_path
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return iter(())
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        return "$import is not supported in a 'run:' task"
+
+    def build_marker_flags(self) -> _MarkerFlags:
+        return _MarkerFlags(needs_render=False, has_marker=False)
+
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> Any:
+        return ctx.ensure_literal(ctx.evaluate_import(self), rendered=rendered)
+
+
+# Why a marker is not valid in the arguments of a called $import.
+_IMPORT_ARGUMENT_ERRORS = {
+    **{key: f"{key} cannot be passed to $import; the call runs when the Dag is parsed" for key in XCOM_KEYS},
+    EXPAND_KEY: "$expand cannot be passed to $import; the call runs once, when the Dag is parsed",
+    **{key: f"{key} cannot be passed to $import" for key in TEMPLATE_KEYS},
+}
+
+
+class _MisplacedInImport(BaseModel):
+    """
+    A marker written in the arguments of a called ``$import``.
+
+    Validation always fails, saying why.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject(cls, data: Any) -> Any:
+        key = str(_get_marker_key(data))
+        raise ValueError(_IMPORT_ARGUMENT_ERRORS.get(key, f"{key} cannot be passed to $import"))
 
 
 def _is_reserved_key(key: Any) -> bool:
@@ -437,14 +573,14 @@ def _value_discriminator(v: Any) -> str:
     marker's options, validated by the marker. A mapping with more than one
     ``$`` key is routed to ``literal``, which rejects it.
     """
-    if tag := _get_marker_tag(v, (XComRef, TemplateRef, FileRef, ConstRef)):
+    if tag := _get_marker_tag(v, (XComRef, TemplateRef, FileRef, ConstRef, ImportRef)):
         return tag
     if _get_marker_key(v) in _MISPLACED_MARKER_ERRORS:
         return _MISPLACED_TAG
     return _LITERAL_TAG
 
 
-class Literal(RootModel):
+class Literal(_CoercedToFieldType, RootModel):
     """
     A literal value.
 
@@ -522,6 +658,17 @@ class Literal(RootModel):
             return [v.as_operator_argument(ctx, rendered=rendered) for v in self.root]
         return ctx.ensure_literal(self.root, rendered=rendered)
 
+    def as_field_argument(
+        self,
+        ctx: ArgumentContext,
+        coerce: Callable[[Any], Any],
+        *,
+        rendered: bool,
+    ) -> OperatorArgument:
+        if self.build_marker_flags().has_marker:
+            return self.as_operator_argument(ctx, rendered=rendered)
+        return super().as_field_argument(ctx, coerce, rendered=rendered)
+
 
 def _iter_value_xcom_refs(value: Value) -> Iterator[XComRef]:
     """Yield the XCom references in *value*, nested ones included."""
@@ -532,17 +679,80 @@ def _iter_value_xcom_refs(value: Value) -> Iterator[XComRef]:
             yield from _iter_value_xcom_refs(child)
 
 
+def _contains_import(value: Value) -> bool:
+    """Whether *value* is or holds an ``$import``."""
+    match value:
+        case ImportRef():
+            return True
+        case Literal():
+            return any(_contains_import(c) for c in value._iter_nested_values())
+    return False
+
+
 Value = Annotated[
     Annotated[XComRef, Tag(XComRef._marker_keys[0])]
     | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[Literal, Tag(_LITERAL_TAG)]
     | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
     Discriminator(_value_discriminator),
 ]
 """A value anywhere in ``with:`` or ``run:``, including nested in a literal."""
 
-TemplateRef.model_rebuild()
+
+def _import_argument_discriminator(v: Any) -> str:
+    """Route a value in the ``args`` or ``kwargs`` of an ``$import``."""
+    if (tag := _value_discriminator(v)) in (
+        FileRef._marker_keys[0],
+        ConstRef._marker_keys[0],
+        ImportRef._marker_keys[0],
+        _LITERAL_TAG,
+    ):
+        return tag
+    return _MISPLACED_TAG
+
+
+class ImportArgumentLiteral(Literal):
+    """
+    A literal value in the arguments of an ``$import``.
+
+    A container may hold the markers allowed there.
+    """
+
+    # Narrows the item type, which mypy rejects since dict and list are
+    # invariant; nothing mutates root after validation, so this is safe.
+    root: (  # type: ignore[assignment]
+        dict[str, ImportArgumentValue]
+        | list[ImportArgumentValue]
+        | str
+        | int
+        | float
+        | bool
+        | datetime.datetime
+        | datetime.date
+        | None
+    )
+
+
+if TYPE_CHECKING:
+    _MisplacedImportArgument: TypeAlias = Never
+else:
+    _MisplacedImportArgument = SkipJsonSchema[_MisplacedInImport]
+
+ImportArgumentValue = Annotated[
+    Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
+    | Annotated[ImportArgumentLiteral, Tag(_LITERAL_TAG)]
+    | Annotated[_MisplacedImportArgument, Tag(_MISPLACED_TAG)],
+    Discriminator(_import_argument_discriminator),
+]
+"""A value in the ``args`` or ``kwargs`` of an ``$import``, at any depth."""
+
 FileRef.model_rebuild()
+ImportArgumentLiteral.model_rebuild()
+ImportRef.model_rebuild()
 Literal.model_rebuild()
+TemplateRef.model_rebuild()

@@ -41,6 +41,11 @@ A copy within the connection runs on the server, also between shares. A move wor
 only, since SMB cannot rename a file into another share, and it overwrites an existing file. Writing or
 moving a file creates its missing folders.
 
+Reading a file shares it with other clients. It can be read while another program writes it, which can
+return a partly written file, and the read does not block that program. Pass ``share_access`` to
+``open`` to change this, for example ``share_access=""`` to open the file exclusively. A copy within the
+connection does not share its source for writing, so it fails while another program writes the file.
+
 Example
 -------
 

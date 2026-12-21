@@ -79,12 +79,14 @@ export const TaskInstancesColumn = ({
   const taskInstances = tiSummaries?.task_instances ?? [];
   const taskInstanceMap = new Map<string, LightGridTaskInstanceSummary>();
 
-  for (const ti of taskInstances) {
-    taskInstanceMap.set(ti.task_id, ti);
+  for (const taskInstance of taskInstances) {
+    taskInstanceMap.set(taskInstance.task_id, taskInstance);
   }
 
   const versionNumbers = new Set(
-    taskInstances.map((ti) => ti.dag_version_number).filter((vn) => vn !== null && vn !== undefined),
+    taskInstances
+      .map((taskInstance) => taskInstance.dag_version_number)
+      .filter((versionNumber) => versionNumber !== null && versionNumber !== undefined),
   );
   const hasMixedVersions = versionNumbers.size > 1;
 

@@ -34,6 +34,7 @@ from airflow.api_fastapi.auth.managers.models.resource_details import (
     DagDetails,
 )
 from airflow.api_fastapi.core_api.security import PermittedAssetEventFilter
+from airflow.jobs.job import Job
 from airflow.models import DagModel
 from airflow.models.asset import (
     AssetActive,
@@ -434,6 +435,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -450,6 +452,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -543,6 +546,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://watched/bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -555,6 +559,7 @@ class TestGetAssets(TestAssets):
                             "trigger_id": asset1.watchers[0].trigger_id,
                             "created_date": tz_datetime_format,
                             "status": "pending",
+                            "is_paused": False,
                         }
                     ],
                     "last_asset_event": {"id": None, "timestamp": None},
@@ -565,6 +570,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://watched/bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -577,6 +583,7 @@ class TestGetAssets(TestAssets):
                             "trigger_id": asset2.watchers[0].trigger_id,
                             "created_date": tz_datetime_format,
                             "status": "pending",
+                            "is_paused": False,
                         }
                     ],
                     "last_asset_event": {"id": None, "timestamp": None},
@@ -614,6 +621,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -629,6 +637,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -644,6 +653,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/3",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -852,6 +862,62 @@ class TestGetAssets(TestAssets):
         assert response.status_code == 200
         response_data = response.json()
         assert len(response_data["assets"]) == expected_num
+
+    @pytest.mark.parametrize(
+        ("dag_ids", "expected_uris"),
+        [
+            ("dag2", set()),
+            ("dag1,dag2", {"s3://folder/key"}),
+            ("dag2,dag3", {"somescheme://asset/key"}),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
+    @provide_session
+    def test_filter_assets_by_dag_ids_matches_only_readable_dags(
+        self,
+        mock_get_authorized_dag_ids,
+        test_client,
+        dag_ids,
+        expected_uris,
+        testing_dag_bundle,
+        *,
+        session,
+    ):
+        session.execute(delete(DagModel))
+        session.commit()
+        bundle_name = "testing"
+
+        asset1 = AssetModel("s3://folder/key")
+        asset2 = AssetModel("gcp://bucket/key")
+        asset3 = AssetModel("somescheme://asset/key")
+        session.add_all(
+            [
+                asset1,
+                asset2,
+                asset3,
+                AssetActive.for_asset(asset1),
+                AssetActive.for_asset(asset2),
+                AssetActive.for_asset(asset3),
+                DagModel(dag_id="dag1", bundle_name=bundle_name),
+                DagModel(dag_id="dag2", bundle_name=bundle_name),
+                DagModel(dag_id="dag3", bundle_name=bundle_name),
+                DagScheduleAssetReference(dag_id="dag1", asset=asset1),
+                DagScheduleAssetReference(dag_id="dag2", asset=asset2),
+                TaskOutletAssetReference(dag_id="dag3", task_id="task1", asset=asset3),
+            ],
+        )
+        session.commit()
+        mock_get_authorized_dag_ids.return_value = {"dag1", "dag3"}
+
+        response = test_client.get(f"/assets?dag_ids={dag_ids}")
+
+        assert response.status_code == 200
+        response_data = response.json()
+        assert {asset["uri"] for asset in response_data["assets"]} == expected_uris
+        assert response_data["total_entries"] == len(expected_uris)
 
     @pytest.mark.parametrize(
         ("dag_ids", "uri_pattern", "expected_num"),
@@ -1963,6 +2029,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://bucket/key/1",
             "group": "asset",
             "extra": {"foo": "bar"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -1972,6 +2039,16 @@ class TestGetAssetEndpoint(TestAssets):
             "watchers": [],
             "last_asset_event": {"id": None, "timestamp": None},
         }
+
+    def test_should_return_description(self, test_client):
+        self.create_provided_asset(
+            AssetModel(id=1, name="orders", uri="s3://bucket/orders", description="One row per order")
+        )
+
+        response = test_client.get("/assets/1")
+
+        assert response.status_code == 200
+        assert response.json()["description"] == "One row per order"
 
     @mock.patch(
         "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_asset"
@@ -2034,6 +2111,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://watched/bucket/key/1",
             "group": "asset",
             "extra": {"foo": "bar"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -2046,6 +2124,7 @@ class TestGetAssetEndpoint(TestAssets):
                     "trigger_id": asset.watchers[0].trigger_id,
                     "created_date": tz_datetime_format,
                     "status": "pending",
+                    "is_paused": False,
                 }
             ],
             "last_asset_event": {"id": None, "timestamp": None},
@@ -2095,6 +2174,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://bucket/key/1",
             "group": "asset",
             "extra": {"password": "***"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -2860,6 +2940,28 @@ class TestPostAssetEvents(TestAssets):
         response = unauthorized_test_client.post("/assets/events", json={"asset_id": asset.id})
         assert response.status_code == 403
 
+    @pytest.mark.parametrize(
+        ("name", "uri", "create_active_twin"),
+        [
+            pytest.param("inactive", "s3://bucket/inactive", False, id="orphan"),
+            pytest.param("simple1", "s3://bucket/key/conflict", True, id="conflicts_with_active_asset"),
+        ],
+    )
+    def test_should_respond_422_for_inactive_asset(self, test_client, session, name, uri, create_active_twin):
+        if create_active_twin:
+            self.create_assets(num=1, session=session)
+        inactive = AssetModel(name=name, uri=uri, group="asset")
+        session.add(inactive)
+        session.commit()
+
+        response = test_client.post("/assets/events", json={"asset_id": inactive.id})
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == (
+            f"Asset with ID: `{inactive.id}` is not active, so an asset event cannot be created for it"
+        )
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+
     def test_invalid_attr_not_allowed(self, test_client, session):
         self.create_assets(session=session)
         event_invalid_payload = {"asset_uri": "s3://bucket/key/1", "extra": {"foo": "bar"}, "fake": {}}
@@ -3111,6 +3213,25 @@ class TestPostAssetMaterialize(TestAssets):
         with dag_maker(self.DAG_ASSET_NO, schedule=None, session=session):
             EmptyOperator(task_id="task")
         session.commit()
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_materialize_masks_password_param_in_conf(self, test_client, session, dag_maker):
+        from airflow.sdk.definitions.param import Param
+
+        asset = session.get(AssetModel, 1).to_serialized()
+        with dag_maker(
+            self.DAG_ASSET1_ID,
+            schedule=None,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            session=session,
+        ):
+            EmptyOperator(task_id="task", outlets=asset)
+
+        response = test_client.post(
+            "/assets/1/materialize", json={"conf": {"one_time_code": "super-secret-value"}}
+        )
+        assert response.status_code == 200
+        assert response.json()["conf"] == {"one_time_code": "***"}
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     @mock.patch(
@@ -3723,3 +3844,147 @@ class TestDeleteDagAssetQueuedEvent(TestQueuedEventEndpoint):
             response.json()["detail"]
             == "Queued event with dag_id: `not_exists` and asset_id: `1` was not found"
         )
+
+
+class TestPatchAssetWatcher:
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        clear_db_assets()
+
+    def teardown_method(self):
+        clear_db_assets()
+
+    @provide_session
+    def test_patch_asset_watcher_pause_and_unpause(self, test_client, *, session):
+        assets = _create_assets_with_watchers(session=session, num=1)
+        asset = assets[0]
+        watcher = asset.watchers[0]
+
+        # Pause watcher
+        response = test_client.patch(
+            f"/assets/{asset.id}/watchers/{watcher.trigger_id}",
+            json={"is_paused": True},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["name"] == watcher.name
+        assert data["trigger_id"] == watcher.trigger_id
+        assert data["is_paused"] is True
+
+        # Verify DB
+        session.expire_all()
+        db_watcher = session.scalar(
+            select(AssetWatcherModel).where(
+                AssetWatcherModel.asset_id == asset.id,
+                AssetWatcherModel.trigger_id == watcher.trigger_id,
+            )
+        )
+        assert db_watcher.is_paused is True
+
+        # Unpause watcher
+        response = test_client.patch(
+            f"/assets/{asset.id}/watchers/{watcher.trigger_id}",
+            json={"is_paused": False},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["is_paused"] is False
+
+        session.expire_all()
+        db_watcher = session.scalar(
+            select(AssetWatcherModel).where(
+                AssetWatcherModel.asset_id == asset.id,
+                AssetWatcherModel.trigger_id == watcher.trigger_id,
+            )
+        )
+        assert db_watcher.is_paused is False
+
+    @provide_session
+    def test_patch_asset_watcher_leaves_trigger_owner_to_the_triggerer(self, test_client, *, session):
+        assets = _create_assets_with_watchers(session=session, num=1)
+        asset = assets[0]
+        watcher = asset.watchers[0]
+        job = Job(job_type="TriggererJob")
+        session.add(job)
+        session.flush()
+        trigger = watcher.trigger
+        trigger.triggerer_id = job.id
+        session.commit()
+
+        response = test_client.patch(
+            f"/assets/{asset.id}/watchers/{watcher.trigger_id}",
+            json={"is_paused": True},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "paused"
+        session.expire_all()
+        assert session.get(Trigger, trigger.id).triggerer_id == job.id
+
+    def test_patch_asset_watcher_not_found(self, test_client):
+        response = test_client.patch(
+            "/assets/9999/watchers/9999",
+            json={"is_paused": True},
+        )
+        assert response.status_code == 404
+        assert (
+            response.json()["detail"]
+            == "Asset watcher with asset_id: 9999 and trigger_id: 9999 was not found"
+        )
+
+    @provide_session
+    def test_patch_asset_watcher_with_slash_name_and_duplicate_names(self, test_client, *, session):
+        """Watchers with slashes in name or duplicate names on the same asset are disambiguated by trigger_id."""
+        asset = AssetModel(name="slash_asset", uri="test://slash")
+        session.add(asset)
+        session.flush()
+
+        trigger1 = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        trigger2 = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        session.add_all([trigger1, trigger2])
+        session.flush()
+
+        # Both watchers share the same name containing a slash
+        w1 = AssetWatcherModel(name="team/slash_w", asset_id=asset.id, trigger_id=trigger1.id)
+        w2 = AssetWatcherModel(name="team/slash_w", asset_id=asset.id, trigger_id=trigger2.id)
+        session.add_all([w1, w2])
+        session.commit()
+
+        # Pausing trigger1 does not affect trigger2
+        resp1 = test_client.patch(
+            f"/assets/{asset.id}/watchers/{trigger1.id}",
+            json={"is_paused": True},
+        )
+        assert resp1.status_code == 200
+        assert resp1.json()["is_paused"] is True
+        assert resp1.json()["trigger_id"] == trigger1.id
+
+        session.expire_all()
+        db_w1 = session.scalar(
+            select(AssetWatcherModel).where(
+                AssetWatcherModel.asset_id == asset.id,
+                AssetWatcherModel.trigger_id == trigger1.id,
+            )
+        )
+        db_w2 = session.scalar(
+            select(AssetWatcherModel).where(
+                AssetWatcherModel.asset_id == asset.id,
+                AssetWatcherModel.trigger_id == trigger2.id,
+            )
+        )
+        assert db_w1.is_paused is True
+        assert db_w2.is_paused is False
+
+    def test_should_respond_401(self, unauthenticated_test_client):
+        response = unauthenticated_test_client.patch(
+            "/assets/1/watchers/1",
+            json={"is_paused": True},
+        )
+        assert response.status_code == 401
+
+    def test_should_respond_403(self, unauthorized_test_client):
+        response = unauthorized_test_client.patch(
+            "/assets/1/watchers/1",
+            json={"is_paused": True},
+        )
+        assert response.status_code == 403

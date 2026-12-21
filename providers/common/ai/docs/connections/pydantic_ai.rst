@@ -22,8 +22,18 @@ Pydantic AI connection
 
 The `Pydantic AI <https://ai.pydantic.dev/>`__ connection type configures access
 to LLM providers via the pydantic-ai framework. A single connection type works with
-any provider that pydantic-ai supports: OpenAI, Anthropic, Google, Bedrock, Groq,
-Mistral, Ollama, vLLM, and others.
+providers that authenticate with an API key and an optional base URL: OpenAI,
+Anthropic, Groq, Mistral, Ollama, vLLM, LiteLLM, and others. The password and host
+are renamed to what the provider class accepts (a host or a password it cannot take
+is rejected). The only key in ``Extra`` that is passed to the provider class is
+``account`` (Snowflake's); every other key is ignored.
+
+Providers that need their own auth flow have dedicated connection types instead:
+:doc:`pydantic_ai_azure`, :doc:`pydantic_ai_bedrock`, :doc:`pydantic_ai_vertex`,
+and the ``pydanticai_snowflake`` and ``pydanticai_databricks`` types in the Snowflake
+and Databricks providers. Snowflake also works on this generic type with a static
+token (see the Extra section below); use ``pydanticai_snowflake`` when the token
+must be refreshed.
 
 Default Connection IDs
 ----------------------
@@ -60,6 +70,12 @@ API Key (Password field)
     environment-based auth (Bedrock via ``AWS_PROFILE``, Vertex via
     ``GOOGLE_APPLICATION_CREDENTIALS``).
 
+    Sent to the provider class as ``api_key``. For a provider class whose constructor
+    takes ``token`` instead, it is sent under that name. A provider class that accepts
+    neither rejects the connection rather than falling back to environment-variable auth.
+    Keys named ``api_key`` or ``token`` in ``Extra`` are ignored: the password is always
+    the source.
+
 Host (optional)
     Base URL for the provider's API. Only needed for custom endpoints. For ``ollama:``
     models it can instead come from the ``OLLAMA_BASE_URL`` environment variable;
@@ -72,6 +88,16 @@ Host (optional)
       ``https://<resource>.openai.azure.com/openai/v1``. For an ``azure:`` model,
       use the dedicated :doc:`pydantic_ai_azure` connection instead.
     - Any OpenAI-compatible API: the base URL of that service
+
+    Sent to the provider class as ``base_url``. If the class does not take that,
+    the first of ``api_base`` (e.g. LiteLLM) or ``api_host`` (e.g. xAI) it does
+    take is used instead. A class with none of them cannot be sent the host, so
+    ``get_conn()`` raises ``ValueError`` rather than building the provider on its
+    default endpoint: clear Host, or use the dedicated connection type for that
+    provider. For a class that takes ``api_host`` (xAI), Host is a host name with an
+    optional port (e.g. ``api.x.ai:443``), not a URL, and a URL starting with
+    ``http://`` or ``https://`` is rejected. Keys named ``base_url``, ``api_base`` or
+    ``api_host`` in ``Extra`` are ignored: the host always comes from this field.
 
     ``openai-codex:`` and ``openai-chatgpt:`` models are rejected when Host is set.
     These providers take no credential from the connection: they authenticate with
@@ -89,6 +115,40 @@ Extra (JSON, optional)
 
     When using the UI, the "Model" field above writes to this same location
     automatically.
+
+    Besides the keys the hook reads itself (``model``, ``model_provider``,
+    ``fallback_conn_ids``, ``allow_ambient_oauth_host``), the only key passed to the
+    provider class is ``account`` (Snowflake's), as a constructor keyword argument.
+    Every other key is ignored, including ``api_key``, ``base_url`` and any provider
+    constructor parameter. ``account`` is passed only when it is a non-empty string;
+    ``null``, an empty string or any other type is ignored. A provider class that
+    does not accept ``account`` makes ``get_conn()`` raise ``ValueError``.
+    For example, a LiteLLM proxy with a key and its endpoint: the password is sent as
+    ``api_key`` and the host is renamed to ``api_base``.
+
+    .. code-block:: json
+
+        {
+            "conn_type": "pydanticai",
+            "host": "https://litellm.example.com",
+            "password": "sk-...",
+            "extra": "{\"model\": \"litellm:my-route\"}"
+        }
+
+    A Snowflake account for a ``snowflake:`` model: the password is sent as ``token``
+    and ``account`` is the only Extra key passed on. The generic connection sends the
+    token in Password unchanged for as long as the hook lives, so it suits a static
+    token such as a programmatic access token. For a token that must be refreshed
+    (OAuth, key-pair JWT), use the ``pydanticai_snowflake`` connection type from the
+    Snowflake provider.
+
+    .. code-block:: json
+
+        {
+            "conn_type": "pydanticai",
+            "password": "<token>",
+            "extra": "{\"model\": \"snowflake:<model>\", \"account\": \"myorg-myaccount\"}"
+        }
 
 Default Model Provider
     The pydantic-ai provider to prefix a bare model name with, e.g.

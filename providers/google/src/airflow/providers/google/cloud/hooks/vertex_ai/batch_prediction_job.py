@@ -29,7 +29,7 @@ from google.cloud.aiplatform import BatchPredictionJob, Model, explain
 from google.cloud.aiplatform_v1 import JobServiceAsyncClient, JobServiceClient, JobState, types
 
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.google.common.consts import CLIENT_INFO
+from airflow.providers.google.common.consts import CLIENT_INFO, VERTEX_AI_MULTI_REGIONAL_LOCATIONS
 from airflow.providers.google.common.hooks.base_google import GoogleBaseAsyncHook, GoogleBaseHook
 from airflow.providers.google.common.hooks.operation_helpers import OperationHelper
 
@@ -40,7 +40,8 @@ if TYPE_CHECKING:
     from google.cloud.aiplatform_v1.services.job_service.pagers import ListBatchPredictionJobsPager
 
 
-MULTI_REGIONAL_LOCATIONS = frozenset({"us", "eu"})
+# Public name kept for backward compatibility.
+MULTI_REGIONAL_LOCATIONS = VERTEX_AI_MULTI_REGIONAL_LOCATIONS
 
 
 class BatchPredictionJobHook(GoogleBaseHook, OperationHelper):
@@ -63,13 +64,9 @@ class BatchPredictionJobHook(GoogleBaseHook, OperationHelper):
         self,
         region: str | None = None,
     ) -> str | None:
-        if not region or not self.is_default_universe():
-            return None
         if region == "global":
-            return "aiplatform.googleapis.com:443"
-        if region in MULTI_REGIONAL_LOCATIONS:
-            return f"aiplatform.{region}.rep.googleapis.com:443"
-        return f"{region}-aiplatform.googleapis.com:443"
+            return f"aiplatform.{self.get_universe_domain()}:443"
+        return self.get_regional_api_endpoint("aiplatform", region, multi_regions=MULTI_REGIONAL_LOCATIONS)
 
     def get_job_service_client(self, region: str | None = None) -> JobServiceClient:
         """Return JobServiceClient object."""
