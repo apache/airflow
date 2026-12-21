@@ -26,7 +26,7 @@ from uuid import UUID
 
 import structlog
 import uuid6
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid, select
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 # Re-exporting as _accepts_context for backward compatibility
@@ -40,6 +40,7 @@ from airflow.configuration import conf
 from airflow.executors.workloads import BaseWorkload
 from airflow.executors.workloads.callback import (
     CALLBACK_KWARGS_ENCODING_KEY,
+    CALLBACK_REQUEST_DATA_KEY,
     DEADLINE_CONTEXT_KEY,
     SERDE_KWARGS_ENCODING,
     CallbackFetchMethod,
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.callbacks.callback_requests import CallbackRequest
+    from airflow.models.dagrun import DagRun
     from airflow.triggers.base import TriggerEvent
 
 log = structlog.get_logger(__name__)
@@ -142,11 +144,19 @@ class Callback(Base, BaseWorkload):
     # Used by subclasses to store information about how to run the callback
     data: Mapped[dict] = mapped_column(ExtendedJSON, nullable=False)
 
+    dag_run_id: Mapped[int | None] = mapped_column(ForeignKey("dag_run.id", ondelete="SET NULL"))
+    # Distinguishes a deleted run from a row written by an older scheduler with only a JSON reference.
+    has_dag_run_reference: Mapped[bool | None]
+    heartbeat_supported: Mapped[bool | None]
+
     # Used to route dag-processor callbacks to filter by bundle name.
     bundle_name: Mapped[str | None] = mapped_column(StringID(), nullable=True)
 
     # State of the Callback of type: CallbackState. Can be null for instances of DagProcessorCallback.
     state: Mapped[str | None] = mapped_column(String(10))
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    # The latest time to start while queued, or to hear from the worker while running.
+    state_deadline: Mapped[datetime | None] = mapped_column(UtcDateTime)
     processor_job_id: Mapped[int | None] = mapped_column(
         ForeignKey("job.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -175,6 +185,16 @@ class Callback(Base, BaseWorkload):
             trigger_id,
             postgresql_where=trigger_id.is_not(None),
             sqlite_where=trigger_id.is_not(None),
+        ),
+        Index("idx_callback_dag_run_id", "dag_run_id"),
+        # Every scheduler loop looks callbacks up by type and state, and routed ones by fetch method too.
+        Index("idx_callback_type_state_fetch_method", "type", "state", "fetch_method", "id"),
+        Index(
+            "idx_callback_state_deadline",
+            "state",
+            "state_deadline",
+            postgresql_where=state_deadline.is_not(None),
+            sqlite_where=state_deadline.is_not(None),
         ),
     )
 
@@ -235,9 +255,54 @@ class Callback(Base, BaseWorkload):
         """Return the DAG ID for scheduler routing."""
         return self.data.get("dag_id")
 
+    def set_dag_run(self, dag_run: DagRun) -> None:
+        self.dag_run_id = dag_run.id
+        self.has_dag_run_reference = True
+
+    def get_dag_run(self, *, session: Session) -> DagRun | None:
+        """Resolve the original run even if SQLite has reused its integer primary key."""
+        from airflow.models.dagrun import DagRun
+
+        if self.dag_run_id is not None:
+            return session.get(DagRun, self.dag_run_id)
+        if self.has_dag_run_reference:
+            return None
+
+        # Rows enqueued by an older scheduler have only the serialized run identity.
+        try:
+            dag_run_id = int(self.data["dag_run_id"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        request = self.get_callback_request()
+        if request is None:
+            # Deadline callbacks queued before Airflow 3.5 carry a snapshot of their Dag run.
+            run = ((self.data.get("kwargs") or {}).get("context") or {}).get("dag_run") or {}
+            dag_id, run_id = run.get("dag_id"), run.get("dag_run_id")
+            if not dag_id or not run_id:
+                # A deadline row still links a legacy callback to its run via foreign keys.
+                from airflow.models.deadline import Deadline
+
+                return session.scalar(
+                    select(DagRun)
+                    .join(Deadline, Deadline.dagrun_id == DagRun.id)
+                    .where(Deadline.callback_id == self.id, DagRun.id == dag_run_id)
+                )
+        else:
+            dag_id, run_id, _ = request.get_routing_info()
+        return session.scalar(
+            select(DagRun).where(DagRun.id == dag_run_id, DagRun.dag_id == dag_id, DagRun.run_id == run_id)
+        )
+
     def get_executor_name(self) -> str | None:
         """Return the executor name for scheduler routing."""
         return self.data.get("executor")
+
+    def get_callback_request(self) -> CallbackRequest | None:
+        """Return the Dag processor callback request this callback stores, or ``None`` if it has none."""
+        if (req_class := self.data.get("req_class")) is None:
+            return None
+        request_class = getattr(import_module("airflow.callbacks.callback_requests"), req_class)
+        return request_class.from_json(self.data[CALLBACK_REQUEST_DATA_KEY])
 
     @staticmethod
     def create_from_sdk_def(callback_def: CallbackDefinitionProtocol, **kwargs) -> Callback:
@@ -373,11 +438,9 @@ class DagProcessorCallback(Callback):
         self.fetch_method = CallbackFetchMethod.DAG_ATTRIBUTE
         self.state = None
         self.bundle_name = callback.bundle_name
-        self.data |= {"req_class": callback.__class__.__name__, "req_data": callback.to_json()}
+        self.data |= callback.serialize()
 
     def get_callback_request(self) -> CallbackRequest:
-        module = import_module("airflow.callbacks.callback_requests")
-        callback_request_class = getattr(module, self.data["req_class"])
-        # Get the function (from the instance) that we need to call
-        from_json = getattr(callback_request_class, "from_json")
-        return from_json(self.data["req_data"])
+        if (request := super().get_callback_request()) is None:
+            raise ValueError(f"Dag processor callback {self.id} stores no callback request")
+        return request
