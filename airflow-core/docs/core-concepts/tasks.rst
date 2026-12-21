@@ -621,6 +621,10 @@ number, max tries, and the full Airflow context (``dag_run``, ``params``, etc.):
                     return RetryDecision.fail(reason=f"HTTP {status}")
             return RetryDecision.default()
 
+For ``HttpOperator`` and the HTTP hooks, whose failures carry no ``response``, the HTTP provider ships
+:class:`~airflow.providers.http.policies.retry.HttpStatusRetryPolicy`. It differs from this example: it leaves a
+``5xx`` to the task's own ``retries`` and follows ``Retry-After`` on any error status.
+
 A second pattern uses the run ``context`` to make decisions based on how the
 DAG was triggered:
 

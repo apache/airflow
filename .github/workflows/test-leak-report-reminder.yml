@@ -1,0 +1,67 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+---
+name: "Test leak report reminder"
+on:  # yamllint disable-line rule:truthy
+  schedule:
+    # Daily at 07:17 UTC
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  check-leak-report:
+    name: "Check when the tests were last diagnosed for leaks"
+    if: github.event_name != 'schedule' || github.repository == 'apache/airflow'
+    runs-on: ["ubuntu-slim"]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      action: ${{ steps.check.outputs.action }}
+      message: ${{ steps.check.outputs.message }}
+    steps:
+      - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: "Check the leak report record"
+        id: check
+        run: python3 scripts/ci/leak_report.py check
+
+  # The Slack token is a secret of the slack-notify environment. Only this job can use it: it checks
+  # nothing out and runs no code from the repository, and the message comes from validated fields of
+  # the record (see scripts/ci/leak_report.py).
+  notify:
+    name: "Remind to diagnose the tests for leaks"
+    needs: [check-leak-report]
+    if: needs.check-leak-report.outputs.action == 'remind' && github.repository == 'apache/airflow'
+    runs-on: ["ubuntu-slim"]
+    timeout-minutes: 5
+    environment: slack-notify
+    permissions: {}
+    steps:
+      - name: "Post the reminder"
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          # yamllint disable rule:line-length
+          payload: |
+            channel: "internal-airflow-ci-cd"
+            text: "${{ needs.check-leak-report.outputs.message }}"
+          # yamllint enable rule:line-length

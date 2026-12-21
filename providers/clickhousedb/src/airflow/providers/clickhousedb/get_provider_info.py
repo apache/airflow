@@ -65,7 +65,7 @@ def get_provider_info():
                     },
                     "verify": {
                         "label": "Verify SSL Certificate",
-                        "schema": {"type": ["boolean", "null"]},
+                        "schema": {"type": ["boolean", "null"], "default": True},
                         "description": "Verify the server SSL certificate when TLS is enabled",
                     },
                     "connect_timeout": {

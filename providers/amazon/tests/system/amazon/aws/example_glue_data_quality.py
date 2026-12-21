@@ -135,7 +135,7 @@ with DAG(
             ( `name` string, `age` int )
             ROW FORMAT SERDE "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe"
             WITH SERDEPROPERTIES ( "serialization.format" = ",", "field.delim" = "," )
-            LOCATION "s3://{s3_bucket}//{athena_table}"
+            LOCATION "s3://{s3_bucket}/{athena_table}/"
             TBLPROPERTIES ("has_encrypted_data"="false")
             """
     query_read_table = f"SELECT * from {athena_database}.{athena_table}"

@@ -17,11 +17,11 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 import inspect
 import logging
 import os
 import re
-import shutil
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -90,7 +90,10 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
         if local_loc.is_file():
             self.hook.load_file(local_loc, remote_loc)
             if self.delete_local_copy:
-                shutil.rmtree(os.path.dirname(local_loc))
+                local_loc.unlink(missing_ok=True)
+                if local_loc.parent != self.base_log_folder:
+                    with contextlib.suppress(OSError):
+                        local_loc.parent.rmdir()
 
     @cached_property
     def hook(self):
@@ -115,7 +118,9 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
                     and status.get("type") != "DIRECTORY"
                     and not _UPLOAD_TEMP_FILE.fullmatch(child)
                 )
-            except HdfsError:
+            except HdfsError as e:
+                if e.exception != "FileNotFoundException":
+                    messages.append(f"Could not list HDFS directory {directory}: {e}")
                 paths = [file_path] if self.hook.check_for_path(file_path) else []
         messages.extend(paths)
         logs = [self.hook.read_file(path).decode("utf-8") for path in paths]

@@ -116,7 +116,7 @@ export const Atmosphere = ({ phase }: { readonly phase: Phase }) => (
       </Box>
     </Box>
     <Box
-      bg="radial-gradient(ellipse at 50% 45%, transparent 40%, rgba(0, 0, 0, 0.8) 100%)"
+      bg="radial-gradient(ellipse at 50% 45%, transparent 40%, {colors.blackAlpha.800} 100%)"
       inset={0}
       position="absolute"
     />

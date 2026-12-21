@@ -205,3 +205,16 @@ class TestGetConfig:
         assert theme["globalCss"] == {"button": {"text-transform": "uppercase"}}
         assert "icon" not in theme
         assert "icon_dark_mode" not in theme
+
+    def test_fallback_page_limit_capped_at_maximum(self, test_client):
+        """A fallback_page_limit above maximum_page_limit is capped in the response."""
+        conf = {
+            **_theme_conf_vars(THEME),
+            ("api", "fallback_page_limit"): "200",
+            ("api", "maximum_page_limit"): "100",
+        }
+        with conf_vars(conf):
+            response = test_client.get("/config")
+
+        assert response.status_code == 200
+        assert response.json()["fallback_page_limit"] == 100

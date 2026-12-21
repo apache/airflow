@@ -29,7 +29,14 @@ from pydantic import BaseModel
 from pydantic_ai import Agent, CallDeferred, Tool
 from pydantic_ai.capabilities import SelectModel
 from pydantic_ai.exceptions import UserError
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.toolsets import FunctionToolset
 
@@ -49,8 +56,11 @@ from airflow.providers.common.ai.utils.hitl_review import (
     unwrap_review_text,
 )
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY, TaskStateStoreUsageBudget
+from airflow.providers.common.compat.sdk import DAG, AirflowOptionalProviderFeatureException, task
 from airflow.providers.standard.exceptions import HITLRejectException, HITLTimeoutError
+from airflow.providers.standard.operators.empty import EmptyOperator
 
+from tests_common.test_utils.compat import OperatorSerialization
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
 from unit.common.ai.durable.capabilities import BuiltForRun, IdlessLedger
 from unit.common.ai.durable.memory_storage import MemoryStorage
@@ -169,6 +179,65 @@ def test_regeneration_continues_the_conversation_from_before_the_park(park, ctx)
     park(lambda: _operator(summarizer).resume_hitl_review(ctx, **first.kwargs, event=REQUEST_CHANGES))
 
     assert seen == [["Summarize the report", "Shorter please"]]
+
+
+@parks
+def test_approval_pushes_the_reviewed_transcript_after_the_seeded_history(park, ctx):
+    seed = ModelMessagesTypeAdapter.dump_json(
+        [
+            ModelRequest(parts=[UserPromptPart("Earlier question")]),
+            ModelResponse(parts=[TextPart("Earlier answer")]),
+        ]
+    ).decode()
+    first = park(lambda: _operator(message_history=seed).execute(ctx))
+    second = park(
+        lambda: _operator(message_history=seed).resume_hitl_review(ctx, **first.kwargs, event=REQUEST_CHANGES)
+    )
+    assert "message_history" not in ctx["task_instance"].xcoms
+
+    _operator(message_history=seed).resume_hitl_review(ctx, **second.kwargs, event=APPROVE)
+
+    transcript = ModelMessagesTypeAdapter.validate_json(ctx["task_instance"].xcoms["message_history"])
+    answers = [p.args_as_dict() for m in transcript for p in m.parts if isinstance(p, ToolCallPart)]
+    assert _prompts(transcript) == ["Earlier question", "Summarize the report", "Shorter please"]
+    assert answers[-1] == {"text": "Short", "words": 1}
+
+
+@parks
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({}, id="unseeded"),
+        pytest.param({"message_history": [], "emit_message_history": False}, id="seeded"),
+    ],
+)
+def test_approval_pushes_no_transcript_when_emit_message_history_is_off(park, ctx, kwargs):
+    first = park(lambda: _operator(**kwargs).execute(ctx))
+
+    _operator(**kwargs).resume_hitl_review(ctx, **first.kwargs, event=APPROVE)
+
+    assert "message_history" not in ctx["task_instance"].xcoms
+
+
+@parks
+@pytest.mark.parametrize(
+    ("event", "max_hitl_iterations", "error"),
+    [
+        pytest.param(REJECT, 5, HITLRejectException, id="reject"),
+        pytest.param({"error": "timed out", "error_type": "timeout"}, 5, HITLTimeoutError, id="timeout"),
+        pytest.param(REQUEST_CHANGES, 1, HITLMaxIterationsError, id="max-iterations"),
+    ],
+)
+def test_a_review_ending_unapproved_pushes_no_transcript(park, ctx, event, max_hitl_iterations, error):
+    def operator() -> AgentOperator:
+        return _operator(emit_message_history=True, max_hitl_iterations=max_hitl_iterations)
+
+    first = park(lambda: operator().execute(ctx))
+
+    with pytest.raises(error):
+        operator().resume_hitl_review(ctx, **first.kwargs, event=event)
+
+    assert "message_history" not in ctx["task_instance"].xcoms
 
 
 @parks
@@ -322,6 +391,26 @@ class TestDurable:
         assert again.kwargs["iteration"] == 2
         assert _unwrap_pushed(ctx, f"{XCOM_AGENT_OUTPUT_PREFIX}1") == "summary 3 after []"
         assert (writer.requests, writer.fetches) == (5, 1)
+
+    def test_a_reject_that_skips_downstream_deletes_the_journal_and_starts_nothing_over(self, park, ctx):
+        writer = _Writer()
+        first = park(lambda: self._operator(writer, fail_on_reject=False).execute(ctx))
+        with DAG("d", schedule=None):
+            resumed = self._operator(writer, fail_on_reject=False)
+
+        with (
+            patch.object(AgentOperator, "skip", autospec=True) as skip,
+            patch.object(DurableJournal, "ask_model_again", autospec=True) as ask_model_again,
+        ):
+            result = resumed.resume_hitl_review(
+                {**ctx, "task": resumed, "ti": ctx["task_instance"]}, **first.kwargs, event=REJECT
+            )
+
+        assert result is None
+        skip.assert_called_once()
+        ask_model_again.assert_not_called()
+        assert [key for key in ctx["task_state_store"].data if key.startswith(DURABLE_KEY_PREFIX)] == []
+        assert _HITL_REVIEW_ANSWERS_KEY not in ctx["task_state_store"].data
 
     def test_a_retry_after_the_review_timed_out_asks_about_the_same_round_again(self, park, ctx):
         writer = _Writer()
@@ -694,6 +783,106 @@ def test_an_approval_returns_the_output_without_building_the_agent(park, ctx):
     assert resumed.llm_hook.create_agent.call_count == 0
 
 
+@parks
+@pytest.mark.db_test
+@pytest.mark.parametrize(
+    ("ignore_downstream_trigger_rules", "with_teardown", "expected"),
+    [
+        (False, True, {"op2"}),
+        (False, False, {"op2"}),
+        (True, True, {"op2", "op3"}),
+        (True, False, {"op2", "op3", "op4"}),
+    ],
+)
+@patch.object(AgentOperator, "skip", autospec=True)
+def test_a_reject_without_fail_on_reject_skips_downstream_except_teardowns(
+    mock_skip, park, ctx, dag_maker, ignore_downstream_trigger_rules, with_teardown, expected
+):
+    with dag_maker(serialized=True):
+        op1 = _operator(fail_on_reject=False, ignore_downstream_trigger_rules=ignore_downstream_trigger_rules)
+        op2 = EmptyOperator(task_id="op2")
+        op3 = EmptyOperator(task_id="op3")
+        op4 = EmptyOperator(task_id="op4")
+        if with_teardown:
+            op4.as_teardown()
+        op1 >> op2 >> op3 >> op4
+    ctx = {**ctx, "task": op1, "ti": ctx["task_instance"]}
+    paused = park(lambda: op1.execute(ctx))
+
+    result = op1.resume_hitl_review(ctx, **paused.kwargs, event=REJECT)
+
+    assert result is None
+    mock_skip.assert_called_once()
+    assert mock_skip.call_args.kwargs["ti"] is ctx["ti"]
+    assert {t.task_id for t in mock_skip.call_args.kwargs["tasks"]} == expected
+
+
+@pytest.mark.parametrize(
+    ("enable_hitl_review", "fail_on_reject", "expected"),
+    [
+        pytest.param(True, False, True, id="review"),
+        pytest.param(True, True, False, id="review-fail-on-reject"),
+        pytest.param(False, False, False, id="no-review"),
+    ],
+)
+def test_inherits_from_skipmixin_only_when_a_rejection_skips(enable_hitl_review, fail_on_reject, expected):
+    op = AgentOperator(
+        task_id="t",
+        prompt="p",
+        llm_conn_id="c",
+        enable_hitl_review=enable_hitl_review,
+        fail_on_reject=fail_on_reject,
+    )
+
+    assert op.inherits_from_skipmixin is expected
+
+
+@pytest.mark.parametrize("form", ["operator", "decorator"])
+def test_mapped_task_serializes_as_able_to_skip_downstream(form):
+    with DAG("d", schedule=None):
+        if form == "operator":
+            mapped = AgentOperator.partial(
+                task_id="m", llm_conn_id="c", enable_hitl_review=True, fail_on_reject=False
+            ).expand(prompt=["a", "b"])
+        else:
+
+            @task.agent(llm_conn_id="c", enable_hitl_review=True, fail_on_reject=False)
+            def summarize(text: str) -> str:
+                return text
+
+            mapped = summarize.expand(text=["a", "b"]).operator
+
+    assert OperatorSerialization.serialize_mapped_operator(mapped)["_can_skip_downstream"] is True
+
+
+@parks
+@pytest.mark.parametrize(
+    ("hitl_assigned_users", "expected"),
+    [
+        pytest.param(None, [], id="anyone"),
+        pytest.param({"id": "u1", "name": "alice"}, [{"id": "u1", "name": "alice"}], id="one-user"),
+    ],
+)
+def test_the_review_request_names_the_assigned_users(park, ctx, hitl_assigned_users, expected):
+    with patch(UPSERT, autospec=True) as upsert:
+        park(lambda: _operator(hitl_assigned_users=hitl_assigned_users).execute(ctx))
+
+    assert upsert.call_args.kwargs["assigned_users"] == expected
+
+
+def test_malformed_hitl_assigned_users_fail_at_parse_time():
+    with pytest.raises(TypeError, match="hitl_assigned_users entries must be"):
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", hitl_assigned_users=["alice"])
+
+
+@patch("airflow.providers.common.ai.operators.agent.AIRFLOW_V_3_3_PLUS", False)
+def test_hitl_assigned_users_rejected_on_old_core():
+    with pytest.raises(AirflowOptionalProviderFeatureException, match="needs Airflow 3.3"):
+        AgentOperator(
+            task_id="t", prompt="p", llm_conn_id="llm", hitl_assigned_users={"id": "u1", "name": "alice"}
+        )
+
+
 @patch.object(HITLReviewMixin, "_parks_between_rounds", autospec=True, return_value=False)
 class TestDurablePolling:
     """
@@ -713,9 +902,9 @@ class TestDurablePolling:
         return {"task_instance": xcom_backed_ti}
 
     @staticmethod
-    def _polling_operator(writer: _Writer) -> AgentOperator:
+    def _polling_operator(writer: _Writer, **kwargs) -> AgentOperator:
         return _operator(
-            writer, output_type=str, durable=True, toolsets=[writer.toolset()], hitl_poll_interval=0
+            writer, output_type=str, durable=True, toolsets=[writer.toolset()], hitl_poll_interval=0, **kwargs
         )
 
     @staticmethod
@@ -743,6 +932,19 @@ class TestDurablePolling:
 
         assert result == "summary 3 after ['Shorter']"
         assert storage.entries == {}
+
+    def test_request_changes_then_approve_pushes_the_approved_transcript(self, _parks, storage, ctx):
+        self._answer(
+            ctx,
+            {"action": "changes_requested", "feedback": "Shorter", "iteration": 1},
+            {"action": "approve", "iteration": 2},
+        )
+
+        self._polling_operator(_Writer(), emit_message_history=True).execute(ctx)
+
+        transcript = ModelMessagesTypeAdapter.validate_json(ctx["task_instance"].xcoms["message_history"])
+        assert _prompts(transcript) == ["Summarize the report", "Shorter"]
+        assert transcript[-1].parts[0].content == "summary 3 after ['Shorter']"
 
     def test_a_reject_makes_the_retry_ask_the_model_for_a_new_first_output(self, _parks, storage, ctx):
         writer = _Writer()
@@ -775,3 +977,16 @@ class TestDurablePolling:
         # The first regeneration ran on both tries; only the first output replayed.
         assert result == "summary 6 after ['Shorter', 'Add the margin']"
         assert writer.fetches == 1
+
+    def test_a_reject_that_skips_downstream_deletes_the_journal(self, _parks, storage, ctx):
+        writer = _Writer()
+        self._answer(ctx, {"action": "reject", "iteration": 1})
+        with DAG("d", schedule=None):
+            op = self._polling_operator(writer, fail_on_reject=False)
+
+        with patch.object(AgentOperator, "skip", autospec=True) as skip:
+            result = op.execute({**ctx, "task": op, "ti": ctx["task_instance"]})
+
+        assert result is None
+        skip.assert_called_once()
+        assert storage.entries == {}

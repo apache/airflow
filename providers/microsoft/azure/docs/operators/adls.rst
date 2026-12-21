@@ -81,4 +81,4 @@ Reference
 
 For further information, look at:
 
-* `Azure Data lake Storage Documentation <https://docs.microsoft.com/en-us/azure/data-lake-store/>`__
+* `Azure Data Lake Storage Documentation <https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-introduction>`__
