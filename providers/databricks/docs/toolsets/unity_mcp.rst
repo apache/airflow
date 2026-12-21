@@ -41,8 +41,54 @@ rejected before a request is made.
     :start-after: [START howto_toolset_databricks_unity_mcp]
     :end-before: [END howto_toolset_databricks_unity_mcp]
 
-The service name and connection ID are templated when the toolset is passed to ``AgentOperator`` or
-``@task.agent``.
+The service name, connection ID, and optional ``workspace_id`` are templated when the toolset is
+passed to ``AgentOperator`` or ``@task.agent``.
+
+Unity Ontology and Genie One
+----------------------------
+
+Databricks serves the Unity Ontology MCP tools (``ontology_search``, ``ontology_get_asset_info``,
+``ontology_list_domains``, ``ontology_create_page``, and ``ontology_submit_feedback``) alongside the
+Genie tools on the built-in Genie One MCP service, ``system.ai.genie_one_mcp`` (see
+`Unity Ontology MCP tools <https://docs.databricks.com/aws/en/agents/mcp-tools/unity-ontology>`__
+and `Genie MCP <https://docs.databricks.com/aws/en/agents/mcp-tools/genie-mcp>`__). An agent task
+that writes SQL over Unity Catalog tables can query the ontology first for business definitions,
+metric formulas, and authoritative tables instead of guessing them.
+
+.. code-block:: python
+
+    from airflow.providers.common.ai.operators.agent import AgentOperator
+    from airflow.providers.databricks.toolsets.unity_mcp import DatabricksUnityMCPToolset
+
+    AgentOperator(
+        task_id="query_with_ontology",
+        prompt=(
+            "Use the Unity Ontology to look up the business definition of monthly recurring revenue "
+            "before writing a SQL query."
+        ),
+        llm_conn_id="pydanticai_default",
+        toolsets=[
+            DatabricksUnityMCPToolset(
+                "system.ai.genie_one_mcp",
+                databricks_conn_id="databricks_default",
+            ),
+        ],
+    )
+
+The connection's identity needs ``EXECUTE`` on ``system.ai.genie_one_mcp``, ``USE CATALOG`` on
+``system``, and ``USE SCHEMA`` on ``system.ai``, as well as permissions on any underlying ontology
+assets or tables it accesses.
+
+If your Databricks workspace requires the ``o`` query parameter (``?o=<workspace-id>``) to route
+gateway requests to the workspace, pass ``workspace_id``:
+
+.. code-block:: python
+
+    DatabricksUnityMCPToolset(
+        "system.ai.genie_one_mcp",
+        databricks_conn_id="databricks_default",
+        workspace_id="1234567890123456",
+    )
 
 Caller identity and authentication
 ----------------------------------
