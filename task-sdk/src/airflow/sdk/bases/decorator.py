@@ -44,6 +44,7 @@ from airflow.sdk.bases.operator import (
     BASEOPERATOR_ARGS_EXPECTED_TYPES,
     DEFAULT_POOL_NAME,
     BaseOperator,
+    _apply_mapped_interpreter_default,
     coerce_resources,
     coerce_timedelta,
     get_merged_defaults,
@@ -715,6 +716,7 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
         partial_keys = set(base_signature.parameters) - ignore
         partial_kwargs.update({key: value for key, value in default_args.items() if key in partial_keys})
         partial_kwargs.update(task_kwargs)
+        _apply_mapped_interpreter_default(self.operator_class, default_args, partial_kwargs)
 
         task_id = get_unique_task_id(partial_kwargs.pop("task_id"), dag, task_group)
         if task_group:

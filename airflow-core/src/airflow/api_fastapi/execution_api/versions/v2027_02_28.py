@@ -29,7 +29,11 @@ from cadwyn import (
 )
 
 from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+    TIEnterRunningPayload,
+    TIRunContext,
+    TISuccessStatePayload,
+)
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
 from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
 
@@ -53,6 +57,15 @@ class AddDagProcessorJobEndpoints(VersionChange):
         endpoint("/jobs/{job_id}/bundles/{bundle_name:path}/inventory", ["POST"]).didnt_exist,
         endpoint("/jobs/{job_id}/requested-work/{kind}/claim", ["POST"]).didnt_exist,
         endpoint("/jobs/{job_id}/requested-work/{kind}/{work_id}/ack", ["POST"]).didnt_exist,
+    )
+
+
+class AddTaskInterpreterAcknowledgement(VersionChange):
+    """Report the Python interpreter launch mode when starting a task."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(TIEnterRunningPayload).field("actual_fresh_interpreter").didnt_exist,
     )
 
 

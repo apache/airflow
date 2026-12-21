@@ -51,7 +51,11 @@ def test_render_k8s_pod_yaml(pod_mutation_hook, create_task_instance):
     if AIRFLOW_V_3_0_PLUS:
         from airflow.executors import workloads
 
+        if "execute_tasks_new_python_interpreter" in workloads.ExecuteTask.model_fields:
+            ti.execute_tasks_new_python_interpreter = True
         workload = workloads.ExecuteTask.make(ti)
+        if "execute_tasks_new_python_interpreter" in workloads.ExecuteTask.model_fields:
+            assert workload.execute_tasks_new_python_interpreter is True
         rendered_args = [
             "python",
             "-m",

@@ -231,6 +231,11 @@ core:
         keep bare fork. Each task pays an interpreter start plus re-import. The task process reads
         the global value; Edge workers, which resolve it per team, already start a fresh interpreter
         for the supervisor when it is ``True`` and start a second one for the task.
+
+        With Airflow 3.5 and a supporting standard provider, PythonOperator and Python
+        TaskFlow tasks can request a fresh task interpreter individually by setting
+        ``execute_tasks_new_python_interpreter=True``. Omitting the option or setting it
+        to ``None`` preserves the deployment setting and platform requirements.
       default: "False"
       example: ~
       version_added: 2.0.0

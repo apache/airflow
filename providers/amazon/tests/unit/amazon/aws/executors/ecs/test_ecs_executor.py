@@ -1338,6 +1338,7 @@ class TestAwsEcsExecutor:
             task.dag_run.bundle_version = "1.0.0"
             # ExecuteTask.make() sources version_data from the run's pinned version.
             task.dag_run.created_dag_version = mock.Mock(version_data=None)
+            task.execute_tasks_new_python_interpreter = True
             task.dag_run.context_carrier = {}
 
             # Mock command generation based on Airflow version
@@ -1376,6 +1377,15 @@ class TestAwsEcsExecutor:
                         },
                     )
                 )
+            if AIRFLOW_V_3_0_PLUS:
+                from airflow.executors.workloads import ExecuteTask
+
+                if "execute_tasks_new_python_interpreter" in ExecuteTask.model_fields:
+                    command = mock_executor._build_task_command(orphaned_tasks[0])
+                    assert (
+                        ExecuteTask.model_validate_json(command[-1]).execute_tasks_new_python_interpreter
+                        is True
+                    )
             not_adopted_tasks = mock_executor.try_adopt_task_instances(orphaned_tasks)
 
         mock_executor.ecs.describe_tasks.assert_called_once()

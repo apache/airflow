@@ -84,6 +84,11 @@ ITERATION_CONCURRENCY_REJECTED = (
 )
 
 
+def _reject_mapped_interpreter(kwargs: Mapping[str, Any]) -> None:
+    if "execute_tasks_new_python_interpreter" in kwargs:
+        raise TypeError("Set execute_tasks_new_python_interpreter in partial(), not in mapped arguments")
+
+
 def validate_mapping_kwargs(op: type[BaseOperator], func: ValidationSource, value: dict[str, Any]) -> None:
     # use a dict so order of args is same as code order
     unknown_args = value.copy()
@@ -231,6 +236,7 @@ class OperatorPartial:
         """Check the keyword arguments of ``expand()`` or ``iterate()``, which take the same input."""
         if not mapped_kwargs:
             raise TypeError(f"no arguments to {name} against")
+        _reject_mapped_interpreter(mapped_kwargs)
         validate_mapping_kwargs(self.operator_class, name, mapped_kwargs)
         prevent_duplicates(self.kwargs, mapped_kwargs, fail_reason="unmappable or already specified")
 
@@ -241,6 +247,8 @@ class OperatorPartial:
 
         if isinstance(kwargs, Sequence):
             for item in kwargs:
+                if isinstance(item, Mapping):
+                    _reject_mapped_interpreter(item)
                 if not isinstance(item, (XComArg, Mapping)):
                     raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
         elif not isinstance(kwargs, XComArg):
@@ -420,8 +428,13 @@ class MappedOperator(AbstractOperator):
         return f"<Mapped({self.task_type}): {self.task_id}>"
 
     def __attrs_post_init__(self):
-        # When _register_with_dag is False (i.e. IterableOperator), we intentionally
-        # skip the *entire* body — not just XComArg.apply_upstream_relationship.
+        # TaskFlow override().expand() bypasses both the decorator factory and operator constructor.
+        requirement = self.partial_kwargs.get("execute_tasks_new_python_interpreter")
+        if requirement is not None and requirement is not True:
+            raise ValueError("execute_tasks_new_python_interpreter must be True or None (inherit)")
+
+        # When _register_with_dag is False, skip the entire registration block below,
+        # including task group membership and XComArg.apply_upstream_relationship.
         # IterableOperator creates in-memory MappedOperator instances solely to drive task
         # iteration; they must NOT be registered with the Dag or task group because Airflow
         # treats the IterableOperator itself as the single real task instance in the DB.
@@ -770,6 +783,10 @@ class MappedOperator(AbstractOperator):
         return self.partial_kwargs.get("executor", DEFAULT_EXECUTOR)
 
     @property
+    def execute_tasks_new_python_interpreter(self) -> bool | None:
+        return self.partial_kwargs.get("execute_tasks_new_python_interpreter")
+
+    @property
     def executor_config(self) -> dict:
         return self.partial_kwargs.get("executor_config", {})
 
@@ -851,6 +868,8 @@ class MappedOperator(AbstractOperator):
 
         :param mapped_kwargs: The dict returned by ``_expand_mapped_kwargs``.
         """
+        # expand_kwargs can be supplied by an XCom and first become visible during unmapping.
+        _reject_mapped_interpreter(mapped_kwargs)
         if strict:
             prevent_duplicates(
                 self.partial_kwargs,

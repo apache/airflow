@@ -1056,6 +1056,10 @@ class OperatorSerialization(DAGNode, BaseSerialization):
                 if attr in serialize_op:
                     del serialize_op[attr]
 
+        # Mapped operators already serialize this static option in partial_kwargs.
+        if not op.is_mapped and getattr(op, "execute_tasks_new_python_interpreter", None) is True:
+            serialize_op["execute_tasks_new_python_interpreter"] = True
+
         # Store python_callable_name for change detection.
         # exclude_module=True ensures stable names across bundle version changes.
         python_callable = getattr(op, "python_callable", None)

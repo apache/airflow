@@ -45,7 +45,7 @@ from slugify import slugify
 from airflow.exceptions import AirflowProviderDeprecationWarning, DeserializingResultError
 from airflow.models.connection import Connection
 from airflow.models.taskinstance import TaskInstance, clear_task_instances
-from airflow.providers.common.compat.sdk import AirflowException, BaseOperator
+from airflow.providers.common.compat.sdk import DAG, AirflowException, BaseOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import (
     BranchExternalPythonOperator,
@@ -75,6 +75,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
     AIRFLOW_V_3_4_2_PLUS,
+    AIRFLOW_V_3_5_PLUS,
     NOTSET,
 )
 
@@ -85,7 +86,6 @@ else:
     from airflow.models.taskinstance import set_current_context  # type: ignore[attr-defined,no-redef]
 
 if TYPE_CHECKING:
-    from airflow.models.dag import DAG
     from airflow.models.dagrun import DagRun
     from airflow.sdk import Context
 
@@ -215,6 +215,79 @@ class BasePythonTest:
     def render_templates(self, fn, **kwargs):
         """Create TaskInstance and render templates without actual run."""
         return self.create_ti(fn, **kwargs).render_templates()
+
+
+@pytest.mark.parametrize("value", [False, 0, 1, "True", "{{ params.fresh }}"])
+@pytest.mark.parametrize("mapped", [False, True])
+def test_invalid_interpreter_requirement(value, mapped):
+    factory = PythonOperator.partial if mapped else PythonOperator
+    with pytest.raises(ValueError, match="True or None"):
+        factory(task_id="process", python_callable=str, execute_tasks_new_python_interpreter=value)
+
+
+@pytest.mark.parametrize("missing", ["Airflow 3.5", "Task SDK"])
+def test_interpreter_requires_supported_runtime(monkeypatch, missing):
+    if missing == "Airflow 3.5":
+        monkeypatch.setattr("airflow.providers.standard.operators.python.AIRFLOW_V_3_5_PLUS", False)
+    else:
+        if not AIRFLOW_V_3_5_PLUS:
+            pytest.skip("Requires Airflow 3.5")
+        from airflow.sdk.definitions.mappedoperator import MappedOperator
+
+        monkeypatch.delattr(MappedOperator, "execute_tasks_new_python_interpreter")
+    for factory in (PythonOperator, PythonOperator.partial):
+        with pytest.raises(ValueError, match=missing):
+            factory(task_id="process", python_callable=str, execute_tasks_new_python_interpreter=True)
+    assert PythonOperator(task_id="inherit", python_callable=str).execute_tasks_new_python_interpreter is None
+
+
+@pytest.mark.parametrize(
+    "operator",
+    [
+        PythonOperator,
+        BranchPythonOperator,
+        ShortCircuitOperator,
+        PythonVirtualenvOperator,
+        ExternalPythonOperator,
+    ],
+)
+def test_interpreter_for_outer_task(operator):
+    if not AIRFLOW_V_3_5_PLUS:
+        pytest.skip("Requires Airflow 3.5")
+
+    def process():
+        return "done"
+
+    kwargs = {"python": sys.executable} if operator is ExternalPythonOperator else {}
+    task = operator(
+        task_id="process", python_callable=process, execute_tasks_new_python_interpreter=True, **kwargs
+    )
+    assert task.execute_tasks_new_python_interpreter is True
+
+
+def test_python_partial_rejects_task_instance():
+    task = PythonOperator(task_id="existing", python_callable=str)
+    with pytest.raises(TypeError, match="partial can only be called"):
+        task.partial(task_id="other", python_callable=str, execute_tasks_new_python_interpreter=True)
+
+
+def test_interpreter_must_be_static():
+    if not AIRFLOW_V_3_5_PLUS:
+        pytest.skip("Requires Airflow 3.5")
+    with pytest.raises(TypeError, match="partial"):
+        PythonOperator.partial(task_id="a", python_callable=str).expand(
+            execute_tasks_new_python_interpreter=[True, False]
+        )
+    with pytest.raises(TypeError, match="partial"):
+        PythonOperator.partial(task_id="b", python_callable=str).expand_kwargs(
+            [{"execute_tasks_new_python_interpreter": True}]
+        )
+
+    with DAG("static_interpreter", schedule=None):
+        source = PythonOperator(task_id="source", python_callable=list)
+        mapped = PythonOperator.partial(task_id="c", python_callable=str).expand_kwargs(source.output)
+    with pytest.raises(TypeError, match="partial"):
+        mapped._get_unmap_kwargs({"execute_tasks_new_python_interpreter": True}, strict=False)
 
 
 class TestPythonOperator(BasePythonTest):
