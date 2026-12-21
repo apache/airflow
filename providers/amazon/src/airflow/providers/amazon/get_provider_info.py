@@ -1336,7 +1336,7 @@ def get_provider_info():
                         "default": "airflow.providers.amazon.aws.log.cloudwatch_task_handler.json_serialize_legacy",
                     },
                     "cloudwatch_task_handler_create_log_group": {
-                        "description": "Whether the CloudWatch remote log handler checks that the log group exists, with a\n``DescribeLogGroups`` call each time a handler is built, and creates it if it doesn't.\n\nSet to ``False`` when the log group is managed elsewhere, for example by infrastructure as code.\nThe handler then makes neither call, so it doesn't count against the account's\n``DescribeLogGroups`` quota or need permission to create log groups.\n",
+                        "description": "Whether the CloudWatch remote log handler checks that the log group exists, with a\n``DescribeLogGroups`` call each time a handler is built, and creates it if it doesn't.\n\nSet to ``False`` when the log group is managed elsewhere, for example by infrastructure as code.\nThe handler then makes neither call, so it doesn't count against the account's\n``DescribeLogGroups`` quota or need permission to create log groups. The log group must then\nalready exist: if it doesn't, the log events are dropped with only a ``WatchtowerWarning``, and\nwith ``[logging] delete_local_logs`` on the local log file is still deleted, so the logs are lost.\n",
                         "type": "boolean",
                         "version_added": "9.43.0",
                         "example": "False",

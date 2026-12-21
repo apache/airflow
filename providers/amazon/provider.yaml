@@ -1240,7 +1240,9 @@ config:
 
           Set to ``False`` when the log group is managed elsewhere, for example by infrastructure as code.
           The handler then makes neither call, so it doesn't count against the account's
-          ``DescribeLogGroups`` quota or need permission to create log groups.
+          ``DescribeLogGroups`` quota or need permission to create log groups. The log group must then
+          already exist: if it doesn't, the log events are dropped with only a ``WatchtowerWarning``, and
+          with ``[logging] delete_local_logs`` on the local log file is still deleted, so the logs are lost.
         type: boolean
         version_added: 9.43.0
         example: "False"

@@ -75,3 +75,6 @@ with the ``[aws] cloudwatch_task_handler_create_log_group`` option, so the handl
 
     [aws]
     cloudwatch_task_handler_create_log_group = False
+
+The log group must then already exist: if it doesn't, the log events are dropped with only a ``WatchtowerWarning``,
+and with ``[logging] delete_local_logs`` on the local log file is still deleted, so the logs are lost.
