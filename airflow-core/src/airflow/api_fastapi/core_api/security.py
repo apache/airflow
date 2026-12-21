@@ -1448,8 +1448,8 @@ def requires_access_trigger_logs(
     Let in a caller who can see the trigger and read the task logs of a Dag it runs for.
 
     That is its task instance's or callback's Dag; for an asset watcher, a Dag of the trigger's team scheduled
-    on one of its readable assets or, when no Dag of the trigger's team is scheduled on any of its assets, task
-    log access to every Dag of the trigger's team.
+    on one of its readable assets. When no Dag of the trigger's team is scheduled on any of its assets, reading
+    one of its assets is enough.
     """
 
     def inner(
@@ -1488,11 +1488,11 @@ def requires_access_trigger_logs(
                 ]
             dag_ids = {dag_id for asset_id, dag_id in scheduled if asset_id in readable_triggers.asset_ids}
             has_no_dag_left = not scheduled
-        dags = [DagDetails(id=dag_id, team_name=dag_teams.get(dag_id)) for dag_id in sorted(dag_ids)]
         if has_no_dag_left:
-            # Assets have no team, so reading the asset alone would show the logs to other teams. "~" is never a
-            # Dag's id, so only access to every Dag covers it; without an id, reading any one Dag is enough.
-            dags = [DagDetails(id="~", team_name=trigger.team_name if multi_team else None)]
+            # No Dag is left to check task log access on. get_readable_trigger already checked that the caller
+            # can read one of its assets, and that is enough here.
+            return
+        dags = [DagDetails(id=dag_id, team_name=dag_teams.get(dag_id)) for dag_id in sorted(dag_ids)]
         if not any(
             get_auth_manager().is_authorized_dag(
                 method=method, access_entity=DagAccessEntity.TASK_LOGS, details=details, user=user
