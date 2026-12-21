@@ -62,6 +62,8 @@ from tests_common.test_utils.version_compat import (
 
 if hasattr(BaseExecutor, "get_task_key"):
     from airflow.executors.workloads.types import TaskInstanceUuid
+if hasattr(BaseExecutor, "revoke_callback"):
+    from airflow.models.callback import ExecutorCallback
 
 try:
     # Check whether a module-level function from stats is importable.
@@ -1477,9 +1479,6 @@ def test_can_route_callbacks(identity_executor):
 )
 @pytest.mark.parametrize("published", [False, True])
 def test_revoke_callback_revokes_its_celery_task_and_stops_tracking(identity_executor, published, mocker):
-    # Older Airflow versions, which this provider still supports, have no ExecutorCallback.
-    from airflow.models.callback import ExecutorCallback
-
     executor = identity_executor
     workload = workloads.ExecuteCallback(
         callback={"id": str(uuid4()), "fetch_method": "dag_attribute", "data": {}},
