@@ -20,6 +20,7 @@ from unittest import mock
 
 import pytest
 
+from airflow.api_fastapi.auth.cli_authorization_code import validate_cli_authorization_code
 from airflow.api_fastapi.auth.managers.simple.simple_auth_manager import SimpleAuthManager
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.api_fastapi.common.types import ExtraMenuItem, MenuItem
@@ -175,5 +176,61 @@ class TestGenerateToken:
     def test_unauthenticated_request(self, unauthenticated_test_client):
         """Test that unauthenticated requests are rejected."""
         response = unauthenticated_test_client.post("/auth/token", json={"token_type": "api"})
+        assert response.status_code == 401
+        assert response.json() == {"detail": "Not authenticated"}
+
+
+class TestAuthorizeCli:
+    # Test vector from RFC 7636, appendix B.
+    code_verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    code_challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    redirect_uri = "http://127.0.0.1:53682/callback"
+    body = {"code_challenge": code_challenge, "code_challenge_method": "S256", "redirect_uri": redirect_uri}
+
+    def redeem(self, code: str) -> dict:
+        return validate_cli_authorization_code(
+            code, code_verifier=self.code_verifier, redirect_uri=self.redirect_uri
+        )
+
+    def test_returns_a_code_naming_the_user_who_approved(self, test_client):
+        response = test_client.post("/auth/cli/authorize", json=self.body)
+
+        assert response.status_code == 200
+        claims = self.redeem(response.json()["code"])
+        assert claims["user"]["sub"] == "test"
+        assert claims["user"]["role"] == "admin"
+        assert "token" not in claims
+
+    @pytest.mark.parametrize(
+        "redirect_uri",
+        [
+            pytest.param("http://airflow.example.com:53682/callback", id="remote-host"),
+            pytest.param("https://127.0.0.1:53682/callback", id="https"),
+            pytest.param("http://127.0.0.1:53682/steal", id="other-path"),
+            pytest.param("http://127.0.0.1/callback", id="no-port"),
+        ],
+    )
+    def test_refuses_a_callback_that_is_not_on_loopback(self, test_client, redirect_uri):
+        response = test_client.post("/auth/cli/authorize", json={**self.body, "redirect_uri": redirect_uri})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "Invalid redirect_uri"}
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param({**body, "code_challenge_method": "plain"}, id="plain-method"),
+            pytest.param({**body, "code_challenge": "too-short"}, id="malformed-challenge"),
+            pytest.param({k: v for k, v in body.items() if k != "redirect_uri"}, id="no-redirect-uri"),
+        ],
+    )
+    def test_rejects_requests_a_client_cannot_have_made(self, test_client, body):
+        response = test_client.post("/auth/cli/authorize", json=body)
+
+        assert response.status_code == 422
+
+    def test_with_unauthenticated_user(self, unauthenticated_test_client):
+        response = unauthenticated_test_client.post("/auth/cli/authorize", json=self.body)
+
         assert response.status_code == 401
         assert response.json() == {"detail": "Not authenticated"}

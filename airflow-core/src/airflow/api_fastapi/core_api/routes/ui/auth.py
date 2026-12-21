@@ -19,18 +19,25 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import Depends
+from fastapi import Depends, HTTPException, status
 
 from airflow.api_fastapi.app import get_auth_manager
+from airflow.api_fastapi.auth.cli_authorization_code import (
+    is_cli_loopback_redirect_uri,
+    issue_cli_authorization_code,
+)
 from airflow.api_fastapi.common.db.common import SessionDep
 from airflow.api_fastapi.common.router import AirflowRouter
 from airflow.api_fastapi.core_api.datamodels.ui.auth import (
     AuthenticatedMeResponse,
+    CliAuthorizeBody,
+    CliAuthorizeResponse,
     GenerateTokenBody,
     GenerateTokenResponse,
     MenuItemCollectionResponse,
     TokenType,
 )
+from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import GetUserDep
 from airflow.api_fastapi.logging.decorators import action_logging
 from airflow.configuration import conf
@@ -96,3 +103,31 @@ def generate_token(
         token_type=body.token_type,
         expires_in_seconds=expiration_seconds,
     )
+
+
+@auth_router.post(
+    "/auth/cli/authorize",
+    dependencies=[Depends(action_logging())],
+    responses=create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST]),
+)
+def authorize_cli(
+    body: CliAuthorizeBody,
+    user: GetUserDep,
+) -> CliAuthorizeResponse:
+    """
+    Approve the browser login a command-line client started, for the authenticated user.
+
+    The code only names who approved. The CLI token is minted when the client redeems the code at
+    ``POST /api/v2/auth/cli/token``, so it never passes through the browser.
+    """
+    if not is_cli_loopback_redirect_uri(body.redirect_uri):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Invalid redirect_uri")
+    code = issue_cli_authorization_code(
+        user=get_auth_manager().serialize_user(user),
+        code_challenge=body.code_challenge,
+        redirect_uri=body.redirect_uri,
+    )
+    log.info(
+        "User %s approved a command-line login with its callback at %s", user.get_name(), body.redirect_uri
+    )
+    return CliAuthorizeResponse(code=code)

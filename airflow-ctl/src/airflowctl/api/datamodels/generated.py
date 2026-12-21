@@ -368,6 +368,40 @@ class CliLoginMetadataResponse(BaseModel):
     token_endpoint: Annotated[str | None, Field(title="Token Endpoint")]
 
 
+class CliTokenBody(BaseModel):
+    """
+    Request body of the ``authorization_code`` grant: a code approved in the UI and its PKCE verifier.
+    """
+
+    grant_type: Annotated[Literal["authorization_code"], Field(title="Grant Type")]
+    code: Annotated[
+        str,
+        Field(
+            description="One-time code the approval page sent to the client's loopback callback.",
+            title="Code",
+        ),
+    ]
+    code_verifier: Annotated[
+        str,
+        Field(
+            description="PKCE verifier whose S256 challenge the code was issued for.",
+            pattern="^[A-Za-z0-9._~-]{43,128}$",
+            title="Code Verifier",
+        ),
+    ]
+    redirect_uri: Annotated[
+        str, Field(description="Loopback redirect URI the code was issued for.", title="Redirect Uri")
+    ]
+
+
+class CliTokenResponse(BaseModel):
+    """
+    CLI token issued in exchange for a code approved in the UI.
+    """
+
+    access_token: Annotated[str, Field(title="Access Token")]
+
+
 class Value(RootModel[tuple[str, str]]):
     root: Annotated[tuple[str, str], Field(max_length=2, min_length=2, title="Value")]
 

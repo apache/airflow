@@ -34,6 +34,16 @@
     "triggers": "Triggers",
     "xcoms": "XComs"
   },
+  "cliLogin": {
+    "approve": "Approve",
+    "deny": "Deny",
+    "description": "A command-line client on your computer, such as airflowctl, is asking for a CLI token for {{username}}. The token can do everything your account can, until it expires.",
+    "framed": "This page cannot be shown inside another page. Open it directly in a browser tab.",
+    "invalidLink": "This link is not a valid login request from a command-line client. Start the login again, for example with airflowctl auth login --sso.",
+    "onlyApprove": "Only approve if you started this login yourself a moment ago.",
+    "redirecting": "Sending the response to the command-line client. You can close this tab.",
+    "title": "Authorize a command-line login"
+  },
   "collapseAllExtra": "Collapse all extra JSON",
   "collapseDetailsPanel": "Collapse Details Panel",
   "consumingAsset": "Consuming Asset",
