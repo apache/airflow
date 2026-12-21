@@ -26,6 +26,8 @@ MISSING_CALLBACK_URL = "/execution/callbacks/00000000-0000-0000-0000-00000000000
 @pytest.mark.parametrize(
     ("method", "path", "body"),
     [
+        pytest.param("GET", "context", None, id="context"),
+        pytest.param("GET", "previous-successful-dagrun", None, id="previous-successful-dagrun"),
         pytest.param("PATCH", "state", {"state": "success"}, id="state"),
         pytest.param("PUT", "heartbeat", None, id="heartbeat"),
     ],
