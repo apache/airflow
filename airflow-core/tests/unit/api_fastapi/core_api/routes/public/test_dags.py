@@ -670,6 +670,8 @@ class TestGetDags(TestDagEndpoint):
             ({"dag_display_name_pattern": "1|2|-dag2"}, 1, [DAG1_ID]),
             ({"dag_display_name_pattern": "-display|-dag2"}, 0, []),
             ({"dag_display_name_pattern": "-"}, 0, []),
+            # A lone "-" next to an exclusion is still a search term
+            ({"dag_display_name_pattern": "-|-display"}, 0, []),
             ({"dag_display_name_prefix_pattern": "-display"}, 1, [DAG2_ID]),
             ({"dag_display_name_prefix_pattern": "display|test|-test_dag2"}, 1, [DAG1_ID]),
             # An excluded prefix with no alphanumeric character matches nothing to exclude

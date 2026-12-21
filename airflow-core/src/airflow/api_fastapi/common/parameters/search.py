@@ -167,7 +167,7 @@ def _negated_terms_clause(
     if not excluded:
         return None
     clauses = [not_(term_clause(term)) for term in excluded if is_excludable(term)]
-    if included := [term for term in terms if not term.startswith("-")]:
+    if included := [term for term in terms if not term.startswith("-") or len(term) == 1]:
         clauses.append(or_(*(term_clause(term) for term in included)))
     return and_(*clauses) if clauses else sql_true()
 
