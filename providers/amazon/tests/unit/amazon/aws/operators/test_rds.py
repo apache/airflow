@@ -26,6 +26,7 @@ from unittest.mock import patch
 import pytest
 from botocore.config import Config
 from botocore.exceptions import ConnectionClosedError, ReadTimeoutError, WaiterError
+from botocore.stub import Stubber
 from moto import mock_aws
 
 from airflow.models import DAG
@@ -426,6 +427,51 @@ class TestRdsCopyDbSnapshotOperator:
         assert cluster_snapshots
         assert len(cluster_snapshots) == 1
         mock_await_status.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("db_type", "method", "identifier"),
+        [
+            ("instance", "copy_db_snapshot", "DBSnapshotIdentifier"),
+            ("cluster", "copy_db_cluster_snapshot", "DBClusterSnapshotIdentifier"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("operator_kwargs", "expected_optional_params"),
+        [
+            pytest.param({}, {}, id="defaults"),
+            pytest.param({"source_region": "us-west-2"}, {"SourceRegion": "us-west-2"}, id="source-region"),
+        ],
+    )
+    @mock_aws
+    def test_copy_snapshot_omits_unset_optional_params(
+        self, db_type, method, identifier, operator_kwargs, expected_optional_params
+    ):
+        operator = RdsCopyDbSnapshotOperator(
+            task_id="test_copy_snapshot",
+            db_type=db_type,
+            source_db_snapshot_identifier="source",
+            target_db_snapshot_identifier="target",
+            aws_conn_id=AWS_CONN,
+            region_name=REGION,
+            wait_for_completion=False,
+            **operator_kwargs,
+        )
+        _patch_hook_get_connection(operator.hook)
+
+        with Stubber(operator.hook.conn) as stubber:
+            stubber.add_response(
+                method,
+                {},
+                {
+                    f"Source{identifier}": "source",
+                    f"Target{identifier}": "target",
+                    "Tags": [],
+                    "CopyTags": False,
+                    **expected_optional_params,
+                },
+            )
+            operator.execute(None)
+            stubber.assert_no_pending_responses()
 
     def test_template_fields(self):
         operator = RdsCopyDbSnapshotOperator(
