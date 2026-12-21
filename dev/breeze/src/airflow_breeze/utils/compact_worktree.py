@@ -42,7 +42,7 @@ _ACL_TYPE_EXTENDED = 0x100
 _FICLONE = getattr(fcntl, "FICLONE", None)
 _LISTXATTR = getattr(os, "listxattr", None)
 _GETXATTR = getattr(os, "getxattr", None)
-_CLONE_UNAVAILABLE = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.EXDEV, errno.ENOSYS}
+_CLONE_UNAVAILABLE = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.ENOSYS}
 _GIT_OVERRIDES = (
     "GIT_CONFIG",
     "GIT_INDEX_FILE",
@@ -59,8 +59,21 @@ _GIT_OVERRIDES = (
 def _get_libc() -> ctypes.CDLL:
     libc = ctypes.CDLL(None, use_errno=True)
     if _MACOS:
+        libc.acl_get_file.argtypes = (ctypes.c_char_p, ctypes.c_int)
         libc.acl_get_file.restype = ctypes.c_void_p
+        libc.acl_free.argtypes = (ctypes.c_void_p,)
         libc.fclonefileat.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
+        libc.listxattr.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int)
+        libc.listxattr.restype = ctypes.c_ssize_t
+        libc.getxattr.argtypes = (
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_int,
+        )
+        libc.getxattr.restype = ctypes.c_ssize_t
     return libc
 
 
@@ -109,6 +122,8 @@ def _select_source(root: Path, commit: str, target: Path) -> tuple[Path | None, 
         try:
             if not source.is_dir() or source.samefile(target) or source.stat().st_dev != device:
                 continue
+            # Clones refuse symbolic links, and a moved worktree can stay registered through one.
+            source = source.resolve()
         except OSError:
             continue
         revision = fields[b"HEAD"].decode("ascii")
@@ -172,7 +187,11 @@ def _clone(source: Path, temporary: Path) -> None:
                     src.fileno(), directory, os.fsencode(temporary.name), _CLONE_NOOWNERCOPY
                 ):
                     code = ctypes.get_errno()
-                    raise OSError(code, os.strerror(code))
+                    error = OSError(code, os.strerror(code))
+                    # A mount point inside the source checkout only affects the files below it.
+                    if code == errno.EXDEV:
+                        raise _IncompatibleReflink from error
+                    raise error
             finally:
                 os.close(directory)
     elif _FICLONE is not None:
@@ -218,7 +237,7 @@ def _has_macos_acl(path: Path) -> bool:
     # An inherited macOS ACL can grant access even with mode 0700.
     libc = _get_libc()
     if acl := libc.acl_get_file(bytes(path), _ACL_TYPE_EXTENDED):
-        libc.acl_free(ctypes.c_void_p(acl))
+        libc.acl_free(acl)
         return True
     return ctypes.get_errno() != errno.ENOENT
 
@@ -273,18 +292,44 @@ def _share_file(source: Path, target: Path, temporary: Path) -> bool:
         temporary.unlink(missing_ok=True)
 
 
-def _has_post_checkout_hook(root: Path) -> bool:
-    hooks = _run_git(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks").removesuffix(b"\n")
-    if os.access(Path(os.fsdecode(hooks)) / "post-checkout", os.X_OK):
-        return True
-    # Git also supports hooks configured via hook.<name>.event. Only exit 1 means no match.
-    result = run_command(
-        ["git", "config", "--get-regexp", r"^hook\..*\.event$", "^post-checkout$"],
-        cwd=root,
-        capture_output=True,
-        check=False,
-    )
-    return result.returncode != 1
+def _find_reason_not_to_share(root: Path) -> str:
+    if not _MACOS and _FICLONE is None:
+        return "This platform or Python version does not support file cloning."
+    version = re.search(rb"(\d+)\.(\d+)", _run_git(root, "version"))
+    if version is None or (int(version[1]), int(version[2])) < (2, 36):
+        return "Sharing files requires Git 2.36 or newer."
+    return ""
+
+
+def _get_hooks_directory(checkout: Path) -> str:
+    try:
+        result = run_command(
+            ["git", "rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+            cwd=checkout,
+            capture_output=True,
+            dry_run_override=False,
+            no_output_dump_on_exception=True,
+        )
+    except subprocess.CalledProcessError:
+        # A relative core.hooksPath through .git does not resolve in a linked worktree, so Git
+        # finds no hooks there.
+        return os.devnull
+    return os.fsdecode(result.stdout.removesuffix(b"\n"))
+
+
+def _find_hooks_override(root: Path, target: Path) -> list[str]:
+    """Return the Git options that make the new worktree run the hooks Git would run from root."""
+    hooks = _get_hooks_directory(root)
+    # Hooks inherit the override, so only set it when the new worktree would find other hooks.
+    if hooks == _get_hooks_directory(target):
+        return []
+    # Git resolves a relative core.hooksPath from the checkout that runs the command.
+    return ["-c", f"core.hooksPath={hooks}"]
+
+
+def _remove_empty_directory(path: Path) -> None:
+    if path.is_dir() and not any(path.iterdir()):
+        path.rmdir()
 
 
 class WorktreeError(ValueError):
@@ -372,24 +417,46 @@ def create_worktree(
     if dry_run:
         warning = _check_destination(root, target)
         return 0, f"Would create a detached worktree at {destination} from {commit}.{warning}"
-    # A one-shot hook can remove itself before Git returns.
-    try:
-        skip_reason = "A post-checkout hook is configured." if _has_post_checkout_hook(root) else ""
-    except (OSError, subprocess.CalledProcessError) as error:
-        skip_reason = f"Could not check post-checkout hooks. {error}"
+    skip_reason = _find_reason_not_to_share(root)
+    add = ["git", "worktree", "add", "--detach"]
     # Reserve the name exclusively. Git itself accepts a pre-existing empty directory.
     target.mkdir()
     try:
-        run_command(["git", "worktree", "add", "--detach", str(target), commit], cwd=root)
+        if skip_reason:
+            run_command([*add, str(target), commit], cwd=root, dry_run_override=False)
+            return 0, skip_reason
+        # Check out the way Git does, but run the post-checkout hook after sharing files, because
+        # it may change them. --no-checkout skips only that hook, so the other hooks still run.
+        run_command([*add, "--no-checkout", str(target), commit], cwd=root, dry_run_override=False)
+        try:
+            run_command(
+                ["git", "reset", "--hard", "--no-recurse-submodules"], cwd=target, dry_run_override=False
+            )
+        except BaseException:
+            # Git removes a worktree that it could not check out, also when interrupted.
+            run_command(
+                ["git", "worktree", "remove", "--force", str(target)],
+                cwd=root,
+                check=False,
+                dry_run_override=False,
+            )
+            raise
+        hooks_override = _find_hooks_override(root, target)
     except subprocess.CalledProcessError as error:
         if (target / ".git").is_file():
             raise WorktreeError(f"Git returned an error but left a worktree at {target}.") from error
-        if target.is_dir() and not any(target.iterdir()):
-            target.rmdir()
+        _remove_empty_directory(target)
         raise WorktreeError(f"Git failed to create a worktree at {target}.") from error
-    if skip_reason:
-        return 0, skip_reason
-    return _share_checkout(root, commit, target)
+    except BaseException:
+        _remove_empty_directory(target)
+        raise
+    result = _share_checkout(root, commit, target)
+    hook = ["hook", "run", "--ignore-missing", "post-checkout", "--", "0" * len(commit), commit, "1"]
+    try:
+        run_command(["git", *hooks_override, *hook], cwd=target, dry_run_override=False)
+    except subprocess.CalledProcessError as error:
+        raise WorktreeError(f"The post-checkout hook failed and left a worktree at {target}.") from error
+    return result
 
 
 def _share_checkout(root: Path, commit: str, target: Path) -> tuple[int, str]:
@@ -397,11 +464,6 @@ def _share_checkout(root: Path, commit: str, target: Path) -> tuple[int, str]:
     reason = ""
     incompatible = False
     try:
-        if not _MACOS and _FICLONE is None:
-            return 0, "This platform or Python version does not support file cloning."
-        # A relative core.hooksPath can point to a hook present only in the target revision.
-        if _has_post_checkout_hook(target):
-            return 0, "A post-checkout hook is configured."
         if _run_git(target, "status", "--porcelain", "-uno"):
             return 0, "The checkout has local changes."
         source, matches = _select_source(root, commit, target)

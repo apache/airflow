@@ -506,6 +506,8 @@ To work on two revisions at once, run this from the root of your Airflow checkou
    git switch -c my-fix
 
 Use a new directory under an existing parent and wait for the command to finish before editing.
+Breeze replaces each unchanged file with a shared copy, so an edit made to a file in the new
+worktree while the command runs can be lost.
 Pass ``--dry-run`` to resolve the revision and check the destination without creating a worktree.
 On Git older than 2.36, the preview cannot check existing worktree registrations.
 Git checks out the specified revision with a detached HEAD. Omit the revision to use the current HEAD.
@@ -520,12 +522,14 @@ worktree. This requires a filesystem that supports copy-on-write clones on macOS
 Linux. Sharing requires Git 2.36 or newer and, on Linux, Python 3.12 or newer.
 
 Allow enough space for a full checkout during creation and extra time for the comparison.
-Breeze leaves the files Git wrote in place when cloning is unavailable or a post-checkout hook
-may rely on them. It only tries to share files when you create the worktree. Files rewritten by
-a later rebase can take up additional space. A forced interruption can leave a private
-``.breeze-*`` directory in the new checkout. Git ignores its contents, which may include
-an unverified copy of a local file. After the process stops, remove any such leftover
-directory. Use ``git worktree remove`` to remove the worktree.
+Breeze leaves the files Git wrote in place when cloning is unavailable. A post-checkout hook
+runs after the files are shared, with the arguments Git passes it for a new worktree.
+Breeze only tries to share files when you create the worktree. Files rewritten by
+a later rebase can take up additional space. If you interrupt the command while it shares
+files, the worktree stays in place and the post-checkout hook does not run. A forced
+interruption can also leave a private ``.breeze-*`` directory in the new checkout. Git ignores
+its contents, which may include an unverified copy of a local file. After the process stops,
+remove any such leftover directory. Use ``git worktree remove`` to remove the worktree.
 
 .. image:: ./images/output_setup_add-worktree.svg
   :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_setup_add-worktree.svg

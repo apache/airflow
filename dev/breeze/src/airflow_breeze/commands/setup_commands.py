@@ -92,9 +92,7 @@ def add_worktree(destination: Path, revision: str):
 
     With --dry-run, resolve the revision and check the destination without creating a worktree.
     """
-    # A subcommand reading DRY_RUN=false must not undo an explicit top-level --dry-run.
-    root = click.get_current_context().find_root()
-    dry_run = get_dry_run() or root.get_parameter_source("dry_run") is click.core.ParameterSource.COMMANDLINE
+    dry_run = get_dry_run()
     try:
         count, reason = create_worktree(AIRFLOW_ROOT_PATH, destination, revision, dry_run=dry_run)
     except (WorktreeError, OSError) as error:
