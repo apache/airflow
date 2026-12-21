@@ -23,7 +23,7 @@ from importlib.util import find_spec
 from unittest import mock
 
 import pytest
-from celery import current_app
+from celery import Celery, current_app
 from celery.contrib.testing.app import setup_default_app
 from kombu import Connection
 from sqlalchemy import event
@@ -564,6 +564,7 @@ class TestSslConfiguration:
             "ssl_ca_certs": "/keys/ca.crt",
             "ssl_keyfile": "/keys/client.key",
             "ssl_certfile": "/keys/client.crt",
+            "ssl_check_hostname": True,
         }
 
     @pytest.mark.parametrize("broker_url", ["amqps://guest@rabbitmq:5671//", "amqp://guest@rabbitmq:5672//"])
@@ -637,6 +638,7 @@ class TestSslConfiguration:
         assert config["broker_use_ssl"] == {
             "ssl_cert_reqs": ssl.CERT_REQUIRED,
             "ssl_ca_certs": "/keys/ca.crt",
+            "ssl_check_hostname": True,
         }
 
     @conf_vars(
@@ -907,6 +909,140 @@ class TestBrokerHostnameCheck:
             )
             == reason
         )
+
+    @pytest.mark.parametrize(
+        "broker_url",
+        [
+            "rediss://redis:6380//",
+            "redis://redis:6379//",
+            "sentinel://sentinel:26379//",
+            # kombu's Redis transport copies the SSL options per connection and keeps ``localhost``,
+            # so the local and failover exceptions for RabbitMQ do not apply here.
+            "rediss://localhost:6380//",
+            "rediss://redis-1:6380//;rediss://redis-2:6380//",
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("extra_conf", "expected"),
+        [
+            pytest.param({}, True, id="default"),
+            pytest.param({("celery", "SSL_CHECK_HOSTNAME"): "False"}, False, id="disabled"),
+        ],
+    )
+    def test_redis_check_hostname(self, broker_url, extra_conf, expected):
+        """Test that the Redis host name check is set from SSL_CHECK_HOSTNAME, not left to redis-py."""
+        with conf_vars(
+            {
+                ("celery", "BROKER_URL"): broker_url,
+                ("celery", "SSL_ACTIVE"): "True",
+                ("celery", "SSL_MUTUAL_TLS"): "False",
+                ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+                **extra_conf,
+            }
+        ):
+            broker_ssl = default_celery.get_default_celery_config(conf)["broker_use_ssl"]
+
+        assert broker_ssl["ssl_check_hostname"] is expected
+        assert "server_hostname" not in broker_ssl
+
+    @pytest.mark.parametrize(("check_hostname", "expected"), [("True", True), ("False", False)])
+    def test_redis_check_hostname_reaches_redis_connection(self, check_hostname, expected):
+        """Test that kombu passes ssl_check_hostname on to the redis-py SSL connection."""
+        with conf_vars(
+            {
+                ("celery", "BROKER_URL"): "rediss://redis:6380/0",
+                ("celery", "SSL_ACTIVE"): "True",
+                ("celery", "SSL_MUTUAL_TLS"): "False",
+                ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+                ("celery", "SSL_CHECK_HOSTNAME"): check_hostname,
+            }
+        ):
+            celery_config = default_celery.get_default_celery_config(conf)
+
+        app = Celery(set_as_current=False)
+        app.config_from_object(celery_config)
+        with mock.patch("redis.Redis.ping", autospec=True), app.connection_for_write() as connection:
+            pool = connection.default_channel.client.connection_pool
+            redis_connection = pool.connection_class(**pool.connection_kwargs)
+
+        assert redis_connection.check_hostname is expected
+
+    @pytest.mark.parametrize(
+        ("broker_url", "env_url", "check_hostname", "expected_warnings"),
+        [
+            pytest.param("rediss://redis:6380/0", None, "True", [], id="no-query"),
+            pytest.param(
+                "rediss://redis:6380/0",
+                None,
+                "False",
+                ["_CHECK_HOSTNAME_OFF_WARNING"],
+                id="no-query-check-off",
+            ),
+            pytest.param(
+                "rediss://redis:6380/0?ssl_cert_reqs=required",
+                None,
+                "True",
+                ["_REDIS_URL_SSL_OPTIONS_WARNING"],
+                id="ssl-query",
+            ),
+            pytest.param(
+                "rediss://redis:6380/0?ssl_cert_reqs=required&ssl_check_hostname=true",
+                None,
+                "True",
+                ["_REDIS_URL_SSL_OPTIONS_WARNING"],
+                id="ssl-query-with-check-hostname",
+            ),
+            pytest.param(
+                "rediss://redis:6380/0?ssl_cert_reqs=required",
+                None,
+                "False",
+                ["_REDIS_URL_SSL_OPTIONS_WARNING"],
+                id="ssl-query-check-off",
+            ),
+            pytest.param(
+                "rediss://a:6380/0;rediss://b:6380/0?ssl_ca_certs=/ca.pem",
+                None,
+                "True",
+                ["_REDIS_URL_SSL_OPTIONS_WARNING"],
+                id="failover",
+            ),
+            pytest.param(
+                "rediss://redis:6380/0",
+                "rediss://redis:6380/0?ssl_ca_certs=/ca.pem",
+                "True",
+                ["_REDIS_URL_SSL_OPTIONS_WARNING"],
+                id="env-var-url",
+            ),
+        ],
+    )
+    @mock.patch.object(default_celery, "log", autospec=True)
+    def test_redis_ssl_warnings(self, mock_log, broker_url, env_url, check_hostname, expected_warnings):
+        """Test that ssl_* query parameters in the URL are reported as replacing the SSL options."""
+        env = {"CELERY_BROKER_URL": env_url} if env_url else {}
+        with (
+            conf_vars(
+                {
+                    ("celery", "BROKER_URL"): broker_url,
+                    ("celery", "SSL_ACTIVE"): "True",
+                    ("celery", "SSL_MUTUAL_TLS"): "False",
+                    ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+                    ("celery", "SSL_CHECK_HOSTNAME"): check_hostname,
+                }
+            ),
+            mock.patch.dict(os.environ, env),
+        ):
+            default_celery.get_default_celery_config(conf)
+
+        ssl_warnings = {
+            default_celery._CHECK_HOSTNAME_OFF_WARNING: "_CHECK_HOSTNAME_OFF_WARNING",
+            default_celery._REDIS_URL_SSL_OPTIONS_WARNING: "_REDIS_URL_SSL_OPTIONS_WARNING",
+        }
+        logged = [
+            ssl_warnings[call.args[0]]
+            for call in mock_log.warning.call_args_list
+            if call.args and call.args[0] in ssl_warnings
+        ]
+        assert logged == expected_warnings
 
 
 class TestDropUnverifiableAmqpServerHostname:

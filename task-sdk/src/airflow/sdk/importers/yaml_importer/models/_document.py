@@ -25,10 +25,12 @@ from typing import TYPE_CHECKING, Annotated, Any
 from pydantic import (
     AliasChoices,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Discriminator,
     Field,
     Tag,
+    ValidationInfo,
     model_validator,
 )
 
@@ -44,9 +46,11 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     _MISPLACED_TAG,
     EXPAND_KEY,
     EXPAND_KEYWORD,
+    IMPORT_KEY,
     KEYWORD_KEY,
     ConstRef,
     FileRef,
+    ImportRef,
     Literal,
     TemplateRef,
     Value,
@@ -67,7 +71,6 @@ if TYPE_CHECKING:
     from pydantic.json_schema import JsonSchemaValue
     from pydantic_core import CoreSchema
 
-# Keys deferred to a later edition...
 DAG_CALLBACK_KEYS = {"on_success_callback", "on_failure_callback"}
 TASK_CALLBACK_KEYS = {
     "on_success_callback",
@@ -88,14 +91,17 @@ def _handler_argument_discriminator(v: Any) -> str:
     """
     Route a handler argument's whole value; it may also be ``$expand`` or ``{$: expand}``.
 
-    A template here is considered misplaced since a handler may not receive
-    rendered values, so the schema does not offer one. One nested in a literal
-    is rejected by ``Task``'s check of what a handler binds instead, as nested
-    values share ``Value``.
+    A template or an ``$import`` here is considered misplaced since a handler
+    may receive neither a rendered value nor a Python object, so the schema
+    does not offer one. One nested in a literal is rejected by ``Task``'s check
+    of what a handler binds instead, as nested values share ``Value``.
     """
     if tag := _get_marker_tag(v, (ExpandPlaceholder,)):
         return tag
-    if (tag := _operator_argument_discriminator(v)) == TemplateRef._marker_keys[0]:
+    if (tag := _operator_argument_discriminator(v)) in (
+        ImportRef._marker_keys[0],
+        TemplateRef._marker_keys[0],
+    ):
         return _MISPLACED_TAG
     return tag
 
@@ -105,6 +111,7 @@ OperatorArgumentValue = Annotated[
     | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
     | Annotated[Literal, Tag(_LITERAL_TAG)]
     | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
@@ -166,6 +173,25 @@ def _get_placeholder_names(args: dict[str, Any]) -> set[str]:
     }
 
 
+def _check_python_objects(value: Any, info: ValidationInfo) -> Any:
+    """Reject anything on the key but ``$import``, or a list of it."""
+    if value is None:
+        return value
+    items = value if isinstance(value, list) else [value]
+    if not all(isinstance(item, ImportRef) or _get_marker_key(item) == IMPORT_KEY for item in items):
+        raise ValueError(f"{info.field_name!r} takes an $import, or a list of $import")
+    return value
+
+
+PythonObjects = Annotated[ImportRef | list[ImportRef] | None, BeforeValidator(_check_python_objects)]
+"""
+What a callback key, ``inlets`` and ``outlets`` take.
+
+Nothing else is accepted, so another form can be added later, such as a
+language-neutral spelling of an asset.
+"""
+
+
 class Task(BaseModel):
     """
     A ready-made operator (``uses``) or task with custom code (``run``).
@@ -191,6 +217,14 @@ class Task(BaseModel):
     )
     """The ``$expand`` key of ``with:`` or ``run:``, moved here so those stay argument maps."""
 
+    on_success_callback: PythonObjects = None
+    on_failure_callback: PythonObjects = None
+    on_retry_callback: PythonObjects = None
+    on_execute_callback: PythonObjects = None
+    on_skipped_callback: PythonObjects = None
+    inlets: PythonObjects = None
+    outlets: PythonObjects = None
+
     model_config = ConfigDict(
         extra="allow",
         json_schema_extra={"description": "A ready-made operator (uses) or task with custom code (run)."},
@@ -200,12 +234,6 @@ class Task(BaseModel):
     @classmethod
     def _check_task(cls, data: Any) -> Any:
         if isinstance(data, dict):
-            for k in TASK_ASSET_IO_KEYS:
-                if k in data:
-                    raise ValueError(f"{k!r} not yet implemented")
-            for k in TASK_CALLBACK_KEYS:
-                if k in data:
-                    raise ValueError(f"{k!r} (callback) not yet implemented")
             if sum(1 for k in ("uses", "run") if data.get(k) is not None) > 1:
                 raise ValueError(f"task {data.get('id')!r} may not set both 'uses' and 'run'")
             if "map_index_template" in data:
@@ -244,6 +272,24 @@ class Task(BaseModel):
                 raise ValueError(f"task {self.id_!r}: {error}")
         return self
 
+    @model_validator(mode="after")
+    def _reject_run_python_objects(self):
+        """
+        Reject callbacks, ``inlets`` and ``outlets`` on a ``run:`` task.
+
+        A stub task gets no task callbacks, and reports no outlets, yet (YAML
+        ADR-0002).
+        """
+        if self.run is not None and (
+            keys := [
+                key
+                for key in sorted(TASK_ASSET_IO_KEYS | TASK_CALLBACK_KEYS)
+                if getattr(self, key) is not None
+            ]
+        ):
+            raise ValueError(f"task {self.id_!r}: {keys} cannot be set on a 'run:' task yet")
+        return self
+
     def _iter_handler_bound_values(self) -> Iterator[Value]:
         """Each value a ``run:`` handler binds as an argument: a plain one, or one in a literal ``$expand`` row."""
         if self.run is None:
@@ -265,13 +311,6 @@ class Task(BaseModel):
         for value in itertools.chain(self.with_.values(), (self.run or {}).values()):
             if isinstance(value, ExpandRef):
                 yield from value.iter_xcom_refs()
-
-    def is_mapped(self) -> bool:
-        """Whether the task uses any task mapping syntax."""
-        return self.expand_kwargs is not None or any(
-            isinstance(v, (ExpandRef, ExpandPlaceholder))
-            for v in itertools.chain(self.with_.values(), (self.run or {}).values())
-        )
 
     def get_dependency_ids(self) -> set[str]:
         """Ids of the tasks this task depends on: explicit ``needs`` plus any XCom references."""
@@ -417,6 +456,8 @@ class DagDocument(BaseModel):
     schedule: Schedule = None
     templates: dict[str, TaskTemplate] = Field(default_factory=dict)
     tasks: list[Task] = Field(default_factory=list)
+    on_success_callback: PythonObjects = None
+    on_failure_callback: PythonObjects = None
 
     model_config = ConfigDict(extra="allow")
 
@@ -434,9 +475,6 @@ class DagDocument(BaseModel):
         if isinstance(data, dict):
             if "default_args" in data:
                 raise ValueError("default_args is not supported; use 'templates' with 'extends' instead")
-            for k in DAG_CALLBACK_KEYS:
-                if k in data:
-                    raise ValueError(f"Dag-level {k!r} not yet implemented")
         return data
 
     @model_validator(mode="before")
