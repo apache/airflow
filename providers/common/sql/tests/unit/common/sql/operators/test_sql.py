@@ -265,10 +265,10 @@ class TestColumnCheckOperator:
 
     correct_generate_sql_query_with_partition_and_where = """
         SELECT 'X' AS col_name, 'null_check' AS check_type, X_null_check AS check_result
-        FROM (SELECT SUM(CASE WHEN X IS NULL THEN 1 ELSE 0 END) AS X_null_check FROM test_table WHERE Y > 1 AND Z < 100) AS sq
+        FROM (SELECT SUM(CASE WHEN X IS NULL THEN 1 ELSE 0 END) AS X_null_check FROM test_table WHERE (Y > 1 OR Y IS NULL) AND (Z < 100 OR Z IS NULL)) AS sq
     UNION ALL
         SELECT 'X' AS col_name, 'distinct_check' AS check_type, X_distinct_check AS check_result
-        FROM (SELECT COUNT(DISTINCT(X)) AS X_distinct_check FROM test_table WHERE Y > 1) AS sq
+        FROM (SELECT COUNT(DISTINCT(X)) AS X_distinct_check FROM test_table WHERE Y > 1 OR Y IS NULL) AS sq
     """
 
     correct_generate_sql_query_with_where = """
@@ -400,10 +400,10 @@ class TestColumnCheckOperator:
         )
 
     def test_generate_sql_query_with_partitions_and_check_partition(self, monkeypatch):
-        self.short_valid_column_mapping["X"]["null_check"]["partition_clause"] = "Z < 100"
+        self.short_valid_column_mapping["X"]["null_check"]["partition_clause"] = "Z < 100 OR Z IS NULL"
         checks = self.short_valid_column_mapping["X"]
         operator = self._construct_operator(monkeypatch, self.short_valid_column_mapping, ())
-        operator.partition_clause = "Y > 1"
+        operator.partition_clause = "Y > 1 OR Y IS NULL"
         assert (
             operator._generate_sql_query("X", checks).lstrip()
             == self.correct_generate_sql_query_with_partition_and_where.lstrip()
@@ -501,11 +501,11 @@ class TestTableCheckOperator:
     correct_generate_sql_query_with_partition_and_where = f"""
     SELECT 'row_count_check' AS check_name, MIN(row_count_check) AS check_result
     FROM (SELECT CASE WHEN {count_check} THEN 1 ELSE 0 END AS row_count_check
-          FROM test_table WHERE col_a > 10 AND id = 100) AS sq
+          FROM test_table WHERE (col_a > 10 OR col_a IS NULL) AND (id = 100 OR id = 200)) AS sq
     UNION ALL
     SELECT 'column_sum_check' AS check_name, MIN(column_sum_check) AS check_result
     FROM (SELECT CASE WHEN {sum_check} THEN 1 ELSE 0 END AS column_sum_check
-          FROM test_table WHERE col_a > 10) AS sq
+          FROM test_table WHERE col_a > 10 OR col_a IS NULL) AS sq
     """
 
     correct_generate_sql_query_with_where = f"""
@@ -663,9 +663,9 @@ class TestTableCheckOperator:
         )
 
     def test_generate_sql_query_with_partitions_and_check_partition(self, monkeypatch):
-        self.checks["row_count_check"]["partition_clause"] = "id = 100"
+        self.checks["row_count_check"]["partition_clause"] = "id = 100 OR id = 200"
         operator = self._construct_operator(monkeypatch, self.checks, ())
-        operator.partition_clause = "col_a > 10"
+        operator.partition_clause = "col_a > 10 OR col_a IS NULL"
         assert (
             operator._generate_sql_query().lstrip()
             == self.correct_generate_sql_query_with_partition_and_where.lstrip()
