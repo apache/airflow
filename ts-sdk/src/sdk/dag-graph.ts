@@ -180,18 +180,26 @@ export function buildDagGraph(dag: Dag): DagGraph {
     if (!upstreamIsGroup && !downstreamIsGroup) continue;
 
     const from = tasksAt(upstream, "upstream");
-    // Only setups and teardowns leave a group that holds tasks with no task to leave from, and with
-    // none upstream of it either, Python makes the task after the group depend on itself and fails
-    // the Dag with a cycle error. A group that holds no task is left as it was.
-    if (upstreamIsGroup && from.length === 0 && ends.members(upstream).size > 0) {
+    const to = tasksAt(downstream, "downstream");
+    // A group whose last tasks are all teardowns that follow only setups has no task to leave
+    // from. With none upstream of it either, Python makes the task after the group depend on
+    // itself and fails the Dag with a cycle error. A teardown is never a leaf of Python's root
+    // group, so an edge that leads only to teardowns draws nothing, and Python accepts it too. A
+    // group that holds no task, or no setup or teardown, is left as it was: with tasks and no last
+    // task, it holds a cycle, which the cycle check reports.
+    if (
+      upstreamIsGroup &&
+      from.length === 0 &&
+      [...ends.members(upstream)].some((id) => setups.has(id) || teardowns.has(id)) &&
+      to.some((id) => !teardowns.has(id))
+    ) {
       throw new Error(
         `The edge from task group "${upstream}" to ${downstreamIsGroup ? "task group" : "task"} ` +
-          `"${downstream}" of Dag "${dag.dagId}" leaves from no task: the group holds only setups ` +
-          "and teardowns, and no task is upstream of it. Add a task to the group that is not a " +
-          "setup or a teardown, or an upstream to the group",
+          `"${downstream}" of Dag "${dag.dagId}" leaves from no task: each last task of the group ` +
+          "is a teardown that follows only setups, and no task is upstream of the group. Add a " +
+          "task after the setups that is not a teardown, or an upstream to the group",
       );
     }
-    const to = tasksAt(downstream, "downstream");
     if (upstreamIsGroup !== downstreamIsGroup && label !== undefined) {
       const reached = groupEndsReached.get(upstream) ?? new Map<string, readonly string[]>();
       reached.set(downstream, upstreamIsGroup ? ends.leaves(upstream) : ends.roots(downstream));

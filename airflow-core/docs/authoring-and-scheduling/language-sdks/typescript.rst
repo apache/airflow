@@ -462,10 +462,12 @@ body cannot hold a setup or a teardown, as ADR-0023 decides; finishing the Dag's
 before it is serialized. The Dag processor does not check these rules.
 
 In a task group, an edge out of the group leaves from its last tasks that are not teardowns, so a group's
-teardown runs beside what follows the group. A group that holds only setups and teardowns has none, so the edge
-leaves from the tasks before the group; with none there, the Dag throws when it is finished, where Python fails
-with a cycle error. An operator such as ``triggerDagRun(...)`` can be a setup or a teardown, as in Python; a
-condition from ``if`` or a switch from ``switch`` cannot. Mapped setup and teardown tasks are not supported.
+teardown runs beside what follows the group. A group has none when each of its last tasks is a teardown that
+follows only setups, as when each setup leads only to its teardown; the edge then leaves from the tasks before the
+group, or before a group that holds it. With none there either, the Dag throws when it is finished if the edge leads
+to a task that is not a teardown, where Python fails with a cycle error; an edge that leads only to teardowns draws
+nothing, and Python accepts it too. An operator such as ``triggerDagRun(...)`` can be a setup or a teardown, as in
+Python; a condition from ``if`` or a switch from ``switch`` cannot. Mapped setup and teardown tasks are not supported.
 ``ts-sdk/example/src/setup-teardown.ts`` has a Dag of each shape.
 
 Triggering another Dag

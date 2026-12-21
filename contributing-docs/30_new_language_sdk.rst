@@ -552,8 +552,9 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     - a task directly downstream of a setup that is not a teardown and has a trigger rule other than
       ``all_success``, as Python's ``DAG.validate_setup_teardown`` does, naming the rule as the SDK
       spells it;
-    - an edge out of a task group that holds only setups and teardowns, with no task upstream of the
-      group to leave from instead, which Python rejects as a cycle;
+    - an edge out of a task group whose last tasks are all teardowns that follow only setups, with no
+      task upstream of the group, or of a group that holds it, to leave from instead, when the edge
+      leads to a task that is not a teardown, which Python rejects as a cycle;
     - in an SDK with ``task-loops``, a setup or teardown task inside a loop body.
 
     See `ADR-0023 <https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md>`__.
