@@ -94,7 +94,8 @@ with ``airflow dags test``), and the run finishes without the review step. The
 
 The LlamaIndex Dags share the ``data_filings_10k`` table. Each chunk carries its filing's ticker,
 and the analysis Dag searches only the sub-question's company, so index a ticker before
-analyzing it. Every chunk of a filing also carries a ``document_id`` made from the filer's CIK,
+analyzing it. List one ticker per company: GOOG and GOOGL, for example, share one 10-K, and the
+index Dag fails when both are listed. Every chunk of a filing also carries a ``document_id`` made from the filer's CIK,
 the form type and the fiscal period end, such as ``0000320193/10-K/2025-09-27``: indexing the
 filing again replaces its chunks, and the next year's filing is added beside it. The LangChain
 variant keeps one FAISS index per ticker under ``INDEX_BASE_DIR``.

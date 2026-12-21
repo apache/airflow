@@ -383,6 +383,42 @@ def test_download_filings_sends_the_dags_user_agent(name, example, tmp_path):
     assert get_bytes.call_args.args[1] == module.EDGAR_USER_AGENT
 
 
+def _fake_download(ciks: dict[str, str]):
+    def download(ticker, folder, spec, user_agent):
+        return {
+            "source_path": f"{folder}/{ticker}.htm",
+            "metadata_fields": {"cik": ciks[ticker], "ticker": ticker},
+        }
+
+    return download
+
+
+def test_a_ticker_listed_twice_is_fetched_once():
+    module, dag = _index_dag(EXAMPLES[0])
+    fake = _fake_download({"AAPL": "0000320193", "MSFT": "0000789019"})
+
+    with patch.object(module, "download_filing", autospec=True, side_effect=fake) as download:
+        filings = dag.get_task("download_filings").python_callable(
+            params={"tickers": "AAPL, msft,aapl", "filings_path": "/filings"}
+        )
+
+    assert [call.args[0] for call in download.call_args_list] == ["AAPL", "MSFT"]
+    assert [f["metadata_fields"]["ticker"] for f in filings] == ["AAPL", "MSFT"]
+
+
+def test_two_tickers_of_one_company_fail_without_retrying():
+    module, dag = _index_dag(EXAMPLES[0])
+    fake = _fake_download({"GOOG": "0001652044", "GOOGL": "0001652044", "AAPL": "0000320193"})
+
+    with (
+        patch.object(module, "download_filing", autospec=True, side_effect=fake),
+        pytest.raises(AirflowFailException, match=r"GOOG and GOOGL are one company .*CIK 0001652044"),
+    ):
+        dag.get_task("download_filings").python_callable(
+            params={"tickers": "GOOG,AAPL,GOOGL", "filings_path": "/filings"}
+        )
+
+
 @pytest.mark.parametrize("name", EXAMPLES)
 def test_load_filings_skips_a_file_it_cannot_parse(name, tmp_path):
     # A file the loader can't parse leaves an empty list for check_filings, not a failed task.
@@ -536,7 +572,8 @@ def test_the_filings_store_is_a_pgvector_table_with_full_text_search(monkeypatch
         port="5433",
         database="research",
         user="airflow",
-        password="secret",
+        password="",
+        create_engine_kwargs={"connect_args": {"password": "secret"}},
         table_name="filings_10k",
         embed_dim=1536,
         hybrid_search=True,

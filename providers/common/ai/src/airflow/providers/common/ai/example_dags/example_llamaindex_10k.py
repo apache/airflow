@@ -106,7 +106,7 @@ from airflow.providers.common.ai.operators.document_loader import DocumentLoader
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 from airflow.providers.common.ai.operators.llm import LLMOperator
-from airflow.providers.common.compat.sdk import BaseHook, Param, dag, task
+from airflow.providers.common.compat.sdk import AirflowFailException, BaseHook, Param, dag, task
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS
 
 # Human-in-the-loop operators need Airflow 3.1+. Before that, the question comes from the Dag
@@ -159,7 +159,10 @@ def filings_store():
         port=str(conn.port or 5432),
         database=conn.schema,
         user=conn.login,
-        password=conn.password,
+        # The password goes to the database drivers directly, never into the connection URL:
+        # from_params writes it there unescaped, where an "@" or a "%" in it is misread.
+        password="",
+        create_engine_kwargs={"connect_args": {"password": conn.password}},
         table_name=FILINGS_TABLE,
         embed_dim=EMBED_DIM,
         hybrid_search=True,
@@ -248,7 +251,7 @@ DEFAULT_QUESTION = (
         "tickers": Param(
             DEFAULT_TICKERS,
             type="string",
-            description="Comma-separated stock tickers to fetch and index (e.g. AAPL,MSFT,UBER)",
+            description="Comma-separated stock tickers to fetch and index, one per company (e.g. AAPL,MSFT,UBER)",
         ),
         "filings_path": Param(
             FILINGS_PATH,
@@ -276,8 +279,24 @@ def example_llamaindex_10k_index():
     # [START 10k_index_dtm]
     @task
     def download_filings(params: dict) -> list[dict]:
-        tickers = [t.strip().upper() for t in params["tickers"].split(",") if t.strip()]
-        return [download_filing(ticker, params["filings_path"], SPEC, EDGAR_USER_AGENT) for ticker in tickers]
+        # A ticker listed twice is fetched once.
+        tickers = list(dict.fromkeys(t.strip().upper() for t in params["tickers"].split(",") if t.strip()))
+        filings = [
+            download_filing(ticker, params["filings_path"], SPEC, EDGAR_USER_AGENT) for ticker in tickers
+        ]
+        # Two tickers of one company, such as GOOG and GOOGL, share its 10-K and so its document_id,
+        # and their tasks would replace each other's chunks.
+        tickers_by_cik: dict[str, str] = {}
+        for filing in filings:
+            fields = filing["metadata_fields"]
+            first = tickers_by_cik.setdefault(fields["cik"], fields["ticker"])
+            if first != fields["ticker"]:
+                # A setting to fix, which a retry would read the same way.
+                raise AirflowFailException(
+                    f"{first} and {fields['ticker']} are one company on SEC EDGAR (CIK {fields['cik']}), "
+                    "which files one 10-K for both. List one of them in the tickers param."
+                )
+        return filings
 
     # One task per filing. A file that cannot be parsed is skipped and listed in the
     # ``skipped_files`` XCom; a stray byte that is not UTF-8 is replaced rather than failing it.
