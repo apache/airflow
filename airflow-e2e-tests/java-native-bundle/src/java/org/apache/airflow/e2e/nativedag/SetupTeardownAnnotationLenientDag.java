@@ -24,7 +24,10 @@ import static org.apache.airflow.e2e.NativeBundleBuilder.QUEUE;
 
 import org.apache.airflow.sdk.*;
 
-/** A Dag whose teardown fails after the work succeeded, and sets no {@code onFailureFailDagrun}, so the run succeeds. */
+/**
+ * A Dag whose teardown fails after the work succeeded, and sets {@code onFailureFailDagrun} to false, so the
+ * run succeeds.
+ */
 @Airflow.Dag(
     id = "java_native_annotation_teardown_lenient_e2e",
     description = "Native Java Dag of the Airflow E2E tests, with a teardown that fails, declared with annotations",
