@@ -21,12 +21,13 @@ description: |
   `Microsoft Azure <https://azure.microsoft.com/>`__
 state: ready
 lifecycle: production
-source-date-epoch: 1796153389
+source-date-epoch: 1797560604
 # Note that those versions are maintained by release manager - do not update them manually
 # with the exception of case where other provider in sources has >= new provider version.
 # In such case adding >= NEW_VERSION and bumping to NEW_VERSION in a provider have
 # to be done in the same PR
 versions:
+  - 15.6.0
   - 15.5.0
   - 15.4.0
   - 15.3.1
@@ -836,6 +837,11 @@ connection-types:
         schema:
           type: ["string", "null"]
           format: password
+      account_key:
+        label: Blob Storage Account Key (optional)
+        schema:
+          type: ["string", "null"]
+          format: password
       tenant_id:
         label: Tenant Id (Active Directory Auth)
         schema:
@@ -923,15 +929,17 @@ connection-types:
     hook-name: "Azure Service Bus"
     connection-type: azure_service_bus
     ui-field-behaviour:
-      hidden-fields: ["port", "host", "extra", "login", "password"]
+      hidden-fields: ["port", "host", "extra", "login"]
       relabeling:
-        schema: Connection String
+        password: Connection String
+        schema: Legacy Connection String
       placeholders:
         fully_qualified_namespace: >-
           <Resource group>.servicebus.windows.net (for Azure AD authentication)
         credential: credential
-        schema: "Endpoint=sb://<Resource group>.servicebus.windows.net/;\
+        password: "Endpoint=sb://<Resource group>.servicebus.windows.net/;\
           SharedAccessKeyName=<AccessKeyName>;SharedAccessKey=<SharedAccessKey>"
+        schema: Leave empty, use Connection String
     conn-fields:
       fully_qualified_namespace:
         label: Fully Qualified Namespace
@@ -1046,6 +1054,7 @@ connection-types:
         label: Certificate data
         schema:
           type: ["string", "null"]
+          format: password
       scopes:
         label: Scopes
         schema:

@@ -5,6 +5,7 @@
     "affectedNone": "Δεν βρέθηκαν εκτελέσεις που να ταιριάζουν με τα κριτήρια.",
     "allRuns": "Όλες οι Εκτελέσεις",
     "backwards": "Αντίστροφη Εκτέλεση",
+    "completed": "Ολοκληρώθηκε",
     "dateRange": "Εύρος Ημερομηνιών",
     "errorStartDateBeforeEndDate": "Η ημερομηνία έναρξης πρέπει να είναι πριν την ημερομηνία λήξης",
     "exceptionReason": {
@@ -24,10 +25,12 @@
     "permissionDenied": "Η Δοκιμαστική Εκτέλεση Απέτυχε: Ο χρήστης δεν έχει δικαίωμα δημιουργίας backfills.",
     "reprocessBehavior": "Συμπεριφορά Επανεπεξεργασίας",
     "run": "Εκτέλεση Backfill",
+    "running": "Εκτελείται",
     "scheduleNotBackfillable": "Ο προγραμματισμός αυτού του Dag δεν υποστηρίζει backfills",
     "schedulerPriorityHint": "Οι backfill εκτελέσεις Dag κατατάσσονται μετά από τις non-backfill εκτελέσεις Dag σε κάθε κύκλο του προγραμματιστή. Οι backfill εκτελέσεις ενδέχεται να παραμείνουν σε ουρά περισσότερο, εάν υπάρχουν άλλες non-backfill εκτελέσεις.",
     "selectDescription": "Εκτελέστε αυτό το Dag για ένα εύρος ημερομηνιών",
     "selectLabel": "Backfill",
+    "status": "Κατάσταση",
     "title": "Εκτέλεση Backfill",
     "toaster": {
       "success": {
@@ -58,13 +61,16 @@
   "dagWarnings": {
     "error_one": "1 Σφάλμα",
     "errorAndWarning": "1 Σφάλμα και {{warningText}}",
+    "failingWatcher": "Ο παρατηρητής {{watcherName}} στην οντότητα {{assetName}} αποτυγχάνει",
     "types": {
       "asset conflict": "Διένεξη οντότητας",
+      "asset partition pending": "Εκκρεμείς Εκτελέσεις Dag με Κατάτμηση",
       "duplicate dag id": "Διπλότυπο Dag ID",
       "non-existent pool": "Ανύπαρκτο Pool",
       "runtime varying value": "Τιμή που μεταβάλλεται κατά την εκτέλεση",
       "task group cycle": "Κύκλος στην ομάδα εργασιών"
     },
+    "viewTrigger": "Προβολή ενεργοποίησης",
     "warning_one": "1 Προειδοποίηση",
     "warning_other": "{{count, number}} Προειδοποιήσεις"
   },
@@ -96,6 +102,7 @@
     "placeholderArray": "Εισάγετε κάθε συμβολοσειρά σε νέα γραμμή",
     "placeholderExamples": "Ξεκινήστε να πληκτρολογείτε για να δείτε επιλογές",
     "placeholderMulti": "Επιλέξτε μία ή περισσότερες τιμές",
+    "validationErrorArrayElement": "Μη έγκυρες τιμές τύπου {{type}}: {{values}}",
     "validationErrorArrayNotArray": "Η τιμή πρέπει να είναι πίνακας.",
     "validationErrorArrayNotNumbers": "Όλα τα στοιχεία του πίνακα πρέπει να είναι αριθμοί.",
     "validationErrorArrayNotObject": "Όλα τα στοιχεία του πίνακα πρέπει να είναι αντικείμενα.",
@@ -153,6 +160,7 @@
     "empty": "Δεν υπάρχουν ολοκληρωμένες εκτελέσεις εργασίας σε αυτό το εύρος",
     "title": "Πιο αργές εκτελέσεις εργασίας"
   },
+  "sort": "ταξινόμηση",
   "sortMultiColumnHint": "Shift+κλικ για ταξινόμηση κατά πολλαπλές στήλες",
   "sortedAscending": "αύξουσα ταξινόμηση",
   "sortedDescending": "φθίνουσα ταξινόμηση",
@@ -170,6 +178,12 @@
   "toggleTableView": "Εμφάνιση πίνακα",
   "triggerDag": {
     "button": "Ενεργοποίηση",
+    "dagStartEndDate": {
+      "both": "Ημερομηνία έναρξης Dag: {{startDate}}, ημερομηνία λήξης: {{endDate}}",
+      "end": "Ημερομηνία λήξης Dag: {{endDate}}",
+      "noTaskWillRun": "Δεν θα εκτελεστεί καμία εργασία.",
+      "start": "Ημερομηνία έναρξης Dag: {{startDate}}"
+    },
     "dataInterval": "Διάστημα Δεδομένων",
     "dataIntervalAuto": "Συνάγεται από τη Λογική Ημερομηνία και το Χρονοδιάγραμμα",
     "dataIntervalManual": "Χειροκίνητος Ορισμός",
@@ -180,6 +194,8 @@
     "loadingFailed": "Αποτυχία φόρτωσης πληροφοριών Dag. Παρακαλώ δοκιμάστε ξανά.",
     "manualRunDenied": "Οι χειροκίνητες εκτελέσεις δεν επιτρέπονται για αυτό το Dag",
     "partitionKeyHelp": "Προαιρετικό - ισχύει μόνο για Dags με κατατμήσεις",
+    "recentConfig": "Πρόσφατες ρυθμίσεις",
+    "recentConfigPlaceholder": "Επιλέξτε πρόσφατες ρυθμίσεις",
     "runIdHelp": "Προαιρετικό - θα δημιουργηθεί αν δεν δοθεί",
     "selectDescription": "Ενεργοποιήστε μία εκτέλεση αυτού του Dag",
     "selectLabel": "Μονή Εκτέλεση",

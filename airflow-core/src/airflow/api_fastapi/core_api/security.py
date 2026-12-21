@@ -19,7 +19,7 @@ from __future__ import annotations
 import posixpath
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, ParamSpec, cast
 from urllib.parse import ParseResult, unquote, urljoin, urlparse
 
 from fastapi import Depends, HTTPException, Request, status
@@ -29,6 +29,7 @@ from jwt import ExpiredSignatureError, InvalidTokenError
 from pydantic import NonNegativeInt, TypeAdapter, ValidationError
 from sqlalchemy import and_, exists, false, or_, select
 from sqlalchemy.orm import Session, defer, joinedload, selectinload
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import cookie_parser
 
 from airflow.api_fastapi.app import get_auth_manager
@@ -199,6 +200,21 @@ async def get_user(
     if user and trust_marker is USER_INJECTED_BY_TRUSTED_MIDDLEWARE:
         return user
     return await resolve_user_from_token(get_token_cookie(request))
+
+
+async def get_optional_user(
+    request: Request,
+    bearer_credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> BaseUser | None:
+    """Return the authenticated user, or ``None`` when the request is unauthenticated."""
+    try:
+        return await get_user(request, _oauth_token=None, bearer_credentials=bearer_credentials)
+    except HTTPException as error:
+        # Missing or expired credentials raise 401, while an invalid JWT raises 403; both
+        # are unauthenticated here so invalid cookies are redirected and cleared.
+        if error.status_code not in {status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN}:
+            raise
+        return None
 
 
 def collect_request_tokens(
@@ -638,7 +654,7 @@ def requires_access_backfill(
             async with create_session_async() as session:
                 dag_id = await session.scalar(select(Backfill.dag_id).where(Backfill.id == backfill_id))
                 team_name = await DagModel.get_team_name_async(dag_id, session=session) if dag_id else None
-            _authorize_backfill_in_path(method, dag_id, team_name, user)
+            await _run_auth_check(_authorize_backfill_in_path, method, dag_id, team_name, user)
             return
 
         # Left: the routes naming their Dag in the body (create, dry run) or in the query string
@@ -667,7 +683,7 @@ def requires_access_backfill(
         if dag_id:
             async with create_session_async() as session:
                 team_name = await DagModel.get_team_name_async(dag_id, session=session)
-        _requires_access(
+        await _requires_access_async(
             is_authorized_callback=lambda: get_auth_manager().is_authorized_dag(
                 method=method,
                 access_entity=DagAccessEntity.RUN,
@@ -715,7 +731,7 @@ def requires_access_event_log(
                 # The row records an operation that is not tied to a Dag, so there is no
                 # per-Dag key to authorize on: gate it on ``AccessView.AUDIT_LOGS_ALL``,
                 # the same view the list endpoint's filter uses for these rows.
-                _requires_access(
+                await _requires_access_async(
                     is_authorized_callback=lambda: get_auth_manager().authorize_view(
                         access_view=AccessView.AUDIT_LOGS_ALL, user=user
                     ),
@@ -731,7 +747,7 @@ def requires_access_event_log(
                 async with create_session_async() as session:
                     team_name = await DagModel.get_team_name_async(dag_id, session=session)
 
-        _requires_access(
+        await _requires_access_async(
             is_authorized_callback=lambda: get_auth_manager().is_authorized_dag(
                 method=method,
                 access_entity=DagAccessEntity.AUDIT_LOG,
@@ -778,14 +794,19 @@ def requires_access_pool(method: ResourceMethod) -> Callable[[Request, BaseUser]
         user: GetUserDep,
     ) -> None:
         pool_name = request.path_params.get("pool_name")
-        for team_name in await _collect_teams_to_check(method, request, "pool_name"):
+        teams = await _collect_teams_to_check(method, request, "pool_name")
 
-            def _callback(tn: str | None = team_name) -> bool:
-                return get_auth_manager().is_authorized_pool(
-                    method=method, details=PoolDetails(name=pool_name, team_name=tn), user=user
-                )
+        def _check_teams() -> None:
+            for team_name in teams:
 
-            _requires_access(is_authorized_callback=_callback)
+                def _callback(tn: str | None = team_name) -> bool:
+                    return get_auth_manager().is_authorized_pool(
+                        method=method, details=PoolDetails(name=pool_name, team_name=tn), user=user
+                    )
+
+                _requires_access(is_authorized_callback=_callback)
+
+        await _run_auth_check(_check_teams)
 
     return inner
 
@@ -884,16 +905,21 @@ def requires_access_connection(
         user: GetUserDep,
     ) -> None:
         connection_id = request.path_params.get("connection_id")
-        for team_name in await _collect_teams_to_check(method, request, "connection_id"):
+        teams = await _collect_teams_to_check(method, request, "connection_id")
 
-            def _callback(tn: str | None = team_name) -> bool:
-                return get_auth_manager().is_authorized_connection(
-                    method=method,
-                    details=ConnectionDetails(conn_id=connection_id, team_name=tn),
-                    user=user,
-                )
+        def _check_teams() -> None:
+            for team_name in teams:
 
-            _requires_access(is_authorized_callback=_callback)
+                def _callback(tn: str | None = team_name) -> bool:
+                    return get_auth_manager().is_authorized_connection(
+                        method=method,
+                        details=ConnectionDetails(conn_id=connection_id, team_name=tn),
+                        user=user,
+                    )
+
+                _requires_access(is_authorized_callback=_callback)
+
+        await _run_auth_check(_check_teams)
 
     return inner
 
@@ -1037,14 +1063,19 @@ def requires_access_variable(
         user: GetUserDep,
     ) -> None:
         variable_key: str | None = request.path_params.get("variable_key")
-        for team_name in await _collect_teams_to_check(method, request, "variable_key"):
+        teams = await _collect_teams_to_check(method, request, "variable_key")
 
-            def _callback(tn: str | None = team_name) -> bool:
-                return get_auth_manager().is_authorized_variable(
-                    method=method, details=VariableDetails(key=variable_key, team_name=tn), user=user
-                )
+        def _check_teams() -> None:
+            for team_name in teams:
 
-            _requires_access(is_authorized_callback=_callback)
+                def _callback(tn: str | None = team_name) -> bool:
+                    return get_auth_manager().is_authorized_variable(
+                        method=method, details=VariableDetails(key=variable_key, team_name=tn), user=user
+                    )
+
+                _requires_access(is_authorized_callback=_callback)
+
+        await _run_auth_check(_check_teams)
 
     return inner
 
@@ -1289,7 +1320,8 @@ class PermittedTriggerFilter(OrmClause[None]):
 
     A task trigger needs Task Instance read on the Dag of its task instance, a callback trigger Dag Run read on
     the Dag of its callback (as the deadlines of a Dag run do), and an asset watcher's trigger read on an asset
-    one of its watchers watches. Team access is the auth manager's, through those Dags and assets.
+    one of its watchers watches. A finished trigger is kept after its watcher goes, so it is readable through
+    the asset it recorded. Team access is the auth manager's, through those Dags and assets.
     """
 
     def __init__(
@@ -1321,6 +1353,12 @@ class PermittedTriggerFilter(OrmClause[None]):
                     callback_id.is_(None),
                     Trigger.id.in_(_select_triggers_watching(self.asset_ids)),
                 ),
+                # A finished watcher trigger no longer has its watcher row; it stays readable through
+                # the asset it recorded.
+                and_(
+                    Trigger.finished_at.is_not(None),
+                    Trigger.used_by_ref["asset_id"].as_integer().in_(self.asset_ids),
+                ),
             )
         )
 
@@ -1331,6 +1369,9 @@ class PermittedTriggerFilter(OrmClause[None]):
             return trigger.dag_id in self.task_dag_ids
         if used_by_ref.get("callback_id") is not None:
             return trigger.dag_id in self.callback_dag_ids
+        recorded_asset_id = used_by_ref.get("asset_id")
+        if trigger.finished_at is not None and isinstance(recorded_asset_id, int):
+            return recorded_asset_id in self.asset_ids
         return any(watcher.asset_id in self.asset_ids for watcher in trigger.asset_watchers)
 
 
@@ -1380,7 +1421,10 @@ def get_readable_trigger(
     # Checked in Python: in SQL the filter binds every readable Dag and asset to read one row.
     trigger = session.scalars(
         select(Trigger)
-        .where(Trigger.id == trigger_id, Trigger.still_used_expression())
+        .where(
+            Trigger.id == trigger_id,
+            or_(Trigger.still_used_expression(), Trigger.finished_at.is_not(None)),
+        )
         .options(
             defer(Trigger.encrypted_kwargs),
             joinedload(Trigger.triggerer_job),
@@ -1420,7 +1464,12 @@ def requires_access_trigger_logs(
             dag_ids = {trigger.dag_id} if trigger.dag_id is not None else set()
             same_team_only = False
         else:
-            asset_ids = {w.asset_id for w in trigger.asset_watchers} & readable_triggers.asset_ids
+            asset_ids = {w.asset_id for w in trigger.asset_watchers}
+            recorded_asset_id = (trigger.used_by_ref or {}).get("asset_id")
+            if trigger.finished_at is not None and isinstance(recorded_asset_id, int):
+                # A finished watcher trigger no longer has its watcher row; its recorded asset still names it.
+                asset_ids.add(recorded_asset_id)
+            asset_ids &= readable_triggers.asset_ids
             dag_ids = {dag_id for _, dag_id in session.execute(select_scheduled_dag_ids(asset_ids=asset_ids))}
             same_team_only = conf.getboolean("core", "multi_team")
         dag_teams = DagModel.get_dag_id_to_team_name_mapping(list(dag_ids), session=session)
@@ -1629,6 +1678,24 @@ def _requires_access(
 ) -> None:
     if not is_authorized_callback():
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Forbidden")
+
+
+_P = ParamSpec("_P")
+
+
+async def _run_auth_check(check: Callable[_P, None], *args: _P.args, **kwargs: _P.kwargs) -> None:
+    # The auth manager interface is sync, and a remote one (Keycloak) makes an HTTP call per check,
+    # so on the event loop one slow answer would stall every request the server is handling.
+    # It shares FastAPI's threadpool with the sync dependencies on purpose, so a stalled auth manager
+    # makes requests wait for a worker instead of starting threads without a bound.
+    await run_in_threadpool(check, *args, **kwargs)
+
+
+async def _requires_access_async(
+    *,
+    is_authorized_callback: Callable[[], bool],
+) -> None:
+    await _run_auth_check(_requires_access, is_authorized_callback=is_authorized_callback)
 
 
 def is_safe_url(target_url: str, request: Request | None = None) -> bool:

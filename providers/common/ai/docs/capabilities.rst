@@ -68,8 +68,9 @@ Toolsets as capabilities
 ------------------------
 
 pydantic-ai's ``Toolset`` capability holds a toolset, so any toolset from this provider can be
-passed that way. The connection IDs of ``SQLToolset``, ``MCPToolset`` and ``HookToolset`` are
-templated inside a ``Toolset`` capability the same way as in ``toolsets=``:
+passed that way. The connection IDs of ``SQLToolset``, ``MCPToolset`` and ``HookToolset``, and
+``SQLToolset.hook_params``, are templated inside a ``Toolset`` capability the same way as in
+``toolsets=``:
 
 .. code-block:: python
 
@@ -83,7 +84,7 @@ templated inside a ``Toolset`` capability the same way as in ``toolsets=``:
     )
 
 A ``Toolset`` capability built from a function is resolved when the run starts, so its
-connection IDs are not templated.
+connection IDs and ``hook_params`` are not templated.
 
 Tool results from any capability whose tools run in the worker are masked like those
 from ``toolsets=``. When ``enable_tool_logging=True`` (the default), ``AgentOperator``

@@ -193,7 +193,7 @@ def _trigger_and_wait_for_dag(dag_id: str, timeout: int) -> _CompletedRun:
 
 
 def _parse_timestamp(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return datetime.fromisoformat(value)
 
 
 @pytest.fixture(scope="module")

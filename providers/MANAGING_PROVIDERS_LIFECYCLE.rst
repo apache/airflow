@@ -52,7 +52,7 @@ Setting up the development environment
 ----------------------------------------
 
 First, set up your local development environment. See
-`Contributors Quick Start <../contributing-docs/03b_contributors_quick_start_seasoned_developers.rst>`_
+`Contributors Quick Start <../contributing-docs/03_contributors_quick_start.rst>`_
 if you have not done so yet. We recommend using ``breeze`` to develop locally, as it provides an
 environment similar to the one used by GitHub CI workflows.
 
@@ -153,7 +153,7 @@ Documentation
 
 An important part of building a new provider is the documentation. Some steps for documentation
 occur automatically by ``prek`` --- see
-`Installing prek guide <../contributing-docs/03b_contributors_quick_start_seasoned_developers.rst#prek>`_.
+`Installing prek guide <../contributing-docs/03_contributors_quick_start.rst#configuring-prek>`_.
 
 Key files in the Airflow source tree that affect providers:
 

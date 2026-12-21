@@ -26,6 +26,89 @@
 Changelog
 ---------
 
+9.43.0
+......
+
+.. note::
+  The CloudWatch log reader now lists the streams of a task's log, to show a deferred task's trigger logs
+  after it finishes. Reading logs needs the ``logs:DescribeLogStreams`` permission on the log group; without
+  it, a task's log is read from its own stream alone.
+
+.. note::
+  In deferrable mode, ``EcsRunTaskOperator`` now stops the ECS task when a user marks the deferred
+  task as failed or success, or clears it, on Airflow 3.4 or later. This includes tasks already
+  deferred when the provider is upgraded. Pass ``cancel_on_kill=False`` to keep the ECS task running.
+
+.. note::
+  ``EmrAddStepsOperator`` supports durable execution and ``durable`` defaults to ``True``. With
+  ``wait_for_completion=True`` in synchronous mode, a retry now waits for the steps the previous try
+  added instead of adding them again, unless they failed, were cancelled or the cluster changed.
+  Pass ``durable=False`` to keep the old behaviour. Durable execution needs Airflow 3.3 or later and
+  does not apply to ``deferrable=True``.
+
+.. note::
+  ``DynamoDBValueSensorTrigger`` can no longer be used in an ``AssetWatcher``. It stops after the first
+  match, so as a watcher it was recreated and kept emitting asset events while the attribute matched.
+  A Dag that uses it in an ``AssetWatcher`` now fails to load.
+
+Features
+~~~~~~~~
+
+* ``Add durable execution to 'EmrAddStepsOperator' (#79068)``
+* ``Stop the ECS task when a deferred EcsRunTaskOperator is killed (#78276)``
+* ``Add flex_execution parameter to EmrServerlessStartJobOperator (#79007)``
+* ``Support connection-test workloads in the AWS executors (#75834)``
+* ``Add dest_s3_extra_args to LocalFilesystemToS3Operator (#78267)``
+* ``Support ContentType and other upload args in S3CreateObjectOperator (#78275)``
+* ``Allow ECS tasks to continue when an Airflow task is killed (#74129, #78679)``
+* ``Allow a per-query Athena engine version and Arrow result reads (#77934, #78680)``
+* ``Show a deferred task's trigger logs from CloudWatch remote logs after the task finishes (#76631, #78949)``
+* ``Add an operator to resync Aurora integrations with S3 Tables (#78155)``
+* ``Add log_level and write_to_cloudwatch options to the Cloudwatch remote log IO (#78960)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Prevent 'DynamoDBValueSensorTrigger' from being used as an asset watcher (#79314)``
+* ``Fix task state lookup for mapped tasks in the EMR Serverless trigger (#77498)``
+* ``Forward log_events_on_startup to GKE and EKS deferrable triggers (#75479)``
+* ``Fix 'S3VectorsCreateVectorBucketOperator' failing when the bucket exists (#79153)``
+* ``Deduplicate retried PutLogEvents batches on CloudWatch log reads (#79092)``
+* ``Fix CloudWatch upload flushing every stream on each upload (#79081)``
+* ``Preserve log timestamps in CloudWatchRemoteLogIO (#79088)``
+* ``Handle missing groups and empty email in AwsAuthManager SAML callback (#79135)``
+* ``Fix GlacierUploadArchiveOperator failing with default arguments (#78252)``
+* ``Render 'encryption_configuration' in 'S3TablesCreateTableBucketOperator' (#79073)``
+* ``Fix exception messages that showed unformatted '%s' placeholders instead of the values (#73827)``
+* ``Fallback to wildcard entityId in AVP batch authorization requests (#78962)``
+* ``Fix some AWS sensors passing on unhandled resource states (#77576)``
+* ``Fix GCS, HDFS, S3, WASB, and OSS delete_local_logs deleting shared attempt directory on retry (#78955)``
+
+Misc
+~~~~
+
+* ``Simplify the match_glob support check in GCSToS3Operator (#79311)``
+* ``Use the shared Dag bundle logging context in S3 Dag bundles (#69859)``
+* ``Declare the 'python-slugify' dependency the provider imports directly (#78925)``
+* ``Bump minimum boto3 and botocore to 1.43.26 (#78151, #78321)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document the return values of 'S3Hook.list_keys' and 'S3Hook.read_key' (#78682)``
+* ``Fix Amazon Verified Permissions schema links (#78790)``
+* ``Fix typos and grammar errors across documentation (#78438)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-18 (#79320)``
+   * ``Create the Azure container in the azure_blob_to_s3 system test (#78939)``
+   * ``Fix S3 to FTP and SFTP system tests missing their source object (#78718)``
+   * ``Fix invalid resource names in the azure_blob_to_s3 system test (#77748)``
+   * ``Drop unspecced client mocks from the ECS on_kill tests (#78428)``
+   * ``Retry Bedrock ingestion in the RAG system test when the access policy is not applied yet (#77999)``
+   * ``Tidy up the cloudwatch stream listing tests with decorator (#78351)``
+
 9.42.0
 ......
 

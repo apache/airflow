@@ -77,3 +77,47 @@ To return something other than the full result set, pass a custom ``handler``. F
     ``session_settings`` passed to :class:`~airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook`
     directly (via ``hook_params``) take precedence over any ``session_settings`` defined in the
     connection's ``extra`` JSON field. Conflicting keys are resolved in favor of the constructor argument.
+
+Multi-statement SQL and sessions
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+All statements passed to one ``run()`` call of the hook run in the same ClickHouse session, so temporary tables
+and ``SET`` statements carry over to the statements after them. ``SQLExecuteQueryOperator`` makes a single
+``run()`` call per task, so this applies to it as is. Code that calls ``hook.run()`` (for example from a
+``PythonOperator``) gets one session per call, and each connection from ``hook.get_conn()`` is a session of its own:
+
+.. code-block:: python
+
+  SQLExecuteQueryOperator(
+      task_id="list_example_rows",
+      conn_id="clickhouse_default",
+      sql=[
+          "SET max_threads = 4",
+          """
+      CREATE TEMPORARY TABLE airflow_example (
+          id   UInt32,
+          name String,
+          ts   DateTime DEFAULT now()
+      ) ENGINE = MergeTree()
+      ORDER BY id
+      """,
+          """
+      INSERT INTO airflow_example (id, name) VALUES
+          (1, 'Alice'),
+          (2, 'Bob'),
+          (3, 'Charlie')
+      """,
+          "SELECT id, name FROM airflow_example ORDER BY id",
+      ],
+  )
+
+Each ``run()`` call, and so each task run including a retry, gets a fresh session. Sessions live on a single
+ClickHouse server, so if a load balancer can route one task's statements to different servers, set
+``"client_kwargs": {"autogenerate_session_id": false}`` in the connection's ``extra``. Temporary
+tables and ``SET`` then no longer carry over between statements; use ``session_settings`` instead
+of ``SET``.
+
+.. warning::
+  On ClickHouse Cloud, and behind any load balancer without sticky routing, temporary tables are unreliable:
+  consecutive statements can reach different replicas, and a temporary table exists only on the replica that
+  created it, which fails with ``UNKNOWN_TABLE``. Use regular tables, or route all statements to one replica.

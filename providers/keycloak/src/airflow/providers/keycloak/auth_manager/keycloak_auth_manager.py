@@ -111,10 +111,13 @@ log = logging.getLogger(__name__)
 RESOURCE_ID_ATTRIBUTE_NAME = "resource_id"
 DAG_ENTITY_ATTRIBUTE_NAME = "dag_entity"
 
-# ``AccessView`` values showing records beyond the Dags a caller can read. In multi-team mode they
-# are checked against ``AdminView``, which only ``SuperAdmin`` holds. Compared by value because
-# older Airflow versions lack some members.
+# ``AccessView`` values showing records beyond the Dags a caller can read. They are checked against
+# ``AdminView``, which the CLI grants to ``Admin`` and ``SuperAdmin`` without teams and to ``SuperAdmin``
+# only with teams. Compared by value because older Airflow versions lack some members.
 ADMIN_ACCESS_VIEW_NAMES = frozenset({"AUDIT_LOGS_ALL", "DAG_BUNDLES", "IMPORT_ERRORS_ALL", "REPARSE_ALL"})
+# ``AccessView`` values among the above that, without multi-team mode, are checked against ``OpView``,
+# which the CLI grants from ``Op`` up.
+OP_ACCESS_VIEW_NAMES = frozenset({"DAG_BUNDLES"})
 
 
 TEAM_SCOPED_RESOURCES = frozenset(
@@ -433,11 +436,12 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         self, *, access_view: AccessView, user: KeycloakAuthManagerUser, team_name: str | None = None
     ) -> bool:
         resource_type = KeycloakResource.VIEW
-        if access_view.value in ADMIN_ACCESS_VIEW_NAMES and conf.getboolean(
+        if access_view.value in OP_ACCESS_VIEW_NAMES and not conf.getboolean(
             "core", "multi_team", fallback=False
         ):
-            # Every team role can read ``VIEW`` in multi-team mode, so these views are checked
-            # against a separate resource that the CLI grants to ``SuperAdmin`` only.
+            resource_type = KeycloakResource.OP_VIEW
+        elif access_view.value in ADMIN_ACCESS_VIEW_NAMES:
+            # Every role can read ``VIEW``, so these views are checked against a separate resource.
             resource_type = KeycloakResource.ADMIN_VIEW
         return self._is_authorized(
             method="GET",
@@ -612,13 +616,32 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             if error.get("error") == "invalid_grant":
                 log.debug("Received invalid_grant from Keycloak: %s", resp.text)
                 return False
+            if resource_type == KeycloakResource.OP_VIEW and error.get("error") == "invalid_resource":
+                # Clients provisioned by an older CLI have no ``OpView``: fall back to ``AdminView``,
+                # which the current CLI grants to fewer roles.
+                log.warning(
+                    "Keycloak authorization resource %s is missing; checking %s instead. Re-run "
+                    "`airflow keycloak-auth-manager create-all` to create it.",
+                    KeycloakResource.OP_VIEW.value,
+                    KeycloakResource.ADMIN_VIEW.value,
+                )
+                return self._is_authorized(
+                    method=method,
+                    resource_type=KeycloakResource.ADMIN_VIEW,
+                    user=user,
+                    resource_id=resource_id,
+                    team_name=team_name,
+                    attributes=attributes,
+                )
             if (is_team_resource or resource_type == KeycloakResource.ADMIN_VIEW) and error.get(
                 "error"
             ) == "invalid_resource":
                 # filter_authorized_dag_ids will return this error if team resources have not been added to the Keycloak Client.
                 # The same applies to the ``AdminView`` resource on a client provisioned by an older CLI.
                 log.warning(
-                    "Keycloak authorization resource is missing; denying access. Response: %s", resp.text
+                    "Keycloak authorization resource is missing; denying access. Re-run "
+                    "`airflow keycloak-auth-manager create-all` to create it. Response: %s",
+                    resp.text,
                 )
                 return False
             raise KeycloakAuthorizationRequestError(

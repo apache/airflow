@@ -30,14 +30,18 @@ export const reasonSentence = (
     taskId: summary.reason_task_id,
   };
 
+  const statusSentence = translate(`loop.reason.${summary.status}`, options);
+
+  if (summary.reason === null || summary.reason === undefined) {
+    return statusSentence;
+  }
+
   switch (summary.reason) {
     case "cap_reached":
       return translate("loop.reason.cap_reached", options);
     case "iteration_failed":
       return translate("loop.reason.iteration_failed", options);
-    case null:
-    case undefined:
     default:
-      return translate(`loop.reason.${summary.status}`, options);
+      return statusSentence;
   }
 };

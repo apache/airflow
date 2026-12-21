@@ -16,12 +16,35 @@
 # under the License.
 from __future__ import annotations
 
+import pytest
+
+from airflow.providers.google import __version__ as provider_version
 from airflow.providers.google.cloud.openlineage.facets import (
     BigQueryJobRunFacet,
     CloudStorageTransferJobFacet,
     CloudStorageTransferRunFacet,
     DataFusionRunFacet,
 )
+
+from tests_common.test_utils.markers import skip_if_not_installed
+
+
+@pytest.mark.parametrize(
+    ("facet", "schema_name"),
+    [
+        (BigQueryJobRunFacet, "BigQueryJobRunFacet"),
+        (CloudStorageTransferJobFacet, "CloudStorageTransferJobFacet"),
+        (CloudStorageTransferRunFacet, "CloudStorageTransferRunFacet"),
+        (DataFusionRunFacet, "DataFusionRunFacet"),
+    ],
+)
+@skip_if_not_installed("openlineage.client")
+def test_facet_schema_urls_match_repository_paths(facet, schema_name):
+    assert facet._get_schema() == (
+        "https://raw.githubusercontent.com/apache/airflow/"
+        f"providers-google/{provider_version}/providers/google/src/airflow/providers/google/"
+        f"cloud/openlineage/{schema_name}.json"
+    )
 
 
 def test_bigquery_job_run_facet():

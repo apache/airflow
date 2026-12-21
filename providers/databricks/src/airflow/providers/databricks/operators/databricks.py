@@ -961,6 +961,12 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
         self.databricks_retry_delay = databricks_retry_delay
         self.databricks_retry_args = databricks_retry_args
         self.wait_for_termination = wait_for_termination
+        if self.outlets and not self.wait_for_termination:
+            self.log.warning(
+                "`outlets` are set with `wait_for_termination=False`. This means that an Asset event "
+                "will be emitted when the Databricks run is submitted, not when the table is refreshed."
+            )
+
         self.deferrable = deferrable
         self.openlineage_inject_parent_job_info = openlineage_inject_parent_job_info
         self.openlineage_inject_transport_info = openlineage_inject_transport_info
@@ -1465,6 +1471,11 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         self.databricks_retry_delay = databricks_retry_delay
         self.databricks_retry_args = databricks_retry_args
         self.wait_for_termination = wait_for_termination
+        if self.outlets and not self.wait_for_termination:
+            self.log.warning(
+                "`outlets` are set with `wait_for_termination=False`. This means that an Asset event "
+                "will be emitted when the Databricks run is submitted, not when the table is refreshed."
+            )
         self.deferrable = deferrable
         self.openlineage_inject_parent_job_info = openlineage_inject_parent_job_info
         self.repair_run = repair_run
@@ -1779,6 +1790,11 @@ class DatabricksSQLStatementsOperator(DatabricksSQLStatementsMixin, BaseOperator
         self.databricks_retry_delay = databricks_retry_delay
         self.databricks_retry_args = databricks_retry_args
         self.wait_for_termination = wait_for_termination
+        if self.outlets and not self.wait_for_termination:
+            self.log.warning(
+                "`outlets` are set with `wait_for_termination=False`. This means that an Asset event "
+                "will be emitted when the SQL statement is submitted, not when the table is refreshed."
+            )
         self.deferrable = deferrable
         self.query_tags = query_tags or {}
         self.include_airflow_query_tags = include_airflow_query_tags
@@ -1968,16 +1984,10 @@ class DatabricksTaskBaseOperator(ResumableJobMixin, BaseOperator, ABC):
         super().__init__(**kwargs)
 
         if self._databricks_workflow_task_group is not None:
-            # Conditionally set operator_extra_links based on Airflow version. In Airflow 3, only show the job run link.
-            # In Airflow 2, show the job run link and the repair link.
-            # TODO: Once we expand the plugin functionality in Airflow 3.1, this can be re-evaluated on how to handle the repair link.
-            if AIRFLOW_V_3_0_PLUS:
-                self.operator_extra_links = (WorkflowJobRunLink(),)
-            else:
-                self.operator_extra_links = (
-                    WorkflowJobRunLink(),
-                    WorkflowJobRepairSingleTaskLink(),
-                )
+            self.operator_extra_links = (
+                WorkflowJobRunLink(),
+                WorkflowJobRepairSingleTaskLink(),
+            )
         else:
             # Databricks does not support repair for non-workflow tasks, hence do not show the repair link.
             self.operator_extra_links = (DatabricksJobRunLink(),)
