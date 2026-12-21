@@ -39,6 +39,7 @@ from unittest.mock import ANY, Mock, patch
 import httpx2
 import pytest
 import structlog
+from structlog.typing import FilteringBoundLogger
 from task_sdk import make_client
 
 from airflow.dag_processing.bundles.manager import DagBundlesManager
@@ -73,6 +74,7 @@ from airflow.sdk.execution_time.comms import (
     _RequestFrame,
 )
 from airflow.sdk.execution_time.context import build_deadline_callback_context
+from airflow.sdk.execution_time.supervisor import ProcessTracker
 from airflow.sdk.plugins_manager import AirflowPlugin
 
 from tests_common.test_utils.config import conf_vars
@@ -602,18 +604,18 @@ class TestCallbackHeartbeat:
     """A callback whose API server enabled heartbeats renews its worker lease while it runs."""
 
     @pytest.fixture
-    def callback_subprocess(self, mocker):
+    def callback_subprocess(self, mocker, callback_client):
         mocker.patch.object(
             CallbackSubprocess, "_get_callback_execution_timeout", autospec=True, return_value=0
         )
         read_end, write_end = socket.socketpair()
         proc = CallbackSubprocess(
-            process_log=mocker.MagicMock(),
+            process_log=mocker.MagicMock(spec=FilteringBoundLogger),
             id="12345678-1234-5678-1234-567812345678",
             pid=12345,
             stdin=write_end,
-            client=mocker.Mock(),
-            process=mocker.Mock(),
+            client=callback_client,
+            process=mocker.Mock(spec=ProcessTracker),
         )
         yield proc
         read_end.close()
