@@ -429,10 +429,10 @@ class EcsRunTaskOperator(EcsBaseOperator):
     :param stop_task_on_failure: If True, attempt to stop the ECS task if the Airflow task fails
         after the ECS task has started. (default: True)
     :param cancel_on_kill: If True, stop the ECS task when this operator's
-        ``on_kill`` callback runs or, in deferrable mode, when a user marks the deferred
-        task as failed or success, or clears it (requires Airflow 3.4+), and when
-        ``execution_timeout`` expires while deferred. Set to False to leave the ECS task
-        running. Local log fetching is stopped in either case. This does not change
+        ``on_kill`` callback runs. In deferrable mode, also stop it when
+        ``execution_timeout`` expires while deferred, and when a user marks the deferred
+        task as failed or success, or clears it (requires Airflow 3.4+). Set to False to
+        leave the ECS task running. Local log fetching is stopped in either case. This does not change
         ``stop_task_on_failure``. (default: True)
     """
 
