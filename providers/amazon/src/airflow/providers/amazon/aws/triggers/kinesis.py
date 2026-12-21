@@ -62,8 +62,8 @@ class KinesisTrigger(BaseEventTrigger):
         the oldest retained record. Only these types are supported because ``AT_TIMESTAMP`` requires a
         timestamp and sequence-number types require a starting sequence number for each shard.
 
-        Checkpointed shards resume after their saved sequence number. Their uncheckpointed
-        descendants start at ``TRIM_HORIZON`` to catch records written during downtime.
+        Checkpointed shards resume after their saved sequence number. Their descendants without a
+        checkpoint start at ``TRIM_HORIZON`` to catch records written during downtime.
         Other shards use the configured iterator type.
     :param batch_size: Maximum records per ``GetRecords`` call and trigger event. Must be between 1 and
         10,000. Record data is base64-encoded before it is stored in the metadata database, so use a
@@ -209,7 +209,7 @@ class KinesisTrigger(BaseEventTrigger):
     async def _find_shards(
         self, client: BaseAwsConnection, checkpoint: dict[str, str]
     ) -> tuple[list[str], dict[str, set[str]]]:
-        """Return listed shards and the listed parents each uncheckpointed descendant must wait for."""
+        """Return listed shards and the parents each descendant without a checkpoint must wait for."""
         paginator = client.get_paginator("list_shards")
         shard_ids: list[str] = []
         children: dict[str, list[str]] = {}

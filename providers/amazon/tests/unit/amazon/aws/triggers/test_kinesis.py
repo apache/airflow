@@ -733,8 +733,8 @@ async def test_run_sleeps_after_empty_and_busy_sweeps(mock_sleep, hook_property,
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
 async def test_restart_follows_checkpointed_ancestor_across_pages(mock_sleep, hook_property, trigger):
     checkpoint = {SHARD_ID: "100"}
     client, _ = create_client(
@@ -762,8 +762,8 @@ async def test_restart_follows_checkpointed_ancestor_across_pages(mock_sleep, ho
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
 async def test_restart_drains_each_generation_once_in_order(mock_sleep, hook_property, trigger):
     client, _ = create_client(
         [
@@ -815,8 +815,8 @@ async def test_restart_drains_each_generation_once_in_order(mock_sleep, hook_pro
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
 async def test_restart_waits_for_both_merge_parents(mock_sleep, hook_property, trigger):
     client, _ = create_client(
         [
@@ -858,8 +858,8 @@ async def test_restart_waits_for_both_merge_parents(mock_sleep, hook_property, t
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
 async def test_restart_resumes_checkpointed_shard_and_keeps_idle_shard_at_latest(
     mock_sleep, hook_property, trigger
 ):
@@ -896,8 +896,8 @@ async def test_restart_resumes_checkpointed_shard_and_keeps_idle_shard_at_latest
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
 async def test_descendant_expired_iterator_keeps_trim_horizon(mock_sleep, hook_property, trigger):
     """A descendant of a checkpointed shard keeps TRIM_HORIZON after iterator expiry."""
     checkpoint = {SHARD_ID: "100"}
