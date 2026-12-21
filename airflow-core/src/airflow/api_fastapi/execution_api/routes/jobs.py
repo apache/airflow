@@ -27,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.tokens import JWTGenerator
-from airflow.api_fastapi.common.db.common import SessionDep
+from airflow.api_fastapi.common.db.common import AsyncSessionDep
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.execution_api.dag_processor_tokens import (
     ExpiredDagProcessorToken,
@@ -64,7 +64,7 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from sqlalchemy.engine import CursorResult
-    from sqlalchemy.orm import Session
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 router = VersionedAPIRouter(route_class=ExecutionAPIRoute)
 
@@ -99,8 +99,8 @@ def _check_token_job(job_id: int, token: DagProcessorToken) -> None:
         )
 
 
-def _get_registered_job(registration_id: UUID, *, session: Session) -> Job | None:
-    return session.scalar(select(Job).where(Job.registration_id == registration_id).with_for_update())
+async def _get_registered_job(registration_id: UUID, *, session: AsyncSession) -> Job | None:
+    return await session.scalar(select(Job).where(Job.registration_id == registration_id).with_for_update())
 
 
 def _build_registration_response(
@@ -164,9 +164,9 @@ def _resume_registration(
         ]
     ),
 )
-def register_job(
+async def register_job(
     body: JobRegisterBody,
-    session: SessionDep,
+    session: AsyncSessionDep,
     token: DagProcessorSessionToken = CurrentDagProcessorSessionToken,
     services: svcs.Container = DepContainer,
 ) -> JobRegisterResponse:
@@ -193,12 +193,12 @@ def register_job(
         )
     bundle_names = sorted(requested)
 
-    if registered := _get_registered_job(body.registration_id, session=session):
+    if registered := await _get_registered_job(body.registration_id, session=session):
         return _resume_registration(registered, body, bundle_names, token, services)
 
     team_names = _get_team_names(bundle_names)
     now = timezone.utcnow()
-    previous = session.scalar(select(Job).where(Job.session_id == token.id).with_for_update())
+    previous = await session.scalar(select(Job).where(Job.session_id == token.id).with_for_update())
     if previous is not None:
         if previous.end_date is None and previous.is_alive():
             raise HTTPException(
@@ -210,16 +210,16 @@ def register_job(
             previous.state = JobState.FAILED
             previous.end_date = now
         previous.session_id = None
-        session.flush()
-        session.execute(
+        await session.flush()
+        await session.execute(
             delete(DagProcessorPublicationReceipt).where(DagProcessorPublicationReceipt.job_id == previous.id)
         )
 
     try:
-        with session.begin_nested():
+        async with session.begin_nested():
             try:
                 # A core insert: Job.__init__ would stamp the API server's host and user and fire listeners.
-                inserted = session.execute(
+                inserted = await session.execute(
                     insert(Job).values(
                         job_type=DagProcessorJobRunner.job_type,
                         state=JobState.RUNNING,
@@ -236,13 +236,13 @@ def register_job(
                 raise _RegistrationRace from error
             job_id = cast("CursorResult", inserted).inserted_primary_key[0]  # type: ignore[index]
             session.add_all(JobTeam(job_id=job_id, team_name=team) for team in team_names)
-            session.flush()
+            await session.flush()
             # Everything that can fail runs before the savepoint is released: under SQLite's legacy
             # transaction control the release commits, and a failure after it would keep a half-registered Job.
             response = _build_registration_response(job_id, bundle_names, token, services)
     except _RegistrationRace:
         # A retry sent before the original request finished can lose the race to it; resume the winner.
-        if registered := _get_registered_job(body.registration_id, session=session):
+        if registered := await _get_registered_job(body.registration_id, session=session):
             return _resume_registration(registered, body, bundle_names, token, services)
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -256,12 +256,12 @@ def register_job(
     dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
     responses=_JOB_NOT_FOUND,
 )
-def heartbeat_job(
-    job_id: int, session: SessionDep, token: DagProcessorToken = CurrentDagProcessorToken
+async def heartbeat_job(
+    job_id: int, session: AsyncSessionDep, token: DagProcessorToken = CurrentDagProcessorToken
 ) -> JobHeartbeatResponse:
     """Record a heartbeat and return the Job state, which tells the processor whether to stop."""
     _check_token_job(job_id, token)
-    job = session.scalars(select(Job).where(Job.id == job_id)).one()
+    job = (await session.scalars(select(Job).where(Job.id == job_id))).one()
     job.latest_heartbeat = timezone.utcnow()
     return JobHeartbeatResponse(state=JobState(str(job.state)))
 
@@ -272,10 +272,10 @@ def heartbeat_job(
     dependencies=[Security(require_auth, scopes=["token:dag_processor", JOB_UNCHECKED_SCOPE])],
     responses=_JOB_NOT_FOUND,
 )
-def complete_job(
+async def complete_job(
     job_id: int,
     body: JobCompleteBody,
-    session: SessionDep,
+    session: AsyncSessionDep,
     token: DagProcessorToken = CurrentDagProcessorToken,
 ) -> None:
     """
@@ -287,17 +287,17 @@ def complete_job(
     _check_token_job(job_id, token)
     owned_by_token = (Job.id == job_id) & (Job.session_id == token.id)
     # One conditional statement, so overlapping completions cannot overwrite the first accepted outcome.
-    session.execute(
+    await session.execute(
         update(Job)
         .where(owned_by_token, Job.end_date.is_(None))
         .values(end_date=timezone.utcnow(), state=JobState(body.state.value))
     )
-    if session.scalar(select(Job.id).where(owned_by_token)) is None:
+    if await session.scalar(select(Job.id).where(owned_by_token)) is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             detail={"reason": "not_found", "message": f"Job {job_id} not found for this token"},
         )
-    session.execute(
+    await session.execute(
         delete(DagProcessorPublicationReceipt).where(DagProcessorPublicationReceipt.job_id == job_id)
     )
 
