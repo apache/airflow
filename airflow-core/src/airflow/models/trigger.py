@@ -100,12 +100,14 @@ class TriggerStatus(str, Enum):
     # pending: not picked up yet. running: on a live triggerer and not failed since it last recovered.
     # failing: on a live triggerer and failed since it last recovered. orphaned: its triggerer stopped
     # sending heartbeats; another triggerer will take it. finished: unreferenced, failed, and kept for the
-    # failure-retention window; it is never run again and is then deleted.
+    # failure-retention window; it is never run again and is then deleted. paused: all asset watchers on the
+    # trigger are paused.
     PENDING = "pending"
     RUNNING = "running"
     FAILING = "failing"
     ORPHANED = "orphaned"
     FINISHED = "finished"
+    PAUSED = "paused"
 
 
 def get_triggerer_alive_clauses(health_check_threshold: float) -> tuple[ColumnElement[bool], ...]:
@@ -467,7 +469,7 @@ class Trigger(Base):
         *,
         session: Session = NEW_SESSION,
         callback_sink: list[Callable[[], None]] | None = None,
-    ) -> None:
+    ) -> bool:
         """
         Fire an event.
 
@@ -476,12 +478,17 @@ class Trigger(Base):
 
         :param callback_sink: If specified, asset listener callbacks are added into the
             list instead of executed inline, so the caller can run them after commit.
+        :return: False if the event was discarded because every asset watcher on the trigger is
+            paused and no deferred task or callback took it. The caller then reports it discarded,
+            not persisted, to a shared stream; the event is dropped, not kept for when a watcher
+            resumes.
         """
         from airflow.models.callback import TriggererCallback  # to avoid circular import: Callback -> Trigger
         from airflow.models.dagbag import DBDagBag
 
         # One Dag bag for the whole event, so a trigger that ends many tasks of a Dag loads it once.
         dag_bag = DBDagBag()
+        resumed_task = False
         # Resume deferred tasks
         for task_instance in session.scalars(
             select(TaskInstance).where(
@@ -489,19 +496,23 @@ class Trigger(Base):
             )
         ):
             handle_event_submit(event, task_instance=task_instance, session=session, dag_bag=dag_bag)
+            resumed_task = True
 
         # Query the watchers by trigger_id rather than loading them through the Trigger. The watcher's
         # Trigger is still loaded for asset listeners, but without its lazy="selectin" task_instance
         # relationship, which would add an unused task_instance query (joined to dag_run) to the event.
-        asset_watchers = session.scalars(
-            select(AssetWatcherModel)
-            .where(AssetWatcherModel.trigger_id == trigger_id)
-            .options(
-                joinedload(AssetWatcherModel.asset),
-                joinedload(AssetWatcherModel.trigger).lazyload(cls.task_instance),
+        asset_watchers = list(
+            session.scalars(
+                select(AssetWatcherModel)
+                .where(AssetWatcherModel.trigger_id == trigger_id)
+                .options(
+                    joinedload(AssetWatcherModel.asset),
+                    joinedload(AssetWatcherModel.trigger).lazyload(cls.task_instance),
+                )
             )
         )
-        for asset_watcher in asset_watchers:
+        active_watchers = [watcher for watcher in asset_watchers if not watcher.is_paused]
+        for asset_watcher in active_watchers:
             AssetManager.register_asset_change(
                 asset=asset_watcher.asset.to_serialized(),
                 extra={"from_trigger": True, "payload": event.payload},
@@ -528,6 +539,15 @@ class Trigger(Base):
                 .values(last_event_at=event_time)
                 .execution_options(synchronize_session=False)
             )
+        if asset_watchers and not active_watchers and not resumed_task and callback is None:
+            # A trigger that consumes what it reads, as SQS does, has nothing left to redeliver on resume.
+            log.warning(
+                "Dropped an event of trigger %s: its asset watchers %s are paused",
+                trigger_id,
+                sorted(watcher.name for watcher in asset_watchers),
+            )
+            return False
+        return True
 
     @classmethod
     @provide_session
@@ -672,6 +692,7 @@ class Trigger(Base):
         alive = and_(*get_triggerer_alive_clauses(threshold))
         return case(
             (cls.finished_at.is_not(None), TriggerStatus.FINISHED.value),
+            (cls.is_paused_clause(), TriggerStatus.PAUSED.value),
             (cls.triggerer_id.is_(None), TriggerStatus.PENDING.value),
             (and_(alive, cls.consecutive_failures > 0), TriggerStatus.FAILING.value),
             (alive, TriggerStatus.RUNNING.value),
@@ -689,10 +710,37 @@ class Trigger(Base):
             and job.latest_heartbeat > timezone.utcnow() - datetime.timedelta(seconds=threshold)
         )
 
+    @classmethod
+    def is_paused_clause(cls) -> ColumnElement[bool]:
+        """
+        Match triggers whose asset watchers are all paused and that no deferred task or callback uses.
+
+        Keep in step with :meth:`is_paused`.
+        """
+        from airflow.models.callback import Callback  # to avoid circular import: Callback -> Trigger
+
+        return and_(
+            cls.id.in_(select(AssetWatcherModel.trigger_id)),
+            cls.id.not_in(select(AssetWatcherModel.trigger_id).where(~AssetWatcherModel.is_paused)),
+            cls.id.not_in(select(TaskInstance.trigger_id).where(TaskInstance.trigger_id.is_not(None))),
+            cls.id.not_in(select(Callback.trigger_id).where(Callback.trigger_id.is_not(None))),
+        )
+
+    def is_paused(self) -> bool:
+        """Whether all asset watchers are paused and no deferred task or callback uses this trigger."""
+        return (
+            bool(self.asset_watchers)
+            and all(watcher.is_paused for watcher in self.asset_watchers)
+            and self.task_instance is None
+            and self.callback is None
+        )
+
     def status(self) -> TriggerStatus:
-        """Return the :class:`TriggerStatus` of this trigger; needs ``triggerer_job`` loaded."""
+        """Return the :class:`TriggerStatus` of this trigger; needs ``triggerer_job`` and ``asset_watchers`` loaded."""
         if self.finished_at is not None:
             return TriggerStatus.FINISHED
+        if self.is_paused():
+            return TriggerStatus.PAUSED
         if self.triggerer_id is None:
             return TriggerStatus.PENDING
         if not self.is_owner_alive():
@@ -763,6 +811,8 @@ class Trigger(Base):
         """
         from airflow.jobs.job import Job  # To avoid circular import
 
+        cls.release_paused(triggerer_id, session=session)
+
         count = session.scalar(select(func.count(cls.id)).filter(cls.triggerer_id == triggerer_id))
         capacity -= count
 
@@ -797,6 +847,28 @@ class Trigger(Base):
             )
 
         session.commit()
+
+    @classmethod
+    def release_paused(cls, triggerer_id: int, *, session: Session) -> None:
+        """
+        Unassign this triggerer's triggers that became paused, so its runner drops them and frees their slots.
+
+        Pausing a watcher and removing watchers on reparse only write watcher rows; the owner releases
+        the trigger here, so overlapping pauses or a removed unpaused watcher cannot keep it running.
+        """
+        paused_ids = session.scalars(
+            select(cls.id).where(cls.triggerer_id == triggerer_id, cls.is_paused_clause())
+        ).all()
+        if not paused_ids:
+            return
+        # The clause is repeated so a watcher resumed since the select keeps its trigger assigned.
+        session.execute(
+            update(cls)
+            .where(cls.id.in_(paused_ids), cls.triggerer_id == triggerer_id, cls.is_paused_clause())
+            .values(triggerer_id=None)
+            .execution_options(synchronize_session=False)
+        )
+        log.info("Released paused triggers from triggerer %s: %s", triggerer_id, paused_ids)
 
     @classmethod
     def get_sorted_triggers(
@@ -843,7 +915,7 @@ class Trigger(Base):
             # Asset triggers
             select(cls.id)
             .where(
-                cls.assets.any(),
+                cls.asset_watchers.any(~AssetWatcherModel.is_paused),
                 or_(cls.triggerer_id.is_(None), cls.triggerer_id.not_in(alive_triggerer_ids)),
                 cls.finished_at.is_(None),
             )
