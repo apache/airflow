@@ -141,7 +141,8 @@ class Callback(Base, BaseWorkload):
     fetch_method: Mapped[str] = mapped_column(String(20), nullable=False)
 
     # Used by SQLAlchemy to deserialize DB rows to subclasses. Keep the stored type readable by older
-    # schedulers: the fetch method distinguishes the two executor callback classes.
+    # schedulers: the fetch method distinguishes the two executor callback classes. A query on a
+    # subclass filters on this expression, which no index covers, so it must also filter on ``type``.
     __mapper_args__ = {
         "polymorphic_identity": "callback",
         "polymorphic_on": case(
