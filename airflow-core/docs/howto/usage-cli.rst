@@ -232,6 +232,11 @@ You can optionally provide a list of tables to perform deletes on with ``--table
   too. Asking for ``--tables trigger`` therefore also cleans ``task_instance``,
   ``xcom_v1`` and ``xcom_v2``, all of which the ``--dry-run`` output lists.
 
+  Likewise, ``--tables dag_run`` (and ``--tables dag_version``, which depends on it) also cleans the
+  ``callback`` table under its own rules, including callbacks that are not linked to any Dag run, such
+  as Dag-processor callbacks. Callbacks that belong to a deleted Dag run are archived and removed with
+  it, whatever their state.
+
   ``--tables xcom`` selects both XCom stores. ``--tables task_instance_history`` selects only
   older tries from ``task_instance``. Selecting ``xcom_v2`` also removes legacy values
   shadowed by the selected v2 rows, so those values cannot reappear after cleanup.
@@ -253,8 +258,12 @@ You can filter cleanup to specific DAGs using ``--dag-ids`` (comma-separated lis
 
   Both options only reach tables whose cleanup configuration declares a DAG column. Every other table is
   cleaned whatever you pass, so ``--exclude-dag-ids`` does not preserve everything connected to the DAGs
-  you name -- ``trigger``, ``callback`` and ``import_error`` declare none, for instance, so the filters
-  never narrow them.
+  you name -- ``trigger`` and ``import_error`` declare none, for instance, so the filters never narrow
+  them.
+
+  ``callback`` rows are scoped through the Dag run they belong to. Callbacks that are not linked to a
+  Dag run, such as Dag-processor callbacks, are skipped whenever ``--dag-ids`` or ``--exclude-dag-ids`` is
+  passed, so they are only cleaned by runs without Dag filters.
 
   The ``--dry-run`` output shows a ``dag_id_column`` for each table it would clean. Where that column is
   ``None``, the DAG filters do not apply to that table.
