@@ -24,6 +24,26 @@ from click.testing import CliRunner
 from airflow_breeze.commands.setup_commands import END_LINE, START_LINE, autocomplete, change_config
 
 
+@pytest.mark.parametrize(("shell", "shell_file"), [("zsh", ".zshrc"), ("bash", ".bash_completion")])
+def test_autocomplete_with_force_backs_up_original_shell_file(tmp_path, shell, shell_file):
+    script = tmp_path / shell_file
+    original = f"# before\n{START_LINE}source /old/breeze.sh\n{END_LINE}# after\n".encode()
+    script.write_bytes(original)
+
+    result = CliRunner().invoke(
+        autocomplete,
+        ["--force", "--answer", "yes"],
+        env={"HOME": str(tmp_path), "SHELL": f"/bin/{shell}", "DRY_RUN": None},
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / f"{shell_file}.bak").read_bytes() == original
+    updated = script.read_text()
+    assert "source /old/breeze.sh" not in updated
+    assert updated.count(START_LINE) == 1
+    assert f"breeze-complete-{shell}.sh" in updated
+
+
 @pytest.mark.parametrize(
     ("shell", "shell_file"),
     [
