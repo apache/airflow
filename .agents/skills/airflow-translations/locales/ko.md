@@ -32,20 +32,28 @@ Use wording already established in existing `ko` locale files first. If a term h
 
 ## Plural Forms
 
-Korean often uses the same wording for singular and plural. Follow established usage in existing `ko` locale files first. If an existing key pair already distinguishes `_one` and `_other`, keep that distinction. If no established wording exists, use the same translation for both.
+Korean resolves every count to `_other`, including 1, so an `_other` string is also shown for a single item. Use the same wording for `_one` and `_other`, and do not add the plural suffix `들` to translate an English plural, in `_other` keys, menu labels or sentences.
 
 **English source:**
 
 ```json
 "taskCount_one": "{{count, number}} Task",
-"taskCount_other": "{{count, number}} Tasks"
+"taskCount_other": "{{count, number}} Tasks",
+"firstConfirmMessage_other": "You are about to delete the following connections:"
 ```
 
-**Correct** — identical for both when no established distinction exists:
+**Correct** — same wording for both, no `들`:
 
 ```json
 "taskCount_one": "{{count, number}}개 작업",
-"taskCount_other": "{{count, number}}개 작업"
+"taskCount_other": "{{count, number}}개 작업",
+"firstConfirmMessage_other": "다음 커넥션을 삭제하려고 합니다:"
+```
+
+**Incorrect** — `들` is shown even when only one item is selected:
+
+```json
+"firstConfirmMessage_other": "다음 커넥션들을 삭제하려고 합니다:"
 ```
 
 ## Counters and Spacing
