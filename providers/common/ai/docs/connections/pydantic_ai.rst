@@ -31,7 +31,9 @@ is rejected). The only key in ``Extra`` that is passed to the provider class is
 Providers that need their own auth flow have dedicated connection types instead:
 :doc:`pydantic_ai_azure`, :doc:`pydantic_ai_bedrock`, :doc:`pydantic_ai_vertex`,
 and the ``pydanticai_snowflake`` and ``pydanticai_databricks`` types in the Snowflake
-and Databricks providers.
+and Databricks providers. Snowflake also works on this generic type with a static
+token (see the Extra section below); use ``pydanticai_snowflake`` when the token
+must be refreshed.
 
 Default Connection IDs
 ----------------------
@@ -92,8 +94,10 @@ Host (optional)
     take is used instead. A class with none of them cannot be sent the host, so
     ``get_conn()`` raises ``ValueError`` rather than building the provider on its
     default endpoint: clear Host, or use the dedicated connection type for that
-    provider. Keys named ``base_url``, ``api_base`` or ``api_host`` in ``Extra`` are
-    ignored: the host always comes from this field.
+    provider. For a class that takes ``api_host`` (xAI), Host is a host name with an
+    optional port (e.g. ``api.x.ai:443``), not a URL, and a URL starting with
+    ``http://`` or ``https://`` is rejected. Keys named ``base_url``, ``api_base`` or
+    ``api_host`` in ``Extra`` are ignored: the host always comes from this field.
 
     ``openai-codex:`` and ``openai-chatgpt:`` models are rejected when Host is set.
     These providers take no credential from the connection: they authenticate with
@@ -132,7 +136,11 @@ Extra (JSON, optional)
         }
 
     A Snowflake account for a ``snowflake:`` model: the password is sent as ``token``
-    and ``account`` is the only Extra key passed on.
+    and ``account`` is the only Extra key passed on. The generic connection sends the
+    token in Password unchanged for as long as the hook lives, so it suits a static
+    token such as a programmatic access token. For a token that must be refreshed
+    (OAuth, key-pair JWT), use the ``pydanticai_snowflake`` connection type from the
+    Snowflake provider.
 
     .. code-block:: json
 

@@ -2031,17 +2031,20 @@ class TestPydanticAIHookProviderKwargs:
         ):
             hook_cls(llm_conn_id="primary").get_conn()
 
-    @pytest.mark.parametrize("alias", ["api_base", "api_host"])
-    def test_host_is_renamed_to_accepted_alias(self, registry, alias):
+    @pytest.mark.parametrize(
+        ("alias", "host"),
+        [("api_base", "https://gw.example.com"), ("api_host", "gw.example.com")],
+    )
+    def test_host_is_renamed_to_accepted_alias(self, registry, alias, host):
         provider_cls = _make_recording_provider(alias, "api_key")
         self._build(
             registry,
             provider_cls,
             password="sk-key",
-            host="https://gw.example.com",
+            host=host,
             extra={"model": "openai:gpt-5.6-sol"},
         )
-        assert provider_cls.built == [{"api_key": "sk-key", alias: "https://gw.example.com"}]
+        assert provider_cls.built == [{"api_key": "sk-key", alias: host}]
 
     def test_password_is_renamed_to_token(self, registry):
         provider_cls = _make_recording_provider("token")
@@ -2063,6 +2066,55 @@ class TestPydanticAIHookProviderKwargs:
         assert "secret-host" not in message
         assert "sk-secret" not in message
         assert provider_cls.built == []
+
+    @pytest.mark.parametrize("host", ["http://api.x.ai", "https://api.x.ai", "HTTPS://api.x.ai"])
+    def test_url_host_is_rejected_for_api_host_provider(self, registry, host):
+        provider_cls = _make_recording_provider("api_host", "api_key")
+        with pytest.raises(ValueError, match="not a URL") as exc_info:
+            self._build(
+                registry,
+                provider_cls,
+                password="sk-key",
+                host=host,
+                extra={"model": "xai:grok"},
+            )
+        message = str(exc_info.value)
+        assert "Provider 'xai'" in message
+        assert "connection 'primary'" in message
+        assert provider_cls.built == []
+
+    @pytest.mark.parametrize("host", ["api.x.ai", "api.x.ai:443", "dns:///api.x.ai:443"])
+    def test_non_url_host_is_passed_as_api_host(self, registry, host):
+        provider_cls = _make_recording_provider("api_host", "api_key")
+        self._build(registry, provider_cls, password="sk-key", host=host, extra={"model": "xai:grok"})
+        assert provider_cls.built == [{"api_key": "sk-key", "api_host": host}]
+
+    @pytest.mark.parametrize(
+        ("model", "conn_fields", "observe", "expected"),
+        [
+            pytest.param(
+                "litellm:my-route",
+                {"host": "https://litellm.example.com", "password": "sk-litellm"},
+                lambda client: (str(client.base_url), client.api_key),
+                ("https://litellm.example.com", "sk-litellm"),
+                id="litellm",
+            ),
+            pytest.param(
+                "snowflake:llama",
+                {"password": "pat-token", "extra": {"account": "myorg-myaccount"}},
+                lambda client: (str(client.base_url), client.api_key),
+                ("https://myorg-myaccount.snowflakecomputing.com/api/v2/cortex/v1/", "pat-token"),
+                id="snowflake",
+            ),
+        ],
+    )
+    def test_real_provider_receives_renamed_fields(self, registry, model, conn_fields, observe, expected):
+        extra = {"model": model, **conn_fields.pop("extra", {})}
+        registry.add("primary", extra=extra, **conn_fields)
+
+        built = PydanticAIHook(llm_conn_id="primary").get_conn()
+
+        assert observe(built.client) == expected
 
     def test_extra_base_url_is_ignored_without_password_and_host(self, registry):
         provider_cls = _make_recording_provider("base_url")

@@ -426,6 +426,12 @@ class PydanticAIHook(BaseHook):
             value = adapted.pop(name)
             alias = next((a for a in _CONNECTION_FIELD_ALIASES[name] if a in accepted), None)
             if alias:
+                if alias == "api_host" and str(value).lower().startswith(("http://", "https://")):
+                    raise ValueError(
+                        f"Provider '{provider_name}' takes the Host of connection '{self.llm_conn_id}' as "
+                        "a host name, not a URL. Put the host name, with an optional port "
+                        "(e.g. 'api.x.ai' or 'api.x.ai:443'), in Host instead of a URL."
+                    )
                 adapted[alias] = value
             elif name == "api_key":
                 # Keep the credential so the provider rejects it: skipping it silently would
