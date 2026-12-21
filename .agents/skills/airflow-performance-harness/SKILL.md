@@ -1,6 +1,6 @@
 ---
 name: airflow-performance-harness
-description: Measure a scheduler or executor-path change under load with the performance harness in airflow-core/tests/integration/performance. Use when asked to benchmark, load test or compare the performance of a change to the scheduler, the executors or task scheduling. Covers creating the base checkout, shaping the load, running the harness in breeze, reading its dashboard, and removing the base checkout afterwards.
+description: Measure a scheduler, executor-path or task heartbeat change under load with the performance harness in airflow-core/tests/integration/performance. Use when asked to benchmark, load test or compare the performance of a change to the scheduler, the executors, task scheduling, or task heartbeats and the writes they make to task_instance. Covers creating the base checkout, shaping the load, running the harness in breeze, reading its dashboard, and removing the base checkout afterwards.
 ---
 
 <!-- SPDX-License-Identifier: Apache-2.0
@@ -47,11 +47,11 @@ how long each took plus what the dashboard shows. Read its README first.
    ```bash
    breeze shell --backend postgres --integration otel --integration redis
    # inside the shell
-   pytest airflow-core/tests/integration/performance/test_perf.py -s
+   pytest airflow-core/tests/integration/performance/test_perf.py -s  # or test_running_tasks_perf.py
    ```
 
    Without a terminal, for example when an agent runs it, add `-s` so that output is not held
-   back by pytest's capture. Run a single test case with `-k original_code` or `-k new_code`, and a scenario by its `test_*.py` file. The
+   back by pytest's capture. Run a single test case with `-k original_code` or `-k new_code`, and a scenario by its file: `test_perf.py` (scheduler load) or `test_running_tasks_perf.py` (many running tasks that heartbeat). The
    first run on a machine raises the Postgres connection limit the profile needs, persists it in
    the breeze volume and restarts the container from inside breeze. If the restart is not
    possible, the test fails with the command to run on the host; ask for it and run again.
@@ -65,10 +65,15 @@ how long each took plus what the dashboard shows. Read its README first.
    with the load you used, and treat the numbers as invalid if the machine was oversubscribed,
    which shows as the mean running time per task climbing with the load.
 
+   `test_running_tasks_perf.py` is read differently: its numbers are on the `RESULT {...}` line at
+   the end of each test case, and the test case fails when more than 1% of the phase 1 heartbeats
+   fail, since an overloaded API server makes those numbers meaningless.
+
 5. **Clean up.** Keep scenario changes that the next change can reuse, and commit them as part of the
    change. Remove the base checkout on the host with `git worktree remove dev/.perf-base`.
 
 The test setup isn't meant to run in the CI. The folder is collected only when its path is named
 on the pytest command line; do not change `conftest.py` or any workflow to select it. The test
-only fails when a process dies, a run fails or the environment is missing; it is not where the
+fails when a process dies, a run fails, the environment is missing or a scenario's own check of
+its settings or results fails, such as the failed-heartbeat check above; it is not where the
 measurement is read.

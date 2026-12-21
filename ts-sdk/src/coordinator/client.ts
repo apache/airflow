@@ -89,7 +89,16 @@ function resolveXComTarget(opts: XComTargetOpts, ctx: TaskContext) {
   };
 }
 
-function fromWireConnection(body: WireConnectionResult): ConnectionResult {
+function isWireConnection(
+  body: Record<string, unknown> | null,
+): body is Record<string, unknown> & WireConnectionResult {
+  return body !== null && typeof body.conn_id === "string" && typeof body.conn_type === "string";
+}
+
+function fromWireConnection(body: Record<string, unknown> | null): ConnectionResult {
+  if (!isWireConnection(body)) {
+    throw new Error("GetConnection: the supervisor answered without a conn_id and conn_type");
+  }
   return {
     id: body.conn_id,
     type: body.conn_type,
@@ -489,7 +498,7 @@ export function createCoordinatorClient(
 
     async getXCom<T = unknown>(opts: GetXComOpts): Promise<T | null> {
       const { value } = await client.getXComEntry(opts);
-      return (value as unknown as T) ?? null;
+      return (value as T) ?? null;
     },
 
     async setXCom<T>(opts: SetXComOpts<T>): Promise<void> {
@@ -582,7 +591,7 @@ export function createCoordinatorClient(
         "GetConnection",
         "ConnectionResult",
         msg,
-        (body) => fromWireConnection(body as unknown as WireConnectionResult),
+        (body) => fromWireConnection(body),
         CONNECTION_ABSENT_POLICY,
       );
     },

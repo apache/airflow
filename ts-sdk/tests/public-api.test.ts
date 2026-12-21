@@ -23,6 +23,8 @@ import type { DagRunType as SupervisorDagRunType } from "../src/generated/superv
 import type { JsonCompatible } from "../src/sdk/client-types.js";
 import type {
   ArgNameMap,
+  Branch,
+  Condition,
   ConnectionResult,
   DagRun,
   DagRunType,
@@ -135,7 +137,7 @@ describe("public API", () => {
     ["undefined, as a detached serve receives", undefined],
   ])("rejects %s as the receiver of serve()", async (_label, value) => {
     const detached = Bundle.prototype.serve;
-    await expect(detached.call(value as unknown as Bundle)).rejects.toThrow(
+    await expect(detached.call(value)).rejects.toThrow(
       /bundle\.serve\(\) must be called on a Bundle/,
     );
   });
@@ -146,7 +148,7 @@ describe("public API", () => {
     const foreign = {};
     Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.Bundle"), { value: true });
     const detached = Bundle.prototype.serve;
-    await expect(detached.call(foreign as unknown as Bundle)).rejects.toThrow(
+    await expect(detached.call(foreign)).rejects.toThrow(
       /different copy of @apache-airflow\/ts-sdk/,
     );
   });
@@ -154,9 +156,7 @@ describe("public API", () => {
   describe("the one-shot serve latch", () => {
     // Global by design, so it outlives the test that trips it.
     afterEach(() => {
-      delete (globalThis as unknown as Record<symbol, unknown>)[
-        Symbol.for("airflow.ts-sdk.served")
-      ];
+      delete (globalThis as Record<symbol, unknown>)[Symbol.for("airflow.ts-sdk.served")];
     });
 
     it("rejects a second call once a serve has completed", async () => {
@@ -465,6 +465,11 @@ describe("public API", () => {
     const typedDag = new Dag("typed_dag");
     expectTypeOf(typedDag.task("extract", async () => 1)).toEqualTypeOf<TaskRef<number>>();
     expectTypeOf(typedDag.task(async function load() {})).toEqualTypeOf<TaskRef<void>>();
+    // dag.if and dag.switch take their id first too, or from the handler's name.
+    expectTypeOf(typedDag.if("decide_if", async () => true)).toEqualTypeOf<Condition>();
+    expectTypeOf(
+      typedDag.switch("decide_switch", async () => typedDag.task("case", async () => 1)),
+    ).toEqualTypeOf<Branch>();
     // An operator has no handler name to take an id from, so without a positional id its options,
     // which carry the id, are required. Checked without running: the call would throw.
     const declareUnnamedOperators = () => {

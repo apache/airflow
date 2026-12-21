@@ -48,6 +48,9 @@
 #   get_unique_task_id numbers it. A loop is made after the `upstream` edges are drawn and before
 #   the `order_edges`, as an author draws edges from a loop once it exists. A task outside a loop may
 #   list a task of the loop in its `upstream`; it then runs after the loop's gate.
+# - derived_gate_names: the SDK names a gate after its function, as Python does, so the `until` name
+#   of a loop is numbered when a task of the loop has it. An SDK whose author always names the gate
+#   refuses a name that is taken instead, as it refuses any task ID that is.
 dags:
   # No schedule and no options: NullTimetable plus the fields Python always emits.
   - dag_id: conformance_minimal
@@ -389,7 +392,7 @@ dags:
   # A gate whose name a task of its loop already has is numbered as get_unique_task_id numbers it. The
   # refine gate is check__2, since the body holds check and check__1; the poll gate is __loop_gate__1.
   - dag_id: conformance_loop_gate_collision
-    requires: [loops]
+    requires: [loops, derived_gate_names]
     groups: [refine, poll]
     loops:
       - group: refine

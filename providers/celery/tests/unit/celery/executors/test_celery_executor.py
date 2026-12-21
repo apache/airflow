@@ -22,7 +22,9 @@ import json
 import logging
 import os
 import signal
+import ssl
 import sys
+import types
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
@@ -1161,6 +1163,45 @@ class TestCreateCeleryAppTeamIsolation:
             mock_import.assert_called_once()
             default_config = default_celery.get_default_celery_config(conf)
             assert celery_app.conf.broker_url == default_config["broker_url"]
+
+    def test_celery_config_options_failover_drops_amqp_server_hostname(self):
+        """A module built from DEFAULT_CELERY_CONFIG keeps its broker_use_ssl but may list several brokers."""
+        custom_config = {
+            "broker_url": "amqps://guest:guest@rabbitmq-1:5671//;amqps://guest:guest@rabbitmq-2:5671//",
+            "broker_use_ssl": {"cert_reqs": ssl.CERT_REQUIRED, "server_hostname": None},
+        }
+        original_get = conf.get
+
+        def mock_get(section, key, **kwargs):
+            if section == "celery" and key == "celery_config_options":
+                return "my_custom_module.CELERY_CONFIG"
+            return original_get(section, key, **kwargs)
+
+        with (
+            mock.patch.object(conf, "get", autospec=True, side_effect=mock_get),
+            mock.patch.object(
+                celery_executor_utils,
+                "import_module",
+                autospec=True,
+                return_value=types.SimpleNamespace(CELERY_CONFIG=custom_config),
+            ),
+        ):
+            celery_app = celery_executor_utils.create_celery_app(conf)
+
+        assert celery_app.conf.broker_use_ssl == {"cert_reqs": ssl.CERT_REQUIRED}
+
+    def test_module_level_app_drops_amqp_server_hostname_for_failover(self):
+        custom_config = {
+            "broker_url": "amqps://guest:guest@rabbitmq-1:5671//;amqps://guest:guest@rabbitmq-2:5671//",
+            "broker_use_ssl": {"cert_reqs": ssl.CERT_REQUIRED, "server_hostname": None},
+        }
+
+        with mock.patch.object(
+            celery_executor_utils, "get_celery_configuration", autospec=True, return_value=custom_config
+        ):
+            celery_app = celery_executor_utils._get_celery_app()
+
+        assert celery_app.conf.broker_use_ssl == {"cert_reqs": ssl.CERT_REQUIRED}
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="ExecutorConf requires Airflow 3.2+")
     def test_team_specific_broker_not_overwritten(self):
