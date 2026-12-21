@@ -4663,6 +4663,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 raise  # let @retry_db_transaction handle DB errors
             except Exception:
                 self.log.exception("Error scheduling DAG run %s of %s", run.run_id, run.dag_id)
+                # DagRun.update_state records the examination before it starts, and that record also orders the
+                # runs to examine, so it stays. No scheduling job marks it as incomplete for
+                # _find_runs_that_cannot_progress.
+                run.scheduled_by_job_id = None
         guard.commit()
         return callback_tuples
 
@@ -4739,6 +4743,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         instance it changed, or an empty task it marked successful, is finished with a newer ``updated_at``, and
         one it started from a trigger is deferred.
 
+        No task instance of the run is restarting either. Clearing a running task instance sets it to restarting
+        without setting its ``scheduled_dttm``, and a clear with ``run_on_latest_version`` can move the run to a
+        Dag version without some of its tasks: the examination marks their task instances in flight removed.
+
+        Its last examination completed: one that raised leaves the run with no ``scheduled_by_job_id``.
+
         Both times are compared with the run's ``last_scheduling_decision`` less ``EXAMINATION_SKIP_CLOCK_SLACK``.
         """
         if not run_ids:
@@ -4771,8 +4781,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 select(DagRun.id).where(
                     DagRun.id.in_(run_ids),
                     DagRun.last_scheduling_decision.is_not(None),
+                    DagRun.scheduled_by_job_id.is_not(None),
                     has_ti(TI.state.in_(State.unfinished - SCHEDULEABLE_STATES)),
-                    ~has_ti(or_(TI.state.is_(None), TI.state.in_(SCHEDULEABLE_STATES - {None}))),
+                    ~has_ti(
+                        or_(
+                            TI.state.is_(None),
+                            TI.state.in_((SCHEDULEABLE_STATES - {None}) | {TaskInstanceState.RESTARTING}),
+                        )
+                    ),
                     ~has_ti(
                         or_(
                             and_(TI.state.in_(State.finished), TI.updated_at >= since),

@@ -8046,9 +8046,14 @@ class TestSchedulerJob:
                 {"a": TaskInstanceState.DEFERRED, "b": TaskInstanceState.FAILED}, True, id="deferred"
             ),
             pytest.param(
-                {"a": TaskInstanceState.AWAITING_INPUT, "b": TaskInstanceState.RESTARTING},
+                {"a": TaskInstanceState.AWAITING_INPUT, "b": TaskInstanceState.FAILED},
                 True,
-                id="awaiting-input-and-restarting",
+                id="awaiting-input",
+            ),
+            pytest.param(
+                {"a": TaskInstanceState.RUNNING, "b": TaskInstanceState.RESTARTING},
+                False,
+                id="restarting",
             ),
             pytest.param({"a": TaskInstanceState.RUNNING, "b": None}, False, id="waiting"),
             pytest.param(
@@ -8079,6 +8084,7 @@ class TestSchedulerJob:
             dag_run.get_task_instance(task_id, session=session).state = state
         session.flush()
         dag_run.last_scheduling_decision = timezone.utcnow() + timedelta(minutes=1)
+        dag_run.scheduled_by_job_id = 1
         session.flush()
 
         found = SchedulerJobRunner._find_runs_that_cannot_progress([dag_run.id], session=session)
@@ -8110,6 +8116,7 @@ class TestSchedulerJob:
         dag_run.get_task_instance("queued", session=session).state = TaskInstanceState.QUEUED
         session.flush()
         dag_run.last_scheduling_decision = timezone.utcnow() + timedelta(minutes=1)
+        dag_run.scheduled_by_job_id = 1
         session.flush()
         session.execute(
             update(TaskInstance)
@@ -8140,6 +8147,7 @@ class TestSchedulerJob:
             dag_run.get_task_instance("running", session=session).state = TaskInstanceState.RUNNING
             session.flush()
             dag_run.last_scheduling_decision = decision
+            dag_run.scheduled_by_job_id = 1
             session.execute(
                 update(TaskInstance)
                 .where(TaskInstance.dag_id == name, TaskInstance.task_id == "done")
@@ -8155,7 +8163,9 @@ class TestSchedulerJob:
         # The task instance of "old_decision" finished after that run's last examination.
         assert found == {dag_runs[0].id}
 
-    @pytest.mark.parametrize("case", ["never-examined", "upstream-failed-after-examination"])
+    @pytest.mark.parametrize(
+        "case", ["never-examined", "upstream-failed-after-examination", "last-examination-failed"]
+    )
     def test_find_runs_that_cannot_progress_leaves_runs_that_may_have_changed(self, dag_maker, session, case):
         with dag_maker("in_flight_changed", session=session):
             EmptyOperator(task_id="upstream") >> EmptyOperator(task_id="downstream")
@@ -8163,8 +8173,17 @@ class TestSchedulerJob:
         dag_run.get_task_instance("upstream", session=session).state = TaskInstanceState.SUCCESS
         dag_run.get_task_instance("downstream", session=session).state = TaskInstanceState.RUNNING
         session.flush()
-        if case == "upstream-failed-after-examination":
+        if case == "last-examination-failed":
+            # Raised after recording the examination, so no scheduling job is left on the run.
             dag_run.last_scheduling_decision = timezone.utcnow()
+            session.execute(
+                update(TaskInstance)
+                .where(TaskInstance.dag_id == dag_run.dag_id)
+                .values(updated_at=dag_run.last_scheduling_decision - timedelta(minutes=1))
+            )
+        elif case == "upstream-failed-after-examination":
+            dag_run.last_scheduling_decision = timezone.utcnow()
+            dag_run.scheduled_by_job_id = 1
             # Marked failed by hand after the last examination.
             session.execute(
                 update(TaskInstance)
@@ -8188,6 +8207,7 @@ class TestSchedulerJob:
         dag_run.get_task_instance("superseded", session=session).archive(reason="superseded", session=session)
         session.flush()
         dag_run.last_scheduling_decision = timezone.utcnow()
+        dag_run.scheduled_by_job_id = 1
         session.flush()
 
         assert SchedulerJobRunner._find_runs_that_cannot_progress([dag_run.id], session=session) == {
@@ -8259,6 +8279,7 @@ class TestSchedulerJob:
         examined_at = timezone.utcnow()
         for dag_run in dag_runs:
             dag_run.last_scheduling_decision = examined_at
+            dag_run.scheduled_by_job_id = 1
         session.execute(update(TaskInstance).values(updated_at=examined_at - timedelta(minutes=1)))
         # Scheduled again after the last examination, for example by a trigger resuming it.
         rescheduled_run.get_task_instance("running", session=session).scheduled_dttm = (
@@ -8317,6 +8338,7 @@ class TestSchedulerJob:
             dag_run.get_task_instance(task_id, session=session).state = TaskInstanceState.RUNNING
         session.flush()
         dag_run.last_scheduling_decision = timezone.utcnow()
+        dag_run.scheduled_by_job_id = 1
         session.commit()
         find_runs = SchedulerJobRunner._find_runs_that_cannot_progress
 
@@ -8438,6 +8460,52 @@ class TestSchedulerJob:
         # Scheduling the task skips the check of the task instances in flight, so the next examination is full.
         assert examinations == [1, 1, 0]
         assert dag_run.get_task_instance("task", session=session).state == TaskInstanceState.QUEUED
+
+    @mock.patch.object(DagRun, "update_state", autospec=True, side_effect=DagRun.update_state)
+    def test_do_scheduling_examines_a_run_in_full_after_an_examination_that_failed(
+        self, mock_update_state, dag_maker, session
+    ):
+        with dag_maker("examination_failed", schedule=None, session=session):
+            BashOperator(task_id="done", bash_command="echo 1") >> BashOperator(
+                task_id="running", bash_command="echo 1"
+            )
+        dag_run = dag_maker.create_dagrun(state=DagRunState.RUNNING, start_date=timezone.utcnow())
+
+        start = timezone.utcnow()
+        with time_machine.travel(start, tick=False) as traveller:
+            dag_run.get_task_instance("done", session=session).state = TaskInstanceState.SUCCESS
+            dag_run.get_task_instance("running", session=session).state = TaskInstanceState.RUNNING
+            dag_run.last_scheduling_decision = start
+            dag_run.scheduled_by_job_id = 1
+            session.flush()
+            dag_run.get_task_instance("done", session=session).set_state(
+                TaskInstanceState.FAILED, session=session
+            )
+            job = Job()
+            session.add(job)
+            session.commit()
+            self.job_runner = SchedulerJobRunner(job=job, executors=[self.null_exec])
+
+            # More than EXAMINATION_SKIP_CLOCK_SLACK after the hand mark.
+            traveller.move_to(start + timedelta(seconds=10))
+            with mock.patch.object(
+                DagRun, "task_instance_scheduling_decisions", autospec=True, side_effect=RuntimeError
+            ):
+                self.job_runner._do_scheduling(session)
+            assert mock_update_state.call_count == 1
+            session.expire_all()
+            # Still ordered after the runs examined before it.
+            assert dag_run.last_scheduling_decision == start + timedelta(seconds=10)
+
+            traveller.move_to(start + timedelta(seconds=20))
+            mock_update_state.reset_mock()
+            self.job_runner._do_scheduling(session)
+
+        assert mock_update_state.call_count == 1
+        session.expire_all()
+        assert (
+            dag_run.get_task_instance("running", session=session).state == TaskInstanceState.UPSTREAM_FAILED
+        )
 
     def test_verify_integrity_updates_dag_version_for_waiting_tasks(self, dag_maker, session):
         with dag_maker("test_version_update_with_waiting_task", serialized=False, session=session) as dag:
