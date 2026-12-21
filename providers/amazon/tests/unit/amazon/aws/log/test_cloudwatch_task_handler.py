@@ -45,7 +45,7 @@ from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
 from airflow.providers.amazon.aws.log.cloudwatch_task_handler import (
     CloudWatchRemoteLogIO,
     CloudwatchTaskHandler,
-    cloudwatch_stream_name,
+    _cloudwatch_stream_name,
 )
 from airflow.providers.amazon.aws.utils import datetime_to_epoch_utc_ms
 from airflow.providers.common.compat.sdk import timezone
@@ -492,9 +492,8 @@ class TestCloudRemoteLogIO:
             # close call should only flush the logs and not set shutting_down to True
             assert self.subject.handler.shutting_down is False
 
-            # Inside the Cloudwatch logger we swap colons for underscores since colons are not allowed in
-            # stream names.
-            stream_name = cloudwatch_stream_name(self.task_log_path)
+            # Inside the Cloudwatch logger we percent-encode colons since they are not allowed in stream names.
+            stream_name = _cloudwatch_stream_name(self.task_log_path)
             logs = self.subject.read(self.task_log_path, self.ti)
 
             metadata, logs = logs
@@ -1158,7 +1157,7 @@ class TestCloudWatchPerStreamFlush:
         stream_a = "dag_id=a/run_id=r/task_id=t/attempt=1:0.log"
         stream_b = "dag_id=a/run_id=r/task_id=t/attempt=2:0.log"
         boto3.client("logs", region_name="us-west-2").create_log_stream(
-            logGroupName="tasks", logStreamName=cloudwatch_stream_name(stream_a)
+            logGroupName="tasks", logStreamName=_cloudwatch_stream_name(stream_a)
         )
 
         with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
@@ -1173,7 +1172,7 @@ class TestCloudWatchPerStreamFlush:
                 subject.upload(stream_a, None)
 
             assert mock_put.call_count == 1
-            assert mock_put.call_args.kwargs["logStreamName"] == cloudwatch_stream_name(stream_a)
+            assert mock_put.call_args.kwargs["logStreamName"] == _cloudwatch_stream_name(stream_a)
             _, logs = subject.stream(stream_a, None)
             assert _events(logs) == ["from-a"]
 
@@ -1293,10 +1292,10 @@ class TestCloudWatchPerStreamFlush:
         mock_warn.assert_called_once()
 
     def test_cloudwatch_stream_name_is_valid_distinct_and_preserves_trigger_prefix(self):
-        colon = cloudwatch_stream_name("dag_id=d/run_id=c:1/task_id=t/attempt=1.log")
-        underscore = cloudwatch_stream_name("dag_id=d/run_id=c_1/task_id=t/attempt=1.log")
-        percent = cloudwatch_stream_name("dag_id=d/run_id=c%3A1/task_id=t/attempt=1.log")
-        star = cloudwatch_stream_name("dag_id=d/run_id=a*b/task_id=t/attempt=1.log")
+        colon = _cloudwatch_stream_name("dag_id=d/run_id=c:1/task_id=t/attempt=1.log")
+        underscore = _cloudwatch_stream_name("dag_id=d/run_id=c_1/task_id=t/attempt=1.log")
+        percent = _cloudwatch_stream_name("dag_id=d/run_id=c%3A1/task_id=t/attempt=1.log")
+        star = _cloudwatch_stream_name("dag_id=d/run_id=a*b/task_id=t/attempt=1.log")
         assert len({colon, underscore, percent}) == 3
         for name in (colon, underscore, percent, star):
             assert ":" not in name
@@ -1307,10 +1306,10 @@ class TestCloudWatchPerStreamFlush:
         long_trigger = f"{long_task}.trigger.42.log"
         long_callback = f"triggerer_callbacks/{'d' * 250}/{'r' * 250}/uuid-1/callback.log"
 
-        task_stream = cloudwatch_stream_name(long_task)
-        other_stream = cloudwatch_stream_name(long_task_other)
-        trigger_stream = cloudwatch_stream_name(long_trigger)
-        callback_stream = cloudwatch_stream_name(long_callback)
+        task_stream = _cloudwatch_stream_name(long_task)
+        other_stream = _cloudwatch_stream_name(long_task_other)
+        trigger_stream = _cloudwatch_stream_name(long_trigger)
+        callback_stream = _cloudwatch_stream_name(long_callback)
 
         for name in (task_stream, other_stream, trigger_stream, callback_stream):
             assert len(name) <= 512
@@ -1471,7 +1470,7 @@ class TestCloudwatchTaskHandler:
         session.add(self.ti)
         session.commit()
 
-        self.remote_log_stream = cloudwatch_stream_name(
+        self.remote_log_stream = _cloudwatch_stream_name(
             f"{dag_id}/{task_id}/{date.isoformat()}/{self.ti.try_number}.log"
         )
         self.conn = boto3.client("logs", region_name=self.region_name)

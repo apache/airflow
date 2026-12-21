@@ -78,7 +78,7 @@ def _shorten_stream_name(name: str, max_length: int) -> str:
     return f"{name[: max_length - _CLOUDWATCH_HASH_LEN - 1]}_{digest}"
 
 
-def cloudwatch_stream_name(path: str) -> str:
+def _cloudwatch_stream_name(path: str) -> str:
     """
     Build a valid, distinct CloudWatch Logs stream name from a relative log path.
 
@@ -100,7 +100,7 @@ def _legacy_cloudwatch_stream_name(path: str) -> str | None:
     """Return the pre-encoding ``replace(':', '_')`` stream name if distinct and valid for CloudWatch."""
     legacy = path.replace(":", "_")
     if (
-        legacy == cloudwatch_stream_name(path)
+        legacy == _cloudwatch_stream_name(path)
         or "*" in legacy
         or len(legacy) > _CLOUDWATCH_MAX_STREAM_NAME_LENGTH
     ):
@@ -110,7 +110,7 @@ def _legacy_cloudwatch_stream_name(path: str) -> str | None:
 
 def _ensure_stream_name(name: str) -> str:
     if ":" in name or "*" in name or len(name) > _CLOUDWATCH_MAX_STREAM_NAME_LENGTH:
-        return cloudwatch_stream_name(name)
+        return _cloudwatch_stream_name(name)
     return name
 
 
@@ -300,7 +300,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             # We can't set the log stream name in the above init handler because
             # the log path isn't known at that stage.
             # Instead, we should always rely on the path (log stream name) provided by the logger.
-            stream = cloudwatch_stream_name(stream_name.as_posix())
+            stream = _cloudwatch_stream_name(stream_name.as_posix())
             handler.log_stream_name = stream
             self._stream_dirs[stream_name.parent] = stream
             name = event.get("logger_name") or event.get("logger", "")
@@ -351,7 +351,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             except ValueError:
                 return
 
-        direct = cloudwatch_stream_name(rel.as_posix())
+        direct = _cloudwatch_stream_name(rel.as_posix())
         dir_stream = self._stream_dirs.get(rel.parent) or self._stream_dirs.get(rel.parent.parent)
 
         try:
@@ -430,10 +430,10 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         elif ti is None or (state == TaskInstanceState.RUNNING and getattr(ti, "next_method", None) is None):
             # A read with no task instance names its stream. The UI polls a running task's log, and a try
             # that hasn't deferred has no trigger log streams.
-            names = [cloudwatch_stream_name(relative_path)]
+            names = [_cloudwatch_stream_name(relative_path)]
             fallback_stream = _legacy_cloudwatch_stream_name(relative_path)
         else:
-            primary = cloudwatch_stream_name(relative_path)
+            primary = _cloudwatch_stream_name(relative_path)
             try:
                 names = self._list_task_log_stream_names(relative_path, ti, job_id)
                 if not names:
@@ -450,7 +450,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             # are read, FileTaskHandler drops the lines they share. It is read by name, as it only exists
             # from the trigger's first upload on, which a listing can predate.
             live_path = FileTaskHandler.add_triggerer_suffix(relative_path, job_id=job_id)
-            live = cloudwatch_stream_name(live_path)
+            live = _cloudwatch_stream_name(live_path)
             legacy_live = _legacy_cloudwatch_stream_name(live_path)
             if live not in names and (legacy_live is None or legacy_live not in names):
                 names = [*names, live]
@@ -500,7 +500,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     def _list_log_stream_names(self, prefix: str) -> list[str]:
         paginator = self.hook.conn.get_paginator("describe_log_streams")
         pages = paginator.paginate(
-            logGroupName=self.log_group, logStreamNamePrefix=cloudwatch_stream_name(prefix)
+            logGroupName=self.log_group, logStreamNamePrefix=_cloudwatch_stream_name(prefix)
         )
         names = [log_stream["logStreamName"] for page in pages for log_stream in page["logStreams"]]
         if not names and (legacy_prefix := _legacy_cloudwatch_stream_name(prefix)):
@@ -726,7 +726,7 @@ class CloudwatchTaskHandler(FileTaskHandler, LoggingMixin):
         )
 
     def _render_filename(self, ti, try_number):
-        return cloudwatch_stream_name(super()._render_filename(ti, try_number))
+        return _cloudwatch_stream_name(super()._render_filename(ti, try_number))
 
     def set_context(self, ti: TaskInstance, *, identifier: str | None = None):
         super().set_context(ti)
@@ -762,7 +762,7 @@ class CloudwatchTaskHandler(FileTaskHandler, LoggingMixin):
         self, task_instance, try_number, metadata=None
     ) -> tuple[LogSourceInfo, LogMessages]:
         raw_path = super()._render_filename(task_instance, try_number)
-        stream_name = cloudwatch_stream_name(raw_path)
+        stream_name = _cloudwatch_stream_name(raw_path)
         fallback = _legacy_cloudwatch_stream_name(raw_path)
         messages = [
             f"Reading remote log from Cloudwatch log_group: {self.io.log_group} log_stream: {stream_name}"
