@@ -518,9 +518,27 @@ describe("the end of a group holding teardowns", () => {
     const first = job.teardown("first", none).after(work);
     const second = job.teardown("second", none).after(first);
     first.after(second);
+    // third is a last task of the group, so finding the group's end walks back into the cycle.
+    job.teardown("third", none).after(first);
     job.before(dag.task("after_group", none));
 
     expect(() => serialize(dag)).toThrow(/contains a dependency cycle/);
+  });
+
+  it("is a nested loop's gate, and never a task of its body, for a teardown after the loop", () => {
+    const dag = new Dag("leaves_nested_loop");
+    const outer = dag.taskGroup("outer");
+    const inner = outer.taskGroup("inner");
+    const work = inner.task("work", async () => 1);
+    const loop = inner.loop({ maxIterations: 2 });
+    outer.teardown("cleanup", async (_: { all: unknown }) => {}, { all: loop.all(work) });
+    const after = dag.taskGroup("after");
+    after.task("report", none);
+    outer.before(after);
+
+    expect(groupObject(serialize(dag), "after")["upstream_task_ids"]).toEqual([
+      "outer.inner.__loop_gate",
+    ]);
   });
 
   it("is the work, for a chain of teardowns after it", () => {

@@ -343,8 +343,11 @@ class GroupEnds {
       );
     // The upstream tasks of each task in the group, indexed once: looking them up by scanning the
     // group for each teardown made a large group of teardowns take seconds to resolve.
+    // A body task of a nested loop is left out: only the loop's gate, through gateExits, stands for
+    // the loop, as the filter for the group's last tasks has it.
     const upstreams = new Map<string, string[]>();
     for (const task of members) {
+      if (bodies.has(task)) continue;
       for (const other of exitsOf(task)) {
         if (!members.has(other)) continue;
         const known = upstreams.get(other);
