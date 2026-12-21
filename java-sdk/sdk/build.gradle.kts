@@ -18,7 +18,6 @@
  */
 
 import java.io.File
-import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Duration
@@ -30,15 +29,14 @@ plugins {
     `java-test-fixtures`
     id("airflow-jvm-conventions")
     id("airflow-publish")
-    id("org.jetbrains.dokka") version "2.2.0"
-    id("org.jetbrains.dokka-javadoc") version "2.2.0"
+    id("org.jetbrains.dokka") version "2.3.0"
+    id("org.jetbrains.dokka-javadoc") version "2.3.0"
     // jsonschema2pojo 1.3.3 targets Java 17:
     // https://github.com/joelittlejohn/jsonschema2pojo/blob/jsonschema2pojo-1.3.3/jsonschema2pojo-gradle-plugin/build.gradle#L45-L48
     id("org.jsonschema2pojo") version "1.2.2"
-    kotlin("plugin.serialization") version "2.4.20"
+    kotlin("plugin.serialization") version "2.4.21"
 }
 
-val schemaBaseUrl = "https://airflow.apache.org/schemas/supervisor-schema"
 val schemaInput = layout.projectDirectory.file("schema/schema.json")
 val pointersDir = layout.buildDirectory.dir("schema-pointers/main")
 val jsonSchemaPackage = "org.apache.airflow.sdk.execution.comm"
@@ -48,23 +46,25 @@ val dagSchemaInput = layout.projectDirectory.file("schema/dag-schema.json")
 val dagDslDir = layout.buildDirectory.dir("generated-resources/dsl/src/main/kotlin")
 
 dependencies {
-    compileOnly("com.github.spotbugs:spotbugs-annotations:4.10.4")
+    compileOnly("com.github.spotbugs:spotbugs-annotations:4.10.5")
     compileOnly("javax.annotation:javax.annotation-api:1.3.2")
 
-    implementation("com.fasterxml.jackson.core:jackson-annotations:2.22")
-    implementation("com.fasterxml.jackson.core:jackson-core:2.22.2")
-    implementation("com.fasterxml.jackson.core:jackson-databind:2.22.2")
-    implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-yaml:2.22.2")
-    implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.22.2")
+    implementation("com.fasterxml.jackson.core:jackson-annotations:2.23")
+    implementation("com.fasterxml.jackson.core:jackson-core:2.22.4")
+    implementation("com.fasterxml.jackson.core:jackson-databind:2.22.4")
+    implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-yaml:2.22.4")
+    implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.22.4")
     implementation("com.xenomachina:kotlin-argparser:2.0.7")
-    implementation("io.ktor:ktor-network:3.6.0")
+    implementation("io.ktor:ktor-network:3.6.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.msgpack:msgpack-core:0.9.12")
     implementation("org.msgpack:jackson-dataformat-msgpack:0.9.12")
 
     testImplementation(kotlin("test"))
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    // Must match jackson-databind's minor version, or the module fails to register.
+    testImplementation("com.fasterxml.jackson.module:jackson-module-scala_2.13:2.22.4")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.1")
 }
 
 // jsonSchema2Pojo does not accept the single JSON Schema file directly.
@@ -164,11 +164,12 @@ abstract class SyncSupervisorSchemaTask : DefaultTask() {
     @get:Input
     abstract val schemaVersion: Property<String>
 
-    @get:Input
-    abstract val baseUrl: Property<String>
-
     @get:Internal
     abstract val schemaFile: RegularFileProperty
+
+    /** The Task SDK schema; missing outside the monorepo. */
+    @get:Internal
+    abstract val sourceFile: RegularFileProperty
 
     private fun apiVersionOf(file: File): String =
         if (file.exists()) {
@@ -185,32 +186,24 @@ abstract class SyncSupervisorSchemaTask : DefaultTask() {
     fun sync() {
         val file = schemaFile.get().asFile
         val version = schemaVersion.get()
-        if (apiVersionOf(file) == version) {
-            logger.lifecycle("Supervisor Schema is up-to-date (api_version=$version).")
+        val source = sourceFile.get().asFile
+        if (apiVersionOf(source) == version) {
+            if (file.exists() && file.readBytes().contentEquals(source.readBytes())) {
+                logger.lifecycle("Supervisor Schema is up-to-date (api_version=$version).")
+                return
+            }
+            logger.lifecycle("Refreshing Supervisor Schema from $source")
+            file.parentFile.mkdirs()
+            Files.copy(source.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             return
         }
-        val url = "${baseUrl.get()}/$version.json"
-        logger.lifecycle("Refreshing Supervisor Schema with $url")
-        file.parentFile.mkdirs()
-        val tempTarget = Files.createTempFile(file.parentFile.toPath(), "schema", ".json")
-        try {
-            val connection =
-                URI(url).toURL().openConnection().apply {
-                    // Timeout values are arbitrary.
-                    connectTimeout = 30_000
-                    readTimeout = 30_000
-                }
-            connection.getInputStream().use { input ->
-                Files.copy(input, tempTarget, StandardCopyOption.REPLACE_EXISTING)
-            }
-            val downloaded = apiVersionOf(tempTarget.toFile())
-            if (downloaded != version) {
-                throw GradleException("Schema declares api_version='$downloaded' but expected '$version' ($url)")
-            }
-            Files.move(tempTarget, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            Files.deleteIfExists(tempTarget)
+        val vendored = apiVersionOf(file)
+        if (vendored != version) {
+            throw GradleException(
+                "${file.name} is api_version='$vendored' but airflowSupervisorSchemaVersion is '$version'",
+            )
         }
+        logger.lifecycle("Supervisor Schema is up-to-date (api_version=$version).")
     }
 }
 
@@ -700,6 +693,52 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  )
             |
             |  /**
+            |   * Marks the method that stops a task when Airflow asks the task to stop.
+            |   *
+            |   * The class the annotation processor generates for the task then
+            |   * implements [StoppableTask]. The documentation of its `onKill` method
+            |   * explains when the SDK calls this method. This method is called on the
+            |   * object that runs the task method, so the two methods can share a
+            |   * `volatile` field:
+            |   *
+            |   * ```java
+            |   * private volatile String jobId;
+            |   *
+            |   * @Airflow.Task(id = "build_report", retries = 2)
+            |   * public void buildReport(Context context) throws Exception {
+            |   *   jobId = service.submit();
+            |   *   if (context.isCancelled()) {
+            |   *     service.cancel(jobId);
+            |   *     throw new IllegalStateException("Airflow asked the task to stop");
+            |   *   }
+            |   *   service.waitFor(jobId); // Throws if the job fails or is cancelled.
+            |   * }
+            |   *
+            |   * @Airflow.OnKill(task = "build_report")
+            |   * public void stopReport() throws Exception {
+            |   *   if (jobId != null) service.cancel(jobId);
+            |   * }
+            |   * ```
+            |   *
+            |   * The method can take a [Context] parameter. It cannot take any other
+            |   * parameter, and it cannot be private, static or abstract. If a task
+            |   * method only checks [Context.isCancelled] in a loop, this method can be
+            |   * empty. The generated class checks for a stop request just before it
+            |   * calls the task method, and fails the task if it finds a request.
+            |   *
+            |   * @param task ID of the task. The class that declares this method must
+            |   *    also declare the task with [Task], [If], [Switch] or [TaskHandler].
+            |   *    In a [TaskGroup] class, leave out the group's prefix. A task that
+            |   *    triggers a Dag run has no body to stop, so it cannot have a method
+            |   *    with this annotation.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class OnKill(
+            |    val task: String,
+            |  )
+            |
+            |  /**
             |   * Marks the nested class that declares this Dag's task graph.
             |   *
             |   * Declare it as a `static` nested class that implements the generated
@@ -764,6 +803,63 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  annotation class TaskGroup(
             |    val id: String = "",
             |  )
+            |
+            |  /**
+            |   * Marks a nested class as a task loop: a [TaskGroup] whose tasks run
+            |   * again and again, up to [maxIterations] times, until its [Until]
+            |   * method says stop:
+            |   *
+            |   * ```java
+            |   * @Airflow.Loop(id = "refine", maxIterations = 10)
+            |   * static class Refine {
+            |   *   @Airflow.Task(id = "improve")
+            |   *   public double improve(Loop<Metrics> loop) { ... }
+            |   *
+            |   *   @Airflow.Task(id = "evaluate")
+            |   *   public Metrics evaluate(double estimate) { ... }
+            |   *
+            |   *   @Airflow.Until(id = "accurate_enough")
+            |   *   public LoopDecision accurateEnough(Metrics result) { ... }
+            |   * }
+            |   * ```
+            |   *
+            |   * The loop's body ends in exactly one task, its terminal task, which
+            |   * the SDK orders before the gate. A loop with no [Until] method runs
+            |   * [maxIterations] times. A task method in the loop declares a
+            |   * `Loop<T>` parameter, where `T` is the type the terminal task returns,
+            |   * to read its iteration and the previous iteration's result. A task
+            |   * outside the loop reads every iteration of a body task through an
+            |   * `XComSequence<E>` parameter.
+            |   *
+            |   * @param id Group ID within its enclosing group. Empty derives it from
+            |   *    the annotated class's name.
+            |   * @param maxIterations The most iterations the loop runs. At least 1.
+            |   */
+            |  @Target(AnnotationTarget.CLASS)
+            |  @MustBeDocumented
+            |  annotation class Loop(
+            |    val id: String = "",
+            |    val maxIterations: Int,
+            |  )
+            |
+            |  /**
+            |   * Marks the gate of a [Loop]: the method that runs after each
+            |   * iteration and decides whether another follows. It returns a
+            |   * `LoopDecision`, or a `boolean` for a decision with no reason, and
+            |   * takes the loop's terminal result as a data parameter, bound in
+            |   * `depends()` like any other task's.
+            |   *
+            |   * Configuration attributes are [Task]'s, and apply to the gate task,
+            |   * except that registration refuses `triggerRule`, `dependsOnPast`,
+            |   * `startDate` and `endDate`, which would change when the gate runs.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Until(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(taskFields)}
+            |  )
             |}
             |
             """.trimMargin(),
@@ -816,8 +912,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
 val syncSupervisorSchema by tasks.registering(SyncSupervisorSchemaTask::class) {
     description = "Ensure the bundled Supervisor Schema is up-to-date with the Gradle property."
     schemaVersion = airflowSupervisorSchemaVersion
-    baseUrl = schemaBaseUrl
     schemaFile = schemaInput
+    sourceFile = layout.projectDirectory.file("../../task-sdk/src/airflow/sdk/execution_time/schema/schema.json")
 }
 
 tasks.register<GenerateDiscriminatorTask>("generateDiscriminator") {

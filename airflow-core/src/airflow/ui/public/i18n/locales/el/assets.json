@@ -55,6 +55,15 @@
   "group": "Ομάδα",
   "lastAssetEvent": "Τελευταίο Συμβάν Οντότητας",
   "name": "Όνομα",
+  "partitions": {
+    "consumerRuns": "Εκτελέσεις Καταναλωτών",
+    "consumerRunsHelp": "Εκτελέσεις Dag που κατανάλωσαν το τελευταίο συμβάν οντότητας της κατάτμησης",
+    "lastProducerRun": "Τελευταία Εκτέλεση Παραγωγού",
+    "status": {
+      "in_progress": "Σε Εξέλιξη",
+      "materialized": "Υλοποιήθηκε"
+    }
+  },
   "producingTasks": "Παραγωγή Εργασιών",
   "scheduledDags": "Προγραμματισμένα Dags",
   "scheduling": "Προγραμματισμός",
@@ -62,5 +71,9 @@
   "taskDependencies": "Εξαρτήσεις Εργασιών",
   "watcher_one": "Παρατηρητής",
   "watcher_other": "Παρατηρητές",
+  "watcherFailing_one": "Παρατηρητής που Αποτυγχάνει",
+  "watcherFailing_other": "Παρατηρητές που Αποτυγχάνουν",
+  "watcherOrphaned_one": "Ορφανός Παρατηρητής",
+  "watcherOrphaned_other": "Ορφανοί Παρατηρητές",
   "watchers": "Παρατηρητές"
 }

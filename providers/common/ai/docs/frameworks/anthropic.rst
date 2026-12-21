@@ -119,9 +119,9 @@ It then listed the tables, found ``orders``, and answered from it. ``SQLToolset`
 ``HookToolset`` and ``ObjectStorageToolset`` allow one correction unless you pass the
 toolset ``max_retries``: a tool that fails in two model turns in a row ends the run with
 ``ToolCallError: query kept failing after 1 correction(s): ...``. Each turn counts once,
-however many of its calls failed. ``SQLToolset`` treats every database error as
-correctable, so a query rejected because the connection's credentials are wrong ends the
-run on its second failure.
+however many of its calls failed. ``SQLToolset`` does not hand a failure to connect to
+the database, such as rejected credentials or an unreachable host, to the model: it ends
+the run on the first call.
 
 Any other failure, such as a hook raising, ends the run. ``tools.run`` raises
 :class:`~airflow.providers.common.ai.tools.ToolCallError` before the next model
@@ -188,8 +188,8 @@ The loop is the SDK's, so what ``AgentOperator`` builds on top of Pydantic AI do
 apply:
 
 - A task retry runs the loop again from the start. Tools that change data must be safe
-  to repeat, because there is no step-level replay as with
-  ``AgentOperator(durable=True)``.
+  to repeat, because there is no step-level replay as with durable execution in
+  ``AgentOperator``.
 - There is no human review step like ``AgentOperator(enable_hitl_review=True)``.
 - A toolset's connection ID is used as written. It is not rendered as a template, so
   pass the value rather than a Jinja expression.

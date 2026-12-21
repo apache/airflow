@@ -29,6 +29,7 @@ import sqlalchemy as sa
 import time_machine
 from cryptography.fernet import Fernet
 from sqlalchemy import delete, event, func, insert, select, text, update
+from sqlalchemy.dialects import mysql, postgresql
 from sqlalchemy.exc import OperationalError
 
 from airflow._shared.timezones import timezone
@@ -38,8 +39,9 @@ from airflow.models import TaskInstance, Trigger
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.callback import Callback, TriggererCallback
 from airflow.models.dag_version import DagVersion
-from airflow.models.trigger import RecordedFailure, handle_event_submit
-from airflow.models.xcom import XComModel
+from airflow.models.db_callback_request import DbCallbackRequest
+from airflow.models.trigger import RecordedFailure, TriggerStatus, handle_event_submit
+from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.serialization.encoders import encode_trigger
@@ -54,10 +56,12 @@ from airflow.triggers.base import (
     TriggerEvent,
 )
 from airflow.utils.session import create_session
+from airflow.utils.sqlalchemy import with_row_locks
 from airflow.utils.state import State, TaskInstanceState
 
 from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
+from unit.listeners import asset_listener
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -145,13 +149,18 @@ def test_fetch_assignments_maps_surviving_rows_to_their_triggerer(session):
     owned.triggerer_id = 42
     unassigned = Trigger(classpath="airflow.triggers.testing.SuccessTrigger2", kwargs={})
     deleted = Trigger(classpath="airflow.triggers.testing.SuccessTrigger3", kwargs={})
-    session.add_all([owned, unassigned, deleted])
+    finished = Trigger(classpath="airflow.triggers.testing.SuccessTrigger4", kwargs={})
+    finished.triggerer_id = 42
+    finished.finished_at = timezone.utcnow()
+    session.add_all([owned, unassigned, deleted, finished])
     session.commit()
     deleted_id = deleted.id
     session.delete(deleted)
     session.commit()
 
-    assignments = Trigger.fetch_assignments({owned.id, unassigned.id, deleted_id, deleted_id + 1000})
+    assignments = Trigger.fetch_assignments(
+        {owned.id, unassigned.id, finished.id, deleted_id, deleted_id + 1000}
+    )
 
     assert assignments == {owned.id: 42, unassigned.id: None}
     assert Trigger.fetch_assignments(set()) == {}
@@ -215,6 +224,28 @@ def test_clean_unused(session, dag_maker):
     results = session.scalars(select(Trigger)).all()
     assert len(results) == 4
     assert {result.id for result in results} == expected_trigger_ids
+
+
+def test_clean_unused_releases_trigger_held_by_task_instance_without_state(session, dag_maker):
+    """A task instance with a NULL state is not waiting on its trigger, so the trigger must be cleaned."""
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(trigger)
+    session.flush()
+
+    with dag_maker(session=session):
+        EmptyOperator(task_id="cleared")
+
+    dr = dag_maker.create_dagrun(logical_date=timezone.utcnow())
+    (ti,) = dr.task_instances
+    ti.state = None
+    ti.trigger_id = trigger.id
+    session.commit()
+
+    Trigger.clean_unused()
+    session.expire_all()
+
+    assert session.scalar(select(func.count()).select_from(Trigger)) == 0
+    assert session.get(TaskInstance, ti.id).trigger_id is None
 
 
 @pytest.mark.parametrize("reference_type", ["task-instance", "asset-watcher", "callback"])
@@ -482,20 +513,20 @@ def test_submit_asset_event_to_shared_task_and_asset_watcher(session, create_tas
     assert asset_event.extra == {"from_trigger": True, "payload": payload}
 
 
-@pytest.mark.parametrize("owner", ["task", "asset_watcher", "callback", "none"])
-def test_submit_event_records_the_event_time_for_every_kind(session, create_task_instance, owner):
+@pytest.mark.parametrize("used_by", ["task", "asset_watcher", "callback", "none"])
+def test_submit_event_records_the_event_time_for_every_kind(session, create_task_instance, used_by):
     t0 = timezone.datetime(2026, 10, 21, 12, 0, 0)
     trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
     session.add(trigger)
     session.flush()
-    if owner == "task":
+    if used_by == "task":
         task_instance = create_task_instance(session=session, logical_date=t0, state=State.DEFERRED)
         task_instance.trigger_id = trigger.id
-    elif owner == "asset_watcher":
+    elif used_by == "asset_watcher":
         asset = AssetModel("event_time")
         asset.add_trigger(trigger, "w")
         session.add(asset)
-    elif owner == "callback":
+    elif used_by == "callback":
         callback = TriggererCallback(callback_def=AsyncCallback("classpath.callback"))
         callback.trigger = trigger
         session.add(callback)
@@ -533,6 +564,38 @@ def test_submit_event_preserves_native_asset_partition(session, partition_key):
     for asset_event in asset_events:
         assert asset_event.partition_key == partition_key
         assert asset_event.extra == {"from_trigger": True, "payload": payload}
+
+
+def test_submit_event_passes_watcher_info_to_asset_listener(session, listener_manager):
+    listener_manager(asset_listener)
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    other_trigger = Trigger(classpath="airflow.triggers.testing.FailureTrigger", kwargs={})
+    session.add_all([trigger, other_trigger])
+    session.flush()
+    first, second = AssetModel("watched-first"), AssetModel("watched-second")
+    first.add_trigger(trigger, "first_watcher")
+    first.add_trigger(other_trigger, "unrelated_watcher")
+    second.add_trigger(trigger, "second_watcher")
+    session.add_all([first, second])
+    session.flush()
+    trigger_id = trigger.id
+    session.expire_all()
+
+    try:
+        # The watcher's trigger is resolved from the session, not looked up again per asset.
+        with capture_orm_selects("trigger") as trigger_selects:
+            Trigger.submit_event(trigger_id, TriggerEvent("payload"), session=session)
+    finally:
+        emitted = list(asset_listener.emitted)
+        asset_listener.clear()
+
+    assert sorted((e.asset.name, e.source_watcher_name) for e in emitted) == [
+        ("watched-first", "first_watcher"),
+        ("watched-second", "second_watcher"),
+    ]
+    assert len(trigger_selects) == 1
+    for asset_event in emitted:
+        assert asset_event.source_trigger_classpath == "airflow.triggers.testing.SuccessTrigger"
 
 
 @pytest.mark.parametrize(("asset_count", "expected_query_count"), [(1, 6), (5, 6)])
@@ -783,13 +846,13 @@ def test_submit_failure_records_the_failure_on_the_row(session, caller_triggerer
     assert _failure_state(session, trigger.id) == (expected if recorded else (None,) * 4)
 
 
-def test_a_trigger_without_an_owner_stores_sql_null(session):
-    # An asset watcher's trigger: its owners are the asset_watcher rows, and rows the migration did not fill
+def test_a_trigger_without_a_used_by_ref_stores_sql_null(session):
+    # An asset watcher's trigger: it is used by the asset_watcher rows, and rows the migration did not fill
     # in are NULL too.
     session.add(Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={}))
     session.commit()
 
-    assert session.scalar(select(func.count()).select_from(Trigger).where(Trigger.owner_ref.is_(None))) == 1
+    assert session.scalar(select(func.count()).select_from(Trigger).where(Trigger.used_by_ref.is_(None))) == 1
 
 
 def test_submit_failure_starts_a_new_streak_at_the_first_failure(session):
@@ -871,7 +934,9 @@ def test_submit_event_task_end(mock_utcnow, session, create_task_instance, event
     # now, for each type, submit event
     # verify that (1) task ends in right state and (2) xcom is pushed
     Trigger.submit_event(
-        trigger.id, event_cls(xcoms={"return_value": "xcomret", "a": "b", "c": "d"}), session=session
+        trigger.id,
+        event_cls(xcoms={"return_value": "xcomret", "a": "b", "c": {"d": [1, 2]}}),
+        session=session,
     )
     # commit changes made by submit event and expire all cache to read from db.
     session.flush()
@@ -882,10 +947,125 @@ def test_submit_event_task_end(mock_utcnow, session, create_task_instance, event
     assert ti.end_date == now
     assert ti.duration is not None
     actual_xcoms = {x.key: x.value for x in get_xcoms(ti)}
-    expected_xcoms = {}
-    for k, v in {"return_value": "xcomret", "a": "b", "c": "d"}.items():
-        expected_xcoms[k] = json.dumps(v)
-    assert actual_xcoms == expected_xcoms
+    assert actual_xcoms == {"return_value": "xcomret", "a": "b", "c": {"d": [1, 2]}}
+
+
+def _noop_callback(context):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("on_success_callback", "expect_request"),
+    [(None, False), (_noop_callback, True)],
+    ids=["no-success-callback", "with-success-callback"],
+)
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
+def test_submit_event_task_end_success_sends_callback_request_only_for_a_success_callback(
+    mock_send, session, create_task_instance, on_success_callback, expect_request
+):
+    """Every callback request makes the Dag processor parse the whole Dag file, so a task with no
+    success callback must not cost one."""
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    task_instance = create_task_instance(
+        session=session,
+        logical_date=timezone.utcnow(),
+        state=State.DEFERRED,
+        on_success_callback=on_success_callback,
+    )
+    task_instance.trigger_id = trigger.id
+    session.commit()
+
+    Trigger.submit_event(trigger.id, TaskSuccessEvent(), session=session)
+    session.flush()
+
+    assert session.scalar(select(TaskInstance)).state == TaskInstanceState.SUCCESS
+    assert mock_send.called is expect_request
+
+
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
+def test_submit_event_task_end_success_loads_the_dag_once_per_event(mock_send, session, dag_maker):
+    """A trigger that ends several tasks of one Dag deserializes that Dag once, not once per task."""
+    from airflow.models.dagbag import DBDagBag
+
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    with dag_maker(session=session):
+        EmptyOperator(task_id="first")
+        EmptyOperator(task_id="second")
+    dr = dag_maker.create_dagrun(logical_date=timezone.utcnow())
+    for task_instance in dr.task_instances:
+        task_instance.state = State.DEFERRED
+        task_instance.trigger_id = trigger.id
+    session.commit()
+
+    with patch.object(DBDagBag, "_read_dag", autospec=True, side_effect=DBDagBag._read_dag) as mock_read_dag:
+        Trigger.submit_event(trigger.id, TaskSuccessEvent(), session=session)
+    session.flush()
+
+    assert {ti.state for ti in session.scalars(select(TaskInstance))} == {TaskInstanceState.SUCCESS}
+    assert mock_read_dag.call_count == 1
+    mock_send.assert_not_called()
+
+
+@patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", side_effect=RuntimeError("boom"))
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
+def test_submit_event_task_end_success_sends_callback_request_when_task_cannot_be_loaded(
+    mock_send, _mock_get_dag, session, create_task_instance
+):
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    task_instance = create_task_instance(
+        session=session, logical_date=timezone.utcnow(), state=State.DEFERRED
+    )
+    task_instance.trigger_id = trigger.id
+    session.commit()
+
+    Trigger.submit_event(trigger.id, TaskSuccessEvent(), session=session)
+    session.flush()
+
+    mock_send.assert_called_once()
+
+
+def test_submit_event_task_end_pushes_xcoms_in_the_caller_transaction(session, create_task_instance):
+    """The caller can roll back task completion, its callback request, and its XComs together."""
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    task_instance = create_task_instance(
+        session=session,
+        logical_date=timezone.utcnow(),
+        state=State.DEFERRED,
+        on_success_callback=_noop_callback,
+    )
+    task_instance.trigger_id = trigger.id
+    session.commit()
+    ti_id = task_instance.id
+    count_callback_requests = select(func.count()).select_from(DbCallbackRequest)
+    callback_requests_before = session.scalar(count_callback_requests)
+    xcom_ids = select(XComModelV2.id).where(XComModelV2.task_instance_id == ti_id)
+
+    commit_count = 0
+
+    def count_commit(committed_session):
+        nonlocal commit_count
+        commit_count += 1
+
+    event.listen(session.__class__, "after_commit", count_commit)
+    try:
+        Trigger.submit_event(
+            trigger.id, TaskSuccessEvent(xcoms={"return_value": "x", "other": "y"}), session=session
+        )
+    finally:
+        event.remove(session.__class__, "after_commit", count_commit)
+    # Written in the open transaction, so the rollback below has something to undo.
+    assert session.scalar(count_callback_requests) == callback_requests_before + 1
+    assert len(session.scalars(xcom_ids).all()) == 2
+    session.rollback()
+
+    assert commit_count == 0
+    assert session.scalar(select(TaskInstance.state).where(TaskInstance.id == ti_id)) == State.DEFERRED
+    assert session.scalars(xcom_ids).all() == []
+    assert session.scalar(count_callback_requests) == callback_requests_before
 
 
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
@@ -896,7 +1076,10 @@ def test_submit_event_task_end_callback_includes_version_data(mock_send, session
     trigger = Trigger(classpath="does.not.matter", kwargs={})
     session.add(trigger)
     task_instance = create_task_instance(
-        session=session, logical_date=timezone.utcnow(), state=State.DEFERRED
+        session=session,
+        logical_date=timezone.utcnow(),
+        state=State.DEFERRED,
+        on_success_callback=_noop_callback,
     )
     task_instance.trigger_id = trigger.id
     # Pin the run and attach a manifest to the TI's dag_version.
@@ -922,7 +1105,10 @@ def test_submit_event_task_end_callback_uses_run_bundle_after_code_only_update(
     trigger = Trigger(classpath="does.not.matter", kwargs={})
     session.add(trigger)
     task_instance = create_task_instance(
-        session=session, logical_date=timezone.utcnow(), state=State.DEFERRED
+        session=session,
+        logical_date=timezone.utcnow(),
+        state=State.DEFERRED,
+        on_success_callback=_noop_callback,
     )
     task_instance.trigger_id = trigger.id
     task_instance.dag_run.bundle_version = "v1-sha"
@@ -944,7 +1130,10 @@ def test_submit_event_task_end_callback_uses_run_manifest_when_ti_on_newer_versi
     trigger = Trigger(classpath="does.not.matter", kwargs={})
     session.add(trigger)
     task_instance = create_task_instance(
-        session=session, logical_date=timezone.utcnow(), state=State.DEFERRED
+        session=session,
+        logical_date=timezone.utcnow(),
+        state=State.DEFERRED,
+        on_success_callback=_noop_callback,
     )
     task_instance.trigger_id = trigger.id
     run_manifest = {"files": {"dags/my_dag.py": "v1-object-id"}}
@@ -1329,6 +1518,7 @@ def test_assign_unassigned_with_qeueus(session, create_triggerer, create_trigger
         pytest.param("no_triggers", False, id="no_triggers"),
         pytest.param("owned_by_alive_triggerer", False, id="owned_by_alive_triggerer"),
         pytest.param("unassigned_on_foreign_queue", False, id="unassigned_on_foreign_queue"),
+        pytest.param("finished", False, id="finished"),
         pytest.param("unassigned", True, id="unassigned"),
         pytest.param("owned_by_stale_triggerer", True, id="owned_by_stale_triggerer"),
     ],
@@ -1352,7 +1542,12 @@ def test_assign_unassigned_probe_gates_sorted_queries(
     triggerer = create_triggerer(session, State.RUNNING, latest_heartbeat=time_now)
     session.commit()
 
-    if scenario != "no_triggers":
+    if scenario == "finished":
+        finished_trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        finished_trigger.finished_at = time_now
+        session.add(finished_trigger)
+        session.commit()
+    elif scenario != "no_triggers":
         owner_id = None
         if scenario == "owned_by_alive_triggerer":
             owner_id = triggerer.id
@@ -1379,10 +1574,10 @@ def test_assign_unassigned_probe_gates_sorted_queries(
 @pytest.mark.need_serialized_dag
 def test_assign_unassigned_query_counts(session, create_triggerer, create_trigger, time_machine):
     """
-    An idle assignment loop (every trigger owned by an alive triggerer) must stay at two
-    statements, the capacity count and the existence probe; this idle half is what fails
-    without the probe. The second half only caps the claim path's cost and checks that a
-    claimable trigger is still picked up.
+    An idle assignment loop (every trigger owned by an alive triggerer) must stay at three
+    statements, the paused-trigger release check, the capacity count and the existence probe;
+    this idle half is what fails without the probe. The second half only caps the claim path's
+    cost and checks that a claimable trigger is still picked up.
     """
     time_now = timezone.datetime(2026, 1, 1)
     time_machine.move_to(time_now, tick=False)
@@ -1393,7 +1588,7 @@ def test_assign_unassigned_query_counts(session, create_triggerer, create_trigge
     )
     session.commit()
 
-    with assert_queries_count(2):
+    with assert_queries_count(3):
         Trigger.assign_unassigned(triggerer.id, capacity=100, health_check_threshold=30)
 
     unassigned_trigger = create_trigger(
@@ -1405,8 +1600,8 @@ def test_assign_unassigned_query_counts(session, create_triggerer, create_trigge
     )
     session.commit()
 
-    # count + probe + the three sorted queries + the claiming UPDATE
-    with assert_queries_count(6):
+    # paused check + count + probe + the three sorted queries + the claiming UPDATE
+    with assert_queries_count(7):
         Trigger.assign_unassigned(triggerer.id, capacity=100, health_check_threshold=30)
     session.expire_all()
     assert session.get(Trigger, unassigned_trigger.id).triggerer_id == triggerer.id
@@ -1447,6 +1642,39 @@ def test_get_sorted_triggers_ignores_archived_task_instance(session, create_task
     assert (trigger.id,) not in result
     assert statements
     assert all("working_set" in statement for statement in statements)
+
+
+def _create_mysql8_dialect():
+    # MySQLDialect.initialize() enables FOR UPDATE OF only after detecting MySQL 8 on connect; a
+    # dialect that never connected silently drops the OF clause.
+    dialect = mysql.dialect()
+    dialect.server_version_info = (8, 0, 36)
+    dialect.supports_for_update_of = True
+    return dialect
+
+
+@pytest.mark.parametrize(
+    ("dialect", "lock_clause"),
+    [
+        pytest.param(postgresql.dialect(), "FOR NO KEY UPDATE OF trigger SKIP LOCKED", id="postgresql"),
+        pytest.param(_create_mysql8_dialect(), "FOR UPDATE OF `trigger` SKIP LOCKED", id="mysql8"),
+    ],
+)
+@patch("airflow.models.trigger.with_row_locks", autospec=True, side_effect=with_row_locks)
+def test_get_sorted_triggers_locks_only_trigger_rows(mock_with_row_locks, session, dialect, lock_clause):
+    """The claim queries join task_instance/callback but must lock only the trigger rows."""
+    Trigger.get_sorted_triggers(capacity=10, alive_triggerer_ids=[], queues=None, session=session)
+
+    assert mock_with_row_locks.call_count == 3
+    compiled_queries = [
+        str(with_row_locks(*lock_call.args, **lock_call.kwargs).compile(dialect=dialect))
+        for lock_call in mock_with_row_locks.call_args_list
+    ]
+
+    assert any(" JOIN task_instance " in compiled for compiled in compiled_queries)
+    assert any(" JOIN callback " in compiled for compiled in compiled_queries)
+    for compiled in compiled_queries:
+        assert compiled.rstrip().endswith(lock_clause)
 
 
 @pytest.mark.need_serialized_dag
@@ -2292,18 +2520,18 @@ def test_status_is_the_same_in_sql_and_python(session, owner, consecutive_failur
 
 
 @pytest.mark.parametrize(
-    ("owner_ref", "watched", "expected"),
+    ("used_by_ref", "watched", "expected"),
     [
         pytest.param({"ti_id": "0199f3a8-0000-7000-8000-000000000001"}, False, "task", id="task"),
         pytest.param(
             {"callback_id": "0199f3a8-0000-7000-8000-000000000002"}, False, "callback", id="callback"
         ),
         pytest.param(None, True, "asset_watcher", id="asset-watcher"),
-        pytest.param(None, False, None, id="no-owner"),
+        pytest.param(None, False, None, id="not-used"),
     ],
 )
-def test_kind_is_the_same_in_sql_and_python(session, owner_ref, watched, expected):
-    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={}, owner_ref=owner_ref)
+def test_kind_is_the_same_in_sql_and_python(session, used_by_ref, watched, expected):
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={}, used_by_ref=used_by_ref)
     session.add(trigger)
     session.flush()
     if watched:
@@ -2318,3 +2546,364 @@ def test_kind_is_the_same_in_sql_and_python(session, owner_ref, watched, expecte
     assert sql_kind == expected
     kind = session.get(Trigger, trigger.id).kind
     assert (kind.value if kind else None) == expected
+
+
+def _failed_watcher_trigger(session, asset_name="watched", **columns):
+    trigger = _watcher_trigger(session, triggerer_id=1, **columns)
+    Trigger.submit_failure(
+        trigger.id,
+        failure=RecordedFailure(3, "ConnectionError: expired"),
+        session=session,
+    )
+    session.commit()
+    return trigger
+
+
+def test_failed_unreferenced_trigger_is_marked_finished_not_deleted(session):
+    trigger = _failed_watcher_trigger(session)
+    session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+    session.commit()
+
+    Trigger.clean_unused()
+
+    finished = session.get(Trigger, trigger.id)
+    assert finished.finished_at is not None
+    assert finished.triggerer_id is None
+    assert finished.kind is not None
+    assert finished.kind.value == "asset_watcher"
+    assert finished.status().value == "finished"
+    from airflow.jobs.job import Job  # noqa: F401
+
+    sql_status = session.scalar(
+        select(Trigger.status_expression()).outerjoin(Trigger.triggerer_job).where(Trigger.id == trigger.id)
+    )
+    assert sql_status == "finished"
+
+
+def test_never_failed_trigger_is_deleted_right_away(session):
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(trigger)
+    session.commit()
+
+    Trigger.clean_unused()
+
+    assert session.get(Trigger, trigger.id) is None
+
+
+def test_trigger_that_recovered_before_being_released_is_deleted_right_away(session):
+    trigger = _failed_watcher_trigger(session)
+    Trigger.clear_recorded_failures([trigger.id], session=session)
+    session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+    session.commit()
+
+    Trigger.clean_unused()
+
+    assert session.get(Trigger, trigger.id) is None
+
+
+def test_failed_trigger_is_deleted_after_retention(session):
+    past = timezone.utcnow() - datetime.timedelta(days=30)
+    trigger = _failed_watcher_trigger(session, finished_at=past)
+    session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+    session.commit()
+
+    Trigger.clean_unused()
+
+    assert session.get(Trigger, trigger.id) is None
+
+
+@pytest.mark.parametrize("retention", ["0"])
+def test_failed_trigger_retention_zero_deletes_failed_trigger(session, retention):
+    trigger = _failed_watcher_trigger(session)
+    session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+    session.commit()
+
+    with conf_vars({("triggerer", "failed_trigger_retention"): retention}):
+        Trigger.clean_unused()
+        Trigger.clean_unused()
+
+    assert session.get(Trigger, trigger.id) is None
+
+
+def test_get_triggers_lists_finished_trigger_with_finished_status(session):
+    trigger = _failed_watcher_trigger(session)
+    session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+    session.commit()
+
+    Trigger.clean_unused()
+
+    from airflow.api_fastapi.core_api.routes.public.triggers import _build_triggers_select
+
+    rows = session.scalars(_build_triggers_select()).unique().all()
+    assert [row.id for row in rows] == [trigger.id]
+
+
+def test_remove_unreferenced_triggers_marks_failed_trigger_finished(session):
+    from airflow.jobs.job import Job
+    from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
+
+    trigger = _failed_watcher_trigger(session)
+    session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+    session.commit()
+
+    SchedulerJobRunner(job=Job())._remove_unreferenced_triggers(session=session)
+    session.expire_all()
+    finished = session.get(Trigger, trigger.id)
+    assert finished.finished_at is not None
+    assert finished.status().value == "finished"
+
+
+def test_finished_trigger_is_not_assigned(session, create_task_instance):
+    trigger = _failed_watcher_trigger(session, finished_at=timezone.utcnow())
+    session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+    session.commit()
+
+    ids = Trigger.get_sorted_triggers(
+        capacity=1,
+        alive_triggerer_ids=[],
+        queues=None,
+        session=session,
+    )
+    assert trigger.id not in {row[0] for row in ids}
+
+
+def test_trigger_paused_status_in_sql_and_python(session):
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(trigger)
+    session.flush()
+
+    asset1 = AssetModel("watched_paused_1")
+    asset1.add_trigger(trigger, "w1")
+    session.add(asset1)
+    session.flush()
+
+    # Mark watcher as paused
+    watcher1 = asset1.watchers[0]
+    watcher1.is_paused = True
+    session.commit()
+
+    sql_status = session.scalar(
+        select(Trigger.status_expression())
+        .select_from(Trigger)
+        .outerjoin(Trigger.triggerer_job)
+        .where(Trigger.id == trigger.id)
+    )
+    session.expire_all()
+    loaded_trigger = session.get(Trigger, trigger.id)
+    assert sql_status == "paused"
+    assert loaded_trigger.status() == TriggerStatus.PAUSED
+
+    # Add second unpaused watcher to the same trigger
+    asset2 = AssetModel("watched_paused_2")
+    asset2.add_trigger(trigger, "w2")
+    session.add(asset2)
+    session.commit()
+
+    sql_status = session.scalar(
+        select(Trigger.status_expression())
+        .select_from(Trigger)
+        .outerjoin(Trigger.triggerer_job)
+        .where(Trigger.id == trigger.id)
+    )
+    session.expire_all()
+    loaded_trigger = session.get(Trigger, trigger.id)
+    assert sql_status == "pending"
+    assert loaded_trigger.status() == TriggerStatus.PENDING
+
+
+def test_get_sorted_triggers_skips_fully_paused_asset_triggers(session):
+    # Trigger 1: fully paused
+    t1 = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(t1)
+    session.flush()
+    a1 = AssetModel("test_gst_paused_a1")
+    a1.add_trigger(t1, "w1")
+    session.add(a1)
+    session.flush()
+    a1.watchers[0].is_paused = True
+
+    # Trigger 2: unpaused
+    t2 = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(t2)
+    session.flush()
+    a2 = AssetModel("test_gst_paused_a2")
+    a2.add_trigger(t2, "w2")
+    session.add(a2)
+    session.flush()
+
+    # Trigger 3: partially paused (one paused, one unpaused)
+    t3 = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(t3)
+    session.flush()
+    a3_1 = AssetModel("test_gst_paused_a3_1")
+    a3_1.add_trigger(t3, "w3_1")
+    session.add(a3_1)
+    session.flush()
+    a3_1.watchers[0].is_paused = True
+    a3_2 = AssetModel("test_gst_paused_a3_2")
+    a3_2.add_trigger(t3, "w3_2")
+    session.add(a3_2)
+    session.flush()
+
+    session.commit()
+
+    result = Trigger.get_sorted_triggers(capacity=100, alive_triggerer_ids=[], queues=None, session=session)
+    selected_ids = {row[0] for row in result}
+
+    assert t1.id not in selected_ids
+    assert t2.id in selected_ids
+    assert t3.id in selected_ids
+
+
+def test_submit_event_skips_paused_asset_watcher(session):
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(trigger)
+    session.flush()
+
+    asset1 = AssetModel("submit_event_paused_asset1")
+    asset1.add_trigger(trigger, "w1")
+    session.add(asset1)
+    session.flush()
+    asset1.watchers[0].is_paused = True
+
+    asset2 = AssetModel("submit_event_active_asset2")
+    asset2.add_trigger(trigger, "w2")
+    session.add(asset2)
+    session.flush()
+
+    session.commit()
+
+    Trigger.submit_event(trigger_id=trigger.id, event=AssetTriggerEvent(payload={"k": "v"}), session=session)
+    session.commit()
+
+    # Check AssetEvent rows
+    events_asset1 = session.scalars(select(AssetEvent).where(AssetEvent.asset_id == asset1.id)).all()
+    events_asset2 = session.scalars(select(AssetEvent).where(AssetEvent.asset_id == asset2.id)).all()
+
+    assert len(events_asset1) == 0
+    assert len(events_asset2) == 1
+    assert events_asset2[0].extra == {"from_trigger": True, "payload": {"k": "v"}}
+
+
+def _create_watched_trigger(session, *asset_names: str, triggerer_id: int | None = None) -> Trigger:
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    trigger.triggerer_id = triggerer_id
+    session.add(trigger)
+    session.flush()
+    for name in asset_names:
+        asset = AssetModel(name)
+        asset.add_trigger(trigger, f"{name}_watcher")
+        session.add(asset)
+    session.flush()
+    return trigger
+
+
+def _get_sql_status(session, trigger_id: int) -> str:
+    return session.scalar(
+        select(Trigger.status_expression())
+        .select_from(Trigger)
+        .outerjoin(Trigger.triggerer_job)
+        .where(Trigger.id == trigger_id)
+    )
+
+
+def test_release_paused_after_overlapping_watcher_pauses(session):
+    """Pauses committed by overlapping sessions write only watcher rows; the owner still releases the trigger."""
+    job = Job(job_type="TriggererJob")
+    session.add(job)
+    session.flush()
+    trigger = _create_watched_trigger(session, "overlap_a", "overlap_b", triggerer_id=job.id)
+    session.commit()
+
+    with create_session(scoped=False) as first, create_session(scoped=False) as second:
+        for other_session, name in ((first, "overlap_a_watcher"), (second, "overlap_b_watcher")):
+            watcher = other_session.scalar(select(AssetWatcherModel).where(AssetWatcherModel.name == name))
+            watcher.is_paused = True
+        # Neither session has committed, so each still sees the other watcher unpaused.
+        assert (
+            first.scalar(
+                select(AssetWatcherModel.is_paused).where(AssetWatcherModel.name == "overlap_b_watcher")
+            )
+            is False
+        )
+
+    assert session.scalar(select(Trigger.triggerer_id).where(Trigger.id == trigger.id)) == job.id
+    assert Trigger.ids_for_triggerer(job.id, session=session) == [trigger.id]
+
+    Trigger.release_paused(job.id, session=session)
+    session.commit()
+
+    assert session.scalar(select(Trigger.triggerer_id).where(Trigger.id == trigger.id)) is None
+    assert Trigger.ids_for_triggerer(job.id, session=session) == []
+    assert _get_sql_status(session, trigger.id) == TriggerStatus.PAUSED.value
+
+
+def test_assign_unassigned_releases_paused_triggers_before_counting_capacity(session):
+    job = Job(job_type="TriggererJob", state=State.RUNNING)
+    job.latest_heartbeat = timezone.utcnow()
+    session.add(job)
+    session.flush()
+    paused = _create_watched_trigger(session, "capacity_paused", triggerer_id=job.id)
+    paused.asset_watchers[0].is_paused = True
+    waiting = _create_watched_trigger(session, "capacity_waiting")
+    session.commit()
+
+    Trigger.assign_unassigned(job.id, capacity=1, health_check_threshold=30, session=session)
+
+    assert session.scalar(select(Trigger.triggerer_id).where(Trigger.id == paused.id)) is None
+    assert session.scalar(select(Trigger.triggerer_id).where(Trigger.id == waiting.id)) == job.id
+
+
+@pytest.mark.parametrize("used_by", ["task", "callback"])
+def test_watcher_pause_is_scoped_to_watcher_when_trigger_serves_a_task_or_callback(
+    session, create_task_instance, used_by
+):
+    job = Job(job_type="TriggererJob")
+    session.add(job)
+    session.flush()
+    trigger = _create_watched_trigger(session, f"shared_with_{used_by}", triggerer_id=job.id)
+    trigger.asset_watchers[0].is_paused = True
+    if used_by == "task":
+        task_instance = create_task_instance(session=session, state=State.DEFERRED)
+        task_instance.trigger_id = trigger.id
+    else:
+        callback = TriggererCallback(callback_def=AsyncCallback("classpath.callback"))
+        callback.trigger = trigger
+        session.add(callback)
+    session.commit()
+
+    Trigger.release_paused(job.id, session=session)
+    session.commit()
+    session.expire_all()
+
+    loaded = session.get(Trigger, trigger.id)
+    assert loaded.triggerer_id == job.id
+    assert not loaded.is_paused()
+    assert loaded.status() != TriggerStatus.PAUSED
+    assert _get_sql_status(session, trigger.id) != TriggerStatus.PAUSED.value
+
+
+@pytest.mark.parametrize(
+    ("deferred_task", "expected"),
+    [
+        pytest.param(False, False, id="discarded"),
+        pytest.param(True, True, id="task-took-it"),
+    ],
+)
+def test_submit_event_reports_an_event_discarded_by_paused_watchers(
+    session, create_task_instance, caplog, deferred_task, expected
+):
+    trigger = _create_watched_trigger(session, f"discard_{deferred_task}")
+    trigger.asset_watchers[0].is_paused = True
+    if deferred_task:
+        task_instance = create_task_instance(session=session, state=State.DEFERRED)
+        task_instance.trigger_id = trigger.id
+    session.commit()
+
+    assert Trigger.submit_event(trigger_id=trigger.id, event=TriggerEvent(True), session=session) is expected
+    dropped = {
+        "event": f"Dropped an event of trigger {trigger.id}: its asset watchers "
+        f"{[trigger.asset_watchers[0].name]} are paused",
+        "log_level": "warning",
+    }
+    assert (dropped in caplog) is not expected

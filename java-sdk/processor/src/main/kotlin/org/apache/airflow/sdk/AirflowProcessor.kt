@@ -34,6 +34,7 @@ import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
 import org.apache.airflow.sdk.internal.GROUP_ID
+import org.apache.airflow.sdk.internal.Loops
 import org.apache.airflow.sdk.internal.Refs
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TaskArgs
@@ -59,6 +60,7 @@ import javax.lang.model.element.Modifier
 import javax.lang.model.element.TypeElement
 import javax.lang.model.element.VariableElement
 import javax.lang.model.type.DeclaredType
+import javax.lang.model.type.PrimitiveType
 import javax.lang.model.type.TypeKind
 import javax.lang.model.type.TypeMirror
 import javax.lang.model.type.WildcardType
@@ -95,7 +97,9 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
  * the arg bindings the supervisor delivered for the run: flat parameters
  * through [TaskArgs], by their position among the data parameters, and
  * [TaskInput] fields through [ArgValues], by argument name. Non-`void` return values are
- * forwarded to `client.setXCom`.
+ * forwarded to `client.setXCom`. For a task with an [Airflow.OnKill] method, the processor
+ * generates a [StoppableTask], which calls that method on the object that runs the task
+ * method.
  */
 @SupportedAnnotationTypes(
   "org.apache.airflow.sdk.Airflow.Dag",
@@ -103,8 +107,11 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
   "org.apache.airflow.sdk.Airflow.If",
   "org.apache.airflow.sdk.Airflow.Switch",
   "org.apache.airflow.sdk.Airflow.TaskGroup",
+  "org.apache.airflow.sdk.Airflow.Loop",
+  "org.apache.airflow.sdk.Airflow.Until",
   "org.apache.airflow.sdk.Airflow.TaskHandler",
   "org.apache.airflow.sdk.Airflow.Deps",
+  "org.apache.airflow.sdk.Airflow.OnKill",
 )
 @SupportedSourceVersion(SourceVersion.RELEASE_11)
 class AirflowProcessor : AbstractProcessor() {
@@ -123,18 +130,41 @@ class AirflowProcessor : AbstractProcessor() {
         )
       }
     }
-    roundEnv.getElementsAnnotatedWith(Airflow.TaskGroup::class.java).forEach { el ->
-      val owner = el.enclosingElement
-      val nested =
-        owner is TypeElement &&
-          (owner.getAnnotation(Airflow.Dag::class.java) != null || owner.getAnnotation(Airflow.TaskGroup::class.java) != null)
-      if (!nested) {
+    for ((annotation, spelling) in listOf(
+      Airflow.TaskGroup::class.java to "@Airflow.TaskGroup",
+      Airflow.Loop::class.java to "@Airflow.Loop",
+    )) {
+      roundEnv.getElementsAnnotatedWith(annotation).forEach { el ->
+        val owner = el.enclosingElement
+        val nested =
+          owner is TypeElement &&
+            (
+              owner.getAnnotation(Airflow.Dag::class.java) != null ||
+                owner.getAnnotation(Airflow.TaskGroup::class.java) != null ||
+                owner.getAnnotation(Airflow.Loop::class.java) != null
+            )
+        if (!nested) {
+          processingEnv.messager.printMessage(
+            Diagnostic.Kind.ERROR,
+            "$spelling class '${el.simpleName}' must be nested in an @Airflow.Dag class or in " +
+              "an @Airflow.TaskGroup or @Airflow.Loop class",
+            el,
+          )
+        }
+      }
+    }
+    roundEnv.getElementsAnnotatedWith(Airflow.Until::class.java).forEach { el ->
+      if ((el.enclosingElement as? TypeElement)?.getAnnotation(Airflow.Loop::class.java) == null) {
         processingEnv.messager.printMessage(
           Diagnostic.Kind.ERROR,
-          "@Airflow.TaskGroup class '${el.simpleName}' must be nested in an @Airflow.Dag class or in " +
-            "another @Airflow.TaskGroup class",
+          "@Airflow.Until method '${el.simpleName}' must be declared directly in an @Airflow.Loop class, whose gate it is",
           el,
         )
+      }
+    }
+    roundEnv.getElementsAnnotatedWith(Airflow.OnKill::class.java).filterIsInstance<ExecutableElement>().forEach { el ->
+      runCatching { checkKillHook(el) }.onFailure { e ->
+        processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el)
       }
     }
     roundEnv
@@ -218,7 +248,8 @@ class AirflowProcessor : AbstractProcessor() {
       require(handler.dag.isNotBlank()) {
         "@Airflow.TaskHandler on '${inner.simpleName}' must name the Dag the Python file declares"
       }
-      val decl = TaskDeclaration(inner, handler.task.ifBlank { inner.simpleName.toString() }, collectDataParams(inner), el)
+      val taskId = handler.task.ifBlank { inner.simpleName.toString() }
+      val decl = TaskDeclaration(inner, taskId, collectDataParams(inner), el, onKill = findKillHook(el, taskId))
       require(names.add(inner.simpleName.toString())) {
         "Class ${el.simpleName} overloads task-handler method '${inner.simpleName}'; a method's name is " +
           "the name of its generated task class, so rename one and keep its task id with " +
@@ -268,15 +299,31 @@ class AirflowProcessor : AbstractProcessor() {
     }
     val taskIds = CodeBlock.join(declarations.map { CodeBlock.of($$"$S", it.id) }, ", ")
     val groupIds = CodeBlock.join(scope.allGroups().map { CodeBlock.of($$"$S", it.fullId) }, ", ")
-    buildMethod.addStatement(
-      $$"return $T.record(dag, $T.of($L), $T.of($L), new $T()::depends)",
-      REFS_TYPE,
-      LIST_TYPE,
-      taskIds,
-      LIST_TYPE,
-      groupIds,
-      ClassName.get(deps),
-    )
+    val loops = scope.allGroups().filter { it.maxIterations != null }
+    if (loops.isEmpty()) {
+      buildMethod.addStatement(
+        $$"return $T.record(dag, $T.of($L), $T.of($L), new $T()::depends)",
+        REFS_TYPE,
+        LIST_TYPE,
+        taskIds,
+        LIST_TYPE,
+        groupIds,
+        ClassName.get(deps),
+      )
+    } else {
+      val entries = CodeBlock.join(loops.map { CodeBlock.of($$"$T.entry($S, $L)", MAP_TYPE, it.fullId, it.maxIterations) }, ", ")
+      buildMethod.addStatement(
+        $$"return $T.record(dag, $T.of($L), $T.of($L), $T.ofEntries($L), new $T()::depends)",
+        REFS_TYPE,
+        LIST_TYPE,
+        taskIds,
+        LIST_TYPE,
+        groupIds,
+        MAP_TYPE,
+        entries,
+        ClassName.get(deps),
+      )
+    }
     builderClass.addMethod(buildMethod.build())
 
     declarations.filterNot { it.kind == TaskKind.TRIGGER }.forEach { builderClass.addType(buildTask(it)) }
@@ -312,7 +359,9 @@ class AirflowProcessor : AbstractProcessor() {
             "{@code staging().stage(rows)} and {@code extract().before(staging())}.\n",
           ClassName.get(el),
         )
-    addScope(view, scope, builderName, depsName)
+    val loopResults =
+      scope.allTasks().filter { it.kind == TaskKind.TASK && it.inLoop }.mapNotNull { boxResult(it.method.returnType) }
+    addScope(view, scope, builderName, depsName, loopResults)
     return view.build()
   }
 
@@ -322,9 +371,10 @@ class AirflowProcessor : AbstractProcessor() {
     scope: Scope,
     builderName: ClassName,
     viewName: ClassName,
+    loopResults: List<TypeMirror>,
     inGroup: Boolean = false,
   ) {
-    scope.tasks.forEach { view.addMethod(viewMethod(it, builderName, inGroup)) }
+    scope.tasks.forEach { decl -> viewMethods(decl, builderName, inGroup, loopResults).forEach(view::addMethod) }
     for (group in scope.groups) {
       val nested = viewName.nestedClass(group.element.simpleName.toString())
       view.addMethod(
@@ -351,17 +401,48 @@ class AirflowProcessor : AbstractProcessor() {
               .addStatement($$"return $S", group.fullId)
               .build(),
           )
-      addScope(groupView, group.scope, builderName, nested, inGroup = true)
+      addScope(groupView, group.scope, builderName, nested, loopResults, inGroup = true)
       view.addType(groupView.build())
     }
   }
 
-  /** One task's method on the wiring view: injected arguments stripped, inputs lifted to [Arg]. */
+  /**
+   * One task's methods on the wiring view: injected arguments stripped, inputs lifted to [Arg]. A task
+   * with an [XComSequence] parameter gets a second method, which takes a loop body task's
+   * [LoopTaskRef] there, so javac checks whichever reading the wiring declares. The second method is
+   * generated only for a parameter that some loop body task of the Dag, returning one of
+   * [loopResults], can feed, so the pair does not multiply where no loop task could be read.
+   */
+  private fun viewMethods(
+    decl: TaskDeclaration,
+    builderName: ClassName,
+    inGroup: Boolean,
+    loopResults: List<TypeMirror>,
+  ): List<MethodSpec> {
+    val sequences =
+      decl.dataParams.filter { param ->
+        with(processingEnv) { isSequence(param.type) } && loopResults.any { canFeedSequence(it, param.type) }
+      }
+    val asArgs = viewMethod(decl, builderName, inGroup) { inType(it.type) }
+    if (sequences.isEmpty()) return listOf(asArgs)
+    val asLoopRefs =
+      viewMethod(decl, builderName, inGroup) { param ->
+        if (param in sequences) {
+          ParameterizedTypeName.get(LOOP_TASK_REF_TYPE, WildcardTypeName.subtypeOf(getSequenceElement(param.type)))
+        } else {
+          inType(param.type)
+        }
+      }
+    return listOf(asArgs, asLoopRefs)
+  }
+
   private fun viewMethod(
     decl: TaskDeclaration,
     builderName: ClassName,
     inGroup: Boolean,
+    paramType: (DataParam) -> TypeName,
   ): MethodSpec {
+    val returned = TypeName.get(decl.method.returnType).boxIfPossible()
     val method =
       MethodSpec
         .methodBuilder(decl.method.simpleName.toString())
@@ -369,29 +450,53 @@ class AirflowProcessor : AbstractProcessor() {
         .returns(
           when {
             decl.kind.refType != null -> decl.kind.refType
-            decl.kind == TaskKind.TRIGGER -> ParameterizedTypeName.get(TASK_HANDLE_TYPE, VOID_TYPE)
-            else -> ParameterizedTypeName.get(TASK_HANDLE_TYPE, TypeName.get(decl.method.returnType).boxIfPossible())
+            decl.kind == TaskKind.TRIGGER || decl.kind == TaskKind.UNTIL -> ParameterizedTypeName.get(TASK_HANDLE_TYPE, VOID_TYPE)
+            decl.inLoop -> ParameterizedTypeName.get(LOOP_TASK_REF_TYPE, returned)
+            else -> ParameterizedTypeName.get(TASK_HANDLE_TYPE, returned)
           },
         )
-    decl.dataParams.forEach { method.addParameter(inType(it.type), it.name) }
+    decl.dataParams.forEach { method.addParameter(paramType(it), it.name) }
     val def = taskDefCode(decl, CodeBlock.of($$"$T.$L", builderName, decl.className))
     // The view knows the group it belongs to, so the recorder is told where
     // the task goes instead of deriving it from the task's ID.
     val group = if (inGroup) CodeBlock.of("groupId()") else CodeBlock.of($$"$S", "")
+    val loopTask = decl.kind == TaskKind.TASK && decl.inLoop
     val wrap = { call: CodeBlock ->
-      decl.kind.refType?.let { CodeBlock.of($$"$T.of($L)", it, call) } ?: call
+      when {
+        decl.kind.refType != null -> CodeBlock.of($$"$T.of($L)", decl.kind.refType, call)
+        loopTask -> CodeBlock.of($$"$T.of($L)", LOOP_TASK_REF_TYPE, call)
+        else -> call
+      }
     }
-    if (decl.dataParams.isEmpty()) {
-      method.addStatement($$"return $L", wrap(CodeBlock.of($$"$T.node($L, $L)", REFS_TYPE, group, def)))
+    if (decl.kind == TaskKind.UNTIL) {
+      method.addStatement(
+        $$"return $T.gate($L, $L, $T.of($L)$L)",
+        REFS_TYPE,
+        group,
+        def,
+        LIST_TYPE,
+        CodeBlock.join(decl.dataParams.map { CodeBlock.of($$"$S", it.name) }, ", "),
+        decl.dataParams.joinToString("") { ", ${it.name}" },
+      )
+    } else if (decl.dataParams.isEmpty()) {
+      // A loop body task's handle is wrapped, so the call names the type javac would infer from the return.
+      val node =
+        if (loopTask) {
+          CodeBlock.of($$"$T.<$T>node($L, $L)", REFS_TYPE, returned, group, def)
+        } else {
+          CodeBlock.of($$"$T.node($L, $L)", REFS_TYPE, group, def)
+        }
+      method.addStatement($$"return $L", wrap(node))
     } else {
       // The parameter names ride along so the serialized Dag can name each
       // argument, as the binding spec ADR-0007 defines requires.
+      val callee = if (loopTask) CodeBlock.of($$"$T.<$T>call", REFS_TYPE, returned) else CodeBlock.of($$"$T.call", REFS_TYPE)
       method.addStatement(
         $$"return $L",
         wrap(
           CodeBlock.of(
-            $$"$T.call($L, $L, $T.of($L), $L)",
-            REFS_TYPE,
+            $$"$L($L, $L, $T.of($L), $L)",
+            callee,
             group,
             def,
             LIST_TYPE,
@@ -425,8 +530,56 @@ class AirflowProcessor : AbstractProcessor() {
     explicitConfig(decl.method, decl.kind.annotation, TASK_STRUCTURAL_ATTRIBUTES, SchemaFields.TASK).forEach { (key, value) ->
       taskDef.add($$".config($S, $L)", key, value)
     }
-    return taskDef.build()
+    var code = taskDef.build()
+    val sequences = decl.dataParams.filter { with(processingEnv) { isSequence(it.type) } }
+    if (sequences.isNotEmpty()) {
+      code =
+        CodeBlock.of(
+          $$"$T.readsSequences($L, $T.of($L))",
+          REFS_TYPE,
+          code,
+          LIST_TYPE,
+          CodeBlock.join(sequences.map { CodeBlock.of($$"$S", it.name) }, ", "),
+        )
+    }
+    // Registration checks a Loop<T> against what the loop's terminal task returns.
+    if (decl.inLoop && decl.kind != TaskKind.TRIGGER) {
+      val loopParam = decl.method.parameters.firstOrNull { with(processingEnv) { isLoop(it.asType()) } }
+      val loopValue =
+        loopParam?.let { getLoopValueType(it.asType()) }?.let { CodeBlock.of($$"$T.class", getRawTypeName(it)) } ?: CodeBlock.of("null")
+      code =
+        CodeBlock.of(
+          $$"$T.loopTypes($L, $T.class, $L)",
+          REFS_TYPE,
+          code,
+          getRawTypeName(decl.method.returnType),
+          loopValue,
+        )
+    }
+    return code
   }
+
+  /** [type], boxed, or null for `void`, whose task has no result to read. */
+  private fun boxResult(type: TypeMirror): TypeMirror? =
+    when {
+      type.kind == TypeKind.VOID -> null
+      type.kind.isPrimitive -> processingEnv.typeUtils.boxedClass(type as PrimitiveType).asType()
+      else -> type
+    }
+
+  /** Whether a loop task returning [result] can feed [sequence], an `XComSequence<E>` parameter. */
+  private fun canFeedSequence(
+    result: TypeMirror,
+    sequence: TypeMirror,
+  ): Boolean {
+    val element = (sequence as? DeclaredType)?.typeArguments?.singleOrNull() ?: return true
+    if (element.kind == TypeKind.WILDCARD) return true
+    return processingEnv.typeUtils.isAssignable(result, element)
+  }
+
+  /** The class of [type] without its type arguments, boxed, as a `.class` literal names it. */
+  private fun getRawTypeName(type: TypeMirror): TypeName =
+    if (type.kind == TypeKind.VOID) VOID_TYPE else TypeName.get(processingEnv.typeUtils.erasure(type)).boxIfPossible()
 
   /**
    * Maps a data parameter's declared type to its wiring-view input type,
@@ -443,6 +596,7 @@ class AirflowProcessor : AbstractProcessor() {
     el: TypeElement,
     path: List<String>,
     classPath: List<String>,
+    inLoop: Boolean = false,
   ): Scope {
     val tasks = mutableListOf<TaskDeclaration>()
     for (inner in el.enclosedElements) {
@@ -461,6 +615,15 @@ class AirflowProcessor : AbstractProcessor() {
       val triggers =
         declaredKind == TaskKind.TASK && with(processingEnv) { isType(inner.returnType, TRIGGER_TYPE) }
       val kind = if (triggers) TaskKind.TRIGGER else declaredKind
+      require(kind != TaskKind.UNTIL || el.getAnnotation(Airflow.Loop::class.java) != null) {
+        "@Airflow.Until method '${inner.simpleName}' must be declared directly in an @Airflow.Loop class, whose gate it is"
+      }
+      require(kind != TaskKind.UNTIL || tasks.none { it.kind == TaskKind.UNTIL }) {
+        "Loop class ${el.simpleName} declares more than one @Airflow.Until method; a loop has one gate"
+      }
+      require(inLoop || inner.parameters.none { with(processingEnv) { isLoop(it.asType()) } }) {
+        "Task method '${inner.simpleName}' declares a Loop parameter, but it is not in an @Airflow.Loop class"
+      }
       val annotated = declaredId(inner, kind)
       if (inner.isVarArgs) throw IllegalArgumentException("Cannot create task from vararg function ${inner.simpleName}")
       checkDeciderReturn(kind, inner)
@@ -482,18 +645,39 @@ class AirflowProcessor : AbstractProcessor() {
           "task id with ${kind.spelling}(id = \"$localId\")"
       }
       tasks +=
-        TaskDeclaration(inner, (path + localId).joinToString("."), collectDataParams(inner), el, classPath, kind)
+        TaskDeclaration(
+          inner,
+          (path + localId).joinToString("."),
+          collectDataParams(inner),
+          el,
+          classPath,
+          kind,
+          findKillHook(el, localId),
+          inLoop,
+        )
     }
 
     val groups = mutableListOf<GroupDeclaration>()
     for (inner in el.enclosedElements.filterIsInstance<TypeElement>()) {
-      val ann = inner.getAnnotation(Airflow.TaskGroup::class.java) ?: continue
-      val localId = checkGroupClass(inner, ann)
+      val groupAnn = inner.getAnnotation(Airflow.TaskGroup::class.java)
+      val loopAnn = inner.getAnnotation(Airflow.Loop::class.java)
+      if (groupAnn == null && loopAnn == null) continue
+      require(groupAnn == null || loopAnn == null) {
+        "Class ${inner.simpleName} carries both @Airflow.TaskGroup and @Airflow.Loop; a loop is a task group already"
+      }
+      require(loopAnn == null || !inLoop) {
+        "@Airflow.Loop class ${inner.simpleName} is inside another loop, and loops do not nest"
+      }
+      require(loopAnn == null || loopAnn.maxIterations >= 1) {
+        "@Airflow.Loop class ${inner.simpleName} has maxIterations ${loopAnn?.maxIterations}; a loop runs at least once"
+      }
+      val spelling = if (loopAnn != null) "@Airflow.Loop" else "@Airflow.TaskGroup"
+      val localId = checkGroupClass(inner, loopAnn?.id ?: groupAnn!!.id, spelling)
       require(groups.none { it.id == localId }) {
         "Class ${el.simpleName} declares more than one task group '$localId'"
       }
-      val scope = collectScope(inner, path + localId, classPath + inner.simpleName.toString())
-      groups += GroupDeclaration(inner, localId, (path + localId).joinToString("."), scope)
+      val scope = collectScope(inner, path + localId, classPath + inner.simpleName.toString(), inLoop || loopAnn != null)
+      groups += GroupDeclaration(inner, localId, (path + localId).joinToString("."), scope, loopAnn?.maxIterations)
     }
     return Scope(tasks, groups)
   }
@@ -501,23 +685,24 @@ class AirflowProcessor : AbstractProcessor() {
   /** Checks that `new <group class>()` compiles and names a valid group, and returns its local ID. */
   private fun checkGroupClass(
     el: TypeElement,
-    ann: Airflow.TaskGroup,
+    annotatedId: String,
+    spelling: String,
   ): String {
     val name = el.simpleName
     require(el.kind == ElementKind.CLASS && Modifier.ABSTRACT !in el.modifiers) {
-      "@Airflow.TaskGroup '$name' must be a concrete class"
+      "$spelling '$name' must be a concrete class"
     }
     require(Modifier.STATIC in el.modifiers && Modifier.PRIVATE !in el.modifiers) {
-      "@Airflow.TaskGroup class '$name' must be static and non-private"
+      "$spelling class '$name' must be static and non-private"
     }
     require(
       el.enclosedElements
         .filterIsInstance<ExecutableElement>()
         .any { it.kind == ElementKind.CONSTRUCTOR && it.parameters.isEmpty() && Modifier.PRIVATE !in it.modifiers },
     ) {
-      "@Airflow.TaskGroup class '$name' needs a non-private no-argument constructor"
+      "$spelling class '$name' needs a non-private no-argument constructor"
     }
-    val id = ann.id.ifBlank { name.toString() }
+    val id = annotatedId.ifBlank { name.toString() }
     require(GROUP_ID.matches(id)) {
       "Task group ID '$id' must contain only ASCII letters, digits, underscores, or dashes"
     }
@@ -769,6 +954,14 @@ class AirflowProcessor : AbstractProcessor() {
           "@Airflow.If method '${method.simpleName}' returns $returns, but a condition returns boolean: " +
             "true runs the task named by Then, false the one named by Else"
         }
+      TaskKind.UNTIL ->
+        require(
+          returns.kind == TypeKind.BOOLEAN ||
+            with(processingEnv) { isType(returns, BOXED_BOOLEAN_TYPE) || isType(returns, LOOP_DECISION_TYPE) },
+        ) {
+          "@Airflow.Until method '${method.simpleName}' returns $returns, but a loop's gate returns a LoopDecision, " +
+            "or a boolean for a decision with no reason"
+        }
       TaskKind.SWITCH ->
         require(returnsTaskClass(returns)) {
           "@Airflow.Switch method '${method.simpleName}' returns $returns, but a switch returns the " +
@@ -785,6 +978,62 @@ class AirflowProcessor : AbstractProcessor() {
     val bound = if (argument is WildcardType) argument.extendsBound else argument
     return bound != null &&
       with(processingEnv) { typeUtils.isAssignable(bound, elementUtils.getTypeElement(TASK_TYPE.canonicalName()).asType()) }
+  }
+
+  /** Returns [owner]'s [Airflow.OnKill] method for the task that [owner] declares as [taskId], if [owner] has such a method. */
+  private fun findKillHook(
+    owner: TypeElement,
+    taskId: String,
+  ): ExecutableElement? =
+    owner.enclosedElements
+      .filterIsInstance<ExecutableElement>()
+      .firstOrNull { it.getAnnotation(Airflow.OnKill::class.java)?.task == taskId }
+
+  /**
+   * Rejects an [Airflow.OnKill] method that is private, static or abstract, that takes the wrong
+   * parameters, or that does not name exactly one task with a body.
+   */
+  private fun checkKillHook(hook: ExecutableElement) {
+    val name = hook.simpleName
+    val owner = hook.enclosingElement as TypeElement
+    val taskId = hook.getAnnotation(Airflow.OnKill::class.java).task
+    val methods = owner.enclosedElements.filterIsInstance<ExecutableElement>()
+    require(hook.modifiers.none { it == Modifier.PRIVATE || it == Modifier.STATIC || it == Modifier.ABSTRACT }) {
+      "@Airflow.OnKill method '$name' must not be private, static or abstract"
+    }
+    require(hook.parameters.all { with(processingEnv) { isType(it.asType(), CONTEXT_TYPE) } } && hook.parameters.size <= 1) {
+      "@Airflow.OnKill method '$name' can take a Context and no other parameter"
+    }
+    require(methods.count { it.getAnnotation(Airflow.OnKill::class.java)?.task == taskId } == 1) {
+      "Class ${owner.simpleName} declares more than one @Airflow.OnKill method for task '$taskId'"
+    }
+    val tasks = methods.filter { findLocalTaskId(it) == taskId }
+    require(tasks.isNotEmpty()) {
+      "@Airflow.OnKill method '$name' names task '$taskId', but class ${owner.simpleName} declares no such " +
+        "task; the method must be in the class that declares the task"
+    }
+    val task =
+      tasks.singleOrNull()
+        ?: throw IllegalArgumentException(
+          "@Airflow.OnKill method '$name' names task '$taskId', but class ${owner.simpleName} declares more " +
+            "than one such task; move the handlers into separate classes",
+        )
+    val declaredAsTask = task.annotationMirrors.any { it.names(TaskKind.TASK.annotation) }
+    require(!declaredAsTask || !with(processingEnv) { isType(task.returnType, TRIGGER_TYPE) }) {
+      "@Airflow.OnKill method '$name' names task '$taskId', which returns a TriggerDagRun; that task has no " +
+        "body to stop"
+    }
+  }
+
+  /** Returns the ID under which [method] declares a task in its own class, or null if [method] does not declare a task. */
+  private fun findLocalTaskId(method: ExecutableElement): String? {
+    val kind = TaskKind.declaring.firstOrNull { kind -> method.annotationMirrors.any { it.names(kind.annotation) } }
+    val declared =
+      when {
+        kind != null -> declaredId(method, kind)
+        else -> method.getAnnotation(Airflow.TaskHandler::class.java)?.task ?: return null
+      }
+    return declared.ifBlank { method.simpleName.toString() }
   }
 
   /** The `id` the declaring annotation sets, empty when it leaves it out. */
@@ -808,6 +1057,7 @@ class AirflowProcessor : AbstractProcessor() {
             TaskKind.TASK, TaskKind.TRIGGER -> TypeName.VOID
             TaskKind.CONDITION -> TypeName.BOOLEAN
             TaskKind.SWITCH -> TASK_CLASS_TYPE
+            TaskKind.UNTIL -> LOOP_DECISION_TYPE
           },
         ).addParameter(CONTEXT_TYPE, "context")
         .addParameter(CLIENT_TYPE, "client")
@@ -822,11 +1072,30 @@ class AirflowProcessor : AbstractProcessor() {
           when {
             isType(type, CLIENT_TYPE) -> "client"
             isType(type, CONTEXT_TYPE) -> "context"
+            isLoop(type) -> LOOP_LOCAL
             else -> dataByName.getValue(param.simpleName.toString()).local
           }
         }
       }
 
+    inner.parameters.firstOrNull { with(processingEnv) { isLoop(it.asType()) } }?.let { param ->
+      val value = getLoopValueType(param.asType())
+      val target =
+        when (value) {
+          null -> CodeBlock.of($$"$T.class", TypeName.OBJECT)
+          is DeclaredType ->
+            if (value.typeArguments.isEmpty()) {
+              CodeBlock.of(
+                $$"$T.class",
+                TypeName.get(value),
+              )
+            } else {
+              CodeBlock.of($$"new $T<$T>() {}", TYPE_REF_TYPE, TypeName.get(value))
+            }
+          else -> CodeBlock.of($$"new $T<$T>() {}", TYPE_REF_TYPE, TypeName.get(value))
+        }
+      executeSpec.addStatement($$"$T $L = $T.of(context, $L)", TypeName.get(param.asType()), LOOP_LOCAL, LOOPS_TYPE, target)
+    }
     val taken = decl.dataParams.mapTo(mutableSetOf()) { it.local }
     val argsLocal = generateSequence("args") { "${it}_" }.first { it !in taken }
     val flatParams = decl.dataParams.filterNot { it.isTaskInput }
@@ -854,27 +1123,69 @@ class AirflowProcessor : AbstractProcessor() {
       }
     }
 
+    val owner = ClassName.get(decl.owner)
+    val hook = decl.onKill
+    if (hook != null) {
+      // The instance is made here rather than in a field initializer. If the constructor throws, the task
+      // fails and its retries apply, as they do for a task without a hook.
+      executeSpec
+        .addStatement($$"this.instance = new $T()", owner)
+        // If the stop request came before this point, the hook had no instance to call, so the hook could
+        // not stop the task method.
+        .beginControlFlow("if (context.isCancelled())")
+        .addStatement($$"throw new $T($S)", IllegalStateException::class.java, "Airflow asked the task to stop before it started")
+        .endControlFlow()
+    }
+    val target = if (hook == null) CodeBlock.of($$"new $T()", owner) else CodeBlock.of("this.instance")
     when {
+      // A boolean is a decision with no reason.
+      decl.kind == TaskKind.UNTIL && !with(processingEnv) { isType(inner.returnType, LOOP_DECISION_TYPE) } ->
+        $$"return new $${LOOP_DECISION_TYPE.canonicalName()}($L.$L($L))"
       // The SDK pushes a decider's choice itself, after it has skipped what the choice rules out.
-      decl.kind != TaskKind.TASK -> $$"return new $T().$L($L)"
-      inner.returnType.kind == TypeKind.VOID -> $$"new $T().$L($L)"
-      else -> $$"client.setXCom(new $T().$L($L))"
+      decl.kind != TaskKind.TASK -> $$"return $L.$L($L)"
+      inner.returnType.kind == TypeKind.VOID -> $$"$L.$L($L)"
+      else -> $$"client.setXCom($L.$L($L))"
     }.also {
       executeSpec.addStatement(
         it,
-        ClassName.get(decl.owner),
+        target,
         inner.simpleName,
         innerArgs,
       )
     }
 
-    return TypeSpec
-      .classBuilder(decl.className)
-      .addSuperinterface(decl.kind.taskInterface)
-      .addModifiers(Modifier.PUBLIC, Modifier.FINAL, Modifier.STATIC)
-      .addMethod(executeSpec.build())
-      .build()
+    val task =
+      TypeSpec
+        .classBuilder(decl.className)
+        .addModifiers(Modifier.PUBLIC, Modifier.FINAL, Modifier.STATIC)
+        .addMethod(executeSpec.build())
+    // StoppableTask extends Task, so a class with a hook does not also need to implement Task.
+    if (hook == null || decl.kind.taskInterface != TASK_TYPE) task.addSuperinterface(decl.kind.taskInterface)
+    if (hook != null) {
+      task
+        .addSuperinterface(STOPPABLE_TASK_TYPE)
+        .addField(owner, "instance", Modifier.PRIVATE, Modifier.VOLATILE)
+        .addMethod(buildKillMethod(owner, hook))
+    }
+    return task.build()
   }
+
+  /** The generated `onKill`, which calls [hook] on the object that runs the task method, once that object exists. */
+  private fun buildKillMethod(
+    owner: ClassName,
+    hook: ExecutableElement,
+  ): MethodSpec =
+    MethodSpec
+      .methodBuilder("onKill")
+      .addAnnotation(Override::class.java)
+      .addModifiers(Modifier.PUBLIC)
+      .addParameter(CONTEXT_TYPE, "context")
+      .addException(Exception::class.java)
+      .addStatement($$"$T target = this.instance", owner)
+      .beginControlFlow("if (target != null)")
+      .addStatement($$"target.$L($L)", hook.simpleName, if (hook.parameters.isEmpty()) "" else "context")
+      .endControlFlow()
+      .build()
 
   /**
    * Collects the task method's data parameters — every parameter the SDK does
@@ -889,11 +1200,14 @@ class AirflowProcessor : AbstractProcessor() {
    */
   private fun collectDataParams(method: ExecutableElement): List<DataParam> {
     val params = mutableListOf<DataParam>()
-    val taken = mutableSetOf("context", "client")
+    val taken = mutableSetOf("context", "client", LOOP_LOCAL)
     with(processingEnv) {
+      require(method.parameters.count { isLoop(it.asType()) } <= 1) {
+        "Task method '${method.simpleName}' declares more than one Loop parameter"
+      }
       for (param in method.parameters) {
         val type = param.asType()
-        if (isType(type, CLIENT_TYPE) || isType(type, CONTEXT_TYPE)) continue
+        if (isType(type, CLIENT_TYPE) || isType(type, CONTEXT_TYPE) || isLoop(type)) continue
         val declaresTaskInput = isTaskInput(type)
         if (declaresTaskInput) validateTaskInput(method, param)
         val name = param.simpleName.toString()
@@ -998,6 +1312,8 @@ private class GroupDeclaration(
   val id: String,
   val fullId: String,
   val scope: Scope,
+  /** The bound of an `@Airflow.Loop` class, and null for a plain task group. */
+  val maxIterations: Int? = null,
 ) {
   /** The view method that reaches this group, named after the class it is declared as. */
   val accessor: String = element.simpleName.toString().replaceFirstChar(Char::lowercase)
@@ -1005,8 +1321,9 @@ private class GroupDeclaration(
 
 /**
  * One [Airflow.Task]-annotated method with its resolved id and data parameters.
- * [owner] is the class that declares it, which the generated body instantiates,
- * and [classPath] the task-group classes enclosing it.
+ * [owner] is the class that declares the task, and the generated body instantiates
+ * that class. [classPath] lists the task-group classes that enclose the task. [onKill]
+ * is the method of [owner] that stops the task.
  */
 private class TaskDeclaration(
   val method: ExecutableElement,
@@ -1015,6 +1332,9 @@ private class TaskDeclaration(
   val owner: TypeElement,
   val classPath: List<String> = emptyList(),
   val kind: TaskKind = TaskKind.TASK,
+  val onKill: ExecutableElement? = null,
+  /** Whether a loop holds the task, so its wiring-view method hands back a [LoopTaskRef]. */
+  val inLoop: Boolean = false,
 ) {
   val className: String =
     (classPath + method.simpleName.toString().replaceFirstChar(Char::uppercase)).joinToString("_")
@@ -1047,6 +1367,7 @@ private val REFS_TYPE = ClassName.get(Refs::class.java)
 private val ARG_TYPE = ClassName.get(Arg::class.java)
 private val TASK_HANDLE_TYPE = ClassName.get(TaskRef::class.java)
 private val TASK_TYPE = ClassName.get(Task::class.java)
+private val STOPPABLE_TASK_TYPE = ClassName.get(StoppableTask::class.java)
 private val CONDITION_TASK_TYPE = ClassName.get(ConditionTask::class.java)
 private val CONDITION_REF_TYPE = ClassName.get(ConditionRef::class.java)
 private val SWITCH_TASK_TYPE = ClassName.get(SwitchTask::class.java)
@@ -1059,6 +1380,37 @@ private val BOXED_BOOLEAN_TYPE = ClassName.get("java.lang", "Boolean")
 private val DEPS_TYPE = ClassName.get(Deps::class.java)
 private val GROUP_TYPE = DEPS_TYPE.nestedClass("TaskGroup")
 private val LIST_TYPE = ClassName.get(List::class.java)
+private val MAP_TYPE = ClassName.get(Map::class.java)
+private val LOOP_TYPE = ClassName.get(Loop::class.java)
+private val LOOPS_TYPE = ClassName.get(Loops::class.java)
+private val LOOP_DECISION_TYPE = ClassName.get(LoopDecision::class.java)
+private val LOOP_TASK_REF_TYPE = ClassName.get(LoopTaskRef::class.java)
+private val UNTIL_TASK_TYPE = ClassName.get(UntilTask::class.java)
+private val XCOM_SEQUENCE_TYPE = ClassName.get(XComSequence::class.java)
+
+/** The local the generated body reads a task method's injected `Loop<T>` into. */
+private const val LOOP_LOCAL = "airflowLoop"
+
+/** Whether [t] is `Loop` or `Loop<T>`. */
+private fun ProcessingEnvironment.isLoop(t: TypeMirror): Boolean = isErasure(t, LOOP_TYPE)
+
+/** Whether [t] is `XComSequence` or `XComSequence<E>`. */
+private fun ProcessingEnvironment.isSequence(t: TypeMirror): Boolean = isErasure(t, XCOM_SEQUENCE_TYPE)
+
+private fun ProcessingEnvironment.isErasure(
+  t: TypeMirror,
+  c: ClassName,
+): Boolean =
+  t.kind == TypeKind.DECLARED &&
+    typeUtils.isSameType(typeUtils.erasure(t), typeUtils.erasure(elementUtils.getTypeElement(c.canonicalName()).asType()))
+
+/** The `T` of a `Loop<T>`, or null for a raw `Loop` or `Loop<?>`. */
+private fun getLoopValueType(t: TypeMirror): TypeMirror? =
+  (t as? DeclaredType)?.typeArguments?.singleOrNull()?.takeIf { it.kind != TypeKind.WILDCARD }
+
+/** The `E` of an `XComSequence<E>`, as the type a [LoopTaskRef] carries; `Object` for a raw one. */
+private fun getSequenceElement(t: TypeMirror): TypeName =
+  (t as? DeclaredType)?.typeArguments?.singleOrNull()?.let { TypeName.get(it).boxIfPossible() } ?: TypeName.OBJECT
 
 private const val DAG_ANNOTATION = "org.apache.airflow.sdk.Airflow.Dag"
 
@@ -1079,6 +1431,7 @@ private enum class TaskKind(
   TRIGGER("org.apache.airflow.sdk.Airflow.Task", "@Airflow.Task", "execute", TASK_TYPE, null),
   CONDITION("org.apache.airflow.sdk.Airflow.If", "@Airflow.If", "decide", CONDITION_TASK_TYPE, CONDITION_REF_TYPE),
   SWITCH("org.apache.airflow.sdk.Airflow.Switch", "@Airflow.Switch", "choose", SWITCH_TASK_TYPE, SWITCH_REF_TYPE),
+  UNTIL("org.apache.airflow.sdk.Airflow.Until", "@Airflow.Until", "check", UNTIL_TASK_TYPE, null),
   ;
 
   companion object {
@@ -1086,7 +1439,7 @@ private enum class TaskKind(
      * The kinds an annotation declares. TRIGGER is left out: it shares
      * [TASK]'s annotation and is told apart by the method's return type.
      */
-    val declaring = listOf(TASK, CONDITION, SWITCH)
+    val declaring = listOf(TASK, CONDITION, SWITCH, UNTIL)
   }
 }
 

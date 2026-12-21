@@ -31,6 +31,7 @@
     "deadlines": "Deadlines",
     "jobs": "Jobs",
     "requiredActions": "Required Actions",
+    "triggers": "Triggers",
     "xcoms": "XComs"
   },
   "collapseAllExtra": "Collapse all extra JSON",
@@ -147,6 +148,7 @@
   "filters": {
     "addFilter": "Add Filter",
     "allIterations": "All",
+    "clearInput": "Clear {{label}}",
     "completedAt": "Completed At",
     "date": "Date",
     "durationFrom": "Duration From",
@@ -162,6 +164,7 @@
     "maxActiveRunsFrom": "Max Active Runs From",
     "maxActiveRunsTo": "Max Active Runs To",
     "removeFilter": "Remove Filter",
+    "removeNamedFilter": "Remove {{label}} Filter",
     "runAfterFrom": "Run After From",
     "runAfterTo": "Run After To",
     "searchAsset": "Search Asset",
@@ -197,6 +200,7 @@
     },
     "save": "Save"
   },
+  "moreTabs": "More",
   "nav": {
     "admin": "Admin",
     "assets": "Assets",
@@ -211,6 +215,7 @@
   },
   "no": "No",
   "noItemsFound": "No {{modelName}} found",
+  "none": "None",
   "note": {
     "add": "Add a note",
     "dagRun": "Dag Run Note",
@@ -260,6 +265,7 @@
     "asset_triggered": "Asset Triggered",
     "backfill": "Backfill",
     "manual": "Manual",
+    "operator_triggered": "Operator Triggered",
     "scheduled": "Scheduled"
   },
   "scroll": {
@@ -272,6 +278,7 @@
   "search": {
     "advanced": {
       "description": "Match anywhere in the value (substring search). Slower on large deployments because it can't use the default B-tree index. See the docs section on custom metadata indexes for details.",
+      "noResultsHint": "Search only matches the start of a value by default. If you expected results, turn on match anywhere for your search. It can be slow on large deployments because it can't use the default database indexes.",
       "title": "Match anywhere",
       "toggleLabel": "Toggle match-anywhere search"
     }
@@ -439,6 +446,7 @@
   "switchDag": "Switch $t(dag_one)",
   "switchDagRun": "Switch $t(dagRun_one)",
   "switchMapIndex": "Switch $t(mapIndex)",
+  "switchTask": "Switch $t(task_one)",
   "table": {
     "completedAt": "Completed at",
     "createdAt": "Created at",
@@ -609,6 +617,8 @@
     "tokenShownOnce": "This token will only be shown once. Copy it now."
   },
   "total": "Total {{state}}",
+  "trigger_one": "Trigger",
+  "trigger_other": "Triggers",
   "triggered": "Triggered",
   "tryNumber": "Try Number",
   "unpause": "Unpause",

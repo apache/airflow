@@ -52,11 +52,10 @@ const TasksTable = ({
   readonly tasks: Array<TaskInstanceResponse>;
 }) => {
   const { t: translate } = useTranslation();
-  const columns = getColumns(
-    translate,
-    selection,
-    tasks.some((task) => task.loop_iteration !== null && task.loop_iteration !== undefined),
-  );
+  const columns = getColumns(translate, selection, {
+    hasLoopIteration: tasks.some((task) => task.loop_iteration !== null && task.loop_iteration !== undefined),
+    hasMultipleDags: new Set(tasks.map((task) => task.dag_id)).size > 1,
+  });
 
   return (
     <DataTable
@@ -85,11 +84,11 @@ const ActionAccordion = ({ affectedTasks, groupByRunId = false, note, selection,
 
     const map = new Map<string, Array<TaskInstanceResponse>>();
 
-    for (const ti of affectedTasks.task_instances) {
-      const group = map.get(ti.dag_run_id) ?? [];
+    for (const taskInstance of affectedTasks.task_instances) {
+      const group = map.get(taskInstance.dag_run_id) ?? [];
 
-      group.push(ti);
-      map.set(ti.dag_run_id, group);
+      group.push(taskInstance);
+      map.set(taskInstance.dag_run_id, group);
     }
 
     return map;

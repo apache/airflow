@@ -1,4 +1,3 @@
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -81,7 +80,7 @@ apache-airflow-providers-slack package
   - `Slack Incoming Webhook <https://api.slack.com/messaging/webhooks>`__
 
 
-Release: 9.11.1
+Release: 9.11.2
 
 Provider package
 ----------------
@@ -101,17 +100,15 @@ Requirements
 
 The minimum Apache Airflow version supported by this provider distribution is ``2.11.0``.
 
-==========================================  ======================================
+==========================================  ==================
 PIP package                                 Version required
-==========================================  ======================================
+==========================================  ==================
 ``apache-airflow``                          ``>=2.11.0``
 ``apache-airflow-providers-common-compat``  ``>=1.10.1``
 ``apache-airflow-providers-common-sql``     ``>=1.27.0``
 ``slack-sdk``                               ``>=3.36.0``
 ``aiohttp``                                 ``>=3.14.0``
-``asgiref``                                 ``>=2.3.0; python_version < "3.14"``
-``asgiref``                                 ``>=3.11.1; python_version >= "3.14"``
-==========================================  ======================================
+==========================================  ==================
 
 Downloading official packages
 -----------------------------
@@ -119,5 +116,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-slack 9.11.1 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.1.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.1.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.1.tar.gz.sha512>`__)
-* `The apache-airflow-providers-slack 9.11.1 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.1-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.1-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.1-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-slack 9.11.2 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.2.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.2.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.2.tar.gz.sha512>`__)
+* `The apache-airflow-providers-slack 9.11.2 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.2-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.2-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_slack-9.11.2-py3-none-any.whl.sha512>`__)

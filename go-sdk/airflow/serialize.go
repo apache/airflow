@@ -20,6 +20,7 @@ package airflow
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -355,6 +356,20 @@ func checkTime(field string, t time.Time) error {
 	return nil
 }
 
+// checkPriorityWeight returns an error for a weight that the 32-bit priority_weight column of
+// task_instance cannot hold. Python's BaseOperator caps such a weight instead. A nil weight passes,
+// because it means that the field is unset.
+func checkPriorityWeight(weight *int) error {
+	if weight != nil && (*weight < math.MinInt32 || *weight > math.MaxInt32) {
+		return fmt.Errorf(
+			"airflow.TaskSpec.PriorityWeight is %d; Airflow takes a priority weight only "+
+				"from %d to %d",
+			*weight, math.MinInt32, math.MaxInt32,
+		)
+	}
+	return nil
+}
+
 // encodeDuration returns d as Python's serializer writes a timedelta: a number of seconds, to the
 // microsecond. A Python timedelta holds nothing finer than a microsecond.
 func encodeDuration(d time.Duration) float64 { return float64(d.Microseconds()) / 1e6 }
@@ -419,6 +434,9 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		writeTriggerDagRun(data, *task.triggerDagRun)
 	} else {
 		data["task_type"] = goTaskType
+		if _, ok := task.decider.(*LoopRef); ok {
+			data["task_type"] = loopGateTaskType
+		}
 		data["_task_module"] = goTaskModule
 		data["language"] = goLanguage
 		// Python writes template_fields for every operator. A Go task has no template fields, so the list
@@ -427,7 +445,7 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		if len(task.inputs) > 0 {
 			data["_arg_bindings"] = serializeArgBindings(task.inputs)
 		}
-		if task.decider != nil {
+		if _, isGate := task.decider.(*LoopRef); task.decider != nil && !isGate {
 			// Python writes _can_skip_downstream for a branch operator. Airflow reads the skipmixin_key XCom
 			// of the condition only when the flag is set, before it runs a task that comes after the
 			// condition.
@@ -438,6 +456,10 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 	// them is a stub. is_stub makes the API server send the task its arguments from _arg_bindings when
 	// the task runs, as it does for a @task.stub task of a Python Dag.
 	data["is_stub"] = true
+	// Airflow reads _needs_expansion as a strict bool when it builds a loop's context from the loop's
+	// terminal task, so a task that leaves it out fails every task of the loop as it starts. A Go task
+	// cannot be mapped yet.
+	data["_needs_expansion"] = false
 	// The worker picks a runtime by queue, so a task from TriggerDagRun takes the queue of the Dag too.
 	if spec.Queue == "" {
 		spec.Queue = d.spec.Queue
@@ -672,6 +694,9 @@ func serializeTaskGroup(
 		// groups that hold it. It works the prefixes out again from the place of the group in the tree.
 		data["_group_id"] = group.groupID[strings.LastIndex(group.groupID, ".")+1:]
 		writeSpecFields(data, group.spec, taskGroupSpecRules)
+		if group.loop != nil {
+			data["loop"] = group.loop.serialize()
+		}
 	}
 	nodes := make(map[string]any, len(children))
 	for _, child := range children {

@@ -23,7 +23,7 @@
 
 Package ``apache-airflow-providers-celery``
 
-Release: ``4.0.0``
+Release: ``4.1.0``
 
 
 `Celery <https://docs.celeryq.dev/en/stable/>`__
@@ -36,7 +36,7 @@ This is a provider package for ``celery`` provider. All classes for this provide
 are in ``airflow.providers.celery`` python package.
 
 You can find package information and changelog for the provider
-in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-celery/4.0.0/>`_.
+in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-celery/4.1.0/>`_.
 
 Installation
 ------------
@@ -57,6 +57,7 @@ PIP package                                 Version required
 ``apache-airflow-providers-common-compat``  ``>=1.15.0``
 ``celery[redis]``                           ``>=5.5.0,<6``
 ``flower``                                  ``>=1.0.0``
+``lockfile``                                ``>=0.12.2``
 ==========================================  ==================
 
 Optional cross provider package dependencies
@@ -88,4 +89,4 @@ Extra                Dependencies
 ===================  ===================================================
 
 The changelog for the provider package can be found in the
-`changelog <https://airflow.apache.org/docs/apache-airflow-providers-celery/4.0.0/changelog.html>`_.
+`changelog <https://airflow.apache.org/docs/apache-airflow-providers-celery/4.1.0/changelog.html>`_.

@@ -215,6 +215,7 @@ type TaskRef struct {
 //   - the TaskSpec sets TriggerRule to a value that is not a TriggerRule constant
 //   - the TaskSpec sets WeightRule to a value that is not a WeightRule constant
 //   - the year of the StartDate or the EndDate of the TaskSpec in UTC is not from 1 to 9999
+//   - the TaskSpec sets PriorityWeight outside the 32-bit range, from -2147483648 to 2147483647
 //   - the inputs passed to Inputs do not match the parameters of fn after the Context
 //   - the task_id, with the group_ids that prefix it, is longer than 250 characters, or holds a
 //     character other than a letter, a digit, an underscore, a dash or a dot, as Python's
@@ -264,6 +265,12 @@ func (d *DagRef) addTask(
 		))
 	}
 	d.checkGroupLocked(method, group)
+	// Loop is still adding the gate while loop.gate is nil, and the group is closed to every other
+	// task.
+	gate, _ := decider.(*LoopRef)
+	if loop := group.enclosingLoop(); loop != nil && (loop.gate != nil || gate != loop) {
+		panic(closedLoopMessage(method, d.dagID, loop))
+	}
 	var wrapped bundle.Task
 	if !isTrigger {
 		wrap := bundle.NewPositionalTaskFunction
@@ -438,14 +445,21 @@ func (d *DagRef) markRegistered() {
 			}
 		}
 	}
+	d.checkLoopReadsLocked()
 	if cycle := d.cycleLocked(); cycle != nil {
 		panic(cycleMessage(d.dagID, cycle, nil))
 	}
+	// The gate of a loop becomes its only way out before the group edges are expanded, so that an
+	// edge from a group that holds a loop leaves from the gate, as Python's create_loop has moved
+	// the edges by then.
+	undoLoops := d.rewireLoopExitsLocked()
 	expanded := d.expandGroupEdgesLocked()
 	if cycle := d.cycleLocked(); cycle != nil {
 		through := groupEdgesOn(cycle, expanded)
+		gates := d.loopGatesOnLocked(cycle)
 		d.removeEdgesLocked(expanded)
-		panic(cycleMessage(d.dagID, cycle, through))
+		undoLoops()
+		panic(cycleMessage(d.dagID, cycle, through) + gates)
 	}
 	d.registered = true
 }

@@ -45,6 +45,7 @@ from airflow.providers.amazon.aws.triggers.eks import (
 )
 from airflow.providers.amazon.aws.utils import (
     build_resource_in_use_retry_args,
+    is_update_in_progress_error,
     validate_execute_complete_event,
 )
 from airflow.providers.amazon.aws.utils.deferral import should_defer
@@ -192,13 +193,20 @@ def _create_compute(
                 )
             )
 
-        eks_hook.create_fargate_profile(
-            clusterName=cluster_name,
-            fargateProfileName=fargate_profile_name,
-            podExecutionRoleArn=fargate_pod_execution_role_arn,
-            selectors=fargate_selectors,
-            **create_fargate_profile_kwargs,
-        )
+        # A cluster that just turned ACTIVE can still reject CreateFargateProfile because it "currently
+        # has an update in progress". DescribeCluster does not expose that update, so it cannot be
+        # waited on; retry the call instead.
+        for attempt in tenacity.Retrying(
+            **build_resource_in_use_retry_args(log, predicate=is_update_in_progress_error)
+        ):
+            with attempt:
+                eks_hook.create_fargate_profile(
+                    clusterName=cluster_name,
+                    fargateProfileName=fargate_profile_name,
+                    podExecutionRoleArn=fargate_pod_execution_role_arn,
+                    selectors=fargate_selectors,
+                    **create_fargate_profile_kwargs,
+                )
         if wait_for_completion:
             log.info("Waiting for Fargate profile to provision.  This will take some time.")
             wait(
@@ -1236,8 +1244,8 @@ class EksPodOperator(KubernetesPodOperator):
             eks_cluster_name=self.cluster_name,
             aws_conn_id=self.aws_conn_id,
             region=self.region,
-            pod_name=self.pod.metadata.name,
-            pod_namespace=self.pod.metadata.namespace,
+            pod_name=cast("str", self.pod.metadata.name),
+            pod_namespace=cast("str", self.pod.metadata.namespace),
             trigger_start_time=trigger_start_time,
             kubernetes_conn_id=self.kubernetes_conn_id,
             connection_extras=connection_extras,
@@ -1256,6 +1264,7 @@ class EksPodOperator(KubernetesPodOperator):
             last_log_time=last_log_time,
             logging_interval=self.logging_interval,
             trigger_kwargs=self.trigger_kwargs,
+            log_events_on_startup=self.log_events_on_startup,
         )
         container_state = trigger.define_container_state(self.pod) if self.pod else None
         if context and (

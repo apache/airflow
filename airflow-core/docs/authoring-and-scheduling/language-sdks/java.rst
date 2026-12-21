@@ -476,6 +476,84 @@ sides of a condition get theirs. A new label replaces the old one:
 import. Pass the value ``on`` returns only to ``before`` and ``after``: calling ``before`` or ``after`` on it fails. On
 an edge to or from a task group, the UI shows the label on the group's node.
 
+Task loops
+~~~~~~~~~~
+
+A task loop runs a task group again and again, up to ``maxIterations`` times, until its gate says stop. In the
+annotation style, ``@Airflow.Loop`` is ``@Airflow.TaskGroup`` with a bound, and ``@Airflow.Until`` marks its gate. A
+task method in the loop declares a ``Loop<T>`` parameter, where ``T`` is what the loop's terminal task returns, to read
+its iteration and the previous iteration's result:
+
+.. code-block:: java
+
+    @Airflow.Loop(id = "refine", maxIterations = 10)
+    static class Refine {
+      @Airflow.Task(id = "improve")
+      public double improve(Loop<Metrics> loop) {
+        double estimate = loop.previous == null ? 1.0 : loop.previous.estimate;
+        return (estimate + 2.0 / estimate) / 2.0;
+      }
+
+      @Airflow.Task(id = "evaluate")
+      public Metrics evaluate(double estimate) { ... }
+
+      @Airflow.Until(id = "accurate_enough")
+      public LoopDecision accurateEnough(Metrics result) {
+        return new LoopDecision(result.error < 1e-6, String.format("error %.2g", result.error));
+      }
+    }
+
+    @Airflow.Task(id = "report")
+    public void report(XComSequence<Metrics> history) { ... }
+
+    @Airflow.Deps
+    static class Wiring implements RefineEstimateDeps {
+      void depends() {
+        var metrics = refine().evaluate(refine().improve());
+        refine().accurateEnough(metrics); // the gate, and the terminal result it decides on
+        report(metrics);                  // every iteration's Metrics
+        refine().before(cleanup());       // after the whole loop
+      }
+    }
+
+The body of a loop ends in exactly one task, its terminal task, and the gate runs after it. A gate returns a
+``LoopDecision``, or a ``boolean`` for a decision with no reason. A decision to continue at the last iteration fails
+the gate without a retry, and an exception from the gate fails it like any other task. A loop with no ``@Airflow.Until``
+method runs ``maxIterations`` times, with a gate called ``__loop_gate``.
+
+A body task's handle reads as one iteration's result inside the loop, and as every iteration's result, an
+``XComSequence``, in a task outside it, which runs once the loop has stopped. The Dag fails to register when a task
+outside the loop declares one iteration's type, or when a ``Loop<T>`` does not take what the terminal task returns.
+An edge that only orders cannot leave a body task; order the whole loop instead. Loops do not nest.
+
+In the interface style, ``dag.loop(id, maxIterations)`` returns a ``LoopRef``, a task group that also declares its gate
+with ``until``, from a class that implements ``UntilTask``:
+
+.. code-block:: java
+
+    LoopRef refine = dag.loop("refine", 10);
+    TaskRef<Void> improve = refine.task("improve", Improve.class);
+    improve.before(refine.task("evaluate", Evaluate.class));
+    refine.until("accurate_enough", AccurateEnough.class);
+    refine.before(dag.task("report", Report.class));
+
+    public static class AccurateEnough implements UntilTask {
+      @Override
+      public LoopDecision check(Context context, Client client) {
+        Metrics result = context.loop().getResult(Metrics.class);
+        return new LoopDecision(result.error < 1e-6, String.format("error %.2g", result.error));
+      }
+    }
+
+``context.loop()`` gives a body task or the gate its iteration, ``getPrevious(Metrics.class)`` the previous
+iteration's result, and a gate's ``getResult(Metrics.class)`` this iteration's. A task outside the loop reads every
+iteration with ``client.getXComSequence(Metrics.class, "refine.evaluate")``. See :ref:`loops-and-mapped-tasks` for
+when to use a loop.
+
+The gate is a task like any other, except that registration refuses a gate that sets ``trigger_rule``,
+``depends_on_past``, ``start_date`` or ``end_date``: each would change when the gate runs, and it has to run after
+every iteration.
+
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -682,8 +760,9 @@ position, and the SDK passes them in. A ``Task`` class receives both in ``execut
 running task, such as ``context.ti.taskId``, ``context.ti.tryNumber`` and ``context.dagRun.logicalDate``.
 
 A value a method returns, or a ``Task`` class passes to ``client.setXCom``, becomes the task's ``return_value``
-XCom, and is what a downstream task receives. An uncaught exception fails the task, and retries it if the task
-has retries.
+XCom, and is what a downstream task receives. A ``void`` method pushes nothing. Any other method's result is
+pushed, so returning ``null`` stores a null XCom. An uncaught exception fails the task, and retries it if the
+task has retries.
 
 The ``Client``
 ~~~~~~~~~~~~~~
@@ -705,11 +784,13 @@ The ``Client``
      - A ``Connection`` with ``id``, ``type``, ``host``, ``schema``, ``login``, ``password``, ``port`` and
        ``extra``. Throws when the connection does not exist.
    * - ``getXCom(taskId)``
-     - The ``return_value`` XCom of a task in the same Dag run, or ``null`` when it does not exist. Overloads
-       read another key, Dag or run; see the API reference. For the Java types values arrive as, see
-       :ref:`java-sdk/types`.
+     - The ``return_value`` XCom of a task in the same Dag run, or ``null`` when it does not exist. For a mapped
+       task, it is the values of all its instances in a ``List`` ordered by map index. Overloads read another
+       key, Dag, run, or one instance of a mapped task; a map index that selects no task instance reads
+       ``null``. See the API reference. For the Java types values arrive as, see :ref:`java-sdk/types`.
    * - ``setXCom(value)`` / ``setXCom(key, value)``
-     - Publishes an XCom value. The value must be JSON-serializable.
+     - Publishes an XCom value. The value must be JSON-serializable; ``null`` stores a null XCom.
+       See :ref:`java-sdk/types`.
    * - ``getTaskStateStore()``
      - This task instance's key/value store, with ``get``, ``set``, ``delete`` and ``clear``. See
        :ref:`java-sdk/task-state-store`.
@@ -748,6 +829,93 @@ the defaults of the Dag's params, and the conf of a scheduled run is empty. For 
 accepts and the cases where it throws, see ``DagRun.getConf`` in the `Java SDK API reference
 <https://airflow.apache.org/docs/java-sdk/stable/>`__.
 
+.. _java-sdk/cancellation:
+
+Stopping when Airflow asks
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Airflow asks a running task to stop when, for example, a user marks its task instance as failed. The
+supervisor, the Airflow process that started the task's JVM, then sends the JVM ``SIGTERM``. If the JVM
+is still running after a grace period, the supervisor sends ``SIGKILL``. When a user marks the task
+instance failed or success, or clears it, the grace period is
+:ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` seconds.
+
+By default the JVM handles the signal as it does without the SDK: shutdown hooks run and the JVM exits.
+A process the task started gets the same signals, because the supervisor signals the JVM's whole process
+group. So a task does not need to stop a process that exits on ``SIGTERM`` and stays in that group.
+
+To stop anything else, such as a job in an external system, implement ``StoppableTask``. This interface
+adds ``onKill``, the Java counterpart of an operator's ``on_kill``:
+
+.. code-block:: java
+
+    public class ReportTask implements StoppableTask {
+      private final ReportService service = new ReportService();
+      private volatile String jobId;
+
+      @Override
+      public void execute(Context context, Client client) throws Exception {
+        jobId = service.submit();
+        if (context.isCancelled()) {
+          service.cancel(jobId);
+          throw new IllegalStateException("Airflow asked the task to stop");
+        }
+        service.waitFor(jobId); // Throws if the job fails or is cancelled.
+      }
+
+      @Override
+      public void onKill(Context context) throws Exception {
+        if (jobId != null) {
+          service.cancel(jobId);
+        }
+      }
+    }
+
+With annotations, mark the method that stops the task with ``@Airflow.OnKill`` and name the task. The
+method can take a ``Context``, and the annotation processor generates a ``StoppableTask`` that calls it on
+the same object as the task method:
+
+.. code-block:: java
+
+    private final ReportService service = new ReportService();
+    private volatile String jobId;
+
+    @Airflow.Task(id = "build_report", retries = 2)
+    public void buildReport(Context context) throws Exception {
+      jobId = service.submit();
+      if (context.isCancelled()) {
+        service.cancel(jobId);
+        throw new IllegalStateException("Airflow asked the task to stop");
+      }
+      service.waitFor(jobId); // Throws if the job fails or is cancelled.
+    }
+
+    @Airflow.OnKill(task = "build_report")
+    public void stopReport() throws Exception {
+      if (jobId != null) {
+        service.cancel(jobId);
+      }
+    }
+
+After starting such a task, the SDK catches the first ``SIGTERM`` or ``SIGINT``, and the JVM keeps running.
+``Context.isCancelled()`` then returns true and the SDK calls ``onKill``. A task that checks for a stop request in a loop
+can leave ``onKill``, or its ``@Airflow.OnKill`` method, empty. In that loop, it can call
+``Context.awaitCancellation(timeout)`` instead of ``Thread.sleep``. In a task that is not a ``StoppableTask``,
+``isCancelled`` and ``awaitCancellation`` throw. ``StoppableTask`` in the
+`Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__ explains when the SDK calls ``onKill`` and
+what ``onKill`` must handle.
+
+Two things differ from ``on_kill`` in Python. ``on_kill`` runs on the task's own thread. ``onKill`` runs on a
+separate thread while the task keeps running. And Python calls ``on_kill`` as soon as ``execution_timeout``
+passes, while the Java SDK has no timer for ``execution_timeout``. ``onKill`` runs when the supervisor sends
+``SIGTERM``, which is ``killed_task_cleanup_time`` seconds after the timeout.
+
+If the SDK can catch neither ``SIGTERM`` nor ``SIGINT``, for example because the JVM runs with ``-Xrs``, the SDK
+fails a ``StoppableTask`` before the task starts. Airflow does not retry the task. If the SDK let the task start
+anyway, the task could begin work that ``onKill`` would never get the chance to stop. To run a ``StoppableTask``,
+remove ``-Xrs`` from the JVM options. A runtime image built with ``jlink`` also needs the ``jdk.unsupported``
+module.
+
 .. _java-sdk/task-state-store:
 
 Task state store
@@ -776,8 +944,8 @@ checkpoint. See :doc:`/core-concepts/task-state-store` for the full concept.
   one, ``[state_store] default_retention_days`` applies, where ``0`` means never expire.
 * ``delete`` removes one key, and ``clear`` removes every key of the task instance.
 * ``[workers] state_store_backend`` is not used from Java tasks, so values are always stored in the metadata
-  database. A key written by a Python task through a custom backend reads back as that backend's reference
-  marker.
+  database. A key a Python task's custom backend offloaded reads back as that backend's reference marker. A
+  value the backend kept in the database reads back as-is.
 
 .. _java-sdk/logging:
 
@@ -867,9 +1035,20 @@ XComs are stored as JSON, so a value read with ``getXCom`` arrives as the matchi
      - object
      - ``Map<String, Object>``
 
+``setXCom`` and the task-state store encode other objects with Jackson and any Jackson module in the bundle. An object with no properties to encode fails with ``IllegalArgumentException``. For details, see ``Client.setXCom`` in the `Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__.
+
 A typed parameter receives the type it declares, so a ``double`` parameter accepts an integer and
 ``List<Double>`` holds ``Double`` elements. Use ``String`` rather than ``char``: a ``char`` parameter fails on a string
 longer than one character.
+
+A value declared as ``Object``, such as the values of a ``Map<String, Object>`` parameter or ``getConf`` field, reads
+as a ``java.util.Map`` for a JSON object and a ``java.util.List`` for an array.
+
+.. note::
+
+   A Scala bundle needs ``jackson-module-scala`` to encode Scala values with ``setXCom`` or the task-state store.
+   Spark bundles already include it. A value typed ``Any`` still reads as a ``java.util`` map or list. To receive a
+   Scala collection, declare a Scala collection type.
 
 .. _java-sdk/build:
 
@@ -1101,11 +1280,11 @@ The ``java`` command cannot load a classpath containing paths that use the ``:``
 systems). The version directory of a Dag bundle may contain one, for example when it is named after a
 timestamp. The coordinator tries to handle this automatically by reading such a bundle through a symbolic link
 created in a temporary directory. A file or directory *inside* the Dag bundle still cannot contain the colon
-separator.
+separator. Such a Dag bundle fails to parse, and its tasks fail without retrying.
 
 This approach should generally work. On the off chance it does not, however, all such links are located in
-``airflow-java-classpath-<uid>`` under the temporary directory (``$TMPDIR`` on Linux, usually ``/tmp``).
-Airflow logs should also report which link corresponds to which bundle.
+``airflow-java-classpath-<uid>`` under the temporary directory (``/tmp`` by default on Linux, or ``$TMPDIR``
+if set). Airflow logs should also report which link corresponds to which bundle.
 
 Each link is named after the first 16 hexadecimal digits of the SHA-256 hash of the bundle version's absolute
 path, so the same path always gets the same link. Links are not removed immediately when they are not needed,

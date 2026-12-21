@@ -24,6 +24,7 @@
     "noData": "데이터가 없습니다",
     "noFailedRuns": "실패한 실행이 없습니다",
     "noRuns": "실행이 없습니다",
+    "plannedRunsCapped": "이 Dag는 계획된 실행이 너무 많아 모두 표시할 수 없습니다. 가장 이른 실행만 표시합니다.",
     "totalRuns": "총 실행 수",
     "week": "주 {{weekNumber}}",
     "weekdays": {
@@ -64,6 +65,7 @@
     "count_other": "데드라인 {{count, number}}건",
     "referenceType": {
       "AverageRuntimeDeadline": "평균 실행 시간",
+      "DagRunExecutionStartedDeadline": "실행 시작 시각",
       "DagRunLogicalDateDeadline": "논리적 날짜",
       "DagRunQueuedAtDeadline": "대기열에 등록된 시각"
     }
@@ -85,12 +87,15 @@
     "upcomingCount_other": "예정된 데드라인 {{count, number}}건"
   },
   "extraLinks": "추가 링크",
+  "failingWatcherTriggers_one": "실패 중인 Watcher 트리거 {{count, number}}개",
+  "failingWatcherTriggers_other": "실패 중인 Watcher 트리거 {{count, number}}개",
   "grid": {
     "buttons": {
       "newerRuns": "최신 실행",
       "olderRuns": "이전 실행",
       "resetToLatest": "최신 버전으로 재설정",
-      "toggleGroup": "그룹 토글"
+      "toggleGroup": "그룹 토글",
+      "toggleMappedTask": "매핑된 태스크 토글"
     },
     "runTypeLegend": "실행 유형 범례"
   },
@@ -108,15 +113,43 @@
     "allSources": "모든 소스",
     "critical": "크리티컬",
     "debug": "디버그",
+    "durable": {
+      "detail": {
+        "already_succeeded": "작업이 이미 완료되어 새로 실행할 필요가 없었습니다.",
+        "reconnected": "약 {{duration}} 걸리는 작업의 중복 실행을 피했습니다.",
+        "reconnectedFailed": "작업을 중복 실행하지 않고 기존 작업을 기다렸지만, 해당 작업이 실패했습니다.",
+        "reconnectedNoDuration": "작업을 중복 실행하지 않고 기존 작업을 사용했습니다.",
+        "reconnectedRunning": "작업을 다시 시작하지 않고 실행 중인 작업을 기다리고 있습니다.",
+        "resumed": "작업을 처음부터 다시 실행하지 않고 실패한 부분만 다시 실행했습니다.",
+        "resumedFailed": "실패한 부분만 다시 실행했지만, 다시 실패했습니다.",
+        "resumedRunning": "작업을 처음부터 다시 실행하지 않고 실패한 부분만 다시 실행하고 있습니다."
+      },
+      "job": {
+        "id": "작업 ID: {{id}}",
+        "runTime": "실행 시간: {{duration}}",
+        "submittedAt": "제출 시간:"
+      },
+      "title": {
+        "already_succeeded": "이미 완료된 작업의 결과 사용",
+        "reconnected": "기존 작업에 다시 연결됨",
+        "resumed": "실패한 작업 재개됨"
+      }
+    },
     "error": "오류",
     "info": "정보",
     "noTryNumber": "시도 횟수 없음",
     "search": {
       "matchCount": "{{total, number}}개 중 {{current, number}}개",
+      "nextMatch": "다음 일치 항목",
       "noMatches": "일치하는 결과 없음",
-      "placeholder": "로그 검색"
+      "placeholder": "로그 검색",
+      "previousMatch": "이전 일치 항목"
     },
     "settings": "로그 설정",
+    "trigger": {
+      "forbidden": "이 트리거의 로그를 읽을 권한이 없습니다. 로그를 읽으려면 이 트리거가 속한 태스크, 콜백 또는 Dag의 로그에 접근할 권한이 필요합니다.",
+      "openOwnerLog": "전체 로그 열기"
+    },
     "tryNotStarted": "이 시도는 아직 시작되지 않았습니다.",
     "viewFailedTry": "실패한 {{tryNumber}}번째 시도의 로그 보기",
     "viewInExternal": "{{name}}에서 로그 보기 (시도 {{attempt}})",

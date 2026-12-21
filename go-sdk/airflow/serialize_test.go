@@ -22,8 +22,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +109,7 @@ var goTaskFields = []string{
 	"language",
 	"template_fields",
 	"is_stub",
+	"_needs_expansion",
 }
 
 func TestSerializeWritesTheWholeDag(t *testing.T) {
@@ -128,7 +131,8 @@ func TestSerializeWritesTheWholeDag(t *testing.T) {
 				"_task_module": "airflow.sdk.coordinators.executable",
 				"language": "go",
 				"template_fields": [],
-				"is_stub": true
+				"is_stub": true,
+				"_needs_expansion": false
 			}}],
 			"dag_dependencies": [],
 			"task_group": {
@@ -337,6 +341,34 @@ func TestSerializeWritesAPointerFieldThatHoldsTheZeroValue(t *testing.T) {
 		`{"do_xcom_push": false, "priority_weight": 0, "retry_delay": 0}`,
 		withoutKeys(serializedTask(t, got, "ping"), goTaskFields...),
 	)
+}
+
+func TestTaskRejectsAPriorityWeightOutsideTheInt32Range(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("requires 64-bit int to hold a weight outside the int32 range")
+	}
+	// int64, not int, so the file still compiles where int is 32 bits.
+	for name, weight := range map[string]int64{
+		"above": math.MaxInt32 + 1,
+		"below": math.MinInt32 - 1,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.PanicsWithValue(t,
+				fmt.Sprintf(`airflow.DagRef.Task: task "ping" of Dag "etl": `+
+					"airflow.TaskSpec.PriorityWeight is %d; Airflow takes a priority weight "+
+					"only from -2147483648 to 2147483647", weight),
+				func() { Dag("etl").Task(ping, TaskSpec{PriorityWeight: ptr(int(weight))}) },
+			)
+		})
+	}
+}
+
+func TestTaskAcceptsAPriorityWeightAtTheInt32Bounds(t *testing.T) {
+	dag := Dag("etl")
+	assert.NotPanics(t, func() {
+		dag.Task(ping, TaskSpec{TaskID: "max", PriorityWeight: ptr(math.MaxInt32)})
+		dag.Task(ping, TaskSpec{TaskID: "min", PriorityWeight: ptr(math.MinInt32)})
+	})
 }
 
 func TestSerializeWritesTimesAndDurationsToTheMicrosecond(t *testing.T) {
@@ -926,6 +958,7 @@ func TestSerializeWritesATriggerDagRunAsATriggerDagRunOperator(t *testing.T) {
 		"task_id": "trigger",
 		"task_type": "TriggerDagRunOperator",
 		"is_stub": true,
+		"_needs_expansion": false,
 		"_task_module": "airflow.providers.standard.operators.trigger_dagrun",
 		"ui_color": "#ffefeb",
 		"template_fields": [
@@ -1013,7 +1046,7 @@ func TestSerializeWritesOnlyTheTriggerDagRunOptionsThatAreSet(t *testing.T) {
 		"skip_when_already_exists": false
 	}`, withoutKeys(serializedTask(t, got, "trigger"),
 		"task_id", "task_type", "_task_module", "ui_color", "template_fields",
-		"template_fields_renderers", "_operator_extra_links", "is_stub",
+		"template_fields_renderers", "_operator_extra_links", "is_stub", "_needs_expansion",
 	))
 	// An empty FailedStates means that no Dag run state fails the task.
 	assertJSON(t, `[]`, serializedTask(t, got, "trigger_never_fails")["failed_states"])

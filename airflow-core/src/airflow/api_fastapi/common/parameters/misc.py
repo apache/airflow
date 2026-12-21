@@ -29,8 +29,10 @@ from sqlalchemy import func, select as sql_select
 from airflow.api_fastapi.common.parameters.base import BaseParam
 from airflow.api_fastapi.common.parameters.filter import FilterOptionEnum, FilterParam, filter_param_factory
 from airflow.api_fastapi.common.parameters.search import (
+    _FolderPrefixFilter,
     _PrefixSearchParam,
     _SearchParam,
+    folder_prefix_filter_factory,
     prefix_search_param_factory,
     search_param_factory,
 )
@@ -88,30 +90,17 @@ class _IsAliveFilter(BaseParam[bool]):
         if self.value is None and self.skip_none:
             return select
 
-        from datetime import timedelta
+        from sqlalchemy import case
 
-        from sqlalchemy import and_, case, or_
+        from airflow.jobs.job import EXECUTOR_JOB_TYPE, Job
 
-        from airflow._shared.timezones import timezone
-        from airflow.jobs.job import Job, JobState, health_check_threshold
-
-        now = timezone.utcnow()
-        # Only the concrete core job types are persisted here and their thresholds come from config
-        # rather than the per-row heartrate, so the cutoff is a bound timestamp and the predicate stays
-        # portable. Kept in sync with Job._is_alive: alive means RUNNING with a heartbeat newer than the
-        # job type's health-check threshold. The case wraps the result so it is always True/False (never
-        # NULL), keeping the negated is_alive=False query exact.
-        fresh_per_type = or_(
-            *(
-                and_(
-                    Job.job_type == job_type,
-                    Job.latest_heartbeat > now - timedelta(seconds=health_check_threshold(job_type, 0)),
-                )
-                for job_type in ("SchedulerJob", "TriggererJob", "DagProcessorJob")
-            )
-        )
+        # The case wraps the result so it is always True/False (never NULL), keeping the negated
+        # is_alive=False query exact.
         alive = case(
-            (and_(Job.state == JobState.RUNNING, Job.latest_heartbeat.is_not(None), fresh_per_type), True),
+            (
+                Job.is_alive_clause(("SchedulerJob", "TriggererJob", "DagProcessorJob", EXECUTOR_JOB_TYPE)),
+                True,
+            ),
             else_=False,
         )
         return select.where(alive if self.value else ~alive)
@@ -335,6 +324,23 @@ QueryParseImportErrorBundleNameFilter = Annotated[
             str | None,
             filter_name="bundle_name",
             description="Exact bundle name match. Returns only import errors from this specific bundle.",
+        )
+    ),
+]
+
+QueryParseImportErrorFilenameFolderFilter = Annotated[
+    _FolderPrefixFilter,
+    Depends(
+        folder_prefix_filter_factory(
+            ParseImportError.filename,
+            "filename_folder",
+            description=(
+                "Filter import errors by the folder (directory of the bundle-relative ``filename``) "
+                "the file lives in. Matches the given folder and all of its subfolders; files at the "
+                "bundle root never match. The value is literal (no wildcards or ``|``). The same "
+                "folder may exist in several bundles, so combine it with ``bundle_name`` to scope to "
+                "one bundle. Case sensitivity follows the database column collation."
+            ),
         )
     ),
 ]

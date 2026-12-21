@@ -482,15 +482,24 @@ def _render_csv(
         return _RenderResult(text="", estimated_rows=0, content_size_bytes=len(raw_bytes))
     header, rows = reader[0], reader[1:]
     sampled_rows = rows[:sample_rows]
-    payload = ["Header: " + ", ".join(header)]
+    payload = ["Header: " + _join_csv_values(header)]
     if sampled_rows:
         payload.append("Sample rows:")
-        payload += [", ".join(str(value) for value in row) for row in sampled_rows]
+        payload += [_join_csv_values(row) for row in sampled_rows]
     return _RenderResult(
         text=_truncate_text("\n".join(payload)),
         estimated_rows=len(rows),
         content_size_bytes=len(raw_bytes),
     )
+
+
+def _join_csv_values(values: list[str]) -> str:
+    # Quoted the way CSV quotes them, or a value holding a comma or line break reads as several.
+    quoted = [
+        '"' + value.replace('"', '""') + '"' if any(char in value for char in ',"\r\n') else value
+        for value in values
+    ]
+    return ", ".join(quoted)
 
 
 def sample_columnar_file(
@@ -640,7 +649,12 @@ def _read_limited_bytes(handle: io.BufferedIOBase, *, path: ObjectStoragePath, m
 
 
 def _decode_text(data: bytes) -> str:
-    return data.decode("utf-8", errors="replace")
+    # Excel and Windows tools start files with a byte order mark, which json.loads refuses and
+    # which would otherwise be read as part of the first CSV column's name. A UTF-16 mark can't
+    # start a UTF-8 file, so check for it first; utf-8-sig drops the UTF-8 mark when present.
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    return data.decode("utf-8-sig", errors="replace")
 
 
 def _apply_text_budget(*, prepared_files: list[_PreparedFile], max_text_chars: int) -> bool:
