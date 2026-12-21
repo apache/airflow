@@ -268,6 +268,8 @@ internal class SetupTeardownTest {
     val first = job.teardown<Unit>("first", NoopTask::class.java).after(work)
     val second = job.teardown<Unit>("second", NoopTask::class.java).after(first)
     first.after(second)
+    // third is a last task of the group, so finding the group's end walks back into the cycle.
+    job.teardown<Unit>("third", NoopTask::class.java).after(first)
     job.before(dag.task<Unit>("report", NoopTask::class.java))
 
     val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
