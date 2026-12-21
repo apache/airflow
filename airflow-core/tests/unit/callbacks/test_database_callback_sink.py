@@ -105,16 +105,14 @@ def test_send_stores_task_successes_only_for_dag_processors(session, route, expe
     assert [type(callback) for callback in session.scalars(select(Callback))] == expected_classes
 
 
+@conf_vars({("callbacks", "route_dag_processor_callbacks"): "True"})
 @pytest.mark.parametrize("run_exists", [True, False])
 def test_routed_callback_records_its_dag_run_when_stored(dag_maker, session, run_exists):
     """The run is captured in the INSERT, so a later run with the same run_id is never picked."""
     with dag_maker("test_dag", session=session):
         pass
     dag_run = dag_maker.create_dagrun(run_id="test_run" if run_exists else "other_run")
-    with conf_vars({("callbacks", "route_dag_processor_callbacks"): "True"}):
-        sink = get_callback_sink()
-
-    sink.send(REQUEST, session=session)
+    get_callback_sink().send(REQUEST, session=session)
     session.commit()
 
     (callback,) = session.scalars(select(Callback))
