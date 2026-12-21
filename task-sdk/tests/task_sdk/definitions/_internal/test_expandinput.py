@@ -22,10 +22,12 @@ import copy
 import itertools
 import threading
 from collections.abc import Sequence
+from types import SimpleNamespace
 
 import pytest
 from task_sdk.definitions.conftest import make_xcom_arg
 
+from airflow.sdk.definitions._internal import expandinput
 from airflow.sdk.definitions._internal.expandinput import (
     CopiedReadsSource,
     DecoratedExpandInput,
@@ -570,6 +572,15 @@ class TestIndexForEachField:
     def test_zero_length_argument_cannot_be_expanded(self):
         with pytest.raises(RuntimeError, match="cannot expand field mapped to length 0"):
             compute_index_for_each_field(0, {"a": 2, "b": 0})
+
+    def test_expand_computes_positions_once_per_task_instance(self, mocker):
+        compute_positions = mocker.spy(expandinput, "compute_index_for_each_field")
+        expand_input = DictOfListsExpandInput({"x": make_xcom_arg([1, 2]), "a": {"b": 3, "c": 4, "d": 5}})
+
+        expanded, _ = expand_input.resolve({"ti": SimpleNamespace(map_index=4)})
+
+        assert expanded == {"x": 2, "a": ("c", 4)}
+        compute_positions.assert_called_once_with(4, {"x": 2, "a": 3})
 
     @pytest.mark.asyncio
     async def test_expand_and_iterate_pick_the_same_item_for_a_position(self):
