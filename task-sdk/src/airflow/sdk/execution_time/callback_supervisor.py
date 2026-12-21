@@ -621,6 +621,7 @@ class _CallbackIO:
         operation: Callable[[], _T],
         *,
         discard: Callable[[_T], None] | None = None,
+        reporting: bool = False,
     ) -> _T:
         if self.deadline is None and self.heartbeat is None:
             return operation()
@@ -651,9 +652,16 @@ class _CallbackIO:
                 if remaining is not None and remaining <= 0:
                     raise self._expire()
                 if self.heartbeat is not None:
-                    due = self.heartbeat.renew_if_due(
-                        self.client, self.callback_id, execution_deadline=self.deadline
-                    )
+                    try:
+                        due = self.heartbeat.renew_if_due(
+                            self.client, self.callback_id, execution_deadline=self.deadline
+                        )
+                    except Exception:
+                        if not reporting:
+                            raise
+                        # The server can acknowledge the terminal write before its HTTP response arrives.
+                        worker.join()
+                        break
                     remaining = due if remaining is None else min(remaining, due)
                 worker.join(remaining)
             worker.join()  # Join before the supervisor forks a callback subprocess.
@@ -1005,6 +1013,20 @@ def _configure_logging(log_path: str, client: Client) -> tuple[FilteringBoundLog
     return logger, log_file_descriptor
 
 
+def _report_callback_state(
+    client: Client, callback_id: str, state: CallbackTerminalState, output: str | None = None
+) -> bool:
+    try:
+        client.callbacks.finish(UUID(callback_id), state=state, output=output)
+    except Exception:
+        # The executor's event for the workload still records the outcome.
+        log.warning(
+            "Failed to report the callback state", callback_id=callback_id, state=state, exc_info=True
+        )
+        return False
+    return True
+
+
 def supervise_callback(
     *,
     id: str,
@@ -1049,7 +1071,8 @@ def supervise_callback(
     :param execution_timeout: Seconds the callback may run, overriding ``[callbacks] callback_execution_timeout``.
         For a Dag-attribute callback it counts from the token exchange, and covers logging setup and
         reading its context.
-    :return: Exit code of the subprocess (0 = success).
+    :return: Zero when the callback succeeded or the API acknowledged its failure.
+    :raises CallbackAlreadyStartedError: If another delivery of the workload started the callback.
     """
     _make_process_nondumpable()
 
@@ -1083,6 +1106,7 @@ def supervise_callback(
         io.heartbeat = heartbeat
         terminal_state = CallbackTerminalState.FAILED
         terminal_output: str | None = None
+        supervisor_error: Exception | None = None
         process: CallbackSubprocess | None = None
 
         try:
@@ -1145,13 +1169,15 @@ def supervise_callback(
             else:
                 terminal_state = CallbackTerminalState.SUCCESS
         except Exception as e:
+            supervisor_error = e
             terminal_output = f"Callback supervisor error: {type(e).__name__}: {e}"
-            raise
+            log.exception("Callback supervisor failed", callback_id=id)
         finally:
-            try:
-                client.callbacks.finish(callback_id, state=terminal_state, output=terminal_output)
-            except Exception:
-                log.exception("Failed to report final callback state", workload_id=id)
+            # Renews the heartbeat while reporting, so a slow API server can't have the scheduler fail
+            # a callback that finished.
+            reported = _CallbackIO(client, callback_id, heartbeat, None).call(
+                partial(_report_callback_state, client, id, terminal_state, terminal_output), reporting=True
+            )
             # Reported first: no heartbeat is sent meanwhile, so a slow upload could otherwise
             # outlast the heartbeat timeout or report window and have the scheduler fail a
             # callback that succeeded.
@@ -1161,6 +1187,8 @@ def supervise_callback(
             if log_path and log_file_descriptor:
                 log_file_descriptor.close()
 
-    if terminal_state != CallbackTerminalState.SUCCESS:
-        raise RuntimeError(terminal_output)
-    return exit_code
+    # Executors such as ECS and Batch retry a nonzero exit as a launch failure. Once the API
+    # acknowledges the outcome, the executor's workload is complete even if the callback failed.
+    if terminal_state == CallbackTerminalState.FAILED and not reported:
+        raise supervisor_error or RuntimeError(terminal_output)
+    return 0

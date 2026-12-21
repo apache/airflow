@@ -104,7 +104,7 @@ from airflow.sdk.api.datamodels._generated import (
     XComSequenceSliceResponse,
 )
 from airflow.sdk.configuration import conf
-from airflow.sdk.exceptions import ErrorType, TaskAlreadyRunningError
+from airflow.sdk.exceptions import CallbackAlreadyStartedError, ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time.comms import (
     AssetsByAliasResult,
     CreateHITLDetailPayload,
@@ -1332,6 +1332,8 @@ class CallbackOperations:
         retrying for longer while it is down.
 
         :return: The worker heartbeat timeout in seconds if the server enabled heartbeats, else ``None``.
+        :raises CallbackAlreadyStartedError: If another delivery started the callback and the scheduler
+            settles it if that worker is lost, or the callback can no longer start.
         """
         body = CallbackRunPayload(hostname=get_hostname(), pid=os.getpid(), attempt_id=uuid.uuid4())
         reached_server = False
@@ -1361,13 +1363,28 @@ class CallbackOperations:
                 timeout=httpx2.Timeout(API_TIMEOUT, read=API_CALLBACK_RUN_READ_TIMEOUT),
             )
         except httpx2.HTTPStatusError as e:
-            if e.response.status_code == HTTPStatus.CONFLICT and reached_server:
-                log.error(
-                    "Callback token already used, possibly by an earlier attempt of this exchange",
-                    callback_id=callback_id,
-                    attempts=retrying.statistics["attempt_number"],
+            if e.response.status_code != HTTPStatus.CONFLICT:
+                raise
+            detail = getattr(e, "detail", None)
+            # Nothing else settles a callback whose running worker is unmonitored, or one an older
+            # server refused, so the executor's failure event must still reach the scheduler.
+            if not isinstance(detail, dict) or (
+                detail.get("reason") == "invalid_state"
+                and (
+                    detail.get("previous_state") is None
+                    or (detail["previous_state"] == "running" and not detail.get("worker_is_monitored"))
                 )
-            raise
+            ):
+                if reached_server:
+                    log.error(
+                        "Callback token already used, possibly by an earlier attempt of this exchange",
+                        callback_id=callback_id,
+                        attempts=retrying.statistics["attempt_number"],
+                    )
+                raise
+            raise CallbackAlreadyStartedError(
+                f"Callback {callback_id} already started, or can no longer start"
+            ) from e
         timeout = response.headers.get("Airflow-Callback-Heartbeat-Timeout")
         return int(timeout) if timeout is not None else None
 
