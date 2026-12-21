@@ -32,31 +32,24 @@ fields:
   cik: {datatype: String, count: "1", pattern: '^\d{10}$'}
   form_type: {datatype: String, count: "1", allowed: ["10-K"]}
   fiscal_period_end: {datatype: Date, count: "1"}
-  # The month and day the company's fiscal year ends, such as "0927", from EDGAR.
-  fiscal_year_end: {datatype: String, count: "1", pattern: '^\d{4}$'}
-  # The year the fiscal period ends, plus one when it ends after the fiscal-year-end month; an end
-  # in a month's first week counts as the month before, for 52/53-week years. A 10-K and its 10-Qs
-  # get the same fiscal year this way.
-  fiscal_year:
-    datatype: Integer
-    count: "1"
-    from: fiscal_period_end
-    part: fiscal_year
-    year_end: fiscal_year_end
+  # The year the fiscal period ends in, which sec_edgar.py works out from fiscal_period_end. The
+  # LlamaIndex analysis Dag searches one fiscal year's filing by it.
+  fiscal_year: {datatype: Integer, count: "1"}
   accession_number: {datatype: String, count: "1", pattern: '^\d{10}-\d{2}-\d{6}$'}
   # The examples search one company's filings by ticker, so a filing without one is held back.
   ticker:
     datatype: String
     count: "1"
     if_missing: hold_back
-    param: true
-    description: Ticker symbols, comma-separated
+    description: Ticker symbol
 
-# The fields that identify a filing. Every chunk of a filing carries its document_id, so indexing
-# the filing again replaces its chunks, and the next year's filing gets an ID of its own.
+# The fields that identify a filing. Its document_id is the domain and document type, then these
+# fields' values, such as "US Financials/10-K/0000320193/10-K/2025-09-27". Every chunk of a filing
+# carries it, so indexing the filing again replaces its chunks, and the next year's filing gets an
+# ID of its own.
 primary_key: [cik, form_type, fiscal_period_end]
+# The SEC's own number for a filing identifies it too.
 unique_keys: [[accession_number]]
-document_id: "{cik}/{form_type}/{fiscal_period_end}"
 
 # The items the examples embed, from the SEC's Form 10-K. A filer may title an item another way, as
 # ServiceNow titles Item 8; other_titles lists those. A filing without one of the four required

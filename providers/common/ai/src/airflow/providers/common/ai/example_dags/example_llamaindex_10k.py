@@ -332,7 +332,7 @@ def example_llamaindex_10k_index():
             if not documents:
                 continue
             # One document per item of a filing that passes, each carrying the filing's
-            # document_id and fiscal_year, which the spec builds from its fields.
+            # document_id, which the spec builds from its primary key.
             check = SPEC.check(documents, by_section=True)
             ticker = documents[0]["metadata"].get("ticker")
             for filing in check.held_back:
@@ -354,6 +354,18 @@ def example_llamaindex_10k_index():
         vector_store=filings_store,
         chunk_size=512,
         chunk_overlap=50,
+        # The operator's own exclusions, and the keys the spec check adds to say which rules
+        # checked a filing: embedded, a new spec version would change every vector.
+        excluded_metadata_keys=[
+            "content_sha256",
+            "file_size",
+            "has_text",
+            "document_id",
+            "spec_domain",
+            "spec_document_type",
+            "spec_version",
+            "language",
+        ],
     ).expand_kwargs(check_filings(load_filings.output))
     # [END 10k_index_dtm]
 

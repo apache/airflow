@@ -41,7 +41,10 @@ from airflow.providers.common.ai.document_spec import DocumentSpec
 from airflow.providers.common.ai.example_dags import filings_10k, sec_edgar
 from airflow.providers.common.ai.example_dags.sec_edgar import FORM_10K, EdgarSource
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
-from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
+from airflow.providers.common.ai.operators.llamaindex_embedding import (
+    _DEFAULT_EXCLUDED_METADATA_KEYS,
+    LlamaIndexEmbeddingOperator,
+)
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 from airflow.providers.common.compat.sdk import AirflowFailException, ObjectStoragePath
 
@@ -178,11 +181,12 @@ def test_a_filing_is_saved_once_under_its_cik_and_accession_number(example, tmp_
                 "cik": "0000320193",
                 "ticker": "AAPL",
                 "company": "Apple Inc.",
-                "fiscal_year_end": "0927",
                 "form_type": "10-K",
                 "fiscal_period_end": "2025-09-27",
                 "filing_date": "2025-10-31",
                 "accession_number": "0000320193-25-000079",
+                # From the filing's own fiscal period end.
+                "fiscal_year": 2025,
             },
         }
     )
@@ -213,21 +217,20 @@ def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(exam
         "cik": "0000320193",
         "ticker": "AAPL",
         "company": "Apple Inc.",
-        "fiscal_year_end": "0927",
         "form_type": "10-K",
         "fiscal_period_end": "2025-09-27",
         "filing_date": "2025-10-31",
         "accession_number": "0000320193-25-000079",
+        "fiscal_year": 2025,
         # From the spec.
-        "domain": "US Financials",
-        "document_type": "10-K",
+        "spec_domain": "US Financials",
+        "spec_document_type": "10-K",
         "spec_version": "0.3",
         "language": "en",
-        "fiscal_year": 2025,
-        "document_id": "0000320193/10-K/2025-09-27",
+        "document_id": "US Financials/10-K/0000320193/10-K/2025-09-27",
     }
     assert check.passed == [
-        {"text": _as_text(item), "metadata": {**metadata, "section": section.heading()}}
+        {"text": _as_text(item), "metadata": {**metadata, "section": section.heading(SPEC.section_headings)}}
         for item, section in zip(ITEMS, ITEM_SECTIONS, strict=True)
     ]
 
@@ -284,15 +287,50 @@ def test_a_10kt_is_not_a_10k(example, tmp_path):
     submissions = copy.deepcopy(SUBMISSIONS)
     submissions["filings"]["recent"]["form"][2] = "10-KT"
     example._edgar_get_json.return_value = submissions
-    annual_reports = EdgarSource(forms=["10-KT"], metadata=FORM_10K.metadata)
+    annual_reports = EdgarSource(
+        forms=["10-KT"], metadata=FORM_10K.metadata, fiscal_year_from=FORM_10K.fiscal_year_from
+    )
 
     latest_10k = SPEC.check(_load(example, tmp_path / "10-K", _filing_html()))
     the_10kt = SPEC.check(_load(example, tmp_path / "10-KT", _filing_html(), annual_reports))
 
-    assert [result.document_id for result in latest_10k.results] == ["0000320193/10-K/2024-09-28"]
+    assert [result.document_id for result in latest_10k.results] == [
+        "US Financials/10-K/0000320193/10-K/2024-09-28"
+    ]
     assert [problem.message for problem in the_10kt.held_back[0].problems] == [
         "form_type='10-KT' is not one of ['10-K']"
     ]
+
+
+@pytest.mark.parametrize(
+    ("period_end", "fiscal_year"),
+    [
+        pytest.param("2025-09-27", 2025, id="apple"),
+        pytest.param("2025-11-02", 2025, id="broadcom-52-53-week-year-into-november"),
+        pytest.param("2025-12-31", 2025, id="calendar-year"),
+        pytest.param("2026-01-03", 2025, id="52-53-week-year-into-january"),
+        pytest.param("2026-01-25", 2026, id="nvidia-year-ending-in-january"),
+        pytest.param("2026-01-31", 2026, id="salesforce-year-ending-in-january"),
+        pytest.param("", None, id="no-period-end"),
+        pytest.param(None, None, id="missing"),
+    ],
+)
+def test_a_10ks_fiscal_year_is_the_year_its_period_ends_in(period_end, fiscal_year):
+    assert sec_edgar.fiscal_year(period_end) == fiscal_year
+
+
+@pytest.mark.parametrize("year_end", ["0630", None], ids=["moved-to-june", "not-on-edgar"])
+def test_the_fiscal_year_comes_from_each_filings_own_period_end(example, tmp_path, year_end):
+    # EDGAR's fiscalYearEnd is the company's year end today, not when an older filing was made, and
+    # some companies have none; the filing's own period end gives its year either way.
+    submissions = copy.deepcopy(SUBMISSIONS)
+    submissions["fiscalYearEnd"] = year_end
+    example._edgar_get_json.return_value = submissions
+
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>"):
+        filings = example.download_recent_filings("AAPL", str(tmp_path), FORM_10K, USER_AGENT, count=2)
+
+    assert [filing["metadata_fields"]["fiscal_year"] for filing in filings] == [2025, 2024]
 
 
 def test_another_source_and_spec_fetch_and_check_other_forms(example, tmp_path):
@@ -326,10 +364,9 @@ def test_another_source_and_spec_fetch_and_check_other_forms(example, tmp_path):
                 "cik": "0000320193",
                 "ticker": "AAPL",
                 "company": "Apple Inc.",
-                "fiscal_year_end": "0927",
                 "form_type": "10-Q",
                 "period_end": "2025-12-27",
-                "document_type": "10-Q",
+                "spec_document_type": "10-Q",
                 "spec_version": "0.1",
                 "section": "Item 1A. Risk Factors",
             },
@@ -556,9 +593,9 @@ def test_each_of_a_companys_filings_is_indexed_under_its_own_id_and_year(example
         {(doc["metadata"]["document_id"], doc["metadata"]["fiscal_year"]) for doc in kwargs["documents"]}
         for kwargs in result
     ] == [
-        {("0000320193/10-K/2025-09-27", 2025)},
-        {("0000320193/10-K/2024-09-28", 2024)},
-        {("0000320193/10-K/2023-09-30", 2023)},
+        {("US Financials/10-K/0000320193/10-K/2025-09-27", 2025)},
+        {("US Financials/10-K/0000320193/10-K/2024-09-28", 2024)},
+        {("US Financials/10-K/0000320193/10-K/2023-09-30", 2023)},
     ]
 
 
@@ -624,7 +661,7 @@ def test_check_filings_leaves_out_skipped_and_held_back_filings(name, example, t
 
     assert len(result) == 1
     assert [doc["metadata"]["section"] for doc in result[0]["documents"]] == [
-        section.heading() for section in ITEM_SECTIONS
+        section.heading(SPEC.section_headings) for section in ITEM_SECTIONS
     ]
     ti.xcom_push.assert_called_once_with(
         key="held_back",
@@ -665,7 +702,7 @@ def test_each_item_of_a_filing_carries_the_filings_id_and_fiscal_year(example, t
     assert list(kwargs) == ["documents"]
     assert [
         (doc["metadata"]["document_id"], doc["metadata"]["fiscal_year"]) for doc in kwargs["documents"]
-    ] == [("0000320193/10-K/2025-09-27", 2025)] * len(ITEM_SECTIONS)
+    ] == [("US Financials/10-K/0000320193/10-K/2025-09-27", 2025)] * len(ITEM_SECTIONS)
 
 
 def test_indexing_a_filing_again_replaces_its_chunks(example, tmp_path):
@@ -686,10 +723,22 @@ def test_indexing_a_filing_again_replaces_its_chunks(example, tmp_path):
     assert len(second) == len(first)
     assert set(second).isdisjoint(first)
     # Each chunk sits under the filing's ID, and keeps the item it came from.
-    assert {row["metadata"]["ref_doc_id"] for row in store.rows} == {"0000320193/10-K/2025-09-27"}
-    assert {row["metadata"]["section"] for row in store.rows} == {
-        section.heading() for section in ITEM_SECTIONS
+    assert {row["metadata"]["ref_doc_id"] for row in store.rows} == {
+        "US Financials/10-K/0000320193/10-K/2025-09-27"
     }
+    assert {row["metadata"]["section"] for row in store.rows} == {
+        section.heading(SPEC.section_headings) for section in ITEM_SECTIONS
+    }
+
+
+def test_the_specs_keys_stay_out_of_the_embedded_text():
+    # They say which rules checked a filing; embedded, a new spec version would change every vector.
+    _, dag = _index_dag(EXAMPLES[0])
+
+    excluded = dag.get_task("build_index").partial_kwargs["excluded_metadata_keys"]
+
+    assert set(_DEFAULT_EXCLUDED_METADATA_KEYS) <= set(excluded)
+    assert {"spec_domain", "spec_document_type", "spec_version", "language"} <= set(excluded)
 
 
 def test_both_dags_use_the_filings_store():
@@ -742,7 +791,7 @@ def test_a_sub_question_about_one_year_finds_only_that_years_filing(example, tmp
     fiscal_2024 = copy.deepcopy(fiscal_2025)
     for document in fiscal_2024["documents"]:
         document["metadata"].update(fiscal_period_end="2024-09-28", fiscal_year=2024)
-        document["metadata"]["document_id"] = "0000320193/10-K/2024-09-28"
+        document["metadata"]["document_id"] = "US Financials/10-K/0000320193/10-K/2024-09-28"
     store = MemoryVectorStore()
     for kwargs in (fiscal_2024, fiscal_2025):
         LlamaIndexEmbeddingOperator(
@@ -765,7 +814,9 @@ def test_a_sub_question_about_one_year_finds_only_that_years_filing(example, tmp
     ).execute(context={})
 
     assert result["chunks"]
-    assert {chunk["metadata"]["document_id"] for chunk in result["chunks"]} == {"0000320193/10-K/2024-09-28"}
+    assert {chunk["metadata"]["document_id"] for chunk in result["chunks"]} == {
+        "US Financials/10-K/0000320193/10-K/2024-09-28"
+    }
 
 
 def _chunk(text: str, ticker: str, section: str) -> dict:
