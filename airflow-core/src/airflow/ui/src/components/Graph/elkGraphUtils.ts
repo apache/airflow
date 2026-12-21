@@ -111,8 +111,11 @@ export const getNodeHeaderWidth = (node: NodeResponse, font: string): number => 
 // Edge helpers
 // ---------------------------------------------------------------------------
 
+// The length prefix keeps the endpoints unambiguous even if an id contains the separator.
+const getEdgeId = (edge: EdgeResponse) => `${edge.source_id.length}:${edge.source_id}:${edge.target_id}`;
+
 const formatElkEdge = (edge: EdgeResponse, font: string, node?: NodeResponse): FormattedEdge => ({
-  id: `${edge.source_id}-${edge.target_id}`,
+  id: getEdgeId(edge),
   isSetupTeardown: edge.is_setup_teardown === null ? undefined : edge.is_setup_teardown,
   labels:
     edge.label === undefined || edge.label === null
@@ -281,7 +284,7 @@ const rewriteGroupEdges = ({
       };
     })
     .filter((edge) => {
-      const key = `${edge.source_id}-${edge.target_id}`;
+      const key = getEdgeId(edge);
 
       if (seen.has(key)) {
         return false;
@@ -396,7 +399,7 @@ export const generateElkGraph = ({
       };
     }
 
-    if (!isOpen && node.children !== undefined) {
+    if (!isOpen && childIds.length > 0) {
       // Use a Set for O(1) membership checks — childIds.includes() would be
       // O(n) per edge, turning the filter/map into O(n × E) for large groups.
       filteredEdges = rewriteGroupEdges({
