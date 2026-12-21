@@ -5108,6 +5108,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         """Query db for executor callbacks that are stuck in queued."""
         return session.scalars(
             select(ExecutorCallback).where(
+                ExecutorCallback.type == CallbackType.EXECUTOR,
                 ExecutorCallback.state == CallbackState.QUEUED,
                 ExecutorCallback.queued_at
                 < (timezone.utcnow() - timedelta(seconds=self._task_queued_timeout)),

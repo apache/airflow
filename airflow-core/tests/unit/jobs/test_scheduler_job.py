@@ -1441,6 +1441,23 @@ class TestSchedulerJob:
 
         assert list(job_runner._get_callbacks_stuck_in_queued(session)) == [stuck]
 
+    @pytest.mark.backend("sqlite")
+    def test_get_callbacks_stuck_in_queued_uses_callback_type_index(self, session):
+        scheduler_job = Job()
+        scheduler_job.id = 42
+        job_runner = SchedulerJobRunner(job=scheduler_job, num_runs=0)
+
+        with capture_orm_selects("callback") as statements:
+            list(job_runner._get_callbacks_stuck_in_queued(session))
+        plan = [
+            row[-1]
+            for statement in statements
+            for row in session.execute(text(f"EXPLAIN QUERY PLAN {statement}"))
+        ]
+
+        assert statements
+        assert any("idx_callback_type_state_fetch_method" in row for row in plan), plan
+
     @pytest.mark.parametrize(
         ("db_state", "revoke_side_effect", "expected_state", "expected_output", "expect_revoke"),
         [
