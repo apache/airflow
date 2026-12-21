@@ -2266,12 +2266,17 @@ class TriggerRunner:
                 reader_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await reader_task
-            # Safety net: cancel any shared-stream poll tasks whose group
-            # survived per-trigger cleanup. The normal eviction path is
-            # ``SharedStreamManager.unsubscribe`` in ``run_trigger``'s
-            # finally; this call only matters when that path was bypassed
-            # (e.g. the unsubscribe coroutine raised and was swallowed).
+            # Don't yield between cancellation and stop_all(): it detaches every group
+            # before its first await, so the last subscriber's unsubscribe() won't
+            # wait for producer.aclose() before reaching trigger.cleanup().
+            tasks = [details["task"] for details in self.triggers.values()]
+            for task in tasks:
+                if not task.cancelling():
+                    task.cancel()
             await self._shared_streams.stop_all()
+            # asyncio.run() would cancel unfinished cleanups again on loop teardown.
+            if tasks:
+                await asyncio.wait(tasks)
         # Wait for supporting tasks to complete
         await watchdog
 

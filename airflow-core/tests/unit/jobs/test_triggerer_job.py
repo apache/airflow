@@ -7468,6 +7468,106 @@ async def test_run_trigger_sets_current_trigger_ti_only_for_task_instance_trigge
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("close", ["blocked", "normal", "error"])
+async def test_shutdown_cleans_up_triggers_independently_of_producer_close(mocker, close):
+    runner = TriggerRunner()
+    mocker.patch.object(runner, "init_comms", autospec=True)
+    mocker.patch.object(runner, "sync_state_to_supervisor", autospec=True)
+    runner.comms_decoder = mocker.Mock(spec=TriggerCommsDecoder)
+    runner.comms_decoder._reader_task = asyncio.create_task(asyncio.Event().wait())
+    subscribed = asyncio.Barrier(3)
+    closing = asyncio.Event()
+    release = asyncio.Event()
+    advanced = []
+
+    class Producer(SharedStreamProducer):
+        async def open_stream(self):
+            await subscribed.wait()
+            yield {"value": 1}, "receipt"
+            await asyncio.Event().wait()
+
+        async def advance(self, batch):
+            advanced.extend(batch)
+
+        async def aclose(self):
+            closing.set()
+            if close == "blocked":
+                await release.wait()
+            elif close == "error":
+                raise RuntimeError("producer close failed")
+
+    class Watcher(BaseEventTrigger):
+        def __init__(self, key):
+            super().__init__()
+            self.key = key
+            self.ready = asyncio.Event()
+            self.cleaned = asyncio.Event()
+
+        def serialize(self):
+            return "watcher", {"key": self.key}
+
+        def shared_stream_key(self):
+            return self.key
+
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return Producer()
+
+        async def filter_shared_stream(self, shared_stream):
+            await subscribed.wait()
+            async for raw in shared_stream:
+                yield TriggerEvent(raw)
+                self.ready.set()
+
+        async def run(self):
+            self.ready.set()
+            await asyncio.Event().wait()
+            yield TriggerEvent({})
+
+        async def cleanup(self):
+            if self.key is None and close == "normal":
+                await closing.wait()
+            self.cleaned.set()
+            if self.key is None and close == "error":
+                raise RuntimeError("trigger cleanup failed")
+
+    watchers = [Watcher("shared"), Watcher("shared"), Watcher(None)]
+    for trigger_id, watcher in enumerate(watchers):
+        runner.triggers[trigger_id] = {
+            "task": asyncio.create_task(runner.run_trigger(trigger_id, watcher)),
+            "is_watcher": True,
+            "name": str(trigger_id),
+            "events": 0,
+        }
+    tasks = [details["task"] for details in runner.triggers.values()]
+    run = asyncio.create_task(runner.arun())
+    try:
+        await asyncio.wait_for(asyncio.gather(*(w.ready.wait() for w in watchers)), timeout=10)
+        if close == "normal":
+            # A previously delivered cancellation must not interrupt cleanup a second time.
+            tasks[-1].cancel()
+        runner._handle_signal(signal.SIGTERM, None)
+        await asyncio.wait_for(closing.wait(), timeout=10)
+        if close == "blocked":
+            await asyncio.wait(tasks, timeout=5)
+            assert [w.cleaned.is_set() for w in watchers] == [True, True, True]
+            assert not run.done()
+            release.set()
+        await asyncio.wait_for(run, timeout=10)
+        assert all(task.cancelled() for task in tasks)
+        assert all(w.cleaned.is_set() for w in watchers)
+        assert len(runner.events) == 2
+        assert all(entry.persist_seq is not None for entry in runner.events)
+        assert not advanced
+    finally:
+        release.set()
+        runner._handle_signal(signal.SIGTERM, None)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(run, *tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_shared_stream_group_tasks_do_not_inherit_the_subscribing_trigger_ti():
     ti = _make_ti_dto(map_index=3)
     seen: dict[str, TaskInstanceDTO | None] = {}
