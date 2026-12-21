@@ -132,6 +132,8 @@ def pool_import_helper(filepath):
         pools_json = json.loads(data)
     except JSONDecodeError as e:
         raise SystemExit(f"Invalid json file: {e}")
+    if not isinstance(pools_json, dict):
+        raise SystemExit("Expected a JSON object mapping pool names to configurations.")
     pools = []
     failed = []
     for k, v in pools_json.items():
