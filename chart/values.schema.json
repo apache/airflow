@@ -5108,6 +5108,212 @@
                 }
             }
         },
+        "createPoolsJob": {
+            "description": "Airflow job to create or update pools.",
+            "type": "object",
+            "x-docsSection": "Jobs",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "description": "Whether the create pools job should be created.",
+                    "type": "boolean",
+                    "default": false
+                },
+                "pools": {
+                    "description": "Pools to create or update. Pools not listed here are left unchanged.",
+                    "type": "object",
+                    "default": {},
+                    "propertyNames": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "pattern": "\\S"
+                    },
+                    "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                            "slots",
+                            "description"
+                        ],
+                        "properties": {
+                            "slots": {
+                                "description": "Number of pool slots. Use -1 for unlimited slots.",
+                                "type": "integer",
+                                "minimum": -1
+                            },
+                            "description": {
+                                "description": "Pool description.",
+                                "type": [
+                                    "null",
+                                    "string"
+                                ]
+                            },
+                            "include_deferred": {
+                                "description": "Whether deferred tasks use pool slots.",
+                                "type": "boolean",
+                                "default": false
+                            }
+                        }
+                    }
+                },
+                "ttlSecondsAfterFinished": {
+                    "description": "Limit the lifetime of the job object after it finished execution.",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "default": 300
+                },
+                "annotations": {
+                    "description": "Annotations to add to the create pools job pod (templated).",
+                    "type": "object",
+                    "default": {},
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "jobAnnotations": {
+                    "description": "Annotations to add to the create pools job.",
+                    "type": "object",
+                    "default": {},
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "restartPolicy": {
+                    "description": "Restart policy for the create pools job.",
+                    "type": "string",
+                    "enum": [
+                        "OnFailure",
+                        "Never"
+                    ],
+                    "default": "OnFailure"
+                },
+                "labels": {
+                    "description": "Labels to add to the create pools job objects and pods.",
+                    "type": "object",
+                    "default": {},
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "securityContexts": {
+                    "description": "Security context definition for the create pools job. If not set, the global security contexts are used.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "pod": {
+                            "description": "Pod security context definition for the create pools job.",
+                            "type": "object",
+                            "$ref": "#/definitions/io.k8s.api.core.v1.PodSecurityContext",
+                            "default": {}
+                        },
+                        "container": {
+                            "description": "Container security context definition for the create pools job.",
+                            "type": "object",
+                            "$ref": "#/definitions/io.k8s.api.core.v1.SecurityContext",
+                            "default": {}
+                        }
+                    }
+                },
+                "serviceAccount": {
+                    "description": "Create pools job ServiceAccount.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "automountServiceAccountToken": {
+                            "description": "Specifies if ServiceAccount API credentials should be mounted onto pods.",
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "create": {
+                            "description": "Specifies whether a ServiceAccount should be created.",
+                            "type": "boolean",
+                            "default": true
+                        },
+                        "name": {
+                            "description": "ServiceAccount name. If unset and create is true, a name is generated.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "annotations": {
+                            "description": "Annotations to add to the create pools job ServiceAccount.",
+                            "type": "object",
+                            "default": {},
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "nodeSelector": {
+                    "description": "Select certain nodes for the create pools job pod.",
+                    "type": "object",
+                    "default": {},
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "affinity": {
+                    "description": "Specify scheduling constraints for the create pools job pod.",
+                    "type": "object",
+                    "default": {},
+                    "$ref": "#/definitions/io.k8s.api.core.v1.Affinity"
+                },
+                "tolerations": {
+                    "description": "Specify tolerations for the create pools job pod.",
+                    "type": "array",
+                    "default": [],
+                    "items": {
+                        "$ref": "#/definitions/io.k8s.api.core.v1.Toleration"
+                    }
+                },
+                "topologySpreadConstraints": {
+                    "description": "Specify topology spread constraints for the create pools job pod.",
+                    "type": "array",
+                    "default": [],
+                    "items": {
+                        "$ref": "#/definitions/io.k8s.api.core.v1.TopologySpreadConstraint"
+                    }
+                },
+                "priorityClassName": {
+                    "description": "Specify priority for the create pools job pod.",
+                    "type": [
+                        "null",
+                        "string"
+                    ],
+                    "default": null
+                },
+                "useHelmHooks": {
+                    "description": "Specify whether to use the default Helm hook annotations.",
+                    "type": "boolean",
+                    "default": true
+                },
+                "applyCustomEnv": {
+                    "description": "Specify whether additional configured environment variables are applied to this job.",
+                    "type": "boolean",
+                    "default": true
+                },
+                "env": {
+                    "description": "Add environment variables to the create pools job pod.",
+                    "type": "array",
+                    "default": [],
+                    "items": {
+                        "$ref": "#/definitions/io.k8s.api.core.v1.EnvVar"
+                    }
+                },
+                "resources": {
+                    "description": "Resources for the create pools job pod.",
+                    "type": "object",
+                    "$ref": "#/definitions/io.k8s.api.core.v1.ResourceRequirements",
+                    "default": {}
+                }
+            }
+        },
         "createUserJob": {
             "description": "Airflow job to create a user settings.",
             "type": "object",
