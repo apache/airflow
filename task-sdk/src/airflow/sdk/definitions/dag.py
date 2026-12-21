@@ -925,7 +925,8 @@ class DAG:
         result = cls.__new__(cls)
         memo[id(self)] = result
         for k, v in self.__dict__.items():
-            if k not in ("user_defined_macros", "user_defined_filters", "_log"):
+            # A partial subset rebuilds its group tree, so its group index must be rebuilt too.
+            if k not in ("user_defined_macros", "user_defined_filters", "_log", "task_group_dict"):
                 object.__setattr__(result, k, copy.deepcopy(v, memo))
 
         result.user_defined_macros = self.user_defined_macros
