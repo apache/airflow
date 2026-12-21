@@ -255,7 +255,7 @@ def send_mime_email(
             try:
                 extra = airflow_conn.extra_dejson or {}
             except (TypeError, ValueError):
-                log.warning("Ignoring unparseable extra for SMTP connection %s", conn_id)
+                log.warning("Ignoring unparsable extra for SMTP connection %s", conn_id)
                 extra = {}
             if isinstance(extra, dict):
                 disable_tls = _extra_bool(extra, "disable_tls")
@@ -308,7 +308,8 @@ def get_email_address_list(addresses: str | Iterable[str]) -> list[str]:
 
 
 def _extra_bool(extra: dict[str, Any], key: str) -> bool | None:
-    """Return a boolean connection extra, or None when the connection does not set it.
+    """
+    Return a boolean connection extra, or None when the connection does not set it.
 
     Extras saved from the connection form are JSON booleans, but a connection
     created from a URI or the CLI can carry them as strings (``"true"`` /

@@ -304,9 +304,11 @@ class TestEmailerSmtp:
         mock_smtp.return_value.sendmail.assert_called_once_with("from", "to", msg.as_string())
         assert mock_smtp.return_value.quit.called
 
-    @mock.patch("smtplib.SMTP_SSL")
-    @mock.patch("smtplib.SMTP")
-    def test_send_mime_connection_settings_take_precedence_over_config(self, mock_smtp, mock_smtp_ssl):
+    @mock.patch("smtplib.SMTP_SSL", autospec=True)
+    @mock.patch("smtplib.SMTP", autospec=True)
+    def test_send_mime_connection_settings_take_precedence_over_config(
+        self, mock_smtp, mock_smtp_ssl, monkeypatch
+    ):
         conn = SimpleNamespace(
             login="test-user",
             password="test-p@$$word",
@@ -314,17 +316,15 @@ class TestEmailerSmtp:
             port=2525,
             extra_dejson={"disable_tls": True, "disable_ssl": True, "timeout": 7, "retry_limit": 2},
         )
-        with (
-            mock.patch.object(emailer.BaseHook, "get_connection", return_value=conn),
-            conf_vars(
-                {
-                    ("smtp", "smtp_host"): "config.example.com",
-                    ("smtp", "smtp_port"): "465",
-                    ("smtp", "smtp_starttls"): "True",
-                    ("smtp", "smtp_ssl"): "True",
-                    ("smtp", "smtp_timeout"): "30",
-                }
-            ),
+        monkeypatch.setattr(emailer.BaseHook, "get_connection", classmethod(lambda cls, conn_id: conn))
+        with conf_vars(
+            {
+                ("smtp", "smtp_host"): "config.example.com",
+                ("smtp", "smtp_port"): "465",
+                ("smtp", "smtp_starttls"): "True",
+                ("smtp", "smtp_ssl"): "True",
+                ("smtp", "smtp_timeout"): "30",
+            }
         ):
             emailer.send_mime_email("from", "to", MIMEMultipart(), dryrun=False, conn_id="smtp_test_conn")
         mock_smtp.assert_called_once_with(host="smtp.example.com", port=2525, timeout=7)
@@ -332,9 +332,11 @@ class TestEmailerSmtp:
         assert not mock_smtp.return_value.starttls.called
         mock_smtp.return_value.login.assert_called_once_with("test-user", "test-p@$$word")
 
-    @mock.patch("smtplib.SMTP_SSL")
-    @mock.patch("smtplib.SMTP")
-    def test_send_mime_connection_string_disable_ssl_false_uses_ssl(self, mock_smtp, mock_smtp_ssl):
+    @mock.patch("smtplib.SMTP_SSL", autospec=True)
+    @mock.patch("smtplib.SMTP", autospec=True)
+    def test_send_mime_connection_string_disable_ssl_false_uses_ssl(
+        self, mock_smtp, mock_smtp_ssl, monkeypatch
+    ):
         # Connections created from a URI or the CLI can carry extras as strings.
         conn = SimpleNamespace(
             login="test-user",
@@ -343,25 +345,25 @@ class TestEmailerSmtp:
             port=465,
             extra_dejson={"disable_ssl": "false", "disable_tls": "true"},
         )
-        with mock.patch.object(emailer.BaseHook, "get_connection", return_value=conn):
-            emailer.send_mime_email("from", "to", MIMEMultipart(), dryrun=False, conn_id="smtp_test_conn")
+        monkeypatch.setattr(emailer.BaseHook, "get_connection", classmethod(lambda cls, conn_id: conn))
+        emailer.send_mime_email("from", "to", MIMEMultipart(), dryrun=False, conn_id="smtp_test_conn")
         assert not mock_smtp.called
         assert mock_smtp_ssl.call_args.kwargs["host"] == "smtp.example.com"
         assert mock_smtp_ssl.call_args.kwargs["port"] == 465
         assert not mock_smtp_ssl.return_value.starttls.called
 
-    @mock.patch("smtplib.SMTP")
-    def test_send_mime_credentials_only_connection_keeps_config_settings(self, mock_smtp):
+    @mock.patch("smtplib.SMTP", autospec=True)
+    def test_send_mime_credentials_only_connection_keeps_config_settings(self, mock_smtp, monkeypatch):
         conn = SimpleNamespace(
             login="test-user", password="test-p@$$word", host=None, port=None, extra_dejson={}
         )
-        with mock.patch.object(emailer.BaseHook, "get_connection", return_value=conn):
-            emailer.send_mime_email("from", "to", MIMEMultipart(), dryrun=False, conn_id="smtp_test_conn")
+        monkeypatch.setattr(emailer.BaseHook, "get_connection", classmethod(lambda cls, conn_id: conn))
+        emailer.send_mime_email("from", "to", MIMEMultipart(), dryrun=False, conn_id="smtp_test_conn")
         mock_smtp.assert_called_once_with(host="localhost", port=25, timeout=30)
         assert mock_smtp.return_value.starttls.called
 
-    @mock.patch("smtplib.SMTP")
-    def test_send_mime_connection_retry_limit(self, mock_smtp):
+    @mock.patch("smtplib.SMTP", autospec=True)
+    def test_send_mime_connection_retry_limit(self, mock_smtp, monkeypatch):
         conn = SimpleNamespace(
             login="test-user",
             password="test-p@$$word",
@@ -370,10 +372,8 @@ class TestEmailerSmtp:
             extra_dejson={"retry_limit": 2},
         )
         mock_smtp.side_effect = SMTPServerDisconnected()
-        with (
-            mock.patch.object(emailer.BaseHook, "get_connection", return_value=conn),
-            pytest.raises(SMTPServerDisconnected),
-        ):
+        monkeypatch.setattr(emailer.BaseHook, "get_connection", classmethod(lambda cls, conn_id: conn))
+        with pytest.raises(SMTPServerDisconnected):
             emailer.send_mime_email("from", "to", MIMEMultipart(), dryrun=False, conn_id="smtp_test_conn")
         assert mock_smtp.call_count == 2 + 1
 
