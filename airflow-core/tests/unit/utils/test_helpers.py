@@ -20,6 +20,7 @@ from __future__ import annotations
 import itertools
 import re
 from typing import TYPE_CHECKING
+from unittest import mock
 
 import pytest
 
@@ -53,6 +54,15 @@ def clear_db():
 
 
 class TestHelpers:
+    @mock.patch.object(helpers, "signal", autospec=True)
+    @mock.patch.object(helpers, "ask_yesno", autospec=True, side_effect=EOFError)
+    def test_prompt_with_timeout_restores_handler_on_error(self, ask_yesno, signal):
+        previous_handler = signal.signal.return_value
+        with pytest.raises(EOFError):
+            helpers.prompt_with_timeout("Continue?", timeout=5)
+        signal.alarm.assert_called_with(0)
+        signal.signal.assert_called_with(signal.SIGALRM, previous_handler)
+
     def test_chunks(self):
         with pytest.raises(ValueError, match=CHUNK_SIZE_POSITIVE_INT):
             list(helpers.chunks([1, 2, 3], 0))
