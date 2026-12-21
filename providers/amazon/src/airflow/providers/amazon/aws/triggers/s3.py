@@ -49,7 +49,9 @@ _WATERMARK_KEY_PREFIX = "s3_key_update_etag"
 # Minimum time between yielding an event and saving the state that marks it reported. The
 # triggerer writes a yielded event to the database on a later pass of its loop, about a second
 # after the yield, while a store write lands at once; saving sooner lets a crash record an object
-# as reported before its event exists.
+# as reported before its event exists. Airflow versions with asset_state_updates on
+# AssetTriggerEvent save the state with the event instead:
+# https://github.com/apache/airflow/pull/79561
 _SAVE_DELAY_SECONDS = 10
 
 # A HEAD error has no body, so botocore reports its code as the bare status ("400"); a
