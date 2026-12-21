@@ -169,6 +169,15 @@ class TestFTPHook:
         assert directories == existing
         assert self.conn_mock.pwd() == "/"
 
+    def test_create_directory_with_unparsable_pwd_keeps_working_directory(self):
+        self.conn_mock = _build_ftp_conn({"/", "/home", "/home/user", "/home/user/reports"}, "/home/user")
+        self.conn_mock.pwd.side_effect = lambda: ""
+
+        with fh.FTPHook() as ftp_hook, pytest.raises(error_perm, match="File exists"):
+            ftp_hook.create_directory("reports", exist_ok=True)
+
+        self.conn_mock.cwd.assert_not_called()
+
     def test_delete_directory(self):
         with fh.FTPHook() as ftp_hook:
             ftp_hook.delete_directory(self.path)

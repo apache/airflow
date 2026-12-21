@@ -142,8 +142,12 @@ class FTPHook(BaseHook):
             if not (parents or exist_ok):
                 raise
             # MKD answers 550 for a directory that already exists as for one it cannot create,
-            # so only CWD tells them apart.
-            if self._is_directory(conn, path):
+            # so only CWD tells them apart. ftplib's pwd() returns "" for a reply it cannot parse,
+            # and cwd("") sends "CWD .", which would leave the session in ``path``.
+            working_directory = conn.pwd()
+            if not working_directory:
+                raise
+            if self._is_directory(conn, path, working_directory):
                 if exist_ok:
                     return
                 raise
@@ -153,8 +157,7 @@ class FTPHook(BaseHook):
         self._make_directory(conn, path, parents=False, exist_ok=exist_ok)
 
     @staticmethod
-    def _is_directory(conn: ftplib.FTP, path: str) -> bool:
-        working_directory = conn.pwd()
+    def _is_directory(conn: ftplib.FTP, path: str, working_directory: str) -> bool:
         try:
             conn.cwd(path)
         except ftplib.error_perm:
