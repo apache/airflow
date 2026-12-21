@@ -158,13 +158,14 @@ def get_unique_task_id(
     task_group = task_group or TaskGroupContext.get_current(dag)
     tg_task_id = task_group.child_id(task_id) if task_group else task_id
 
-    if tg_task_id not in dag.task_ids:
+    if not dag.has_task(tg_task_id):
         return task_id
 
     def _find_id_suffixes(dag: DAG) -> Iterator[int]:
         prefix = re.split(r"__\d+$", tg_task_id)[0]
-        for task_id in dag.task_ids:
-            match = re.match(rf"^{re.escape(prefix)}__(\d+)$", task_id)
+        pattern = re.compile(rf"^{re.escape(prefix)}__(\d+)$")
+        for task_id in dag.task_dict:
+            match = pattern.match(task_id)
             if match:
                 yield int(match.group(1))
         yield 0  # Default if there's no matching task ID.
