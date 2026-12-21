@@ -3007,6 +3007,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 dag = self.scheduler_dag_bag.get_dag_for_run(dag_run=dag_run, session=session)
                 if dag is not None:
                     dag_run.dag = dag
+                    timed_out, callback_to_run = self._handle_timed_out_dag_run(
+                        dag_run, dag, dag_model=dag_run.dag_model, session=session
+                    )
+                    if timed_out:
+                        if callback_to_run:
+                            self._send_dag_callbacks_to_processor(dag, callback_to_run)
+                        continue
                     _, callback_to_run = dag_run.update_state(execute_callbacks=False, session=session)
                     if callback_to_run:
                         self._send_dag_callbacks_to_processor(dag, callback_to_run)
@@ -4705,6 +4712,107 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
         )
 
+    def _handle_timed_out_dag_run(
+        self,
+        dag_run: DagRun,
+        dag: SerializedDAG,
+        *,
+        dag_model: DagModel,
+        session: Session,
+    ) -> tuple[bool, DagCallbackRequest | None]:
+        """
+        Fail ``dag_run`` if it is past the Dag's ``dagrun_timeout`` and still has unfinished TaskInstances.
+
+        The unfinished TaskInstances are re-read under a row lock: a worker may have committed a
+        terminal state since the run was examined, and skipping those rows from stale ORM values
+        would overwrite it. The transition runs in a savepoint so a failure half-way through never
+        leaves a FAILED run with unfinished TaskInstances behind, even though the scheduler commits
+        the surrounding transaction after a single run fails.
+
+        :return: Whether the run was failed as timed out, and the callback to execute.
+        """
+        if not (
+            dag_run.start_date
+            and dag.dagrun_timeout
+            and dag_run.start_date < timezone.utcnow() - dag.dagrun_timeout
+        ):
+            return False, None
+
+        unfinished_task_instances = session.scalars(
+            with_row_locks(
+                select(TI)
+                .where(TI.dag_id == dag_run.dag_id, TI.run_id == dag_run.run_id)
+                .where(TI.state.in_(State.unfinished) | TI.state.is_(None)),
+                of=TI,
+                session=session,
+                key_share=False,
+            ).execution_options(populate_existing=True)
+        ).all()
+        if not unfinished_task_instances:
+            # Everything finished while the run waited to be examined; update_state() decides the outcome.
+            return False, None
+
+        last_unfinished_ti = max(
+            unfinished_task_instances,
+            key=lambda ti: ti.start_date or timezone.make_aware(datetime.min),
+            default=None,
+        )
+        callback_to_execute: DagCallbackRequest | None = None
+        with session.begin_nested():
+            dag_run.set_state(DagRunState.FAILED)
+            for task_instance in unfinished_task_instances:
+                task_instance.set_state(TaskInstanceState.SKIPPED, session=session)
+            session.flush()
+            self.log.info("Run %s of %s has timed-out", dag_run.run_id, dag_run.dag_id)
+
+            if dag_run.state in State.finished_dr_states and dag_run.run_type != DagRunType.BACKFILL_JOB:
+                self._set_exceeds_max_active_runs(dag_model=dag_model, session=session)
+
+            if dag.has_on_failure_callback:
+                # Only load the asset events when a callback will actually be produced.
+                dag_run_reloaded = session.scalar(
+                    select(DagRun)
+                    .where(DagRun.id == dag_run.id)
+                    .options(
+                        selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.asset),
+                        selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.source_aliases),
+                    )
+                )
+                if dag_run_reloaded is None:
+                    # This should never happen since we just had the dag_run
+                    self.log.error("DagRun %s was deleted unexpectedly", dag_run.id)
+                    return True, None
+                dag_run = dag_run_reloaded
+                callback_to_execute = dag_run.produce_dag_callback(
+                    dag=dag,
+                    success=False,
+                    relevant_ti=last_unfinished_ti,
+                    reason="timed_out",
+                    execute=False,
+                    session=session,
+                )
+
+        # Team name should be added before listeners are called in notify_dagrun_state_changed()
+        self._stamp_team_names([dag_run], session)
+        dag_run.notify_dagrun_state_changed(msg="timed_out")
+        if dag_run.end_date and dag_run.start_date:
+            duration = dag_run.end_date - dag_run.start_date
+            stats.timing(
+                "dagrun.duration.failed",
+                duration,
+                tags=prune_dict(
+                    {
+                        **dag_run.stats_tags,
+                        "team_name": self._get_team_names_for_dag_ids([dag_run.dag_id], session).get(
+                            dag_run.dag_id
+                        )
+                        if self._multi_team
+                        else None,
+                    }
+                ),
+            )
+        return True, callback_to_execute
+
     def _schedule_dag_run(
         self,
         dag_run: DagRun,
@@ -4740,76 +4848,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self.log.error("Couldn't find DAG %s in DAG bag!", dag_run.dag_id)
             return callback
 
-        if (
-            dag_run.start_date
-            and dag.dagrun_timeout
-            and dag_run.start_date < timezone.utcnow() - dag.dagrun_timeout
-        ):
-            dag_run.set_state(DagRunState.FAILED)
-            unfinished_task_instances = session.scalars(
-                select(TI)
-                .where(TI.dag_id == dag_run.dag_id)
-                .where(TI.run_id == dag_run.run_id)
-                .where(TI.state.in_(State.unfinished) | (TI.state.is_(None)))
-            ).all()
-            last_unfinished_ti = max(
-                unfinished_task_instances,
-                key=lambda ti: ti.start_date or timezone.make_aware(datetime.min),
-                default=None,
-            )
-            for task_instance in unfinished_task_instances:
-                task_instance.set_state(TaskInstanceState.SKIPPED, session=session)
-            session.flush()
-            self.log.info("Run %s of %s has timed-out", dag_run.run_id, dag_run.dag_id)
-
-            if dag_run.state in State.finished_dr_states and dag_run.run_type != DagRunType.BACKFILL_JOB:
-                self._set_exceeds_max_active_runs(dag_model=dag_model, session=session)
-
-            callback_to_execute: DagCallbackRequest | None = None
-            if dag.has_on_failure_callback:
-                # Only load the asset events when a callback will actually be produced.
-                dag_run_reloaded = session.scalar(
-                    select(DagRun)
-                    .where(DagRun.id == dag_run.id)
-                    .options(
-                        selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.asset),
-                        selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.source_aliases),
-                    )
-                )
-                if dag_run_reloaded is None:
-                    # This should never happen since we just had the dag_run
-                    self.log.error("DagRun %s was deleted unexpectedly", dag_run.id)
-                    return None
-                dag_run = dag_run_reloaded
-                callback_to_execute = dag_run.produce_dag_callback(
-                    dag=dag,
-                    success=False,
-                    relevant_ti=last_unfinished_ti,
-                    reason="timed_out",
-                    execute=False,
-                    session=session,
-                )
-
-            # Team name should be added before listeners are called in notify_dagrun_state_changed()
-            self._stamp_team_names([dag_run], session)
-            dag_run.notify_dagrun_state_changed(msg="timed_out")
-            if dag_run.end_date and dag_run.start_date:
-                duration = dag_run.end_date - dag_run.start_date
-                stats.timing(
-                    "dagrun.duration.failed",
-                    duration,
-                    tags=prune_dict(
-                        {
-                            **dag_run.stats_tags,
-                            "team_name": self._get_team_names_for_dag_ids([dag_run.dag_id], session).get(
-                                dag_run.dag_id
-                            )
-                            if self._multi_team
-                            else None,
-                        }
-                    ),
-                )
-            return callback_to_execute
+        timed_out, callback = self._handle_timed_out_dag_run(
+            dag_run, dag, dag_model=dag_model, session=session
+        )
+        if timed_out:
+            return callback
 
         if dag_run.logical_date and dag_run.logical_date > timezone.utcnow():
             self.log.error("Logical date is in future: %s", dag_run.logical_date)
