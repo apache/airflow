@@ -122,38 +122,37 @@ func TestTeardownPanicsOnATriggerRule(t *testing.T) {
 }
 
 func TestRegisterRejectsATaskDownstreamOfASetupWithAnotherTriggerRule(t *testing.T) {
-	const want = `airflow.BundleRef.Register: Dag "etl": task "runQuery" is downstream of setup ` +
-		`"createCluster" and has the trigger rule "all_done": ` +
-		`Setup tasks must be followed with trigger rule ALL_SUCCESS`
-	for name, build := range map[string]func(*DagRef){
-		"Inputs": func(d *DagRef) {
+	want := func(setup string) string {
+		return `airflow.BundleRef.Register: Dag "etl": task "runQuery" is downstream of setup ` +
+			`"` + setup + `" and has the trigger rule "all_done": ` +
+			`Setup tasks must be followed with trigger rule ALL_SUCCESS`
+	}
+	for name, tc := range map[string]struct {
+		build func(*DagRef)
+		setup string
+	}{
+		"Inputs": {setup: "createCluster", build: func(d *DagRef) {
 			d.Task(runQuery, Inputs(d.Setup(createCluster)), TaskSpec{TriggerRule: TriggerRuleAllDone})
-		},
-		"After": func(d *DagRef) {
+		}},
+		"After": {setup: "createCluster", build: func(d *DagRef) {
 			created := d.Setup(createCluster)
 			d.Task(finish, TaskSpec{TaskID: "runQuery", TriggerRule: TriggerRuleAllDone}).After(created)
-		},
-		"Before": func(d *DagRef) {
+		}},
+		"Before": {setup: "createCluster", build: func(d *DagRef) {
 			queried := d.Task(finish, TaskSpec{TaskID: "runQuery", TriggerRule: TriggerRuleAllDone})
 			d.Setup(createCluster).Before(queried)
-		},
-		"group edge": func(d *DagRef) {
+		}},
+		"group edge": {setup: "job.createCluster", build: func(d *DagRef) {
 			job := d.TaskGroup("job")
 			job.Setup(createCluster)
 			queried := d.Task(finish, TaskSpec{TaskID: "runQuery", TriggerRule: TriggerRuleAllDone})
 			job.Before(queried)
-		},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dag := Dag("etl")
-			build(dag)
-			msg := panicMessage(t, func() { Bundle().Register(dag) })
-			if name == "group edge" {
-				assert.Contains(t, msg, `task "runQuery" is downstream of setup "job.createCluster"`)
-				assert.False(t, dag.registered)
-				return
-			}
-			assert.Equal(t, want, msg)
+			tc.build(dag)
+			assert.Equal(t, want(tc.setup), panicMessage(t, func() { Bundle().Register(dag) }))
 			assert.False(t, dag.registered)
 		})
 	}

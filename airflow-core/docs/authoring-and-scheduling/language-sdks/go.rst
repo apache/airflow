@@ -250,13 +250,14 @@ such as ``Inputs`` or ``After``, so there is no call for it:
     dag.Teardown(deleteCluster, airflow.Inputs(created), airflow.TaskSpec{OnFailureFailDagrun: true}).
         After(queried)
 
-``OnFailureFailDagrun`` fails the Dag run when the teardown fails. Only a teardown may set it, and a teardown may not
-set ``TriggerRule``, as in Python. Both panic when the Dag is defined. So does a task directly downstream of a setup that
-is not a teardown and sets a ``TriggerRule`` other than ``all_success``, which Python's ``validate_setup_teardown``
-rejects too; the Go SDK checks it when the bundle registers the Dag. A group holds setups and teardowns, and is never
-one. An edge out of a group leaves from its last tasks that are not teardowns, so the group's teardown runs beside
-the tasks that follow the group. A task from ``airflow.TriggerDagRun`` can be a setup or a teardown; a condition from
-``dag.If`` or a switch from ``dag.Switch`` cannot.
+``OnFailureFailDagrun`` fails the Dag run when the teardown fails. Only a teardown may set it, as Python's setter has
+it, and a teardown may not set ``TriggerRule``, as Python's ``@teardown`` decorator has it. Both panic when the Dag is
+defined. So does a task directly downstream of a setup that is not a teardown and sets a ``TriggerRule`` other than
+``all_success``, which Python's ``validate_setup_teardown`` rejects too; the Go SDK checks it when the bundle
+registers the Dag. A group holds setups and teardowns, and is never one. An edge out of a group leaves from its last
+tasks that are not teardowns, so the group's teardown runs beside the tasks that follow the group. A task from
+``airflow.TriggerDagRun`` can be a setup or a teardown; a condition from ``dag.If`` or a switch from ``dag.Switch``
+cannot.
 
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~

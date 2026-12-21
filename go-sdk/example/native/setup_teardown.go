@@ -67,6 +67,23 @@ func newTeardownAfterFailureDag() *airflow.DagRef {
 	return dag
 }
 
+// newTeardownFailureDag fails its teardown after the work succeeded. Only failDagrun, the
+// teardown's OnFailureFailDagrun, then decides whether the Dag run fails, as Python's
+// on_failure_fail_dagrun does.
+func newTeardownFailureDag(dagID string, failDagrun bool) *airflow.DagRef {
+	dag := airflow.Dag(dagID, airflow.DagSpec{
+		Queue: "golang",
+		Tags:  []string{"go", "native"},
+	})
+
+	created := dag.Setup(createCluster)
+	queried := dag.Task(runQuery, airflow.Inputs(created))
+	dag.Teardown(failDelete, airflow.Inputs(created), airflow.TaskSpec{OnFailureFailDagrun: failDagrun}).
+		After(queried)
+
+	return dag
+}
+
 func createCluster(airflow.Context) (string, error) {
 	return "cluster-1", nil
 }
@@ -77,6 +94,10 @@ func runQuery(_ airflow.Context, clusterID string) (string, error) {
 
 func failQuery(_ airflow.Context, clusterID string) error {
 	return errors.New("the query failed on " + clusterID)
+}
+
+func failDelete(_ airflow.Context, clusterID string) error {
+	return errors.New("the teardown failed on " + clusterID)
 }
 
 func deleteCluster(_ airflow.Context, clusterID string) (string, error) {

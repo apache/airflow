@@ -23,6 +23,8 @@ Run with::
 
 ``go_native_setup_teardown`` has a setup, its work and its teardown, and the same three in a task group with a
 task after the group. ``go_native_teardown_after_failure`` fails its work task, and its teardown still runs.
+``go_native_teardown_fails_strict`` and ``go_native_teardown_fails_lenient`` fail their teardown after the work
+succeeded, and differ only in ``OnFailureFailDagrun``.
 """
 
 from __future__ import annotations
@@ -40,6 +42,11 @@ _GO_TASK_TIMEOUT = 600
 
 _DAG_ID = "go_native_setup_teardown"
 _FAILING_DAG_ID = "go_native_teardown_after_failure"
+# The run state each Dag whose teardown fails ends in: only OnFailureFailDagrun tells them apart.
+_TEARDOWN_FAILURE_DAGS = {
+    "go_native_teardown_fails_strict": "failed",
+    "go_native_teardown_fails_lenient": "success",
+}
 _TEARDOWN_TRIGGER_RULE = "all_done_setup_success"
 
 
@@ -128,3 +135,16 @@ def test_the_teardown_runs_after_the_work_failed(failed_run: _CompletedRun):
 
 def test_the_run_fails_when_the_work_fails(failed_run: _CompletedRun):
     assert failed_run.state == "failed", failed_run.ti_states
+
+
+@pytest.mark.parametrize("dag_id", list(_TEARDOWN_FAILURE_DAGS))
+def test_on_failure_fail_dagrun_decides_whether_a_failed_teardown_fails_the_run(dag_id: str):
+    run = _run(AirflowClient(), dag_id)
+
+    # The work succeeds and only the teardown fails, so the run state is down to OnFailureFailDagrun.
+    assert run.ti_states == {
+        "createCluster": "success",
+        "runQuery": "success",
+        "failDelete": "failed",
+    }
+    assert run.state == _TEARDOWN_FAILURE_DAGS[dag_id], run.ti_states

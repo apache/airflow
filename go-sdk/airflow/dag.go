@@ -275,7 +275,7 @@ func (d *DagRef) Setup(fn any, opts ...TaskOption) *TaskRef {
 //	    After(queried)
 //
 // Set OnFailureFailDagrun in the [TaskSpec] to fail the Dag run when the teardown fails. Teardown
-// also panics if the TaskSpec sets TriggerRule, because Python does not let a teardown set one.
+// also panics if the TaskSpec sets TriggerRule, as Python's @teardown decorator does.
 func (d *DagRef) Teardown(fn any, opts ...TaskOption) *TaskRef {
 	return d.addTask("airflow.DagRef.Teardown", nil, fn, opts, nil, roleTeardown)
 }
