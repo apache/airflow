@@ -141,9 +141,9 @@ the place to read its whole story.
 Reading a trigger's logs needs the trigger to be visible, by the rules above for its kind, and task log access
 to the Dag of its task instance or callback. An asset watcher's logs need read access to one of its assets and
 task log access to a Dag scheduled on it (directly or on ``Asset.ref(name=...)`` / ``Asset.ref(uri=...)`` of
-it), in the trigger's team. When no Dag is scheduled on any of its assets any more, as after the Dag was deleted,
-they need read access to one of its assets and task log access to every Dag, in the trigger's team. A trigger you
-can see but whose logs you can't read returns 403.
+it), in the trigger's team. When no Dag of the trigger's team is scheduled on any of its assets any more, as after
+the Dag was deleted, they need read access to one of its assets and task log access to every Dag, in the trigger's
+team. A trigger you can see but whose logs you can't read returns 403.
 
 Limits:
 

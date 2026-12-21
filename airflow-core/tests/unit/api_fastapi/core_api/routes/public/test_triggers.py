@@ -1320,9 +1320,16 @@ class TestGetTriggerLogs:
 
     @conf_vars({("core", "multi_team"): "True"})
     @mock.patch("airflow.models.dag.DagModel.get_dag_id_to_team_name_mapping", autospec=True)
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
     @pytest.mark.usefixtures("log_folder")
-    def test_a_watchers_logs_need_a_dag_in_the_triggers_team(self, team_mapping, test_client, triggers):
+    def test_a_watchers_logs_need_a_dag_in_the_triggers_team(
+        self, is_authorized_dag, team_mapping, test_client, triggers
+    ):
+        """Task log access to a Dag of another team, scheduled on the asset, is not enough."""
         team_mapping.return_value = {"dag_sensor": "team_x"}
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.TASK_LOGS or details.id == "dag_sensor"
+        )
 
         assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 403
 
@@ -1398,6 +1405,26 @@ class TestGetTriggerLogs:
         triggers["failing"].team_name = "team_x"
         session.execute(delete(DagScheduleAssetReference))
         session.commit()
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.TASK_LOGS or details.team_name == callers_team
+        )
+
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == expected
+
+    @pytest.mark.parametrize(("callers_team", "expected"), [("team_x", 200), ("team_y", 403)])
+    @conf_vars({("core", "multi_team"): "True"})
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch("airflow.models.dag.DagModel.get_dag_id_to_team_name_mapping", autospec=True)
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
+    def test_a_watchers_logs_need_access_in_the_triggers_team_when_only_another_teams_dag_is_left(
+        self, is_authorized_dag, team_mapping, test_client, session, triggers, callers_team, expected
+    ):
+        """Another team's Dag scheduled on the asset counts as no Dag left for the trigger's team."""
+        session.add(Team(name="team_x"))
+        session.flush()
+        triggers["failing"].team_name = "team_x"
+        session.commit()
+        team_mapping.return_value = {"dag_sensor": "team_y"}
         is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
             access_entity != DagAccessEntity.TASK_LOGS or details.team_name == callers_team
         )

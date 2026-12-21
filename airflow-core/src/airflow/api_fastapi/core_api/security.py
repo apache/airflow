@@ -1448,8 +1448,8 @@ def requires_access_trigger_logs(
     Let in a caller who can see the trigger and read the task logs of a Dag it runs for.
 
     That is its task instance's or callback's Dag; for an asset watcher, a Dag of the trigger's team scheduled
-    on one of its readable assets or, when no Dag is scheduled on any of its assets, task log access to every
-    Dag of the trigger's team.
+    on one of its readable assets or, when no Dag of the trigger's team is scheduled on any of its assets, task
+    log access to every Dag of the trigger's team.
     """
 
     def inner(
@@ -1461,9 +1461,10 @@ def requires_access_trigger_logs(
         # Imported here, as that module imports this one.
         from airflow.api_fastapi.common.parameters.trigger import select_scheduled_dag_ids
 
+        multi_team = conf.getboolean("core", "multi_team")
         if trigger.kind in (TriggerKind.TASK, TriggerKind.CALLBACK):
             dag_ids = {trigger.dag_id} if trigger.dag_id is not None else set()
-            same_team_only = False
+            dag_teams = DagModel.get_dag_id_to_team_name_mapping(list(dag_ids), session=session)
             has_no_dag_left = False
         else:
             asset_ids = {w.asset_id for w in trigger.asset_watchers}
@@ -1471,20 +1472,27 @@ def requires_access_trigger_logs(
             if trigger.finished_at is not None and isinstance(recorded_asset_id, int):
                 # A finished watcher trigger no longer has its watcher row; its recorded asset still names it.
                 asset_ids.add(recorded_asset_id)
-            scheduled = session.execute(select_scheduled_dag_ids(asset_ids=asset_ids)).all()
+            scheduled = [
+                (asset_id, dag_id)
+                for asset_id, dag_id in session.execute(select_scheduled_dag_ids(asset_ids=asset_ids))
+            ]
+            dag_teams = DagModel.get_dag_id_to_team_name_mapping(
+                list({dag_id for _, dag_id in scheduled}), session=session
+            )
+            if multi_team:
+                # Only Dags of the trigger's team count, both to grant access and to tell whether one is left.
+                scheduled = [
+                    (asset_id, dag_id)
+                    for asset_id, dag_id in scheduled
+                    if dag_teams.get(dag_id) == trigger.team_name
+                ]
             dag_ids = {dag_id for asset_id, dag_id in scheduled if asset_id in readable_triggers.asset_ids}
             has_no_dag_left = not scheduled
-            same_team_only = conf.getboolean("core", "multi_team")
-        dag_teams = DagModel.get_dag_id_to_team_name_mapping(list(dag_ids), session=session)
-        dags = [
-            DagDetails(id=dag_id, team_name=dag_teams.get(dag_id))
-            for dag_id in sorted(dag_ids)
-            if not same_team_only or dag_teams.get(dag_id) == trigger.team_name
-        ]
+        dags = [DagDetails(id=dag_id, team_name=dag_teams.get(dag_id)) for dag_id in sorted(dag_ids)]
         if has_no_dag_left:
             # Assets have no team, so reading the asset alone would show the logs to other teams. "~" is never a
             # Dag's id, so only access to every Dag covers it; without an id, reading any one Dag is enough.
-            dags = [DagDetails(id="~", team_name=trigger.team_name if same_team_only else None)]
+            dags = [DagDetails(id="~", team_name=trigger.team_name if multi_team else None)]
         if not any(
             get_auth_manager().is_authorized_dag(
                 method=method, access_entity=DagAccessEntity.TASK_LOGS, details=details, user=user
