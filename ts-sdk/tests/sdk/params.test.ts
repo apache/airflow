@@ -198,7 +198,7 @@ describe("params on every kind of task", () => {
     const dag = new Dag("report", { params: { region: { value: "us" } } });
     const own = { params: { dryRun: { value: false } } };
     const done = dag.task("done", () => {});
-    dag.if(async () => true, undefined, { taskId: "has_rows", ...own }).then(done);
+    dag.if(async () => true, undefined, { taskId: "has_rows", ...own }).whenTrue(done);
     const left = dag.task("left", () => {});
     dag.switch(async () => left, undefined, { taskId: "pick", ...own }).case(left);
     dag.task(triggerDagRun({ dagId: "downstream" }), undefined, { taskId: "trigger", ...own });

@@ -76,6 +76,7 @@ FEATURES = frozenset(
         "trigger_dag_run",
         "literal_inputs",
         "loops",
+        "derived_gate_names",
         "params",
     }
 )
