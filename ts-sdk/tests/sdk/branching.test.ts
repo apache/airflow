@@ -220,7 +220,7 @@ describe("dag.switch", () => {
     decider.case(long).case(short);
     const gate = dag.if(async () => true, undefined, { taskId: "has_rows" });
 
-    gate.then(decider);
+    gate.whenTrue(decider);
 
     expect(getDagOrderEdges(dag)).toContainEqual({ upstream: "has_rows", downstream: "pick_path" });
   });

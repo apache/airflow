@@ -50,6 +50,8 @@ func main() {
 		newPipelineDag(),
 		newTriggerDag(),
 		newReportDag(),
+		newLoopDag(),
+		newCappedLoopDag(),
 		newParamsDag(),
 	)
 
