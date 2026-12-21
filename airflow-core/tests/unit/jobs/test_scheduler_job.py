@@ -433,6 +433,7 @@ def make_pool_stats(
         pool: PoolStats(
             total=total,
             running=running,
+            restarting=0,
             queued=queued,
             deferred=deferred,
             scheduled=scheduled,

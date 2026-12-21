@@ -118,6 +118,7 @@ class TestPool:
                 "queued": 0,
                 "total": 128,
                 "running": 0,
+                "restarting": 0,
                 "scheduled": 0,
                 "deferred": 0,
             },
@@ -125,6 +126,7 @@ class TestPool:
                 "open": 3,
                 "queued": 1,
                 "running": 1,
+                "restarting": 0,
                 "deferred": 1,
                 "scheduled": 0,
                 "total": 5,
@@ -148,8 +150,9 @@ class TestPool:
 
         assert pool.occupied_slots() == 1
         assert pool.open_slots() == 0
-        assert pool.running_slots() == 1
-        assert pool.slots_stats()["test_pool"]["running"] == 1
+        assert pool.running_slots() == 0
+        assert pool.slots_stats()["test_pool"]["running"] == 0
+        assert pool.slots_stats()["test_pool"]["restarting"] == 1
         assert pool.slots_stats()["test_pool"]["open"] == 0
 
     def test_running_and_restarting_tasks_occupy_pool_slots(self, dag_maker):
@@ -169,8 +172,9 @@ class TestPool:
             session.merge(running_ti)
             session.merge(restarting_ti)
 
-        assert pool.running_slots() == 2
-        assert pool.slots_stats()["test_pool"]["running"] == 2
+        assert pool.running_slots() == 1
+        assert pool.slots_stats()["test_pool"]["running"] == 1
+        assert pool.slots_stats()["test_pool"]["restarting"] == 1
         assert pool.slots_stats()["test_pool"]["open"] == 1
 
     def test_open_slots_including_deferred(self, dag_maker):
@@ -207,6 +211,7 @@ class TestPool:
                 "queued": 0,
                 "total": 128,
                 "running": 0,
+                "restarting": 0,
                 "scheduled": 0,
                 "deferred": 0,
             },
@@ -214,6 +219,7 @@ class TestPool:
                 "open": 3,
                 "queued": 0,
                 "running": 1,
+                "restarting": 0,
                 "deferred": 1,
                 "scheduled": 0,
                 "total": 5,
@@ -251,6 +257,7 @@ class TestPool:
                 "queued": 0,
                 "total": 128,
                 "running": 0,
+                "restarting": 0,
                 "scheduled": 0,
                 "deferred": 0,
             },
@@ -258,6 +265,7 @@ class TestPool:
                 "open": float("inf"),
                 "queued": 1,
                 "running": 1,
+                "restarting": 0,
                 "total": float("inf"),
                 "scheduled": 0,
                 "deferred": 0,
@@ -297,6 +305,7 @@ class TestPool:
                 "queued": 2,
                 "total": 5,
                 "running": 1,
+                "restarting": 0,
                 "scheduled": 1,
                 "deferred": 0,
             }
@@ -338,6 +347,7 @@ class TestPool:
                 "queued": 2,
                 "total": 5,
                 "running": 1,
+                "restarting": 0,
                 "scheduled": expected_scheduled,
                 "deferred": 0,
             }
