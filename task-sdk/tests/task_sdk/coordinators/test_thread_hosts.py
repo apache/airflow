@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import socket
 import threading
+from contextlib import ExitStack
 from subprocess import Popen, TimeoutExpired
 from unittest import mock
 
@@ -120,7 +121,95 @@ def test_replace_idle_version_at_capacity_or_expiry(start, version, idle_seconds
 
 
 @mock.patch("airflow.sdk.coordinators._thread_hosts.subprocess.Popen", autospec=True, side_effect=OSError)
-def test_launch_failure(start):
-    with pytest.raises(TaskLaunchError, match="Cannot start") as exc, HostPool().acquire(("bundle", "v1")):
+def test_launch_failure(start, mocker):
+    pool = HostPool()
+    threads = mocker.patch("airflow.sdk.coordinators._thread_hosts.threading", autospec=True)
+    with pytest.raises(TaskLaunchError, match="Cannot start") as exc, pool.acquire(("bundle", "v1")):
         pytest.fail("Acquired a host that failed to start")
     assert not isinstance(exc.value, ThreadHostCapacityError)
+    threads.Thread.assert_not_called()
+
+
+@pytest.mark.parametrize("dead", [True, False], ids=["dead", "idle"])
+@mock.patch("airflow.sdk.coordinators._thread_hosts.subprocess.Popen", autospec=True)
+def test_failed_replacement_frees_slot(start, dead, mocker):
+    first, next_host = start.return_value, mock.create_autospec(Popen, instance=True)
+    first.poll.return_value = 1 if dead else None
+    start.side_effect = [first, OSError("launch failed"), next_host]
+    pool = HostPool(max_hosts=1, idle_seconds=0)
+    threads = mocker.patch("airflow.sdk.coordinators._thread_hosts.threading", autospec=True)
+    threads.Thread.side_effect = threading.Thread
+
+    # Retry before the reaper can run or the dead host's supervisor can finish.
+    with pool._changed, ExitStack() as supervisor:
+        supervisor.enter_context(pool.acquire(("bundle", "v1")))
+        if not dead:
+            supervisor.close()
+        with (
+            pytest.raises(TaskLaunchError, match="launch failed"),
+            pool.acquire(("bundle", "v1" if dead else "v2")),
+        ):
+            pytest.fail("Acquired a host that failed to start")
+        with pool.acquire(("bundle", "v3")) as host:
+            assert host.process is next_host
+        first.wait.assert_called_once()
+        threads.Thread.assert_called_once()
+
+
+@mock.patch("airflow.sdk.coordinators._thread_hosts.subprocess.Popen", autospec=True)
+def test_failed_last_replacement_wakes_reaper(start, mocker):
+    first, retry = start.return_value, mock.create_autospec(Popen, instance=True)
+    first.poll.return_value = 1
+    start.side_effect = [first, OSError("launch failed"), retry]
+    pool = HostPool(max_hosts=1, idle_seconds=0)
+    waiting = threading.Event()
+    reaped = threading.Event()
+    retry.wait.side_effect = lambda timeout: reaped.set()
+    wait = pool._changed.wait
+    reaper = None
+
+    def wait_for_change(timeout=None):
+        nonlocal reaper
+        reaper = threading.current_thread()
+        waiting.set()
+        return wait(timeout)
+
+    mocker.patch.object(pool._changed, "wait", autospec=True, side_effect=wait_for_change)
+    key = ("bundle", "v1")
+    with pool.acquire(key):
+        assert waiting.wait(10)
+        with pytest.raises(TaskLaunchError, match="launch failed"), pool.acquire(key):
+            pytest.fail("Acquired a host that failed to start")
+        # The reaper must exit before the dead host's supervisor releases it.
+        reaper.join(10)
+        assert not reaper.is_alive()
+        with pool.acquire(("bundle", "v2")):
+            pass
+        assert reaped.wait(10)
+
+
+@mock.patch("airflow.sdk.coordinators._thread_hosts.subprocess.Popen", autospec=True)
+def test_restart_reaper_after_close_error(start, mocker):
+    pool = HostPool(max_hosts=2, idle_seconds=0)
+    threads = mocker.patch("airflow.sdk.coordinators._thread_hosts.threading", autospec=True)
+    start.return_value.wait.side_effect = [OSError("wait failed"), 0, 0]
+    with pool.acquire(("bundle", "busy")):
+        with pool.acquire(("bundle", "v1")):
+            pass
+        with pytest.raises(OSError, match="wait failed"):
+            pool._expire_idle()
+        with pool.acquire(("bundle", "v2")):
+            pass
+        assert threads.Thread.call_count == 2
+    pool._expire_idle()
+
+
+@mock.patch("airflow.sdk.coordinators._thread_hosts.subprocess.Popen", autospec=True)
+def test_close_host_if_reaper_fails_to_start(start, mocker):
+    pool = HostPool()
+    threads = mocker.patch("airflow.sdk.coordinators._thread_hosts.threading", autospec=True)
+    threads.Thread.return_value.start.side_effect = RuntimeError("cannot start thread")
+    with pytest.raises(TaskLaunchError, match="cannot start thread"), pool.acquire(("bundle", "v1")):
+        pytest.fail("Acquired a host without a reaper")
+    start.return_value.wait.assert_called_once()
+    assert not pool._hosts

@@ -108,9 +108,14 @@ work. A new version can replace the oldest idle process. If all hosts are busy,
 the Celery coordinator above returns the workload to its original queue after
 a short delay. It preserves the pinned version and the Airflow try number.
 The generic ``airflow.sdk.coordinators.threaded.ThreadCoordinator`` reports a
-retryable launch error in this case, which can consume a task try. If a bundle
-has no version, restart workers after changing its code. Otherwise the host
-can keep using modules it already imported.
+retryable launch error in this case, which can consume a task try.
+
+If a replacement host fails to start, the worker reports a launch error and
+frees the slot for the next task. The Celery coordinator only retries for
+capacity when all hosts are busy.
+
+If a bundle has no version, restart workers after changing its code. Otherwise
+the host can keep using modules it already imported.
 
 * Use ``get_current_context()`` for task details. Threads do not export
   ``AIRFLOW_CTX_*``. Avoid changing the environment, working directory or

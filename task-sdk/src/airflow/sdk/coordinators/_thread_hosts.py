@@ -98,6 +98,8 @@ class HostPool:
         self._idle_seconds = idle_seconds
         self._hosts: dict[tuple[str, str | None], _Host] = {}
         self._changed = threading.Condition()
+        # After a failed replacement the pool can be empty while the reaper is still waking up.
+        self._reaper_running = False
 
     @contextmanager
     def acquire(self, key: tuple[str, str | None]) -> Iterator[_Host]:
@@ -111,17 +113,8 @@ class HostPool:
                         raise ThreadHostCapacityError(
                             "All thread hosts are busy. Check the max_hosts setting."
                         )
-                    self._hosts[replace].close()
-                else:
-                    replace = None
-                try:
-                    if not self._hosts:
-                        threading.Thread(target=self._expire_idle, daemon=True).start()
-                    host = _Host()
-                except (OSError, RuntimeError) as e:
-                    raise TaskLaunchError(f"Cannot start a thread host: {e}") from e
-                if replace is not None:
-                    del self._hosts[replace]
+                    self._hosts.pop(replace).close()
+                host = self._start_host()
                 self._hosts[key] = host
             host.active += 1
         try:
@@ -133,6 +126,21 @@ class HostPool:
                     host.expires_at = time.monotonic() + self._idle_seconds
                     self._changed.notify()
 
+    def _start_host(self) -> _Host:
+        host = None
+        try:
+            host = _Host()
+            if not self._reaper_running:
+                threading.Thread(target=self._expire_idle, daemon=True).start()
+                self._reaper_running = True
+            return host
+        except (OSError, RuntimeError) as e:
+            if host is not None:
+                host.close()
+            if not self._hosts:
+                self._changed.notify()
+            raise TaskLaunchError(f"Cannot start a thread host: {e}") from e
+
     def _find_oldest_idle(self) -> tuple[str, str | None] | None:
         return min(
             (key for key, host in self._hosts.items() if not host.active),
@@ -142,11 +150,14 @@ class HostPool:
 
     def _expire_idle(self) -> None:
         with self._changed:
-            while self._hosts:
-                key = self._find_oldest_idle()
-                if key is None:
-                    self._changed.wait()
-                elif (remaining := self._hosts[key].expires_at - time.monotonic()) > 0:
-                    self._changed.wait(remaining)
-                else:
-                    self._hosts.pop(key).close()
+            try:
+                while self._hosts:
+                    key = self._find_oldest_idle()
+                    if key is None:
+                        self._changed.wait()
+                    elif (remaining := self._hosts[key].expires_at - time.monotonic()) > 0:
+                        self._changed.wait(remaining)
+                    else:
+                        self._hosts.pop(key).close()
+            finally:
+                self._reaper_running = False
