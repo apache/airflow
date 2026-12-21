@@ -29,13 +29,12 @@ from sqlalchemy.orm.exc import StaleDataError
 from airflow import settings
 from airflow.models.connection import Connection
 from airflow.models.variable import Variable
-from airflow.sdk import SecretCache
 from airflow.sdk.exceptions import AirflowSecretsBackendAccessDenied
+from airflow.secrets.cache import SecretCache
 from airflow.secrets.environment_variables import EnvironmentVariablesBackend
 from airflow.secrets.metastore import MetastoreBackend
 from airflow.utils.session import create_session
 
-from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_connections, clear_db_variables
 
 pytestmark = pytest.mark.db_test
@@ -155,9 +154,8 @@ class TestMetastoreBackendErrors:
     @pytest.fixture(autouse=True)
     def reset_cache(self) -> Iterator[None]:
         SecretCache.reset()
-        with conf_vars({("secrets", "use_cache"): "true"}):
-            SecretCache.init()
-            yield
+        SecretCache._initialize(ttl_seconds=15 * 60)
+        yield
         SecretCache.reset()
 
     @pytest.mark.parametrize(
