@@ -1317,7 +1317,42 @@ class TestCloudWatchPerStreamFlush:
             _, logs = subject.stream(stream_b, None)
             assert _events(logs) == ["from-b"]
 
-    def test_dictconfig_reset_keeps_streaming_after_upload(self, tmp_path):
+    @pytest.fixture
+    def _restore_logging_state(self):
+        root = logging.getLogger()
+        saved_root = (root.level, list(root.handlers), list(root.filters))
+        manager = logging.Logger.manager
+        saved_disable = manager.disable
+        saved_logger_dict = dict(manager.loggerDict)
+        saved_logger_attrs = {
+            name: (lgr.level, list(lgr.handlers), list(lgr.filters), lgr.propagate, lgr.disabled)
+            for name, lgr in saved_logger_dict.items()
+            if isinstance(lgr, logging.Logger)
+        }
+        saved_handler_list = list(logging._handlerList)
+        saved_handlers = dict(logging._handlers)
+        try:
+            yield
+        finally:
+            root.setLevel(saved_root[0])
+            root.handlers[:] = saved_root[1]
+            root.filters[:] = saved_root[2]
+            manager.disable = saved_disable
+            manager.loggerDict.clear()
+            manager.loggerDict.update(saved_logger_dict)
+            for name, (level, handlers, filters, propagate, disabled) in saved_logger_attrs.items():
+                lgr = manager.loggerDict[name]
+                if isinstance(lgr, logging.Logger):
+                    lgr.setLevel(level)
+                    lgr.handlers[:] = handlers
+                    lgr.filters[:] = filters
+                    lgr.propagate = propagate
+                    lgr.disabled = disabled
+            logging._handlerList[:] = saved_handler_list
+            logging._handlers.clear()
+            logging._handlers.update(saved_handlers)
+
+    def test_dictconfig_reset_keeps_streaming_after_upload(self, tmp_path, _restore_logging_state):
         subject = self._make_io(tmp_path)
         stream_a = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
         stream_b = "triggers/trigger_id=2/triggerer_job_id=1/trigger.log"
@@ -1337,7 +1372,9 @@ class TestCloudWatchPerStreamFlush:
             _, logs = subject.stream(stream_b, None)
             assert _events(logs) == ["from-b"]
 
-    def test_dictconfig_reset_does_not_block_on_throttled_create_log_stream(self, tmp_path):
+    def test_dictconfig_reset_does_not_block_on_throttled_create_log_stream(
+        self, tmp_path, _restore_logging_state
+    ):
         subject = self._make_io(tmp_path)
         stream = "triggers/trigger_id=3/triggerer_job_id=1/trigger.log"
         in_create = threading.Event()
@@ -1362,9 +1399,20 @@ class TestCloudWatchPerStreamFlush:
                     handler.queues[stream].put(handler.FLUSH)
                     assert in_create.wait(timeout=5)
 
-                    logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+                    errors: list[BaseException] = []
 
-                    assert not release_create.is_set()
+                    def run_dictconfig() -> None:
+                        try:
+                            logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+                        except BaseException as exc:
+                            errors.append(exc)
+
+                    reset_thread = threading.Thread(target=run_dictconfig, daemon=True)
+                    reset_thread.start()
+                    reset_thread.join(timeout=5)
+
+                    assert not reset_thread.is_alive()
+                    assert not errors
                     assert handler.shutting_down is False
                 finally:
                     release_create.set()

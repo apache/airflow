@@ -221,12 +221,13 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     @property
     def handler(self) -> watchtower.CloudWatchLogHandler:
         """
-        Return the streaming handler, rebuilding it if dictConfig closed it mid-task.
+        Return the streaming handler, rebuilding it if it was closed externally while the IO is live.
 
-        dictConfig's non-incremental reset closes every handler in ``logging._handlerList``,
-        leaving this one with ``shutting_down=True`` (it then silently drops every record).
-        Rebuild only while the IO is live: once :meth:`close` has run, keep the closed handler
-        so a late record is dropped instead of spawning an orphan handler and background thread.
+        The handler is removed from ``logging._handlerList`` so ``dictConfig`` resets do not close it,
+        but an explicit ``handler.close()`` still leaves ``shutting_down=True`` (silently dropping
+        subsequent records). Rebuild only while the IO is live: once :meth:`close` has run, keep the
+        closed handler so a late record is dropped instead of spawning an orphan handler and background
+        thread.
         """
         if self._cached_handler is None or (not self._closed and self._cached_handler.shutting_down):
             self._cached_handler = self._build_handler()
@@ -268,8 +269,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             level = structlog.stdlib.NAME_TO_LEVEL.get(method_name.lower(), logging.INFO)
             if level < self.log_level:
                 return event
-            # Resolve the handler on every record: configure_logging() may have
-            # closed the one built above, in which case ``handler`` rebuilds it.
+            # Resolve the handler on every record so an externally closed handler is rebuilt while the IO is live.
             handler = self.handler
             # We can't set the log stream name in the above init handler because
             # the log path isn't known at that stage.
