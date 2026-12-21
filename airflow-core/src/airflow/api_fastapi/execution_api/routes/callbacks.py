@@ -21,26 +21,36 @@ from typing import TYPE_CHECKING, Annotated, cast
 from uuid import UUID
 
 from cadwyn import VersionedAPIRouter
-from fastapi import Body, Header, HTTPException, Response, Security, status
+from fastapi import Body, Depends, Header, HTTPException, Response, Security, status
 from sqlalchemy import update
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.common.db.common import SessionDep
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.execution_api.datamodels.callback import (
+    CallbackContextResponse,
     CallbackRunPayload,
     CallbackTerminalStatePayload,
 )
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import PrevSuccessfulDagRunResponse
 from airflow.api_fastapi.execution_api.deps import DepContainer
 from airflow.api_fastapi.execution_api.security import (
     ExecutionAPIRoute,
+    get_team_name_dep,
     issue_execution_token,
     require_auth,
 )
 from airflow.configuration import conf
-from airflow.executors.workloads.callback import HEARTBEAT_SUPPORTED_KEY
+from airflow.executors.workloads.callback import (
+    EXECUTION_TIMEOUT_KEY,
+    HEARTBEAT_SUPPORTED_KEY,
+    CallbackFetchMethod,
+    get_callback_report_window,
+)
 from airflow.models.callback import Callback
-from airflow.utils.state import CallbackState
+from airflow.models.dagrun import DagRun
+from airflow.utils.helpers import prune_dict
+from airflow.utils.state import CallbackState, DagRunState
 
 if TYPE_CHECKING:
     from sqlalchemy import CursorResult
@@ -68,9 +78,24 @@ def _get_callback(callback_id: UUID, *, session: SessionDep, for_update: bool = 
 
 def _is_heartbeat_supported(callback: Callback) -> bool:
     """Return whether the scheduler that queued the callback reaps it when its worker goes silent."""
+    # Dag-attribute callbacks are held to their report window instead.
+    if callback.fetch_method != CallbackFetchMethod.IMPORT_PATH:
+        return False
     if callback.heartbeat_supported is not None:
         return callback.heartbeat_supported
     return bool(callback.data.get(HEARTBEAT_SUPPORTED_KEY))
+
+
+def _get_identity_claims(callback: Callback, *, session: SessionDep) -> dict[str, str]:
+    """Return the Dag, run, and bundle a callback runs for, which resolve its team."""
+    dag_run = callback.get_dag_run(session=session)
+    return prune_dict(
+        {
+            "dag_id": callback.get_dag_id(),
+            "run_id": dag_run.run_id if dag_run else None,
+            "bundle_name": callback.bundle_name,
+        },
+    )
 
 
 @router.patch(
@@ -99,8 +124,10 @@ def run_callback(
     and gets a new execution token. Any other exchange of a callback that already started is refused,
     including a second delivery of its workload.
 
-    A worker can request heartbeats with ``Prefer: callback-heartbeat``. When enabled, the response
-    returns its heartbeat timeout in seconds in ``Airflow-Callback-Heartbeat-Timeout``.
+    A deadline callback's worker can request heartbeats with ``Prefer: callback-heartbeat``. When
+    enabled, the response returns its heartbeat timeout in seconds in
+    ``Airflow-Callback-Heartbeat-Timeout``. The execution token carries the Dag, Dag run and bundle
+    the callback runs for, which resolve its team.
     """
     callback = _get_callback(callback_id, session=session, for_update=True)
     started_by = body.model_dump(mode="json") if body is not None else None
@@ -126,7 +153,7 @@ def run_callback(
                 },
             )
         # A retry whose first response was lost repeats the original negotiation.
-        if callback.state_deadline is not None:
+        if _is_heartbeat_supported(callback) and callback.state_deadline is not None:
             heartbeat_timeout = _get_callback_heartbeat_timeout()
             _renew_callback_heartbeat(callback_id, heartbeat_timeout, session=session)
         else:
@@ -134,7 +161,19 @@ def run_callback(
 
     if heartbeat_timeout is not None:
         response.headers["Airflow-Callback-Heartbeat-Timeout"] = str(int(heartbeat_timeout.total_seconds()))
-    issue_execution_token(services, response, sub=str(callback_id))
+    # A Dag-attribute callback doesn't heartbeat, so its token must last until it reports its outcome.
+    timeout = (
+        callback.data.get(EXECUTION_TIMEOUT_KEY)
+        if callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
+        else None
+    )
+    issue_execution_token(
+        services,
+        response,
+        sub=str(callback_id),
+        claims={"typ": "callback", **_get_identity_claims(callback, session=session)},
+        min_valid_for=get_callback_report_window(timeout) if timeout else None,
+    )
 
 
 def _get_callback_heartbeat_timeout() -> timedelta:
@@ -164,6 +203,7 @@ def _renew_callback_heartbeat(callback_id: UUID, timeout: timedelta, *, session:
             update(Callback)
             .where(
                 Callback.id == callback_id,
+                Callback.fetch_method == CallbackFetchMethod.IMPORT_PATH,
                 Callback.state == CallbackState.RUNNING,
                 Callback.state_deadline.is_not(None),
             )
@@ -174,6 +214,66 @@ def _renew_callback_heartbeat(callback_id: UUID, timeout: timedelta, *, session:
     if not renewed.rowcount:
         _get_callback(callback_id, session=session)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"reason": "invalid_state"})
+
+
+@router.get(
+    "/{callback_id}/context",
+    dependencies=[Security(require_auth, scopes=["token:execution"])],
+    responses=create_openapi_http_exception_doc(
+        [
+            (status.HTTP_404_NOT_FOUND, "Callback not found, or it has no Dag-attribute context"),
+            (status.HTTP_409_CONFLICT, "The callback is not running"),
+        ]
+    ),
+)
+def get_callback_context(
+    callback_id: UUID, session: SessionDep, team_name: Annotated[str | None, Depends(get_team_name_dep)]
+) -> CallbackContextResponse:
+    """Return the context of the Dag success, failure, task, or email callback this token runs."""
+    callback = _get_callback(callback_id, session=session)
+
+    if (request := callback.get_callback_request()) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "reason": "no_context",
+                "message": f"Callback {callback_id} does not run a Dag or task attribute",
+            },
+        )
+    if callback.state != CallbackState.RUNNING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "reason": "invalid_state",
+                "message": f"Callback {callback_id} is in state {callback.state}, not running",
+                "previous_state": callback.state,
+            },
+        )
+
+    return CallbackContextResponse(context=request.build_callback_context(), team_name=team_name)
+
+
+@router.get(
+    "/{callback_id}/previous-successful-dagrun",
+    dependencies=[Security(require_auth, scopes=["token:execution"])],
+    responses=create_openapi_http_exception_doc([(status.HTTP_404_NOT_FOUND, "Callback not found")]),
+)
+def get_callback_previous_successful_dagrun(
+    callback_id: UUID, session: SessionDep
+) -> PrevSuccessfulDagRunResponse:
+    """
+    Return the last successful run of the callback's Dag before its own Dag run, for its template context.
+
+    A callback's token names the callback, not a task instance, so it can't read this from the
+    task-instance endpoint a task uses.
+    """
+    callback = _get_callback(callback_id, session=session)
+    previous = None
+    if dag_run := callback.get_dag_run(session=session):
+        previous = DagRun.get_previous_dagrun(dag_run, state=DagRunState.SUCCESS, session=session)
+    if previous is None:
+        return PrevSuccessfulDagRunResponse()
+    return PrevSuccessfulDagRunResponse.model_validate(previous)
 
 
 @router.patch(

@@ -184,3 +184,20 @@ class AddCallbackHeartbeat(VersionChange):
         # Mypy treats Cadwyn's required request parameter as self inside this class.
         request_info: RequestInfo = request
         request_info.body = None
+
+
+class AddCallbackContextEndpoints(VersionChange):
+    """
+    Add the endpoints a Dag-attribute callback reads its context from.
+
+    A Dag success or failure callback, a task callback, or an email that runs on a worker reads the
+    context its Dag processor request recorded, with the team name for worker-side Connection and
+    Variable lookups, and its Dag's previous successful run for its template context.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        endpoint("/callbacks/{callback_id}/context", ["GET"]).didnt_exist,
+        endpoint("/callbacks/{callback_id}/previous-successful-dagrun", ["GET"]).didnt_exist,
+    )
