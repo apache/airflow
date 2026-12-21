@@ -75,9 +75,29 @@ is needed`, finds that check, and every other job is skipped. The final job
 still reports `CI passed`, because GitHub's merge box counts the required check
 only from the newest run of the workflow on the commit. When the latest
 `CI passed` of the head failed, or there is none, the run tests it in full. That
-is how a PR whose earlier runs failed, were cancelled or still wait for approval,
-such as the scheduled CI upgrade PRs, gets a fresh run when a maintainer marks it
-ready.
+is how a PR whose earlier runs failed, were cancelled or still wait for approval
+gets a fresh run when a maintainer marks it ready.
+
+The scheduled CI upgrade PRs (`ci-upgrade-<branch>`, opened by `upgrade-check.yml`)
+open ready for review and get no `pull_request` runs: GitHub holds the
+`pull_request` runs of a PR that `GITHUB_TOKEN` opens or force-pushes for
+approval. That token may dispatch a workflow, so after opening or updating the
+PR, the `Start CI of the upgrade PR` job of `upgrade-check.yml`:
+
+- dispatches `Tests (AMD)` (`ci-amd.yml`) on the PR branch with
+  `post-ci-passed-status`, a full run like the canary,
+- posts `CI run started` on the head commit, pointing at that run, and comments
+  the run's link on the PR,
+- deletes the held `pull_request` runs, so the PR shows nothing to approve.
+
+GitHub attaches a dispatched run's check runs to no PR, so the `Report CI passed
+to the pull request` job of the dispatched run posts its result as a `CI passed`
+commit status, which the PR's ruleset counts because the required checks are not
+pinned to the GitHub Actions app. A head that already has `CI run started`, because
+the upgrade found nothing new, is not dispatched again; re-run its run from the PR
+comment. The upgrade PRs used to open as drafts, for a maintainer to mark ready,
+which raised a real event that started CI. On GitHub's pull request page that
+button sits next to *Approve workflows*, and pressing both started two runs.
 
 Regular PR builds run in a "stable" environment:
 
