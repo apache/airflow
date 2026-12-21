@@ -161,7 +161,7 @@ from airflow.triggers.base import (
     TriggerEvent,
 )
 from airflow.triggers.callback import CallbackTrigger
-from airflow.triggers.shared_stream import SharedStreamProducer
+from airflow.triggers.shared_stream import AckTimeout, SharedStreamManager, SharedStreamProducer
 from airflow.triggers.testing import FailureTrigger, SuccessTrigger
 from airflow.utils.log.trigger_log import (
     get_trigger_log_dir,
@@ -7305,6 +7305,107 @@ async def test_run_trigger_sets_current_trigger_ti_only_for_task_instance_trigge
     await asyncio.create_task(trigger_runner.run_trigger(5, trigger))
 
     assert seen == [ti if has_task_instance else None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["async", "threaded", "return", "late_event", "prior_cancel"])
+async def test_shared_stream_ack_timeout_interrupts_stuck_filter(mode):
+    """A blocked filter never asks its queue for the timeout. Its peer must keep running."""
+    now = 0.0
+    stuck = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def block_in_thread():
+        loop.call_soon_threadsafe(stuck.set)
+        release.wait(timeout=10)
+
+    healthy = asyncio.Event()
+    advanced = asyncio.Event()
+    received_next = asyncio.Event()
+
+    class Producer(SharedStreamProducer):
+        async def open_stream(self):
+            yield "first", 1
+            await advanced.wait()
+            yield "second", 2
+            await asyncio.Event().wait()
+
+        async def advance(self, batch):
+            advanced.set()
+
+    class Watcher(BaseEventTrigger):
+        def serialize(self):
+            return ("Watcher", {})
+
+        def shared_stream_key(self):
+            return "shared"
+
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return Producer()
+
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                if self is blocked:
+                    if mode == "threaded":
+                        await sync_to_async(block_in_thread, thread_sensitive=False)()
+                    else:
+                        if mode == "prior_cancel":
+                            # A filter can suppress a cancellation without clearing the task's counter.
+                            task = asyncio.current_task()
+                            assert task is not None
+                            task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await asyncio.sleep(0)
+                        stuck.set()
+                        try:
+                            await asyncio.Event().wait()
+                        except asyncio.CancelledError:
+                            if mode == "late_event":
+                                yield TriggerEvent(raw)
+                            if mode in ("return", "late_event"):
+                                return
+                            raise
+                if raw == "first":
+                    healthy.set()
+                    continue
+                received_next.set()
+                yield TriggerEvent(raw)
+
+        async def run(self):  # pragma: no cover
+            yield TriggerEvent({})
+
+    runner = TriggerRunner()
+    runner._shared_streams = SharedStreamManager(ack_timeout=0.1, cohort_grace_period=0, _now=lambda: now)
+    blocked = Watcher()
+    tasks = []
+    try:
+        for i, trigger in enumerate((blocked, Watcher()), start=1):
+            trigger.task_instance = None
+            task = asyncio.create_task(runner.run_trigger(i, trigger))
+            tasks.append(task)
+            runner.triggers[i] = {"task": task, "name": str(i), "events": 0, "is_asset_watcher": True}
+
+        async with asyncio.timeout(5):
+            await stuck.wait()
+            await healthy.wait()
+            now = 1.0
+            with pytest.raises(AckTimeout, match="trigger 1"):
+                await tasks[0]
+            assert runner.triggers[1]["events"] == 0
+            assert await runner.cleanup_finished_triggers() == [1]
+            trigger_id, failure = runner.failed_triggers.popleft()
+            assert trigger_id == 1
+            assert isinstance(failure, AckTimeout)
+            await received_next.wait()
+            assert not tasks[1].done()
+    finally:
+        release.set()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await runner._shared_streams.stop_all()
 
 
 @pytest.mark.asyncio
