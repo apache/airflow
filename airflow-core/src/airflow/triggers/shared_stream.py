@@ -93,6 +93,15 @@ event, the producer does not commit, and the broker redelivers. The
 binding between a trigger event and the raw event it came from relies on
 the filter yielding each derived event before pulling the next raw event
 from the shared stream (the natural way to write a filter).
+An event the supervisor discards without persisting, as for an asset
+watcher that was paused, is dropped: it is not kept for when the watcher
+resumes. It is never confirmed, so it does not wait for a confirmation:
+once the subscriber leaves a stream that others still read, or its
+watcher is resumed without it leaving, the event no longer holds the
+stream back and is committed with the rest. Only a subscriber that was
+alone on its stream and left it gets such events again, as a side effect
+of the broker redelivering everything after the last commit; nothing
+guarantees it.
 
 **Per-event ack timeout**: a background task scans outstanding events.
 Any subscriber that has not finished processing an event within
@@ -472,6 +481,10 @@ class _SubscriberBinding:
 
     window_closed: bool = False
     unconfirmed_seqs: set[int] = field(default_factory=set)
+    # Unconfirmed seqs the runner reported discarded, as for a paused asset watcher: no confirmation will
+    # come. They keep the event uncommitted while the subscriber stays, so a sole subscriber's event is
+    # redelivered; once it leaves a group that others still poll, they are dropped so the group advances.
+    discarded_seqs: set[int] = field(default_factory=set)
 
 
 @dataclass
@@ -955,6 +968,28 @@ class _SharedStreamGroup:
             binding.unconfirmed_seqs.discard(seq)
             self._maybe_complete(event_id=event_id, trigger_id=trigger_id)
 
+    def mark_discarded(self, seqs: Iterable[int]) -> None:
+        """Record that the trigger events behind ``seqs``, bound in this group, were discarded unpersisted."""
+        for seq in seqs:
+            bound = self._seq_index.get(seq)
+            if bound is None:
+                continue
+            event_id, trigger_id = bound
+            entry = self._outstanding.get(event_id)
+            binding = entry.bindings.get(trigger_id) if entry is not None else None
+            if binding is None:
+                continue
+            binding.discarded_seqs.add(seq)
+            if trigger_id not in self._subscribers and self._subscribers:
+                self._drop_discarded(event_id=event_id, trigger_id=trigger_id, binding=binding)
+
+    def _drop_discarded(self, *, event_id: int, trigger_id: int, binding: _SubscriberBinding) -> None:
+        for seq in binding.discarded_seqs:
+            binding.unconfirmed_seqs.discard(seq)
+            self._seq_index.pop(seq, None)
+        binding.discarded_seqs.clear()
+        self._maybe_complete(event_id=event_id, trigger_id=trigger_id)
+
     def _fail_subscriber_in_outstanding(self, trigger_id: int) -> None:
         """
         Resolve ``trigger_id`` as failed in every outstanding entry.
@@ -1096,7 +1131,10 @@ class _SharedStreamGroup:
                 # (window_closed=True, persist confirmations may still be draining) or
                 # is currently sitting on it (open window). Resolve via the acknowledged path.
                 binding.window_closed = True
-                self._maybe_complete(event_id=event_id, trigger_id=trigger_id)
+                if self._subscribers:
+                    self._drop_discarded(event_id=event_id, trigger_id=trigger_id, binding=binding)
+                else:
+                    self._maybe_complete(event_id=event_id, trigger_id=trigger_id)
             else:
                 # Subscriber never pulled this event; redeliver via failed.
                 self._resolve_subscriber(event_id=event_id, trigger_id=trigger_id, resolution="failed")
@@ -1279,6 +1317,16 @@ class SharedStreamManager:
         seq_list = list(seqs)
         for group in self._groups.values():
             group.confirm_persisted(seq_list)
+
+    def mark_discarded(self, seqs: Iterable[int]) -> None:
+        """
+        Record that the trigger events behind ``seqs`` were discarded without being persisted.
+
+        Broadcast to every live group, as :meth:`confirm_persisted` is.
+        """
+        seq_list = list(seqs)
+        for group in self._groups.values():
+            group.mark_discarded(seq_list)
 
     async def unsubscribe(self, trigger_id: int, key: Hashable) -> None:
         """

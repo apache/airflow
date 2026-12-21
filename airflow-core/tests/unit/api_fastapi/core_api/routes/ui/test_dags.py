@@ -33,6 +33,7 @@ from airflow.models import DagRun
 from airflow.models.dag import DagModel, DagTag
 from airflow.models.dag_favorite import DagFavorite
 from airflow.models.dagbundle import DagBundleModel
+from airflow.models.errors import ParseImportError
 from airflow.models.hitl import HITLDetail
 from airflow.models.taskinstance import TaskInstance as TI
 from airflow.providers.standard.operators.empty import EmptyOperator
@@ -42,6 +43,7 @@ from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.test_utils.asserts import count_queries
+from tests_common.test_utils.db import clear_db_import_errors
 from unit.api_fastapi.core_api.routes.public.test_dags import (
     DAG1_ID,
     DAG2_ID,
@@ -1336,6 +1338,65 @@ class TestDagFolders(TestPublicDagEndpoint):
         assert {"bundle_name": "dag_maker", "folder": ""} in folders
         assert {"bundle_name": OTHER_BUNDLE, "folder": ""} not in folders
         assert {"bundle_name": "stale_root_bundle", "folder": ""} not in folders
+
+    @pytest.fixture
+    def folder_import_errors(self, session):
+        """Import errors in ``broken_team`` (no Dag left there), ``team_a`` and at bundle roots."""
+        clear_db_import_errors()
+        for bundle_name, filename in (
+            ("dag_maker", "broken_team/sub/dag.py"),
+            ("dag_maker", "team_a/broken.py"),
+            ("dag_maker", "root_broken.py"),
+            ("errors_only_bundle", "root_broken.py"),
+        ):
+            session.add(
+                ParseImportError(
+                    filename=filename, bundle_name=bundle_name, timestamp=utcnow(), stacktrace="boom"
+                )
+            )
+        session.commit()
+        yield
+        clear_db_import_errors()
+
+    @pytest.mark.usefixtures("folder_import_errors")
+    def test_get_dag_folders_includes_import_error_folders(self, test_client):
+        # A folder whose files all fail to parse holds no Dag, yet must stay selectable so
+        # its import errors can be reached; bundle-root errors map to the "" root marker.
+        folders = test_client.get("/dags/folders").json()["folders"]
+        assert {"bundle_name": "dag_maker", "folder": "broken_team/sub"} in folders
+        assert sum(folder == {"bundle_name": "dag_maker", "folder": "team_a"} for folder in folders) == 1
+        assert {"bundle_name": "errors_only_bundle", "folder": ""} in folders
+        assert all(folder["folder"] != "." for folder in folders)
+
+    @pytest.mark.usefixtures("folder_import_errors")
+    @pytest.mark.parametrize(
+        ("can_view_import_errors", "can_view_all_import_errors", "expected_visible"),
+        [
+            pytest.param(True, True, True, id="readable"),
+            pytest.param(False, True, False, id="no-import-errors-view"),
+            pytest.param(True, False, False, id="no-import-errors-all-view"),
+        ],
+    )
+    def test_get_dag_folders_import_error_folders_follow_import_error_access(
+        self, test_client, can_view_import_errors, can_view_all_import_errors, expected_visible
+    ):
+        auth_manager = test_client.app.state.auth_manager
+        with (
+            mock.patch(
+                "airflow.api_fastapi.core_api.services.public.import_errors.get_auth_manager",
+                autospec=True,
+                return_value=auth_manager,
+            ),
+            mock.patch.object(
+                auth_manager, "is_authorized_view", autospec=True, return_value=can_view_import_errors
+            ),
+            mock.patch.object(
+                auth_manager, "authorize_view", autospec=True, return_value=can_view_all_import_errors
+            ),
+        ):
+            folders = test_client.get("/dags/folders").json()["folders"]
+        assert ({"bundle_name": "errors_only_bundle", "folder": ""} in folders) is expected_visible
+        assert {"bundle_name": "dag_maker", "folder": "team_a"} in folders
 
     def test_get_dag_folders_should_response_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.get("/dags/folders")

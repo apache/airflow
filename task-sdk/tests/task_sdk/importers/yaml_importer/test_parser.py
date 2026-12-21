@@ -31,20 +31,22 @@ import yaml
 from airflow.sdk.importers import yaml_importer
 from airflow.sdk.importers.yaml_importer import YamlDagParseError, parse_documents
 from airflow.sdk.importers.yaml_importer.models import (
-    ConcatRef,
-    ConstRef,
     DagDocument,
     ExpandPlaceholder,
     ExpandRef,
-    KwargsListSource,
-    Literal,
-    LiteralListSource,
+    ImportRef,
     Task,
-    TemplateRef,
     TimetableSchedule,
     XComRef,
+    is_marker_key,
+)
+from airflow.sdk.importers.yaml_importer.models._mapping import (
+    ConcatRef,
+    KwargsListSource,
+    LiteralListSource,
     ZipRef,
 )
+from airflow.sdk.importers.yaml_importer.models._values import ConstRef, Literal, TemplateRef
 
 SCHEMA_PATH = pathlib.Path(yaml_importer.__file__).with_name("schema.json")
 
@@ -170,6 +172,69 @@ def test_xcom_nested_object_form_migrated_from_2026_10_30():
     t = doc.tasks[1]
     assert (t.with_["a"].target, t.with_["a"].key) == ("up", "rows")
     assert (t.with_["b"].target, t.with_["b"].key) == ("up", "return_value")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("tasks:\n  - {id: t, uses: X, with: {a: {$import: m.f}}}", id="with"),
+        pytest.param("tasks:\n  - {id: t, uses: X, with: {a: [{b: {$import: m.f}}]}}", id="nested"),
+        pytest.param("tasks:\n  - {id: t, uses: X, on_retry_callback: {$import: m.f}}", id="task-callback"),
+        pytest.param("tasks:\n  - {id: t, uses: X, outlets: [{$import: m.f}]}", id="outlets"),
+        pytest.param("on_failure_callback: {$import: m.f}\ntasks:\n  - {id: t, uses: X}", id="dag-callback"),
+        pytest.param(
+            "templates:\n  b: {with: {a: {$import: m.f}}}\ntasks:\n  - {id: t, uses: X, extends: [b]}",
+            id="template-with",
+        ),
+        pytest.param(
+            "templates:\n  b: {on_retry_callback: {$import: m.f}}\ntasks:\n  - {id: t, uses: X, extends: [b]}",
+            id="template-callback",
+        ),
+    ],
+)
+def test_import_marker_rejected_before_2027_02_28(body):
+    text = f"$schema: https://airflow.apache.org/schemas/dag/2026-10-30.json\ndag_id: d\n{body}\n"
+    with pytest.raises(
+        YamlDagParseError, match=re.escape("$import needs $schema version 2027-02-28 or later")
+    ):
+        list(parse_documents(text))
+
+
+@pytest.mark.parametrize(
+    ("body", "get_value"),
+    [
+        pytest.param(
+            "params: {p: {$import: m.f}}\ntasks: []",
+            lambda doc: doc.model_extra["params"]["p"],
+            id="params",
+        ),
+        pytest.param(
+            "tasks:\n  - {id: t, uses: X, executor_config: {a: {$import: m.f}}}",
+            lambda doc: doc.tasks[0].model_extra["executor_config"]["a"],
+            id="executor-config",
+        ),
+        pytest.param(
+            "schedule: {uses: m.T, with: {a: {$import: m.f}}}\ntasks: []",
+            lambda doc: doc.schedule.with_["a"],
+            id="timetable-with",
+        ),
+    ],
+)
+def test_import_marker_key_is_literal_elsewhere_before_2027_02_28(body, get_value):
+    text = f"$schema: https://airflow.apache.org/schemas/dag/2026-10-30.json\ndag_id: d\n{body}\n"
+    (doc,) = parse_documents(text)
+    assert get_value(doc) == {"$import": "m.f"}
+
+
+def test_const_import_marker_accepted_before_2027_02_28():
+    text = textwrap.dedent("""\
+        $schema: https://airflow.apache.org/schemas/dag/2026-10-30.json
+        dag_id: d
+        tasks:
+          - {id: t, uses: X, with: {a: {$const: {$import: m.f}}}}
+    """)
+    (doc,) = parse_documents(text)
+    assert doc.tasks[0].with_["a"].value == {"$import": "m.f"}
 
 
 @pytest.mark.parametrize(
@@ -334,16 +399,84 @@ def test_default_args_rejected():
         _one("default_args: {retries: 1}\ntasks: []")
 
 
-def test_callbacks_rejected():
-    with pytest.raises(YamlDagParseError, match="callback"):
-        _one("on_failure_callback: cb\ntasks: []")
-    with pytest.raises(YamlDagParseError, match="callback"):
-        _task("- {id: t, run: {}, on_success_callback: cb}")
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("my_pkg.cb", id="string"),
+        pytest.param("[{$import: my_pkg.cb}, my_pkg.cb]", id="list-item"),
+        pytest.param("{f: my_pkg.cb}", id="mapping"),
+        pytest.param("{$x: up}", id="other-marker"),
+    ],
+)
+def test_python_object_key_must_be_import(value):
+    with pytest.raises(
+        YamlDagParseError, match=r"'on_failure_callback' takes an \$import, or a list of \$import"
+    ):
+        _one(f"on_failure_callback: {value}\ntasks: []")
+    for key in ("on_success_callback", "inlets", "outlets"):
+        with pytest.raises(YamlDagParseError, match=rf"'{key}' takes an \$import, or a list of \$import"):
+            _task(f"- {{id: t, uses: X, {key}: {value}}}")
 
 
-def test_inlets_outlets_rejected():
-    with pytest.raises(YamlDagParseError, match="not yet implemented"):
-        _task("- {id: t, run: {}, outlets: [a]}")
+def test_callback_forms():
+    doc = _one(
+        """\
+        on_failure_callback: {$import: my_pkg.cb}
+        on_success_callback: [{$import: my_pkg.cb}, {$import: my_pkg.Notifier, kwargs: {text: hi}}]
+        tasks:
+          - {id: t, uses: X, on_retry_callback: {$import: my_pkg.cb}, on_failure_callback: null}
+        """
+    )
+    assert doc.on_failure_callback == ImportRef.model_validate({"$import": "my_pkg.cb"})
+    assert [ref.import_path for ref in doc.on_success_callback] == ["my_pkg.cb", "my_pkg.Notifier"]
+    assert doc.tasks[0].on_retry_callback.import_path == "my_pkg.cb"
+    assert doc.tasks[0].on_failure_callback is None
+    assert not doc.model_extra
+    assert not doc.tasks[0].model_extra
+
+
+def test_inlets_outlets_forms():
+    t = _task("- {id: t, uses: X, inlets: {$import: my_pkg.a}, outlets: [{$import: my_pkg.b, args: []}]}")
+    assert t.inlets.import_path == "my_pkg.a"
+    assert [ref.import_path for ref in t.outlets] == ["my_pkg.b"]
+    assert not t.model_extra
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("tasks:\n  - {id: t, run: {}, on_retry_callback: {$import: a.f}}", id="callback"),
+        pytest.param("tasks:\n  - {id: t, run: {}, outlets: [{$import: a.f}]}", id="outlets"),
+        pytest.param(
+            "templates: {base: {on_failure_callback: [{$import: a.f}]}}\n"
+            "tasks:\n  - {id: t, extends: base, run: {}}",
+            id="template-callback",
+        ),
+        pytest.param(
+            "templates: {base: {inlets: {$import: a.f}}}\ntasks:\n  - {id: t, extends: base, run: {}}",
+            id="template-inlets",
+        ),
+    ],
+)
+def test_run_task_python_objects_rejected(source):
+    with pytest.raises(YamlDagParseError, match=r"cannot be set on a 'run:' task yet"):
+        _one(source)
+
+
+def test_run_task_python_objects_rejected_lists_keys_sorted():
+    with pytest.raises(
+        YamlDagParseError, match=r"task 't': \['on_retry_callback', 'outlets'\] cannot be set"
+    ):
+        _task("- {id: t, run: {}, outlets: {$import: a.f}, on_retry_callback: {$import: a.f}}")
+
+
+def test_run_task_python_objects_cleared_by_null():
+    doc = _one(
+        "templates: {base: {on_failure_callback: {$import: a.f}, outlets: [{$import: a.g}]}}\n"
+        "tasks:\n  - {id: t, extends: base, run: {}, on_failure_callback: null, outlets: null}"
+    )
+    assert doc.tasks[0].on_failure_callback is None
+    assert doc.tasks[0].outlets is None
 
 
 def test_extends_merges_shallow_task_wins():
@@ -626,6 +759,12 @@ def test_example_fixture_conforms_to_published_schema():
         pytest.param({"id": "t", "uses": "a.b.C", "run": {}}, id="both-bodies"),
         pytest.param({"id": "t", "uses": ""}, id="empty-uses"),
         pytest.param({"id": "t", "run": {"day": {"$t": "x"}}}, id="template-in-run"),
+        pytest.param({"id": "t", "run": {"day": {"$import": "a.f"}}}, id="import-in-run"),
+        pytest.param({"id": "t", "on_failure_callback": "a.f"}, id="callback-string"),
+        pytest.param({"id": "t", "outlets": ["a.f"]}, id="outlets-string"),
+        pytest.param(
+            {"id": "t", "uses": "X", "with": {"a": {"$import": "a.f", "x": 1}}}, id="import-unknown-option"
+        ),
     ],
 )
 def test_published_schema_rejects_invalid_tasks(bad_task):
@@ -719,6 +858,17 @@ def test_published_schema_accepts_null_and_empty_bodies(task):
             id="expand-kwargs-marker-in-row",
         ),
         pytest.param(
+            "tasks:\n  - {id: t, uses: X, with: {a: {$import: a.f}, b: {$import: {$import: a.f, args: []}, "
+            "kwargs: {x: [1, {$const: {$x: 1}}, {$f: q.sql}, {$import: a.g}]}}}}",
+            id="import",
+        ),
+        pytest.param(
+            "on_failure_callback: {$import: a.f}\non_success_callback: [{$import: a.f}]\n"
+            "tasks:\n  - {id: t, uses: X, on_retry_callback: {$import: a.f, kwargs: {x: 1}}, "
+            "on_failure_callback: null, inlets: {$import: a.g}, outlets: [{$import: a.g, args: []}]}",
+            id="python-object-keys",
+        ),
+        pytest.param(
             "templates: {sig: {run: {p: {$: expand}, b: raw}}}\ntasks:\n  - {id: up, run: {}}\n"
             "  - {id: t, extends: sig, run: {$expand: {$x: up}}}\n  - {id: u, extends: sig, run: {p: x}}",
             id="expand-placeholder-template",
@@ -788,7 +938,6 @@ def test_expand_sources():
     assert isinstance(zipped.sources[1], ConcatRef)
     assert not t.run["shortest"].source.has_default
     assert t.get_dependency_ids() == {"a", "b"}
-    assert t.is_mapped()
 
 
 @pytest.mark.parametrize(
@@ -803,7 +952,6 @@ def test_expand_key_moves_out_of_arguments(args, kwargs_type):
     assert isinstance(t.expand_kwargs, kwargs_type)
     assert "$expand" not in t.with_
     assert t.get_dependency_ids() == {"up"}
-    assert t.is_mapped()
 
 
 def test_expand_placeholder():
@@ -818,10 +966,6 @@ def test_expand_placeholder():
     assert t.run["n"].default is None
     assert t.run["s"].default == 0
     assert list(t.run) == ["p", "n", "s"]  # Order is the stub's parameter order.
-
-
-def test_unmapped_task_is_not_mapped():
-    assert not _task("- {id: t, run: {a: [1, 2]}}").is_mapped()
 
 
 @pytest.mark.parametrize(
@@ -1006,5 +1150,140 @@ def test_placeholder_overridden_by_task_is_not_mapped():
     t = _one(
         "templates: {sig: {run: {p: {$: expand}, b: 1}}}\ntasks:\n  - {id: t, extends: sig, run: {p: x}}"
     ).tasks[0]
-    assert not t.is_mapped()
+    assert not isinstance(t.run["p"], ExpandPlaceholder)
     assert list(t.run) == ["p", "b"]  # The template's order stays.
+
+
+@pytest.mark.parametrize(
+    ("value", "called"),
+    [
+        pytest.param("{$import: a.f}", False, id="value"),
+        pytest.param("{$import: a.f, args: []}", True, id="empty-args"),
+        pytest.param("{$import: a.f, args: }", True, id="null-args"),
+        pytest.param("{$import: a.f, kwargs: {}}", True, id="empty-kwargs"),
+        pytest.param("{$import: a.f, kwargs: }", True, id="null-kwargs"),
+        pytest.param("{$import: a.f, args: [1], kwargs: {x: 2}}", True, id="both"),
+    ],
+)
+def test_import_marker_called(value, called):
+    ref = _task(f"- {{id: t, uses: X, with: {{a: {value}}}}}").with_["a"]
+    assert isinstance(ref, ImportRef)
+    assert ref.called is called
+
+
+def test_import_marker_nested_operand():
+    ref = _task("- {id: t, uses: X, with: {a: {$import: {$import: a.f, kwargs: {x: 1}}, args: []}}}").with_[
+        "a"
+    ]
+    assert isinstance(ref.target, ImportRef)
+    assert ref.target.called
+    assert ref.import_path == "a.f"
+
+
+def test_import_marker_nested_in_literal():
+    value = _task("- {id: t, uses: X, with: {a: {k: [{$import: a.f}]}}}").with_["a"]
+    assert isinstance(value, Literal)
+    (ref,) = value.root["k"].root
+    assert isinstance(ref, ImportRef)
+    assert value.build_marker_flags() == (False, False)
+
+
+def test_import_marker_does_not_take_flags_of_arguments():
+    ref = _task("- {id: t, uses: X, with: {a: {$import: a.f, kwargs: {x: {$f: q.sql}}}}}").with_["a"]
+    assert ref.build_marker_flags() == (False, False)
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        pytest.param(
+            "{$import: a.f, x: 1}",
+            r"'x' is not an option of \$import; put it under 'kwargs:' to pass it as an argument",
+            id="unknown-option",
+        ),
+        pytest.param(
+            "{$import: 1}", r"\$import takes an import path or a nested \$import, not 1", id="number"
+        ),
+        pytest.param(
+            "{$import: {f: 1}}", r"\$import takes an import path or a nested \$import", id="mapping"
+        ),
+        pytest.param("{$import: ''}", r"\$import needs an import path", id="empty"),
+        pytest.param("{$import: a.f, args: {x: 1}}", r"valid list", id="args-mapping"),
+        pytest.param(
+            "{$import: a.f, kwargs: {x: {$x: up}}}",
+            r"\$x cannot be passed to \$import; the call runs when the Dag is parsed",
+            id="xcom",
+        ),
+        pytest.param(
+            "{$import: a.f, args: [{$expand: [1]}]}",
+            r"\$expand cannot be passed to \$import; the call runs once",
+            id="expand",
+        ),
+        pytest.param("{$import: a.f, args: [{$t: x}]}", r"\$t cannot be passed to \$import", id="template"),
+        pytest.param(
+            "{$import: a.f, args: [[{$template: x}]]}",
+            r"\$template cannot be passed to \$import",
+            id="nested-template",
+        ),
+        pytest.param("{$import: a.f, args: [{$zip: []}]}", r"\$zip cannot be passed to \$import", id="zip"),
+        pytest.param(
+            "{$import: a.f, args: [{$nope: 1}]}", r"'\$'-prefixed keys are reserved", id="unknown-marker"
+        ),
+    ],
+)
+def test_import_marker_rejected(value, message):
+    with pytest.raises(YamlDagParseError, match=message):
+        _task(f"- {{id: up, run: {{}}}}\n- {{id: t, uses: X, with: {{a: {value}}}}}")
+
+
+@pytest.mark.parametrize(
+    ("task", "message"),
+    [
+        pytest.param(
+            "{id: t, run: {a: {$import: a.f}}}",
+            r"\$import cannot be expanded over or passed to a 'run:' task",
+            id="run",
+        ),
+        pytest.param(
+            "{id: t, run: {a: [{$import: a.f}]}}",
+            r"\$import is not supported in a 'run:' task",
+            id="nested-in-run",
+        ),
+        pytest.param(
+            "{id: t, run: {a: {$: expand}, $expand: [{a: {$import: a.f}}]}}",
+            r"\$import is not supported in a 'run:' task",
+            id="run-expand-row",
+        ),
+        pytest.param(
+            "{id: t, uses: X, with: {a: {$expand: {$import: a.f}}}}",
+            r"\$import cannot be expanded over",
+            id="expand-source",
+        ),
+        pytest.param(
+            "{id: t, uses: X, with: {$expand: {$import: a.f}}}",
+            r"\$import cannot be expanded over",
+            id="expand-key-source",
+        ),
+        pytest.param(
+            "{id: t, uses: X, with: {a: {$expand: [1, {k: {$import: a.f}}]}}}",
+            r"a literal list to expand over cannot contain a marker",
+            id="expand-literal-list",
+        ),
+    ],
+)
+def test_import_marker_misplaced(task, message):
+    with pytest.raises(YamlDagParseError, match=message):
+        _task(f"- {task}")
+
+
+def test_import_marker_in_uses_expand_row():
+    t = _task("- {id: t, uses: X, with: {$expand: [{a: {$import: a.f, args: []}}]}}")
+    (row,) = t.expand_kwargs.root
+    assert isinstance(row.root["a"], ImportRef)
+
+
+def test_import_marker_key_is_literal_elsewhere():
+    assert is_marker_key("$import")
+    doc = _one("params: {p: {$import: a.f}}\nschedule: {uses: a.T, with: {x: {$import: a.f}}}\ntasks: []")
+    assert doc.model_extra == {"params": {"p": {"$import": "a.f"}}}
+    assert doc.schedule.with_ == {"x": {"$import": "a.f"}}
