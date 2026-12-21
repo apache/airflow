@@ -227,7 +227,10 @@ try usually starts a new ECS task even with ``reattach=True``.
 
 In deferrable mode, the triggerer enforces ``execution_timeout``, counted from the start
 of the Airflow task. When it passes, the triggerer stops the ECS task if
-``cancel_on_kill=True`` and the Airflow task fails with ``AirflowTaskTimeout``.
+``cancel_on_kill=True`` and the Airflow task fails with ``AirflowTaskTimeout``. If the
+triggerer cannot act before the deferral timeout, the Airflow task fails without stopping
+the ECS task. On Airflow 2 the deferral timeout falls at the same moment as
+``execution_timeout``, so stopping the ECS task is best effort there.
 
 ``cancel_on_kill`` does not guarantee cleanup after an abrupt worker failure.
 ``stop_task_on_failure`` separately controls cleanup when the ECS waiter fails after

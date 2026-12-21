@@ -599,7 +599,9 @@ class EcsRunTaskOperator(EcsBaseOperator):
                     start_date = context["ti"].start_date
                     anchor = start_date.timestamp() if start_date else time.time()
                     execution_deadline = anchor + self.execution_timeout.total_seconds()
-                    # Backstop only: slack of at least a minute so the trigger stops the ECS task first.
+                    # Backstop for a triggerer that cannot act in time: slack of at least a minute so
+                    # the trigger stops the ECS task first. Airflow 2 caps the deferral timeout at
+                    # start_date + execution_timeout, so there the stop races the scheduler.
                     slack = max(60, 2 * self.waiter_delay)
                     trigger_timeout = min(
                         trigger_timeout,
