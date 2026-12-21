@@ -33,6 +33,8 @@ from airflow.providers.common.sql.plugins.check_metrics import (
 )
 from airflow.utils.state import TaskInstanceState
 
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+
 
 @pytest.fixture
 def operator():
@@ -186,6 +188,8 @@ class TestCheckMetricsOnRepeatedRuns:
         assert operator._check_metrics_pending is False
 
 
+@pytest.mark.db_test
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Runs the Airflow 3 task runner")
 class TestCheckMetricsWithTheTaskRunner:
     """Run a check operator through Airflow's task runner, which decides whether it is retried."""
 
