@@ -58,20 +58,23 @@ export const stateToSearchParams = (state: TableState, defaultTableState?: Table
   return queryParams;
 };
 
-export const searchParamsToState = (searchParams: URLSearchParams, defaultState: TableState) => {
-  let urlState: Partial<TableState> = {};
-  const pageIndex = searchParams.get(OFFSET_PARAM) ?? "";
-  const pageSize = searchParams.get(LIMIT_PARAM) ?? "";
-
-  if (pageIndex !== "") {
-    urlState = {
-      ...urlState,
-      pagination: {
-        pageIndex: parseInt(pageIndex, 10),
-        pageSize: pageSize === "" ? defaultState.pagination.pageSize : parseInt(pageSize, 10),
-      },
-    };
+const readPaginationParam = (value: string | null, minimum: number, fallback: number) => {
+  if (value === null || !/^\d+$/u.test(value)) {
+    return fallback;
   }
+
+  const parsed = Number(value);
+
+  return Number.isSafeInteger(parsed) && parsed >= minimum ? parsed : fallback;
+};
+
+export const searchParamsToState = (searchParams: URLSearchParams, defaultState: TableState) => {
+  let urlState: Partial<TableState> = {
+    pagination: {
+      pageIndex: readPaginationParam(searchParams.get(OFFSET_PARAM), 0, defaultState.pagination.pageIndex),
+      pageSize: readPaginationParam(searchParams.get(LIMIT_PARAM), 1, defaultState.pagination.pageSize),
+    },
+  };
 
   const cursorValue = searchParams.get(CURSOR_PARAM);
 
