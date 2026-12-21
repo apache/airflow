@@ -1223,13 +1223,14 @@ export class Dag {
           "which needs a handler to decide the branch with",
       );
     }
-    const { task, spec, fn: inner } = record;
+    const inner = record.fn;
     const wrapped: TaskFunction = async (args) => {
       const { skip, result } = await decide(await inner(args as never));
       if (skip.length > 0) await skipTasks(getClient() as CoordinatorClient, skip);
       return result;
     };
-    this.#tasks.set(taskId, { task, spec, canSkipDownstream: true, fn: wrapped });
+    // Keeps every other field of the record, so nothing #addTask set is lost.
+    this.#tasks.set(taskId, { ...record, canSkipDownstream: true, fn: wrapped });
   }
 
   /**

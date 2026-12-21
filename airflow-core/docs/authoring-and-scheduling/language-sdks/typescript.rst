@@ -456,9 +456,9 @@ A teardown takes the options of a task without ``triggerRule``, which is always 
 and ``onFailureFailDagrun``, which fails the Dag run when the teardown fails. A ``triggerRule`` on a teardown
 throws, as it does for Python's ``@teardown`` decorator, and so does ``onFailureFailDagrun: true`` on a task
 that is not a teardown, as Python's ``on_failure_fail_dagrun`` setter does. As in Python, a task after a setup
-must keep the ``all_success`` trigger rule unless it is a teardown, and a loop body cannot hold a setup or a
-teardown, as ADR-0023 decides; serializing the Dag throws otherwise. The Dag processor does not check these
-rules. In a task group, an edge out of the group leaves from its last tasks that are not teardowns, so a group's
+must keep the ``all_success`` trigger rule unless it is a teardown; serializing the Dag throws otherwise. A loop
+body cannot hold a setup or a teardown, as ADR-0023 decides; finishing the Dag's definition throws otherwise,
+before it is serialized. The Dag processor does not check these rules. In a task group, an edge out of the group leaves from its last tasks that are not teardowns, so a group's
 teardown runs beside what follows the group. An operator such as ``triggerDagRun(...)`` can be a setup or a
 teardown, as in Python; a condition from ``if`` or a switch from ``switch`` cannot. Mapped setup and teardown
 tasks are not supported. ``ts-sdk/example/src/setup-teardown.ts`` has a Dag of each shape.
