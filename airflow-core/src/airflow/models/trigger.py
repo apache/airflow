@@ -1108,6 +1108,7 @@ def _(
     needs_callback = True
     if dag_bag is None:
         dag_bag = DBDagBag()
+    dag = None
 
     if event.task_instance_state == TaskInstanceState.FAILED:
         # Load the serialized task so retry eligibility matches the normal task path.
@@ -1139,13 +1140,16 @@ def _(
             TaskInstanceState.FAILED,
             TaskInstanceState.UP_FOR_RETRY,
         ):
-            if task_instance.dag_model.relative_fileloc is None:
+            callback_filepath = (
+                dag.relative_fileloc if dag is not None else None
+            ) or task_instance.dag_model.relative_fileloc
+            if callback_filepath is None:
                 raise RuntimeError("relative_fileloc should not be None for a finished task")
             from airflow.models.dag_version import _resolve_ti_callback_bundle_info
 
             bundle_name, bundle_version, version_data = _resolve_ti_callback_bundle_info(task_instance)
             request = TaskCallbackRequest(
-                filepath=task_instance.dag_model.relative_fileloc,
+                filepath=callback_filepath,
                 ti=task_instance_to_runtime(
                     task_instance,
                     model=TIDataModel,
