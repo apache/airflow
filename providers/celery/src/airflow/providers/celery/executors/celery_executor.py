@@ -63,6 +63,7 @@ if TYPE_CHECKING:
 
     from airflow.cli.cli_config import GroupCommand
     from airflow.executors import workloads
+    from airflow.models.callback import CallbackKey, ExecutorCallback
     from airflow.models.taskinstance import TaskInstance
     from airflow.models.taskinstancekey import TaskInstanceKey
     from airflow.providers.celery.executors.celery_executor_utils import TaskTuple, WorkloadInCelery
@@ -121,6 +122,8 @@ class CeleryExecutor(BaseExecutor):
     # TODO: Remove this flag once providers depend on Airflow 3.2.
     supports_sentry: bool = True
     supports_multi_team: bool = True
+    # Read only by Airflow versions that route Dag processor callbacks to executors.
+    supports_routed_callbacks = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -297,6 +300,12 @@ class CeleryExecutor(BaseExecutor):
         super().change_state(key, state, info, remove_running=remove_running)
         self.workloads.pop(key, None)
 
+    def release_callback(self, key: CallbackKey) -> None:
+        """Stop tracking a callback settled by the scheduler, including its Celery result."""
+        self.workloads.pop(key, None)
+        self.workload_publish_retries.pop(key, None)
+        super().release_callback(key)
+
     def update_task_state(self, key: WorkloadKey, state: str, info: Any) -> None:
         """Update state of a single workload."""
         try:
@@ -402,6 +411,19 @@ class CeleryExecutor(BaseExecutor):
             self.executor_queues[WorkloadType.EXECUTE_TASK].pop(key, None)
         else:
             self.queued_tasks.pop(key, None)
+
+    def revoke_callback(self, *, callback: ExecutorCallback) -> None:
+        # Only Airflow versions that queue callbacks on executors call this.
+        key = callback.key
+        celery_async_result = self.workloads.pop(key, None)
+        if celery_async_result:
+            try:
+                self.celery_app.control.revoke(celery_async_result.task_id)
+            except Exception:
+                self.log.exception("Error revoking callback %s from celery", key)
+        self.workload_publish_retries.pop(key, None)
+        self.running.discard(key)
+        self.executor_queues[WorkloadType.EXECUTE_CALLBACK].pop(key, None)
 
     @staticmethod
     def get_cli_commands() -> list[GroupCommand]:
