@@ -29,7 +29,7 @@ from airflow.providers.apache.hbase.hooks.hbase_strategy import (
     DEFAULT_CHUNK_SIZE_WARNING_THRESHOLD,
     Thrift2Strategy,
 )
-from airflow.providers.apache.hbase.thrift2_pool import get_or_create_thrift2_pool
+from airflow.providers.apache.hbase.thrift2_pool import DEFAULT_POOL_CONNECTION_TIMEOUT, get_or_create_thrift2_pool
 from airflow.providers.common.compat.sdk import BaseHook
 
 
@@ -91,7 +91,7 @@ class HBaseThriftHook(BaseHook):
                     ssl_options,
                     namespace=namespace,
                     use_http=use_http,
-                    borrow_timeout=float(pool_config.get("timeout", 30)),
+                    borrow_timeout=float(pool_config.get("timeout", DEFAULT_POOL_CONNECTION_TIMEOUT)),
                     **retry_config,
                 )
                 self._strategy = Thrift2Strategy(logger=self.log, pool=pool)

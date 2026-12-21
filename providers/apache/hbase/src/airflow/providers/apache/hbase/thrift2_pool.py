@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import atexit
 import logging
-import os
 import queue
 import threading
 from contextlib import contextmanager, suppress
@@ -33,8 +32,7 @@ from airflow.providers.apache.hbase.hbase_thrift2_generated.ttypes import TIlleg
 
 logger = logging.getLogger(__name__)
 
-# Pool connection timeout in seconds
-POOL_CONNECTION_TIMEOUT = float(os.getenv("HBASE_POOL_CONNECTION_TIMEOUT", "30.0"))
+DEFAULT_POOL_CONNECTION_TIMEOUT = 30.0
 
 
 class Thrift2ConnectionPool:
@@ -68,9 +66,10 @@ class Thrift2ConnectionPool:
             retry_delay: Initial delay between retry attempts in seconds
             retry_backoff_factor: Multiplier for delay after each failed attempt
             use_http: Use HTTP transport instead of binary socket
+            borrow_timeout: Seconds to wait for an available pool connection (default: 30).
         """
         self.size = size
-        self.borrow_timeout = borrow_timeout if borrow_timeout is not None else POOL_CONNECTION_TIMEOUT
+        self.borrow_timeout = borrow_timeout if borrow_timeout is not None else DEFAULT_POOL_CONNECTION_TIMEOUT
         self.config = HBaseConnectionConfig(
             host=host,
             port=port,

@@ -89,14 +89,21 @@ class TestHBaseThriftHook:
 
     @patch("airflow.providers.apache.hbase.hooks.hbase.get_or_create_thrift2_pool", autospec=True)
     @patch.object(HBaseThriftHook, "get_connection")
-    def test_strategy_creation_pooled(self, mock_get_connection, mock_pool):
+    @pytest.mark.parametrize(
+        ("extra", "expected_timeout"),
+        [
+            ('{"connection_pool": {"enabled": true, "size": 5}}', 30.0),
+            ('{"connection_pool": {"enabled": true, "size": 5, "timeout": 12}}', 12.0),
+        ],
+    )
+    def test_strategy_creation_pooled(self, mock_get_connection, mock_pool, extra, expected_timeout):
         """Test strategy creation for pooled connection."""
         mock_conn = Connection(
             conn_id="hbase_pooled",
             conn_type="hbase",
             host="localhost",
             port=9090,
-            extra='{"connection_pool": {"enabled": true, "size": 5}}',
+            extra=extra,
         )
         mock_get_connection.return_value = mock_conn
         mock_pool.return_value = create_autospec(Thrift2ConnectionPool, instance=True)
@@ -109,6 +116,7 @@ class TestHBaseThriftHook:
         assert strategy.client is None
         assert strategy.pool is mock_pool.return_value
         mock_pool.assert_called_once()
+        assert mock_pool.call_args.kwargs["borrow_timeout"] == expected_timeout
 
     @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client", autospec=True)
     @patch.object(HBaseThriftHook, "get_connection")

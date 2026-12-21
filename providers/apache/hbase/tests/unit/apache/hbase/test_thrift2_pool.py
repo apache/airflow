@@ -131,17 +131,14 @@ class TestThrift2ConnectionPool:
 
         assert pool.borrow_timeout == 15.0
 
-    def test_borrow_timeout_defaults_to_global(self):
-        """Test that borrow_timeout falls back to POOL_CONNECTION_TIMEOUT when not set."""
-        from airflow.providers.apache.hbase.thrift2_pool import POOL_CONNECTION_TIMEOUT
-
+    def test_borrow_timeout_defaults_to_30_seconds(self):
         pool = Thrift2ConnectionPool(
             size=1,
             host="localhost",
             port=9090,
         )
 
-        assert pool.borrow_timeout == POOL_CONNECTION_TIMEOUT
+        assert pool.borrow_timeout == 30.0
 
 
 class TestIsConnectionAlive:
