@@ -132,7 +132,8 @@ private val GATE_TIMING_KEYS = listOf("trigger_rule", "depends_on_past", "start_
 
 /**
  * [fullId], or a numbered form of it when a task already has it, as Python's
- * `get_unique_task_id` numbers it: `check`, then `check__1`, `check__2`.
+ * `get_unique_task_id` numbers it: `__loop_gate`, then `__loop_gate__1`,
+ * `__loop_gate__2`. Only the gate the SDK adds itself is named this way.
  */
 internal fun DagDef.findUniqueTaskId(fullId: String): String {
   if (fullId !in tasks) return fullId
