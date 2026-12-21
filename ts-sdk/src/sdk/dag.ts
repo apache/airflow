@@ -249,6 +249,17 @@ export interface TaskGroupRef extends Node {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): TaskRef<TReturn>;
+  /** Declare a setup task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. */
+  setup<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
+  setup<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    inputs: TaskArgs<NoInfer<TArgs>>[0],
+    options: TaskOptions,
+  ): TaskRef<TResult>;
   /** Declare a setup task in this group, with the arguments of `task`; its id is prefixed the same way. */
   setup<TArgs extends object | void = void, TReturn = unknown>(
     taskId: string,
@@ -260,6 +271,17 @@ export interface TaskGroupRef extends Node {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): TaskRef<TReturn>;
+  /** Declare a teardown task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. */
+  teardown<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    ...args: TeardownArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
+  teardown<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    inputs: TeardownArgs<NoInfer<TArgs>>[0],
+    options: TeardownOptions,
+  ): TaskRef<TResult>;
   /**
    * Declare a teardown task in this group, with the arguments of `task` and its {@link TeardownOptions};
    * its id is prefixed the same way. A group's last tasks that are not teardowns are what an edge out
@@ -1009,7 +1031,20 @@ export class Dag {
    * ```ts
    * const createCluster = dag.setup("create_cluster", async (): Promise<string> => startCluster());
    * ```
+   *
+   * An operator such as `triggerDagRun(spec)` can be a setup too, as in Python's `as_setup`.
    */
+  setup<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
+  setup<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    inputs: TaskArgs<NoInfer<TArgs>>[0],
+    options: TaskOptions,
+  ): TaskRef<TResult>;
+  /** Declare and place a setup task that runs a handler. */
   setup<TArgs extends object | void = void, TReturn = unknown>(
     taskId: string,
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
@@ -1020,7 +1055,10 @@ export class Dag {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): TaskRef<TReturn>;
-  setup(taskIdOrBody: string | ((args: never) => unknown), ...args: readonly unknown[]): TaskRef {
+  setup(
+    taskIdOrBody: string | ((args: never) => unknown) | Operator<never, unknown>,
+    ...args: readonly unknown[]
+  ): TaskRef {
     return this.#addTask(undefined, taskIdOrBody, args, "dag.setup", "setup");
   }
 
@@ -1038,7 +1076,20 @@ export class Dag {
    * });
    * deleteCluster.after(queried);
    * ```
+   *
+   * An operator such as `triggerDagRun(spec)` can be a teardown too, as in Python's `as_teardown`.
    */
+  teardown<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    ...args: TeardownArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
+  teardown<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    inputs: TeardownArgs<NoInfer<TArgs>>[0],
+    options: TeardownOptions,
+  ): TaskRef<TResult>;
+  /** Declare and place a teardown task that runs a handler. */
   teardown<TArgs extends object | void = void, TReturn = unknown>(
     taskId: string,
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
@@ -1050,7 +1101,7 @@ export class Dag {
     ...args: TeardownArgs<NoInfer<TArgs>>
   ): TaskRef<TReturn>;
   teardown(
-    taskIdOrBody: string | ((args: never) => unknown),
+    taskIdOrBody: string | ((args: never) => unknown) | Operator<never, unknown>,
     ...args: readonly unknown[]
   ): TaskRef {
     return this.#addTask(undefined, taskIdOrBody, args, "dag.teardown", "teardown");
@@ -1325,7 +1376,7 @@ export class Dag {
     if (declared === undefined && operator?.requiresTaskId) {
       throw new Error(
         `A ${operator.label ?? operator.operatorName} task of Dag "${this.dagId}" has no taskId; ` +
-          `name it with ${operator.taskIdExample ?? 'dag.task("my_task", operator)'}`,
+          `name it with ${(operator.taskIdExample ?? 'dag.task("my_task", operator)').replace(/^dag\.task\(/, `${method}(`)}`,
       );
     }
     if (declared === undefined) {
@@ -1369,7 +1420,10 @@ export class Dag {
     // packed without tsc, and its options would be taken for inputs and dropped without a word.
     if (operator === undefined && handler.length === 0 && isPlainRecord(inputs)) {
       const keys = Object.keys(inputs);
-      if (keys.length > 0 && keys.every((key) => TASK_SPEC_KEYS.has(key))) {
+      if (
+        keys.length > 0 &&
+        keys.every((key) => TASK_SPEC_KEYS.has(key) || key === "onFailureFailDagrun")
+      ) {
         throw new Error(
           `Task "${taskId}" of Dag "${this.dagId}" takes no inputs but was given its options ` +
             `(${keys.join(", ")}) in their place; a task's options follow its inputs: ` +

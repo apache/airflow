@@ -32,6 +32,7 @@ import {
   dag as exampleDag,
   strictDag as exampleStrictDag,
 } from "../../example/src/setup-teardown.js";
+import { triggerDagRun } from "../../src/sdk/trigger-dag-run.js";
 import { untyped } from "../helpers/casts.js";
 
 type Json = Record<string, unknown>;
@@ -205,6 +206,53 @@ describe("Dag.teardown", () => {
       ),
     ).toThrow(/onFailureFailDagrun .* must be a boolean, got the string "yes"/);
   });
+
+  it("throws when its options are given in place of its inputs, as task does", () => {
+    const dag = new Dag("teardown_options_as_inputs");
+    // The call shape of an earlier draft of ADR-0009. Without the check, onFailureFailDagrun would
+    // become a literal input and the Dag run would never fail.
+    expect(() =>
+      dag.teardown(
+        "delete_cluster",
+        async () => {},
+        untyped<undefined>({ onFailureFailDagrun: true }),
+      ),
+    ).toThrow(/takes no inputs but was given its options \(onFailureFailDagrun\) in their place/);
+    expect(dag.taskIds).toEqual([]);
+  });
+});
+
+describe("an operator as a setup or a teardown", () => {
+  it("takes a triggerDagRun task, as Python's as_setup and as_teardown do", () => {
+    const dag = new Dag("trigger_roles");
+    const start = dag.setup(triggerDagRun({ dagId: "start" }), undefined, { taskId: "start" });
+    dag
+      .teardown(triggerDagRun({ dagId: "stop" }), undefined, {
+        taskId: "stop",
+        onFailureFailDagrun: true,
+      })
+      .after(start);
+    const serialized = serialize(dag);
+
+    expect(taskOf(serialized, "start")["is_setup"]).toBe(true);
+    expect(taskOf(serialized, "start")["_operator_name"]).toBe("TriggerDagRunOperator");
+    expect(taskOf(serialized, "stop")).toMatchObject({
+      is_teardown: true,
+      on_failure_fail_dagrun: true,
+      trigger_rule: "all_done_setup_success",
+      _operator_name: "TriggerDagRunOperator",
+    });
+  });
+
+  it("names the call the author made when untyped code gives the operator no taskId", () => {
+    const dag = new Dag("trigger_no_id");
+    expect(() => dag.setup(untyped<() => void>(triggerDagRun({ dagId: "start" })))).toThrow(
+      /name it with dag\.setup\(triggerDagRun\(/,
+    );
+    expect(() =>
+      dag.taskGroup("g").teardown(untyped<() => void>(triggerDagRun({ dagId: "stop" }))),
+    ).toThrow(/name it with taskGroup\("g"\)\.teardown\(triggerDagRun\(/);
+  });
 });
 
 describe("Dag.task", () => {
@@ -277,6 +325,15 @@ describe("a task after a setup", () => {
     dag.teardown("delete_cluster", async () => {}).after(create);
 
     expect(() => serialize(dag)).not.toThrow();
+  });
+
+  it("is not checked for a task after a teardown", () => {
+    const dag = new Dag("after_teardown");
+    const create = dag.setup("create", async () => {});
+    const drop = dag.teardown("drop", async () => {}).after(create);
+    dag.task("report", async () => {}, undefined, { triggerRule: "all_done" }).after(drop);
+
+    expect(taskOf(serialize(dag), "report")["trigger_rule"]).toBe("all_done");
   });
 
   it("is checked for a setup after a setup, and not for a task after a task", () => {
@@ -499,22 +556,32 @@ describe("the end of a group holding teardowns", () => {
     expect(downstream.get("outer.inner.drop")).toEqual([]);
     expect(downstream.get("outer.inner.create")).toEqual(["outer.inner.drop", "outer.inner.work"]);
   });
+});
 
-  it("is the gate, for a loop group with a setup and a teardown", () => {
-    const dag = new Dag("leaves_loop");
+describe("a loop body", () => {
+  const none = async () => {};
+
+  it("cannot hold a setup or a teardown, as ADR-0023 decides", () => {
+    const dag = new Dag("loop_setup");
     const job = dag.taskGroup("job");
     const create = job.setup("create", none);
-    const work = job.task("work", none).after(create);
-    job.teardown("drop", none).after(work, create);
-    const gated = job.loop({ maxIterations: 3 });
-    gated.before(dag.task("after_group", none));
-    const downstream = downstreamOf(serialize(dag));
+    job.task("work", none).after(create);
+    job.loop({ maxIterations: 3 });
 
-    // The teardown is the body's one terminal, so the gate follows it. The gate is a task that is no
-    // teardown, with nothing after it in the group, so the group is left from the gate alone.
-    expect(downstream.get("job.drop")).toEqual(["job.__loop_gate"]);
-    expect(downstream.get("job.__loop_gate")).toEqual(["after_group"]);
-    expect(downstream.get("job.work")).toEqual(["job.drop"]);
+    expect(() => serialize(dag)).toThrow(
+      'The body of loop "job" of Dag "loop_setup" holds setup task "job.create"; ' +
+        "a loop body cannot hold a setup or teardown task",
+    );
+  });
+
+  it("cannot hold one in a group nested in it either", () => {
+    const dag = new Dag("loop_nested_teardown");
+    const job = dag.taskGroup("job");
+    const work = job.task("work", none);
+    job.taskGroup("cleanup").teardown("drop", none).after(work);
+    job.loop({ maxIterations: 3 });
+
+    expect(() => serialize(dag)).toThrow(/holds teardown task "job\.cleanup\.drop"/);
   });
 });
 

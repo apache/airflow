@@ -483,6 +483,12 @@ describe("public API", () => {
     expectTypeOf(declareRoleIn).returns.toEqualTypeOf<TaskRef<number>>();
     const typedRoles = new Dag("typed_roles");
     expectTypeOf(typedRoles.teardown("t", async () => "x")).toEqualTypeOf<TaskRef<string>>();
+    // An operator can be a setup or a teardown, as Python's as_setup and as_teardown allow.
+    typedRoles.setup(sdk.triggerDagRun({ dagId: "start" }), undefined, { taskId: "start" });
+    typedRoles.taskGroup("g").teardown(sdk.triggerDagRun({ dagId: "stop" }), undefined, {
+      taskId: "stop",
+      onFailureFailDagrun: true,
+    });
     // Never called: it only has to type-check, and each line below is rejected.
     const rejected = () => {
       // @ts-expect-error onFailureFailDagrun is a teardown option, not a task option
@@ -491,6 +497,10 @@ describe("public API", () => {
       typedRoles.setup("bad_setup", async () => {}, undefined, { onFailureFailDagrun: true });
       // @ts-expect-error the trigger rule of a teardown is not configurable
       typedRoles.teardown("bad_teardown", async () => {}, undefined, { triggerRule: "all_done" });
+      // @ts-expect-error nor is it for an operator teardown
+      typedRoles.teardown(sdk.triggerDagRun({ dagId: "x" }), undefined, {
+        triggerRule: "all_done",
+      });
     };
     expect(rejected).toBeTypeOf("function");
     expectTypeOf<ConstructorParameters<typeof Dag>>().toEqualTypeOf<[string, DagSpec?]>();

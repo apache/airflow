@@ -539,16 +539,21 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     A Dag definition can declare setup and teardown tasks, the equivalent of Python's ``@setup`` and
     ``@teardown``. A setup writes ``is_setup``. A teardown writes ``is_teardown`` and the
     ``all_done_setup_success`` trigger rule, and may set ``on_failure_fail_dagrun``. A task group can
-    hold them, and an edge out of the group leaves from its last tasks that are not teardowns.
-    An SDK rejects these before it serializes the Dag, as Python does:
+    hold them, and an edge out of the group leaves from its last tasks that are not teardowns. A
+    task that triggers a Dag run can be a setup or a teardown, as Python's ``as_setup`` and
+    ``as_teardown`` allow.
 
-    - a trigger rule set on a teardown;
-    - ``on_failure_fail_dagrun`` set to true on a task that is not a teardown;
+    ADR-0023 makes the Dag processor check these rules. An SDK should also fail fast on them when the
+    Dag is defined:
+
+    - a trigger rule set on a teardown, which Python's ``@teardown`` decorator rejects;
+    - ``on_failure_fail_dagrun`` set to true on a task that is not a teardown, which Python's setter
+      rejects;
     - a task directly downstream of a setup that is not a teardown and has a trigger rule other than
       ``all_success``, with Python's ``DAG.validate_setup_teardown`` message, "Setup tasks must be
-      followed with trigger rule ALL_SUCCESS".
+      followed with trigger rule ALL_SUCCESS";
+    - in an SDK with ``task-loops``, a setup or teardown task inside a loop body.
 
-    The SDK checks these; the Dag processor does not.
     See `ADR-0023 <https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md>`__.
 
 ``if-else-branching`` (SHOULD †)
