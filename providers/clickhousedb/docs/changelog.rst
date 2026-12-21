@@ -27,6 +27,45 @@
 Changelog
 ---------
 
+2.0.0
+.....
+
+.. warning::
+  ``ClickHouseHook`` now reuses one client per hook instance. ``get_conn()``, and so ``run()`` and
+  ``SQLExecuteQueryOperator``, still opens a new ClickHouse session per connection, but the client
+  from ``get_client()`` (also used by ``bulk_insert_rows()``) has no session. Pass
+  ``client_kwargs={"autogenerate_session_id": True}`` to share one session across all calls
+  (not thread-safe). Closing a connection returned by ``get_conn()`` no longer closes the client;
+  call ``ClickHouseHook.close()`` or use the hook as a context manager to release it.
+  ``ClickHouseHook.test_connection()`` closes the client when it finishes. Sessions are unreliable behind a
+  load balancer and on ClickHouse Cloud; see the operator documentation.
+
+.. note::
+   A ``verify`` connection extra that is ``null`` or empty is now treated as not set, so TLS
+   certificate verification uses its documented default and stays on. Previously such a value
+   turned verification off. Set ``verify`` to ``false`` explicitly to turn verification off.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Reuse ClickHouse client instead of reconnecting on every hook call (#72768)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Treat a null or empty ClickHouse verify extra as the default True (#79012)``
+* ``Skip null ClickHouse tuning extras when building the SQLAlchemy URI (#78227)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 1.0.1
 .....
 

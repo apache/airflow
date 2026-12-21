@@ -20,6 +20,22 @@
 Changelog
 ---------
 
+3.0.1
+.....
+
+.. note::
+    The provider now requires ``openai>=3.13.0``, the first release with the Managed Agents API.
+    Environments that hold ``openai`` below 3 need to upgrade it before upgrading the provider.
+
+Misc
+~~~~
+
+* ``Use Python 3.11 standard library features internally (#77721)``
+* ``Require openai>=3.13.0 (#78550)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 3.0.0
 .....
 

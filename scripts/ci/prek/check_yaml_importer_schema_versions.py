@@ -50,18 +50,17 @@ snapshot tracks the models, so the committed file is the source of truth here.
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import NamedTuple
 
-from common_prek_utils import console, get_commit_base_ref, get_remote_for_main
+from common_prek_utils import console, fetch_target_branch_ref, get_changed_files, get_commit_base_ref
 
 SCHEMA_DIR = Path("task-sdk/src/airflow/sdk/importers/yaml_importer")
 SNAPSHOT_PATH = SCHEMA_DIR.joinpath("schema.json")
-MODELS_PATH = SCHEMA_DIR.joinpath("models.py")
+MODELS_DIR = SCHEMA_DIR.joinpath("models")
 VERSIONS_DIR = SCHEMA_DIR.joinpath("versions")
 VERSIONS_INIT_PATH = VERSIONS_DIR.joinpath("__init__.py")
 RELEASE_NOTES_PATH = Path("RELEASE_NOTES.rst")
@@ -78,32 +77,6 @@ RELEASE_HEADER_PATTERN = re.compile(
 class Release(NamedTuple):
     version: str
     date: str
-
-
-def get_target_branch() -> str:
-    """Branch to compare against. GITHUB_BASE_REF for PRs, DEFAULT_BRANCH in CI, else main."""
-    return os.environ.get("GITHUB_BASE_REF") or os.environ.get("DEFAULT_BRANCH") or "main"
-
-
-def get_changed_files(filenames: list[str]) -> list[str]:
-    """Get changed files. Uses filenames from prek when provided, else staged files for local runs."""
-    if filenames:
-        return filenames
-    result = subprocess.run(
-        ["git", "diff", "--cached", "--name-only"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return [f for f in result.stdout.strip().splitlines() if f]
-
-
-def _target_ref() -> str:
-    """Fetch and return the target-branch ref to compare against."""
-    remote = get_remote_for_main()
-    target_branch = get_target_branch()
-    subprocess.run(["git", "fetch", remote, target_branch], capture_output=True, check=False)
-    return f"{remote}/{target_branch}"
 
 
 def _file_at(ref: str, path: Path) -> str | None:
@@ -138,7 +111,7 @@ def latest_release(release_notes: str) -> Release | None:
 def main() -> int:
     changed_files = get_changed_files(sys.argv[1:])
     changed_paths = [Path(f) for f in changed_files]
-    schema_source_files = [f for f in changed_paths if f in (MODELS_PATH, SNAPSHOT_PATH)]
+    schema_source_files = [f for f in changed_paths if f == SNAPSHOT_PATH or f.is_relative_to(MODELS_DIR)]
     version_files = [f for f in changed_paths if f.is_relative_to(VERSIONS_DIR)]
 
     if not schema_source_files:
@@ -153,7 +126,7 @@ def main() -> int:
         console.print(f"[green]Snapshot unchanged since {base}:[/] this commit does not change the schema.")
         return 0
 
-    ref = _target_ref()
+    ref = fetch_target_branch_ref()
     target_snapshot = _file_at(ref, SNAPSHOT_PATH)
     if target_snapshot is None:
         # The snapshot is being introduced in this PR -- nothing on the target

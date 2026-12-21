@@ -39,7 +39,7 @@ RESOURCE_CREATE_TIME_FIELDS = ("createTime", "creationTimestamp")
 
 
 def _parse_datetime(value: str) -> datetime.datetime:
-    dt = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    dt = datetime.datetime.fromisoformat(value)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=datetime.UTC)
     return dt.astimezone(datetime.UTC)

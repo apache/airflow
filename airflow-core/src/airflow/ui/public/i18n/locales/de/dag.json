@@ -24,6 +24,7 @@
     "noData": "Keine Daten verfügbar",
     "noFailedRuns": "Keine fehlgeschlagenen Läufe",
     "noRuns": "Keine Läufe",
+    "plannedRunsCapped": "Dieses Dag hat zu viele geplante Läufe zum Anzeigen; nur die ersten werden angezeigt.",
     "totalRuns": "Gesamtzahl der Läufe",
     "week": "Kalenderwoche {{weekNumber}}",
     "weekdays": {
@@ -64,6 +65,7 @@
     "count_other": "{{count, number}} Fristen",
     "referenceType": {
       "AverageRuntimeDeadline": "durchschnittlicher Laufzeit",
+      "DagRunExecutionStartedDeadline": "Ausführungsstart",
       "DagRunLogicalDateDeadline": "logischem Datum des Dag-Laufs",
       "DagRunQueuedAtDeadline": "Einstellen in die Warteschlange"
     }
@@ -92,7 +94,8 @@
       "newerRuns": "Neuere Läufe",
       "olderRuns": "Ältere Läufe",
       "resetToLatest": "Auf Letzten zurücksetzen",
-      "toggleGroup": "Gruppen umschalten"
+      "toggleGroup": "Gruppen umschalten",
+      "toggleMappedTask": "Gemappte Tasks umschalten"
     },
     "runTypeLegend": "Legende für Lauf-Typen"
   },

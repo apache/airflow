@@ -378,16 +378,22 @@ class BearerAuth(httpx.Auth):
 _REPLAY_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
-def _request_method(error: httpx.HTTPError) -> str | None:
+def _find_request(error: httpx.HTTPError) -> httpx.Request | None:
     """
-    Return the method of the request behind ``error``.
+    Return the request behind ``error``.
 
     httpx leaves ``.request`` unset for some errors and reading it then raises, so return None for those.
     """
     try:
-        return error.request.method
+        return error.request
     except RuntimeError:
         return None
+
+
+def _request_method(error: httpx.HTTPError) -> str | None:
+    """Return the method of the request behind ``error``."""
+    request = _find_request(error)
+    return request.method if request else None
 
 
 def _should_retry_api_request(exception: BaseException) -> bool:
@@ -397,10 +403,13 @@ def _should_retry_api_request(exception: BaseException) -> bool:
     A request that never reached the server can always be sent again. Otherwise the server may
     already have applied it, so only read-only methods are sent again.
     """
-    if isinstance(exception, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
-        return True
     if not isinstance(exception, (httpx.HTTPStatusError, httpx.RequestError)):
         return False
+    request = _find_request(exception)
+    if request and request.extensions.get("airflowctl_no_retry"):
+        return False
+    if isinstance(exception, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+        return True
     if isinstance(exception, httpx.HTTPStatusError) and exception.response.status_code < 500:
         return False
     return _request_method(exception) in _REPLAY_SAFE_METHODS
