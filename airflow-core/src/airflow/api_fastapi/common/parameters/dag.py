@@ -27,7 +27,7 @@ from typing import (
 
 from fastapi import Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, false as sql_false, not_, or_, select as sql_select, true as sql_true
+from sqlalchemy import and_, false as sql_false, func, not_, or_, select as sql_select, true as sql_true
 
 from airflow.api_fastapi.common.parameters.base import BaseParam, T
 from airflow.api_fastapi.common.parameters.filter import FilterParam, filter_param_factory
@@ -373,11 +373,13 @@ QueryRelativeFilelocPrefixFilter = Annotated[
     _FolderPrefixFilter,
     Depends(
         folder_prefix_filter_factory(
-            DagModel.relative_fileloc,
+            # A declared display_folder takes precedence over the file's location. Appending "/"
+            # makes it match as a folder, so the Dag is found under it and all its parent folders.
+            func.coalesce(DagModel.display_folder.concat("/"), DagModel.relative_fileloc),
             "relative_fileloc_prefix",
             description=(
-                "Filter Dags by the folder (directory of ``relative_fileloc``) they live in. "
-                "Matches the given folder and all of its subfolders."
+                "Filter Dags by their folder: the ``display_folder`` declared in Dag code, otherwise the "
+                "directory of ``relative_fileloc``. Matches the given folder and all of its subfolders."
             ),
         )
     ),

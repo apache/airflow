@@ -22,7 +22,7 @@ from pathlib import PurePosixPath
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Query, status
-from sqlalchemy import and_, false, func, literal, select, union_all
+from sqlalchemy import and_, false, func, literal, or_, select, union_all
 from sqlalchemy.orm import aliased, defaultload
 
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
@@ -399,15 +399,14 @@ def get_dag_folders(
     """
     Get the distinct folders the readable Dags and import errors live in, scoped to their bundle.
 
-    A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
-    bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
-    path can exist in several bundles, so every folder is paired with its bundle
-    name to keep them apart. Dags located directly at the bundle root are
-    represented by an empty ``folder`` string so root-only bundles appear
-    alongside multi-folder bundles and bundle roots stay distinguishable. The
-    result powers the folder navigation tree in the UI, which reconstructs the
-    hierarchy by splitting each path on ``/`` and groups it under its bundle
-    when more than one bundle is present.
+    A Dag's folder is the ``display_folder`` declared in its code, or otherwise the directory
+    part of its ``relative_fileloc`` (relative to its bundle root). Folders are relative to
+    each bundle, so the same path can exist in several bundles, and every folder is paired
+    with its bundle name to keep them apart. Dags at the bundle root that declare no folder
+    are represented by an empty ``folder`` string so root-only bundles appear alongside
+    multi-folder bundles and bundle roots stay distinguishable. The result powers the folder
+    navigation tree in the UI, which reconstructs the hierarchy by splitting each path on
+    ``/`` and groups it under its bundle when more than one bundle is present.
 
     Stale Dags are left out to match the Dag list, which hides them by default: keeping
     them would surface folders (or whole bundles, once they stop being parsed) that
@@ -417,13 +416,16 @@ def get_dag_folders(
     too, so a folder whose files all fail to parse can still be selected to see its errors.
     """
     query = readable_dags_filter.to_orm(
-        select(DagModel.bundle_name, DagModel.relative_fileloc)
-        .where(DagModel.relative_fileloc.is_not(None), DagModel.is_stale == false())
+        select(DagModel.bundle_name, DagModel.display_folder, DagModel.relative_fileloc)
+        .where(
+            or_(DagModel.display_folder.is_not(None), DagModel.relative_fileloc.is_not(None)),
+            DagModel.is_stale == false(),
+        )
         .distinct()
     )
     folders = {
-        (bundle_name, _get_folder(relative_fileloc))
-        for bundle_name, relative_fileloc in session.execute(query)
+        (bundle_name, declared_folder or _get_folder(relative_fileloc))
+        for bundle_name, declared_folder, relative_fileloc in session.execute(query)
     }
 
     error_files_by_bundle: dict[str, set[str]] = {}
