@@ -1,0 +1,1 @@
+Fix ack-mode shared streams so polling pauses while active subscriber queues are full instead of repeatedly overflowing and replaying a large uncommitted backlog. The producer resumes as subscribers drain their queues, while the acknowledgement timeout remains responsible for subscribers that stop making progress.
