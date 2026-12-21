@@ -16,9 +16,9 @@
 # under the License.
 #
 ---
-# Posts the result of a check that was dispatched for a pull request (see the `dispatch-pr-ci` job of
-# `upgrade-check.yml`) as a commit status named after the calling workflow. GitHub attaches a
-# dispatched run's check runs to no pull request, so without it the result would not show there.
+# Posts the result of a check that `dispatch-pr-ci.yml` dispatched for a pull request as a commit
+# status named after the calling workflow. GitHub attaches a dispatched run's check runs to no pull
+# request, so without it the result would not show there.
 name: Report dispatched check
 on:  # yamllint disable-line rule:truthy
   workflow_call:

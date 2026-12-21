@@ -40,15 +40,18 @@ on:  # yamllint disable-line rule:truthy
         required: true
         type: string
 
-permissions:
-  # Those permissions are only active for workflow dispatch (only committers can trigger it) and workflow call
-  # Which is triggered automatically by "automatic-backport" push workflow (only when merging by committer)
-  # Branch protection  prevents from pushing to the "code" branches
-  contents: write
-  pull-requests: write
+permissions: {}
 jobs:
   backport:
     runs-on: ubuntu-latest
+    permissions:
+      # Those permissions are only active for workflow dispatch (only committers can trigger it) and workflow
+      # call, which is triggered automatically by "automatic-backport" push workflow (only when merging by
+      # committer). Branch protection prevents from pushing to the "code" branches.
+      contents: write
+      pull-requests: write
+    outputs:
+      backport-url: ${{ steps.parse-backport-output.outputs.backport-url }}
 
     steps:
       - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
@@ -123,3 +126,18 @@ jobs:
               $BACKPORT_URL \
               $COMMIT_SHA $TARGET_BRANCH \
               "$PR_NUMBER"
+
+  # The backport PR's own runs are held for approval, so this starts its CI by dispatch, with the
+  # tests selected from its changes (see `dispatch-pr-ci.yml`).
+  dispatch-pr-ci:
+    name: "Start CI of the backport PR"
+    needs: [backport]
+    if: needs.backport.outputs.backport-url != '' && needs.backport.outputs.backport-url != 'EMPTY'
+    uses: ./.github/workflows/dispatch-pr-ci.yml
+    permissions:
+      actions: write
+      pull-requests: write
+      statuses: write
+    with:
+      pr-url: ${{ needs.backport.outputs.backport-url }}
+      select-tests: true
