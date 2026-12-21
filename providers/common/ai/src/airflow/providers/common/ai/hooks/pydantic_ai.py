@@ -89,6 +89,11 @@ _UNSET: Any = object()
 
 FALLBACK_CONN_IDS_EXTRA_KEY = "fallback_conn_ids"
 MODEL_PROVIDER_EXTRA_KEY = "model_provider"
+REQUEST_RETRIES_EXTRA_KEY = "request_retries"
+
+# google-genai sends a request once unless its client gets retry options, while the OpenAI and
+# Anthropic SDKs retry a failed request twice by default. Google providers get the same default.
+_DEFAULT_REQUEST_RETRIES = 2
 
 # The only Extra keys sent to the provider class (``account`` is Snowflake's); any other key is ignored.
 _PROVIDER_EXTRA_KEYS = frozenset({"account"})
@@ -130,6 +135,30 @@ def _is_recognized_provider(name: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _takes_keyword(provider_cls: Any, name: str) -> bool:
+    """Return whether *provider_cls*'s constructor has a parameter called *name* that can be passed by keyword."""
+    try:
+        param = inspect.signature(provider_cls.__init__).parameters.get(name)
+    except (TypeError, ValueError):
+        return False
+    return param is not None and param.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+
+
+def _provider_takes_retry_options(model_name: str) -> bool:
+    """Return whether the provider *model_name* is prefixed with takes ``retry_options`` (pydantic-ai's Google providers)."""
+    provider_name, sep, _ = model_name.partition(":")
+    if not sep or provider_name.startswith("gateway/"):
+        return False
+    try:
+        provider_cls = infer_provider_class(provider_name)
+    except (ImportError, ValueError):
+        return False  # infer_model raises the same error with a better message
+    return _takes_keyword(provider_cls, "retry_options")
 
 
 _PROVIDER_SLUG_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
@@ -480,6 +509,12 @@ class PydanticAIHook(BaseHook):
            and wrapped in a ``provider_factory``.
         2. **Default resolution** — delegates to pydantic-ai ``infer_model``
            which reads standard env vars (``OPENAI_API_KEY``, ``AWS_PROFILE``, …).
+           A Google model still goes through a ``provider_factory``, with no
+           credentials, so that it gets its ``retry_options``.
+
+        pydantic-ai's Google providers retry a failed request ``request_retries``
+        times (an extra key, two by default), as the OpenAI and Anthropic SDKs do
+        on their own; see :meth:`_get_retry_kwargs`.
 
         A bare ``model_id`` (one with no recognized platform prefix) is qualified with
         this connection's own platform before either of the above -- see the class
@@ -710,16 +745,17 @@ class PydanticAIHook(BaseHook):
         base_url: str | None = conn.host or None
 
         provider_kwargs = self._get_provider_kwargs(api_key, base_url, extra)
-        if provider_kwargs:
+        if provider_kwargs or _provider_takes_retry_options(model_name):
             _kwargs = provider_kwargs  # capture for closure
-            # Batch polling builds a model per call; the first line says it, the rest would only repeat it.
-            log_credentials = self.log.debug if self._logged_explicit_credentials else self.log.info
-            log_credentials(
-                "Using explicit credentials for provider with model '%s': %s",
-                model_name,
-                list(provider_kwargs),
-            )
-            self._logged_explicit_credentials = True
+            if provider_kwargs:
+                # Batch polling builds a model per call; the first line says it, the rest would only repeat it.
+                log_credentials = self.log.debug if self._logged_explicit_credentials else self.log.info
+                log_credentials(
+                    "Using explicit credentials for provider with model '%s': %s",
+                    model_name,
+                    list(provider_kwargs),
+                )
+                self._logged_explicit_credentials = True
 
             def _provider_factory(pname: str) -> Any:
                 if (
@@ -741,6 +777,7 @@ class PydanticAIHook(BaseHook):
                     log_adapted = self.log.debug if self._logged_adapted_fields else self.log.info
                     log_adapted("Passing connection fields to provider '%s' as: %s", pname, ", ".join(kwargs))
                     self._logged_adapted_fields = True
+                kwargs = {**self._get_retry_kwargs(pname, provider_cls, extra), **kwargs}
                 try:
                     return provider_cls(**kwargs)
                 except TypeError as e:
@@ -753,6 +790,39 @@ class PydanticAIHook(BaseHook):
             return infer_model(model_name, provider_factory=_provider_factory)
 
         return infer_model(model_name)
+
+    def _get_retry_kwargs(
+        self, provider_name: str, provider_cls: Any, extra: dict[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Return the ``retry_options`` for a provider class that takes them, or an empty dict.
+
+        Only pydantic-ai's Google providers take ``retry_options``; they get
+        ``request_retries`` from the extra, or two retries without it. Every other provider
+        keeps its SDK's own retries, so ``request_retries`` on its connection is ignored with a
+        warning. A ``retry_options`` that :meth:`_get_provider_kwargs` returns wins over these.
+
+        :raises ValueError: if ``request_retries`` is not a non-negative integer.
+        """
+        retries = extra.get(REQUEST_RETRIES_EXTRA_KEY)
+        if retries is not None and (isinstance(retries, bool) or not isinstance(retries, int) or retries < 0):
+            raise ValueError(
+                f"'{REQUEST_RETRIES_EXTRA_KEY}' in the extra of connection '{self.llm_conn_id}' must be "
+                f"a non-negative integer, got {retries!r}."
+            )
+        if not _takes_keyword(provider_cls, "retry_options"):
+            if retries is not None:
+                self.log.warning(
+                    "Ignoring '%s' on connection '%s': provider '%s' retries with its own SDK's settings.",
+                    REQUEST_RETRIES_EXTRA_KEY,
+                    self.llm_conn_id,
+                    provider_name,
+                )
+            return {}
+        from google.genai.types import HttpRetryOptions
+
+        attempts = (_DEFAULT_REQUEST_RETRIES if retries is None else retries) + 1
+        return {"retry_options": HttpRetryOptions(attempts=attempts)}
 
     def _build_missing_model_error(self) -> ValueError:
         return ValueError(

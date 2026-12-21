@@ -107,6 +107,12 @@ Fallback Connections
     ``pydanticai`` connection type, so one chain can span vendors. See
     :doc:`/provider_fallback`.
 
+Request Retries
+    How many times a failed request is retried (408, 429, 5xx, timeouts and
+    connection errors), with exponential backoff. Stored in
+    ``extra["request_retries"]`` as a non-negative integer; ``0`` turns retries off.
+    Defaults to ``2``, the same as the OpenAI and Anthropic SDKs.
+
 Credentials
 -----------
 

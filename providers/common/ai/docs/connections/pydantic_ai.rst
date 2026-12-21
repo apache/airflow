@@ -117,7 +117,7 @@ Extra (JSON, optional)
     automatically.
 
     Besides the keys the hook reads itself (``model``, ``model_provider``,
-    ``fallback_conn_ids``, ``allow_ambient_oauth_host``), the only key passed to the
+    ``fallback_conn_ids``, ``allow_ambient_oauth_host``, ``request_retries``), the only key passed to the
     provider class is ``account`` (Snowflake's), as a constructor keyword argument.
     Every other key is ignored, including ``api_key``, ``base_url`` and any provider
     constructor parameter. ``account`` is passed only when it is a non-empty string;
@@ -169,6 +169,14 @@ Fallback Connections
     unavailable. Stored in ``extra["fallback_conn_ids"]``. Entries may name any
     ``pydanticai`` connection type, so one chain can span vendors. See
     :doc:`/provider_fallback`.
+
+Request Retries
+    How many times a ``google:`` or ``google-cloud:`` model retries a failed request
+    (408, 429, 5xx, timeouts and connection errors), with exponential backoff.
+    Stored in ``extra["request_retries"]`` as a non-negative integer; ``0`` turns
+    retries off. Without it the hook uses ``2``, the default of the OpenAI and
+    Anthropic SDKs: the google-genai SDK does not retry on its own. Other providers
+    keep their SDK's own retries and ignore this key with a warning.
 
 Examples
 --------

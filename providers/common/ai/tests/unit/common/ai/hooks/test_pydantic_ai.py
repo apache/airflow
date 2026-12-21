@@ -2344,6 +2344,100 @@ class TestPydanticAIHookProviderKwargs:
         assert "(fields passed: base_url, api_key)" in str(exc_info.value)
 
 
+class TestPydanticAIHookRequestRetries:
+    @staticmethod
+    def _build(registry, provider_cls, *, hook_cls=PydanticAIHook, **conn_fields):
+        registry.add("primary", hook_class=hook_cls, **conn_fields)
+        with (
+            patch(
+                "airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class",
+                autospec=True,
+                return_value=provider_cls,
+            ),
+            patch(
+                "airflow.providers.common.ai.hooks.pydantic_ai.infer_model",
+                autospec=True,
+                side_effect=_call_provider_factory,
+            ) as mock_infer_model,
+        ):
+            hook_cls(llm_conn_id="primary").get_conn()
+        return mock_infer_model
+
+    @pytest.mark.parametrize(
+        ("extra", "attempts"),
+        [
+            pytest.param({}, 3, id="default"),
+            pytest.param({"request_retries": 5}, 6, id="configured"),
+            pytest.param({"request_retries": 0}, 1, id="disabled"),
+        ],
+    )
+    def test_google_provider_gets_retry_options(self, registry, extra, attempts):
+        genai_types = pytest.importorskip("google.genai.types")
+        provider_cls = _make_recording_provider("api_key", "base_url", "retry_options")
+        self._build(
+            registry,
+            provider_cls,
+            password="gla-key",
+            extra={"model": "google:gemini-2.5-flash", **extra},
+        )
+        assert provider_cls.built == [
+            {"api_key": "gla-key", "retry_options": genai_types.HttpRetryOptions(attempts=attempts)}
+        ]
+
+    def test_google_provider_without_credentials_gets_retry_options(self, registry):
+        genai_types = pytest.importorskip("google.genai.types")
+        provider_cls = _make_recording_provider("api_key", "base_url", "retry_options")
+        mock_infer_model = self._build(registry, provider_cls, extra={"model": "google:gemini-2.5-flash"})
+        assert "provider_factory" in mock_infer_model.call_args.kwargs
+        assert provider_cls.built == [{"retry_options": genai_types.HttpRetryOptions(attempts=3)}]
+
+    def test_retry_options_from_subclass_win(self, registry):
+        pytest.importorskip("google.genai.types")
+        own_retry_options = object()
+
+        class _SubclassHook(PydanticAIHook):
+            def _get_provider_kwargs(self, api_key, base_url, extra):
+                return {"api_key": api_key, "retry_options": own_retry_options}
+
+        provider_cls = _make_recording_provider("api_key", "base_url", "retry_options")
+        self._build(
+            registry,
+            provider_cls,
+            hook_cls=_SubclassHook,
+            password="gla-key",
+            extra={"model": "google:gemini-2.5-flash"},
+        )
+        assert provider_cls.built == [{"api_key": "gla-key", "retry_options": own_retry_options}]
+
+    def test_provider_without_retry_options_is_left_alone(self, registry, caplog):
+        provider_cls = _make_recording_provider("api_key", "base_url")
+        with caplog.at_level(logging.WARNING):
+            self._build(
+                registry,
+                provider_cls,
+                password="sk-key",
+                extra={"model": "openai:gpt-5.6-sol", "request_retries": 4},
+            )
+        assert provider_cls.built == [{"api_key": "sk-key"}]
+        assert "Ignoring 'request_retries' on connection 'primary'" in caplog.text
+
+    def test_provider_without_retry_options_and_credentials_uses_default_resolution(self, registry):
+        provider_cls = _make_recording_provider("api_key", "base_url")
+        mock_infer_model = self._build(registry, provider_cls, extra={"model": "openai:gpt-5.6-sol"})
+        mock_infer_model.assert_called_once_with("openai:gpt-5.6-sol")
+
+    @pytest.mark.parametrize("value", [-1, "3", 1.5, True])
+    def test_invalid_request_retries_is_rejected(self, registry, value):
+        provider_cls = _make_recording_provider("api_key", "base_url", "retry_options")
+        with pytest.raises(ValueError, match="'request_retries' in the extra of connection 'primary'"):
+            self._build(
+                registry,
+                provider_cls,
+                password="gla-key",
+                extra={"model": "google:gemini-2.5-flash", "request_retries": value},
+            )
+
+
 class TestPydanticAIHookEnsureModelReady:
     _HOOK_MODULE = "airflow.providers.common.ai.hooks.pydantic_ai"
 
@@ -2931,8 +3025,14 @@ class TestPydanticAIVertexHook:
         assert result == {}
 
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
-    def test_get_conn_falls_back_to_adc(self, mock_infer_model):
+    @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class", autospec=True)
+    def test_get_conn_falls_back_to_adc(self, mock_infer_provider_class, mock_infer_model):
+        genai_types = pytest.importorskip("google.genai.types")
         mock_infer_model.return_value = MagicMock(spec=Model)
+        provider_cls = _make_recording_provider(
+            "api_key", "credentials", "project", "location", "retry_options"
+        )
+        mock_infer_provider_class.return_value = provider_cls
         hook = PydanticAIVertexHook(llm_conn_id="vertex_test")
         conn = Connection(
             conn_id="vertex_test",
@@ -2942,7 +3042,10 @@ class TestPydanticAIVertexHook:
         with patch.object(hook, "get_connection", return_value=conn):
             hook.get_conn()
 
-        mock_infer_model.assert_called_once_with("google-cloud:gemini-2.5-flash")
+        mock_infer_model.assert_called_once()
+        factory = mock_infer_model.call_args.kwargs["provider_factory"]
+        factory("google-cloud")
+        assert provider_cls.built == [{"retry_options": genai_types.HttpRetryOptions(attempts=3)}]
 
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class", autospec=True)

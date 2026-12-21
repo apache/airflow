@@ -114,7 +114,7 @@ says", which is why the two are not interchangeable.
 Where this sits among the retry layers
 --------------------------------------
 
-Three mechanisms handle failure at different time scales, and they compose rather than
+Four mechanisms handle failure at different time scales, and they compose rather than
 replace each other:
 
 .. list-table::
@@ -124,6 +124,9 @@ replace each other:
    * - Scope
      - Mechanism
      - Handles
+   * - Within one request
+     - The SDK's own retries (two by default; ``request_retries`` on a Google connection)
+     - A brief 429, 5xx or dropped connection from this vendor
    * - Within one model call
      - ``fallback_conn_ids``
      - This vendor's API is returning errors; ask the next one (any ``ModelAPIError``,
@@ -166,8 +169,8 @@ Costs to know before configuring a long chain
 ---------------------------------------------
 
 **The timeout multiplies.** pydantic-ai applies a ``ModelSettings`` timeout to each model
-in the chain, not to the chain as a whole, and the OpenAI and Anthropic SDKs retry a
-timed-out request twice before giving up on that model. A 30-second timeout across three
+in the chain, not to the chain as a whole, and the OpenAI and Anthropic SDKs and the
+Google providers retry a timed-out request twice before giving up on that model. A 30-second timeout across three
 such connections is therefore up to 270 seconds, plus backoff, for one call.
 
 **There is no circuit breaker.** Every call tries the primary first. During an outage each
