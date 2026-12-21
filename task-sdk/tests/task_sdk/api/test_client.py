@@ -72,7 +72,7 @@ from airflow.sdk.api.datamodels._generated import (
     XComResponse,
     XComSequenceSliceResponse,
 )
-from airflow.sdk.exceptions import ErrorType, TaskAlreadyRunningError
+from airflow.sdk.exceptions import CallbackAlreadyStartedError, ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time.comms import (
     AssetsByAliasResult,
     DeferTask,
@@ -3151,20 +3151,39 @@ class TestCallbackOperations:
         assert state["attempts"] == 2
         assert self.TOKEN_ALREADY_USED not in cap_structlog
 
-    def test_run_raises_on_conflict(self, cap_structlog):
+    @pytest.mark.parametrize(
+        ("monitored", "expected"),
+        [(True, CallbackAlreadyStartedError), (False, ServerResponseError), (None, ServerResponseError)],
+    )
+    def test_only_a_monitored_running_callback_can_ignore_redelivery(
+        self, monitored, expected, cap_structlog
+    ):
         callback_id = uuid7()
 
         def handle_request(request: httpx2.Request) -> httpx2.Response:
-            return httpx2.Response(
-                status_code=409,
-                json={"detail": {"reason": "invalid_state", "previous_state": "running"}},
-            )
+            detail = {"reason": "invalid_state", "previous_state": "running"}
+            if monitored is not None:
+                detail["worker_is_monitored"] = monitored
+            return httpx2.Response(status_code=409, json={"detail": detail})
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        with pytest.raises(expected) as err:
+            client.callbacks.run(callback_id)
+        # What the Celery executor ignores when a callback's message is delivered twice.
+        assert isinstance(err.value, TaskAlreadyRunningError) is (monitored is True)
+        assert self.TOKEN_ALREADY_USED not in cap_structlog
+
+    def test_run_lets_a_rejected_token_fail_the_workload(self):
+        """Only a 409 means the callback started elsewhere; any other refusal fails this delivery."""
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(status_code=403, json={"detail": "Invalid auth token"})
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
         with pytest.raises(ServerResponseError) as err:
-            client.callbacks.run(callback_id)
-        assert err.value.response.status_code == 409
-        assert self.TOKEN_ALREADY_USED not in cap_structlog
+            client.callbacks.run(uuid7())
+        assert err.value.response.status_code == 403
+        assert not isinstance(err.value, CallbackAlreadyStartedError)
 
     @pytest.mark.parametrize(
         ("state", "output"),

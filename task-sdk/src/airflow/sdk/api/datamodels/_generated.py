@@ -1318,6 +1318,7 @@ class TaskCallbackRequest(BaseModel):
     ti: TaskInstance
     task_callback_type: TaskInstanceState | None = None
     context_from_server: TIRunContext | None = None
+    task_started: Annotated[bool | None, Field(title="Task Started")] = True
     type: Annotated[Literal["TaskCallbackRequest"] | None, Field(title="Type")] = "TaskCallbackRequest"
 
 
@@ -1346,6 +1347,7 @@ class EmailRequest(BaseModel):
     ti: TaskInstance
     email_type: Annotated[EmailType | None, Field(title="Email Type")] = EmailType.FAILURE
     context_from_server: TIRunContext
+    task_started: Annotated[bool | None, Field(title="Task Started")] = True
     type: Annotated[Literal["EmailRequest"] | None, Field(title="Type")] = "EmailRequest"
 
 
