@@ -76,6 +76,10 @@ class TestRunCommand:
                 "example",
                 "--conf",
                 '{"n": 1}',
+                "--connections-file",
+                "conns.yaml",
+                "--variables-file",
+                "vars.json",
                 *extra_args,
             ]
         )
@@ -86,6 +90,8 @@ class TestRunCommand:
             "pipeline.py",
             dag_id="example",
             run_conf={"n": 1},
+            connections_file="conns.yaml",
+            variables_file="vars.json",
             task_ids=None,
             task_group_ids=None,
             include_upstream=False,
@@ -126,6 +132,8 @@ class TestRunCommand:
         assert mock_run_dag_file.call_args.kwargs == {
             "dag_id": None,
             "run_conf": None,
+            "connections_file": None,
+            "variables_file": None,
             "task_ids": ["total", ("double", 1)],
             "task_group_ids": ["transform"],
             "include_upstream": True,

@@ -46,6 +46,8 @@ from airflow.sdk.definitions.local_run import (
     build_result,
     find_dag_source,
     find_project_root,
+    get_setup_error_kind,
+    is_ide_debugger_attached,
     is_unguarded_module_level_call,
     prepare_project_home,
     run_dag_file,
@@ -310,6 +312,20 @@ class TestWaitForChild:
         assert seen == [before]
 
 
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        (LocalRunUsageError("x"), "usage"),
+        (LocalRunDagFileError("x"), "dag_file"),
+        (LocalRunConfigError("x"), "config"),
+        (LocalRunError("x"), None),
+        (OSError("x"), None),
+    ],
+)
+def test_setup_error_kind_is_the_one_its_caller_raises_again(error, kind):
+    assert get_setup_error_kind(error) == kind
+
+
 class TestBuildResult:
     def test_success(self, tmp_path):
         result = build_result(make_payload(), 0, tmp_path, tmp_path / "dag.py")
@@ -426,6 +442,44 @@ class TestBuildResult:
         assert result.output_reprs == reprs
 
 
+class TestIsIdeDebuggerAttached:
+    @pytest.fixture
+    def debugger_tool_id(self):
+        if sys.monitoring.get_tool(sys.monitoring.DEBUGGER_ID) is not None:
+            pytest.skip("A debugger already holds the sys.monitoring debugger ID")
+        yield sys.monitoring.DEBUGGER_ID
+        if sys.monitoring.get_tool(sys.monitoring.DEBUGGER_ID) is not None:
+            sys.monitoring.free_tool_id(sys.monitoring.DEBUGGER_ID)
+
+    @pytest.mark.skipif(sys.version_info < (3, 12), reason="sys.monitoring is new in Python 3.12")
+    @pytest.mark.parametrize(("tool", "attached"), [("pydevd", True), ("other", False), (None, False)])
+    def test_monitoring_tool(self, debugger_tool_id, tool, attached):
+        if tool is not None:
+            sys.monitoring.use_tool_id(debugger_tool_id, tool)
+
+        assert is_ide_debugger_attached() is attached
+
+    @pytest.mark.parametrize(
+        ("tracer_module", "attached"),
+        [
+            ("_pydevd_bundle.pydevd_trace_dispatch_regular", True),
+            ("coverage.pytracer", False),
+            (None, False),
+        ],
+    )
+    def test_trace_function(self, tracer_module, attached):
+        tracer = None
+        if tracer_module is not None:
+
+            def tracer(frame, event, arg):
+                return None
+
+            tracer.__module__ = tracer_module
+
+        with mock.patch.object(sys, "gettrace", autospec=True, return_value=tracer):
+            assert is_ide_debugger_attached() is attached
+
+
 class TestIsUnguardedModuleLevelCall:
     @pytest.mark.parametrize(
         ("statement", "expected"),
@@ -536,8 +590,11 @@ class TestRunDagFile:
         return source
 
     @time_machine.travel("2026-11-09T10:00:00Z", tick=False)
+    @mock.patch(
+        "airflow.sdk.definitions.local_run.is_ide_debugger_attached", autospec=True, return_value=True
+    )
     @mock.patch("airflow.sdk.definitions.local_run.subprocess.Popen", autospec=True)
-    def test_runs_child_with_request_and_project_environment(self, mock_popen, source, tmp_path):
+    def test_runs_child_with_request_and_project_environment(self, mock_popen, _, source, tmp_path):
         seen = {}
 
         def fake_child(command, env):
@@ -572,6 +629,7 @@ class TestRunDagFile:
             "result_path": seen["request"]["result_path"],
             "started_at": mock.ANY,
             "parent_pid": os.getpid(),
+            "ide_debugger": True,
         }
         assert before <= seen["request"]["started_at"] <= after
         assert not Path(seen["request"]["result_path"]).parent.exists()
@@ -775,6 +833,13 @@ class TestRunDagFile:
             run_dag_file(source, **kwargs)
 
         mock_popen.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("argument", "resource"), [("connections_file", "connections"), ("variables_file", "variables")]
+    )
+    def test_missing_resource_file_is_refused(self, source, tmp_path, argument, resource):
+        with pytest.raises(LocalRunUsageError, match=f"The {resource} file .*missing.yaml does not exist$"):
+            run_dag_file(source, **{argument: tmp_path / "missing.yaml"})
 
     @mock.patch(
         "airflow.sdk.definitions.local_run.importlib.util.find_spec", autospec=True, return_value=None

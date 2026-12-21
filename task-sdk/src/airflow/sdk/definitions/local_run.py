@@ -60,6 +60,8 @@ PROJECT_HOME_NAME = ".airflow"
 CHILD_MODULE = "airflow.local_run"
 # What the launcher names the directory it makes for a run's request, result and, without history, database.
 LAUNCHER_DIRECTORY_PREFIX = "airflow-run-"
+# Set to "1" in the environment of a local run's process, which its task tries inherit.
+LOCAL_RUN_ENV = "_AIRFLOW__LOCAL_RUN"
 
 # How long a child gets to record a cancelled run after Ctrl-C before it is killed.
 INTERRUPT_GRACE_SECONDS = 30.0
@@ -70,6 +72,11 @@ _SETUP_ERRORS: dict[str, type[LocalRunError]] = {
     "dag_file": LocalRunDagFileError,
     "config": LocalRunConfigError,
 }
+
+
+def get_setup_error_kind(error: Exception) -> str | None:
+    """Return the kind a run's process reports ``error`` as, which its caller raises again; ``None`` if none."""
+    return next((kind for kind, error_type in _SETUP_ERRORS.items() if isinstance(error, error_type)), None)
 
 
 @dataclass(frozen=True)
@@ -164,6 +171,8 @@ def run_dag_file(
     *,
     dag_id: str | None = None,
     run_conf: dict[str, Any] | None = None,
+    connections_file: str | os.PathLike[str] | None = None,
+    variables_file: str | os.PathLike[str] | None = None,
     task_ids: Sequence[str | tuple[str, int]] | None = None,
     task_group_ids: Sequence[str] | None = None,
     include_upstream: bool = False,
@@ -202,7 +211,7 @@ def run_dag_file(
     :raises DagExecutionError: the run finished in a failed state.
     :raises LocalRunUsageError: the run cannot start as asked, e.g. the Dag lacks a selected task.
     :raises LocalRunDagFileError: the file failed to import, does not define the Dag, or defines an invalid one.
-    :raises LocalRunConfigError: the project is not set up for the run, e.g. its ``[tool.airflow]`` table.
+    :raises LocalRunConfigError: the project is not set up for the run, e.g. its secrets backend.
     :raises LocalRunError: the run's process ended without reporting a result.
     :raises KeyboardInterrupt: the run was interrupted; it is recorded as failed.
     """
@@ -238,6 +247,8 @@ def run_dag_file(
         inputs=inputs,
         keep_task_state=keep_task_state,
     )
+    connections_path = resolve_resource_file(connections_file, "connections")
+    variables_path = resolve_resource_file(variables_file, "variables")
     if importlib.util.find_spec(CHILD_MODULE) is None:
         raise LocalRunConfigError(
             "Running a Dag locally needs apache-airflow-core installed in this environment"
@@ -253,7 +264,13 @@ def run_dag_file(
             else:
                 home = Path(tmp, "home")
                 home.mkdir()
-            env = build_child_environment(os.environ, home=home, root=root)
+            env = build_child_environment(
+                os.environ,
+                home=home,
+                root=root,
+                connections_file=connections_path,
+                variables_file=variables_path,
+            )
         except OSError as error:
             raise LocalRunConfigError(f"Cannot prepare the local run in {root}: {error}") from error
         request_path = Path(tmp, "request.json")
@@ -274,6 +291,8 @@ def run_dag_file(
                     "started_at": started_at,
                     # So that the run's process can tell when this one is gone and stop what it started.
                     "parent_pid": os.getpid(),
+                    # So that the run's process can say when the debugger does not follow it.
+                    "ide_debugger": is_ide_debugger_attached(),
                 }
             )
         )
@@ -281,6 +300,16 @@ def run_dag_file(
         return_code = wait_for_child(process)
         payload = pickle.loads(result_path.read_bytes()) if result_path.exists() else None
     return build_result(payload, return_code, home if keep_history else None, source_path)
+
+
+def resolve_resource_file(path: str | os.PathLike[str] | None, resource: str) -> Path | None:
+    """Return the absolute path of a connections or variables file given for the run; a missing one is refused."""
+    if not path:
+        return None
+    try:
+        return Path(path).resolve(strict=True)
+    except FileNotFoundError:
+        raise LocalRunUsageError(f"The {resource} file {path} does not exist") from None
 
 
 def build_task_selection(
@@ -581,4 +610,76 @@ def is_unguarded_module_level_call(source: str | os.PathLike[str], caller: Frame
     return not any(
         isinstance(node, (ast.IfExp, ast.BoolOp)) or (isinstance(node, ast.Name) and node.id == "__name__")
         for node in ast.walk(statement)
+    )
+
+
+def is_dropped_call_under_main_guard(caller: FrameType) -> bool:
+    """
+    Whether ``caller`` is a script's ``if __name__ == "__main__":`` block calling in a bare statement.
+
+    A script drops a call's result like that only when it expects the call to do the work itself.
+    """
+    if caller.f_globals.get("__name__") != "__main__":
+        return False
+    code = caller.f_code
+    # One position per two-byte code unit; the frame's last instruction is the call being made.
+    position = list(code.co_positions())[caller.f_lasti // 2]
+    if position[0] is None:
+        return False
+    try:
+        module = ast.parse(Path(code.co_filename).read_bytes(), filename=code.co_filename)
+    except (OSError, SyntaxError, ValueError):
+        return False
+    guards = [node for node in module.body if isinstance(node, ast.If) and _is_main_guard(node.test)]
+    return any(
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and (node.value.lineno, node.value.end_lineno, node.value.col_offset, node.value.end_col_offset)
+        == position
+        for guard in guards
+        for node in ast.walk(guard)
+    )
+
+
+def _is_main_guard(test: ast.expr) -> bool:
+    if not isinstance(test, ast.Compare) or len(test.comparators) != 1:
+        return False
+    sides = (test.left, test.comparators[0])
+    return any(isinstance(side, ast.Name) and side.id == "__name__" for side in sides) and any(
+        isinstance(side, ast.Constant) and side.value == "__main__" for side in sides
+    )
+
+
+def is_ide_debugger_attached() -> bool:
+    """
+    Whether a pydevd-based debugger, such as VS Code's debugpy or PyCharm's debugger, is attached to this process.
+
+    Such a debugger talks to the IDE over a socket and follows subprocesses, so it can stop in a task try that
+    runs in a process of its own. ``pdb`` and coverage tools are not one.
+    """
+    monitoring = getattr(sys, "monitoring", None)
+    # pydevd registers itself as a sys.monitoring tool on Python 3.12+, and traces with sys.settrace before.
+    if monitoring is not None and monitoring.get_tool(monitoring.DEBUGGER_ID) == "pydevd":
+        return True
+    tracer = sys.gettrace()
+    if tracer is None:
+        return False
+    module = getattr(tracer, "__module__", None) or type(tracer).__module__
+    return "pydevd" in module
+
+
+def is_debugged_local_try() -> bool:
+    """Whether this process runs a local run's task try under an IDE's debugger, which can pause it for any time."""
+    return os.environ.get(LOCAL_RUN_ENV) == "1" and is_ide_debugger_attached()
+
+
+def refuse_breakpoint(*args: Any, **kwargs: Any) -> NoReturn:
+    """
+    Stand in for ``breakpoint()`` in a task try that runs in a process of its own, without an IDE's debugger.
+
+    That process does not read the terminal, so a terminal debugger such as ``pdb`` could never take input.
+    """
+    raise RuntimeError(
+        "breakpoint() in a task needs a debugger that can reach it: run the Dag under your IDE's debugger, "
+        "or with .run(debug=True) or airflow run --debug to use pdb in the terminal."
     )

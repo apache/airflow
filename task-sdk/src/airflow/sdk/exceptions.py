@@ -473,7 +473,7 @@ class LocalRunDagFileError(LocalRunError):
 
 
 class LocalRunConfigError(LocalRunError):
-    """A local Dag run cannot start because of the project's setup, e.g. its ``[tool.airflow]`` table."""
+    """A local Dag run cannot start because of the project's setup, e.g. its ``[tool.airflow.secrets]`` table."""
 
 
 class DagExecutionError(RuntimeError):

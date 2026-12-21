@@ -30,6 +30,7 @@ import json
 import os
 import pickle
 import re
+import shutil
 import signal
 import sqlite3
 import stat
@@ -49,8 +50,12 @@ from alembic.util import CommandError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, scoped_session
 
+from airflow.dag_processing.bundles.manager import DagBundlesManager
+from airflow.dag_processing.processor import DagFileParsingResult
 from airflow.local_run import runner
 from airflow.local_run.logs import TaskFailure
+from airflow.models.dag import DagModel
+from airflow.models.dagcode import DagCode
 from airflow.models.taskinstance import TaskInstance
 from airflow.sdk import DAG, Param, task, task_group
 from airflow.sdk.definitions.local_run import (
@@ -67,7 +72,20 @@ from airflow.sdk.exceptions import (
     LocalRunError,
     LocalRunUsageError,
 )
+from airflow.sdk.importers import DagSourceCode
+from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
+from airflow.utils.session import create_session
 from airflow.utils.types import DagRunTriggeredByType
+
+from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.db import (
+    clear_db_dag_code,
+    clear_db_dags,
+    clear_db_jobs,
+    clear_db_runs,
+    clear_db_serialized_dags,
+)
+from tests_common.test_utils.paths import AIRFLOW_ROOT_PATH
 
 # Each test starts the processes of a real run: Breeze's default limit of 60 seconds cut tests short on a
 # loaded machine.
@@ -760,6 +778,56 @@ def test_module_state_starts_fresh_for_each_supervised_try(project, debug, expec
     assert query(project, "SELECT COUNT(*) FROM task_instance") == [(3,)]
 
 
+def test_each_try_is_forked_from_the_runs_fork_server(project):
+    source = write_dag_file(
+        project,
+        "family.py",
+        """
+        import psutil
+        from airflow.sdk import dag, task
+
+        @task
+        def ancestors():
+            return [parent.pid for parent in psutil.Process().parents()[:3]]
+
+        @dag(schedule=None)
+        def family():
+            ancestors()
+
+        workflow = family()
+        """,
+    )
+
+    fork_server, run_process, caller = run_dag_file(source).output("ancestors")
+
+    assert caller == os.getpid()
+    assert len({fork_server, run_process, caller}) == 3
+
+
+@mock.patch.dict(os.environ)
+@mock.patch.object(runner.ForkServer, "start", autospec=True)
+@pytest.mark.parametrize(("new_interpreter", "forks_tries"), [(False, True), (True, False)])
+def test_tries_are_forked_unless_a_new_interpreter_is_configured(start, new_interpreter, forks_tries):
+    with conf_vars({("core", "execute_tasks_new_python_interpreter"): str(new_interpreter)}):
+        fork_server = runner.prepare_supervised_tries()
+
+    assert start.called is forks_tries
+    assert (fork_server is start.return_value) is forks_tries
+
+
+@mock.patch.dict(os.environ)
+@mock.patch.object(runner.ForkServer, "start", autospec=True)
+@mock.patch.object(runner, "is_ide_debugger_attached", autospec=True)
+@pytest.mark.parametrize("debugger", [True, False])
+def test_breakpoint_is_left_to_an_ide_debugger(is_attached, _, debugger):
+    os.environ.pop("PYTHONBREAKPOINT", None)
+    is_attached.return_value = debugger
+
+    runner.prepare_supervised_tries()
+
+    assert ("PYTHONBREAKPOINT" in os.environ) is not debugger
+
+
 def test_task_that_ends_its_process_fails_only_its_own_try(project, capfd):
     source = write_dag_file(
         project,
@@ -1170,6 +1238,86 @@ def test_database_from_newer_airflow_is_refused(project):
         run_dag_file(source)
 
 
+def write_project_secrets_backend(project: Path, backend: str, **backend_kwargs: str) -> None:
+    # A JSON string is a TOML string too, but a JSON object is not a TOML table.
+    kwargs = ", ".join(f"{key} = {json.dumps(value)}" for key, value in backend_kwargs.items())
+    with (project / "pyproject.toml").open("a") as pyproject:
+        pyproject.write(f"\n[tool.airflow.secrets]\nbackend = {json.dumps(backend)}\n")
+        pyproject.write(f"backend_kwargs = {{ {kwargs} }}\n")
+
+
+@pytest.mark.parametrize("debug", [False, True], ids=["supervised", "debug"])
+def test_project_secrets_backend_is_looked_in_before_the_environment_and_the_run_files(
+    project, tmp_path, monkeypatch, debug
+):
+    backend_connections = tmp_path / "backend-connections.json"
+    backend_connections.write_text(json.dumps({"warehouse": "sqlite://backend", "api": "http://backend"}))
+    backend_variables = tmp_path / "backend-variables.json"
+    backend_variables.write_text(json.dumps({"region": "eu", "tier": "dev", "owner": "backend"}))
+    write_project_secrets_backend(
+        project,
+        "airflow.secrets.local_filesystem.LocalFilesystemBackend",
+        connections_file_path=str(backend_connections),
+        variables_file_path=str(backend_variables),
+    )
+    run_connections = tmp_path / "run-connections.json"
+    run_connections.write_text(
+        json.dumps({"api": "http://file", "cache": "sqlite://file", "queue": "http://file"})
+    )
+    run_variables = tmp_path / "run-variables.json"
+    run_variables.write_text(json.dumps({"tier": "file", "stage": "file", "mode": "file"}))
+    monkeypatch.setenv("AIRFLOW_CONN_API", "http://env")
+    monkeypatch.setenv("AIRFLOW_CONN_QUEUE", "http://env")
+    monkeypatch.setenv("AIRFLOW_VAR_OWNER", "env")
+    monkeypatch.setenv("AIRFLOW_VAR_STAGE", "env")
+    source = write_dag_file(
+        project,
+        "secrets.py",
+        """
+        from airflow.sdk import Connection, Variable, dag, task
+
+        REGION = Variable.get("region")
+
+        @task
+        def read():
+            return [
+                REGION,
+                Variable.get("tier"),
+                Variable.get("owner"),
+                Variable.get("stage"),
+                Variable.get("mode"),
+                Connection.get("warehouse").host,
+                Connection.get("api").host,
+                Connection.get("cache").host,
+                Connection.get("queue").host,
+            ]
+
+        @dag(schedule=None)
+        def secrets():
+            read()
+
+        workflow = secrets()
+        """,
+    )
+
+    result = run_dag_file(source, connections_file=run_connections, variables_file=run_variables, debug=debug)
+
+    # The project's backend answers `region`, `tier`, `owner`, `warehouse` and `api`, even where the
+    # environment or a file has them too; the environment answers `stage` and `queue` over the file; only
+    # a file has `mode` and `cache`.
+    assert result.output("read") == [
+        "eu",
+        "dev",
+        "backend",
+        "env",
+        "file",
+        "backend",
+        "backend",
+        "file",
+        "env",
+    ]
+
+
 READ_SETTINGS = """
 from airflow.sdk import dag, task
 from airflow.sdk.configuration import conf
@@ -1223,6 +1371,357 @@ def test_history_is_private_to_its_owner(project):
     run_dag_file(write_dag_file(project, "pipeline.py", PIPELINE))
 
     assert stat.S_IMODE((project / ".airflow").stat().st_mode) == 0o700
+
+
+def test_project_secrets_backend_that_cannot_be_created_stops_the_run(project):
+    write_project_secrets_backend(project, "missing_provider.secrets.Backend")
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+
+    with pytest.raises(
+        LocalRunConfigError,
+        match=r"The secrets backend missing_provider\.secrets\.Backend that pyproject\.toml names could not "
+        r"be set up: ModuleNotFoundError: No module named 'missing_provider'",
+    ):
+        run_dag_file(source)
+    assert not (project / ".airflow" / "airflow.db").exists()
+
+
+@pytest.mark.parametrize(
+    ("settings", "reason"),
+    [
+        pytest.param(
+            'queue_to_coordinator = { typescript = "ts" }',
+            r"\[sdk\] queue_to_coordinator references invalid coordinator key: 'ts'",
+            id="queue-to-a-missing-coordinator",
+        ),
+        pytest.param(
+            'coordinators = { ts = { classpath = "missing_module.Coordinator" } }',
+            r"Cannot import coordinator 'ts': No module named 'missing_module'",
+            id="class-that-cannot-be-imported",
+        ),
+        pytest.param(
+            'coordinators = { ts = { classpath = "airflow.sdk.coordinators.node.NodeCoordinator", '
+            "kwargs = { unknown = 1 } } }",
+            r"Cannot instantiate coordinator 'ts': .*unexpected keyword argument 'unknown'",
+            id="arguments-the-class-does-not-take",
+        ),
+    ],
+)
+def test_project_coordinators_that_cannot_be_used_stop_the_run(project, settings, reason):
+    (project / "pyproject.toml").write_text(f"[tool.airflow.sdk]\n{settings}\n")
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+
+    with pytest.raises(
+        LocalRunConfigError, match=rf"\[tool\.airflow\.sdk\] in pyproject\.toml cannot be used: {reason}"
+    ):
+        run_dag_file(source)
+    assert not (project / ".airflow" / "airflow.db").exists()
+
+
+TS_EXAMPLE = AIRFLOW_ROOT_PATH / "ts-sdk" / "example"
+# The example's bundle declares more than one Dag in TypeScript.
+NATIVE_DAG_ID = "typescript_native_example"
+TS_SETTINGS = """
+[tool.airflow.sdk]
+coordinators = { ts = { classpath = "airflow.sdk.coordinators.node.NodeCoordinator" } }
+queue_to_coordinator = { typescript = "ts" }
+"""
+
+
+@pytest.fixture
+def typescript_project(project) -> Path:
+    """A project with the TypeScript SDK's example Dag and its bundle, which run on Node 22 or later."""
+    bundle = TS_EXAMPLE / "dist" / "bundle.min.mjs"
+    if not bundle.is_file():
+        pytest.skip(f"{bundle} is not built; ts-sdk/example/README.md says how to build it")
+    node = shutil.which("node")
+    version = subprocess.check_output([node, "--version"], text=True).strip() if node else "none"
+    if not node or int(version.removeprefix("v").split(".")[0]) < 22:
+        pytest.skip(f"The TypeScript SDK needs Node 22 or later on PATH, not {version}")
+    (project / "pyproject.toml").write_text(TS_SETTINGS)
+    shutil.copy(TS_EXAMPLE / "dags" / "typescript_example.py", project)
+    (project / "dist").mkdir()
+    shutil.copy(bundle, project / "dist")
+    return project
+
+
+def test_typescript_stub_tasks_run_on_node(typescript_project, tmp_path):
+    connections = tmp_path / "connections.json"
+    connections.write_text(
+        json.dumps({"typescript_example_http": {"conn_type": "http", "host": "example.com", "login": "me"}})
+    )
+
+    result = run_dag_file(typescript_project / "typescript_example.py", connections_file=connections)
+
+    assert result.state == "success", result.failures
+    assert result.output("build_message") == {
+        "message": "hello from TypeScript; upstream=hello from Python",
+        "upstream": "hello from Python",
+    }
+    assert result.output("build_message", key="typescript_message") == (
+        "hello from TypeScript; upstream=hello from Python"
+    )
+    assert result.output("read_connection") == {
+        "id": "typescript_example_http",
+        "type": "http",
+        "host": "example.com",
+        "login": "me",
+        "hasPassword": False,
+    }
+    assert result.output("write_and_read_task_state") == {
+        "jobId": result.run_id,
+        "scratchBeforeDelete": {"attempt": 1},
+        "scratchAfterDelete": None,
+    }
+    assert result.output("clear_task_state") == {"afterClear": None}
+
+
+def test_a_file_no_runtime_parses_is_refused(project):
+    source = project / "pipeline.txt"
+    source.touch()
+
+    with pytest.raises(
+        LocalRunUsageError,
+        match=r"needs a Python Dag file or a native Dag file, such as a TypeScript bundle packed by "
+        r"airflow-ts-pack; .*pipeline\.txt is neither$",
+    ):
+        run_dag_file(source)
+    assert not (project / ".airflow" / "airflow.db").exists()
+
+
+@pytest.mark.parametrize(
+    ("pyproject", "fix"),
+    [
+        pytest.param(
+            '[project]\nname = "demo"\nversion = "0"\n',
+            r"\[tool\.airflow\.sdk\] in pyproject\.toml configures none\. Add one to its coordinators table",
+            id="pyproject-without-runtimes",
+        ),
+        pytest.param(
+            None,
+            r"no pyproject\.toml configures one\. Create a pyproject\.toml at the project's root, and add one "
+            r"to the coordinators table of its \[tool\.airflow\.sdk\]",
+            id="no-pyproject",
+        ),
+    ],
+)
+def test_a_native_dag_file_needs_its_runtime_configured(tmp_path, pyproject, fix):
+    if pyproject is not None:
+        (tmp_path / "pyproject.toml").write_text(pyproject)
+    source = tmp_path / "bundle.min.mjs"
+    # The comment airflow-ts-pack starts a bundle with.
+    source.write_text("//# airflowBundle={}\n")
+
+    with pytest.raises(
+        LocalRunConfigError,
+        match=rf"bundle\.min\.mjs is a native Dag file that a NodeCoordinator runs, and {fix}, with "
+        r"classpath = 'airflow\.sdk\.coordinators\.node\.NodeCoordinator'; then route the Dag's queue to "
+        r"it in queue_to_coordinator\.$",
+    ):
+        run_dag_file(source, keep_history=False)
+
+
+def test_debug_is_refused_for_a_native_dag_file(project):
+    (project / "pyproject.toml").write_text(TS_SETTINGS)
+    source = project / "bundle.min.mjs"
+    source.touch()
+
+    with pytest.raises(
+        LocalRunUsageError,
+        match=r"--debug runs each task in this Python process, and the tasks of bundle\.min\.mjs run in the "
+        r"runtime of a NodeCoordinator$",
+    ):
+        run_dag_file(source, debug=True)
+    assert not (project / ".airflow" / "airflow.db").exists()
+
+
+def test_a_native_dag_file_that_does_not_parse_stops_the_run(project):
+    (project / "pyproject.toml").write_text(TS_SETTINGS)
+    source = project / "bundle.min.mjs"
+    source.write_text("//# airflowBundle={}\n")
+
+    with pytest.raises(
+        LocalRunDagFileError,
+        match=r"Parsing .*bundle\.min\.mjs failed:\nCannot start the Lang-SDK runtime: ValueError: ",
+    ):
+        run_dag_file(source, keep_history=False)
+
+
+@pytest.mark.parametrize(
+    ("routes", "request_args", "error", "message"),
+    [
+        pytest.param(
+            '{ other = "ts" }',
+            {"dag_id": NATIVE_DAG_ID},
+            LocalRunConfigError,
+            r"Dag 'typescript_native_example' runs on a NodeCoordinator, but these tasks' queues route "
+            r"elsewhere: queue 'typescript' of 'extract\.north', 'extract\.south', 'summarize' and \d+ more\. "
+            r"Map each queue to your NodeCoordinator in queue_to_coordinator of \[tool\.airflow\.sdk\] in "
+            r"pyproject\.toml\.$",
+            id="queue-routed-elsewhere",
+        ),
+        pytest.param(
+            '{ typescript = "ts" }',
+            {"dag_id": "missing"},
+            LocalRunUsageError,
+            r"bundle\.min\.mjs does not define Dag 'missing'\. It defines: typescript_loop_example, "
+            r"typescript_native_example\.$",
+            id="dag-it-does-not-define",
+        ),
+        pytest.param(
+            '{ typescript = "ts" }',
+            {
+                "dag_id": NATIVE_DAG_ID,
+                "task_ids": ["summarize"],
+                "inputs": {"extract.north": {"region": "north", "rows": 5}},
+            },
+            LocalRunUsageError,
+            r"^No input given for extract\.south, read by summarize$",
+            id="input-it-binds-not-given",
+        ),
+    ],
+)
+def test_a_native_dag_file_is_parsed_by_its_runtime(typescript_project, routes, request_args, error, message):
+    (typescript_project / "pyproject.toml").write_text(TS_SETTINGS.replace('{ typescript = "ts" }', routes))
+
+    with pytest.raises(error, match=message):
+        run_dag_file(typescript_project / "dist" / "bundle.min.mjs", keep_history=False, **request_args)
+
+
+def test_a_dag_written_in_typescript_runs_on_node(typescript_project):
+    # Not the whole Dag: its last task triggers a run that no scheduler runs here, and waits for it.
+    result = run_dag_file(
+        typescript_project / "dist" / "bundle.min.mjs", dag_id=NATIVE_DAG_ID, task_ids=["cleanup"]
+    )
+
+    assert result.state == "success", result.failures
+    assert result.output("summarize") == {"total": 3, "regions": 2}
+    assert {task_id: result.task_states[task_id, -1] for task_id in ("load_rows", "report_empty")} == {
+        "load_rows": "success",
+        "report_empty": "skipped",
+    }
+    with sqlite3.connect(typescript_project / ".airflow" / "airflow.db") as connection:
+        stored = connection.execute(
+            "SELECT language FROM dag_code WHERE dag_id = 'typescript_native_example'"
+        )
+        assert stored.fetchall() == [("typescript",)]
+
+
+def test_a_bundle_older_than_a_source_it_was_packed_from_is_warned_about(typescript_project, capfd):
+    bundle = typescript_project / "dist" / "bundle.min.mjs"
+    # The example is packed from its own directory, so its sources are recorded under src/.
+    (typescript_project / "src").mkdir()
+    (typescript_project / "src" / "native.ts").touch()
+    os.utime(bundle, (100, 100))
+
+    result = run_dag_file(bundle, dag_id=NATIVE_DAG_ID, task_ids=["extract.south"], keep_history=False)
+
+    assert result.state == "success", result.failures
+    assert (
+        "Warning: dist/bundle.min.mjs is older than src/native.ts, which it was built from, so the run does "
+        "not have the latest changes. Build it again to run them." in capfd.readouterr().err
+    )
+
+
+def test_a_typescript_task_runs_with_inputs_for_the_outputs_its_arguments_bind(typescript_project):
+    result = run_dag_file(
+        typescript_project / "dist" / "bundle.min.mjs",
+        dag_id=NATIVE_DAG_ID,
+        task_ids=["summarize"],
+        inputs={
+            "extract.north": {"region": "north", "rows": 5},
+            "extract.south": {"region": "south", "rows": 2},
+        },
+        keep_history=False,
+    )
+
+    assert result.state == "success", result.failures
+    assert result.output("summarize") == {"total": 7, "regions": 2}
+
+
+def test_a_task_in_a_typescript_loop_cannot_be_given_an_input(typescript_project):
+    with pytest.raises(LocalRunUsageError, match="refine.accurateEnough is in a mapped task group or a loop"):
+        run_dag_file(
+            typescript_project / "dist" / "bundle.min.mjs",
+            dag_id="typescript_loop_example",
+            task_ids=["finished"],
+            inputs={"refine.accurateEnough": {"stop": True, "reason": "given"}},
+            keep_history=False,
+        )
+
+
+NATIVE_SOURCE = 'export const dag = new Dag("native");\n'
+
+
+def build_native_dag(bundle: Path, root: Path) -> LazyDeserializedDAG:
+    """The Dag a runtime of another language parses from ``bundle``: stub tasks that bind their arguments."""
+    with DAG("native", schedule=None) as dag:
+
+        @task.stub(queue="typescript")
+        def extract(): ...
+
+        @task.stub(queue="typescript")
+        def summarize(rows): ...
+
+        summarize(extract())
+    dag.fileloc = str(bundle)
+    dag.relative_fileloc = bundle.relative_to(root).as_posix()
+    return LazyDeserializedDAG.from_dag(dag)
+
+
+@pytest.fixture
+def clean_db():
+    def clear():
+        clear_db_runs()
+        clear_db_jobs()
+        clear_db_dag_code()
+        clear_db_serialized_dags()
+        clear_db_dags()
+
+    clear()
+    yield
+    clear()
+
+
+@pytest.mark.db_test
+@pytest.mark.usefixtures("clean_db")
+def test_a_native_dag_is_stored_with_its_own_source_and_runs_as_parsed(tmp_path):
+    bundle = tmp_path / "dist" / "bundle.min.mjs"
+    native = build_native_dag(bundle, tmp_path)
+    parsed = DagFileParsingResult(
+        fileloc=str(bundle),
+        serialized_dags=[native],
+        dag_source_codes={"native": DagSourceCode(source_code=NATIVE_SOURCE, language="typescript")},
+    )
+
+    with create_session() as session:
+        runner.register_dags(parsed, bundle, tmp_path, DagBundlesManager(), session=session)
+        _, dag_run = runner.create_dag_run(
+            DagSerialization.from_dict(native.data), None, DagRunTriggeredByType.TEST, session=session
+        )
+
+        dag_code = DagCode.get_latest_dagcode("native", session=session)
+        assert (dag_code.source_code, dag_code.language) == (NATIVE_SOURCE, "typescript")
+        assert session.get_one(DagModel, "native").relative_fileloc == "dist/bundle.min.mjs"
+        assert sorted(ti.task_id for ti in dag_run.get_task_instances(session=session)) == [
+            "extract",
+            "summarize",
+        ]
+
+
+def test_an_input_a_native_task_binds_must_be_given(tmp_path):
+    dag = DagSerialization.from_dict(build_native_dag(tmp_path / "bundle.min.mjs", tmp_path).data)
+    selection = runner.TaskSelection(
+        task_ids=("summarize",),
+        task_group_ids=(),
+        include_upstream=False,
+        include_downstream=False,
+        run_id=None,
+        inputs={},
+    )
+
+    with pytest.raises(runner.UsageSetupError, match=r"^No input given for extract, read by summarize$"):
+        runner.check_inputs(dag, {"summarize"}, selection)
 
 
 GROUPED = """
@@ -2104,11 +2603,27 @@ def build_loop_dag():
     return dag
 
 
+def build_serialized_loop_dag():
+    """A Dag with a loop, as a runtime of another language hands it over: serialized task groups."""
+    return DagSerialization.from_dict(LazyDeserializedDAG.from_dag(build_loop_dag()).data)
+
+
 def test_an_input_for_a_task_in_a_loop_is_refused():
     improve = build_loop_dag().task_dict["refine.improve"]
 
     with pytest.raises(runner.UsageSetupError, match="refine.improve is in a mapped task group or a loop"):
         runner.check_input(improve, 1)
+
+
+def test_an_input_for_a_task_in_a_loop_of_a_serialized_dag_is_refused():
+    looped = build_serialized_loop_dag().task_dict["refine.improve"]
+
+    with pytest.raises(runner.UsageSetupError, match="refine.improve is in a mapped task group or a loop"):
+        runner.check_input(looped, 1)
+
+
+def test_an_input_for_a_task_after_a_loop_of_a_serialized_dag_is_taken():
+    runner.check_input(build_serialized_loop_dag().task_dict["after"], 1)
 
 
 def write_run_request(tmp_path: Path, source: Path, *, debug: bool) -> tuple[Path, Path]:
@@ -2492,16 +3007,20 @@ def test_task_logs_stay_in_the_run_whatever_the_shell_says_about_logging(
         assert list((project / ".airflow" / "logs").rglob("*.log"))
 
 
-def test_printed_outputs_are_masked_as_the_task_log_is(project, monkeypatch):
+def test_printed_outputs_are_masked_as_the_task_log_is(project, tmp_path):
     # A password the repr would escape, and a token it would cut the middle out of; a task runs after the one
     # that returns them, so the masking has to outlast the try that learned the secrets.
     quoted = "pa'ss\"w\\ord"
     long = "tok-" + "x1" * 60
-    for conn_id, password in (("QUOTED", quoted), ("LONG", long)):
-        monkeypatch.setenv(
-            f"AIRFLOW_CONN_{conn_id}",
-            json.dumps({"conn_type": "http", "host": "example.com", "password": password}),
+    connections = tmp_path / "connections.json"
+    connections.write_text(
+        json.dumps(
+            {
+                "quoted": {"conn_type": "http", "host": "example.com", "password": quoted},
+                "long": {"conn_type": "http", "host": "example.com", "password": long},
+            }
         )
+    )
     source = write_dag_file(
         project,
         "leaky.py",
@@ -2527,7 +3046,7 @@ def test_printed_outputs_are_masked_as_the_task_log_is(project, monkeypatch):
         """,
     )
 
-    result = run_dag_file(source)
+    result = run_dag_file(source, connections_file=connections)
 
     assert result.output("leak") == {"quoted": quoted, "tokens": [long]}
     assert result.output_reprs[("leak", -1, "return_value")] == "{'quoted': '***', 'tokens': ['***']}"
@@ -2629,6 +3148,24 @@ def stopping():
 
 workflow = stopping()
 """
+
+
+def test_breakpoint_in_a_supervised_try_says_how_to_debug(project, monkeypatch):
+    monkeypatch.delenv("PYTHONBREAKPOINT", raising=False)
+    source = write_dag_file(project, "stopping.py", BREAKPOINT_DAG)
+
+    with pytest.raises(
+        DagExecutionError,
+        match=r"stop_here \(RuntimeError: breakpoint\(\) in a task needs a debugger that can reach it: .*"
+        r"\.run\(debug=True\) or airflow run --debug to use pdb in the terminal\.\)$",
+    ):
+        run_dag_file(source)
+
+
+def test_breakpoint_hook_of_the_users_own_is_kept(project, monkeypatch):
+    monkeypatch.setenv("PYTHONBREAKPOINT", "0")
+
+    assert run_dag_file(write_dag_file(project, "stopping.py", BREAKPOINT_DAG)).output("stop_here") == 42
 
 
 def test_breakpoint_in_debug_mode_opens_the_debugger(project, tmp_path):
@@ -2842,6 +3379,31 @@ def test_summarize_run(payload, expected):
     assert summary == f"{expected}. History: /p/.airflow"
 
 
+@mock.patch.object(runner, "is_ide_debugger_attached", autospec=True)
+@pytest.mark.parametrize(
+    ("task_state", "debugger", "hints"),
+    [
+        pytest.param("failed", True, True, id="failed-under-debugger"),
+        pytest.param("failed", False, False, id="failed"),
+        pytest.param("success", True, False, id="succeeded-under-debugger"),
+    ],
+)
+def test_summarize_run_says_how_to_stop_where_a_task_fails(is_attached, task_state, debugger, hints):
+    is_attached.return_value = debugger
+    payload = {"cancelled": False, "state": task_state, "task_states": {("b", -1): task_state}}
+
+    summary = runner.summarize_run(payload, 1.49, 4.16, Path("/p/.airflow"))
+
+    assert summary.endswith("History: /p/.airflow") is not hints
+    assert (
+        summary.endswith(
+            "\nTo stop where a task fails, turn on User Uncaught Exceptions in VS Code's Breakpoints view, "
+            "or On raise and Ignore library files on PyCharm's Python exception breakpoint."
+        )
+        is hints
+    )
+
+
 @pytest.mark.parametrize(
     ("state", "cancelled", "retry_in", "expected"),
     [
@@ -2938,12 +3500,51 @@ def test_report_task_says_how_to_allow_a_class_a_task_could_not_deserialize(caps
 
 @mock.patch.object(runner.settings, "dispose_async_engine", autospec=True)
 @mock.patch.object(runner, "configure_local_run_logging", autospec=True)
+@mock.patch.object(runner, "prepare_supervised_tries", autospec=True)
 @mock.patch.object(runner, "run_requested_dag", autospec=True, side_effect=runner.LocalRunSetupError("nope"))
-def test_execute_disposes_async_engine_even_when_setup_fails(_, configure_logging, mock_dispose):
+@pytest.mark.parametrize(("debug", "forks_tries"), [(False, True), (True, False)])
+def test_execute_ends_fork_server_and_disposes_async_engine_even_when_setup_fails(
+    _, prepare, configure_logging, mock_dispose, debug, forks_tries
+):
     with pytest.raises(runner.LocalRunSetupError):
-        runner.execute({})
+        runner.execute({"debug": debug})
 
+    assert prepare.called is forks_tries
+    assert prepare.return_value.close.called is forks_tries
     mock_dispose.assert_awaited_once_with()
+
+
+@mock.patch.object(runner.settings, "dispose_async_engine", autospec=True)
+@mock.patch.object(runner, "configure_local_run_logging", autospec=True)
+@mock.patch.object(runner, "run_requested_dag", autospec=True)
+@mock.patch.object(runner, "is_ide_debugger_attached", autospec=True)
+@pytest.mark.parametrize(
+    ("launcher_debugger", "run_debugger", "warns"),
+    [(True, False, True), (True, True, False), (False, False, False)],
+)
+def test_execute_says_when_the_debugger_does_not_follow_the_run(
+    is_attached, _run, _logging, _dispose, launcher_debugger, run_debugger, warns, capsys
+):
+    is_attached.return_value = run_debugger
+
+    runner.execute({"debug": True, "ide_debugger": launcher_debugger})
+
+    assert ("so it will not stop in tasks" in capsys.readouterr().err) is warns
+
+
+@mock.patch.dict(os.environ)
+@mock.patch.object(runner.settings, "dispose_async_engine", autospec=True)
+@mock.patch.object(runner, "configure_local_run_logging", autospec=True)
+@mock.patch.object(runner, "run_requested_dag", autospec=True)
+@mock.patch.object(runner, "prepare_supervised_tries", autospec=True)
+def test_execute_marks_its_tries_as_local_before_forking_them(prepare, _run, _logging, _dispose):
+    os.environ.pop("_AIRFLOW__LOCAL_RUN", None)
+    seen = []
+    prepare.side_effect = lambda: seen.append(os.environ.get("_AIRFLOW__LOCAL_RUN"))
+
+    runner.execute({})
+
+    assert seen == ["1"]
 
 
 @mock.patch.object(runner.os, "_exit", autospec=True)

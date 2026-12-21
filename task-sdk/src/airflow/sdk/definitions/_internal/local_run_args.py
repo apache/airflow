@@ -40,6 +40,8 @@ CONF_ARGUMENT: tuple[tuple[str, ...], dict[str, Any]] = (
 
 # Each as (flags, argparse keyword arguments).
 RUN_ARGUMENTS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
+    (("--connections-file",), {"help": "Connections file (JSON, YAML or env) available to the run"}),
+    (("--variables-file",), {"help": "Variables file (JSON, YAML or env) available to the run"}),
     (
         ("--task",),
         {
@@ -111,7 +113,8 @@ RUN_ARGUMENTS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
             "action": "store_true",
             "help": (
                 "Run every task try inside the run's process instead of a process of its own, so that a "
-                "terminal debugger such as pdb reads the terminal at breakpoint()"
+                "terminal debugger such as pdb reads the terminal at breakpoint(); an IDE's debugger needs no "
+                "flag"
             ),
         },
     ),
@@ -139,6 +142,8 @@ RUN_ARGUMENTS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
 # The options as run_dag_file() takes them, with its defaults: an option at its default is not given.
 RUN_OPTION_DEFAULTS: dict[str, Any] = {
     "run_conf": None,
+    "connections_file": None,
+    "variables_file": None,
     "task_ids": None,
     "task_group_ids": None,
     "include_upstream": False,
@@ -151,9 +156,11 @@ RUN_OPTION_DEFAULTS: dict[str, Any] = {
     "retries": True,
 }
 
-# How the command line names each option.
+# How the command line names each option, and how DAG.run() does where its keyword differs from run_dag_file()'s.
 RUN_OPTION_FLAGS = {
     "run_conf": "--conf",
+    "connections_file": "--connections-file",
+    "variables_file": "--variables-file",
     "task_ids": "--task",
     "task_group_ids": "--group",
     "include_upstream": "--upstream",
@@ -165,6 +172,9 @@ RUN_OPTION_FLAGS = {
     "keep_history": "--no-history",
     "retries": "--no-retries",
 }
+RUN_KEYWORDS = {"connections_file": "conn_file_path", "variables_file": "variable_file_path"}
+
+_PATH_OPTIONS = ("connections_file", "variables_file")
 
 
 def build_run_parser(prog: str) -> argparse.ArgumentParser:
@@ -186,6 +196,8 @@ def options_from_args(args: argparse.Namespace) -> dict[str, Any]:
     """Return the run_dag_file() options that parsed command-line arguments give, refusing malformed values."""
     return {
         "run_conf": parse_conf(args.conf),
+        "connections_file": args.connections_file,
+        "variables_file": args.variables_file,
         "task_ids": parse_task_ids(args.task_ids),
         "task_group_ids": args.task_group_ids,
         "include_upstream": args.include_upstream,
@@ -299,7 +311,7 @@ def merge_run_options(given: Mapping[str, Any], command_line: Mapping[str, Any])
     """
     conflicts = [
         f"{RUN_OPTION_FLAGS[name]} on the command line gives {command_line[name]!r}, but run() gives "
-        f"{name}={given[name]!r}"
+        f"{RUN_KEYWORDS.get(name, name)}={given[name]!r}"
         for name in RUN_OPTION_DEFAULTS
         if name in given
         and name in command_line
@@ -314,6 +326,8 @@ def merge_run_options(given: Mapping[str, Any], command_line: Mapping[str, Any])
 
 
 def _normalize(name: str, value: Any) -> Any:
+    if name in _PATH_OPTIONS:
+        return Path(value).resolve()
     if name in ("task_ids", "task_group_ids"):
         return [tuple(item) if isinstance(item, list) else item for item in value]
     return value

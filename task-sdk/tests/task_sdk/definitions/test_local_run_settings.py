@@ -25,6 +25,7 @@ from unittest import mock
 import pytest
 
 from airflow.sdk.definitions._internal.local_run_settings import (
+    PROJECT_SECRETS_BACKEND,
     build_child_environment,
     format_setting_value,
     parse_setting_name,
@@ -250,7 +251,6 @@ class TestProjectOptions:
             pytest.param('[tool.airflow.api_auth]\njwt_secret = "secret"\n', id="execution-api"),
             pytest.param('[tool.airflow.dag_processor]\ndag_bundle_config_list = "[]"\n', id="bundles"),
             pytest.param('[tool.airflow.workers]\nsecrets_backend = "vault.Backend"\n', id="workers-backend"),
-            pytest.param('[tool.airflow.secrets]\nbackend = "vault.Backend"\n', id="secrets-backend"),
             pytest.param('[tool.airflow.logging]\nbase_log_folder = "/logs"\n', id="log-folder"),
             pytest.param("[tool.airflow.logging]\nremote_logging = true\n", id="remote-logging"),
         ],
@@ -334,6 +334,60 @@ class TestProjectOptions:
 
 
 class TestSecrets:
+    @pytest.mark.parametrize(
+        ("files", "expected_kwargs"),
+        [
+            pytest.param(
+                {"connections_file": Path("/c.yaml")}, {"connections_file_path": "/c.yaml"}, id="conn"
+            ),
+            pytest.param({"variables_file": Path("/v.json")}, {"variables_file_path": "/v.json"}, id="var"),
+            pytest.param(
+                {"connections_file": Path("/c.yaml"), "variables_file": Path("/v.json")},
+                {"connections_file_path": "/c.yaml", "variables_file_path": "/v.json"},
+                id="both",
+            ),
+        ],
+    )
+    def test_resource_files_select_the_run_secrets_backend(self, tmp_path, files, expected_kwargs):
+        env = build_child_environment({}, home=tmp_path, root=tmp_path, **files)
+
+        assert env["AIRFLOW__SECRETS__BACKEND"] == PROJECT_SECRETS_BACKEND
+        assert json.loads(env["AIRFLOW__SECRETS__BACKEND_KWARGS"]) == expected_kwargs
+
+    @pytest.mark.parametrize(
+        ("files", "file_kwargs"),
+        [
+            pytest.param({}, {}, id="no-files"),
+            pytest.param(
+                {"connections_file": Path("/c.yaml"), "variables_file": Path("/v.json")},
+                {"connections_file_path": "/c.yaml", "variables_file_path": "/v.json"},
+                id="files",
+            ),
+        ],
+    )
+    def test_project_secrets_backend_replaces_the_shells_and_is_given_the_resource_files(
+        self, tmp_path, files, file_kwargs
+    ):
+        write_pyproject(
+            tmp_path,
+            '[tool.airflow.secrets]\nbackend = "vault.Backend"\nbackend_kwargs = { url = "https://dev" }\n',
+        )
+        base = {
+            "AIRFLOW__SECRETS__BACKEND": "deployment.Backend",
+            "AIRFLOW__SECRETS__BACKEND_KWARGS": '{"url": "https://prod"}',
+            "AIRFLOW__SECRETS__BACKEND_KWARG__ROLE_ID": "developer",
+        }
+
+        env = build_child_environment(base, home=tmp_path, root=tmp_path, **files)
+
+        assert env["AIRFLOW__SECRETS__BACKEND"] == PROJECT_SECRETS_BACKEND
+        assert json.loads(env["AIRFLOW__SECRETS__BACKEND_KWARGS"]) == {
+            "backend": "vault.Backend",
+            "backend_kwargs": {"url": "https://dev"},
+            **file_kwargs,
+        }
+        assert env["AIRFLOW__SECRETS__BACKEND_KWARG__ROLE_ID"] == "developer"
+
     def test_other_secrets_options_of_the_project_are_inherited_and_set_like_any_option(self, tmp_path):
         write_pyproject(tmp_path, "[tool.airflow.secrets]\nuse_cache = true\n")
 
@@ -341,3 +395,21 @@ class TestSecrets:
 
         assert env["AIRFLOW__SECRETS__USE_CACHE"] == "True"
         assert "AIRFLOW__SECRETS__BACKEND" not in env
+
+    @pytest.mark.parametrize(
+        "pyproject",
+        [
+            pytest.param('[tool.airflow]\nsecrets = "vault.Backend"\n', id="not-a-table"),
+            pytest.param("[tool.airflow.secrets]\nbackend_kwargs = {}\n", id="no-backend"),
+            pytest.param("[tool.airflow.secrets]\nbackend = 1\n", id="backend-not-a-string"),
+            pytest.param(
+                '[tool.airflow.secrets]\nbackend = "vault.Backend"\nbackend_kwargs = "url"\n',
+                id="kwargs-not-a-table",
+            ),
+        ],
+    )
+    def test_invalid_project_secrets_backend_is_refused(self, tmp_path, pyproject):
+        write_pyproject(tmp_path, pyproject)
+
+        with pytest.raises(LocalRunConfigError, match="takes backend|must be a table"):
+            build_child_environment({}, home=tmp_path, root=tmp_path)

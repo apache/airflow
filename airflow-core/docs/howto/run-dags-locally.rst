@@ -31,42 +31,27 @@ described in :doc:`/start`.
     ``airflow run``, its options and exit codes, and ``DAG.run()`` are :ref:`experimental <experimental>`.
     They become stable after two minor releases without change; until then a release can change them.
 
-Write a Dag file
+Create a project
 ----------------
 
-In a project that depends on Airflow, such as one made with `uv <https://docs.astral.sh/uv/>`__ by
-``uv init demo`` and ``uv add apache-airflow`` in ``demo/``, save this Dag as ``pipeline.py``:
+Create a project with `uv <https://docs.astral.sh/uv/>`__:
 
-.. code-block:: python
+.. code-block:: bash
 
-    from airflow.sdk import dag, task
+    uvx --from apache-airflow-core airflow bootstrap demo
+    cd demo
 
+``airflow bootstrap`` writes a ``pyproject.toml`` that depends on Airflow, on a Python version Airflow
+supports, and an example Dag in ``pipeline.py``. The first ``uv run`` installs Airflow into the project from
+what ``uvx`` already downloaded. In a project that already has a ``pyproject.toml``, run
+``uv add apache-airflow`` instead.
 
-    @task
-    def numbers():
-        return [1, 2, 3]
+The example Dag:
 
-
-    @task
-    def double(number: int):
-        return number * 2
-
-
-    @task
-    def total(values):
-        return sum(values)
-
-
-    @dag(tags=["example"])
-    def example():
-        total(double.expand(number=numbers()))
-
-
-    workflow = example()
-
-    if __name__ == "__main__":
-        result = workflow.run()
-        print("total:", result.output("total"))
+.. exampleinclude:: /../src/airflow/local_run/example_dags/pipeline.py
+    :language: python
+    :start-after: [START run_dags_locally_pipeline]
+    :end-before: [END run_dags_locally_pipeline]
 
 Keep the call to ``workflow.run()`` under ``if __name__ == "__main__":``. A run imports the file again, the
 way Airflow finds Dags, and without the guard that import would start the run a second time; an unguarded
@@ -117,8 +102,11 @@ result's class, ``DagRunResult``, is in ``airflow.sdk.definitions.local_run``.
 ``workflow.run()`` takes:
 
 * ``run_conf``: the run's ``conf``.
+* ``conn_file_path`` and ``variable_file_path``: connections and variables files (JSON, YAML or env); see
+  :ref:`run-dags-locally:secrets`.
 * ``debug``: run every task in the run's own process, so that ``pdb`` reads the terminal at a ``breakpoint()``.
-  Otherwise each task try runs in a supervised process of its own, as it does on a worker.
+  Otherwise each task try runs in a supervised process of its own, as it does on a worker. Your IDE's debugger
+  needs neither: see :ref:`run-dags-locally:debug-in-your-ide`.
 * ``retries``: ``False`` gives each task one attempt, whatever its ``retries`` say, so a task that fails stays
   failed instead of waiting to retry.
 
@@ -143,6 +131,12 @@ path, ``unusual_prefix_<hash>_pipeline`` for ``pipeline.py``, so a class defined
 ``unusual_prefix_*_`` pattern. A deployment needs the same classes in its
 ``[core] allowed_deserialization_classes``, after ``airflow.*``.
 
+When you run the file as a script, Python runs the top of the file in your own process before ``workflow.run()``
+sets anything up. A lookup there, such as ``Variable.get`` at module level, sees neither the project's secrets
+backend nor the files you pass to ``workflow.run()``, and fails unless an ``AIRFLOW_VAR_*`` or
+``AIRFLOW_CONN_*`` variable holds the value. Make the lookup in a task, or run the file with ``airflow run``,
+which sets up the lookups before it imports the file.
+
 To run a Dag from the command line instead, without a ``__main__`` block:
 
 .. code-block:: bash
@@ -151,8 +145,8 @@ To run a Dag from the command line instead, without a ``__main__`` block:
 
 ``airflow run`` prints the same summary, then what each task returned. It leaves out the other
 XComs tasks push, such as an agent's token usage: ``result.output(task_id, key=...)`` returns them in Python.
-``airflow run`` takes ``--dag-id`` for a file that defines several Dags, ``--conf``, ``--debug``,
-``--no-history`` and ``--no-retries``, and the options that select tasks, see
+``airflow run`` takes ``--dag-id`` for a file that defines several Dags, ``--conf``, ``--connections-file``,
+``--variables-file``, ``--debug``, ``--no-history`` and ``--no-retries``, and the options that select tasks, see
 :ref:`run-dags-locally:run-one-task`.
 
 The file run as a script takes the same options on its command line, all but ``--dag-id``, such as
@@ -165,6 +159,8 @@ The file run as a script takes the same options on its command line, all but ``-
      - ``workflow.run()``
    * - ``--conf``
      - ``run_conf``
+   * - ``--connections-file``, ``--variables-file``
+     - ``conn_file_path``, ``variable_file_path``
    * - ``--task``, ``--group``
      - ``task_ids``, ``task_group_ids``
    * - ``--upstream``, ``--downstream``
@@ -197,7 +193,8 @@ with the ``all_done`` trigger rule can leave the run successful after an upstrea
    * - 3
      - The Dag file, such as an import error or a param's invalid default.
    * - 4
-     - The project's setup, such as a ``[tool.airflow]`` table it cannot use, or a history that belongs to
+     - The project's setup, such as a ``[tool.airflow]`` table it cannot use, a secrets backend that cannot be
+       created, a coordinator in ``[tool.airflow.sdk]`` that it cannot build, or a history that belongs to
        another user or that cannot be used, such as a database or lock file it cannot write to.
    * - 130
      - Ctrl-C, ``SIGTERM`` or ``SIGHUP``.
@@ -304,15 +301,98 @@ In Python, ``workflow.run()`` takes the same selection as keyword arguments:
 ``inputs``, which takes the objects the tasks returned, by task ID:
 ``workflow.run(task_ids=["total"], inputs={"double": [2, 4]})``.
 
+To stop in one task with your IDE's debugger, start the file with that call under the debugger: see
+:ref:`run-dags-locally:debug-in-your-ide`.
+
 To test a task's code without Airflow, call its function with the arguments you choose:
 ``total.function([2, 4, 6])`` returns ``12``.
 
+.. _run-dags-locally:debug-in-your-ide:
+
+Debug in your IDE
+-----------------
+
+Set a breakpoint in a task and start the file under your IDE's debugger: **Run and Debug** in VS Code, or the
+**Debug** button beside the ``__main__`` block in PyCharm. The debugger stops in the task, and its variables
+and Debug Console show the task's values: ``get_current_context()["ti"].xcom_pull(task_ids="numbers")``
+returns what ``numbers`` returned. A ``breakpoint()`` in a task stops there too. To debug one task, give the
+debugger's run of the file the arguments ``--task total``, as ``"args": ["--task", "total"]`` in VS Code's
+``launch.json`` or **Parameters** in PyCharm, or give the call in the ``__main__`` block its ID,
+``workflow.run(task_ids=["total"])``: only that task runs, with what the tasks before it returned.
+
+The debugger needs no flag and no change to the file. The run is the one you get without it, each task try in
+a process of its own, and the debugger follows the run into those processes. While it is attached, a task's
+``execution_timeout`` does not apply, so a pause does not fail the task. A try takes longer to start under the
+debugger, about a second more on macOS.
+
+The debugger has to follow subprocesses. VS Code's does unless the configuration says
+``"subProcess": false``; in PyCharm, turn on **Attach to subprocess automatically while debugging** in the
+Python Debugger settings. When the debugger does not follow the run, the run says so before its first task,
+and the debugger does not stop in tasks.
+
+A Dag file without a ``__main__`` block
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+To debug a Dag file that has no ``__main__`` block, run it with ``airflow run`` under the debugger. In VS
+Code, add these configurations to ``.vscode/launch.json``. The first runs the file open in the editor; the
+second runs only the task whose ID is selected in the editor, the function's name for a ``@task``, as
+``--task`` does:
+
+.. code-block:: json
+
+    {
+      "version": "0.2.0",
+      "configurations": [
+        {
+          "name": "Airflow: run this Dag file",
+          "type": "debugpy",
+          "request": "launch",
+          "module": "airflow",
+          "args": ["run", "${file}"],
+          "console": "integratedTerminal",
+          "subProcess": true,
+          "justMyCode": true
+        },
+        {
+          "name": "Airflow: run the selected task",
+          "type": "debugpy",
+          "request": "launch",
+          "module": "airflow",
+          "args": ["run", "${file}", "--task", "${selectedText}"],
+          "console": "integratedTerminal",
+          "subProcess": true,
+          "justMyCode": true
+        }
+      ]
+    }
+
+In PyCharm, add a Python run configuration with **Module name** ``airflow`` and the parameters
+``run $FilePath$``, or ``run $FilePath$ --task $SelectedText$``.
+
+A pytest test that calls ``workflow.run(task_ids=["total"], inputs={"double": [2, 4]})`` is debugged the same
+way, from the IDE's **Debug Test** button.
+
+Stop where a task fails
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Airflow catches a task's error to record the task's failure, so with its default settings the debugger stops
+only at the end, on the ``DagExecutionError`` that the run raises. PyCharm's default Python exception
+breakpoint stops there too, as it is set to stop on termination. To stop on the line that failed, with its
+local variables, turn on **User Uncaught Exceptions** in VS Code's **Breakpoints** view. In PyCharm, open
+**Run** > **View Breakpoints** and turn on **On raise** and **Ignore library files** for the Python exception
+breakpoint. A run under the debugger whose tasks fail ends with this reminder.
+
+When Airflow is installed from its sources in editable mode, as when you develop Airflow itself, the debugger
+treats Airflow as your own code and stops inside it too. To leave it out, add
+``"rules": [{"module": "airflow", "include": false}]`` to the configuration in ``launch.json``.
+
 Debug mode
-----------
+^^^^^^^^^^
 
 ``debug=True`` in ``workflow.run()``, or ``airflow run --debug``, runs every task try in the run's own
-process instead, so that a terminal debugger such as ``pdb`` reads the terminal at a ``breakpoint()``. In this
-mode, module state carries over from one try to the next, and a task that ends its process ends the run.
+process instead, so that a terminal debugger such as ``pdb`` reads the terminal at a ``breakpoint()``. An
+IDE's debugger does not need it. In this mode, module state carries over from one try to the next, and a task
+that ends its process ends the run.
 
 .. _run-dags-locally:history:
 
@@ -363,11 +443,8 @@ The project decides these, and a run ignores what your shell says about them:
 * The Execution API: a run serves its own, and signs its tokens with a secret made for the run. This is
   ``[execution_api]``, ``[api_auth]``, ``[core] execution_api_server_url`` and
   ``[workers] execution_api_server_url``.
-* The secrets backend: a run uses none, so that it never reads a deployment's secrets. A task looks up a
-  connection or a variable in ``AIRFLOW_CONN_*`` and ``AIRFLOW_VAR_*`` environment variables, then in the
-  project's database. This is ``[secrets] backend`` and ``backend_kwargs``, the
-  ``AIRFLOW__SECRETS__BACKEND_KWARG__*`` variables, and ``[workers] secrets_backend`` and
-  ``secrets_backend_kwargs``.
+* The secrets backend: the one the project names, see :ref:`run-dags-locally:secrets`. This is ``[secrets]
+  backend`` and ``backend_kwargs``, and ``[workers] secrets_backend`` and ``secrets_backend_kwargs``.
 * The task logs: they belong to the project's history, so they are written in ``.airflow/logs/`` and never
   uploaded to a deployment's remote log store. This is ``[logging] base_log_folder`` and ``remote_logging``.
 
@@ -384,11 +461,46 @@ in its ``pyproject.toml``, under ``[tool.airflow.<section>]``:
     [tool.airflow.logging]
     logging_level = "DEBUG"
 
+    [tool.airflow.sdk]
+    coordinators = { ts = { classpath = "airflow.sdk.coordinators.node.NodeCoordinator" } }
+
 The option takes precedence over the same option in your shell, including its ``_CMD`` and ``_SECRET``
 variants. A table is the options of one config section, written as a variable would give them: booleans, numbers
 and strings as they are, and lists and tables as TOML values, which a run hands over as JSON. An option the
 project controls, from the list above, is refused with exit code 4, and so is anything else in
 ``[tool.airflow]`` that is not a table, except ``allowed_deserialization_classes``.
+
+.. _run-dags-locally:secrets:
+
+Connections, variables and secrets
+----------------------------------
+
+A task looks up a connection or a variable in the places below, and uses the first that has it:
+
+#. The secrets backend the project names, if it names one.
+#. ``AIRFLOW_CONN_*`` and ``AIRFLOW_VAR_*`` environment variables.
+#. The connections and variables files you gave the run, with ``--connections-file`` and ``--variables-file``
+   (JSON, YAML or env).
+#. The project's own database, which has a connection or a variable only if it was added there.
+
+This is the order of a worker, which asks the secrets backend it is configured with before its environment
+variables. So an entry in the project's backend takes precedence over the same entry in an environment
+variable, and an environment variable, the value you set for this run, takes precedence over the same entry in
+a file you gave it. A variable in your shell therefore cannot override, for one run, an entry that the project's
+backend has. To look up connections and variables in a secrets backend, such as one that holds your development
+credentials, name it in ``pyproject.toml``:
+
+.. code-block:: toml
+
+    [tool.airflow.secrets]
+    backend = "airflow.providers.amazon.aws.secrets.secrets_manager.SecretsManagerBackend"
+    backend_kwargs = { connections_prefix = "dev/airflow/connections", variables_prefix = "dev/airflow/variables" }
+
+Install the backend's provider in the project, and give the backend its credentials the way it reads them, such
+as ``AWS_PROFILE``, or as ``AIRFLOW__SECRETS__BACKEND_KWARG__<NAME>`` variables. A secrets backend configured
+for a deployment in your shell is not used: ``backend`` and ``backend_kwargs`` are the project's to set, so a
+run never reads a deployment's secrets by accident. The ``AIRFLOW__SECRETS__BACKEND_KWARG__*`` variables are the
+exception, and only when the project names a backend, so that its credentials stay out of ``pyproject.toml``.
 
 .. _run-dags-locally:task-state:
 
@@ -418,13 +530,93 @@ deployment. For task state, retries resume and clearing starts over (see
 * Asset state belongs to the asset, not to a run: each run reads what the last one stored, and a rerun keeps
   it. To start an asset over, delete ``.airflow/``. A run with ``--no-history`` starts with none.
 
+.. _run-dags-locally:typescript:
+
+Run TypeScript
+--------------
+
+A local run runs TypeScript on Node.js, as a deployment does: a Dag written in TypeScript, and the
+``@task.stub`` tasks of a Python Dag whose code is in a TypeScript bundle (see :ref:`typescript-sdk`). It
+needs Node.js 22 or later on ``PATH``, or named with ``node_executable`` in the coordinator's ``kwargs``.
+
+Send the TypeScript tasks' queue to Node.js in the project's ``pyproject.toml``, with the keys of a
+deployment's ``[sdk]`` section. A project with only TypeScript in it needs a ``pyproject.toml`` for this too,
+at its root, next to its ``package.json``:
+
+.. code-block:: toml
+
+    [tool.airflow.sdk]
+    coordinators = { ts = { classpath = "airflow.sdk.coordinators.node.NodeCoordinator" } }
+    queue_to_coordinator = { typescript = "ts" }
+
+Without them, a run of a bundle stops before it starts and says what to add.
+
+Run a Dag written in TypeScript
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Build the bundle at the project's root, then run it. For the ``ts_hello`` Dag of the TypeScript SDK's
+:ref:`quick start <typescript-sdk/quick-start>`:
+
+.. code-block:: bash
+
+    npx airflow-ts-pack src/main.ts --outdir dist
+    uv run airflow run dist/bundle.min.mjs
+
+.. code-block:: text
+
+    Running Dag 'ts_hello' from bundle.min.mjs (run manual__2026-11-27T10:00:00.000000+00:00)
+      ✓ extract
+    extracted 42 rows
+      ✓ report
+    Succeeded in 11.2s (20.5s total). History: /path/to/my-dags/.airflow
+    Outputs:
+      extract = 42
+
+Node.js reads the Dag from the bundle, as the Dag processor has it do in a deployment, and the history keeps
+the Dag's TypeScript source. Give ``--dag-id`` when the bundle declares several Dags. Before any task runs, the
+run refuses a Dag with a task whose queue does not reach Node.js, and names the queue to add to
+``queue_to_coordinator``; a deployment would fail that task when it starts.
+
+A run reads the bundle, not your source, so build it again after each change. When the bundle is older than
+a file it was built from, the run says so first:
+
+.. code-block:: text
+
+    Warning: dist/bundle.min.mjs is older than src/main.ts, which it was built from, so the run does not have the latest changes. Build it again to run them.
+
+It checks the entrypoint and each Dag's own file, relative to the project's root, but not the modules they
+import.
+
+``--task``, ``--input``, ``--conf``, ``--no-history`` and ``--no-retries`` work as for a Python Dag (see
+:ref:`run-dags-locally:run-one-task`). An input stands in for the output of an upstream task that a task
+takes as an argument:
+
+.. code-block:: bash
+
+    uv run airflow run dist/bundle.min.mjs --task report --input extract=7
+
+``--debug`` is refused, as it runs each task in the run's own Python process.
+
+Run the TypeScript tasks of a Python Dag
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Run the Python Dag file as usual. A ``@task.stub`` task runs on Node.js as it does on a worker: the run looks
+in the project for a bundle that declares the task's Dag, where a deployment looks when the coordinator sets
+no ``task_handler_bundle_name``, so build the bundle first. ``--debug`` does not run TypeScript tasks yet.
+
+A Dag written in Java, or in Go as an executable, runs the same way with its own coordinator, but only
+TypeScript is tested.
+
 Limits
 ------
 
-* A local run needs the Dag created at module level in a ``.py`` file, so that importing the file finds it:
-  not in a notebook, and not inside the ``__main__`` block.
+* A local run of a Python Dag needs it created at module level in a ``.py`` file, so that importing the file
+  finds it: not in a notebook, and not inside the ``__main__`` block.
 * A script that calls ``run()`` takes its command line as ``airflow run``'s options and refuses an argument that is
   not one of them. A script with options of its own removes them from ``sys.argv`` before it calls ``run()``.
+* In a file you run as a script, a ``@task`` function called outside a Dag, or a ``@dag`` function called as a
+  bare statement under ``if __name__ == "__main__":``, raises ``RuntimeError`` where it used to do nothing. Call
+  ``run()`` on the Dag instead.
 * ``airflow run`` imports Airflow with your shell's settings before the run starts. A database URL in the shell
   whose driver the project does not have fails the command there; unset it for the command.
 * A local run keeps its history in SQLite and runs each try in a supervised process of its own. To run

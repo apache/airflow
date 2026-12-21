@@ -58,11 +58,13 @@ from sqlalchemy.orm import joinedload
 from airflow import settings
 from airflow._shared.timezones import timezone
 from airflow.api.common.mark_tasks import set_dag_run_state_to_failed
-from airflow.configuration import conf
+from airflow.configuration import conf, ensure_secrets_loaded
 from airflow.dag_processing.bundles.manager import DagBundlesManager
+from airflow.dag_processing.collection import update_dag_parsing_results_in_db
 from airflow.dag_processing.dagbag import BundleDagBag, sync_bag_to_db
 from airflow.jobs.job import Job, JobState
 from airflow.local_run import BUNDLE_NAME
+from airflow.local_run.fork_server import ForkServer
 from airflow.local_run.logs import (
     TaskFailure,
     capture_task_log,
@@ -71,10 +73,21 @@ from airflow.local_run.logs import (
     read_attempt_failure,
     record_startup_events,
 )
+from airflow.local_run.runtimes import (
+    check_native_task_routes,
+    check_project_coordinators,
+    find_native_dag_importer,
+    get_runtime_name,
+    iter_bound_outputs,
+    parse_native_dag_file,
+    warn_if_built_before_its_sources,
+)
+from airflow.local_run.secrets_backend import LocalRunSecretsBackend
 from airflow.local_run.supervised import SupervisedTries, find_descendants, stop_processes
 from airflow.models.dag import DagModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dynamic_region import load_region_ancestry
+from airflow.models.task_coordinates import enclosing_loop
 from airflow.models.taskinstance import TaskInstance, TaskInstanceNote, find_task_markers_to_clear
 from airflow.models.trigger import resolve_input_timeout
 from airflow.models.xcom import XCOM_RETURN_KEY, XComModel
@@ -84,13 +97,21 @@ from airflow.sdk.definitions._internal.loop import get_enclosing_loop
 from airflow.sdk.definitions.dag import _run_dag_run_to_completion
 from airflow.sdk.definitions.local_run import (
     LAUNCHER_DIRECTORY_PREFIX,
+    LOCAL_RUN_ENV,
     allow_classes_defined_in,
     find_loaded_module,
+    get_setup_error_kind,
+    is_ide_debugger_attached,
+    refuse_breakpoint,
 )
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.xcom_arg import XComArg
+from airflow.sdk.exceptions import LocalRunError  # noqa: SDK001
 from airflow.sdk.execution_time.xcom import XCom
 from airflow.sdk.serde import CLASSNAME
+from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
+from airflow.serialization.definitions.dag import SerializedDAG
+from airflow.serialization.definitions.mappedoperator import SerializedMappedOperator
 from airflow.serialization.definitions.notset import is_arg_set
 from airflow.serialization.encoders import coerce_to_core_timetable
 from airflow.serialization.serialized_objects import DagSerialization
@@ -108,9 +129,10 @@ if TYPE_CHECKING:
 
     from sqlalchemy.orm import Session
 
+    from airflow.dag_processing.processor import DagFileParsingResult
     from airflow.sdk.definitions.local_run import TaskIndex
     from airflow.sdk.types import Operator
-    from airflow.serialization.definitions.dag import SerializedDAG
+    from airflow.serialization.definitions.mappedoperator import Operator as SerializedOperator
 
 # The installed SDK may speak a different protocol. Check its request before running any user code.
 PROTOCOL_VERSION = 2
@@ -192,7 +214,7 @@ class DagFileSetupError(LocalRunSetupError):
 
 
 class ConfigSetupError(LocalRunSetupError):
-    """The project or this environment is not set up for the run, e.g. its history cannot be written to."""
+    """The project or this environment is not set up for the run, e.g. its secrets backend."""
 
     kind = "config"
 
@@ -207,6 +229,9 @@ def main(argv: list[str]) -> int:
         payload = execute(request, watch)
     except LocalRunSetupError as e:
         payload = {"version": PROTOCOL_VERSION, "error": str(e), "error_kind": e.kind}
+    except LocalRunError as e:
+        # Raised by the checks a run without a database shares.
+        payload = {"version": PROTOCOL_VERSION, "error": str(e), "error_kind": get_setup_error_kind(e)}
     except KeyboardInterrupt:
         payload = {"version": PROTOCOL_VERSION, "cancelled": True}
     watch.stop()
@@ -259,39 +284,95 @@ def interrupt_when_orphaned(parent_pid: int, orphaned: threading.Event, stop: th
 
 
 def execute(request: dict[str, Any], watch: LauncherWatch | None = None) -> dict[str, Any]:
+    warn_if_debugger_not_followed(request)
+    os.environ[LOCAL_RUN_ENV] = "1"
+    # Debug runs each task try in this process, so that a terminal debugger such as pdb reads the terminal.
+    fork_server = None if request.get("debug") else prepare_supervised_tries()
     if watch is not None:
+        # After the fork server, which is only forked from a process with no other thread.
         watch.start()
     configure_local_run_logging()
     try:
-        return run_requested_dag(request)
+        return run_requested_dag(request, fork_server=fork_server)
     finally:
+        if fork_server is not None:
+            fork_server.close()
         # Otherwise dispose_orm() at exit closes the async engine's aiosqlite connections outside an
         # event loop, and SQLAlchemy reports each one as a MissingGreenlet error.
         asyncio.run(settings.dispose_async_engine())
 
 
-def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
+def prepare_supervised_tries() -> ForkServer | None:
+    """
+    Set up the environment each try's process inherits, and fork the server that starts those processes.
+
+    Called first: a try's process gets this process's state as of now, before logging is routed, the database
+    opened or the Dag file imported. A deployment that asked for a new interpreter for each task gets that.
+    """
+    # The hook explains the debug mode instead of failing to read input. An IDE's debugger follows this
+    # process's children, so it takes breakpoint() in a try's own process.
+    if not is_ide_debugger_attached():
+        os.environ.setdefault(
+            "PYTHONBREAKPOINT", f"{refuse_breakpoint.__module__}.{refuse_breakpoint.__qualname__}"
+        )
+    if conf.getboolean("core", "execute_tasks_new_python_interpreter", fallback=False):
+        return None
+    return ForkServer.start()
+
+
+def warn_if_debugger_not_followed(request: dict[str, Any]) -> None:
+    """Say why tasks will not stop when the caller runs under an IDE's debugger that did not follow it here."""
+    if request.get("ide_debugger") and not is_ide_debugger_attached():
+        report(
+            "The debugger is attached to this script but not to the run's processes, so it will not stop in "
+            'tasks.\nLet it follow subprocesses: "subProcess": true in VS Code\'s launch.json; in PyCharm, '
+            '"Attach to subprocess automatically while debugging".'
+        )
+
+
+def run_requested_dag(request: dict[str, Any], *, fork_server: ForkServer | None = None) -> dict[str, Any]:
     source = Path(request["source"])
     root = Path(settings.DAGS_FOLDER)
     home = Path(os.environ["AIRFLOW_HOME"])
     debug = bool(request.get("debug"))
     keep_history = request.get("keep_history", True)
     retries = request.get("retries", True)
+    check_project_secrets_backend()
+    check_project_coordinators()
+    importer = find_native_dag_importer(source, root)
+    if importer is not None and debug:
+        raise UsageSetupError(
+            f"--debug runs each task in this Python process, and the tasks of {source.name} run in the "
+            f"runtime of a {get_runtime_name(importer)}"
+        )
     if keep_history:
         with explain_history_errors(home):
             ensure_database(home)
     else:
         # The caller made this home for the run alone, so the database is always new.
         initdb()
-    with record_startup_events():
-        bundles = DagBundlesManager()
-        parsed = import_dag_file(source, root)
-    # A bag can also hold serialized Dags from other language importers; only SDK Dags run in-process.
-    dag = select_dag(
-        {found_id: found for found_id, found in parsed.dags.items() if isinstance(found, DAG)},
-        request.get("dag_id"),
-        source,
-    )
+    parsed: BundleDagBag | DagFileParsingResult
+    dag: DAG | SerializedDAG
+    if importer is None:
+        with record_startup_events():
+            bundles = DagBundlesManager()
+            parsed = import_dag_file(source, root)
+        # A bag can also hold serialized Dags from other language importers; only SDK Dags run in-process.
+        dag = select_dag(
+            {found_id: found for found_id, found in parsed.dags.items() if isinstance(found, DAG)},
+            request.get("dag_id"),
+            source,
+        )
+    else:
+        warn_if_built_before_its_sources(source, root, importer)
+        with record_startup_events():
+            bundles = DagBundlesManager()
+            parsed = parse_native_dag_file(source, root)
+        selected = select_dag(
+            {found.dag_id: found for found in parsed.serialized_dags}, request.get("dag_id"), source
+        )
+        dag = DagSerialization.from_dict(selected.data)
+        check_native_task_routes(dag, importer)
     triggered_by = DagRunTriggeredByType(request["triggered_by"])
 
     # The thread-local scoped session, as in dag.test(): helpers inside the run loop open
@@ -327,7 +408,7 @@ def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
                     triggered_by=triggered_by,
                 )
         interrupted = threading.Event()
-        tries = SupervisedTries(session=session)
+        tries = SupervisedTries(session=session, fork_server=fork_server)
 
         def handle_interrupt(signum, frame):
             interrupted.set()
@@ -401,12 +482,12 @@ def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
             report_attempt(ti, _state_name(ti.state), log_path)
 
         # Given to the run loop rather than left to it, so that a failing drop_retries is handled as a failed try.
-        def run_try_in_process(ti: TaskInstance, task: Operator) -> None:
+        def run_try_in_process(ti: TaskInstance, task: Operator | SerializedOperator) -> None:
             if not retries:
                 drop_retries(ti, session=session)
             tries.run(ti, task, debug=True)
 
-        def run_supervised_try(ti: TaskInstance, task: Operator) -> None:
+        def run_supervised_try(ti: TaskInstance, task: Operator | SerializedOperator) -> None:
             if not retries:
                 drop_retries(ti, session=session)
             outcome, log_path = tries.run(ti, task)
@@ -483,8 +564,8 @@ def install_interrupt_handlers(handler: Callable[[int, FrameType | None], None])
 
 
 def start_run(
-    parsed: BundleDagBag,
-    dag: DAG,
+    parsed: BundleDagBag | DagFileParsingResult,
+    dag: DAG | SerializedDAG,
     *,
     source: Path,
     root: Path,
@@ -550,8 +631,8 @@ def read_task_selection(request: dict[str, Any]) -> TaskSelection | None:
 
 
 def start_selected_run(
-    parsed: BundleDagBag,
-    dag: DAG,
+    parsed: BundleDagBag | DagFileParsingResult,
+    dag: DAG | SerializedDAG,
     selection: TaskSelection,
     *,
     source: Path,
@@ -677,7 +758,7 @@ def rerun_selection(
 
 
 def start_run_for_selection(
-    dag: DAG,
+    dag: DAG | SerializedDAG,
     markers: list[str | tuple[str, int]],
     selected: set[str],
     selection: TaskSelection,
@@ -714,7 +795,7 @@ def start_run_for_selection(
 
 
 def start_run_with_inputs(
-    dag: DAG,
+    dag: DAG | SerializedDAG,
     markers: list[str | tuple[str, int]],
     selected: set[str],
     selection: TaskSelection,
@@ -745,7 +826,7 @@ def start_run_with_inputs(
             ti.task = scheduler_dag.get_task(ti.task_id)
             give_output(
                 ti,
-                dag.task_dict[ti.task_id],
+                get_input_task(dag, ti.task_id),
                 selection.inputs[ti.task_id],
                 note=f"{NOT_RUN_NOTE}its output was given as an input of {labels}",
                 session=session,
@@ -796,7 +877,7 @@ def find_tasks_to_run(dag: SerializedDAG, selected: set[str], selection: TaskSel
     return wanted
 
 
-def check_inputs(dag: DAG, wanted: set[str], selection: TaskSelection) -> set[str]:
+def check_inputs(dag: DAG | SerializedDAG, wanted: set[str], selection: TaskSelection) -> set[str]:
     """
     Refuse inputs the tasks in ``wanted`` cannot run alone with; return the tasks directly upstream of them.
 
@@ -819,13 +900,13 @@ def check_inputs(dag: DAG, wanted: set[str], selection: TaskSelection) -> set[st
                 f"Inputs are for {', '.join(sorted(before))}" if before else f"{labels} has no upstream tasks"
             )
             raise UsageSetupError(f"{task_id} is not directly upstream of {labels}. {allowed}.")
-        check_input(dag.task_dict[task_id], value)
+        check_input(get_input_task(dag, task_id), value)
     readers: dict[str, set[str]] = {}
     for task_id in wanted:
-        for upstream_id, key in iter_read_outputs(dag.task_dict[task_id]):
+        for upstream_id, key in iter_read_outputs(get_input_task(dag, task_id)):
             if upstream_id in wanted:
                 continue
-            if key != XCOM_RETURN_KEY and not has_multiple_outputs(dag.task_dict[upstream_id]):
+            if key != XCOM_RETURN_KEY and not has_multiple_outputs(get_input_task(dag, upstream_id)):
                 raise UsageSetupError(
                     f"{task_id} reads the XCom {key!r} of {upstream_id}, which no input can give: an input "
                     "is a task's return value"
@@ -837,9 +918,9 @@ def check_inputs(dag: DAG, wanted: set[str], selection: TaskSelection) -> set[st
     return before
 
 
-def check_input(task: Operator, value: Any) -> None:
+def check_input(task: Operator | SerializedBaseOperator, value: Any) -> None:
     """Refuse a serialized input that ``task`` could not have returned, or that cannot stand in for its output."""
-    if task.get_closest_mapped_task_group() is not None or get_enclosing_loop(task) is not None:
+    if task.get_closest_mapped_task_group() is not None or is_in_loop(task):
         raise UsageSetupError(
             f"{task.task_id} is in a mapped task group or a loop, where no input can stand in for its output"
         )
@@ -859,8 +940,28 @@ def check_input(task: Operator, value: Any) -> None:
         raise UsageSetupError(f"{task.task_id} has multiple_outputs, so its input must be a dict")
 
 
-def iter_read_outputs(task: Operator) -> Iterator[tuple[str, str]]:
+def is_in_loop(task: Operator | SerializedBaseOperator) -> bool:
+    # The SDK's helper walks SDK task groups only; the groups of a native Dag's tasks are serialized ones.
+    if isinstance(task, SerializedBaseOperator):
+        return enclosing_loop(task) is not None
+    return get_enclosing_loop(task) is not None
+
+
+def get_input_task(dag: DAG | SerializedDAG, task_id: str) -> Operator | SerializedBaseOperator:
+    """Return the task ``task_id`` of ``dag``, which runs with inputs, or whose output is one."""
+    task = dag.task_dict[task_id]
+    if isinstance(task, SerializedMappedOperator):
+        # No runtime of another language maps a task yet.
+        raise UsageSetupError(f"{task_id} is a mapped task of a native Dag, which --input does not support")
+    return task
+
+
+def iter_read_outputs(task: Operator | SerializedBaseOperator) -> Iterator[tuple[str, str]]:
     """Yield the ID of each task whose XCom ``task``'s arguments read, with the XCom's key."""
+    if isinstance(task, SerializedBaseOperator):
+        for upstream_id in iter_bound_outputs(task):
+            yield upstream_id, XCOM_RETURN_KEY
+        return
     if isinstance(task, MappedOperator):
         arguments: tuple[Any, ...] = (task.partial_kwargs, task._get_specified_expand_input())
     else:
@@ -870,11 +971,11 @@ def iter_read_outputs(task: Operator) -> Iterator[tuple[str, str]]:
             yield upstream.task_id, key
 
 
-def has_mapped_dependants(task: Operator) -> bool:
+def has_mapped_dependants(task: Operator | SerializedBaseOperator) -> bool:
     return next(task.iter_mapped_dependants(), None) is not None
 
 
-def has_multiple_outputs(task: Operator) -> bool:
+def has_multiple_outputs(task: Operator | SerializedBaseOperator) -> bool:
     if isinstance(task, MappedOperator):
         # A decorated task has the attribute; another operator keeps it with the arguments of its partial().
         return bool(getattr(task, "multiple_outputs", task.partial_kwargs.get("multiple_outputs")))
@@ -886,7 +987,9 @@ def is_plain_dict(value: Any) -> bool:
     return isinstance(value, dict) and CLASSNAME not in value
 
 
-def give_output(ti: TaskInstance, task: Operator, value: Any, *, note: str, session: Session) -> None:
+def give_output(
+    ti: TaskInstance, task: Operator | SerializedBaseOperator, value: Any, *, note: str, session: Session
+) -> None:
     """
     Record ``ti`` as succeeded with ``value``, a serialized input, as its output, pushed as a try pushes it.
 
@@ -1252,9 +1355,11 @@ def summarize_run(payload: dict[str, Any], elapsed: float, total: float, home: P
     Say how the run ended, and where its history is.
 
     ``elapsed`` is the time its tasks took, and ``total`` that of the whole run, from the call that started it.
-    ``home`` is None for a run that kept no history.
+    ``home`` is None for a run that kept no history. Under an IDE's debugger, a run whose tasks failed also says
+    how to have the debugger stop where they failed.
     """
     times = f"{elapsed:.1f}s ({total:.1f}s total)"
+    hint = ""
     if payload["cancelled"]:
         outcome = f"Cancelled after {times}"
     elif payload["state"] == DagRunState.SUCCESS:
@@ -1266,11 +1371,17 @@ def summarize_run(payload: dict[str, Any], elapsed: float, total: float, home: P
             if state == "failed"
         )
         outcome = f"Failed in {times}" + (f": {', '.join(failed)}" if failed else "")
+        # The task's error is handled, and recorded, so a debugger stops on it only when told to.
+        if failed and is_ide_debugger_attached():
+            hint = (
+                "\nTo stop where a task fails, turn on User Uncaught Exceptions in VS Code's Breakpoints view, "
+                "or On raise and Ignore library files on PyCharm's Python exception breakpoint."
+            )
     if home:
         where = f"History: {home}"
     else:
         where = "No history kept"
-    return f"{outcome}. {where}"
+    return f"{outcome}. {where}{hint}"
 
 
 @contextmanager
@@ -1278,6 +1389,19 @@ def project_lock(home: Path) -> Iterator[None]:
     with open(home / ".lock", "w") as lock_file:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
         yield
+
+
+def check_project_secrets_backend() -> None:
+    """Create the secrets backend ``pyproject.toml`` names now, so a mistake in it stops the run before it starts."""
+    for backend in ensure_secrets_loaded():
+        if isinstance(backend, LocalRunSecretsBackend) and backend.backend_path:
+            try:
+                backend.get_backends()
+            except Exception as e:
+                raise ConfigSetupError(
+                    f"The secrets backend {backend.backend_path} that pyproject.toml names could not be set up: "
+                    f"{type(e).__name__}: {e}"
+                ) from None
 
 
 # The errors of a project directory that cannot be written to, as opposed to the errors of whatever else a start does.
@@ -1401,6 +1525,8 @@ def select_dag(dags: Mapping[str, _DagT], dag_id: str | None, source: Path) -> _
         defined = f" It defines: {', '.join(sorted(dags))}." if dags else ""
         # A file that defines other Dags was most likely given the wrong Dag ID.
         error = UsageSetupError if dags else DagFileSetupError
+        if source.suffix != ".py":
+            raise error(f"{source} does not define Dag {dag_id!r}.{defined}")
         raise error(
             f"{source} does not define Dag {dag_id!r} at module level.{defined} A local run imports the file "
             "the way Airflow discovers Dags, so the Dag must be created at module level."
@@ -1409,7 +1535,7 @@ def select_dag(dags: Mapping[str, _DagT], dag_id: str | None, source: Path) -> _
 
 
 def register_dags(
-    parsed: BundleDagBag,
+    parsed: BundleDagBag | DagFileParsingResult,
     source: Path,
     root: Path,
     bundles: DagBundlesManager,
@@ -1421,17 +1547,39 @@ def register_dags(
     # The Dag rows reference the bundle row; without a flush SQLAlchemy may insert them first.
     session.flush()
     relative = source.relative_to(root).as_posix()
-    for dag_model in session.scalars(select(DagModel).where(DagModel.dag_id.in_(list(parsed.dags)))):
+    if isinstance(parsed, BundleDagBag):
+        dag_ids = list(parsed.dags)
+    else:
+        dag_ids = [dag.dag_id for dag in parsed.serialized_dags]
+    for dag_model in session.scalars(select(DagModel).where(DagModel.dag_id.in_(dag_ids))):
         other = dag_model.relative_fileloc
         if other and other != relative and (root / other).exists():
             raise DagFileSetupError(
                 f"Dag ID {dag_model.dag_id!r} is already used by {other} in this project; "
                 "rename one of the Dags so their histories stay separate."
             )
-    sync_bag_to_db(parsed, BUNDLE_NAME, None, session=session)
+    if isinstance(parsed, BundleDagBag):
+        sync_bag_to_db(parsed, BUNDLE_NAME, None, session=session)
+        return
+    # sync_bag_to_db leaves out what a runtime parsed; stored as the Dag processor stores it, with the Dag's own
+    # source for the Code page.
+    update_dag_parsing_results_in_db(
+        BUNDLE_NAME,
+        None,
+        parsed.serialized_dags,
+        {},
+        None,
+        set(),
+        session=session,
+        files_parsed={(BUNDLE_NAME, relative)},
+        dag_source_codes=parsed.dag_source_codes,
+    )
 
 
-def build_scheduler_dag(dag: DAG) -> SerializedDAG:
+def build_scheduler_dag(dag: DAG | SerializedDAG) -> SerializedDAG:
+    if isinstance(dag, SerializedDAG):
+        # A native Dag file's runtime serialized the Dag, and it has no callbacks to copy.
+        return dag
     dag.validate()
     scheduler_dag = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag))
     # Serialization drops callbacks; the run loop finds them on the scheduler Dag, as in dag.test().
@@ -1457,7 +1605,7 @@ def start_local_run_job(*, session: Session) -> Job:
 
 
 def create_dag_run(
-    dag: DAG, run_conf: dict | None, triggered_by: DagRunTriggeredByType, *, session: Session
+    dag: DAG | SerializedDAG, run_conf: dict | None, triggered_by: DagRunTriggeredByType, *, session: Session
 ) -> tuple[SerializedDAG, DagRun]:
     """
     Create a new run with its own logical date.

@@ -1505,6 +1505,8 @@ class TestDagRunMethod:
 
         returned = dag.run(
             run_conf={"n": 1},
+            conn_file_path="conns.yaml",
+            variable_file_path="vars.json",
             debug=debug,
             keep_history=keep_history,
             retries=retries,
@@ -1515,6 +1517,8 @@ class TestDagRunMethod:
             dag.fileloc,
             dag_id="local_dag",
             run_conf={"n": 1},
+            connections_file="conns.yaml",
+            variables_file="vars.json",
             task_ids=None,
             task_group_ids=None,
             include_upstream=False,
@@ -1544,6 +1548,8 @@ class TestDagRunMethod:
             dag.fileloc,
             dag_id="local_dag",
             run_conf=None,
+            connections_file=None,
+            variables_file=None,
             task_ids=["total", ("double", 1)],
             task_group_ids=["transform"],
             include_upstream=True,
@@ -1566,6 +1572,8 @@ class TestDagRunMethod:
             dag.fileloc,
             dag_id="local_dag",
             run_conf=None,
+            connections_file=None,
+            variables_file=None,
             task_ids=["total"],
             task_group_ids=None,
             include_upstream=False,
@@ -1663,6 +1671,13 @@ class TestDagRunMethod:
                 id="differs",
             ),
             pytest.param(
+                ["--variables-file", "vars.json"],
+                {"variable_file_path": "other.json"},
+                r"--variables-file on the command line gives 'vars\.json', but run\(\) gives "
+                r"variable_file_path='other\.json'",
+                id="differs-under-another-name",
+            ),
+            pytest.param(
                 ["--upstream"],
                 {},
                 "--upstream, --downstream, --run-id, --input and --keep-task-state apply to the tasks chosen",
@@ -1725,3 +1740,45 @@ class TestDagRunMethod:
             runpy.run_path(str(path), run_name="__main__")
 
         mock_run_dag_file.assert_not_called()
+
+
+DAG_SCRIPT = """
+from airflow.sdk import dag
+
+@dag(schedule=None)
+def example():
+    pass
+
+"""
+
+
+class TestDagFunctionCalledInAScript:
+    @pytest.mark.parametrize(
+        "main_block",
+        [
+            pytest.param("    example()\n", id="bare"),
+            pytest.param("    if True:\n        example()\n", id="nested"),
+            pytest.param("    def main():\n        example()\n\n    main()\n", id="in-a-function"),
+        ],
+    )
+    def test_dropped_call_under_main_guard_is_refused(self, tmp_path, main_block):
+        path = tmp_path / "pipeline.py"
+        path.write_text(DAG_SCRIPT + 'if __name__ == "__main__":\n' + main_block)
+
+        with pytest.raises(RuntimeError, match=r"example\(\) builds the Dag but does not run it"):
+            runpy.run_path(str(path), run_name="__main__")
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            pytest.param(DAG_SCRIPT + "example()\n", id="unguarded-module-level"),
+            pytest.param(DAG_SCRIPT + 'if __name__ == "__main__":\n    built = example()\n', id="assigned"),
+            pytest.param(DAG_SCRIPT + 'if __name__ == "__main__":\n    example().dag_id\n', id="used"),
+            pytest.param(DAG_SCRIPT + 'if __name__ == "__main__":\n    str(example())\n', id="argument"),
+        ],
+    )
+    def test_call_whose_result_is_kept_or_registers_the_dag_is_allowed(self, tmp_path, script):
+        path = tmp_path / "pipeline.py"
+        path.write_text(script)
+
+        runpy.run_path(str(path), run_name="__main__")

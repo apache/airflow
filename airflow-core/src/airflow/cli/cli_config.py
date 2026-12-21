@@ -546,13 +546,30 @@ ARG_IMGCAT = Arg(("--imgcat",), help="Displays graph using the imgcat tool.", ac
 ARG_RUN_ID = Arg(("-r", "--run-id"), help="Helps to identify this run")
 ARG_CONF = Arg(("-c", "--conf"), help="JSON string that gets pickled into the DagRun's conf attribute")
 
+# bootstrap
+ARG_BOOTSTRAP_PATH = Arg(
+    ("path",), nargs="?", default=".", help="Folder to create the project in; the current one by default"
+)
+
 # run
-ARG_RUN_FILE = Arg(("file",), help="Python file that defines the Dag")
+ARG_RUN_FILE = Arg(
+    ("file",),
+    help=(
+        "Python file that defines the Dag, or a native Dag file, such as a TypeScript bundle packed by "
+        "airflow-ts-pack"
+    ),
+)
+ARG_RUN_CONNECTIONS_FILE = Arg(
+    ("--connections-file",), help="Connections file (JSON, YAML or env) available to the run"
+)
+ARG_RUN_VARIABLES_FILE = Arg(
+    ("--variables-file",), help="Variables file (JSON, YAML or env) available to the run"
+)
 ARG_RUN_DEBUG = Arg(
     ("--debug",),
     help=(
         "Run every task try inside the run's process instead of a process of its own, so that a terminal "
-        "debugger such as pdb reads the terminal at breakpoint()"
+        "debugger such as pdb reads the terminal at breakpoint(); an IDE's debugger needs no flag"
     ),
     action="store_true",
 )
@@ -2547,12 +2564,25 @@ core_commands: list[CLICommand] = [
         args=(),
     ),
     ActionCommand(
+        name="bootstrap",
+        help="Create a project to run Dags locally",
+        description=(
+            "Write a pyproject.toml that depends on this version of Airflow, and a .python-version naming "
+            "the Python this command runs on. A new or empty folder also gets an example Dag in pipeline.py. "
+            "Run it with `uvx --from apache-airflow-core airflow bootstrap demo`, then `uv run pipeline.py` "
+            "in demo/."
+        ),
+        func=lazy_load_command("airflow.cli.commands.bootstrap_command.bootstrap"),
+        args=(ARG_BOOTSTRAP_PATH,),
+    ),
+    ActionCommand(
         name="run",
         help="(Experimental) Run a Dag from its file in the project's local Airflow environment",
         description=(
             "(Experimental) The options and exit codes of this command may change until they have stayed the "
             "same for two minor releases. "
-            "Import the file the way Airflow discovers Dags (its __main__ block does not run), run "
+            "Import the file the way Airflow discovers Dags (its __main__ block does not run), or have the "
+            "runtime that the tool.airflow.sdk table configures parse a native Dag file, such as a TypeScript bundle; run "
             "the Dag once, and keep the run in .airflow/ next to the project's pyproject.toml, or, with "
             "--no-history, nowhere. No scheduler, API server or database setup is needed. With --task or "
             "--group, only those tasks run again, in an earlier run whose upstream outputs they read, or "
@@ -2564,6 +2594,8 @@ core_commands: list[CLICommand] = [
             ARG_RUN_FILE,
             ARG_DAG_ID_OPT,
             ARG_CONF,
+            ARG_RUN_CONNECTIONS_FILE,
+            ARG_RUN_VARIABLES_FILE,
             ARG_RUN_TASK,
             ARG_RUN_GROUP,
             ARG_RUN_UPSTREAM,

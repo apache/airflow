@@ -36,6 +36,11 @@ def test_script_rejects_explicit_empty_conf():
 @pytest.mark.parametrize(
     ("given", "command_line"),
     [
+        pytest.param(
+            {"connections_file": "conns.yaml"},
+            {"connections_file": "./conns.yaml"},
+            id="same-path-written-apart",
+        ),
         pytest.param({"task_ids": [["double", 1]]}, {"task_ids": [("double", 1)]}, id="map-index-as-a-list"),
     ],
 )

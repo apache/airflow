@@ -44,6 +44,7 @@ from airflow.sdk.exceptions import LocalRunConfigError
 ENV_PREFIX = "AIRFLOW__"
 # Airflow's per-key settings for the ``[secrets] backend`` arguments, e.g. ``..._KWARG__ROLE_ID``.
 _SECRETS_BACKEND_KWARG_PREFIX = "AIRFLOW__SECRETS__BACKEND_KWARG__"
+PROJECT_SECRETS_BACKEND = "airflow.local_run.secrets_backend.LocalRunSecretsBackend"
 # The default of ``[core] allowed_deserialization_classes``, which a project's classes are added to.
 _AIRFLOW_DESERIALIZATION_CLASSES = "airflow.*"
 
@@ -77,7 +78,7 @@ PROJECT_CONTROLLED_OPTIONS: Mapping[str, frozenset[str] | None] = {
     "database": None,
     "execution_api": None,
     "api_auth": None,
-    # The secrets backend: a deployment's is never used, so a run cannot read a deployment's secrets.
+    # The secrets backend: the project names its own in ``[tool.airflow.secrets]``.
     "workers": frozenset({"execution_api_server_url", "secrets_backend", "secrets_backend_kwargs"}),
     "secrets": frozenset({"backend", "backend_kwargs"}),
     # Task logs are part of the project's history in ``.airflow/``, and are not shipped to a deployment's store.
@@ -107,19 +108,22 @@ def parse_setting_name(name: str) -> tuple[str, str] | None:
     return section.lower(), option.lower()
 
 
-def inherit_environment(base: Mapping[str, str]) -> dict[str, str]:
+def inherit_environment(base: Mapping[str, str], *, keep_backend_kwargs: bool) -> dict[str, str]:
     """
     Return the caller's environment without the settings the project controls.
 
     ``AIRFLOW_CONN_*``, ``AIRFLOW_VAR_*`` and the settings of other sections are kept: they are how a local
-    run receives connections and variables, and what a run inherits. The per-key arguments of a secrets
-    backend are dropped with the backend.
+    run receives connections and variables, and what a run inherits. So are the per-key arguments of the
+    secrets backend the project names, with ``keep_backend_kwargs``, which keep its credentials out of
+    ``pyproject.toml``.
     """
     env = {}
     for name, value in base.items():
         if name in _DROPPED_ENV_NAMES or name.startswith(_DROPPED_ENV_PREFIXES):
             continue
         if name.startswith(_SECRETS_BACKEND_KWARG_PREFIX):
+            if keep_backend_kwargs:
+                env[name] = value
             continue
         if (setting := parse_setting_name(name)) is not None and is_project_controlled(*setting):
             continue
@@ -181,9 +185,27 @@ def read_project_deserialization_classes(root: Path) -> list[str]:
     return classes
 
 
+def read_project_secrets_backend(root: Path) -> dict[str, Any] | None:
+    """Return the ``backend`` and ``backend_kwargs`` of ``[tool.airflow.secrets]``, if the project names a backend."""
+    table = read_project_settings(root).get("secrets")
+    if table is None:
+        return None
+    backend = table.get("backend")
+    if backend is None and "backend_kwargs" not in table:
+        return None
+    if not isinstance(backend, str) or not isinstance(table.get("backend_kwargs", {}), dict):
+        raise LocalRunConfigError(
+            f'[tool.airflow.secrets] in {root / "pyproject.toml"} takes backend = "module.Class" and, '
+            "optionally, a backend_kwargs table of the arguments to create it with"
+        )
+    return {key: table[key] for key in ("backend", "backend_kwargs") if key in table}
+
+
 def read_project_options(root: Path) -> dict[tuple[str, str], str]:
     """
     Return the Airflow options that tables of ``[tool.airflow]`` set, by ``(section, option)``, as text.
+
+    ``[tool.airflow.secrets]`` is read by :func:`read_project_secrets_backend`, for the two options it names.
 
     :raises LocalRunConfigError: a table sets an option that the project controls.
     """
@@ -194,6 +216,8 @@ def read_project_options(root: Path) -> dict[tuple[str, str], str]:
         for option, value in table.items():
             setting = parse_setting_name(f"{ENV_PREFIX}{section.upper()}__{option.upper()}")
             if setting is not None and is_project_controlled(*setting):
+                if section == "secrets":
+                    continue
                 raise LocalRunConfigError(
                     f"{option} in [tool.airflow.{section}] of {root / 'pyproject.toml'} cannot be set: a local "
                     f"run controls [{section}] {option} itself"
@@ -211,7 +235,14 @@ def format_setting_value(value: Any) -> str:
     return str(value)
 
 
-def build_child_environment(base: Mapping[str, str], *, home: Path, root: Path) -> dict[str, str]:
+def build_child_environment(
+    base: Mapping[str, str],
+    *,
+    home: Path,
+    root: Path,
+    connections_file: Path | None = None,
+    variables_file: Path | None = None,
+) -> dict[str, str]:
     """
     Build the environment of the run's process: the caller's, with the project's settings in place of its own.
 
@@ -219,10 +250,13 @@ def build_child_environment(base: Mapping[str, str], *, home: Path, root: Path) 
     whatever the caller's environment says about them is dropped, so that a deployment's settings in the shell
     never point a run at a deployment. Other settings are inherited, and the options of ``[tool.airflow]`` in the project's
     ``pyproject.toml`` replace them. ``AIRFLOW_CONN_*`` and ``AIRFLOW_VAR_*`` are kept, as is every setting of
-    another section, so a task looks up a connection or a variable in the environment, then in the project's
-    database.
+    another section.
 
-    The classes ``[tool.airflow]`` allows tasks to deserialize are allowed on top of those the caller's environment
+    The secrets backend the project names, and the run's connections and variables files, are one backend that
+    looks in the project's backend, then in the environment, then in the files; see
+    :class:`airflow.local_run.secrets_backend.LocalRunSecretsBackend`. The per-key arguments of the project's
+    backend in the caller's environment are kept, as they keep its credentials out of ``pyproject.toml``. The
+    classes ``[tool.airflow]`` allows tasks to deserialize are allowed on top of those the caller's environment
     allows, or Airflow's own.
 
     :raises LocalRunConfigError: the project's settings are not valid, or the path of its database has a "?".
@@ -235,9 +269,10 @@ def build_child_environment(base: Mapping[str, str], *, home: Path, root: Path) 
             f"The run's database would be {database}, and a database URL cannot hold a '?' in a path. "
             "Run the project from a folder whose path has none."
         )
+    project_backend = read_project_secrets_backend(root)
     classes = read_project_deserialization_classes(root)
     options = read_project_options(root)
-    env = inherit_environment(base)
+    env = inherit_environment(base, keep_backend_kwargs=project_backend is not None)
     for (section, option), value in options.items():
         name = f"{ENV_PREFIX}{section.upper()}__{option.upper()}"
         env.pop(f"{name}_CMD", None)
@@ -265,4 +300,12 @@ def build_child_environment(base: Mapping[str, str], *, home: Path, root: Path) 
             "AIRFLOW__API_AUTH__JWT_SECRET": secrets.token_urlsafe(64),
         }
     )
+    backend_kwargs: dict[str, Any] = dict(project_backend or {})
+    if connections_file:
+        backend_kwargs["connections_file_path"] = str(connections_file)
+    if variables_file:
+        backend_kwargs["variables_file_path"] = str(variables_file)
+    if backend_kwargs:
+        env["AIRFLOW__SECRETS__BACKEND"] = PROJECT_SECRETS_BACKEND
+        env["AIRFLOW__SECRETS__BACKEND_KWARGS"] = json.dumps(backend_kwargs)
     return env
