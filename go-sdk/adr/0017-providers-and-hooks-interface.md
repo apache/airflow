@@ -47,9 +47,10 @@ Dag runs a provider through the provider's own executable in `go_providers_path`
    output includes each operator's argument schema, read from the argument struct by reflection, so it is also the
    provider's operator spec (core ADR-0026).
 5. `go_providers_path` has the same layout as Java's `java_providers_path`: one directory per provider, named after
-   the provider. The SDK's `airflow-provider-runner` sits at the root. For a task that no bundle declares, the
-   runner reads `--airflow-metadata` from each provider executable and starts the one that registers the task's
-   class path.
+   the provider. The SDK's `airflow-provider-runner` sits at the root. Each provider directory also holds the
+   executable's `operator-spec.json`, written at build time from `--airflow-metadata`. For a task that no bundle
+   declares, the runner reads each spec and starts the executable that registers the task's class path. When an
+   executable is newer than its spec, the runner runs it with `--airflow-metadata` instead.
 6. `airflow.UseOperator(classpath, kwargs)` is the untyped escape hatch of core ADR-0025, in package
    `github.com/apache/airflow/go-sdk/airflow`, because the class path can name an operator implemented in any
    language. `kwargs` takes the Python argument names. A value is a JSON value, a
@@ -272,23 +273,21 @@ worker image holds the runner and one directory per provider under `go_providers
 ```
 /opt/airflow/go-providers/airflow-provider-runner
 /opt/airflow/go-providers/helm/airflow-provider-helm
+/opt/airflow/go-providers/helm/operator-spec.json
 ```
 
 ```
 Go coordinator      no bundle declares the task
   <go_providers_path>/airflow-provider-runner
-    run each provider executable with --airflow-metadata     it prints its class paths, no factory runs
+    read each provider's operator-spec.json                  no process starts, no factory runs
+      or run the executable with --airflow-metadata          when it is newer than its spec
     start the one that registers TIRunContext.provider_operator's class path
       provider.Serve()                                       runs the operator as Go ADR 18 describes
 ```
-
-## Open questions
-
-- Can the runner find which executable has an operator without starting any process? Each provider directory could
-  ship the provider's `operator-spec.json` next to the executable, or the executable could carry its registrations in
-  a section that the runner reads from the file.
 
 ## Consequences
 
 - A Python Dag's task can only use providers whose executables are in `go_providers_path`.
 - A hook factory must not dial any service. It only builds the hook.
+- A Dag executable links one version of each library major. When two providers need incompatible versions inside one
+  major, one Dag executable cannot link both. Provider executables in `go_providers_path` link their own versions.

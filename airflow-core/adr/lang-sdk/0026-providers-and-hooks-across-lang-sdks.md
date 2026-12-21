@@ -22,7 +22,7 @@
 
 ## Status
 
-Proposed. Package layout and isolation wait for the open spike items below.
+Proposed.
 
 ## Context
 
@@ -186,7 +186,15 @@ provider, and the per-SDK ADRs use each SDK's first candidate below.
    The per-SDK ADRs show how each runner is shipped and started.
 
 9. **Provider packages are optional.** An SDK's core package depends on no provider. A provider depends on the SDK
-   as a peer, so the runtime and its providers share one copy of the SDK.
+   as a peer, so the runtime and its providers share one copy of the SDK. It depends on its libraries as regular
+   dependencies, never as peers. Two providers that need different versions of one library work as each ecosystem
+   allows:
+
+   | | One Dag bundle | Coordinator providers path |
+   |---|---|---|
+   | TypeScript | Each provider gets its own version from its nested `node_modules`, and the bundle carries both copies | Each provider resolves its own nested `node_modules` |
+   | Go | One version per major: the build picks the highest version required. A breaking change inside one major fails the build | Each provider executable links its own versions |
+   | Java | One classpath: the first jar wins, and the other provider fails with `NoSuchMethodError` when it calls a missing method. The Dag project's build relocates one copy, as any Java application does | A `URLClassLoader` per provider directory loads its own versions |
 
 10. **Users install a provider where its tasks run.**
 
@@ -257,9 +265,26 @@ Each SDK ran a local check with a fake provider and no external services:
 | Go | Blank imports fill the registry in `init()`, and the hook factory runs only on lookup | Each provider executable prints its registrations when run with `--airflow-metadata`, so the coordinator learns which executable has which operator without starting a task. No factory runs |
 | Java | `META-INF/airflow/provider.json` is read from every jar on the classpath | The same resource is read through a `URLClassLoader` per provider directory. Neither the resource read nor `ServiceLoader.stream()` initializes provider classes |
 
-In Java's providers path, two providers in different directories also loaded different versions of one library.
-Still open: two providers that need different versions of one library in one bundle, or in TypeScript or Go, and
-one package per Python provider against narrower packages, such as one storage package per SDK.
+Library versions, with two providers that need different versions of one library (decision 9):
+
+| | One Dag bundle | Coordinator providers path |
+|---|---|---|
+| TypeScript | npm nested the second major under one provider. Each provider ran its own version, and a second 48 KB copy doubled the bundle. As a peer dependency, npm refused the install, and with `--force` one provider ran against the wrong major | Each provider ran its own version |
+| Go | Compatible minors resolved to the highest version for both providers. A function removed in the higher minor failed the build. `lib` and `lib/v2` both linked into one executable | Each provider executable linked its own version, even for the breaking minor |
+| Java | The first jar on the classpath won, and the other provider failed with `NoSuchMethodError`. Relocating one copy into the provider's own package made both work | Each directory's class loader loaded its own version |
+
+Package layout, with a binding of the Amazon provider's 300 operators and sensors in 97 modules. A Dag that uses one
+operator pays for that operator only, so each SDK keeps one binding package per provider (ADR-0025):
+
+| | Package | Dag that uses one operator | What keeps it small |
+|---|---|---|---|
+| TypeScript | 350 KiB installed | Bundle grows by about 670 bytes, by subpath or from the root barrel | `"sideEffects": false` and `/* @__PURE__ */` on each operator. Without both, one operator from the barrel pulls in 181 KB |
+| Go | Compiles in about 0.1 s | Executable grows by 952 bytes, as the linker drops unused operators | No registration in `init()`. Registering all 300 operators keeps them, adding 245 KB and 300 registrations at start-up |
+| Java | 486 KiB jar, compiles in about 1 s | Loads 2 binding classes, with no measurable start-up cost | Classes load on first use |
+
+Go provider discovery, over 10 provider executables of 30 operators each. Running each executable with
+`--airflow-metadata` took up to 18 ms. Reading an `operator-spec.json` next to each executable took about 2 ms, and
+falling back to running the executable when it is newer than its spec caught a stale spec. Go ADR 17 uses that.
 
 ## Consequences
 

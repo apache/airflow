@@ -280,4 +280,6 @@ The provider imports `@apache-airflow/ts-sdk` from the same `node_modules`, so i
 
 - A provider's entry module must stay small, because the provider runner imports every entry when it starts.
 - A provider must not set `"sideEffects": false` in `package.json`, or a bundler can drop its `registerProvider()`
-  call.
+  call. It can list only its entry module, as `"sideEffects": ["./index.js"]`.
+- A Dag that imports a provider's entry module bundles every module its `import()` entries name. They still load
+  lazily at run time, but the bundle holds them all.

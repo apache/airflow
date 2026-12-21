@@ -43,7 +43,10 @@ SDK.
 
    A binding has the Python class name and only serializes. A TypeScript binding is a `defineProviderOperator`
    without an implementation, a Go binding a `provider.Define` with a nil constructor, and a Java binding a
-   builder whose `build()` returns an `OperatorTask`.
+   builder whose `build()` returns an `OperatorTask`. One package covers the whole provider, because a Dag keeps only
+   the operators it imports (ADR-0026 spike results). For that, a TypeScript binding package sets
+   `"sideEffects": false` and marks each operator `/* @__PURE__ */`, and a Go binding registers nothing in
+   `init()`.
 2. **Bindings are generated from an operator spec, committed, and checked by prek**, as ADR-0009 decisions 3 and 4
    say. A prek hook in the Airflow repository imports each operator that `provider.yaml` lists and reads its
    `__init__` signature and `template_fields`. It writes the provider's `operator-spec.json`. Each SDK has a

@@ -265,4 +265,5 @@ Java coordinator    no bundle declares the task
 ## Consequences
 
 - Two providers in `java_providers_path` can use different versions of one library. Inside one bundle they share a
-  classpath, as any Java application does.
+  classpath, as any Java application does: the first jar wins, and the Dag project's build relocates one copy when
+  the versions are incompatible.
