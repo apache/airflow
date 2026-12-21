@@ -2704,7 +2704,9 @@ async def test_force_fail_clears_subscriber_from_all_outstanding_entries():
             group = manager._groups[key]
             deadline = asyncio.get_event_loop().time() + 2.0
             while 1 not in group._failed_subscribers:
-                assert asyncio.get_event_loop().time() < deadline, "ack timeout did not fail the stalled subscriber"
+                assert asyncio.get_event_loop().time() < deadline, (
+                    "ack timeout did not fail the stalled subscriber"
+                )
                 await asyncio.sleep(0)
             assert 2 not in group._failed_subscribers
             gate.set()
@@ -3503,7 +3505,9 @@ async def test_ack_mode_backpressure_pauses_for_all_subscribers_and_recovers():
                 await slow.wait_for(len(events_with_payloads), timeout=20.0)
                 deadline = asyncio.get_event_loop().time() + 20.0
                 while len(cls.advanced) < len(events_with_payloads):
-                    assert asyncio.get_event_loop().time() < deadline, "producer did not advance the full backlog"
+                    assert asyncio.get_event_loop().time() < deadline, (
+                        "producer did not advance the full backlog"
+                    )
                     await asyncio.sleep(0)
 
         assert cls.advanced == [payload for _, payload in events_with_payloads]
