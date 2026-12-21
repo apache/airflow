@@ -54,8 +54,8 @@ class TestQueryTextProblem:
     @pytest.mark.parametrize(
         ("value", "problem"),
         [
-            ("filings/O'Neil 10-K.htm", "a quote or a backslash"),
-            ("C:\\filings\\aapl.htm", "a quote or a backslash"),
+            ("filings/O'Neil 10-K.htm", "a single quote or a backslash"),
+            ("C:\\filings\\aapl.htm", "a single quote or a backslash"),
             # A colon that starts a word is a named parameter to SQLAlchemy's text().
             ("doc :1", "a colon that starts a word"),
             ("filings/:aapl.htm", "a colon that starts a word"),

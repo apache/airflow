@@ -2231,17 +2231,16 @@ def clear_lru_cache():
         yield
         return
 
-    try:
-        from airflow_shared.module_loading import _get_grouped_entry_points
-    except ImportError:
-        # compat for airflow < 3.2
-        from airflow.utils.entry_points import _get_grouped_entry_points
+    from tests_common.test_utils.devel_compat import get_grouped_entry_points_caches
 
-    _get_grouped_entry_points.cache_clear()
+    caches = get_grouped_entry_points_caches()
+    for cache in caches:
+        cache.cache_clear()
     try:
         yield
     finally:
-        _get_grouped_entry_points.cache_clear()
+        for cache in caches:
+            cache.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -2313,18 +2312,13 @@ def reset_dag_bundle_config_cache():
         yield
         return
 
-    try:
-        from airflow.dag_processing.bundles.manager import _load_bundle_config_snapshot
-    except ImportError:
-        # compat for airflow versions without the snapshot cache
-        yield
-        return
+    from tests_common.test_utils.config import _clear_dag_bundle_config_cache
 
-    _load_bundle_config_snapshot.cache_clear()
+    _clear_dag_bundle_config_cache()
     try:
         yield
     finally:
-        _load_bundle_config_snapshot.cache_clear()
+        _clear_dag_bundle_config_cache()
 
 
 @pytest.fixture(autouse=True)

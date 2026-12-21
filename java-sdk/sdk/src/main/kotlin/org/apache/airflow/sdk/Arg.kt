@@ -58,7 +58,7 @@ internal class LiteralArg<T>(
  *
  * @param T Return type of the task this handle refers to.
  */
-class TaskRef<T> internal constructor(
+open class TaskRef<T> internal constructor(
   internal val def: TaskDef,
 ) : Arg<T>(),
   Deps.Flow {
@@ -90,5 +90,21 @@ class TaskRef<T> internal constructor(
   ): TaskRef<T> {
     def.config(key, value)
     return this
+  }
+}
+
+/**
+ * The handle of a task in a task loop's body, which the generated wiring view of
+ * an `@Airflow.Loop` class hands back. Passed to a task in the same loop, it
+ * gives one iteration's result. Passed to a task outside the loop, whose
+ * parameter is an [XComSequence], it gives every iteration's result.
+ */
+class LoopTaskRef<T> internal constructor(
+  def: TaskDef,
+) : TaskRef<T>(def) {
+  companion object {
+    /** The loop-body view of [ref]. Called by generated wiring code. */
+    @JvmStatic
+    fun <T> of(ref: TaskRef<T>): LoopTaskRef<T> = LoopTaskRef(ref.def)
   }
 }

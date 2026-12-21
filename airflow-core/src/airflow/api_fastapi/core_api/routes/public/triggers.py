@@ -43,7 +43,7 @@ from airflow.api_fastapi.common.parameters.trigger import (
 )
 from airflow.api_fastapi.common.router import AirflowRouter
 from airflow.api_fastapi.common.types import Mimetype
-from airflow.api_fastapi.core_api.datamodels.log import TaskInstancesLogResponse
+from airflow.api_fastapi.core_api.datamodels.log import TriggerLogsResponse
 from airflow.api_fastapi.core_api.datamodels.trigger import (
     TriggerAssetWatcherReferenceResponse,
     TriggerCallbackReferenceResponse,
@@ -539,7 +539,7 @@ def get_trigger(
             "content": ndjson_example_response_for_get_log,
         },
     },
-    response_model=TaskInstancesLogResponse,
+    response_model=TriggerLogsResponse,
     response_model_exclude_unset=True,
     dependencies=[Depends(_take_trigger_log_read), Depends(requires_access_trigger_logs(method="GET"))],
 )
@@ -568,8 +568,13 @@ def get_trigger_logs(
     it readable.
 
     A response has a continuation token while the trigger's triggerer is live. Passed back, it gets only the
-    lines that triggerer logged since, from it alone. An answer with no token means they can't be read that
-    way any more, as when the trigger moved to another triggerer: ask again without one.
+    lines logged since. A deferred task's or callback's token reads them from the triggerer that handed it out
+    alone. An asset watcher's also reads on while its triggerer is late and after it moves to another
+    triggerer: the rest of its lines on the one it left, then those on the one it is on now. An answer with no
+    token means the lines can't be read that way any more, as when a deferred task's or callback's trigger
+    moved to another triggerer: ask again without one. ``has_more``, or the ``Airflow-Has-More`` header of an
+    NDJSON answer, says the read stopped at the most one request reads: ask again with the token at once for
+    the rest.
 
     An API server reads a few trigger logs at once; past that it answers 429 at once: ask again shortly, with the
     same token.
@@ -583,17 +588,25 @@ def get_trigger_logs(
                 status.HTTP_400_BAD_REQUEST, "Bad Signature. Please use only the tokens provided by the API."
             )
         try:
-            log_stream, cursor = read_trigger_logs_since(trigger, cursor, session=session) or ([], None)
+            log_stream, cursor, has_more = read_trigger_logs_since(trigger, cursor, session=session) or (
+                [],
+                None,
+                False,
+            )
         except TriggerLogsBusyError:
             raise _busy()
     else:
         log_stream, cursor = read_trigger_logs_with_cursor(trigger, tail_lines=tail_lines, session=session)
+        has_more = False
     next_token = serializer.dumps(cursor) if cursor else None
 
     if accept == Mimetype.NDJSON:
         return StreamingResponse(
             media_type="application/x-ndjson",
             content=_buffered_ndjson_stream(f"{log.model_dump_json()}\n" for log in log_stream),
-            headers={"Airflow-Continuation-Token": next_token} if next_token else None,
+            headers={"Airflow-Has-More": "true" if has_more else "false"}
+            | ({"Airflow-Continuation-Token": next_token} if next_token else {}),
         )
-    return TaskInstancesLogResponse.model_construct(content=log_stream, continuation_token=next_token)
+    return TriggerLogsResponse.model_construct(
+        content=log_stream, continuation_token=next_token, has_more=has_more
+    )

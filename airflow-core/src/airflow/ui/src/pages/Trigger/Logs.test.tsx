@@ -119,6 +119,43 @@ describe("Trigger Logs tab", () => {
     expect(tokens).toEqual([null, "t1", "t1+"]);
   });
 
+  it("reads the newest lines the page keeps when a token read stopped at the most one request reads", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const requests: Array<string> = [];
+
+    server.use(
+      http.get("/api/v2/triggers/:triggerId/logs", ({ request }) => {
+        const { searchParams } = new URL(request.url);
+        const token = searchParams.get("token");
+
+        requests.push(token ?? `full read of ${searchParams.get("tail_lines") ?? "the default"}`);
+        if (token === null) {
+          return HttpResponse.json(
+            searchParams.has("tail_lines")
+              ? { content: logLines.slice(1), continuation_token: "t2" }
+              : { content: logLines.slice(0, 1), continuation_token: "t1" },
+          );
+        }
+
+        return HttpResponse.json(
+          token === "t1"
+            ? { content: [], continuation_token: "t1+", has_more: true }
+            : { content: [], continuation_token: `${token}+`, has_more: false },
+        );
+      }),
+    );
+    renderAt("/triggers/3/logs");
+    expect(await screen.findByText(/Trigger 3 starting/u)).toBeInTheDocument();
+
+    // The page is replaced by the newest lines, which the new token follows from the next refresh.
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(await screen.findByText(/broker\.example\.com:9092 is unreachable/u)).toBeInTheDocument();
+    expect(screen.queryByText(/Trigger 3 starting/u)).not.toBeInTheDocument();
+    expect(requests).toEqual(["full read of the default", "t1", "full read of 10000"]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(requests).toEqual(["full read of the default", "t1", "full read of 10000", "t2"]);
+  });
+
   it("appends the lines logged since before the notices of what could not be read", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const notice = "Could not read remote logs: 403 Forbidden";
