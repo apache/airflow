@@ -67,6 +67,43 @@ def restricted_timetable():
     return EventsTimetable(event_dates=EVENT_DATES, restrict_to_events=True)
 
 
+@pytest.fixture
+def indexed_timetable():
+    class IndexedDates(list):
+        def __iter__(self):
+            pytest.fail("Scanned the event list")
+
+        def __getitem__(self, index):
+            if isinstance(index, slice):
+                pytest.fail("Copied the event list")
+            return super().__getitem__(index)
+
+    timetable = EventsTimetable(EVENT_DATES, restrict_to_events=True)
+    timetable.event_dates = IndexedDates(timetable.event_dates)
+    return timetable
+
+
+@pytest.mark.parametrize(
+    ("earliest", "previous", "expected"),
+    [
+        (None, None, EVENT_DATES[0]),
+        (MOST_RECENT_EVENT, None, MOST_RECENT_EVENT),
+        (START_DATE, DataInterval.exact(EVENT_DATES[2]), MOST_RECENT_EVENT),
+    ],
+)
+def test_next_event_without_scanning_dates(indexed_timetable, earliest, previous, expected):
+    assert indexed_timetable.next_dagrun_info(
+        last_automated_data_interval=previous,
+        restriction=TimeRestriction(earliest=earliest, latest=None, catchup=True),
+    ) == DagRunInfo.exact(expected)
+
+
+def test_manual_event_without_copying_dates(indexed_timetable):
+    assert indexed_timetable.infer_manual_data_interval(run_after=MOST_RECENT_EVENT) == DataInterval.exact(
+        MOST_RECENT_EVENT
+    )
+
+
 @pytest.mark.parametrize(
     ("start", "end"),
     list(zip(EVENT_DATES, EVENT_DATES)),

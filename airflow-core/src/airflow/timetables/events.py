@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import contextlib
-import itertools
+from bisect import bisect_left, bisect_right
 from typing import TYPE_CHECKING, Any
 
 import pendulum
@@ -56,7 +56,7 @@ class EventsTimetable(Timetable):
         presorted: bool = False,
         description: str | None = None,
     ):
-        self.event_dates = list(event_dates)  # Must be reversible and indexable
+        self.event_dates = list(event_dates)
         if not presorted:
             # For long lists this could take a while, so only want to do it once
             self.event_dates.sort()
@@ -93,17 +93,19 @@ class EventsTimetable(Timetable):
             if earliest is None or current_time > earliest:
                 earliest = pendulum.instance(current_time)
 
-        for next_event in self.event_dates:
-            if earliest and next_event < earliest:
-                continue
-            if last_automated_data_interval and next_event <= last_automated_data_interval.end:
-                continue
-            break
+        # The earliest date is inclusive, but all occurrences of the last event must be skipped.
+        if last_automated_data_interval is not None and (
+            earliest is None or last_automated_data_interval.end >= earliest
+        ):
+            index = bisect_right(self.event_dates, last_automated_data_interval.end)
+        elif earliest is not None:
+            index = bisect_left(self.event_dates, earliest)
         else:
-            # We need to return None if self.event_dates is empty or,
-            # if not empty, when no suitable event can be found.
+            index = 0
+        if index == len(self.event_dates):
             return None
 
+        next_event = self.event_dates[index]
         if restriction.latest is not None and next_event > restriction.latest:
             return None
 
@@ -116,11 +118,8 @@ class EventsTimetable(Timetable):
 
         # If restricted to events, run for the most recent past event
         # or for the first event if all events are in the future
-        if run_after < self.event_dates[0]:
-            return DataInterval.exact(self.event_dates[0])
-        past_events = itertools.dropwhile(lambda when: when > run_after, self.event_dates[::-1])
-        most_recent_event = next(past_events)
-        return DataInterval.exact(most_recent_event)
+        index = bisect_right(self.event_dates, run_after) - 1
+        return DataInterval.exact(self.event_dates[max(0, index)])
 
     def serialize(self) -> dict[str, Any]:
         return {
