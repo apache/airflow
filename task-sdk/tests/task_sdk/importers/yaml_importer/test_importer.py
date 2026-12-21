@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import datetime
+import functools
 import inspect
 import textwrap
 import zipfile
@@ -27,7 +28,7 @@ import pendulum
 import pytest
 from dateutil.relativedelta import relativedelta
 
-from airflow.sdk import BaseOperator, XComArg
+from airflow.sdk import Asset, BaseOperator, TaskGroup, XComArg
 from airflow.sdk.definitions._internal.expandinput import DictOfListsExpandInput, ListOfDictsExpandInput
 from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.definitions._internal.types import NOTSET
@@ -1113,3 +1114,273 @@ def test_import_run_mapping_rejects_unbindable_value(mock_bundle, run, message):
     result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
     assert not result.dags
     assert any(message in e.message for e in result.errors), result.errors
+
+
+def _make(*args, **kwargs):
+    return SimpleNamespace(args=args, kwargs=kwargs)
+
+
+def _make_factory(**kwargs):
+    return functools.partial(_make, **kwargs)
+
+
+def _delay(base: datetime.timedelta, extra: datetime.timedelta | None = None):
+    return base, extra
+
+
+def _get_iso_date():
+    return "2024-01-01"
+
+
+def _get_template():
+    return "{{ ds }}"
+
+
+def _get_dict():
+    return {"k": "{{ ds }}"}
+
+
+class _Templated:
+    template_fields = ("x",)
+
+
+def _make_operator():
+    return _RecordingOperator(task_id="made")
+
+
+def _make_operator_quietly():
+    _RecordingOperator(task_id="made")
+
+
+def _make_task_group():
+    return TaskGroup("made")
+
+
+def _fail():
+    raise RuntimeError("boom")
+
+
+def _callback(context):
+    pass
+
+
+M = __name__
+
+
+def _import_one(mock_bundle, tasks: str, *, extra: str = ""):
+    definition = _def(mock_bundle, "dag.yaml", _doc(tasks, extra=extra))
+    return YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(f"{{$import: {M}._make}}", _make, id="value"),
+        pytest.param(f"{{$import: {M}._make, args: []}}", _make(), id="empty-args"),
+        pytest.param(f"{{$import: {M}._make, args: }}", _make(), id="null-args"),
+        pytest.param(f"{{$import: {M}._make, kwargs: }}", _make(), id="null-kwargs"),
+        pytest.param(f"{{$import: {M}._make, args: [1], kwargs: {{x: 2}}}}", _make(1, x=2), id="both"),
+        pytest.param(
+            f"{{$import: {{$import: {M}._make_factory, kwargs: {{x: 1}}}}, args: []}}",
+            _make(x=1),
+            id="call-a-call-result",
+        ),
+        pytest.param(
+            f"{{$import: {M}._make, kwargs: {{x: {{$import: {M}._make, args: [1]}}}}}}",
+            _make(x=_make(1)),
+            id="nested-call-argument",
+        ),
+        pytest.param(
+            f"{{$import: {M}._make, args: [{{$const: {{$x: 1}}}}, {{$f: note.txt}}, [{{$import: {M}._make}}]]}}",
+            _make({"$x": 1}, "hello", [_make]),
+            id="markers-in-arguments",
+        ),
+    ],
+)
+def test_import_import_marker(mock_bundle, value, expected):
+    (mock_bundle.path / "note.txt").write_text("hello")
+    result = _import_one(mock_bundle, f"- {{id: t, uses: {OP}, with: {{payload: x, note: {value}}}}}")
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").note == expected  # Any field takes $import, not only templated ones.
+
+
+def test_import_import_coerces_call_arguments(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{note: {{$import: {M}._delay, args: [1h], kwargs: {{extra: PT30M}}}}}}}}",
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").note == (datetime.timedelta(hours=1), datetime.timedelta(minutes=30))
+
+
+def test_import_import_result_is_not_coerced(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP_TEMPORAL}, with: {{cutoff: {{$import: {M}._get_iso_date, args: []}}}}}}",
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").cutoff == "2024-01-01"
+
+
+def test_import_import_does_not_make_field_render(mock_bundle):
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{payload: {{$import: {M}._get_template, args: []}}}}}}"
+    )
+    assert result.success, result.errors
+    t = result.dags[0].get_task("t")
+    assert t.payload == "{{ ds }}"
+    assert "payload" not in t.template_fields
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(f"{{$import: {M}._get_template, args: []}}", "{{ ds }}", id="string"),
+        pytest.param(f"{{$import: {M}._get_dict, args: []}}", {"k": "{{ ds }}"}, id="dict"),
+        pytest.param(f"{{$import: {M}._Templated}}", _Templated, id="templated-class"),
+        pytest.param(f"{{$import: {M}._get_template}}", _get_template, id="not-called"),
+    ],
+)
+def test_import_import_is_literal_in_rendered_field(mock_bundle, value, expected):
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{payload: {{a: {{$t: '{{{{ ds }}}}'}}, b: {value}}}}}}}"
+    )
+    assert result.success, result.errors
+    payload = result.dags[0].get_task("t").payload
+    assert payload["a"] == "{{ ds }}"
+    assert isinstance(payload["b"], LiteralValue)
+    assert payload["b"].value == expected
+
+
+def test_import_import_in_expand_kwargs_row(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{$expand: [{{note: {{$import: {M}._make, args: [1]}}}}]}}}}",
+    )
+    assert t.expand_input.value == [{"note": _make(1)}]
+
+
+@pytest.mark.parametrize("func", ["_make_operator", "_make_operator_quietly", "_make_task_group"])
+def test_import_import_creating_task_errors(mock_bundle, func):
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: {M}.{func}, args: []}}}}}}"
+    )
+    assert not result.dags
+    assert any("the call created a task or task group" in e.message for e in result.errors)
+
+
+def test_import_import_call_failure_names_import(mock_bundle):
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: {M}._fail, args: []}}}}}}"
+    )
+    assert not result.dags
+    assert any(f"$import '{M}._fail': the call raised RuntimeError: boom" in e.message for e in result.errors)
+
+
+def test_import_import_error_inside_module_is_reported_as_is(mock_bundle, monkeypatch):
+    (mock_bundle.path / "yaml_import_broken_module.py").write_text(
+        "import yaml_import_missing_dependency\nf = 1\n"
+    )
+    monkeypatch.syspath_prepend(str(mock_bundle.path))
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: yaml_import_broken_module.f}}}}}}"
+    )
+    assert not result.dags
+    assert any("No module named 'yaml_import_missing_dependency'" in e.message for e in result.errors)
+
+
+def test_import_import_mapping_elsewhere_is_literal(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, executor_config: {{$import: {M}._make}}}}",
+        extra=f"params: {{p: {{$import: {M}._make}}}}\n",
+    )
+    assert result.success, result.errors
+    dag = result.dags[0]
+    assert dag.params["p"] == {"$import": f"{M}._make"}
+    assert dag.get_task("t").executor_config == {"$import": f"{M}._make"}
+
+
+def test_import_callbacks(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"""
+        - id: op
+          uses: {OP}
+          on_success_callback: {{$import: {M}._callback}}
+          on_retry_callback:
+            - {{$import: {M}._callback}}
+            - {{$import: {M}._make_factory, kwargs: {{x: 1}}}}
+        """,
+        extra=f"on_failure_callback: [{{$import: {M}._callback}}]\non_success_callback: {{$import: {M}._callback}}\n",
+    )
+    assert result.success, result.errors
+    dag = result.dags[0]
+    assert dag.on_failure_callback == [_callback]
+    assert dag.on_success_callback is _callback
+    assert dag.has_on_failure_callback
+    assert dag.has_on_success_callback
+    op = dag.get_task("op")
+    assert op.on_success_callback == [_callback]
+    first, second = op.on_retry_callback
+    assert first is _callback
+    assert second() == _make(x=1)
+
+
+_ORDERS = Asset(name="orders", uri="s3://warehouse/orders")
+
+
+def test_import_inlets_outlets(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"""
+        - id: op
+          uses: {OP}
+          inlets: {{$import: {M}._ORDERS}}
+          outlets:
+            - $import: {M}._ORDERS
+            - $import: airflow.sdk.Asset
+              kwargs: {{name: raw, uri: "s3://warehouse/raw"}}
+        """,
+    )
+    assert result.success, result.errors
+    op = result.dags[0].get_task("op")
+    assert op.inlets == [_ORDERS]
+    assert op.outlets == [_ORDERS, Asset(name="raw", uri="s3://warehouse/raw")]
+
+
+def test_import_callback_through_template_per_task(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        """
+        - {id: a, extends: base}
+        - {id: b, extends: base}
+        - {id: c, extends: base, on_failure_callback: null}
+        """,
+        extra=f"templates:\n  base:\n    uses: {OP}\n    on_failure_callback: {{$import: {M}._make_factory, args: []}}\n",
+    )
+    assert result.success, result.errors
+    dag = result.dags[0]
+    (a,), (b,) = dag.get_task("a").on_failure_callback, dag.get_task("b").on_failure_callback
+    assert a() == b() == _make()
+    assert a is not b
+    assert not dag.get_task("c").on_failure_callback
+
+
+@pytest.mark.parametrize(
+    ("tasks", "extra"),
+    [
+        pytest.param(
+            f"- {{id: t, uses: {OP}, on_failure_callback: {{$import: {M}._make, args: []}}}}", "", id="task"
+        ),
+        pytest.param("[]", f"on_success_callback: [{{$import: {M}._make, args: []}}]\n", id="dag"),
+    ],
+)
+def test_import_called_callback_must_return_callable(mock_bundle, tasks, extra):
+    result = _import_one(mock_bundle, tasks, extra=extra)
+    assert not result.dags
+    assert any(
+        f"calling $import '{M}._make' returned a SimpleNamespace, which is not callable; "
+        f"to use '{M}._make' itself, drop 'args' and 'kwargs'" in e.message
+        for e in result.errors
+    )

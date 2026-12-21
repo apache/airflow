@@ -187,6 +187,8 @@ func (s *SwitchRef) Case(task *TaskRef) *SwitchRef {
 			method, decider, d.dagID, task.taskID,
 		))
 	}
+	_, exists := d.edgeLabels[edgeKey{upstream: decider, downstream: task.taskID}]
+	d.checkLoopEdgeLocked(method, nodeEndpoint{task: s.task}, nodeEndpoint{task: task}, exists)
 	s.cases = append(s.cases, task)
 	// The case runs after the decider, so the case is a downstream task of the decider. Recording
 	// the edge puts the decider in the serialized Dag as the upstream of the case, and lets
