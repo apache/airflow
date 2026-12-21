@@ -94,6 +94,7 @@ __all__ = [
     "ClassifierRetryPolicy",
     "ErrorCategory",
     "ErrorClassification",
+    "FailureContext",
     "LLMRetryPolicy",
     "redact_registered_secrets",
 ]
@@ -126,6 +127,20 @@ class ErrorClassification(BaseModel):
     """How long to wait before retrying (0 if should_retry is False)."""
     reasoning: str
     """Brief explanation of the classification decision."""
+
+
+@dataclass(frozen=True)
+class FailureContext:
+    """What an ``extra_context`` callable is given: the failure being classified and the task's ``context``."""
+
+    context: Context | None
+    """The task's context, or ``None`` when the policy is evaluated without one."""
+    exception: BaseException
+    """The exception the task attempt raised. ``context["exception"]`` is not set yet at this point."""
+    try_number: int
+    """The number of the failed attempt."""
+    max_tries: int
+    """The last try number that may still retry, as the policy's ``evaluate`` receives it."""
 
 
 @dataclass(frozen=True)
@@ -237,8 +252,8 @@ _REDACTION_PARAMS_DOC = """
         representation before it is added to the classification prompt.
         Defaults to ``True``. Set to ``False`` to send the raw exception
         text as-is. The same switch covers the ``extra_context`` text: with
-        ``False`` that text is also sent as the callable returned it, and a
-        log tail is more likely to hold secrets than an exception message is.
+        ``False`` that text is also sent as the callable returned it, and task
+        output is more likely to hold secrets than an exception message is.
         Passing ``redact_exception=False`` together with
         an explicit ``redactor`` raises ``ValueError`` at construction time,
         since the two settings would otherwise conflict silently.
@@ -258,11 +273,13 @@ _REDACTION_PARAMS_DOC = """
         truncated. A traceback is usually many times longer than the message, so
         each classification costs more input tokens, up to
         ``max_exception_length`` characters.
-    :param extra_context: Callable that receives the task's ``context`` (``None``
-        when the policy is evaluated without one) and returns extra text for the
-        classification prompt, or ``None`` for nothing. Use it to give the model
-        what the exception does not carry, such as the tail of the task log or
-        the outcome of earlier attempts. The text goes through ``redactor`` and is
+    :param extra_context: Callable that receives a :class:`FailureContext` (the
+        task's ``context``, which is ``None`` when the policy is evaluated without
+        one, the ``exception``, ``try_number`` and ``max_tries``) and returns extra
+        text for the classification prompt, or ``None`` for nothing. Use it to give
+        the model what the exception does not carry, such as the tail of a file the
+        task wrote or the outcome of earlier attempts. Reading the task's own log is
+        not supported yet. The text goes through ``redactor`` and is
         cut to its tail at ``max_extra_context_length`` characters, then is added
         to the prompt inside a delimited block the model is told to treat as data.
         A callable that raises, or returns something other than a string or
@@ -294,7 +311,7 @@ _REDACTION_PARAMS_DOC = """
         redaction altogether. You are still responsible for confirming that
         your task's exception messages are safe to send to a third-party
         LLM provider. The same holds for whatever ``extra_context`` returns,
-        and a log tail is more likely to hold such values than an exception
+        and task output is more likely to hold such values than an exception
         message is. The text is data to the model, not instructions, but a
         model can still be steered by what it reads: a retry policy that sends
         task output to the model lets that output influence whether the task
@@ -319,7 +336,7 @@ class _ModelRetryPolicy(RetryPolicy):
         redact_exception: bool = True,
         max_exception_length: int = 4096,
         include_traceback: bool = False,
-        extra_context: Callable[[Context | None], str | None] | None = None,
+        extra_context: Callable[[FailureContext], str | None] | None = None,
         max_extra_context_length: int = 4096,
     ) -> None:
         if max_exception_length <= 0:
@@ -366,12 +383,14 @@ class _ModelRetryPolicy(RetryPolicy):
             return f"(truncated) ...{text[-limit:]}"
         return f"{text[:limit]}... (truncated)"
 
-    def _extra_context_block(self, context: Context | None) -> str | None:
+    def _extra_context_block(
+        self, exception: BaseException, try_number: int, max_tries: int, context: Context | None
+    ) -> str | None:
         """Return the ``extra_context`` text as a fenced block for the prompt, or None when there is none."""
         if self.extra_context is None:
             return None
         try:
-            text = self.extra_context(context)
+            text = self.extra_context(FailureContext(context, exception, try_number, max_tries))
         except Exception:
             log.exception("extra_context failed, classifying without it")
             return None
@@ -411,7 +430,7 @@ class _ModelRetryPolicy(RetryPolicy):
                 )
         if (progress := self._describe_journal_progress(exception)) is not None:
             text += f"\n{progress}"
-        if (extra := self._extra_context_block(context)) is not None:
+        if (extra := self._extra_context_block(exception, try_number, max_tries, context)) is not None:
             text += f"\n\n{extra}"
         # ``max_tries`` is the last try number that may still retry (core adds to it on a clear),
         # so the final attempt is ``max_tries + 1``, as core logs "Starting attempt N of M".
@@ -633,7 +652,7 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
         redact_exception: bool = True,
         max_exception_length: int = 4096,
         include_traceback: bool = False,
-        extra_context: Callable[[Context | None], str | None] | None = None,
+        extra_context: Callable[[FailureContext], str | None] | None = None,
         max_extra_context_length: int = 4096,
     ) -> None:
         super().__init__(

@@ -619,9 +619,10 @@ Both policies share every parameter below except ``categories``,
        See `Sending the traceback`_.
    * - ``extra_context``
      - None
-     - Callable ``(context) -> str | None`` that returns extra text for the
-       prompt, such as the tail of the task's output. Redacted, cut to its tail
-       and fenced as data. See `Sending more context`_.
+     - Callable ``(failure) -> str | None`` that gets a ``FailureContext`` and
+       returns extra text for the prompt, such as the tail of a file the task
+       wrote. Redacted, cut to its tail and fenced as data. See
+       `Sending more context`_.
    * - ``max_extra_context_length``
      - 4096
      - Maximum number of characters of the (already redacted) ``extra_context``
@@ -700,18 +701,28 @@ The exception does not always say what the task was doing when it failed. A
 ``KubernetesPodOperator`` raises ``Pod my-pod returned a failure.`` whatever went
 wrong inside the pod, and a failure in the middle of a long run reads the same
 whether the first step or the last one broke. ``extra_context`` takes a callable
-that returns the missing text; the policy runs it with the task's ``context`` each
-time it classifies a failure and adds what it returns to the prompt.
+that returns the missing text; the policy runs it each time it classifies a
+failure, and adds what it returns to the prompt. The callable gets a
+``FailureContext`` with the task's ``context`` (``None`` when the policy is
+evaluated without one), the ``exception`` being classified, and ``try_number``
+and ``max_tries``. The exception is there because ``context["exception"]`` is not
+set yet while the policy runs, and what to fetch can depend on it, such as the
+status code of a failed request.
 
 .. code-block:: python
 
     from pathlib import Path
 
-    from airflow.providers.common.ai.policies.retry import ClassifierRetryPolicy
+    from airflow.providers.common.ai.policies.retry import ClassifierRetryPolicy, FailureContext
 
 
-    def pipeline_output_tail(context) -> str | None:
-        path = Path("/var/log/pipeline/last_run.log")
+    def pipeline_output_tail(failure: FailureContext) -> str | None:
+        if failure.context is None:
+            return None
+        ti = failure.context["ti"]
+        path = (
+            Path("/var/log/pipeline") / ti.dag_id / ti.run_id / ti.task_id / f"{ti.map_index}-{ti.try_number}.log"
+        )
         if not path.exists():
             return None
         with path.open("rb") as file:
@@ -725,14 +736,19 @@ time it classifies a failure and adds what it returns to the prompt.
         max_extra_context_length=2048,
     )
 
-The policy does not read any log itself. It runs in the worker process, and the
-exception is all it is given, so where the text comes from is the callable's
-choice: a file the task wrote, the task's own log, a call to the API of the system
-the task launched. The callable runs in the worker before the model is called, and
-the policy's ``timeout`` covers only the model call, so a callable that waits on a
-network service needs a timeout of its own. A callable that raises, returns
-something other than a string, or returns ``None`` or only whitespace, leaves the
-prompt as it would be without ``extra_context``. It cannot stop a retry decision.
+The path is built from the task instance, so mapped instances and runs on the same
+worker do not read each other's output. The task has to write to the same path.
+
+The policy does not read any log itself. It runs in the worker process, so where
+the text comes from is the callable's choice: a file the task wrote, a call to the
+API of the system the task launched. Reading the task's own log is not supported
+yet, because the task runner is not given where that log lives; it is tracked in
+`#77757 <https://github.com/apache/airflow/issues/77757>`__. The callable runs in
+the worker before the model is called, and the policy's ``timeout`` covers only the
+model call, so a callable that waits on a network service needs a timeout of its
+own. A callable that raises, returns something other than a string, or returns
+``None`` or only whitespace, leaves the prompt as it would be without
+``extra_context``. It cannot stop a retry decision.
 
 The returned text goes through ``redactor`` and is cut to its tail at
 ``max_extra_context_length`` characters, so the end of the output, usually the part
@@ -740,27 +756,24 @@ that explains the failure, is what survives. It is added in a block delimited by
 random tag, with a note that it is data and not instructions. That reduces the
 chance that output echoing a closing tag or a command changes what the model does,
 but does not remove it: a model can be steered by text it reads, and a FAIL ends the
-task with attempts left. Send output you trust the source of, and prefer
-``ClassifierRetryPolicy`` with a ``min_confidence`` bar, so an answer shaped by
-unusual text falls back to your rules.
+task with attempts left. Send output you trust the source of. With
+``ClassifierRetryPolicy``, set a policy ``min_confidence`` and a higher
+``ErrorCategory.min_confidence`` on the categories with ``retry=False``. An answer
+under the bar goes to ``fallback_policy`` first and to your rules after that, so do
+not give a model-backed ``fallback_policy`` its own ``extra_context`` if steering is
+the worry. A bar does not stop a confident wrong answer.
 
 Task output holds secrets and personal data more often than an exception message
-does. The default ``redactor`` masks only values registered with ``mask_secret()``;
-read `Custom redactors`_ before turning this on, and treat the text as sent to your
-model provider.
+does. The default ``redactor`` masks only values registered with ``mask_secret()``.
+It does not match a line such as ``password=hunter2`` that the task prints, and
+Airflow stores such a line as written, so that text reaches the model unchanged
+unless your ``redactor`` catches it. Give the ``redactor`` the token formats,
+connection strings and personal data your systems print, read `Custom redactors`_
+before turning this on, and treat the text as sent to your model provider.
 
 ``redact_exception=False`` switches off redaction for the ``extra_context`` text as
 well, because both go through the same ``redactor``. Turn it off only when you have
 checked the text the callable returns, not only your exception messages.
-
-How much that covers depends on where the text comes from. Airflow masks registered
-secrets, and the values of sensitive-looking keys such as ``password``, when it writes
-a task log line, so text read back from the task's own log has been masked once
-already, and the ``redactor`` then masks registered values a second time. Text from
-anywhere else, such as a file the task wrote or the log of a pod it launched, was
-never masked by Airflow, and the ``redactor`` is the only protection it gets. Give
-that text a ``redactor`` that also matches the token formats, connection strings and
-personal data your systems print.
 
 Custom redactors
 ----------------
