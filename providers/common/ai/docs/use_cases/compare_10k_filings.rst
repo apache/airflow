@@ -71,7 +71,8 @@ Run it
 3. For the LlamaIndex variant, install ``llama-index-vector-stores-postgres`` and create a
    Postgres connection named ``pgvector_default`` to a database where the pgvector extension
    can be created, such as one run from the ``pgvector/pgvector`` Docker image. The first run
-   creates the extension and the ``filings_10k`` table.
+   creates the extension and the ``data_filings_10k`` table (``PGVectorStore`` adds ``data_`` to
+   the example's ``FILINGS_TABLE``).
 
 4. Set the ``EDGAR_USER_AGENT`` environment variable to your name and email, or replace its
    default in the example Dag. SEC requires a contact address on every EDGAR request. No API
@@ -91,7 +92,7 @@ versions its question and tickers come from its params (``--conf '{"question": "
 with ``airflow dags test``), and the run finishes without the review step. The
 ``synthesize_report`` XCom holds the ``AnalysisReport``.
 
-The LlamaIndex Dags share the ``filings_10k`` table. Each chunk carries its filing's ticker,
+The LlamaIndex Dags share the ``data_filings_10k`` table. Each chunk carries its filing's ticker,
 and the analysis Dag searches only the sub-question's company, so index a ticker before
 analyzing it. Every chunk of a filing also carries a ``document_id`` made from the filer's CIK,
 the form type and the fiscal period end, such as ``0000320193/10-K/2025-09-27``: indexing the
@@ -119,6 +120,15 @@ earlier version, and nothing in them says so.
 
 The indexing Dag
 ----------------
+
+Both Dags open the pgvector table with ``filings_store``. The operators call it when a task
+runs, so the connection isn't read each time the Dag file is parsed. ``filing_id`` gives each
+filing its ``document_id``:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llamaindex_10k.py
+    :language: python
+    :start-after: [START 10k_filings_store]
+    :end-before: [END 10k_filings_store]
 
 Weekly: one task saves the filings, one mapped ``DocumentLoaderOperator`` per filing parses
 them, one task checks them against the spec and gives each filing its ``document_id``, and one

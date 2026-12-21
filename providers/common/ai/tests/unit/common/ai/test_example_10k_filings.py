@@ -494,6 +494,28 @@ def test_each_sub_question_searches_only_its_companys_chunks():
     assert kwargs == [{"query": "How did revenue change?", "filters": {"ticker": "AAPL"}}]
 
 
+def test_each_passage_says_which_fiscal_year_its_filing_covers():
+    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{EXAMPLES[0]}")
+    collect_results = module.example_llamaindex_10k_analysis().get_task("collect_results")
+
+    context = collect_results.python_callable(
+        sub_questions=[{"sub_question": "How did revenue change?", "ticker": "AAPL"}],
+        results=[
+            {
+                "chunks": [
+                    {"text": "Revenue grew.", "score": 0.91, "metadata": {"fiscal_period_end": "2025-09-27"}},
+                    {"text": "Revenue fell.", "score": 0.85, "metadata": {"fiscal_period_end": "2024-09-28"}},
+                ]
+            }
+        ],
+    )
+
+    assert context.splitlines()[1:] == [
+        "  [1] (fiscal year ended 2025-09-27, score 0.91) Revenue grew.",
+        "  [2] (fiscal year ended 2024-09-28, score 0.85) Revenue fell.",
+    ]
+
+
 def test_the_filings_store_is_a_pgvector_table_with_full_text_search(monkeypatch):
     module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{EXAMPLES[0]}")
     pg_vector_store = MagicMock(spec=["from_params"])

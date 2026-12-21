@@ -121,7 +121,8 @@ if AIRFLOW_V_3_1_PLUS:
 LLM_CONN_ID = "pydanticai_default"
 LLAMAINDEX_CONN_ID = "llamaindex_default"
 # The Postgres database, with the pgvector extension, that holds every filing's chunks, and the
-# table they go in. Both Dags open it with filings_store() below.
+# table they go in, which PGVectorStore creates as data_filings_10k. Both Dags open it with
+# filings_store() below.
 PGVECTOR_CONN_ID = "pgvector_default"
 FILINGS_TABLE = "filings_10k"
 # The embedding model, and the size of its vectors, which the table is created with.
@@ -141,6 +142,7 @@ SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
 EDGAR_USER_AGENT = os.environ.get("EDGAR_USER_AGENT", "Apache Airflow Example dev@airflow.apache.org")
 
 
+# [START 10k_filings_store]
 def filings_store():
     """
     Return the pgvector store that holds every filing's chunks.
@@ -173,6 +175,9 @@ def filing_id(metadata: dict) -> str:
     its chunks, and the next year's filing gets an ID of its own.
     """
     return f"{metadata['cik']}/{metadata['form_type']}/{metadata['fiscal_period_end']}"
+
+
+# [END 10k_filings_store]
 
 
 # ---------------------------------------------------------------------------
@@ -493,14 +498,17 @@ def example_llamaindex_10k_analysis():
     # ------------------------------------------------------------------
     # Step 5: Collect all retrieval results into a single context.
     # Mapped outputs preserve input order, so zip with sub_questions
-    # re-associates each result with its company.
+    # re-associates each result with its company. A company's chunks
+    # come from every year indexed for it, so each passage says which
+    # fiscal year its filing covers.
     # ------------------------------------------------------------------
     @task
     def collect_results(sub_questions: list[dict], results: list[dict]) -> str:
         sections = []
         for sq, r in zip(sub_questions, results):
             chunks_text = "\n".join(
-                f"  [{i + 1}] (score {c.get('score') or 0.0:.2f}) {c['text']}"
+                f"  [{i + 1}] (fiscal year ended {c['metadata'].get('fiscal_period_end', 'unknown')}, "
+                f"score {c.get('score') or 0.0:.2f}) {c['text']}"
                 for i, c in enumerate(r["chunks"])
             )
             sections.append(f"## {sq['ticker']} -- {sq['sub_question']}\n{chunks_text}")
