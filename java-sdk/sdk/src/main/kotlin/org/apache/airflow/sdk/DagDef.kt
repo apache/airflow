@@ -549,6 +549,15 @@ class DagDef(
 
     for ((upstream, downstream) in groupEdges) {
       val from = leavesOf(upstream).map { it.id }
+      // Only setups and teardowns leave a group that holds tasks with no task to leave from. With none
+      // upstream of it either, Python makes the task after the group depend on itself and fails the
+      // Dag with a cycle error. A group that holds no task is left as it was.
+      require(upstream !is TaskGroupRef || from.isNotEmpty() || upstream.nodes().isEmpty()) {
+        val target = if (downstream is TaskGroupRef) "task group '${downstream.id}'" else "task '${(downstream as TaskDef).id}'"
+        "The edge from task group '${(upstream as TaskGroupRef).id}' to $target leaves from no task: the group " +
+          "holds only setups and teardowns, and no task is upstream of it. Add a task to the group that is not a " +
+          "setup or a teardown, or an upstream to the group, in Dag '$id'"
+      }
       val roots = rootsOf(downstream)
       roots.forEach { task -> upstreams.getOrPut(task.id) { linkedSetOf() } += from }
       // Python's `extract >> Label("x") >> group` also writes the label on

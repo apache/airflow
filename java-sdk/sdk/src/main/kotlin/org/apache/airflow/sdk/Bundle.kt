@@ -273,7 +273,7 @@ internal fun checkSetupDownstream(
     if (rule == "all_success") continue
     expansion.upstreamsOf(def).firstOrNull { it in setups }?.let { setup ->
       throw IllegalArgumentException(
-        "Setup tasks must be followed with trigger rule ALL_SUCCESS, but task '${def.id}' after setup " +
+        "Setup tasks must be followed with trigger rule 'all_success', but task '${def.id}' after setup " +
           "'$setup' has trigger rule '$rule', in Dag '${dag.id}'",
       )
     }

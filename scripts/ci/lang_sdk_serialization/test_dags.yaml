@@ -48,11 +48,12 @@
 #   get_unique_task_id numbers it. A loop is made after the `upstream` edges are drawn and before
 #   the `order_edges`, as an author draws edges from a loop once it exists. A task outside a loop may
 #   list a task of the loop in its `upstream`; it then runs after the loop's gate.
-# - setup_teardown: a task's `role` is `setup` or `teardown`, which an SDK spells with its `setup` and
-#   `teardown` beside `task` (ADR-0023). A teardown's `spec` may set `on_failure_fail_dagrun`. The
-#   teardown's setups are the setups in its `upstream`, which draw the edge that pairs them. A task
-#   with `trigger_dag_run` can take a `role`, as Python's as_setup and as_teardown allow. `role`
-#   cannot be combined with `branch`, and both builders fail on it.
+# - setup_teardown: a task with `is_setup: true` is a setup and one with `is_teardown: true` a
+#   teardown, as Python serializes them, which an SDK spells with its `setup` and `teardown` beside
+#   `task` (ADR-0023). A teardown's `spec` may set `on_failure_fail_dagrun`. The teardown's setups
+#   are the setups in its `upstream`, which draw the edge that pairs them. A task with
+#   `trigger_dag_run` can be a setup or a teardown, as Python's as_setup and as_teardown allow. A
+#   task cannot be both, nor a setup or a teardown with `branch`, and both builders fail on it.
 # - derived_gate_names: the SDK names a gate after its function, as Python does, so the `until` name
 #   of a loop is numbered when a task of the loop has it. An SDK whose author always names the gate
 #   refuses a name that is taken instead, as it refuses any task ID that is.
@@ -443,11 +444,11 @@ dags:
     requires: [setup_teardown]
     tasks:
       - task_id: create_cluster
-        role: setup
+        is_setup: true
       - task_id: run_query
         upstream: [create_cluster]
       - task_id: delete_cluster
-        role: teardown
+        is_teardown: true
         upstream: [create_cluster, run_query]
         spec:
           on_failure_fail_dagrun: true
@@ -460,13 +461,13 @@ dags:
     tasks:
       - task_id: create_cluster
         group: job
-        role: setup
+        is_setup: true
       - task_id: run_query
         group: job
         upstream: [job.create_cluster]
       - task_id: delete_cluster
         group: job
-        role: teardown
+        is_teardown: true
         upstream: [job.create_cluster, job.run_query]
       - task_id: report
     order_edges:
@@ -484,7 +485,7 @@ dags:
         group: job
       - task_id: cleanup
         group: job
-        role: teardown
+        is_teardown: true
         upstream: [job.work]
       - task_id: report
     order_edges:
@@ -499,11 +500,11 @@ dags:
         group: job
       - task_id: first_cleanup
         group: job
-        role: teardown
+        is_teardown: true
         upstream: [job.work]
       - task_id: second_cleanup
         group: job
-        role: teardown
+        is_teardown: true
         upstream: [job.first_cleanup]
       - task_id: report
     order_edges:
@@ -517,12 +518,12 @@ dags:
     tasks:
       - task_id: create_cluster
         group: job
-        role: setup
+        is_setup: true
       - task_id: prepare
         group: job
       - task_id: delete_cluster
         group: job
-        role: teardown
+        is_teardown: true
         upstream: [job.create_cluster, job.prepare]
       - task_id: report
     order_edges:
@@ -539,10 +540,10 @@ dags:
       - task_id: extract
       - task_id: create_cluster
         group: job
-        role: setup
+        is_setup: true
       - task_id: delete_cluster
         group: job
-        role: teardown
+        is_teardown: true
         upstream: [job.create_cluster]
       - task_id: report
     order_edges:
@@ -559,7 +560,7 @@ dags:
         group: outer.inner
       - task_id: cleanup
         group: outer.inner
-        role: teardown
+        is_teardown: true
         upstream: [outer.inner.work]
       - task_id: finish
         group: outer
@@ -574,12 +575,12 @@ dags:
     requires: [setup_teardown, trigger_dag_run]
     tasks:
       - task_id: start_upstream
-        role: setup
+        is_setup: true
         trigger_dag_run:
           trigger_dag_id: conformance_minimal
       - task_id: work
       - task_id: stop_upstream
-        role: teardown
+        is_teardown: true
         trigger_dag_run:
           trigger_dag_id: conformance_once
         spec:

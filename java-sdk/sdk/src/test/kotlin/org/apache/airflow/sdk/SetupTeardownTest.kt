@@ -246,19 +246,62 @@ internal class SetupTeardownTest {
   }
 
   @Test
-  @DisplayName("Should find no leaf in a group whose only tasks are a setup and its teardown")
-  fun shouldLeaveGroupFromSetupWhenAlone() {
+  @DisplayName("Should reject an edge out of a group of only a setup and its teardown with nothing upstream")
+  fun shouldRejectEdgeOutOfGroupOfOnlySetupAndTeardown() {
     val dag = DagDef("d")
     val job = dag.taskGroup("job")
     val create = job.setup<Unit>("create", NoopTask::class.java)
     job.teardown<Unit>("delete", NoopTask::class.java).after(create)
-    val report = dag.task<Unit>("report", NoopTask::class.java)
-    job.before(report)
+    job.before(dag.task<Unit>("report", NoopTask::class.java))
 
     // Python does not go through the path from a setup to its teardown, so no task of the group is a leaf.
-    // With nothing upstream of the group, Python then makes report depend on itself and raises a cycle
-    // error; Java, as for an empty group, draws no edge. That fallback predates setup and teardown.
-    assertEquals(emptySet<String>(), expansion(dag).upstreamsOf(report.def))
+    // With nothing upstream of the group, Python then makes report depend on itself and raises a cycle error.
+    val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
+
+    assertEquals(
+      "The edge from task group 'job' to task 'report' leaves from no task: the group holds only setups and " +
+        "teardowns, and no task is upstream of it. Add a task to the group that is not a setup or a teardown, " +
+        "or an upstream to the group, in Dag 'd'",
+      error.message,
+    )
+  }
+
+  @Test
+  @DisplayName("Should leave a group of only a setup and its teardown from the task before it")
+  fun shouldLeaveGroupOfOnlySetupAndTeardownFromTaskBeforeIt() {
+    val dag = DagDef("d")
+    val extract = dag.task<Unit>("extract", NoopTask::class.java)
+    val job = dag.taskGroup("job")
+    val create = job.setup<Unit>("create", NoopTask::class.java)
+    job.teardown<Unit>("delete", NoopTask::class.java).after(create)
+    val report = dag.task<Unit>("report", NoopTask::class.java)
+    extract.before(job)
+    job.before(report)
+
+    assertEquals(setOf("extract"), expansion(dag).upstreamsOf(report.def))
+  }
+
+  @Test
+  @DisplayName("Should reject a setup or a teardown in a loop body")
+  fun shouldRejectSetupOrTeardownInLoopBody() {
+    for ((kind, add) in listOf<Pair<String, (LoopRef) -> Unit>>(
+      "setup" to { loop -> loop.setup<Unit>("create", NoopTask::class.java) },
+      "teardown" to { loop -> loop.teardown<Unit>("delete", NoopTask::class.java) },
+      "setup" to { loop -> loop.taskGroup("inner").setup<Unit>("create", NoopTask::class.java) },
+    )) {
+      val dag = DagDef("d")
+      val loop = dag.loop("refine", 3)
+      add(loop)
+      loop.task<Unit>("step", NoopTask::class.java)
+
+      val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
+
+      assertTrue(
+        error.message!!.startsWith("The body of loop 'refine' of Dag 'd' holds $kind task 'refine."),
+        error.message,
+      )
+      assertTrue(error.message!!.endsWith("; a loop body cannot hold a setup or teardown task"), error.message)
+    }
   }
 
   @Test
@@ -355,7 +398,7 @@ internal class SetupTeardownTest {
     val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
 
     assertEquals(
-      "Setup tasks must be followed with trigger rule ALL_SUCCESS, but task 'work' after setup 'create' " +
+      "Setup tasks must be followed with trigger rule 'all_success', but task 'work' after setup 'create' " +
         "has trigger rule 'all_done', in Dag 'd'",
       error.message,
     )
@@ -400,7 +443,7 @@ internal class SetupTeardownTest {
     val error = assertThrows(IllegalArgumentException::class.java) { serializeDag(dag, "", ".") }
     val parsed = parseDags(bundle, DagFileParseRequest())
 
-    assertTrue(error.message!!.startsWith("Setup tasks must be followed with trigger rule ALL_SUCCESS"))
+    assertTrue(error.message!!.startsWith("Setup tasks must be followed with trigger rule 'all_success'"))
     assertTrue(parsed.containsKey("import_errors"))
   }
 }

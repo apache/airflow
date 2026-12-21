@@ -225,10 +225,14 @@ private fun buildDag(case: JsonNode): DagDef {
     val localId = task.path("task_id").asText()
     val branch = task.path("branch")
     val trigger = task.path("trigger_dag_run")
-    val role = task.path("role").takeIf { !it.isMissingNode }?.asText()
-    // As serialize_python.py does: a role stands on a plain or a trigger task, and is one of the two.
-    require(role == null || branch.isMissingNode) { "task '$localId': role cannot be combined with branch" }
-    require(role in listOf(null, "setup", "teardown")) { "task '$localId': role '$role' is not setup or teardown" }
+    val flag = { key: String -> task.path(key).let { !it.isMissingNode && strictBoolean(key, it) } }
+    val isSetup = flag("is_setup")
+    val isTeardown = flag("is_teardown")
+    // As serialize_python.py does: a setup or a teardown is a plain or a trigger task, and not both.
+    require(!(isSetup && isTeardown)) { "task '$localId': is_setup and is_teardown cannot both be set" }
+    require(!(isSetup || isTeardown) || branch.isMissingNode) {
+      "task '$localId': a setup or a teardown cannot be combined with branch"
+    }
     val definition =
       when {
         branch.isMissingNode -> {
@@ -244,16 +248,16 @@ private fun buildDag(case: JsonNode): DagDef {
       when {
         !trigger.isMissingNode ->
           triggerDagRun(trigger).let {
-            val group = groups[groupId]
-            when (role) {
-              "setup" -> group?.setup(localId, it) ?: dag.setup(localId, it)
-              "teardown" -> group?.teardown(localId, it) ?: dag.teardown(localId, it)
+            val group = if (groupId.isEmpty()) null else groups.getValue(groupId)
+            when {
+              isSetup -> group?.setup(localId, it) ?: dag.setup(localId, it)
+              isTeardown -> group?.teardown(localId, it) ?: dag.teardown(localId, it)
               else -> group?.task(localId, it) ?: dag.task(localId, it)
             }
           }
-        role == "setup" ->
+        isSetup ->
           if (groupId.isEmpty()) dag.setup<Any?>(localId, definition) else groups.getValue(groupId).setup<Any?>(localId, definition)
-        role == "teardown" ->
+        isTeardown ->
           if (groupId.isEmpty()) dag.teardown<Any?>(localId, definition) else groups.getValue(groupId).teardown<Any?>(localId, definition)
         groupId.isEmpty() -> dag.task<Any?>(localId, definition)
         else -> groups.getValue(groupId).task<Any?>(localId, definition)
