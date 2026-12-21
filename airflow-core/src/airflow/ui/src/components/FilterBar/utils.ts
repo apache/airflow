@@ -19,7 +19,7 @@
 import type { DateRangeValue, FilterConfig, FilterValue } from "./types";
 
 export const isValidDateValue = (date?: string | null): boolean =>
-  date !== null && date !== undefined && String(date).trim() !== "";
+  date !== null && date !== undefined && date.trim() !== "";
 
 export const isValidFilterValue = (type: string, value: FilterValue): boolean => {
   if (value === null || value === undefined || value === "") {
@@ -63,7 +63,7 @@ export const getDefaultFilterValue = (config: FilterConfig): FilterValue => {
 };
 
 export const parseFilterDate = (date?: string | null) =>
-  date !== null && date !== undefined && String(date).trim() !== "" ? date : undefined;
+  date !== null && date !== undefined && date.trim() !== "" ? date : undefined;
 
 export const isEmptyFilterValue = (value: FilterValue): boolean => {
   if (value === null || value === undefined) {

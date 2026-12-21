@@ -2906,6 +2906,7 @@ REQUEST_TEST_CASES = [
                     "uri": "s3://bucket/a",
                     "group": "asset",
                     "extra": None,
+                    "description": None,
                     "type": "AssetResult",
                 }
             ],

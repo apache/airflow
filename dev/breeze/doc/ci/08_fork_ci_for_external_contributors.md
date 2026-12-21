@@ -404,7 +404,10 @@ the gate job of the waiting run uses. When the reason is gated (`external`, `pil
 source code, dependency files, full tests) do not apply, because none of those jobs run. A pilot's
 pull request created before they joined counts as gated from the join instant: its waiting runs
 created after it are approved this way, while earlier ones, whose gate ran project CI, are left to a
-maintainer. One rule applies instead:
+maintainer. Once a maintainer approves the pull request's head commit in a review, its waiting
+runs are approved whatever it changes, CI-defining files included, unless another maintainer's
+request for changes stands (see [CI workflows](05_workflows.md#approval-of-pull-request-runs)).
+Otherwise one rule applies:
 
 - The waiting runs of the head commit are approved when the pull request's merge commit changes no
   file that the reconciler counts as CI-defining: `.github/`, `dev/breeze/src/`,

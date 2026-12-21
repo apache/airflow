@@ -52,6 +52,8 @@ from task_sdk.execution_time.schema._mock_version_bundle import (
     _SupervisorResponse,
 )
 
+from airflow.dag_processing.bundles.base import BundleParseContext
+from airflow.dag_processing.processor import DagFileParseRequest
 from airflow.sdk import TaskInstanceState
 from airflow.sdk.api.datamodels._generated import (
     BundleInfo,
@@ -65,6 +67,7 @@ from airflow.sdk.api.datamodels._generated import (
 )
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
+    AssetResult,
     DeferTask,
     ErrorResponse,
     GetXCom,
@@ -91,6 +94,22 @@ class _MockBody(BaseModel):
     ti_id: str
     queue_capacity: int | None = None
     sentry_trace_id: str | None = None
+
+
+@pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+def test_parser_bundle_settings_follow_supervisor_version(version):
+    message = DagFileParseRequest(
+        file="dag.py",
+        bundle_path="/bundles/payments",
+        bundle_name="payments",
+        bundle_config=BundleParseContext(team_name="payments"),
+    )
+    result = get_schema_version_migrator().downgrade(message, version).model_dump()
+    assert result["bundle_name"] == "payments"
+    if version != "2027-02-28":
+        assert "bundle_config" not in result
+    else:
+        assert result["bundle_config"] == {"importers": None, "team_name": "payments"}
 
 
 @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30"])
@@ -710,6 +729,23 @@ class TestRealBundleRetryReason:
         body = {"type": "TaskState", "state": "failed", "end_date": None, "rendered_map_index": None}
         out = real_migrator.upgrade(body, TaskState, "2026-06-16")
         assert out["retry_reason"] is None
+
+
+class TestRealBundleAssetDescription:
+    """A runtime on a version before ``AddDescriptionToAssetResult`` gets an asset without a description."""
+
+    @pytest.mark.parametrize(
+        ("version", "expected"),
+        [("2026-12-01", {}), ("2027-02-28", {"description": "One row per order"})],
+    )
+    def test_description_follows_supervisor_version(self, version, expected):
+        msg = AssetResult(
+            name="orders", uri="s3://bucket/orders", group="asset", description="One row per order"
+        )
+
+        out = get_schema_version_migrator().downgrade(msg, version).model_dump()
+
+        assert {k: v for k, v in out.items() if k == "description"} == expected
 
 
 class TestRealBundleXComBackendError:
