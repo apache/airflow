@@ -371,7 +371,7 @@ export interface LoopRef extends Node {
    * order the whole loop through the {@link LoopRef} instead.
    *
    * @throws when `task` is not a task of this loop, or when the returned reference is used with
-   * `before()`, `after()`, `Label.of(...).on()`, `whenTrue()` or `case()`.
+   * `before()`, `after()`, `Label.of(...).on()`, `whenTrue()`, `whenFalse()` or `case()`.
    */
   all<TReturn>(task: TaskRef<TReturn>): TaskRef<XComSequence<TReturn>>;
   before(...downstream: readonly Node[]): LoopRef;
