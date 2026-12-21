@@ -1003,7 +1003,7 @@ class _SharedStreamGroup:
                 continue
             await self._subscriber_capacity_changed.wait()
 
-    async def _run_ack_timeout_loop(self) -> None
+    async def _run_ack_timeout_loop(self) -> None:
         """
         Background task: force-fail subscribers whose resolution is overdue.
 
