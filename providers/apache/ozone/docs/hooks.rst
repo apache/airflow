@@ -98,7 +98,6 @@ Typical API areas:
 * snapshot management;
 * bucket link creation;
 * bucket replication configuration;
-* tenant management;
 * SCM container reports.
 
 When to use hooks directly

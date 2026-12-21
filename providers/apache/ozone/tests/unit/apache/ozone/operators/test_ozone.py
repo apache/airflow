@@ -131,7 +131,7 @@ class TestOzoneAdminOperators:
         ),
         (
             OzonePathExistsOperator(task_id="path_exists", path="ofs://vol1/b1/dir"),
-            "path_exists",
+            "exists",
             ("ofs://vol1/b1/dir",),
             {"timeout": 300},
             True,
@@ -176,7 +176,7 @@ def test_fs_operators_delegate_to_hook(
 
     assert mock_ozone_fs_hook.call_args.kwargs["ozone_conn_id"] == OzoneFsHook.default_conn_name
     getattr(hook, hook_method).assert_called_once_with(*expected_args, **expected_kwargs)
-    if hook_method in {"list_keys", "path_exists"}:
+    if hook_method in {"list_keys", "exists"}:
         assert result == hook_return
     else:
         assert result is None

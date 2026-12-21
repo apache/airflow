@@ -24,7 +24,7 @@ This DAG demonstrates fundamental native Ozone operations:
 - Creates directories and uploads files via Ozone Filesystem (ofs://)
 - Uses a sensor to wait for a file to appear
 
-The same DAG works for plain, SSL, Kerberos, and SSL+Kerberos modes.
+The same DAG works for plain and Kerberos modes.
 The active mode is defined by the selected Airflow connection and its
 ``Connection Extra``. Runtime values can be overridden from the Trigger UI or
 via ``dag_run.conf``; legacy ``OZONE_EXAMPLE_*`` environment variables are kept

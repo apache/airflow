@@ -51,8 +51,7 @@ OZONE_CONNECTION_UI_FIELD_BEHAVIOUR: JsonDict = {
         "host": "ozone-om",
         "port": "9862",
         "extra": (
-            '{"ozone_security_enabled": "true", '
-            '"hadoop_security_authentication": "kerberos", "kerberos_principal": "user@REALM", '
+            '{"hadoop_security_authentication": "kerberos", "kerberos_principal": "user@REALM", '
             '"kerberos_keytab": "/opt/airflow/keytabs/user.keytab", '
             '"krb5_conf": "/opt/airflow/kerberos-config/krb5.conf", '
             '"ozone_conf_dir": "/opt/airflow/ozone-conf"}'
@@ -79,15 +78,7 @@ class OzoneConnSnapshot:
     """Strict typed snapshot of all supported Ozone/HDFS connection parameters."""
 
     # Connection extra keys.
-    OZONE_SECURITY_ENABLED_KEY = "ozone_security_enabled"
     HDFS_SSL_ENABLED_KEY = "hdfs_ssl_enabled"
-    OZONE_OM_HTTPS_PORT_KEY = "ozone_om_https_port"
-    OZONE_SSL_KEYSTORE_LOCATION_KEY = "ozone_ssl_keystore_location"
-    OZONE_SSL_KEYSTORE_PASSWORD_KEY = "ozone_ssl_keystore_password"
-    OZONE_SSL_KEYSTORE_TYPE_KEY = "ozone_ssl_keystore_type"
-    OZONE_SSL_TRUSTSTORE_LOCATION_KEY = "ozone_ssl_truststore_location"
-    OZONE_SSL_TRUSTSTORE_PASSWORD_KEY = "ozone_ssl_truststore_password"
-    OZONE_SSL_TRUSTSTORE_TYPE_KEY = "ozone_ssl_truststore_type"
     DFS_ENCRYPT_DATA_TRANSFER_KEY = "dfs_encrypt_data_transfer"
     HDFS_SSL_KEYSTORE_LOCATION_KEY = "hdfs_ssl_keystore_location"
     HDFS_SSL_KEYSTORE_PASSWORD_KEY = "hdfs_ssl_keystore_password"
@@ -126,15 +117,7 @@ class OzoneConnSnapshot:
     )
     host: str
     port: int
-    ozone_security_enabled: bool = False
     hdfs_ssl_enabled: bool = False
-    ozone_om_https_port: str | None = None
-    ozone_ssl_keystore_location: str | None = None
-    ozone_ssl_keystore_password: str | None = None
-    ozone_ssl_keystore_type: str | None = None
-    ozone_ssl_truststore_location: str | None = None
-    ozone_ssl_truststore_password: str | None = None
-    ozone_ssl_truststore_type: str | None = None
     dfs_encrypt_data_transfer: str | None = None
     hdfs_ssl_keystore_location: str | None = None
     hdfs_ssl_keystore_password: str | None = None
@@ -161,11 +144,6 @@ class OzoneConnSnapshot:
     # Raw connection extra is exposed for DAG-level custom extensions when
     # developers need to read additional non-provider keys directly.
     raw_extra: JsonDict = field(default_factory=dict)
-
-    @property
-    def ssl_enabled(self) -> bool:
-        """Return True when Ozone CLI should run with TLS enabled."""
-        return self.ozone_security_enabled
 
     @property
     def kerberos_enabled(self) -> bool:
@@ -197,29 +175,10 @@ class OzoneConnSnapshot:
         return cls(
             host=str(raw_host).strip() if raw_host else "",
             port=int(raw_port) if raw_port not in (None, "") else 0,
-            ozone_security_enabled=normalize_flag_bool(
-                extra.get(cls.OZONE_SECURITY_ENABLED_KEY),
-                default=False,
-            ),
             hdfs_ssl_enabled=normalize_flag_bool(
                 extra.get(cls.HDFS_SSL_ENABLED_KEY),
                 default=False,
             ),
-            ozone_om_https_port=normalize_optional_str(extra.get(cls.OZONE_OM_HTTPS_PORT_KEY)),
-            ozone_ssl_keystore_location=normalize_optional_str(
-                extra.get(cls.OZONE_SSL_KEYSTORE_LOCATION_KEY)
-            ),
-            ozone_ssl_keystore_password=normalize_optional_str(
-                extra.get(cls.OZONE_SSL_KEYSTORE_PASSWORD_KEY)
-            ),
-            ozone_ssl_keystore_type=normalize_optional_str(extra.get(cls.OZONE_SSL_KEYSTORE_TYPE_KEY)),
-            ozone_ssl_truststore_location=normalize_optional_str(
-                extra.get(cls.OZONE_SSL_TRUSTSTORE_LOCATION_KEY)
-            ),
-            ozone_ssl_truststore_password=normalize_optional_str(
-                extra.get(cls.OZONE_SSL_TRUSTSTORE_PASSWORD_KEY)
-            ),
-            ozone_ssl_truststore_type=normalize_optional_str(extra.get(cls.OZONE_SSL_TRUSTSTORE_TYPE_KEY)),
             dfs_encrypt_data_transfer=normalize_optional_str(extra.get(cls.DFS_ENCRYPT_DATA_TRANSFER_KEY)),
             hdfs_ssl_keystore_location=normalize_optional_str(extra.get(cls.HDFS_SSL_KEYSTORE_LOCATION_KEY)),
             hdfs_ssl_keystore_password=normalize_optional_str(extra.get(cls.HDFS_SSL_KEYSTORE_PASSWORD_KEY)),

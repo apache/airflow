@@ -43,7 +43,7 @@ Behavior notes
 
 * ``path`` is templated, so Jinja expressions can be used in DAGs.
 * ``cli_timeout`` is the timeout in seconds for a single Ozone CLI existence
-  check. It is passed to ``OzoneFsHook.key_exists(...)``.
+  check. It is passed to ``OzoneFsHook.exists(...)``.
 * ``timeout`` is the ``BaseSensorOperator`` wait, from the first poke until the
   sensor fails. It is separate from ``cli_timeout`` and from
   ``execution_timeout``.

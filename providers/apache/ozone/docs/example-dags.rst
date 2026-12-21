@@ -40,12 +40,11 @@ Main examples:
 * ``example_ozone_usage.py``
 * ``example_ozone_copy_from_hdfs.py``
 * ``example_ozone_data_lifecycle.py``
-* ``example_ozone_multi_tenant_management.py``
 
 What each example DAG does
 --------------------------
 
-``example_ozone_usage.py`` (plain / SSL / Kerberos / SSL+Kerberos):
+``example_ozone_usage.py`` (plain / Kerberos):
 
 * Creates a volume and bucket with admin operators.
 * Creates an ``ofs://`` directory path in Ozone FS.
@@ -74,14 +73,6 @@ What each example DAG does
 * Moves processed files into date-partitioned archive path.
 * Creates a snapshot backup and then cleans original landing files.
 * Demonstrates full lifecycle automation: discover -> process -> archive -> backup -> cleanup.
-
-``example_ozone_multi_tenant_management.py`` (provisioning):
-
-* Creates a dedicated project volume.
-* Sets volume quota.
-* Creates standard landing/processed buckets with bucket quotas.
-* Creates standard ``data`` directories in each bucket.
-* Useful for platform teams that provision isolated tenant/project storage.
 
 How configuration is applied
 ----------------------------
@@ -144,9 +135,7 @@ To switch mode for this single usage DAG, point
 ``OZONE_EXAMPLE_USAGE_ADMIN_CONN_ID`` to a connection configured for:
 
 * plain Ozone;
-* Ozone + SSL;
-* Ozone + Kerberos;
-* Ozone + SSL + Kerberos.
+* Ozone + Kerberos.
 
 For Kerberos mode, required connection-extra keys include
 ``hadoop_security_authentication=kerberos``, ``kerberos_principal``,
@@ -247,40 +236,6 @@ Example trigger config:
     "archive_volume": "archive",
     "archive_bucket": "processed",
     "snapshot_prefix": "snap"
-  }
-
-Multi-tenant management (``example_ozone_multi_tenant_management.py``):
-
-Environment defaults:
-
-* ``OZONE_EXAMPLE_MULTI_TENANT_CONN_ID``
-* ``OZONE_EXAMPLE_MULTI_TENANT_PROJECT_VOLUME``
-* ``OZONE_EXAMPLE_MULTI_TENANT_PROJECT_QUOTA``
-* ``OZONE_EXAMPLE_MULTI_TENANT_LANDING_BUCKET``
-* ``OZONE_EXAMPLE_MULTI_TENANT_PROCESSED_BUCKET``
-* ``OZONE_EXAMPLE_MULTI_TENANT_BUCKET_QUOTA``
-
-Trigger/UI params:
-
-* ``multi_tenant_conn_id``
-* ``project_volume``
-* ``project_quota``
-* ``landing_bucket``
-* ``processed_bucket``
-* ``bucket_quota``
-
-Example trigger config:
-
-.. code-block:: json
-
-  {
-    "om_host": "adho",
-    "multi_tenant_conn_id": "ozone_admin_default",
-    "project_volume": "project-alpha",
-    "project_quota": "10GB",
-    "landing_bucket": "landing",
-    "processed_bucket": "processed",
-    "bucket_quota": "1GB"
   }
 
 DAG developer notes

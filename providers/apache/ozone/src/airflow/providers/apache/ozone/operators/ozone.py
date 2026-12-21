@@ -421,7 +421,7 @@ class OzonePathExistsOperator(BaseOperator):
             ozone_conn_id=self.ozone_conn_id,
             retry_attempts=self.retry_attempts,
         )
-        return hook.path_exists(self.path, timeout=self.timeout)
+        return hook.exists(self.path, timeout=self.timeout)
 
 
 class OzoneListOperator(BaseOperator):

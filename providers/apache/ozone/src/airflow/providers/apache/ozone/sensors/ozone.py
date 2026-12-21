@@ -63,7 +63,7 @@ class OzoneKeySensor(BaseSensorOperator):
             retry_attempts=self.retry_attempts,
         )
         try:
-            if hook.key_exists(self.path, timeout=self.cli_timeout):
+            if hook.exists(self.path, timeout=self.cli_timeout):
                 self.log.info("Key found in Ozone: %s", self.path)
                 return True
             return False

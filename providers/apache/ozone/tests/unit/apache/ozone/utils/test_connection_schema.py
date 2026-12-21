@@ -78,7 +78,6 @@ def test_from_connection_parses_security_contract_and_runtime_overrides() -> Non
             "om",
             9862,
             {
-                "ozone_security_enabled": "true",
                 "hdfs_ssl_enabled": "1",
                 "hadoop_security_authentication": "kerberos",
                 "kerberos_principal": "user@REALM",
@@ -100,7 +99,6 @@ def test_from_connection_parses_security_contract_and_runtime_overrides() -> Non
         conn_id="ozone_default",
         require_host_port=True,
     )
-    assert snapshot.ozone_security_enabled is True
     assert snapshot.hdfs_ssl_enabled is True
     assert snapshot.hadoop_security_authentication == "kerberos"
     assert snapshot.kerberos_principal == "user@REALM"

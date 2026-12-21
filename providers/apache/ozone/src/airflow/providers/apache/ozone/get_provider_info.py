@@ -78,7 +78,7 @@ def get_provider_info():
                     "placeholders": {
                         "host": "ozone-om",
                         "port": "9862",
-                        "extra": '{"ozone_security_enabled": "true", "hadoop_security_authentication": "kerberos", "kerberos_principal": "user@REALM", "kerberos_keytab": "/opt/airflow/keytabs/user.keytab", "krb5_conf": "/opt/airflow/kerberos-config/krb5.conf", "ozone_conf_dir": "/opt/airflow/ozone-conf"}',
+                        "extra": '{"hadoop_security_authentication": "kerberos", "kerberos_principal": "user@REALM", "kerberos_keytab": "/opt/airflow/keytabs/user.keytab", "krb5_conf": "/opt/airflow/kerberos-config/krb5.conf", "ozone_conf_dir": "/opt/airflow/ozone-conf"}',
                     },
                 },
             }

@@ -78,8 +78,7 @@ connection-types:
         host: ozone-om
         port: "9862"
         extra: >-
-          {"ozone_security_enabled": "true",
-          "hadoop_security_authentication": "kerberos",
+          {"hadoop_security_authentication": "kerberos",
           "kerberos_principal": "user@REALM",
           "kerberos_keytab": "/opt/airflow/keytabs/user.keytab",
           "krb5_conf": "/opt/airflow/kerberos-config/krb5.conf",

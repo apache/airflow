@@ -134,14 +134,6 @@ class TestOzoneCliHookConnectionSnapshot:
         conn.host = "om-host"
         conn.port = 9862
         conn.extra_dejson = {
-            "ozone_security_enabled": "true",
-            "ozone_om_https_port": "9879",
-            "ozone_ssl_keystore_location": "/etc/ozone.ks",
-            "ozone_ssl_keystore_password": "keystore-password",
-            "ozone_ssl_keystore_type": "JKS",
-            "ozone_ssl_truststore_location": "/etc/ozone.ts",
-            "ozone_ssl_truststore_password": "truststore-password",
-            "ozone_ssl_truststore_type": "JKS",
             "hadoop_security_authentication": "kerberos",
             "kerberos_principal": "airflow@EXAMPLE.COM",
             "kerberos_keytab": "/tmp/airflow.keytab",
@@ -203,7 +195,6 @@ class TestOzoneCliHookConnectionSnapshot:
         ("extra", "expected_mode"),
         [
             ({}, "plain"),
-            ({"ozone_security_enabled": "true"}, "ssl"),
             (
                 {
                     "hadoop_security_authentication": "kerberos",
@@ -213,17 +204,6 @@ class TestOzoneCliHookConnectionSnapshot:
                     "ozone_conf_dir": "/opt/airflow/ozone-conf",
                 },
                 "kerberos",
-            ),
-            (
-                {
-                    "ozone_security_enabled": "true",
-                    "hadoop_security_authentication": "kerberos",
-                    "kerberos_principal": "airflow@EXAMPLE.COM",
-                    "kerberos_keytab": "/tmp/airflow.keytab",
-                    "krb5_conf": "/etc/krb5.conf",
-                    "ozone_conf_dir": "/opt/airflow/ozone-conf",
-                },
-                "ssl+kerberos",
             ),
         ],
     )
@@ -355,79 +335,6 @@ class TestOzoneAdminHook:
         assert isinstance(containers, list)
         assert result["total"] == 1
         assert len(containers) == 1
-
-    @pytest.mark.parametrize(
-        ("method_name", "method_args", "command", "output"),
-        [
-            (
-                "get_tenant_user_secret",
-                ("access-1",),
-                ["ozone", "tenant", "user", "get-secret", "access-1"],
-                "export AWS_ACCESS_KEY_ID='access-1'\nexport AWS_SECRET_ACCESS_KEY='secret-value'\n",
-            ),
-            (
-                "get_tenant_user_secret",
-                ("access-1",),
-                ["ozone", "tenant", "user", "get-secret", "access-1"],
-                "export AWS_ACCESS_KEY_ID='access-1'\r\nexport AWS_SECRET_ACCESS_KEY='secret-value'\r\n",
-            ),
-            (
-                "tenant_assign_user",
-                ("user-1", "tenant-1"),
-                ["ozone", "tenant", "user", "assign", "user-1", "--tenant=tenant-1"],
-                "export AWS_ACCESS_KEY_ID='access-1'\nexport AWS_SECRET_ACCESS_KEY='secret-value'\n",
-            ),
-        ],
-    )
-    @patch("airflow.providers.apache.ozone.hooks.ozone.mask_secret", autospec=True)
-    def test_tenant_secret_value_is_masked(
-        self,
-        mock_mask_secret: MagicMock,
-        method_name: str,
-        method_args: tuple[str, ...],
-        command: list[str],
-        output: str,
-        admin_extra_hook: OzoneAdminExtraHook,
-    ):
-        with patch.object(admin_extra_hook, "run_cli", autospec=True, return_value=output) as mock_run_cli:
-            assert getattr(admin_extra_hook, method_name)(*method_args) == output
-        mock_run_cli.assert_called_once_with(command, timeout=300, log_output=False)
-        mock_mask_secret.assert_called_once_with("secret-value")
-
-    @pytest.mark.parametrize(
-        ("method_name", "method_args"),
-        [
-            ("get_tenant_user_secret", ("access-1",)),
-            ("tenant_assign_user", ("user-1", "tenant-1")),
-        ],
-    )
-    @patch("airflow.providers.apache.ozone.hooks.ozone.mask_secret", autospec=True)
-    def test_tenant_secret_output_without_export_masks_whole_stdout(
-        self,
-        mock_mask_secret: MagicMock,
-        method_name: str,
-        method_args: tuple[str, ...],
-        admin_extra_hook: OzoneAdminExtraHook,
-    ):
-        output = "no secret here"
-        with patch.object(admin_extra_hook, "run_cli", autospec=True, return_value=output):
-            assert getattr(admin_extra_hook, method_name)(*method_args) == output
-        mock_mask_secret.assert_called_once_with(output)
-
-    @patch("airflow.providers.apache.ozone.hooks.ozone.mask_secret", autospec=True)
-    def test_set_tenant_user_secret_is_masked(
-        self, mock_mask_secret: MagicMock, admin_extra_hook: OzoneAdminExtraHook
-    ):
-        def _run_cli(*args: object, **kwargs: object) -> str:
-            mock_mask_secret.assert_called_once_with("secret-value")
-            return "ok"
-
-        with patch.object(admin_extra_hook, "run_cli", autospec=True, side_effect=_run_cli) as mock_run_cli:
-            admin_extra_hook.set_tenant_user_secret("access-1", "secret-value")
-        mock_run_cli.assert_called_once_with(
-            ["ozone", "tenant", "user", "set-secret", "access-1", "--secret", "secret-value"],
-            timeout=300,
-        )
 
 
 class TestOzoneFsHook:

@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import os
-import re
 import shlex
 import subprocess
 from enum import Enum
@@ -49,19 +48,11 @@ from airflow.providers.apache.ozone.utils.helpers import (
     URIHelper,
 )
 from airflow.providers.apache.ozone.utils.security import KerberosConfig
-from airflow.providers.apache.ozone.version_compat import BaseHook, mask_secret, redact
+from airflow.providers.apache.ozone.version_compat import BaseHook, redact
 
 RETRY_ATTEMPTS = 3
 FAST_TIMEOUT_SECONDS = 5 * 60
 SLOW_TIMEOUT_SECONDS = 60 * 60
-_TENANT_SECRET_EXPORT = re.compile(r"^export AWS_SECRET_ACCESS_KEY='(.*)'\r?$", re.MULTILINE)
-
-
-def _mask_exported_tenant_secret(output: str) -> str:
-    """Mask the secret value Ozone prints, then return the original command output."""
-    match = _TENANT_SECRET_EXPORT.search(output)
-    mask_secret(match.group(1) if match else output)
-    return output
 
 
 class ExistingTargetPolicy(str, Enum):
@@ -203,16 +194,7 @@ class OzoneCliHook(BaseHook):
 
     def runtime_mode_label(self) -> str:
         """Return connection runtime mode label for operator/hook logs."""
-        ssl_enabled = self.connection_snapshot.ssl_enabled
-        kerberos_enabled = self.connection_snapshot.kerberos_enabled
-
-        if ssl_enabled and kerberos_enabled:
-            return "ssl+kerberos"
-        if ssl_enabled:
-            return "ssl"
-        if kerberos_enabled:
-            return "kerberos"
-        return "plain"
+        return "kerberos" if self.connection_snapshot.kerberos_enabled else "plain"
 
     @overload
     def run_cli(
@@ -347,10 +329,6 @@ class OzoneFsHook(OzoneCliHook):
                 raise OzoneProviderError(f"Ozone key already exists: {path}")
         self.run_cli(self._fs_cmd("-touchz", path), timeout=timeout)
 
-    def key_exists(self, path: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> bool:
-        """Return True when a key exists in Ozone FS."""
-        return self.exists(path, timeout=timeout)
-
     def list_keys(self, path: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> list[str]:
         """List keys for a plain path or wildcard pattern."""
         if URIHelper.contains_wildcards(path):
@@ -359,10 +337,6 @@ class OzoneFsHook(OzoneCliHook):
                 return self.list_paths(path, timeout=timeout)
             return matched
         return self.list_paths(path, timeout=timeout)
-
-    def glob(self, path: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> list[str]:
-        """Return wildcard matches for a key or path pattern."""
-        return self.list_keys(path, timeout=timeout)
 
     def get_key_info(self, path: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> JsonDict:
         """Return full metadata for a key using ozone sh key info."""
@@ -502,10 +476,6 @@ class OzoneFsHook(OzoneCliHook):
             returncode=result.returncode,
             retryable=OzoneCliErrors.is_retryable_failure(result.returncode, error_text),
         )
-
-    def path_exists(self, path: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> bool:
-        """Return True when a path exists in Ozone FS."""
-        return self.exists(path, timeout=timeout)
 
     def list_paths(self, path: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> list[str]:
         """List file system paths under the provided Ozone URI."""
@@ -1010,88 +980,6 @@ class OzoneAdminHook(OzoneCliHook):
             "used_namespace": info.get("usedNamespace"),
         }
 
-    def set_volume_quota(
-        self,
-        volume_name: str,
-        *,
-        space_quota: str | None = None,
-        namespace_quota: str | int | None = None,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> None:
-        """Set one or both quota types for a volume."""
-        self.set_quota(
-            volume=volume_name,
-            space_quota=space_quota,
-            namespace_quota=namespace_quota,
-            timeout=timeout,
-        )
-
-    def set_bucket_quota(
-        self,
-        volume_name: str,
-        bucket_name: str,
-        *,
-        space_quota: str | None = None,
-        namespace_quota: str | int | None = None,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> None:
-        """Set one or both quota types for a bucket."""
-        self.set_quota(
-            volume=volume_name,
-            bucket=bucket_name,
-            space_quota=space_quota,
-            namespace_quota=namespace_quota,
-            timeout=timeout,
-        )
-
-    def clear_volume_quota(
-        self,
-        volume_name: str,
-        *,
-        clear_space_quota: bool = True,
-        clear_namespace_quota: bool = False,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> None:
-        """Clear one or both quota types for a volume."""
-        self.clear_quota(
-            volume=volume_name,
-            clear_space_quota=clear_space_quota,
-            clear_namespace_quota=clear_namespace_quota,
-            timeout=timeout,
-        )
-
-    def clear_bucket_quota(
-        self,
-        volume_name: str,
-        bucket_name: str,
-        *,
-        clear_space_quota: bool = True,
-        clear_namespace_quota: bool = False,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> None:
-        """Clear one or both quota types for a bucket."""
-        self.clear_quota(
-            volume=volume_name,
-            bucket=bucket_name,
-            clear_space_quota=clear_space_quota,
-            clear_namespace_quota=clear_namespace_quota,
-            timeout=timeout,
-        )
-
-    def get_volume_quota(self, volume_name: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> JsonDict:
-        """Return quota and usage fields for a volume."""
-        return self.get_quota(volume=volume_name, timeout=timeout)
-
-    def get_bucket_quota(
-        self,
-        volume_name: str,
-        bucket_name: str,
-        *,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> JsonDict:
-        """Return quota and usage fields for a bucket."""
-        return self.get_quota(volume=volume_name, bucket=bucket_name, timeout=timeout)
-
     # ==============================
     # Shared admin helpers
     # ==============================
@@ -1324,7 +1212,7 @@ class OzoneAdminHook(OzoneCliHook):
 
 
 class OzoneAdminExtraHook(OzoneAdminHook):
-    """Interact with advanced admin features: snapshots, tenants and cluster reports."""
+    """Interact with advanced admin features: snapshots and cluster reports."""
 
     hook_name = "Ozone Admin Extra"
 
@@ -1485,188 +1373,6 @@ class OzoneAdminExtraHook(OzoneAdminHook):
         )
 
     # ==============================
-    # Tenant operations
-    # ==============================
-    def create_tenant(
-        self,
-        tenant_name: str,
-        *,
-        timeout: int = SLOW_TIMEOUT_SECONDS,
-    ) -> JsonDict:
-        """Create a new tenant and return verbose JSON metadata."""
-        parsed = self.run_cli(
-            self._tenant_cmd("--verbose", "create", tenant_name),
-            timeout=timeout,
-            return_json_result=True,
-        )
-        if not isinstance(parsed, dict):
-            raise OzoneProviderError(
-                f"Unexpected JSON payload from tenant create {tenant_name}: expected dict, got {type(parsed).__name__}."
-            )
-        return parsed
-
-    def list_tenants(self, *, timeout: int = FAST_TIMEOUT_SECONDS) -> list[JsonDict]:
-        """List all tenants in JSON form."""
-        parsed = self.run_cli(
-            self._tenant_cmd("list", "--json"),
-            timeout=timeout,
-            return_json_result=True,
-        )
-        if not isinstance(parsed, list):
-            raise OzoneProviderError(
-                f"Unexpected JSON payload from tenant list: expected list, got {type(parsed).__name__}."
-            )
-        return cast("list[JsonDict]", parsed)
-
-    def delete_tenant(
-        self,
-        tenant_name: str,
-        *,
-        timeout: int = SLOW_TIMEOUT_SECONDS,
-    ) -> JsonDict:
-        """Delete an empty tenant and return verbose JSON metadata."""
-        parsed = self.run_cli(
-            self._tenant_cmd("--verbose", "delete", tenant_name),
-            timeout=timeout,
-            return_json_result=True,
-        )
-        if not isinstance(parsed, dict):
-            raise OzoneProviderError(
-                f"Unexpected JSON payload from tenant delete {tenant_name}: expected dict, got {type(parsed).__name__}."
-            )
-        return parsed
-
-    def tenant_assign_user(
-        self,
-        user_name: str,
-        tenant_name: str,
-        *,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> str:
-        """Assign a user to a tenant and let Ozone generate access credentials."""
-        output = self.run_cli(
-            self._tenant_cmd("user", "assign", user_name, f"--tenant={tenant_name}"),
-            timeout=timeout,
-            log_output=False,
-        )
-        return _mask_exported_tenant_secret(output)
-
-    def tenant_revoke_user(
-        self,
-        access_id: str,
-        *,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> str:
-        """Revoke tenant access for an access ID."""
-        return self.run_cli(self._tenant_cmd("user", "revoke", access_id), timeout=timeout)
-
-    def tenant_assign_admin(
-        self,
-        access_id: str,
-        tenant_name: str,
-        *,
-        delegated: bool = False,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> JsonDict:
-        """Promote a tenant access ID to tenant admin and return verbose JSON metadata."""
-        cmd = self._tenant_cmd("--verbose", "user", "assignadmin", access_id)
-        if delegated:
-            cmd.append("--delegated")
-        cmd.append(f"--tenant={tenant_name}")
-        parsed = self.run_cli(
-            cmd,
-            timeout=timeout,
-            return_json_result=True,
-        )
-        if not isinstance(parsed, dict):
-            raise OzoneProviderError(
-                f"Unexpected JSON payload from tenant assignadmin {access_id}: expected dict, got {type(parsed).__name__}."
-            )
-        return parsed
-
-    def tenant_revoke_admin(
-        self,
-        access_id: str,
-        *,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> JsonDict:
-        """Revoke tenant admin privileges and return verbose JSON metadata."""
-        parsed = self.run_cli(
-            self._tenant_cmd("--verbose", "user", "revokeadmin", access_id),
-            timeout=timeout,
-            return_json_result=True,
-        )
-        if not isinstance(parsed, dict):
-            raise OzoneProviderError(
-                f"Unexpected JSON payload from tenant revokeadmin {access_id}: expected dict, got {type(parsed).__name__}."
-            )
-        return parsed
-
-    def list_tenant_users(
-        self,
-        tenant_name: str,
-        *,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> list[JsonDict]:
-        """List users assigned to a tenant in JSON form."""
-        parsed = self.run_cli(
-            self._tenant_cmd("user", "list", "--json", tenant_name),
-            timeout=timeout,
-            return_json_result=True,
-        )
-        if not isinstance(parsed, list):
-            raise OzoneProviderError(
-                f"Unexpected JSON payload from tenant user list {tenant_name}: expected list, got {type(parsed).__name__}."
-            )
-        return cast("list[JsonDict]", parsed)
-
-    def get_tenant_user_info(
-        self,
-        user_name: str,
-        *,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> JsonDict:
-        """Return all tenant assignments for a user in JSON form."""
-        parsed = self.run_cli(
-            self._tenant_cmd("user", "info", "--json", user_name),
-            timeout=timeout,
-            return_json_result=True,
-        )
-        if not isinstance(parsed, dict):
-            raise OzoneProviderError(
-                f"Unexpected JSON payload from tenant user info {user_name}: expected dict, got {type(parsed).__name__}."
-            )
-        return parsed
-
-    def get_tenant_user_secret(
-        self,
-        access_id: str,
-        *,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> str:
-        """Return the current secret for a tenant access ID without generating a new one."""
-        output = self.run_cli(
-            self._tenant_cmd("user", "get-secret", access_id),
-            timeout=timeout,
-            log_output=False,
-        )
-        return _mask_exported_tenant_secret(output)
-
-    def set_tenant_user_secret(
-        self,
-        access_id: str,
-        secret_key: str,
-        *,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-    ) -> str:
-        """Set the secret key for a tenant access ID."""
-        mask_secret(secret_key)
-        return self.run_cli(
-            self._tenant_cmd("user", "set-secret", access_id, "--secret", secret_key),
-            timeout=timeout,
-        )
-
-    # ==============================
     # Cluster report operations
     # ==============================
     def get_container_report(self, *, timeout: int = SLOW_TIMEOUT_SECONDS) -> JsonDict | list[JsonDict]:
@@ -1686,10 +1392,6 @@ class OzoneAdminExtraHook(OzoneAdminHook):
     # ==============================
     # Shared extra helpers
     # ==============================
-    def _tenant_cmd(self, *args: str) -> list[str]:
-        """Build an ozone tenant command."""
-        return ["ozone", "tenant", *args]
-
     def _snapshot_cmd(self, action: str, *args: str) -> list[str]:
         """Build an ozone sh snapshot command."""
         return ["ozone", "sh", "snapshot", action, *args]

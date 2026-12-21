@@ -137,19 +137,16 @@ class TestApplySslEnvVars:
         with pytest.raises(ValueError, match="scope must be 'hdfs'"):
             SSLConfig.from_snapshot(snapshot, scope="ozone")
 
-    def test_scope_hdfs_does_not_include_ozone_ssl_env(self):
+    def test_scope_hdfs_enables_hdfs_ssl(self):
         snapshot = OzoneConnSnapshot(
             host="om",
             port=9862,
-            ozone_security_enabled=True,
-            ozone_om_https_port="9879",
             hdfs_ssl_enabled=True,
             hdfs_ssl_keystore_location="/etc/hdfs.ks",
         )
         config = SSLConfig.from_snapshot(snapshot, scope="hdfs")
         env = config.as_env()
         assert env["HDFS_SSL_ENABLED"] == "true"
-        assert "OZONE_SECURITY_ENABLED" not in env
 
     @pytest.mark.parametrize(
         ("field_name", "env_key"),
