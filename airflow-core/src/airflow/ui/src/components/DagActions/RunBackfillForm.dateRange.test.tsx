@@ -43,7 +43,6 @@ const rangeError = "Start Date must be before the End Date";
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string) => ({ "backfill.errorStartDateBeforeEndDate": rangeError })[key] ?? key,
   }),
 }));

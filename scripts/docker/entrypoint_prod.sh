@@ -89,8 +89,10 @@ function run_nc() {
     local host="${1}"
     local port="${2}"
     local ip
-    ip=$(python -c "import socket; print(socket.gethostbyname('${host}'))")
-    nc -zvvn "${ip}" "${port}"
+    for ip in $(python -c 'import socket, sys; print("\n".join(dict.fromkeys(a[4][0] for a in socket.getaddrinfo(sys.argv[1], None, type=socket.SOCK_STREAM))))' "${host}"); do
+        nc -zvvn "${ip}" "${port}" && return 0
+    done
+    return 1
 }
 
 
@@ -160,7 +162,9 @@ function create_www_user() {
         exit 1
     fi
 
-    if airflow config get-value core auth_manager | grep -q "FabAuthManager"; then
+    # Not grep -q: at DEBUG level the command still logs to stdout after the match, and with pipefail
+    # its broken pipe would fail the check.
+    if airflow config get-value core auth_manager | grep "FabAuthManager" >/dev/null; then
         airflow users create \
            --username "${_AIRFLOW_WWW_USER_USERNAME="admin"}" \
            --firstname "${_AIRFLOW_WWW_USER_FIRSTNAME="Airflow"}" \

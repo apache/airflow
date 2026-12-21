@@ -35,6 +35,63 @@
 Changelog
 ---------
 
+1.23.0
+......
+
+.. note::
+
+    ``TriggerDagRunOperator`` supports durable execution and ``durable`` defaults to ``True``. A retry
+    now reconnects to the Dag run the previous try triggered instead of triggering a new one. Pass
+    ``durable=False`` to keep the old behaviour. Reconnecting needs Airflow 3.3 or later. On Airflow 3.3
+    and 3.4 most clears keep the stored run id. A cleared task then reconnects to that run. With the
+    default ``wait_for_completion=False`` it returns without triggering, even when that run failed.
+
+Features
+~~~~~~~~
+
+* ``Reconnect TriggerDagRunOperator to its Dag run on retry (#79097)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fail ExternalTaskSensor on any failed task of a task group on Airflow 3 (#78951)``
+* ``Fix ExternalTaskSensor with external_task_ids on mapped tasks (#78040)``
+
+Misc
+~~~~
+
+* ``Declare the 'deprecated' dependency the provider imports directly (#78925)``
+
+Doc-only
+~~~~~~~~
+
+* ``Add an HITL example where a reviewer is asked conditionally (#79131)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix op_kwargs lost when PythonOperator runs with an empty context (#77145)``
+
+1.22.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Variable deprecation warning from cached PythonVirtualenvOperator tasks (#76911)``
+
+Misc
+~~~~
+
+* ``Import 'determine_kwargs' from the common compat package in 'PythonSensor' to avoid a deprecated import (#77178)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 1.22.0
 ......
 
@@ -47,19 +104,25 @@ Changelog
 Features
 ~~~~~~~~
 
+* ``Restore clearing 'ExternalTaskMarker' targets in other Dags on Airflow 3.5+ (#75874)``
 * ``Add AssetEventSensor to standard provider (#70225)``
 * ``Allow asking for human input from inside a Python task on Airflow 3.4+ (#75358)``
 
 Bug Fixes
 ~~~~~~~~~
 
+* ``Fix ExternalTaskSensor link pointing to the wrong external Dag run (#74528)``
 * ``Render only the returned value in TaskFlow decorators that template it (#76244)``
 * ``Propagate OpenLineage parent and root job types to triggered Dags (#75303)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
-   * ``[main] Upgrade important CI environment (#76278)``
+   * ``Fix TimeSensor test failing when host time zone is ahead of UTC (#76901)``
+   * ``Prepare amazon provider RC2 for 2026-11-10 (#76789)``
+   * ``Revert "Remove deprecated TimeDeltaSensorAsync (#76131)" (#76732)``
    * ``Remove deprecated TimeDeltaSensorAsync (#76131)``
+   * ``Prepare providers release 2026-11-03 (#76490)``
+   * ``[main] Upgrade important CI environment (#76278)``
 
 1.21.0
 ......

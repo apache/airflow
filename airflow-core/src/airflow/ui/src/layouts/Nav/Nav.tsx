@@ -18,7 +18,7 @@
  */
 import { Box, Flex, Text, VStack, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
-import { FiDatabase, FiGrid, FiClock } from "react-icons/fi";
+import { FiDatabase, FiClock, FiLayout } from "react-icons/fi";
 import { Link } from "react-router-dom";
 
 import {
@@ -176,7 +176,7 @@ export const Nav = () => {
         </Box>
         <NavButton
           data-testid="nav-dashboard-link"
-          icon={FiGrid}
+          icon={FiLayout}
           title={translate("nav.dashboard")}
           to="/home"
         />
@@ -211,10 +211,11 @@ export const Nav = () => {
         <UserSettingsButton externalViews={userItems} />
         {hasCustomLogo ? (
           <Text asChild color="fg.muted" fontSize="2xs" lineHeight="1" pb={2} textAlign="center">
-            {/* eslint-disable-next-line i18next/no-literal-string -- Trademark must not be translated */}
+            {/* eslint-disable i18next/no-literal-string -- Trademark must not be translated */}
             <a href="https://airflow.apache.org/" rel="noopener noreferrer" target="_blank">
               Apache Airflow®
             </a>
+            {/* eslint-enable i18next/no-literal-string */}
           </Text>
         ) : undefined}
       </Flex>

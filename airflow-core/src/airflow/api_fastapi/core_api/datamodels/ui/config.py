@@ -35,6 +35,7 @@ class ConfigResponse(BaseModel):
     require_confirmation_dag_change: bool
     default_keep_task_state: bool
     default_wrap: bool
+    default_match_anywhere: bool
     test_connection: str
     dashboard_alert: list[UIAlert]
     show_external_log_redirect: bool

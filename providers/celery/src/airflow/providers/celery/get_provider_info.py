@@ -133,7 +133,7 @@ def get_provider_info():
                         "default": "redis://redis:6379/0",
                     },
                     "result_backend": {
-                        "description": "The Celery result_backend. When a job finishes, it needs to update the\nmetadata of the job. Therefore it will post a message on a message bus,\nor insert it into a database (depending of the backend)\nThis status is used by the scheduler to update the state of the task\nThe use of a database is highly recommended\nWhen not specified, sql_alchemy_conn with a db+ scheme prefix will be used\nhttps://docs.celeryq.dev/en/latest/userguide/configuration.html#task-result-backend-settings\nThe psycopg2 driver in the example below works on every supported Airflow version.\nSet db+postgresql+psycopg:// only on Airflow 3.2.0 and later - earlier releases do not\nguarantee SQLAlchemy 2.0, which is where the psycopg (v3) dialect lives\n",
+                        "description": "The Celery result_backend. When a job finishes, it needs to update the\nmetadata of the job. Therefore it will post a message on a message bus,\nor insert it into a database (depending of the backend)\nThis status is used by the scheduler to update the state of the task\nThe use of a database is highly recommended\nWhen not specified, sql_alchemy_conn with a db+ scheme prefix will be used\nhttps://docs.celeryq.dev/en/latest/userguide/configuration.html#task-result-backend-settings\nThe psycopg2 driver in the example below works on every supported Airflow version.\nSet db+postgresql+psycopg:// only on Airflow 3.2.0 and later - earlier releases do not\nguarantee SQLAlchemy 2.0, which is where the psycopg (v3) dialect lives.\nA driverless db+postgresql:// URL, set here or derived from sql_alchemy_conn, uses psycopg (v3)\nwhen psycopg and SQLAlchemy 2.0+ are installed and psycopg2 otherwise; name the driver to choose one\n",
                         "version_added": None,
                         "type": "string",
                         "sensitive": True,
@@ -224,6 +224,13 @@ def get_provider_info():
                         "type": "string",
                         "example": None,
                         "default": "",
+                    },
+                    "ssl_check_hostname": {
+                        "description": "Whether to check that the certificate presented by a RabbitMQ (AMQP) or Redis broker was\nissued for the host in ``broker_url`` when SSL_ACTIVE is True. Set to False only if the\nbroker certificate does not contain the host name (or IP address) used to connect to it.\nFor RabbitMQ, the check is not done when the broker points to ``localhost``,\n``127.0.0.1`` or ``::1``, when ``broker_url``, ``broker_read_url`` or\n``broker_write_url`` lists several brokers, or when ``broker_read_url`` or\n``broker_write_url`` points to a different host. For Redis, ``ssl_*`` query parameters\nin the broker URL replace this option and the other SSL options; set\n``ssl_check_hostname`` in the URL then. For Redis Sentinel (``sentinel://``), the\ncertificate is checked against the master address that Sentinel reports.\n",
+                        "version_added": "4.1.0",
+                        "type": "boolean",
+                        "example": None,
+                        "default": "True",
                     },
                     "pool": {
                         "description": "Celery Pool implementation.\nChoices include: ``prefork`` (default), ``eventlet``, ``gevent`` or ``solo``.\nSee:\nhttps://docs.celeryq.dev/en/latest/userguide/workers.html#concurrency\nhttps://docs.celeryq.dev/en/latest/userguide/concurrency/eventlet.html\n",

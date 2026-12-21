@@ -26,6 +26,35 @@
 Changelog
 ---------
 
+6.3.3
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep streaming Beam pipeline logs after the Dataflow job id is detected (#73828)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
+6.3.2
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix an issue with getting dataflow_job_id for Dataflow Runner when logging is disabled in Pipeline (#72809)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+
 6.3.1
 .....
 

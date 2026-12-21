@@ -23,6 +23,7 @@ export const handlers: Array<HttpHandler> = [
     HttpResponse.json({
       auto_refresh_interval: 3,
       default_keep_task_state: false,
+      default_match_anywhere: false,
       default_wrap: false,
       enable_swagger_ui: true,
       hide_paused_dags_by_default: false,

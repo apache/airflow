@@ -321,6 +321,23 @@ describe("DataTable", () => {
     expect(screen.getByText(/noitemsFound/iu)).toBeInTheDocument();
   });
 
+  it("explains prefix search under the empty message when a search matches by prefix", () => {
+    render(
+      <DataTable
+        columns={columns}
+        data={[]}
+        modelName="task"
+        noRowsMessage="nothing here"
+        prefixSearch
+        total={0}
+      />,
+      { wrapper: ChakraWrapper },
+    );
+
+    expect(screen.getByText("nothing here")).toBeInTheDocument();
+    expect(screen.getByTestId("prefix-search-hint")).toBeInTheDocument();
+  });
+
   it("keeps column headers and spans all columns for the empty message in table display", () => {
     render(
       <DataTable columns={wideColumns} data={[]} modelName="task" noRowsMessage="nothing here" total={0} />,

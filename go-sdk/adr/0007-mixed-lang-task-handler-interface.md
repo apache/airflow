@@ -50,7 +50,7 @@ Registration is inverted today. An author declares a struct with no state, asser
 `bundlev1server.Serve` — three concepts and an empty type before a single task is declared.
 
 The term naming should be refined to reduce the new terminologies across user interface.
-The `Registry` should be `Bundle` and the `AddDag` is mis-used for registering the TaskHandler.
+The `Registry` should be `Bundle` and the `AddDag` is misused for registering the TaskHandler.
 
 The shipped signature (#70209) injects `sdk.TIRunContext`, `*slog.Logger`, and `sdk.Client` by type.
 Calling them still needs the `context.Context` passed in by hand, which is awkward from a Go author's perspective.

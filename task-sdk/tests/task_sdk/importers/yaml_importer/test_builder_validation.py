@@ -27,7 +27,7 @@ from airflow.sdk.definitions.task_handlers.declaration import TaskHandlerParam, 
 from airflow.sdk.importers.base import FilesystemDagDefinition
 from airflow.sdk.importers.yaml_importer.importer import YamlDagImporter
 
-HEAD_SCHEMA = "https://airflow.apache.org/schemas/dag/2026-10-30.json"
+HEAD_SCHEMA = "https://airflow.apache.org/schemas/dag/2027-02-28.json"
 
 
 pytestmark = pytest.mark.usefixtures("clean_task_handlers")
@@ -52,6 +52,18 @@ def _patch_declaration(monkeypatch, declaration):
     coordinator = SimpleNamespace(parse_task_handler=lambda dag_id, task_id, bundle: declaration)
     manager = SimpleNamespace(for_queue=lambda queue: coordinator)
     monkeypatch.setattr("airflow.sdk.execution_time.coordinator.get_coordinator_manager", lambda: manager)
+
+
+def test_mapped_run_placeholders_are_checked_as_arguments(mock_bundle, monkeypatch):
+    _patch_declaration(
+        monkeypatch,
+        TaskHandlerDeclaration(
+            [TaskHandlerParam(name="region", required=True), TaskHandlerParam(name="row", required=True)]
+        ),
+    )
+    result = _build(mock_bundle, "- {id: t, run: {region: eu, row: {$: expand}, $expand: [{row: 1}]}}")
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").is_mapped
 
 
 def test_no_declaration_available_skips_and_builds(mock_bundle):

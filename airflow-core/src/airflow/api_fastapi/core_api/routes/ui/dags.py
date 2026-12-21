@@ -23,7 +23,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Query, status
 from sqlalchemy import and_, false, func, literal, select, union_all
-from sqlalchemy.orm import defaultload
+from sqlalchemy.orm import aliased, defaultload
 
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
 from airflow.api_fastapi.common.asset_expression import redact_asset_expression
@@ -84,10 +84,12 @@ from airflow.api_fastapi.core_api.security import (
     ReadableDagsFilterDep,
     requires_access_dag,
 )
+from airflow.api_fastapi.core_api.services.public.import_errors import get_readable_import_error_files
 from airflow.api_fastapi.core_api.services.public.task_coordinates import TaskCoordinateView
 from airflow.configuration import conf
 from airflow.models import DagModel, DagRun
 from airflow.models.dag_favorite import DagFavorite
+from airflow.models.errors import ParseImportError
 from airflow.models.hitl import HITLDetail, awaiting_response_clause
 from airflow.models.renderedtifields import load_legacy_rendered_fields
 from airflow.models.task_coordinates import TaskCoordinateResolver
@@ -378,6 +380,12 @@ def get_dag_timetable_types(
     )
 
 
+def _get_folder(relative_path: str) -> str:
+    """Return the folder of a bundle-relative path, ``""`` for files at the bundle root."""
+    parent = str(PurePosixPath(relative_path).parent)
+    return "" if parent == "." else parent
+
+
 @dags_router.get(
     "/folders",
     dependencies=[Depends(requires_access_dag(method="GET"))],
@@ -386,32 +394,47 @@ def get_dag_timetable_types(
 def get_dag_folders(
     readable_dags_filter: ReadableDagsFilterDep,
     session: SessionDep,
+    user: GetUserDep,
 ) -> DagFolderCollectionResponse:
     """
-    Get the distinct folders the readable Dags live in, scoped to their bundle.
+    Get the distinct folders the readable Dags and import errors live in, scoped to their bundle.
 
     A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
     bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
     path can exist in several bundles, so every folder is paired with its bundle
-    name to keep them apart. Dags located directly at the bundle root have no folder
-    and are not represented here. The result powers the folder navigation tree in
-    the UI, which reconstructs the hierarchy by splitting each path on ``/`` and
-    groups it under its bundle when more than one bundle is present.
+    name to keep them apart. Dags located directly at the bundle root are
+    represented by an empty ``folder`` string so root-only bundles appear
+    alongside multi-folder bundles and bundle roots stay distinguishable. The
+    result powers the folder navigation tree in the UI, which reconstructs the
+    hierarchy by splitting each path on ``/`` and groups it under its bundle
+    when more than one bundle is present.
 
     Stale Dags are left out to match the Dag list, which hides them by default: keeping
     them would surface folders (or whole bundles, once they stop being parsed) that
     select down to an empty list.
+
+    Folders of import errors the caller may read through ``GET /importErrors`` are included
+    too, so a folder whose files all fail to parse can still be selected to see its errors.
     """
     query = readable_dags_filter.to_orm(
         select(DagModel.bundle_name, DagModel.relative_fileloc)
         .where(DagModel.relative_fileloc.is_not(None), DagModel.is_stale == false())
         .distinct()
     )
-    folders: set[tuple[str, str]] = set()
-    for bundle_name, relative_fileloc in session.execute(query):
-        parent = PurePosixPath(relative_fileloc).parent
-        if str(parent) != ".":
-            folders.add((bundle_name, str(parent)))
+    folders = {
+        (bundle_name, _get_folder(relative_fileloc))
+        for bundle_name, relative_fileloc in session.execute(query)
+    }
+
+    error_files_by_bundle: dict[str, set[str]] = {}
+    for bundle_name, filename in session.execute(
+        select(ParseImportError.bundle_name, ParseImportError.filename).distinct()
+    ):
+        if bundle_name is not None and filename is not None:
+            error_files_by_bundle.setdefault(bundle_name, set()).add(filename)
+    for bundle_name, filenames in error_files_by_bundle.items():
+        for filename in get_readable_import_error_files(bundle_name, filenames, user=user, session=session):
+            folders.add((bundle_name, _get_folder(filename)))
 
     sorted_folders = sorted(folders)
     return DagFolderCollectionResponse(
@@ -441,21 +464,27 @@ def get_latest_run_info(dag_id: str, session: SessionDep) -> DAGRunLightResponse
             "`~` was supplied as dag_id, but querying multiple dags is not supported.",
         )
 
-    latest_run_info_select = (
-        select(
-            DagRun.id,
-            DagRun.dag_id,
-            DagRun.run_id,
-            DagRun.end_date,
-            DagRun.logical_date,
-            DagRun.run_after,
-            DagRun.start_date,
-            DagRun.state,
-        )
-        .where(DagRun.dag_id == dag_id)
-        .order_by(DagRun.run_after.desc())
+    # Correlated through the Dag row rather than filtered on the literal dag_id: with a literal,
+    # Postgres can pick idx_dag_run_run_after for a Dag with many runs and, if those runs are
+    # old, scan most of dag_run instead of using idx_dag_run_dag_id_run_after.
+    latest_run = aliased(DagRun)
+    latest_run_id = (
+        select(latest_run.id)
+        .where(latest_run.dag_id == DagModel.dag_id)
+        .order_by(latest_run.run_after.desc())
         .limit(1)
+        .scalar_subquery()
     )
+    latest_run_info_select = select(
+        DagRun.id,
+        DagRun.dag_id,
+        DagRun.run_id,
+        DagRun.end_date,
+        DagRun.logical_date,
+        DagRun.run_after,
+        DagRun.start_date,
+        DagRun.state,
+    ).where(DagRun.id == select(latest_run_id).where(DagModel.dag_id == dag_id).scalar_subquery())
     latest_run_info = session.execute(latest_run_info_select).one_or_none()
 
     return DAGRunLightResponse(**latest_run_info._mapping) if latest_run_info else None

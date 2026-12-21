@@ -20,14 +20,22 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, it, expect, vi } from "vitest";
 
-import { brokenDag, dagsListHandler, defaultDags, drainingDag } from "src/mocks/handlers/dags";
+import {
+  assetScheduledDag,
+  brokenDag,
+  dagsListHandler,
+  defaultDags,
+  drainingDag,
+} from "src/mocks/handlers/dags";
 import { server } from "src/mocks/server";
-import { AppWrapper, preloadAppRoutes } from "src/utils/AppWrapper";
+import { AppWrapper } from "src/utils/AppWrapper";
+import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
 beforeAll(() => preloadAppRoutes(["/dags"]));
 
 const mockConfig: Record<string, unknown> = {
   auto_refresh_interval: 3,
+  default_match_anywhere: false,
   default_wrap: false,
   enable_swagger_ui: true,
   hide_paused_dags_by_default: true,
@@ -63,8 +71,14 @@ describe("Paused filter with hide_paused_dags_by_default enabled", () => {
     mockConfig.multi_team = false;
   });
 
-  it("defaults to showing only active dags", async () => {
+  it("defaults to showing only active dags", async ({ task }) => {
     render(<AppWrapper initialEntries={["/dags"]} />);
+
+    // The file's first render of the whole app can take over waitFor's default second on CI.
+    await waitFor(() => expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument(), {
+      timeout: task.timeout,
+    });
+    await screen.findByTestId("paused-pill");
 
     await waitFor(() => {
       expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument();
@@ -72,9 +86,33 @@ describe("Paused filter with hide_paused_dags_by_default enabled", () => {
     });
   });
 
+  it("sends the paused default on every dags request, including the first", async () => {
+    const urls: Array<URL> = [];
+    const onRequest = ({ request }: { request: Request }) => {
+      urls.push(new URL(request.url));
+    };
+
+    server.events.on("request:start", onRequest);
+    try {
+      render(<AppWrapper initialEntries={["/dags"]} />);
+
+      await waitFor(() => expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument());
+    } finally {
+      server.events.removeListener("request:start", onRequest);
+    }
+
+    const dagsRequests = urls.filter((url) => url.pathname === "/ui/dags");
+
+    expect(dagsRequests).toHaveLength(1);
+    expect(dagsRequests.every((url) => url.searchParams.get("paused") === "false")).toBe(true);
+  });
+
   it("keeps draining dags under the default, since they are not paused yet", async () => {
     withDrainingDag();
     render(<AppWrapper initialEntries={["/dags"]} />);
+
+    await waitFor(() => expect(screen.getByText("draining_dag")).toBeInTheDocument());
+    await screen.findByTestId("paused-pill");
 
     await waitFor(() => {
       expect(screen.getByText("draining_dag")).toBeInTheDocument();
@@ -118,13 +156,16 @@ describe("Paused filter with hide_paused_dags_by_default enabled", () => {
   it("shows all dags after removing the paused filter", async () => {
     render(<AppWrapper initialEntries={["/dags"]} />);
 
+    await waitFor(() => expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument());
+    await screen.findByTestId("paused-pill");
+
     await waitFor(() => {
       expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument();
       expect(screen.queryByText("paused_dag")).not.toBeInTheDocument();
     });
 
     // There is no "All" option any more; removing the pill is how you ask for every Dag.
-    fireEvent.click(screen.getByTestId("paused-pill-remove"));
+    fireEvent.click(await screen.findByTestId("paused-pill-remove"));
 
     await waitFor(() => expect(screen.getByText("paused_dag")).toBeInTheDocument());
     expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument();
@@ -281,5 +322,58 @@ describe("Import errors filter", () => {
 
     await waitFor(() => expect(screen.getByText("broken_dag")).toBeInTheDocument());
     expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument();
+  });
+});
+
+describe("Asset-based schedule filter", () => {
+  it.each([
+    {
+      expected: ["asset_scheduled_dag"],
+      param: "true",
+      unexpected: ["tutorial_taskflow_api_success", "tutorial_taskflow_api_failed"],
+    },
+    {
+      expected: ["tutorial_taskflow_api_success", "tutorial_taskflow_api_failed"],
+      param: "false",
+      unexpected: ["asset_scheduled_dag"],
+    },
+  ])("filters dags by has_asset_schedule=$param", async ({ expected, param, unexpected }) => {
+    server.use(dagsListHandler([...defaultDags, assetScheduledDag]));
+    render(<AppWrapper initialEntries={[`/dags?has_asset_schedule=${param}`]} />);
+
+    await waitFor(() => {
+      for (const dagId of expected) {
+        expect(screen.getByText(dagId)).toBeInTheDocument();
+      }
+    });
+    for (const dagId of unexpected) {
+      expect(screen.queryByText(dagId)).not.toBeInTheDocument();
+    }
+    expect(screen.getByTestId("has_asset_schedule-pill")).toBeInTheDocument();
+  });
+
+  it.each([
+    { hidden: "tutorial_taskflow_api_failed", option: "true", shown: "asset_scheduled_dag" },
+    { hidden: "asset_scheduled_dag", option: "false", shown: "tutorial_taskflow_api_failed" },
+  ])("filters dags after picking $option from the menu", async ({ hidden, option, shown }) => {
+    server.use(dagsListHandler([...defaultDags, assetScheduledDag]));
+    render(<AppWrapper initialEntries={["/dags"]} />);
+
+    await waitFor(() => expect(screen.getByText(hidden)).toBeInTheDocument());
+
+    await addFilter("has_asset_schedule");
+    fireEvent.click(await screen.findByTestId(`has_asset_schedule-filter-${option}`));
+
+    await waitFor(() => expect(screen.queryByText(hidden)).not.toBeInTheDocument());
+    expect(screen.getByText(shown)).toBeInTheDocument();
+  });
+
+  it("shows asset, timetable and manual Dags when the filter is unset", async () => {
+    server.use(dagsListHandler([...defaultDags, assetScheduledDag]));
+    render(<AppWrapper initialEntries={["/dags"]} />);
+
+    await waitFor(() => expect(screen.getByText("asset_scheduled_dag")).toBeInTheDocument());
+    expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument();
+    expect(screen.getByText("tutorial_taskflow_api_failed")).toBeInTheDocument();
   });
 });
