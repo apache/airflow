@@ -133,6 +133,16 @@ def test_reports_all_local_execute_methods(installed, monkeypatch, capsys):
             def execute(self, context):
                 pass
 
+        class Assigned(Parent):
+            execute = Parent.execute
+
+        class Annotated(Parent):
+            execute: object = Parent.execute
+
+        class AnnotationOnly(Parent):
+            other = Parent.execute
+            execute: object
+
         class HelperOperator:
             def execute(self, context):
                 pass
@@ -154,6 +164,9 @@ def test_reports_all_local_execute_methods(installed, monkeypatch, capsys):
     assert f"{TRANSFER}/new.py:20: AnotherOverride defines its own execute." in result
     assert f"{LEGACY_FILE}:8: AddedToExisting defines its own execute." in result
     assert f"{other_provider}:4: LegacyTransfer defines its own execute." in result
+    assert "Assigned defines its own execute" in result
+    assert "Annotated defines its own execute" in result
+    assert "AnnotationOnly" not in result
     assert "Wrapper" not in result
     assert "HelperOperator" not in result
     assert "shared hook contracts" in result
@@ -271,9 +284,7 @@ def test_requires_pruning_and_rejects_restoration(installed, delete_file, monkey
     pruned = commit(installed, "Retire the transfer implementation")
     assert hook.main() == 0
 
-    write(installed, LEGACY_FILE, IMPLEMENTATION)
-    write(installed, hook.ALLOWLIST, f"{LEGACY}\n")
-    commit(installed, "Restore both the implementation and the exception")
+    run_git(installed, "revert", "--no-edit", pruned)
     write(installed, "README", "An unrelated subsequent commit")
     commit(installed, "Make the reintroduction an intermediate commit")
     for base in [None, pruned]:
@@ -283,6 +294,7 @@ def test_requires_pruning_and_rejects_restoration(installed, delete_file, monkey
         result = capsys.readouterr().out
         assert "Remove new or retired exceptions" in result
         assert "LegacyTransfer defines its own execute" in result
+        assert "For reverts or renames" in result
 
 
 def test_equal_count_replacement_and_allowlist_only_edit(installed, capsys):
@@ -339,7 +351,7 @@ def test_shallow_checkout_rejects_a_retired_entry(installed, tmp_path, monkeypat
     assert "A shallow checkout requires a trusted comparison ref" in capsys.readouterr().out
 
 
-def test_known_pre_install_commit_is_required_in_shallow_checkout(bootstrap, tmp_path, monkeypatch, capsys):
+def test_shallow_bootstrap_requires_complete_history(bootstrap, tmp_path, monkeypatch, capsys):
     run_git(bootstrap, "commit", "--allow-empty", "-qm", "Advance pre-install history")
     before_hook = run_git(bootstrap, "rev-parse", "HEAD")
     commit(bootstrap, "Install")
@@ -352,13 +364,8 @@ def test_known_pre_install_commit_is_required_in_shallow_checkout(bootstrap, tmp
     monkeypatch.setenv("PRE_COMMIT_FROM_REF", before_hook)
     assert hook.main() == 1
     assert f"No verifiable exception list at {before_hook}" in capsys.readouterr().out
-    monkeypatch.setattr(hook, "BOOTSTRAP_BASE", before_hook)
+    run_git(clone, "fetch", "--unshallow")
     assert hook.main() == 0
-    monkeypatch.delenv("PRE_COMMIT_FROM_REF")
-
-    write(clone, hook.ALLOWLIST, "# Tampered\n")
-    assert hook.main() == 1
-    assert "First installation requires the verified AIP-132 exceptions" in capsys.readouterr().out
 
 
 def test_disconnected_shallow_history_does_not_hide_complete_comparison(bootstrap, tmp_path):

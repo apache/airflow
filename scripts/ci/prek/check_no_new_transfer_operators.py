@@ -52,7 +52,6 @@ AIP = (
 )
 ISSUE = "https://github.com/apache/airflow/issues/78297"
 
-BOOTSTRAP_BASE = "5e855eda91ec99498543c36a878e29088b8337fd"
 BOOTSTRAP_DIGEST = "6d96378a96450c6a80f55767d0c0700379831c338727b09018a4f8be01a12757"
 SOURCE = re.compile(
     r"(?:providers/[^/]+(?:/[^/]+)*|airflow-core|task-sdk)/src/(airflow/(?:[^/]+/)*[^/]+)\.py"
@@ -154,10 +153,16 @@ class OperatorFinder:
                 )
                 names.pop(node.name, None)
                 for member in get_bound_nodes(node):
-                    if (
-                        isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
-                        and member.name == "execute"
-                    ):
+                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        defines_execute = member.name == "execute"
+                    elif isinstance(member, (ast.Assign, ast.AnnAssign)) and member.value is not None:
+                        targets = member.targets if isinstance(member, ast.Assign) else [member.target]
+                        defines_execute = any(
+                            isinstance(target, ast.Name) and target.id == "execute" for target in targets
+                        )
+                    else:
+                        continue
+                    if defines_execute:
                         self.methods[identity] = (f"{path}::{node.name}", member.lineno)
         self.names.update({f"{module}.{name}": target for name, target in names.items()})
 
@@ -226,9 +231,7 @@ def get_previous_allowlists(root: Path) -> Iterator[set[str]]:
     elif push_base := os.environ.get("PUSH_BASE_COMMIT"):
         base = run_git(root, "rev-parse", "--verify", f"{push_base}^{{commit}}").strip()
     elif shallow:
-        base = run_git(root, "rev-parse", "--verify", "HEAD^").strip()
-        if base != BOOTSTRAP_BASE:
-            raise ValueError("A shallow checkout requires a trusted comparison ref.")
+        raise ValueError("A shallow checkout requires a trusted comparison ref.")
     else:
         base = head
 
@@ -256,7 +259,6 @@ def get_previous_allowlists(root: Path) -> Iterator[set[str]]:
             or HOOK in paths
             or (
                 revision == base
-                and revision != BOOTSTRAP_BASE
                 and (
                     shallow
                     or run_git(
@@ -266,8 +268,6 @@ def get_previous_allowlists(root: Path) -> Iterator[set[str]]:
             )
         ):
             raise ValueError(f"No verifiable exception list at {revision}.")
-        elif shallow and revision == base:
-            return
 
 
 def check(root: Path) -> int:
@@ -284,6 +284,7 @@ def check(root: Path) -> int:
         path, _, name = entry.partition("::")
         print(f"{path}:{implementations[entry]}: {name} defines its own execute.")
     if restored:
+        print("For reverts or renames, keep the old implementation retired and inherit shared execution.")
         print(f"Remove new or retired exceptions from {ALLOWLIST}:")
         for entry in sorted(restored):
             print(f"  {entry}")

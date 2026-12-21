@@ -373,6 +373,15 @@ jobs:
           # A fork run checks out its merge with the base branch, whose first parent is the base, so
           # the pull request's own changes are checked rather than only its last commit's.
           tested="$(git rev-parse HEAD)"
+          # A shallow base without the list cannot prove this is the first installation.
+          base="${PUSH_BASE_COMMIT:-${tested}^}"
+          if ! git cat-file -e "${base}^{commit}"; then
+            base="${tested}^"
+          fi
+          if ! git cat-file -e "${base}:scripts/ci/prek/known_transfer_operators.txt" &&
+             [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
+            git fetch --unshallow --no-tags https://github.com/apache/airflow.git "$(git rev-parse "$base")"
+          fi
           if [[ -z "${PUSH_BASE_COMMIT}" ]]; then
             prek "${prek_args[@]}" --from-ref "${tested}^" --to-ref "${tested}"
           elif git cat-file -e "${PUSH_BASE_COMMIT}^{commit}"; then
