@@ -284,13 +284,14 @@ def _is_backend_failure(secrets_backend: BaseSecretsBackend, error: Exception) -
     """
     Return True when the Execution API or the metadata database failed to answer a lookup.
 
-    That says nothing about whether the secret exists. Errors from any other backend are handled as a
-    missing secret.
+    That says nothing about whether the secret exists. The Execution API backend reports a missing secret
+    by returning None, so whatever else it raises counts, including a supervisor socket that closed. Errors
+    from any other backend are handled as a missing secret.
     """
     from airflow.sdk.execution_time.secrets.execution_api import ExecutionAPISecretsBackend
 
     if isinstance(secrets_backend, ExecutionAPISecretsBackend):
-        return isinstance(error, AirflowRuntimeError)
+        return True
     if "sqlalchemy" not in sys.modules:
         return False
     try:

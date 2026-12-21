@@ -27,7 +27,7 @@ import pytest
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm.exc import StaleDataError
 
-from airflow.sdk import Connection, SecretCache
+from airflow.sdk import Connection, SecretCache, Variable
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import ConnectionResponse
 from airflow.sdk.bases.secrets_backend import BaseSecretsBackend
@@ -351,6 +351,61 @@ class TestDispatcherBackendErrors:
                 await self.lookup(kind, is_async)
             assert raised.value is error
         assert later.calls == 1
+
+    @pytest.mark.parametrize("kind", ["connection", "variable"])
+    @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("found_later", [False, True], ids=["missing-later", "found-later"])
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            pytest.param(EOFError("Request socket closed before length"), id="socket-closed"),
+            pytest.param(BrokenPipeError("supervisor is gone"), id="broken-pipe"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_supervisor_channel_failure_is_not_reported_as_missing(
+        self,
+        mock_supervisor_comms: mock.Mock,
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
+        is_async: bool,
+        found_later: bool,
+        failure: Exception,
+    ) -> None:
+        mock_supervisor_comms.send.side_effect = failure
+        mock_supervisor_comms.asend.side_effect = failure
+        value = (
+            Connection(conn_id="target", conn_type="http", host="fallback") if kind == "connection" else "v"
+        )
+        later = _AnsweringBackend(value if found_later else None)
+        self.use_backends(monkeypatch, ExecutionAPISecretsBackend(), later)
+
+        if found_later:
+            assert await self.lookup(kind, is_async) == value
+        else:
+            with pytest.raises(type(failure)) as raised:
+                await self.lookup(kind, is_async)
+            assert raised.value is failure
+        assert later.calls == 1
+
+    @staticmethod
+    async def read_variable_with_default(is_async: bool) -> object:
+        if is_async:
+            return await Variable.aget("target", default="fallback")
+        return Variable.get("target", default="fallback")
+
+    @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+    @pytest.mark.asyncio
+    async def test_variable_default_is_not_returned_when_the_supervisor_socket_closes(
+        self, mock_supervisor_comms: mock.Mock, monkeypatch: pytest.MonkeyPatch, is_async: bool
+    ) -> None:
+        failure = EOFError("Request socket closed before length")
+        mock_supervisor_comms.send.side_effect = failure
+        mock_supervisor_comms.asend.side_effect = failure
+        self.use_backends(monkeypatch, ExecutionAPISecretsBackend())
+
+        with pytest.raises(EOFError):
+            await self.read_variable_with_default(is_async)
 
     @pytest.mark.parametrize("kind", ["connection", "variable"])
     @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
