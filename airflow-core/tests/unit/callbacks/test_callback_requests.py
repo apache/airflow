@@ -194,6 +194,34 @@ class TestCallbackRequest:
         assert task_request.get_routing_info() == expected
         assert email_request.get_routing_info() == expected
 
+    @pytest.mark.parametrize("task_started", [True, False])
+    def test_routing_info_names_the_attempt_only_if_it_ran_on_a_worker(
+        self, create_task_instance, task_started
+    ):
+        """Callbacks of an attempt that never started avoid its executor settings."""
+        ti = task_instance_to_runtime(create_task_instance(), model=TIDataModel, map_index=-1)
+        requests = [
+            TaskCallbackRequest(
+                filepath="filepath",
+                ti=ti,
+                bundle_name="testing",
+                bundle_version=None,
+                task_started=task_started,
+            ),
+            EmailRequest(
+                filepath="filepath",
+                ti=ti,
+                email_type="failure",
+                context_from_server=TIRunContext.model_construct(),
+                bundle_name="testing",
+                bundle_version=None,
+                task_started=task_started,
+            ),
+        ]
+
+        expected = (ti.dag_id, ti.run_id, ti.id if task_started else None)
+        assert [request.get_routing_info() for request in requests] == [expected, expected]
+
 
 class TestDagRunContext:
     def test_dagrun_context_creation(self):

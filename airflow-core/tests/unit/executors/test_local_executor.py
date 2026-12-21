@@ -1336,6 +1336,9 @@ class TestLocalExecutorCallbackSupport:
         executor = LocalExecutor()
         assert WorkloadType.EXECUTE_CALLBACK in executor.supported_workload_types
 
+    def test_can_route_callbacks(self):
+        assert LocalExecutor().can_route_callbacks
+
     @skip_non_fork_mp_start
     @mock.patch("airflow.sdk.execution_time.callback_supervisor.supervise_callback", return_value=0)
     def test_process_callback_workload_queue_management(self, mock_supervise_callback):

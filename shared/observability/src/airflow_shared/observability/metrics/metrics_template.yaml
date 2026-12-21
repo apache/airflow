@@ -292,7 +292,9 @@ metrics:
 
   - name: "scheduler.executor_callbacks.reaped"
     description: "Number of running executor callbacks the scheduler failed because their worker did
-    not heartbeat within ``[scheduler] task_instance_heartbeat_timeout``. Metric with team_name tagging."
+    not heartbeat within ``[scheduler] task_instance_heartbeat_timeout``, or, for Dag and task callbacks
+    routed to executors, did not report a result within ``[callbacks] routed_callback_execution_timeout``
+    plus a grace period. Metric with team_name tagging."
     type: "counter"
     legacy_name: "-"
     name_variables: []
