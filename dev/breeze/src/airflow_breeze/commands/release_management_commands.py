@@ -2743,6 +2743,19 @@ def release_prod_images(
     "only by digests not by the tag because we are going to merge several images in multi-platform one.",
     required=True,
 )
+@click.option(
+    "--staged-digests-folder",
+    type=click.Path(dir_okay=True, file_okay=False, writable=True, path_type=Path),
+    envvar="STAGED_DIGESTS_FOLDER",
+    help="Stage the merged images: write their digests to this folder for publish-prod-images and leave "
+    "out the version and latest aliases, which are created when the images are published.",
+)
+@click.option(
+    "--staging-tag-suffix",
+    envvar="STAGING_TAG_SUFFIX",
+    help="Suffix of the tags the images are staged with, unique to the run (e.g. run-123-1). Required "
+    "with --staged-digests-folder.",
+)
 @option_verbose
 def merge_prod_images(
     airflow_version: str,
@@ -2751,7 +2764,12 @@ def merge_prod_images(
     python: str | None,
     skip_latest: bool,
     metadata_folder: Path,
+    staged_digests_folder: Path | None,
+    staging_tag_suffix: str | None,
 ):
+    if staged_digests_folder and not staging_tag_suffix:
+        console_print("[error]--staged-digests-folder needs --staging-tag-suffix.[/]")
+        sys.exit(1)
     perform_environment_checks()
     check_remote_ghcr_io_commands()
     check_docker_buildx_plugin()
@@ -2766,9 +2784,14 @@ def merge_prod_images(
         metadata_files = list(
             metadata_folder.rglob(f"metadata-{airflow_version}-{image_prefix}linux*-{python}.json")
         )
-        image_name = f"{dockerhub_repo}:{image_prefix}{airflow_version}-python{python}"
-        import json
-
+        tag = f"{image_prefix}{airflow_version}-python{python}"
+        # A staged image gets a tag only this run writes, so the digest read back from it is this run's
+        # image. Runs for the same version could otherwise move a shared tag between merge and read.
+        image_name = (
+            f"{dockerhub_repo}:{tag}-{staging_tag_suffix}"
+            if staged_digests_folder
+            else f"{dockerhub_repo}:{tag}"
+        )
         metadata_array = [json.loads(file.read_text()) for file in metadata_files]
         digests_to_merge = [
             dockerhub_repo + "@" + metadata_content["containerimage.digest"]
@@ -2788,6 +2811,113 @@ def merge_prod_images(
             image_name,
         ]
         run_command(imagetool_command)
+        if staged_digests_folder:
+            write_staged_digest(staged_digests_folder, tag, image_name)
+    if staged_digests_folder:
+        return
+    alias_images(
+        airflow_version,
+        dockerhub_repo,
+        python_versions,
+        image_prefix=image_prefix,
+        skip_latest=skip_latest,
+    )
+
+
+def get_staged_digest_file(staged_digests_folder: Path, tag: str) -> Path:
+    return staged_digests_folder / f"staged-{tag}.json"
+
+
+def write_staged_digest(staged_digests_folder: Path, tag: str, image_name: str) -> None:
+    """Record the digest the image of ``tag`` was staged as, under the run-unique ``image_name``."""
+    if get_dry_run():
+        digest = "sha256:dry-run"
+    else:
+        digest = run_command(
+            ["regctl", "image", "digest", image_name], capture_output=True, text=True
+        ).stdout.strip()
+    staged_digests_folder.mkdir(parents=True, exist_ok=True)
+    digest_file = get_staged_digest_file(staged_digests_folder, tag)
+    digest_file.write_text(json.dumps({"tag": tag, "digest": digest}))
+    console_print(f"[info]Staged {image_name} as {digest} in {digest_file}[/]")
+
+
+def read_staged_digest(staged_digests_folder: Path, tag: str) -> str:
+    # The digests of each Python version are downloaded as an artifact of their own, into a subfolder.
+    digest_files = list(staged_digests_folder.rglob(get_staged_digest_file(Path(), tag).name))
+    if len(digest_files) != 1:
+        console_print(
+            f"[error]Expected one staged digest file for {tag} in {staged_digests_folder}, "
+            f"found {len(digest_files)}: {digest_files}[/]"
+        )
+        sys.exit(1)
+    digest = json.loads(digest_files[0].read_text())["digest"]
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and not get_dry_run():
+        console_print(f"[error]The staged digest of {tag} in {digest_files[0]} is not valid: {digest}[/]")
+        sys.exit(1)
+    return digest
+
+
+@release_management_group.command(
+    name="publish-prod-images",
+    help="Publish staged production images to DockerHub, with their aliases (needs DockerHub permissions).",
+)
+@click.option("--airflow-version", required=True, help="Airflow version to release (2.3.0, 2.3.0rc1 etc.)")
+@option_dry_run
+@click.option(
+    "--dockerhub-repo",
+    default=APACHE_AIRFLOW_GITHUB_REPOSITORY,
+    show_default=True,
+    envvar="DOCKERHUB_REPO",
+    help="DockerHub repository for the images",
+)
+@click.option(
+    "--staging-repo",
+    required=True,
+    envvar="STAGING_REPO",
+    help="Repository the images were staged in by merge-prod-images (e.g. ghcr.io/apache/airflow/release-staging)",
+)
+@option_python_no_default
+@click.option(
+    "--skip-latest",
+    is_flag=True,
+    envvar="SKIP_LATEST",
+    help="Whether to skip publishing the latest images (so that 'latest' images are not updated). "
+    "This should only be used if you release image for previous branches. Automatically set when "
+    "rc/alpha/beta images are built.",
+)
+@click.option(
+    "--slim-images",
+    is_flag=True,
+    envvar="SLIM_IMAGES",
+    help="Whether to publish slim images instead of the regular ones.",
+)
+@click.option(
+    "--staged-digests-folder",
+    type=click.Path(exists=True, dir_okay=True, file_okay=False, path_type=Path),
+    envvar="STAGED_DIGESTS_FOLDER",
+    required=True,
+    help="Folder with the digests merge-prod-images staged the images as.",
+)
+@option_verbose
+def publish_prod_images(
+    airflow_version: str,
+    dockerhub_repo: str,
+    staging_repo: str,
+    slim_images: bool,
+    python: str | None,
+    skip_latest: bool,
+    staged_digests_folder: Path,
+):
+    perform_environment_checks()
+    check_regctl_installed()
+    skip_latest = check_skip_latest(airflow_version, skip_latest)
+    python_versions = CURRENT_PYTHON_MAJOR_MINOR_VERSIONS if python is None else [python]
+    image_prefix = "slim-" if slim_images else ""
+    for python in python_versions:
+        tag = f"{image_prefix}{airflow_version}-python{python}"
+        digest = read_staged_digest(staged_digests_folder, tag)
+        alias_image(f"{staging_repo}@{digest}", f"{dockerhub_repo}:{tag}")
     alias_images(
         airflow_version,
         dockerhub_repo,
@@ -4137,6 +4267,16 @@ FILES_TO_COPY_TO_CLIENT_REPO = [
     "test_python_client.py",
     "version.txt",
 ]
+KEEP_EXPLICIT_NONE_FIELDS = (
+    "for _field_name, _field in type(self).model_fields.items():\n"
+    "    _alias = _field.alias or _field_name\n"
+    "    if (\n"
+    "        _field_name in self.model_fields_set\n"
+    "        and _alias not in _dict\n"
+    "        and getattr(self, _field_name) is None\n"
+    "    ):\n"
+    "        _dict[_alias] = None"
+)
 
 
 def _get_python_client_version(version_suffix=None):
@@ -4201,6 +4341,38 @@ def _generate_python_client_sources(python_client_version: str) -> None:
     for file in sorted(PYTHON_CLIENT_TMP_DIR.glob("*")):
         console_print(f"[info]  {file.name}[/]")
     console_print()
+
+
+def _insert_after_model_dump(source: str, statements: str) -> str:
+    injected = ast.parse(statements).body
+
+    class ToDictPatch(ast.NodeTransformer):
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
+            if node.name != "to_dict":
+                return node
+            for idx, stmt in enumerate(node.body):
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and isinstance(stmt.targets[0], ast.Name)
+                    and stmt.targets[0].id == "_dict"
+                    and isinstance(stmt.value, ast.Call)
+                    and isinstance(stmt.value.func, ast.Attribute)
+                    and stmt.value.func.attr == "model_dump"
+                ):
+                    node.body[idx + 1 : idx + 1] = injected
+                    break
+            return node
+
+    tree = ast.parse(source)
+    ToDictPatch().visit(tree)
+    ast.fix_missing_locations(tree)
+    return ast.unparse(tree)
+
+
+def _patch_generated_model(model_file: str, statements: str) -> None:
+    model_path = PYTHON_CLIENT_TMP_DIR / "airflow_client" / "client" / "models" / model_file
+    source = model_path.read_text(encoding="utf-8")
+    model_path.write_text(_insert_after_model_dump(source, statements), encoding="utf-8")
 
 
 def _copy_selected_sources_from_tmp_directory_to_clients_python():
@@ -4424,37 +4596,10 @@ def prepare_python_client(
         ``_ensure_default_python_for_reproducible_client`` at the start of the command, so the
         ``ast.unparse`` re-emit below is reproducible.
         """
-        TRIGGER_MODEL_PATH = PYTHON_CLIENT_TMP_DIR / Path(
-            "airflow_client/client/models/trigger_dag_run_post_body.py"
+        _patch_generated_model(
+            "trigger_dag_run_post_body.py",
+            'if "logical_date" not in _dict:\n    _dict["logical_date"] = None',
         )
-
-        class LogicalDateDictPatch(ast.NodeTransformer):
-            def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
-                if node.name != "to_dict":
-                    return node
-
-                # Inject this:
-                injected = ast.parse('if "logical_date" not in _dict:\n    _dict["logical_date"] = None').body
-
-                for idx, stmt in enumerate(node.body):
-                    if (
-                        isinstance(stmt, ast.Assign)
-                        and isinstance(stmt.targets[0], ast.Name)
-                        and stmt.targets[0].id == "_dict"
-                        and isinstance(stmt.value, ast.Call)
-                        and isinstance(stmt.value.func, ast.Attribute)
-                        and stmt.value.func.attr == "model_dump"
-                    ):
-                        node.body.insert(idx + 1, *injected)
-                        break
-
-                return node
-
-        source = TRIGGER_MODEL_PATH.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        LogicalDateDictPatch().visit(tree)
-        ast.fix_missing_locations(tree)
-        TRIGGER_MODEL_PATH.write_text(ast.unparse(tree), encoding="utf-8")
 
     _generate_python_client_sources(python_client_version=_get_python_client_version())
 
@@ -4463,6 +4608,11 @@ def prepare_python_client(
         patch_trigger_dag_run_post_body()
     except Exception:
         console_print("[warning]Failed to patch trigger_dag_run_post_body.py - skipping this step[/]")
+
+    try:
+        _patch_generated_model("connection_test_body.py", KEEP_EXPLICIT_NONE_FIELDS)
+    except Exception:
+        console_print("[warning]Failed to patch connection_test_body.py - skipping this step[/]")
 
     _copy_selected_sources_from_tmp_directory_to_clients_python()
 

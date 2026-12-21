@@ -1687,6 +1687,17 @@ def test_recorded_runtime_payloads_mark_their_tasks_as_stubs(data):
         assert task.is_stub, task_id
 
 
+@pytest.mark.parametrize("data", _recorded_payloads())
+def test_recorded_runtime_payloads_say_whether_a_loop_terminal_expands(data):
+    """ti_run builds a loop's context from whether its terminal task expands, a strict bool, so a
+    terminal that leaves _needs_expansion out fails every task of the loop as it starts."""
+    dag = DagSerialization.from_dict(data)
+    for group in dag.task_group.get_task_group_dict().values():
+        terminal_task_id = getattr(group, "terminal_task_id", None)
+        if terminal_task_id is not None:
+            assert isinstance(dag.get_task(terminal_task_id).get_needs_expansion(), bool), terminal_task_id
+
+
 def _serialize_native_dag(dag_id: str, fileloc: str, relative_fileloc: str) -> dict:
     with DAG(dag_id, schedule=None) as dag:
         BaseOperator(task_id="extract")
