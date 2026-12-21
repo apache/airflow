@@ -28,7 +28,19 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from uuid import UUID
 
 import uuid6
-from sqlalchemy import JSON, ForeignKey, Index, LargeBinary, String, Uuid, exists, select, tuple_, update
+from sqlalchemy import (
+    JSON,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    String,
+    Uuid,
+    delete,
+    exists,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, backref, foreign, mapped_column, relationship
 from sqlalchemy.sql.expression import func, literal
@@ -512,7 +524,8 @@ class SerializedDagModel(Base):
             # orphaning the deadlines of running Dag runs. Such a row is refreshed in place below.
             new_reference = deadline_data[DeadlineAlertFields.REFERENCE]
             return (
-                all(new_reference.get(field) == value for field, value in existing.reference.items())
+                existing.reference is not None
+                and all(new_reference.get(field) == value for field, value in existing.reference.items())
                 and deadline_data[DeadlineAlertFields.INTERVAL] == existing.interval
                 and deadline_data[DeadlineAlertFields.CALLBACK] == existing.callback_def
             )
@@ -655,6 +668,227 @@ class SerializedDagModel(Base):
             )
             for dag_id in dag_id_list
         }
+
+    @classmethod
+    def _sync_asset_deadlines(cls, *, dag, serialized_dag, session) -> None:
+        from airflow.models.asset import AssetModel
+        from airflow.models.deadline import Deadline
+        from airflow.serialization.decoders import decode_asset_like, decode_timetable
+        from airflow.serialization.definitions.assets import SerializedAsset, SerializedAssetBase
+        from airflow.serialization.encoders import encode_asset_deadline
+
+        dag_dict = dag.data.get("dag", {})
+        entries: list[tuple[SerializedAsset | None, Any, bool]] = []
+        for t in dag_dict.get("tasks", []):
+            tv = t.get(Encoding.VAR, t)
+            for ro in tv.get("outlets", []) or []:
+                do = decode_asset_like(ro)
+                if isinstance(do, SerializedAsset) and do.deadline is not None:
+                    entries.append((do, do.deadline, True))
+
+        rt = dag_dict.get("timetable")
+        if rt:
+            tt = decode_timetable(rt)
+            ac = getattr(tt, "asset_condition", None)
+            rd = getattr(tt, "run_deadline", None)
+            if rd is not None:
+                entries.append((None, rd, False))
+            stack = [ac] if ac is not None else []
+            while stack:
+                cur = stack.pop()
+                if isinstance(cur, SerializedAsset):
+                    if cur.deadline is not None:
+                        entries.append((cur, cur.deadline, False))
+                elif isinstance(cur, SerializedAssetBase):
+                    for _, item in cur.iter_assets():
+                        stack.append(item)
+
+        session.flush()
+
+        def _alert_key(
+            asset_id: int | None,
+            cron: str | None,
+            interval: Any,
+            callback_def: Any,
+            on_resolve_callback_def: Any,
+        ) -> tuple[Any, ...]:
+            return (
+                asset_id,
+                cron,
+                json.dumps(interval, sort_keys=True, default=str),
+                json.dumps(callback_def, sort_keys=True, default=str),
+                json.dumps(on_resolve_callback_def, sort_keys=True, default=str),
+            )
+
+        desired: dict[tuple[Any, ...], tuple[int | None, bool, dict[str, Any]]] = {}
+        aids: set[int] = set()
+        has_run_deadline = False
+        for a_obj, dl_def, is_prod in entries:
+            asset_id: int | None = None
+            if a_obj is not None:
+                am = session.scalar(
+                    select(AssetModel).where(AssetModel.name == a_obj.name, AssetModel.uri == a_obj.uri)
+                )
+                if am is None:
+                    continue
+                asset_id = am.id
+                aids.add(am.id)
+            else:
+                has_run_deadline = True
+
+            enc = encode_asset_deadline(dl_def)
+            key = _alert_key(asset_id, enc["cron"], enc["interval"], enc["callback"], enc.get("on_resolve"))
+            if key in desired:
+                prev_aid, prev_prod, prev_enc = desired[key]
+                if not prev_enc.get("name") and enc.get("name"):
+                    prev_enc = enc
+                desired[key] = (prev_aid, prev_prod or is_prod, prev_enc)
+            else:
+                desired[key] = (asset_id, is_prod, enc)
+
+        dag_sdag_ids = select(cls.id).where(cls.dag_id == dag.dag_id)
+        existing_alerts = [
+            alert
+            for alert in session.scalars(
+                select(DeadlineAlertModel).where(DeadlineAlertModel.serialized_dag_id.in_(dag_sdag_ids))
+            ).all()
+            if alert.is_asset_or_run_alert
+        ]
+
+        stale_alerts: list[DeadlineAlertModel] = []
+        current_matched: dict[tuple[Any, ...], DeadlineAlertModel] = {}
+        prior_version_alerts_by_key: dict[tuple[Any, ...], list[DeadlineAlertModel]] = {}
+
+        for alert in existing_alerts:
+            key = _alert_key(
+                alert.asset_id,
+                alert.cron,
+                alert.interval,
+                alert.callback_def,
+                alert.on_resolve_callback_def,
+            )
+            if key not in desired:
+                stale_alerts.append(alert)
+            elif alert.serialized_dag_id == serialized_dag.id:
+                current_matched[key] = alert
+            else:
+                prior_version_alerts_by_key.setdefault(key, []).append(alert)
+
+        stale_alert_ids = [a.id for a in stale_alerts]
+        if stale_alert_ids:
+            # Delete unmissed pending deadlines before modifying/deleting alerts so ON DELETE SET NULL
+            # cannot orphan them first.
+            session.execute(
+                delete(Deadline).where(
+                    Deadline.deadline_alert_id.in_(stale_alert_ids),
+                    ~Deadline.missed,
+                )
+            )
+
+        reassigned_alert_ids: set[Any] = set()
+        created_by_target: dict[tuple[int | None, bool], list[DeadlineAlertModel]] = {}
+        for key, (asset_id, is_prod, enc) in desired.items():
+            matched = current_matched.get(key)
+            if matched is not None:
+                if matched.is_producer != is_prod:
+                    matched.is_producer = is_prod
+                if matched.name != enc.get("name"):
+                    matched.name = enc.get("name")
+                if matched.is_retired:
+                    matched.is_retired = False
+                continue
+
+            new_alert = DeadlineAlertModel(
+                serialized_dag_id=serialized_dag.id,
+                asset_id=asset_id,
+                is_producer=is_prod,
+                name=enc.get("name"),
+                reference=enc.get("reference"),
+                cron=enc["cron"],
+                interval=enc["interval"],
+                callback_def=enc["callback"],
+                on_resolve_callback_def=enc.get("on_resolve"),
+            )
+            session.add(new_alert)
+            created_by_target.setdefault((asset_id, is_prod), []).append(new_alert)
+            if key in prior_version_alerts_by_key:
+                session.flush()
+                prior_ids = [a.id for a in prior_version_alerts_by_key[key]]
+                session.execute(
+                    update(Deadline)
+                    .where(
+                        Deadline.deadline_alert_id.in_(prior_ids),
+                        (~Deadline.missed) | (Deadline.missed & Deadline.resolved_at.is_(None)),
+                    )
+                    .values(deadline_alert_id=new_alert.id)
+                )
+                reassigned_alert_ids.add(new_alert.id)
+
+        if stale_alerts:
+            session.flush()
+            referenced_stale_ids = set(
+                session.scalars(
+                    select(Deadline.deadline_alert_id)
+                    .where(Deadline.deadline_alert_id.in_(stale_alert_ids))
+                    .distinct()
+                ).all()
+            )
+            unresolved_stale_ids = set(
+                session.scalars(
+                    select(Deadline.deadline_alert_id)
+                    .where(
+                        Deadline.deadline_alert_id.in_(stale_alert_ids),
+                        Deadline.missed.is_(True),
+                        Deadline.resolved_at.is_(None),
+                    )
+                    .distinct()
+                ).all()
+            )
+            for alert in stale_alerts:
+                if alert.id not in referenced_stale_ids:
+                    session.delete(alert)
+                    continue
+
+                replacements = created_by_target.get((alert.asset_id, alert.is_producer))
+                if alert.id in unresolved_stale_ids and replacements:
+                    target_id = replacements[0].id
+                    session.execute(
+                        update(Deadline)
+                        .where(
+                            Deadline.deadline_alert_id == alert.id,
+                            Deadline.missed.is_(True),
+                            Deadline.resolved_at.is_(None),
+                        )
+                        .values(deadline_alert_id=target_id)
+                    )
+                    reassigned_alert_ids.add(target_id)
+                    session.flush()
+                    still_referenced = (
+                        session.scalar(
+                            select(Deadline.id).where(Deadline.deadline_alert_id == alert.id).limit(1)
+                        )
+                        is not None
+                    )
+                    if still_referenced:
+                        alert.is_retired = True
+                    else:
+                        session.delete(alert)
+                else:
+                    # Keep the retired alert row alive so late and resolved deadlines retain
+                    # Dag/alert attribution (and unresolved late deadlines keep on_resolve behavior).
+                    alert.is_retired = True
+
+        if reassigned_alert_ids:
+            for obj in list(session.identity_map.values()):
+                if isinstance(obj, Deadline) and obj.deadline_alert_id in reassigned_alert_ids:
+                    session.expire(obj, ["deadline_alert"])
+
+        session.flush()
+        session.expire(serialized_dag, ["deadline_alerts"])
+        for aid in aids:
+            Deadline.schedule_asset_deadlines(session=session, asset_id=aid)
+        if has_run_deadline:
+            Deadline.schedule_asset_deadlines(session=session)
 
     @classmethod
     @provide_session
@@ -821,13 +1055,16 @@ class SerializedDagModel(Base):
                 # No rows updated - serialized DAG doesn't exist
                 return False
 
-            if deadline_uuid_mapping:
-                updated_serialized_dag = session.scalar(
-                    select(cls).where(cls.dag_version_id == dag_version.id)
-                )
-                if updated_serialized_dag:
-                    updated_serialized_dag.deadline_alerts.clear()
+            updated_serialized_dag = session.scalar(select(cls).where(cls.dag_version_id == dag_version.id))
+            if updated_serialized_dag:
+                if deadline_uuid_mapping or not dag.data.get("dag", {}).get("deadline"):
+                    session.expire(updated_serialized_dag, ["deadline_alerts"])
+                    for alert in list(updated_serialized_dag.deadline_alerts):
+                        if not alert.is_asset_or_run_alert:
+                            updated_serialized_dag.deadline_alerts.remove(alert)
+                if deadline_uuid_mapping:
                     cls._create_deadline_alert_records(updated_serialized_dag, deadline_uuid_mapping)
+                cls._sync_asset_deadlines(dag=dag, serialized_dag=updated_serialized_dag, session=session)
 
             # The dag_version and dag_code may not have changed, still we should
             # do the below actions:
@@ -869,6 +1106,7 @@ class SerializedDagModel(Base):
         session.add(new_serialized_dag)
 
         cls._create_deadline_alert_records(new_serialized_dag, deadline_uuid_mapping)
+        cls._sync_asset_deadlines(dag=dag, serialized_dag=new_serialized_dag, session=session)
         log.debug("DAG: %s written to the DB", dag.dag_id)
         DagCode.write_code(dagv, dag.fileloc, dag_source_code=dag_source_code, session=session)
         stats.incr(
