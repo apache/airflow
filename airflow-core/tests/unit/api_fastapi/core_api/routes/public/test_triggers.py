@@ -25,7 +25,7 @@ import pytest
 import requests
 import time_machine
 from itsdangerous import URLSafeSerializer
-from sqlalchemy import delete, event
+from sqlalchemy import delete, event, update
 from sqlalchemy.engine import Engine
 
 from airflow._shared.timezones import timezone
@@ -324,6 +324,7 @@ class TestGetTriggers:
                 "asset_name": "to_failing_asset",
                 "asset_uri": "s3://bucket/failing",
                 "watcher_name": "failing_watcher",
+                "is_paused": False,
                 "scheduled_dag_ids": ["dag_sensor"],
             }
         ]
@@ -623,6 +624,46 @@ class TestGetTriggers:
         assert body["total_entries"] == len(expected)
 
     @pytest.mark.parametrize(
+        ("statuses", "paused", "found"),
+        [
+            pytest.param(["failing"], True, False, id="failing-paused"),
+            pytest.param(["failing"], False, True, id="failing-active"),
+            pytest.param([], True, True, id="any-status-paused"),
+            pytest.param(["failing", "paused"], True, True, id="failing-or-paused-paused"),
+        ],
+    )
+    def test_filter_by_a_scheduled_dag_leaves_out_its_paused_watchers_only_for_other_statuses(
+        self, test_client, session, triggers, statuses, paused, found
+    ):
+        # dag_queued's own watcher shares the failing trigger, which keeps failing for the other watcher.
+        asset = _watcher(session, "paused", triggers["failing"])
+        session.execute(
+            update(AssetWatcherModel).where(AssetWatcherModel.asset_id == asset.id).values(is_paused=paused)
+        )
+        _schedule(session, "dag_queued", asset, "direct")
+        session.commit()
+        params = {"kind": "asset_watcher", "status": statuses, "scheduled_dag_id": "dag_queued"}
+
+        body = test_client.get("/triggers", params=params).json()
+
+        assert (triggers["failing"].id in [t["id"] for t in body["triggers"]]) is found
+
+    def test_filter_by_a_scheduled_dag_finds_its_paused_triggers(self, test_client, session, triggers):
+        trigger = _trigger(session, "all_paused")
+        asset = _watcher(session, "all_paused", trigger)
+        session.execute(
+            update(AssetWatcherModel).where(AssetWatcherModel.asset_id == asset.id).values(is_paused=True)
+        )
+        _schedule(session, "dag_queued", asset, "direct")
+        session.commit()
+        params = {"kind": "asset_watcher", "status": "paused", "scheduled_dag_id": "dag_queued"}
+
+        body = test_client.get("/triggers", params=params).json()
+
+        assert [t["id"] for t in body["triggers"]] == [trigger.id]
+        assert [t["status"] for t in body["triggers"]] == ["paused"]
+
+    @pytest.mark.parametrize(
         ("readable", "expected", "never_sent"),
         [
             # A deployment can have thousands of readable Dags, and the UI asks again on every auto-refresh.
@@ -808,6 +849,7 @@ class TestGetTriggers:
                 "asset_name": asset.name,
                 "asset_uri": asset.uri,
                 "watcher_name": "finished_watcher_watcher",
+                "is_paused": False,
                 "scheduled_dag_ids": [],
             }
         ]
@@ -974,6 +1016,7 @@ def test_get_asset_lists_its_watchers_with_their_status_and_trigger(test_client,
             "trigger_id": triggers["failing"].id,
             "created_date": "2026-10-21T12:00:00Z",
             "status": "failing",
+            "is_paused": False,
         }
     ]
 
@@ -1127,10 +1170,32 @@ class TestGetTriggerLogs:
         assert self._events(first) == ["sensor 4", "live 0"]
         assert second.json()["content"] == [{"timestamp": "2026-10-21T12:00:01Z", "event": "live 1"}]
         # From the line before the offset, which the read checks is still there.
-        end = len(first_line) + trigger_log_reader.READ_MAX_BYTES
+        end = len(first_line) + trigger_log_reader.CURSOR_READ_MAX_BYTES
         assert fetch.call_args.kwargs["headers"] == {"Range": f"bytes=0-{end}"}
         remote.assert_not_called()
         assert second.json()["continuation_token"] not in (None, token)
+        assert second.json()["has_more"] is False
+
+    @pytest.mark.parametrize("has_more", [True, False])
+    @pytest.mark.parametrize("accept", ["application/json", "application/x-ndjson"])
+    @mock.patch.object(triggers_route, "read_trigger_logs_since", autospec=True)
+    def test_a_token_read_that_stops_at_its_most_says_there_is_more(
+        self, read_since, test_client, triggers, accept, has_more
+    ):
+        read_since.return_value = ([], {"offset": 1}, has_more)
+        token = URLSafeSerializer(test_client.app.state.secret_key).dumps(
+            {"trigger_id": triggers["sensor"].id}
+        )
+
+        response = test_client.get(
+            f"/triggers/{triggers['sensor'].id}/logs", params={"token": token}, headers={"Accept": accept}
+        )
+
+        if accept == "application/json":
+            assert response.json()["has_more"] is has_more
+        else:
+            assert response.headers["Airflow-Has-More"] == str(has_more).lower()
+            assert response.headers["Airflow-Continuation-Token"]
 
     @pytest.mark.usefixtures("log_folder")
     @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
@@ -1143,7 +1208,7 @@ class TestGetTriggerLogs:
 
         response = test_client.get(f"/triggers/{triggers['sensor'].id}/logs", params={"token": token})
 
-        assert response.json() == {"content": [], "continuation_token": None}
+        assert response.json() == {"content": [], "continuation_token": None, "has_more": False}
 
     @pytest.mark.usefixtures("log_folder")
     @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
