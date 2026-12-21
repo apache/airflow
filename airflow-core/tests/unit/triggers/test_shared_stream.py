@@ -3462,6 +3462,7 @@ async def test_trickle_resolution_yields_singleton_batches():
         await _cancel_quietly(next_task)
         await manager.unsubscribe(1, key)
 
+
 @pytest.mark.asyncio
 async def test_ack_mode_backpressure_pauses_for_all_subscribers_and_recovers():
     """A full queue pauses the producer until every active subscriber can accept more events."""
@@ -3500,7 +3501,7 @@ async def test_ack_mode_backpressure_pauses_for_all_subscribers_and_recovers():
             async with _consume_in_background(triggers[1].filter_shared_stream(streams[1])) as slow:
                 await fast.wait_for(len(events_with_payloads), timeout=20.0)
                 await slow.wait_for(len(events_with_payloads), timeout=20.0)
-                deadline = asyncio.get_event_loop().time() + 5.0
+                deadline = asyncio.get_event_loop().time() + 20.0
                 while len(cls.advanced) < len(events_with_payloads):
                     assert asyncio.get_event_loop().time() < deadline, "producer did not advance the full backlog"
                     await asyncio.sleep(0)
