@@ -65,9 +65,7 @@ class LoopRef internal constructor(
 
   /**
    * Declares the loop's gate, which runs after each iteration and decides
-   * whether another follows. The gate's task ID is `<loop ID>.<taskId>`, or a
-   * numbered form of it, such as `check__1`, when a task already has that ID, as
-   * Python numbers it.
+   * whether another follows. The gate's task ID is `<loop ID>.<taskId>`.
    *
    * The gate is a task like any other, except that it cannot set
    * `trigger_rule`, `depends_on_past`, `start_date` or `end_date`, which would
@@ -79,6 +77,8 @@ class LoopRef internal constructor(
    * @return The handle of the gate.
    * @throws IllegalStateException if the loop already has a gate, or its Dag is
    *    already registered.
+   * @throws IllegalArgumentException if a task with the same ID is already
+   *    registered.
    */
   fun until(
     taskId: String,
@@ -86,7 +86,7 @@ class LoopRef internal constructor(
   ): TaskRef<Void> {
     check(!dag.registered) { "Loop '$id' of Dag '${dag.id}' is already registered; declare its gate before then" }
     check(this.gate == null) { "Loop '$id' of Dag '${dag.id}' already has gate '${this.gate?.id}'; call until once" }
-    val def = TaskDef(dag.findUniqueTaskId(qualify(taskId)), gate)
+    val def = TaskDef(qualify(taskId), gate)
     addGate(def)
     hasUntil = true
     return TaskRef(def)

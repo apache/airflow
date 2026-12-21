@@ -204,13 +204,16 @@ class LoopTest {
   }
 
   @Test
-  fun `a gate whose ID is taken is numbered`() {
+  fun `a gate whose ID is taken is refused`() {
     val dag = DagDef("collide")
     val refine = dag.loop("refine", 4)
-    val check = refine.task<Void>("check", NoopTask::class.java)
-    check.before(refine.task<Void>("check__1", NoopTask::class.java))
+    refine.task<Void>("check", NoopTask::class.java)
 
-    Assertions.assertEquals("refine.check__2", refine.until("check", LoopUntil::class.java).def.id)
+    Assertions.assertEquals(
+      "Tasks in Dag have duplicate ID: refine.check",
+      assertThrows<IllegalArgumentException> { refine.until("check", LoopUntil::class.java) }.message,
+    )
+    Assertions.assertNull(refine.gate)
   }
 
   @Test
