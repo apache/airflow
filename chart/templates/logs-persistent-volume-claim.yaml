@@ -35,7 +35,7 @@ metadata:
       {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- with .Values.logs.persistence.annotations }}
-  annotations: {{- toYaml . | nindent 4 }}
+  annotations: {{- tpl (toYaml .) $ | nindent 4 }}
   {{- end }}
 spec:
   accessModes: ["ReadWriteMany"]

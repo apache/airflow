@@ -66,7 +66,7 @@ metadata:
       {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- if .Values.workers.celery.annotations }}
-  annotations: {{- toYaml .Values.workers.celery.annotations | nindent 4 }}
+  annotations: {{- tpl (toYaml .Values.workers.celery.annotations) . | nindent 4 }}
   {{- end }}
 spec:
   {{- if $persistence }}
@@ -475,7 +475,7 @@ spec:
       metadata:
         name: logs
         {{- if .Values.workers.celery.persistence.annotations }}
-        annotations: {{- toYaml .Values.workers.celery.persistence.annotations | nindent 10 }}
+        annotations: {{- tpl (toYaml .Values.workers.celery.persistence.annotations) . | nindent 10 }}
         {{- end }}
       spec:
         {{- if .Values.workers.celery.persistence.storageClassName }}

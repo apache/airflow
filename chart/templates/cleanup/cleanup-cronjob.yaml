@@ -42,7 +42,7 @@ metadata:
       {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- with .Values.cleanup.jobAnnotations }}
-  annotations: {{- toYaml . | nindent 4 }}
+  annotations: {{- tpl (toYaml .) $ | nindent 4 }}
   {{- end }}
 spec:
   schedule: "{{ tpl .Values.cleanup.schedule . }}"

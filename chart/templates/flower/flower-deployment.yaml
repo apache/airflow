@@ -43,7 +43,7 @@ metadata:
       {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- if .Values.flower.annotations }}
-  annotations: {{- toYaml .Values.flower.annotations | nindent 4 }}
+  annotations: {{- tpl (toYaml .Values.flower.annotations) . | nindent 4 }}
   {{- end }}
 spec:
   replicas: 1

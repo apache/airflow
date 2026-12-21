@@ -34,7 +34,7 @@ metadata:
       {{- toYaml . | nindent 4 }}
     {{- end -}}
   {{- if .Values.airflowConfigAnnotations }}
-  annotations: {{- toYaml .Values.airflowConfigAnnotations | nindent 4 }}
+  annotations: {{- tpl (toYaml .Values.airflowConfigAnnotations) . | nindent 4 }}
   {{- end }}
 {{- $Global := . }}
 data:
