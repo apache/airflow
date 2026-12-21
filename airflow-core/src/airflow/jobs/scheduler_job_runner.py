@@ -5979,6 +5979,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         self._orphan_unreferenced_assets(orphan_query, session=session)
         self._activate_referenced_assets(activate_query, session=session)
         self._cleanup_orphaned_asset_state_store(session=session)
+        self._remove_watchers_of_unscheduled_assets(session=session)
 
     @staticmethod
     def _orphan_unreferenced_assets(assets_query: Subquery, *, session: Session) -> None:
@@ -6100,6 +6101,30 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         )
         session.execute(
             delete(AssetStateStoreModel).where(AssetStateStoreModel.asset_id.not_in(active_asset_ids))
+        )
+
+    @staticmethod
+    def _remove_watchers_of_unscheduled_assets(*, session: Session) -> None:
+        """
+        Delete the watchers of assets that only stale Dags, or no Dag at all, are scheduled on.
+
+        The Dag processor updates an asset's watchers while it parses a Dag file, so once the file is
+        removed no parse may come to drop them, and their triggers would keep running.
+        :meth:`_remove_unreferenced_triggers` then cleans up the triggers.
+
+        A Dag that is stale because its file fails to import still counts: the next good parse brings
+        it back, and its watchers keep their state, such as being paused, in the meantime.
+        """
+        session.execute(
+            delete(AssetWatcherModel)
+            .where(
+                ~exists().where(
+                    DagScheduleAssetReference.asset_id == AssetWatcherModel.asset_id,
+                    DagScheduleAssetReference.dag_id == DagModel.dag_id,
+                    or_(~DagModel.is_stale, DagModel.has_import_errors.is_(True)),
+                )
+            )
+            .execution_options(synchronize_session=False)
         )
 
     def _enqueue_connection_tests(self, *, session: Session) -> None:
