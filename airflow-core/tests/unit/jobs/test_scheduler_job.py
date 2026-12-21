@@ -57,7 +57,12 @@ from airflow._shared.observability.metrics.metrics_registry import MetricsRegist
 from airflow._shared.timezones import timezone
 from airflow.api.common.delete_dag import delete_dag
 from airflow.api_fastapi.auth.tokens import JWTGenerator
+from airflow.api_fastapi.execution_api.datamodels.callback import (
+    CallbackTerminalState,
+    CallbackTerminalStatePayload,
+)
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance as TIDataModel
+from airflow.api_fastapi.execution_api.routes.callbacks import update_callback_state
 from airflow.assets.manager import AssetManager
 from airflow.callbacks.callback_requests import (
     DagCallbackRequest,
@@ -76,7 +81,11 @@ from airflow.executors.executor_loader import ExecutorLoader
 from airflow.executors.executor_utils import ExecutorName
 from airflow.executors.local_executor import LocalExecutor
 from airflow.executors.workloads import ExecuteTask, WorkloadType
-from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
+from airflow.executors.workloads.callback import (
+    DEADLINE_CONTEXT_KEY,
+    HEARTBEAT_SUPPORTED_KEY,
+    CallbackLaunchUnconfirmed,
+)
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.job import EXECUTOR_JOB_TYPE, Job, JobState, run_job
 from airflow.jobs.scheduler_job_runner import (
@@ -104,7 +113,7 @@ from airflow.models.asset import (
     PartitionedAssetKeyLog,
 )
 from airflow.models.backfill import Backfill, BackfillDagRun, ReprocessBehavior, _create_backfill
-from airflow.models.callback import Callback, CallbackKey, ExecutorCallback
+from airflow.models.callback import Callback, CallbackFetchMethod, CallbackKey, ExecutorCallback
 from airflow.models.connection_test import (
     ConnectionTestKey,
     ConnectionTestRequest,
@@ -1368,6 +1377,8 @@ class TestSchedulerJob:
         assert session.get(ExecutorCallback, pending_callback.id).state == CallbackState.QUEUED
         assert pending_callback.queued_at == DEFAULT_DATE
         assert pending_callback.queued_by_job_id == 42
+        assert pending_callback.heartbeat_supported is True
+        assert pending_callback.data[HEARTBEAT_SUPPORTED_KEY] is True
         assert linked_callback.state == CallbackState.QUEUED
         # The snapshot names a run id the stored id does not belong to, e.g. after SQLite reused the id.
         assert reused_id.state == CallbackState.FAILED
@@ -1382,6 +1393,8 @@ class TestSchedulerJob:
         assert orphan.output == (
             f"The original Dag run could not be found (Dag {dag_run.dag_id}, run {deleted_run.run_id})"
         )
+        assert orphan.heartbeat_supported is None
+        assert HEARTBEAT_SUPPORTED_KEY not in orphan.data
 
         # Other callbacks should remain in their original states
         assert session.get(ExecutorCallback, scheduled_callback.id).state == CallbackState.SCHEDULED
@@ -1389,6 +1402,7 @@ class TestSchedulerJob:
         assert session.get(ExecutorCallback, running_callback.id).state == CallbackState.RUNNING
         assert scheduled_callback.queued_at is None
         assert running_callback.queued_by_job_id is None
+        assert queued_callback.heartbeat_supported is None
 
     @staticmethod
     def _create_executor_callback(dag_run, *, state, queued_at, queued_by_job_id):
@@ -1499,6 +1513,63 @@ class TestSchedulerJob:
         assert stuck.state == expected_state
         assert stuck.output == expected_output
 
+    @mock.patch("airflow.utils.sqlalchemy.USE_ROW_LEVEL_LOCKING", False)
+    def test_worker_claim_between_stuck_in_queued_read_and_write_wins(
+        self, dag_maker, session, mock_executors
+    ):
+        """A worker that claims the callback after the timer selected it keeps it; nothing is revoked."""
+        with dag_maker(dag_id="test_stuck_callback_claimed"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+        stuck = self._create_executor_callback(
+            dag_run,
+            state=CallbackState.QUEUED,
+            queued_at=timezone.utcnow() - timedelta(seconds=301),
+            queued_by_job_id=42,
+        )
+        session.add(stuck)
+        session.commit()
+        callback_id = stuck.id
+        claimed = False
+
+        def claim_before_timer_update(execute_state):
+            nonlocal claimed
+            if (
+                claimed
+                or not execute_state.is_update
+                or execute_state.bind_mapper is None
+                or execute_state.bind_mapper.class_ is not Callback
+            ):
+                return
+            claimed = True
+            with create_session(scoped=False) as worker_session:
+                assert worker_session.get_one(Callback, callback_id).try_start(
+                    timezone.utcnow(),
+                    started_by={"hostname": "worker", "pid": 123},
+                    heartbeat_timeout=timedelta(seconds=300),
+                    session=worker_session,
+                )
+
+        scheduler_job = Job()
+        scheduler_job.id = 42
+        job_runner = SchedulerJobRunner(job=scheduler_job, num_runs=0, executors=mock_executors)
+        job_runner._task_queued_timeout = 300
+        sa_event.listen(session, "do_orm_execute", claim_before_timer_update)
+        try:
+            job_runner._handle_callbacks_stuck_in_queued(session=session)
+        finally:
+            sa_event.remove(session, "do_orm_execute", claim_before_timer_update)
+        session.commit()
+
+        assert claimed
+        mock_executors[0].revoke_workload.assert_not_called()
+        session.expunge_all()
+        callback = session.get_one(Callback, callback_id)
+        assert callback.state == CallbackState.RUNNING
+        assert callback.started_at is not None
+        assert callback.state_deadline is not None
+        assert callback.output is None
+
     @pytest.mark.parametrize(
         ("db_state", "event_state", "event_info", "expected_state", "expected_output"),
         [
@@ -1579,6 +1650,68 @@ class TestSchedulerJob:
         stored = session.get(ExecutorCallback, callback.id)
         assert stored.state == expected_state
         assert stored.output == expected_output
+
+    @staticmethod
+    def _add_import_path_callback(session, *, state, state_deadline=None):
+        def test_callback():
+            pass
+
+        callback = ExecutorCallback(SyncCallback(test_callback), fetch_method=CallbackFetchMethod.IMPORT_PATH)
+        callback.state = state
+        callback.state_deadline = state_deadline
+        session.add(callback)
+        session.flush()
+        return callback
+
+    def test_process_executor_events_clears_the_heartbeat_lease(self, session):
+        lease = timezone.utcnow() + timedelta(minutes=5)
+        callback = self._add_import_path_callback(session, state=CallbackState.RUNNING, state_deadline=lease)
+        executor = MockExecutor(do_update=False)
+        self.job_runner = SchedulerJobRunner(Job(), executors=[executor])
+        executor.event_buffer[CallbackKey(str(callback.id))] = CallbackState.FAILED, "worker died"
+
+        self.job_runner._process_executor_events(executor=executor, session=session)
+
+        session.flush()
+        session.expire_all()
+        stored = session.get_one(ExecutorCallback, callback.id)
+        assert (stored.state, stored.state_deadline, stored.output) == (
+            CallbackState.FAILED,
+            None,
+            "worker died",
+        )
+
+    @pytest.mark.parametrize(
+        ("db_state", "monitored", "expected_state"),
+        [
+            pytest.param(CallbackState.QUEUED, False, CallbackState.FAILED, id="never-started"),
+            pytest.param(CallbackState.RUNNING, False, CallbackState.FAILED, id="unmonitored-worker"),
+            pytest.param(CallbackState.RUNNING, True, CallbackState.RUNNING, id="monitored-worker"),
+        ],
+    )
+    def test_unconfirmed_launch_failure_keeps_a_monitored_worker(
+        self, session, db_state, monitored, expected_state
+    ):
+        """The reaper covers a monitored worker that is lost, so an uncertain launch failure keeps it."""
+        lease = timezone.utcnow() + timedelta(minutes=5) if monitored else None
+        callback = self._add_import_path_callback(session, state=db_state, state_deadline=lease)
+        executor = MockExecutor(do_update=False)
+        self.job_runner = SchedulerJobRunner(Job(), executors=[executor])
+        executor.event_buffer[CallbackKey(str(callback.id))] = (
+            CallbackState.FAILED,
+            CallbackLaunchUnconfirmed("launch response lost"),
+        )
+
+        self.job_runner._process_executor_events(executor=executor, session=session)
+
+        session.flush()
+        session.expire_all()
+        stored = session.get_one(ExecutorCallback, callback.id)
+        assert stored.state == expected_state
+        if monitored:
+            assert (stored.state_deadline, stored.output) == (lease, None)
+        else:
+            assert stored.output == "launch response lost"
 
     def test_process_executor_events_does_not_overwrite_a_concurrent_terminal_report(
         self, dag_maker, session
@@ -6200,9 +6333,10 @@ class TestSchedulerJob:
             mock.ANY, 60.0, self.job_runner._asset_partition_wait_monitor.check, non_fatal=True
         )
 
+    @pytest.mark.parametrize("sweep", ["_handle_callbacks_stuck_in_queued", "_reap_executor_callbacks"])
     @conf_vars({("scheduler", "task_queued_timeout_check_interval"): "123"})
     @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
-    def test_stuck_callback_sweep_runs_on_the_queued_timeout_check_interval(self, call_regular_interval):
+    def test_callback_sweeps_run_on_the_queued_timeout_check_interval(self, call_regular_interval, sweep):
         scheduler_job = Job()
         scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
         self.job_runner = SchedulerJobRunner(
@@ -6212,7 +6346,7 @@ class TestSchedulerJob:
         self.job_runner._run_scheduler_loop()
 
         call_regular_interval.assert_any_call(
-            mock.ANY, 123.0, self.job_runner._handle_callbacks_stuck_in_queued, non_fatal=True
+            mock.ANY, 123.0, getattr(self.job_runner, sweep), non_fatal=True
         )
 
     @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
@@ -22335,3 +22469,259 @@ class TestSchedulerObservabilityMetrics:
             self.job_runner._find_and_purge_task_instances_without_heartbeats()
 
         mock_stats.incr.assert_not_called()
+
+
+def _reaped_callback():
+    pass
+
+
+REAPER_NOW = timezone.datetime(2026, 10, 22, 12, 0, 0)
+
+
+class TestExecutorCallbackReaper:
+    """The scheduler fails running executor callbacks whose worker went silent, and frees their slots."""
+
+    @pytest.fixture(autouse=True)
+    def _clean(self):
+        _clean_db()
+        yield
+        _clean_db()
+
+    @staticmethod
+    def _add_callback(session, *, state, state_deadline=None) -> UUID:
+        callback = ExecutorCallback(
+            SyncCallback(_reaped_callback), fetch_method=CallbackFetchMethod.IMPORT_PATH
+        )
+        callback.state = state
+        callback.state_deadline = state_deadline
+        callback.data["dag_id"] = "test_dag"
+        session.add(callback)
+        session.commit()
+        session.expunge_all()
+        return callback.id
+
+    @staticmethod
+    @contextmanager
+    def _interleave_after_callback_read(session, action):
+        transitioned = False
+
+        def transition_after_read(execute_state):
+            nonlocal transitioned
+            if (
+                transitioned
+                or not execute_state.is_select
+                or execute_state.bind_mapper is None
+                or execute_state.bind_mapper.class_ not in (Callback, ExecutorCallback)
+            ):
+                return
+            result = execute_state.invoke_statement().freeze()
+            transitioned = True
+            action()
+            return result()
+
+        sa_event.listen(session, "do_orm_execute", transition_after_read, retval=True)
+        try:
+            yield
+        finally:
+            sa_event.remove(session, "do_orm_execute", transition_after_read)
+        assert transitioned
+
+    @time_machine.travel(REAPER_NOW, tick=False)
+    @mock.patch("airflow.jobs.scheduler_job_runner.stats.incr", autospec=True)
+    @pytest.mark.parametrize(
+        ("state", "deadline", "expected"),
+        [
+            pytest.param(CallbackState.QUEUED, REAPER_NOW, CallbackState.QUEUED, id="queued"),
+            pytest.param(CallbackState.RUNNING, None, CallbackState.RUNNING, id="unmonitored-worker"),
+            pytest.param(
+                CallbackState.RUNNING,
+                REAPER_NOW + timedelta(seconds=1),
+                CallbackState.RUNNING,
+                id="live-worker",
+            ),
+            pytest.param(CallbackState.RUNNING, REAPER_NOW, CallbackState.FAILED, id="lost-worker"),
+        ],
+    )
+    def test_reaper_fails_only_running_callbacks_past_their_heartbeat_deadline(
+        self, mock_stats_incr, session, state, deadline, expected
+    ):
+        callback_id = self._add_callback(session, state=state, state_deadline=deadline)
+        executor = MockExecutor(do_update=False)
+        key = CallbackKey(str(callback_id))
+        executor.running.add(key)
+        runner = SchedulerJobRunner(job=Job(), executors=[executor])
+
+        runner._reap_executor_callbacks()
+
+        stored = session.get_one(ExecutorCallback, callback_id)
+        assert stored.state == expected
+        if expected == CallbackState.FAILED:
+            assert stored.output == (
+                f"No worker heartbeat by {deadline.isoformat()} ([scheduler] task_instance_heartbeat_timeout)"
+            )
+            assert stored.state_deadline is None
+            mock_stats_incr.assert_called_once_with("scheduler.executor_callbacks.reaped", tags={})
+        else:
+            assert stored.output is None
+            assert stored.state_deadline == deadline
+            mock_stats_incr.assert_not_called()
+        assert (key in executor.running) == (expected != CallbackState.FAILED)
+
+    @time_machine.travel(REAPER_NOW, tick=False)
+    @mock.patch("airflow.jobs.scheduler_job_runner.resolve_team_name", autospec=True, return_value="team_a")
+    @mock.patch("airflow.jobs.scheduler_job_runner.stats.incr", autospec=True)
+    def test_reaper_metric_names_the_team_of_the_callbacks_dag(self, mock_stats_incr, mock_team, session):
+        self._add_callback(session, state=CallbackState.RUNNING, state_deadline=REAPER_NOW)
+        runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor(do_update=False)])
+
+        runner._reap_executor_callbacks()
+
+        mock_team.assert_called_once_with("test_dag", session=mock.ANY)
+        mock_stats_incr.assert_called_once_with(
+            "scheduler.executor_callbacks.reaped", tags={"team_name": "team_a"}
+        )
+
+    @time_machine.travel(REAPER_NOW, tick=False)
+    def test_reaper_only_loads_expired_running_callbacks(self, session):
+        expired = self._add_callback(session, state=CallbackState.RUNNING, state_deadline=REAPER_NOW)
+        self._add_callback(session, state=CallbackState.SUCCESS, state_deadline=REAPER_NOW)
+        self._add_callback(session, state=CallbackState.QUEUED, state_deadline=REAPER_NOW)
+        self._add_callback(
+            session, state=CallbackState.RUNNING, state_deadline=REAPER_NOW + timedelta(seconds=1)
+        )
+        self._add_callback(session, state=CallbackState.RUNNING)
+        runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor(do_update=False)])
+        loaded = []
+
+        def record_load(session, obj):
+            if isinstance(obj, ExecutorCallback):
+                loaded.append(obj.id)
+
+        sa_event.listen(session, "loaded_as_persistent", record_load)
+        try:
+            assert runner._fail_silent_callback_batch(now=REAPER_NOW, session=session) == 1
+        finally:
+            sa_event.remove(session, "loaded_as_persistent", record_load)
+        assert loaded == [expired]
+
+    @mock.patch("airflow.utils.sqlalchemy.USE_ROW_LEVEL_LOCKING", False)
+    @mock.patch("airflow.jobs.scheduler_job_runner.stats.incr", autospec=True)
+    def test_reaper_preserves_a_lease_renewed_after_its_read(self, mock_stats_incr, session):
+        callback_id = self._add_callback(session, state=CallbackState.RUNNING, state_deadline=REAPER_NOW)
+        renewed_deadline = REAPER_NOW + timedelta(seconds=60)
+        runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor(do_update=False)])
+
+        def renew_lease():
+            with create_session(scoped=False) as renewing_session:
+                renewing_session.get_one(ExecutorCallback, callback_id).state_deadline = renewed_deadline
+
+        with self._interleave_after_callback_read(session, renew_lease):
+            runner._fail_silent_callback_batch(now=REAPER_NOW, session=session)
+        session.commit()
+
+        session.expunge_all()
+        stored = session.get_one(ExecutorCallback, callback_id)
+        assert (stored.state, stored.state_deadline) == (CallbackState.RUNNING, renewed_deadline)
+        mock_stats_incr.assert_not_called()
+
+    @mock.patch("airflow.utils.sqlalchemy.USE_ROW_LEVEL_LOCKING", False)
+    @mock.patch("airflow.jobs.scheduler_job_runner.stats.incr", autospec=True)
+    @pytest.mark.parametrize("reported", [CallbackTerminalState.SUCCESS, CallbackTerminalState.FAILED])
+    def test_reaper_preserves_a_callback_reported_after_its_read(self, mock_stats_incr, session, reported):
+        callback_id = self._add_callback(session, state=CallbackState.RUNNING, state_deadline=REAPER_NOW)
+        runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor(do_update=False)])
+
+        def report_worker_outcome():
+            with create_session(scoped=False) as reporting_session:
+                update_callback_state(
+                    callback_id,
+                    CallbackTerminalStatePayload(state=reported, output="worker result"),
+                    reporting_session,
+                )
+
+        with self._interleave_after_callback_read(session, report_worker_outcome):
+            runner._fail_silent_callback_batch(now=REAPER_NOW, session=session)
+        session.commit()
+
+        session.expunge_all()
+        stored = session.get_one(ExecutorCallback, callback_id)
+        assert (stored.state, stored.output, stored.state_deadline) == (reported, "worker result", None)
+        mock_stats_incr.assert_not_called()
+
+    @time_machine.travel(REAPER_NOW, tick=False)
+    @mock.patch("airflow.jobs.scheduler_job_runner.MAX_CALLBACK_REAPER_BATCHES_PER_CALL", 2)
+    @mock.patch("airflow.jobs.scheduler_job_runner.EXECUTOR_CALLBACK_REAPER_BATCH_SIZE", 2)
+    def test_reaper_resumes_remaining_batches_next_interval(self, session):
+        callback_ids = [
+            self._add_callback(session, state=CallbackState.RUNNING, state_deadline=REAPER_NOW)
+            for _ in range(5)
+        ]
+        runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor(do_update=False)])
+        states = select(Callback.state).where(Callback.id.in_(callback_ids))
+
+        runner._reap_executor_callbacks()
+        assert session.scalars(states).all().count(CallbackState.FAILED) == 4
+
+        runner._reap_executor_callbacks()
+        assert session.scalars(states).all() == [CallbackState.FAILED] * 5
+
+    @mock.patch("airflow.jobs.scheduler_job_runner.time", autospec=True)
+    def test_reaper_yields_within_a_slow_batch_and_resumes(self, clock, session):
+        past = timezone.utcnow() - timedelta(minutes=1)
+        callback_ids = [
+            self._add_callback(session, state=CallbackState.RUNNING, state_deadline=past) for _ in range(3)
+        ]
+        runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor(do_update=False)])
+        states = select(Callback.state).where(Callback.id.in_(callback_ids))
+        # Budget starts at 10s; the first callback is reaped, the next check finds it used up.
+        clock.monotonic.side_effect = [10.0, 12.0]
+
+        runner._reap_executor_callbacks()
+        assert session.scalars(states).all().count(CallbackState.FAILED) == 1
+
+        clock.monotonic.side_effect = None
+        clock.monotonic.return_value = 20.0
+        runner._reap_executor_callbacks()
+        assert session.scalars(states).all() == [CallbackState.FAILED] * 3
+
+    def test_release_frees_the_executor_slots_of_settled_callbacks(self, session, mocker):
+        def add(state) -> CallbackKey:
+            return CallbackKey(str(self._add_callback(session, state=state)))
+
+        reaped_here = add(CallbackState.FAILED)
+        reaped_before_sending = add(CallbackState.FAILED)
+        reported_by_worker = add(CallbackState.SUCCESS)
+        # Deleted, as ``airflow db clean`` does.
+        deleted = CallbackKey(str(uuid4()))
+        queued = add(CallbackState.QUEUED)
+        running = add(CallbackState.RUNNING)
+        holding, other = MockExecutor(do_update=False), MockExecutor(do_update=False)
+        holding.running.update({reaped_here, reported_by_worker, deleted, queued, running})
+        holding.executor_queues[WorkloadType.EXECUTE_CALLBACK][reaped_before_sending] = (
+            mock.sentinel.unsent_callback
+        )
+        runner = SchedulerJobRunner(job=Job(), executors=[holding, other])
+        release_on_holding = mocker.spy(holding, "release_callback")
+        release_on_other = mocker.spy(other, "release_callback")
+
+        runner._release_settled_callbacks(session=session)
+
+        assert {call.args[0] for call in release_on_holding.call_args_list} == {
+            reaped_here,
+            reaped_before_sending,
+            reported_by_worker,
+            deleted,
+        }
+        release_on_other.assert_not_called()
+        assert holding.running == {queued, running}
+        assert not holding.executor_queues[WorkloadType.EXECUTE_CALLBACK]
+
+    def test_release_queries_nothing_when_no_callback_is_held(self, session):
+        executor = MockExecutor(do_update=False)
+        executor.running.add(TaskInstanceUuid(uuid4()))
+        runner = SchedulerJobRunner(job=Job(), executors=[executor])
+        session = mock.create_autospec(Session, instance=True)
+
+        runner._release_settled_callbacks(session=session)
+
+        session.scalars.assert_not_called()

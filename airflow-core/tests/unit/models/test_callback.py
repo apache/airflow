@@ -670,6 +670,62 @@ class TestExecutorCallback:
             CALLBACK_KWARGS_ENCODING_KEY not in callback.get_metric_info(CallbackState.SUCCESS, "ok")["tags"]
         )
 
+    @pytest.mark.parametrize(
+        ("heartbeat_timeout", "expected_deadline_offset"),
+        [
+            pytest.param(None, None, id="unmonitored"),
+            pytest.param(timedelta(seconds=300), timedelta(seconds=300), id="monitored"),
+        ],
+    )
+    def test_try_start_claims_a_queued_callback(self, session, heartbeat_timeout, expected_deadline_offset):
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+        callback.state = CallbackState.QUEUED
+        session.add(callback)
+        session.commit()
+        started = timezone.datetime(2026, 10, 22, 12, 0, 0)
+        worker = {"hostname": "worker-1", "pid": 4242}
+
+        assert callback.try_start(
+            started, started_by=worker, heartbeat_timeout=heartbeat_timeout, session=session
+        )
+        session.commit()
+        session.expire_all()
+
+        stored = session.get_one(Callback, callback.id)
+        assert stored.state == CallbackState.RUNNING
+        assert stored.started_at == started
+        assert stored.state_deadline == (
+            started + expected_deadline_offset if expected_deadline_offset else None
+        )
+        assert stored.started_by == worker
+
+    @pytest.mark.parametrize("state", [CallbackState.RUNNING, CallbackState.FAILED, CallbackState.SUCCESS])
+    def test_try_start_leaves_a_callback_that_is_no_longer_queued(self, session, state):
+        """The scheduler can fail a callback stuck in queued between a worker's read and its claim."""
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+        callback.state = CallbackState.QUEUED
+        session.add(callback)
+        session.commit()
+        with create_session(scoped=False) as scheduler_session:
+            scheduler_session.get_one(Callback, callback.id).state = state
+
+        assert not callback.try_start(
+            timezone.utcnow(),
+            started_by={"hostname": "worker-1", "pid": 4242},
+            heartbeat_timeout=timedelta(seconds=300),
+            session=session,
+        )
+        session.commit()
+        session.expire_all()
+
+        stored = session.get_one(Callback, callback.id)
+        assert (stored.state, stored.started_at, stored.state_deadline, stored.started_by) == (
+            state,
+            None,
+            None,
+            None,
+        )
+
     def test_session_get_requires_uuid_not_str(self, session):
         """Filtering the UUID id column with a plain str breaks on SQLite, so
         callers must wrap with ``UUID(...)`` before querying."""
