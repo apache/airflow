@@ -190,11 +190,11 @@ class OSSRemoteLogIO(LoggingMixin):  # noqa: D101
         """
         oss_remote_log_location = f"{self.base_folder}/{remote_log_location}"
         pos = 0
-        if append and self.oss_log_exists(remote_log_location):
-            head = self.hook.head_key(self.bucket_name, oss_remote_log_location)
-            pos = head.content_length
-        self.log.info("log write pos is: %s", pos)
         try:
+            if append and self.oss_log_exists(remote_log_location):
+                head = self.hook.head_key(self.bucket_name, oss_remote_log_location)
+                pos = head.content_length
+            self.log.info("log write pos is: %s", pos)
             self.log.info("writing remote log: %s", oss_remote_log_location)
             self.hook.append_string(self.bucket_name, log, oss_remote_log_location, pos)
         except Exception:

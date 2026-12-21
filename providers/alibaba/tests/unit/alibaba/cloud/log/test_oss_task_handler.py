@@ -195,6 +195,18 @@ class TestOSSTaskHandler:
 
     @mock.patch(OSS_TASK_HANDLER_STRING.format("OSSRemoteLogIO.oss_log_exists"))
     @mock.patch(OSS_TASK_HANDLER_STRING.format("OSSRemoteLogIO.hook"), new_callable=PropertyMock)
+    def test_oss_write_returns_false_when_head_key_fails(self, mock_service, mock_oss_log_exists):
+        mock_oss_log_exists.return_value = True
+        mock_service.return_value.head_key.side_effect = RuntimeError("head failed")
+
+        result = self.oss_task_handler.io.oss_write(MOCK_CONTENT, "1.log", append=True)
+
+        assert result is False
+        mock_service.return_value.head_key.assert_called_once_with(MOCK_BUCKET_NAME, "airflow/logs/1.log")
+        mock_service.return_value.append_string.assert_not_called()
+
+    @mock.patch(OSS_TASK_HANDLER_STRING.format("OSSRemoteLogIO.oss_log_exists"))
+    @mock.patch(OSS_TASK_HANDLER_STRING.format("OSSRemoteLogIO.hook"), new_callable=PropertyMock)
     def test_oss_write_into_remote_non_existing_file_via_append(self, mock_service, mock_oss_log_exists):
         # Given
         mock_oss_log_exists.return_value = False
