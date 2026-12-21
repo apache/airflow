@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import datetime
 import json
+import subprocess
+import sys
 import uuid
 from unittest import mock
 
@@ -31,9 +33,10 @@ from airflow.providers.apache.iceberg.operators.iceberg import (
     _path_conn_id,
 )
 from airflow.providers.common.compat.openlineage.facet import Dataset
-from airflow.providers.common.compat.sdk import ObjectStoragePath
+from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, ObjectStoragePath
 
 from unit.apache.iceberg.conftest import (
+    NESTED_TABLE_NAME,
     SQL_CONN_ID,
     TABLE_NAME,
     TYPED_TABLE_NAME,
@@ -139,6 +142,14 @@ class TestIcebergWriteOperatorSourcePaths:
 
         with pytest.raises(FileNotFoundError, match="allow_unmatched_globs"):
             make_operator(source="s3://bucket/late/*.parquet")._resolve_source_paths()
+
+    def test_empty_source_list_fails_by_default(self):
+        with pytest.raises(FileNotFoundError, match="empty list.*allow_unmatched_globs"):
+            make_operator(source=[])._resolve_source_paths()
+
+    def test_empty_source_list_allowed(self, caplog):
+        assert make_operator(source=[], allow_unmatched_globs=True)._resolve_source_paths() == []
+        assert "source is an empty list" in caplog.text
 
     def test_unmatched_glob_allowed(self, fake_fs, caplog):
         fake_fs.matches = []
@@ -376,6 +387,94 @@ class TestIcebergWriteOperatorExecute:
             },
         ]
 
+    def test_csv_keeps_na_and_null_strings(self, iceberg_table, staging, context):
+        (staging / "data.csv").write_text(
+            "booking_date,id,amount,_batch_id\n2026-11-30,1,,NA\n2026-11-30,2,,null\n2026-11-30,3,,N/A\n"
+        )
+
+        make_operator(source=f"file://{staging}/data.csv", source_format="csv").execute(context)
+
+        assert [row["_batch_id"] for row in read_rows(iceberg_table)] == ["NA", "null", "N/A"]
+
+    def test_csv_na_in_numeric_column_fails(self, iceberg_table, staging, context):
+        (staging / "data.csv").write_text("booking_date,id,amount\n2026-11-30,1,NA\n")
+
+        with pytest.raises(pa.ArrowInvalid, match="invalid value 'NA'"):
+            make_operator(source=f"file://{staging}/data.csv", source_format="csv").execute(context)
+
+    def test_csv_quoted_line_breaks_across_blocks(self, iceberg_table, staging, context):
+        rows = 60_000
+        lines = ["booking_date,id,amount,_batch_id"] + [
+            f'2026-11-30,{i},1.0,"street {i}\n5,b"' for i in range(rows)
+        ]
+        (staging / "data.csv").write_text("\n".join(lines) + "\n")
+        assert (staging / "data.csv").stat().st_size > 1_000_000
+
+        result = make_operator(source=f"file://{staging}/data.csv", source_format="csv").execute(context)
+
+        assert result["rows_written"] == rows
+        assert read_rows(iceberg_table)[1]["_batch_id"] == "street 1\n5,b"
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param('{"id": 1}\n', id="nested-columns-absent"),
+            pytest.param(
+                '{"id": 1, "info": {"a": 1, "b": 2, "day": "2026-11-30"}, "tags": ["x", "y"]}\n',
+                id="nested-columns-present",
+            ),
+        ],
+    )
+    def test_json_into_table_with_nested_columns(self, nested_table, staging, context, content):
+        (staging / "data.json").write_text(content)
+
+        make_operator(
+            source=f"file://{staging}/data.json", source_format="json", table_name=NESTED_TABLE_NAME
+        ).execute(context)
+
+        row = nested_table.load_table(NESTED_TABLE_NAME).scan().to_arrow().to_pylist()[0]
+        assert row["id"] == 1
+        if "info" in content:
+            assert row["info"] == {"a": 1, "b": 2, "day": datetime.date(2026, 11, 30)}
+            assert row["tags"] == ["x", "y"]
+
+    @pytest.mark.parametrize("source_format", ["json", "parquet"])
+    def test_upsert_refuses_a_file_missing_a_struct_field(
+        self, nested_table, staging, context, source_format
+    ):
+        nested_table.write_table(NESTED_TABLE_NAME, pa.table({"id": [1], "info": [{"a": 1, "b": 2}]}))
+        if source_format == "json":
+            (staging / "data.json").write_text('{"id": 1, "info": {"a": 9}, "tags": [], "attrs": null}\n')
+        else:
+            write_parquet(
+                staging / "data.parquet",
+                pa.table(
+                    {
+                        "id": [1],
+                        "info": [{"a": 9}],
+                        "tags": pa.array([[]], type=pa.list_(pa.string())),
+                        "attrs": pa.array([None], type=pa.map_(pa.string(), pa.int64())),
+                    }
+                ),
+            )
+
+        with pytest.raises(ValueError, match=r"data\.\w+ is missing column\(s\) of landing.nested: info.b"):
+            make_operator(
+                source=f"file://{staging}/data.{source_format}",
+                source_format=source_format,
+                table_name=NESTED_TABLE_NAME,
+                mode="upsert",
+            ).execute(context)
+        assert nested_table.load_table(NESTED_TABLE_NAME).scan().to_arrow().to_pylist()[0]["info"]["b"] == 2
+
+    def test_old_pyiceberg_points_to_write_extra(self, iceberg_table, staging, context):
+        source = write_parquet(staging / "data.parquet", make_rows("2026-11-30", [1]))
+
+        with mock.patch("pyiceberg.__version__", "0.11.1"):
+            with pytest.raises(AirflowOptionalProviderFeatureException, match=r"\[write\]"):
+                make_operator(source=source).execute(context)
+        assert read_rows(iceberg_table) == []
+
     def test_overwrite_with_rows_outside_filter_fails(self, iceberg_table, staging, context):
         source = write_parquet(
             staging / "two-days.parquet",
@@ -468,3 +567,18 @@ class TestIcebergWriteOperatorOpenLineage:
         location = iceberg_table.load_table(TABLE_NAME).location()
         assert lineage.inputs == [Dataset(namespace="file", name=str(staging / "run.parquet"))]
         assert lineage.outputs == [Dataset(namespace="file", name=location.removeprefix("file://"))]
+
+
+def test_operator_import_without_pyarrow_points_to_write_extra():
+    code = (
+        "import sys; sys.modules['pyarrow'] = None\n"
+        "try:\n"
+        "    import airflow.providers.apache.iceberg.operators.iceberg\n"
+        "except Exception as e:\n"
+        "    print(type(e).__name__, e)\n"
+    )
+
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+
+    assert "AirflowOptionalProviderFeatureException" in result.stdout, result.stderr
+    assert "apache-airflow-providers-apache-iceberg[write]" in result.stdout

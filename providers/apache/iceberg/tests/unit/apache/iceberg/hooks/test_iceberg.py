@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import subprocess
 import sys
 import uuid
 from unittest.mock import MagicMock, patch
@@ -33,7 +34,13 @@ from airflow.models import Connection
 from airflow.providers.apache.iceberg.hooks.iceberg import IcebergHook
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 
-from unit.apache.iceberg.conftest import TABLE_NAME, TYPED_TABLE_NAME, make_rows, read_rows
+from unit.apache.iceberg.conftest import (
+    NESTED_TABLE_NAME,
+    TABLE_NAME,
+    TYPED_TABLE_NAME,
+    make_rows,
+    read_rows,
+)
 
 LOAD_CATALOG = "airflow.providers.apache.iceberg.hooks.iceberg.load_catalog"
 
@@ -811,23 +818,51 @@ class TestIcebergHookWriteTable:
         current = iceberg_table.load_table(TABLE_NAME).current_snapshot()
         assert current.snapshot_id != result["snapshot_id"]
 
-    def test_upsert_into_table_with_nested_column(self, iceberg_table):
-        from pyiceberg.schema import Schema
-        from pyiceberg.types import LongType, NestedField, StructType
-
-        iceberg_table.catalog.create_table(
-            "landing.nested",
-            schema=Schema(
-                NestedField(1, "id", LongType(), required=True),
-                NestedField(2, "info", StructType(NestedField(3, "a", LongType(), required=False))),
-                identifier_field_ids=[1],
-            ),
+    def test_upsert_into_table_with_nested_column(self, nested_table):
+        rows = pa.table(
+            {
+                "id": [1],
+                "info": [{"a": 1, "b": 2, "day": datetime.date(2026, 11, 30)}],
+                "tags": [["x"]],
+                "attrs": pa.array([[("k", 1)]], type=pa.map_(pa.string(), pa.int64())),
+            }
         )
-        rows = pa.table({"id": [1], "info": [{"a": 1}]})
 
-        result = iceberg_table.write_table("landing.nested", rows, "upsert")
+        result = nested_table.write_table(NESTED_TABLE_NAME, rows, "upsert")
 
         assert result["rows_written"] == 1
+
+    def test_upsert_with_missing_struct_field_is_refused(self, nested_table):
+        nested_table.write_table(NESTED_TABLE_NAME, pa.table({"id": [1], "info": [{"a": 1, "b": 2}]}))
+        rows = pa.table({"id": [1], "info": [{"a": 9}], "tags": [["x"]], "attrs": [None]})
+
+        with pytest.raises(ValueError, match=r"missing column\(s\) of landing.nested: info.b, info.day"):
+            nested_table.write_table(NESTED_TABLE_NAME, rows, "upsert")
+        assert nested_table.load_table(NESTED_TABLE_NAME).scan().to_arrow().to_pylist()[0]["info"]["b"] == 2
+
+    def test_cast_fills_missing_struct_fields_and_converts_nested_values(self, nested_table):
+        rows = pa.table(
+            {
+                "id": pa.array([1, 2], type=pa.int32()),
+                "info": [{"a": 1, "day": "2026-11-30"}, None],
+                "tags": pa.array([["x", "y"], None], type=pa.list_(pa.string())),
+            }
+        )
+
+        nested_table.write_table(NESTED_TABLE_NAME, rows)
+
+        written = sorted(
+            nested_table.load_table(NESTED_TABLE_NAME).scan().to_arrow().to_pylist(), key=lambda r: r["id"]
+        )
+        assert written == [
+            {
+                "id": 1,
+                "info": {"a": 1, "b": None, "day": datetime.date(2026, 11, 30)},
+                "tags": ["x", "y"],
+                "attrs": None,
+            },
+            {"id": 2, "info": None, "tags": None, "attrs": None},
+        ]
 
     def test_required_column_with_nulls_is_refused(self, iceberg_table):
         data = pa.table({"booking_date": ["2026-11-30", "2026-11-30"], "id": pa.array([1, None])})
@@ -875,6 +910,23 @@ class TestIcebergHookWriteTable:
             return
         typed_table.write_table(TYPED_TABLE_NAME, data)
         assert read_rows_by_id(typed_table)[0]["local_ts"] == datetime.datetime(1970, 1, 1, 0, 0, 0, 1)
+
+    @pytest.mark.parametrize("method", ["write_table", "delete_rows"])
+    def test_old_pyiceberg_points_to_write_extra(self, iceberg_table, method):
+        args = (make_rows("2026-11-30", [1]),) if method == "write_table" else ("id = 1",)
+
+        with patch("pyiceberg.__version__", "0.11.1"):
+            with pytest.raises(
+                AirflowOptionalProviderFeatureException, match=r"0.11.1 is installed.*\[write\]"
+            ):
+                getattr(iceberg_table, method)(TABLE_NAME, *args)
+
+    def test_missing_pyarrow_points_to_write_extra(self):
+        from airflow.providers.apache.iceberg.hooks.iceberg import require_write_dependencies
+
+        with patch.dict(sys.modules, {"pyarrow": None}):
+            with pytest.raises(AirflowOptionalProviderFeatureException, match=r"needs pyarrow.*\[write\]"):
+                require_write_dependencies()
 
     @pytest.mark.parametrize(
         ("kwargs", "match"),
@@ -942,3 +994,15 @@ class TestIcebergHookWriteTable:
 def read_rows_by_id(hook: IcebergHook) -> list[dict]:
     rows = hook.load_table(TYPED_TABLE_NAME).scan().to_arrow().to_pylist()
     return sorted(rows, key=lambda row: row["id"])
+
+
+def test_hook_imports_without_pyarrow():
+    """Catalog-only users do not install the write extra, so the hook must not need pyarrow."""
+    code = (
+        "import sys; sys.modules['pyarrow'] = None; "
+        "from airflow.providers.apache.iceberg.hooks.iceberg import IcebergHook; print('ok')"
+    )
+
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+
+    assert result.stdout.strip() == "ok", result.stderr

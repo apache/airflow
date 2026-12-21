@@ -29,9 +29,12 @@ from pyiceberg.types import (
     DateType,
     DoubleType,
     FixedType,
+    ListType,
     LongType,
+    MapType,
     NestedField,
     StringType,
+    StructType,
     TimestampType,
     TimestamptzType,
     TimeType,
@@ -65,6 +68,23 @@ TYPED_TABLE_SCHEMA = Schema(
     NestedField(5, "local_ts", TimestampType(), required=False),
     NestedField(6, "key", UUIDType(), required=False),
     NestedField(7, "code", FixedType(4), required=False),
+)
+NESTED_TABLE_NAME = "landing.nested"
+NESTED_TABLE_SCHEMA = Schema(
+    NestedField(1, "id", LongType(), required=True),
+    NestedField(
+        2,
+        "info",
+        StructType(
+            NestedField(3, "a", LongType(), required=False),
+            NestedField(4, "b", LongType(), required=False),
+            NestedField(5, "day", DateType(), required=False),
+        ),
+        required=False,
+    ),
+    NestedField(6, "tags", ListType(7, StringType(), element_required=False), required=False),
+    NestedField(8, "attrs", MapType(9, StringType(), 10, LongType(), value_required=False), required=False),
+    identifier_field_ids=[1],
 )
 PARTITION_SPEC = PartitionSpec(
     PartitionField(source_id=1, field_id=1000, transform=IdentityTransform(), name="booking_date")
@@ -107,6 +127,13 @@ def iceberg_table(sql_catalog_connection):
 def typed_table(iceberg_table):
     """Create an empty table with the column types that need converting from strings."""
     iceberg_table.catalog.create_table(TYPED_TABLE_NAME, schema=TYPED_TABLE_SCHEMA)
+    return iceberg_table
+
+
+@pytest.fixture
+def nested_table(iceberg_table):
+    """Create an empty table with struct, list and map columns."""
+    iceberg_table.catalog.create_table(NESTED_TABLE_NAME, schema=NESTED_TABLE_SCHEMA)
     return iceberg_table
 
 

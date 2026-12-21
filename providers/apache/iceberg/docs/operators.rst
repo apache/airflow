@@ -29,6 +29,16 @@ Parquet, CSV or newline-delimited JSON files from any object storage that
 Iceberg table. The files are read with ``pyarrow`` and committed with ``pyiceberg`` inside the worker,
 so no Spark, Trino or other query engine is needed.
 
+The operator, and the hook's write methods, need the provider's ``write`` extra, which installs
+``pyarrow`` and ``pyiceberg`` 0.12 or later:
+
+.. code-block:: bash
+
+    pip install 'apache-airflow-providers-apache-iceberg[write]'
+
+Without it the provider keeps its catalog-only requirement of ``pyiceberg`` 0.8 or later, so the
+catalog methods and ``get_token`` work with older ``pyiceberg`` versions.
+
 Only a summary is pushed to XCom::
 
     {"rows_written": 3, "snapshot_id": 6912394827364829163, "table": "landing.transactions"}
@@ -65,26 +75,36 @@ Write modes
 ``upsert``
     Updates rows that match on ``upsert_keys`` (by default the table's identifier fields) and inserts the
     rest. Matched rows are replaced as a whole, so every source file, together with ``extra_columns``,
-    must have every top-level column of the table. A file missing a column fails the task instead of
-    setting that column to null on every matched row. In JSON a key missing from a single row cannot be
-    told apart from a null, so it sets that column to null on the matched row.
+    must have every column of the table, including every field of a struct. A file missing a column or a
+    struct field fails the task instead of setting it to null on every matched row. In JSON a key missing
+    from a single row cannot be told apart from a null, so it sets that value to null on the matched row.
 
 Schema handling
 """""""""""""""
 
 ``extra_columns`` adds constant columns to every row, such as ``{"_batch_id": "{{ run_id }}"}``.
 With ``cast_to_table_schema=True`` (the default) the operator then keeps only the table's columns, fills
-missing optional top-level columns with nulls and casts every column to the table's type. Nested fields are
-not filled: a struct missing a child field fails the cast. Source columns that are not in the table are
+missing optional columns and struct fields with nulls and casts every column to the table's type, including
+the values inside ``struct`` and ``list`` columns. Source columns that are not in the table are
 dropped and logged as a warning, which catches a misspelled column name. A missing required column, or a
 null in one, fails the task before anything is committed. Files of a glob whose types differ, such as
 ``int32`` in one Parquet file and ``int64`` in another, are widened to a common type first.
 
 CSV and JSON files are parsed with the table's column types, so values such as ``2026-11-30`` stay strings
-when the column is a string. Columns that pyarrow's readers cannot parse directly are read as strings and
-converted: ``date``, ``time``, ``uuid`` and ``fixed`` columns, and in CSV ``timestamptz`` columns. A
-``timestamptz`` value without an offset is taken as UTC in both formats. In CSV an empty unquoted field is
-null, as a missing key or ``null`` is in JSON, while a quoted ``""`` stays an empty string.
+when the column is a string. Types that pyarrow's readers cannot parse directly are read as strings and
+converted: ``date``, ``time``, ``uuid`` and ``fixed`` values, and in CSV ``timestamptz`` values. In JSON this
+also applies inside ``struct`` and ``list`` columns. A ``timestamptz`` value without an offset is taken as UTC in both
+formats.
+
+In CSV only an empty unquoted field is null, as a missing key or ``null`` is in JSON. A quoted ``""`` stays an
+empty string, and values such as ``NA``, ``null`` or ``N/A`` are kept as written, so in a numeric column they
+fail the task. Quoted values may contain line breaks.
+
+Some column types cannot be loaded from every format. The table may still have such columns, and files
+that leave them out load normally:
+
+* CSV cannot load ``struct``, ``list`` or ``map`` columns.
+* JSON cannot load ``map`` columns.
 
 Nanosecond timestamps are written as microseconds only when pyiceberg's
 ``PYICEBERG_DOWNCAST_NS_TIMESTAMP_TO_US_ON_WRITE`` setting is on, which truncates them as pyiceberg does.
@@ -98,8 +118,9 @@ Empty sources
 
 Files with no rows count as an empty source. A URI without glob characters must exist, and a glob that
 matches no files fails the task, so a late upstream or a typo in the path is never mistaken for an empty
-day. Set ``allow_unmatched_globs=True`` when no matching files is a normal outcome; each glob without
-matches is then logged as a warning and contributes no rows. ``on_empty_source`` controls what happens
+day. So does an empty ``source`` list, for example ``source=list_files.output`` when the listing found
+nothing. Set ``allow_unmatched_globs=True`` when no matching files is a normal outcome; each glob without
+matches, or the empty list, is then logged as a warning and contributes no rows. ``on_empty_source`` controls what happens
 when the source has no rows:
 
 ``delete_filtered`` (default)

@@ -24,13 +24,30 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-import pyarrow as pa
-import pyarrow.csv as pa_csv
-import pyarrow.json as pa_json
-import pyarrow.parquet as pq
+from airflow.providers.apache.iceberg.hooks.iceberg import (
+    WRITE_EXTRA_INSTALL,
+    WRITE_MODES,
+    IcebergHook,
+    WriteMode,
+    column_paths,
+    missing_column_paths,
+    require_write_dependencies,
+)
+from airflow.providers.common.compat.sdk import (
+    AirflowOptionalProviderFeatureException,
+    BaseOperator,
+    ObjectStoragePath,
+)
 
-from airflow.providers.apache.iceberg.hooks.iceberg import WRITE_MODES, IcebergHook, WriteMode
-from airflow.providers.common.compat.sdk import BaseOperator, ObjectStoragePath
+try:
+    import pyarrow as pa
+    import pyarrow.csv as pa_csv
+    import pyarrow.json as pa_json
+    import pyarrow.parquet as pq
+except ImportError as e:
+    raise AirflowOptionalProviderFeatureException(
+        f"IcebergWriteOperator needs pyarrow. Install the write extra: {WRITE_EXTRA_INSTALL}"
+    ) from e
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
@@ -64,6 +81,9 @@ class IcebergWriteOperator(BaseOperator):
     The whole source is loaded into memory as one Arrow table, so keep each run's input within
     what a worker can hold.
 
+    The operator needs the provider's ``write`` extra:
+    ``pip install 'apache-airflow-providers-apache-iceberg[write]'``.
+
     .. seealso::
         For more information on how to use this operator, take a look at the guide:
         :ref:`howto/operator:IcebergWriteOperator`
@@ -72,11 +92,13 @@ class IcebergWriteOperator(BaseOperator):
     :param source: URI, glob, or list of URIs and globs of the files to write, such as
         ``s3://bucket/staging/2026-11-30/*.parquet``. Any filesystem supported by
         ``ObjectStoragePath`` works. A URI without glob characters must exist, and a glob that
-        matches no files fails the task unless ``allow_unmatched_globs`` is set. (templated)
+        matches no files, or an empty list, fails the task unless ``allow_unmatched_globs`` is
+        set. (templated)
     :param source_conn_id: Connection used by ``ObjectStoragePath`` to read the source. When
         unset, a connection given in the URI itself (``s3://my_conn@bucket/key``) is used.
-    :param source_format: ``parquet`` (default), ``csv`` or ``json`` (newline-delimited). In CSV an
-        empty unquoted field is null and ``""`` is an empty string. In JSON a missing key is null.
+    :param source_format: ``parquet`` (default), ``csv`` or ``json`` (newline-delimited). In CSV only
+        an empty unquoted field is null, ``""`` is an empty string, and quoted values may span
+        lines. In JSON a missing key is null.
     :param mode: ``append`` (default), ``overwrite``, ``dynamic_partition_overwrite`` or
         ``upsert``.
     :param overwrite_filter: Rows to replace in ``overwrite`` mode, in pyiceberg's filter
@@ -84,7 +106,8 @@ class IcebergWriteOperator(BaseOperator):
         Also used to delete rows when the source is empty. (templated)
     :param upsert_keys: Columns that identify a row in ``upsert`` mode. Defaults to the table's
         identifier fields. An upsert replaces whole rows, so every source file (with
-        ``extra_columns``) must have every top-level column of the table. (templated)
+        ``extra_columns``) must have every column of the table, including every field of a
+        struct. (templated)
     :param extra_columns: Constant columns added to every row before writing, such as
         ``{"_batch_id": "{{ run_id }}"}``. (templated)
     :param cast_to_table_schema: Select the table's columns and cast them to the table schema
@@ -95,8 +118,8 @@ class IcebergWriteOperator(BaseOperator):
         (default) deletes the rows matching ``overwrite_filter``, so an empty day replaces the
         previous data for that day with nothing; without a filter it leaves the table untouched.
         ``skip`` leaves the table untouched. ``fail`` raises an error.
-    :param allow_unmatched_globs: Treat a glob that matches no files as contributing no rows
-        instead of failing the task. Off by default, so a late upstream or a typo in a path is
+    :param allow_unmatched_globs: Treat a glob that matches no files, or an empty ``source`` list,
+        as contributing no rows instead of failing the task. Off by default, so a late upstream or a typo in a path is
         not mistaken for an empty source and does not trigger ``on_empty_source``.
     :param iceberg_conn_id: The :ref:`Iceberg connection id<howto/connection:iceberg>`.
     :param aws_conn_id: Optional AWS connection whose credentials are passed to the catalog,
@@ -178,6 +201,7 @@ class IcebergWriteOperator(BaseOperator):
         return IcebergHook(iceberg_conn_id=self.iceberg_conn_id, aws_conn_id=self.aws_conn_id)
 
     def execute(self, context: Context) -> dict[str, Any]:
+        require_write_dependencies()
         if self.mode == "overwrite":
             # Check the rendered filter before reading anything, so that a template that renders
             # to an empty string fails even when the source turns out to be empty.
@@ -217,6 +241,14 @@ class IcebergWriteOperator(BaseOperator):
 
     def _resolve_source_paths(self) -> list[ObjectStoragePath]:
         uris = [self.source] if isinstance(self.source, str) else list(self.source)
+        if not uris:
+            # For example source=list_files.output when the listing found nothing.
+            if not self.allow_unmatched_globs:
+                raise FileNotFoundError(
+                    "source is an empty list. Set allow_unmatched_globs=True if no files should "
+                    "count as no rows."
+                )
+            self.log.warning("source is an empty list; it contributes no rows.")
         paths: list[ObjectStoragePath] = []
         for uri in uris:
             path = _storage_path(uri, self.source_conn_id)
@@ -242,8 +274,9 @@ class IcebergWriteOperator(BaseOperator):
     def _read_source(self, paths: list[ObjectStoragePath], table_schema: pa.Schema | None) -> pa.Table:
         column_types = None
         if table_schema is not None and self.cast_to_table_schema and self.source_format != "parquet":
+            reader_types = [(field, _reader_type(field.type, self.source_format)) for field in table_schema]
             column_types = pa.schema(
-                [field.with_type(_reader_type(field.type, self.source_format)) for field in table_schema]
+                [field.with_type(read_as) for field, read_as in reader_types if read_as is not None]
             )
         tables = []
         for path in paths:
@@ -262,7 +295,7 @@ class IcebergWriteOperator(BaseOperator):
         self, path: ObjectStoragePath, column_types: pa.Schema | None
     ) -> tuple[pa.Table, set[str]]:
         """
-        Read one file into an Arrow table, and return it with the names of the columns it supplied.
+        Read one file into an Arrow table, with the paths of the columns and struct fields it has.
 
         CSV and JSON carry no types, and pyarrow's inference turns values such as
         ``2026-11-30`` into timestamps, so when ``column_types`` is given the table's own
@@ -272,15 +305,19 @@ class IcebergWriteOperator(BaseOperator):
         with path.open("rb") as file:
             if self.source_format == "parquet":
                 table = pq.read_table(file)
-                return table, set(table.column_names)
+                return table, set(column_paths(table.schema))
             if self.source_format == "csv":
                 convert_options = pa_csv.ConvertOptions(
                     column_types={field.name: field.type for field in column_types or []},
-                    # An empty field is null, as in JSON, while a quoted "" stays an empty string.
+                    # Only an empty field is null, as a missing key is in JSON. A quoted "" stays an
+                    # empty string, and values such as NA or null are kept as written.
+                    null_values=[""],
                     strings_can_be_null=True,
                     quoted_strings_can_be_null=False,
                 )
-                table = pa_csv.read_csv(file, convert_options=convert_options)
+                # A quoted value may contain line breaks, such as a two-line address.
+                parse_options = pa_csv.ParseOptions(newlines_in_values=True)
+                table = pa_csv.read_csv(file, parse_options=parse_options, convert_options=convert_options)
                 return table, set(table.column_names)
             content = file.read()
         parse_options = pa_json.ParseOptions(
@@ -291,17 +328,16 @@ class IcebergWriteOperator(BaseOperator):
         )
         table = pa_json.read_json(io.BytesIO(content), parse_options=parse_options)
         if not column_types or self.mode != "upsert":
-            return table, set(table.column_names)
-        # The explicit schema emits every table column, null when the file lacks it, so read the
-        # keys the file actually has without it.
-        return table, set(pa_json.read_json(io.BytesIO(content)).column_names)
+            return table, set(column_paths(table.schema))
+        # The explicit schema emits every table column and struct field, null when the file lacks
+        # it, so read the keys the file actually has without it.
+        return table, set(column_paths(pa_json.read_json(io.BytesIO(content)).schema))
 
     def _check_upsert_columns(
         self, path: ObjectStoragePath, supplied: set[str], table_schema: pa.Schema
     ) -> None:
-        """Raise if a file lacks a table column, which an upsert would set to null on matched rows."""
-        provided = supplied | set(self.extra_columns or {})
-        missing = [name for name in table_schema.names if name not in provided]
+        """Raise if a file lacks a column or struct field, which an upsert would set to null."""
+        missing = missing_column_paths(table_schema, supplied, set(self.extra_columns or {}))
         if missing:
             raise ValueError(
                 f"upsert replaces whole rows, but {_lineage_uri(path)} is missing column(s) of "
@@ -358,17 +394,37 @@ class IcebergWriteOperator(BaseOperator):
         return OperatorLineage(inputs=inputs, outputs=[Dataset(*_split_uri(location))])
 
 
-def _reader_type(arrow_type: pa.DataType, source_format: str) -> pa.DataType:
-    """Return the type to parse a column as: the table's type, or a string the hook converts later."""
-    as_string = (
-        isinstance(arrow_type, pa.BaseExtensionType)  # uuid
-        or pa.types.is_fixed_size_binary(arrow_type)
+def _reader_type(arrow_type: pa.DataType, source_format: str) -> pa.DataType | None:
+    """
+    Return the type to parse a column or field as, before ``IcebergHook.cast_to_schema`` casts it.
+
+    That is the table's type where the reader supports it, a string or plain list the hook
+    converts later where it does not, or ``None`` to leave the column out of the reader's types.
+    """
+    if isinstance(arrow_type, pa.BaseExtensionType) or pa.types.is_fixed_size_binary(arrow_type):  # uuid
+        return pa.string()
+    if source_format == "csv":
+        if pa.types.is_nested(arrow_type):
+            return None  # CSV has no nested values; the cast reports them.
         # The CSV reader needs an offset in every value of a zoned timestamp; JSON takes naive as UTC.
-        or (source_format == "csv" and pa.types.is_timestamp(arrow_type) and arrow_type.tz is not None)
-        # The JSON reader expects numbers, not strings, for date and time columns.
-        or (source_format == "json" and (pa.types.is_date(arrow_type) or pa.types.is_time(arrow_type)))
-    )
-    return pa.string() if as_string else arrow_type
+        if pa.types.is_timestamp(arrow_type) and arrow_type.tz is not None:
+            return pa.string()
+        return arrow_type
+    # The JSON reader expects numbers, not strings, for date and time values.
+    if pa.types.is_date(arrow_type) or pa.types.is_time(arrow_type):
+        return pa.string()
+    if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type):
+        # The JSON reader has no large lists; the hook casts a list to one.
+        value_type = _reader_type(arrow_type.value_type, source_format)
+        return None if value_type is None else pa.list_(arrow_type.value_field.with_type(value_type))
+    if pa.types.is_struct(arrow_type):
+        fields = [(field, _reader_type(field.type, source_format)) for field in arrow_type]
+        if any(read_as is None for _, read_as in fields):
+            return None
+        return pa.struct([field.with_type(read_as) for field, read_as in fields])
+    if pa.types.is_map(arrow_type):
+        return None  # The JSON reader cannot parse maps; the cast reports one in the file.
+    return arrow_type
 
 
 def _storage_path(uri: str, conn_id: str | None) -> ObjectStoragePath:
