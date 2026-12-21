@@ -27,8 +27,20 @@ from airflow import settings
 from airflow.api_fastapi.common.dagbag import resolve_run_on_latest_version
 from airflow.cli.simple_table import AirflowConsole
 from airflow.cli.utils import deprecated_for_airflowctl
-from airflow.exceptions import AirflowConfigException
-from airflow.models.backfill import NoBackfillRunsToCreate, ReprocessBehavior, _create_backfill, _do_dry_run
+from airflow.exceptions import AirflowConfigException, DagNotFound, DagRunTypeNotAllowed
+from airflow.models.backfill import (
+    AlreadyRunningBackfill,
+    DagNonPeriodicScheduleException,
+    InvalidBackfillConf,
+    InvalidBackfillDate,
+    InvalidBackfillDateRange,
+    InvalidBackfillDirection,
+    InvalidReprocessBehavior,
+    NoBackfillRunsToCreate,
+    ReprocessBehavior,
+    _create_backfill,
+    _do_dry_run,
+)
 from airflow.utils import cli as cli_utils
 from airflow.utils.cli import sigint_handler
 from airflow.utils.platform import getuser
@@ -36,6 +48,19 @@ from airflow.utils.providers_configuration_loader import providers_configuration
 from airflow.utils.session import create_session
 
 log = logging.getLogger(__name__)
+
+# Errors the user can fix by changing the request. The REST API answers the same ones with a 4xx.
+_BACKFILL_REQUEST_ERRORS = (
+    AlreadyRunningBackfill,
+    DagNonPeriodicScheduleException,
+    DagNotFound,
+    DagRunTypeNotAllowed,
+    InvalidBackfillConf,
+    InvalidBackfillDate,
+    InvalidBackfillDateRange,
+    InvalidBackfillDirection,
+    InvalidReprocessBehavior,
+)
 
 
 @cli_utils.action_cli
@@ -57,7 +82,7 @@ def create_backfill(args) -> None:
         try:
             dag_run_conf = json.loads(args.dag_run_conf)
         except json.JSONDecodeError as e:
-            raise ValueError(f"Invalid JSON in --dag-run-conf: {e}")
+            raise SystemExit(f"Invalid JSON in --dag-run-conf: {e}")
 
     with create_session() as session:
         resolved_run_on_latest = resolve_run_on_latest_version(
@@ -82,16 +107,22 @@ def create_backfill(args) -> None:
         )
         for k, v in params.items():
             console.print(f"    - {k} = {v}")
-        with create_session() as session:
-            infos = _do_dry_run(
-                dag_id=args.dag_id,
-                from_date=args.from_date,
-                to_date=args.to_date,
-                reverse=args.run_backwards,
-                reprocess_behavior=reprocess_behavior or ReprocessBehavior.NONE,
-                dag_run_conf=dag_run_conf,
-                session=session,
-            )
+        try:
+            with create_session() as session:
+                # _do_dry_run is a generator: it validates and queries only while it is iterated.
+                infos = list(
+                    _do_dry_run(
+                        dag_id=args.dag_id,
+                        from_date=args.from_date,
+                        to_date=args.to_date,
+                        reverse=args.run_backwards,
+                        reprocess_behavior=reprocess_behavior or ReprocessBehavior.NONE,
+                        dag_run_conf=dag_run_conf,
+                        session=session,
+                    )
+                )
+        except _BACKFILL_REQUEST_ERRORS as e:
+            raise SystemExit(str(e))
         console.print("Runs to be attempted:")
         rows = [
             dict(logical_date=d.logical_date, partition_key=d.partition_key, partition_date=d.partition_date)
@@ -119,6 +150,8 @@ def create_backfill(args) -> None:
             reprocess_behavior=reprocess_behavior,
             run_on_latest_version=resolved_run_on_latest,
         )
+    except _BACKFILL_REQUEST_ERRORS as e:
+        raise SystemExit(str(e))
     except NoBackfillRunsToCreate as e:
         console.print(f"[yellow]Warning:[/yellow] {e}")
         raise SystemExit(1)
