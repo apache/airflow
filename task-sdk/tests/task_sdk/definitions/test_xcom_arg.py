@@ -226,6 +226,28 @@ def test_xcom_map_nest(mock_supervisor_comms, run_ti):
     assert results == {"aa", "bb", "cc"}
 
 
+@pytest.mark.parametrize(("fillvalue", "expected"), [(NOTSET, (2, "b")), (None, (None, "c"))])
+def test_xcom_zip_negative_index_uses_zipped_length(fillvalue, expected):
+    numbers = make_xcom_arg([1, 2])
+    letters = make_xcom_arg(["a", "b", "c"])
+    result = numbers.zip(letters, fillvalue=fillvalue).resolve({})
+
+    assert result[-1] == expected
+    with pytest.raises(IndexError):
+        result[-len(result) - 1]
+
+
+@pytest.mark.parametrize(("row", "error"), [({}, KeyError), ([], IndexError)])
+def test_xcom_zip_propagates_map_lookup_error(row, error):
+    mapped = make_xcom_arg([row]).map(lambda item: item[0])
+    result = mapped.zip(make_xcom_arg(["a"]), fillvalue=None).resolve({})
+
+    with pytest.raises(error):
+        result[0]
+    with pytest.raises(error):
+        list(result)
+
+
 def test_xcom_map_zip_nest(mock_supervisor_comms, run_ti):
     results = set()
 

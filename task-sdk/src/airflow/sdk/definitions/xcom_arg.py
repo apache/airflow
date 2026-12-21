@@ -514,15 +514,26 @@ class _ZipResult(Sequence):
 
     @staticmethod
     def _get_or_fill(container: Sequence | dict, index: Any, fillvalue: Any) -> Any:
-        try:
-            return container[index]
-        except (IndexError, KeyError):
+        if isinstance(container, dict):
+            try:
+                return container[index]
+            except (IndexError, KeyError):
+                return fillvalue
+        if is_arg_set(fillvalue) and index >= len(container):
             return fillvalue
+        return container[index]
 
     def __getitem__(self, index: Any) -> Any:
-        if index >= len(self):
+        length = len(self)
+        if index < 0:
+            index += length
+        if not 0 <= index < length:
             raise IndexError(index)
         return tuple(self._get_or_fill(value, index, self.fillvalue) for value in self.values)
+
+    def __iter__(self) -> Iterator[tuple]:
+        # Sequence.__iter__ would treat an IndexError raised by a map callable as exhaustion.
+        return (self[i] for i in range(len(self)))
 
     def __len__(self) -> int:
         lengths = (len(v) for v in self.values)
