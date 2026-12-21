@@ -18,15 +18,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from importlib import import_module
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
 from uuid import UUID
 
 import structlog
 import uuid6
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid, select
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid, select, update
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 # Re-exporting as _accepts_context for backward compatibility
@@ -43,6 +43,7 @@ from airflow.executors.workloads.callback import (
     CALLBACK_REQUEST_DATA_KEY,
     DEADLINE_CONTEXT_KEY,
     SERDE_KWARGS_ENCODING,
+    STARTED_BY_KEY,
     CallbackFetchMethod,
 )
 from airflow.models import Base
@@ -64,6 +65,7 @@ class CallbackKey:
 
 
 if TYPE_CHECKING:
+    from sqlalchemy import CursorResult
     from sqlalchemy.orm import Session
 
     from airflow.callbacks.callback_requests import CallbackRequest
@@ -155,7 +157,7 @@ class Callback(Base, BaseWorkload):
     # State of the Callback of type: CallbackState. Can be null for instances of DagProcessorCallback.
     state: Mapped[str | None] = mapped_column(String(10))
     started_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
-    # The latest time to start while queued, or to hear from the worker while running.
+    # The latest time to hear from the worker of a running callback; ``None`` when it is not monitored.
     state_deadline: Mapped[datetime | None] = mapped_column(UtcDateTime)
     processor_job_id: Mapped[int | None] = mapped_column(
         ForeignKey("job.id", ondelete="SET NULL"), nullable=True, index=True
@@ -296,6 +298,44 @@ class Callback(Base, BaseWorkload):
     def get_executor_name(self) -> str | None:
         """Return the executor name for scheduler routing."""
         return self.data.get("executor")
+
+    @property
+    def started_by(self) -> dict[str, Any] | None:
+        """Return the worker process that exchanged the callback's token, if it identified itself."""
+        return self.data.get(STARTED_BY_KEY)
+
+    def try_start(
+        self,
+        when: datetime,
+        *,
+        started_by: dict[str, Any] | None,
+        heartbeat_timeout: timedelta | None,
+        session: Session,
+    ) -> bool:
+        """
+        Move a queued callback to running, unless something else settled it first.
+
+        The scheduler can fail a callback stuck in queued at the same moment, so the claim is a
+        conditional update rather than a read followed by a write.
+        """
+        claimed = cast(
+            "CursorResult",
+            session.execute(
+                update(Callback)
+                .where(Callback.id == self.id, Callback.state == CallbackState.QUEUED)
+                .values(
+                    state=CallbackState.RUNNING,
+                    started_at=when,
+                    state_deadline=when + heartbeat_timeout if heartbeat_timeout else None,
+                    data={**self.data, STARTED_BY_KEY: started_by},
+                )
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        if not claimed.rowcount:
+            return False
+        session.expire(self)
+        return True
 
     def get_callback_request(self) -> CallbackRequest | None:
         """Return the Dag processor callback request this callback stores, or ``None`` if it has none."""

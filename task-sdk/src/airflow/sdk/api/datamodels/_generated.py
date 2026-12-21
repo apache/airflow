@@ -64,6 +64,19 @@ class AssetProfile(BaseModel):
     type: Annotated[str, Field(title="Type")]
 
 
+class CallbackRunPayload(BaseModel):
+    """
+    The attempt exchanging a callback's token, so a retry of its own exchange is recognized.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    hostname: Annotated[str, Field(title="Hostname")]
+    pid: Annotated[int, Field(title="Pid")]
+    attempt_id: Annotated[UUID, Field(title="Attempt Id")]
+
+
 class CallbackTerminalState(str, Enum):
     """
     Terminal states a callback can transition to from RUNNING.

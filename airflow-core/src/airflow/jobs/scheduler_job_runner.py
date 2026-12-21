@@ -80,6 +80,11 @@ from airflow.dag_processing.maintenance import cleanup_processor_metadata
 from airflow.exceptions import DagNotFound, ParamValidationError, TaskNotFound, UnknownExecutorException
 from airflow.executors import workloads
 from airflow.executors.executor_loader import ExecutorLoader
+from airflow.executors.workloads.callback import (
+    HEARTBEAT_SUPPORTED_KEY,
+    CallbackFetchMethod,
+    CallbackLaunchUnconfirmed,
+)
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.asset_partition_warnings import AssetPartitionWaitMonitor
 from airflow.jobs.base_job_runner import BaseJobRunner
@@ -260,6 +265,15 @@ rows on every selection.
 
 :meta private:
 """
+
+EXECUTOR_CALLBACK_REAPER_BATCH_SIZE = 500
+"""Executor callbacks the reaper settles per transaction."""
+
+MAX_CALLBACK_REAPER_BATCHES_PER_CALL = 10
+"""Maximum reaper batches per check interval, so a backlog cannot delay scheduler heartbeats."""
+
+CALLBACK_REAPER_TIME_BUDGET = 1.0
+"""Seconds the synchronous scheduler timer can spend settling callbacks before yielding."""
 
 
 def _eager_load_dag_run_for_validation() -> tuple[LoaderOption, LoaderOption]:
@@ -2370,7 +2384,112 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 callback.state = CallbackState.QUEUED
                 callback.queued_at = timezone.utcnow()
                 callback.queued_by_job_id = self.job.id
+                if callback.fetch_method == CallbackFetchMethod.IMPORT_PATH:
+                    callback.heartbeat_supported = True
+                    # An API server that predates the column reads the capability from the data.
+                    callback.data = {**callback.data, HEARTBEAT_SUPPORTED_KEY: True}
                 session.add(callback)
+
+    def _reap_executor_callbacks(self) -> None:
+        """Fail running executor callbacks whose worker went silent, and free settled callbacks' slots."""
+        now = timezone.utcnow()
+        stop_at = time.monotonic() + CALLBACK_REAPER_TIME_BUDGET
+        for _ in range(MAX_CALLBACK_REAPER_BATCHES_PER_CALL):
+            with create_session() as session:
+                batch_size = self._fail_silent_callback_batch(now=now, stop_at=stop_at, session=session)
+            if batch_size < EXECUTOR_CALLBACK_REAPER_BATCH_SIZE or time.monotonic() >= stop_at:
+                break
+        with create_session() as session:
+            self._release_settled_callbacks(session=session)
+
+    def _fail_silent_callback_batch(
+        self, *, now: datetime, session: Session, stop_at: float = float("inf")
+    ) -> int:
+        """
+        Fail a batch of running executor callbacks whose worker missed its heartbeat deadline.
+
+        Any scheduler can fail them: the scheduler whose executor holds the callback frees its slot
+        in ``_release_settled_callbacks``. Callbacks still queued are left to
+        ``_handle_callbacks_stuck_in_queued``.
+
+        :return: The number of callbacks selected, which is less than a full batch when none remain.
+        """
+        stmt = (
+            select(ExecutorCallback)
+            .where(
+                ExecutorCallback.state == CallbackState.RUNNING,
+                ExecutorCallback.state_deadline <= now,
+            )
+            .order_by(ExecutorCallback.state_deadline, ExecutorCallback.id)
+            .limit(EXECUTOR_CALLBACK_REAPER_BATCH_SIZE)
+        )
+        callbacks = session.scalars(
+            with_row_locks(stmt, session, of=ExecutorCallback, skip_locked=True)
+        ).all()
+        for index, callback in enumerate(callbacks):
+            if index and time.monotonic() >= stop_at:
+                return index
+            deadline = cast("datetime", callback.state_deadline)
+            description = str(callback)
+            dag_id = callback.get_dag_id()
+            reason = (
+                f"No worker heartbeat by {deadline.isoformat()} ([scheduler] task_instance_heartbeat_timeout)"
+            )
+            updated = cast(
+                "CursorResult",
+                session.execute(
+                    update(Callback)
+                    .where(
+                        Callback.id == callback.id,
+                        Callback.state == CallbackState.RUNNING,
+                        # A worker can renew its lease after our read when row locking is disabled.
+                        Callback.state_deadline <= now,
+                    )
+                    .values(state=CallbackState.FAILED, state_deadline=None, output=reason)
+                    .execution_options(synchronize_session=False)
+                ),
+            )
+            session.expire(callback)
+            if not updated.rowcount:
+                continue
+            self.log.warning("Failing executor callback %s: %s", description, reason)
+            stats.incr(
+                "scheduler.executor_callbacks.reaped",
+                tags=prune_dict({"team_name": resolve_team_name(dag_id, session=session)}),
+            )
+        return len(callbacks)
+
+    def _release_settled_callbacks(self, *, session: Session) -> None:
+        """
+        Free the executor slots this scheduler still holds for callbacks no longer queued or running.
+
+        A callback the reaper failed, on this scheduler or another, gets no executor event when its
+        worker is lost, so its executor would otherwise keep its slot for good.
+        """
+        held: dict[CallbackKey, list[BaseExecutor]] = defaultdict(list)
+        for executor in self.executors:
+            for key in {
+                *executor.running,
+                *executor.executor_queues[workloads.WorkloadType.EXECUTE_CALLBACK],
+            }:
+                if isinstance(key, CallbackKey):
+                    held[key].append(executor)
+        if not held:
+            return
+
+        active = set(
+            session.scalars(
+                select(Callback.id).where(
+                    Callback.id.in_([UUID(key.id) for key in held]),
+                    Callback.state.in_((CallbackState.QUEUED, CallbackState.RUNNING)),
+                )
+            )
+        )
+        for key, executors in held.items():
+            if UUID(key.id) in active:
+                continue
+            for executor in executors:
+                executor.release_callback(key)
 
     @staticmethod
     def _process_task_event_logs(log_records: deque[Log], session: Session):
@@ -2516,9 +2635,17 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 )
                 continue
 
-            new_values: dict[str, Any] = {"state": state}
+            new_values: dict[str, Any] = {"state": state, "state_deadline": None}
             if state == CallbackState.FAILED:
                 new_values["output"] = str(info) if info else "Execution failed"
+
+            in_flight: ColumnElement[bool] = Callback.state.in_((CallbackState.QUEUED, CallbackState.RUNNING))
+            if isinstance(info, CallbackLaunchUnconfirmed):
+                # The executor may have lost the launch response of a worker that did start. One with a
+                # heartbeat keeps running, and the reaper fails it if it goes silent.
+                in_flight = and_(
+                    in_flight, or_(Callback.state == CallbackState.QUEUED, Callback.state_deadline.is_(None))
+                )
 
             # The QUEUED/RUNNING check above reads an ORM snapshot, and the supervisor can report a
             # terminal state through the API before this write lands. Repeating it here stops a
@@ -2527,10 +2654,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 "CursorResult",
                 session.execute(
                     update(Callback)
-                    .where(
-                        Callback.id == callback_uuid,
-                        Callback.state.in_((CallbackState.QUEUED, CallbackState.RUNNING)),
-                    )
+                    .where(Callback.id == callback_uuid, in_flight)
                     .values(**new_values)
                     .execution_options(synchronize_session=False)
                 ),
@@ -2540,8 +2664,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
             if not updated.rowcount:
                 cls.logger().info(
-                    "Callback %s reached a terminal state before its executor event (%s) was handled; "
-                    "keeping the reported result",
+                    "Callback %s no longer accepts this executor event (%s); keeping its state",
                     callback_id,
                     state,
                 )
@@ -3120,6 +3243,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         timers.call_regular_interval(
             conf.getfloat("scheduler", "task_queued_timeout_check_interval"),
             self._handle_callbacks_stuck_in_queued,
+            non_fatal=True,
+        )
+        timers.call_regular_interval(
+            conf.getfloat("scheduler", "task_queued_timeout_check_interval"),
+            self._reap_executor_callbacks,
             non_fatal=True,
         )
 
