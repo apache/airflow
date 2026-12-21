@@ -30,6 +30,16 @@ Changelog
 6.5.0
 .....
 
+.. warning::
+  ``HttpHook`` and ``HttpAsyncHook`` send Extra headers from the HTTP Connection on the first
+  request and on redirects that stay on the same origin. They are not
+  forwarded when a redirect leaves that origin (hostname change, port change,
+  or scheme change other than default-port ``http`` → ``https``). Connection
+  BasicAuth and caller ``Authorization`` / ``Cookie`` follow each client's origin
+  rules. If you relied on forwarding Extra headers across hosts, point the
+  connection at the final host or set ``allow_redirects=False`` and make the
+  second request explicitly.
+
 Features
 ~~~~~~~~
 
