@@ -384,7 +384,7 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
                 self.trigger_runner._shutdown_socket_reads()
                 self.trigger_runner.cleanup_sockets_after_kill()
                 try:
-                    self.trigger_runner.drain_events_and_failures()
+                    self.trigger_runner.drain_events_and_failures(restart_deadline=True)
                 except Exception:
                     self.log.exception("Could not handle the trigger events and failures sent while stopping")
                 self.trigger_runner.close_trigger_log_files()
@@ -1189,14 +1189,16 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.run_once()
             self.drain_events_and_failures()
 
-    def drain_events_and_failures(self) -> None:
+    def drain_events_and_failures(self, *, restart_deadline: bool = False) -> None:
         """
         Handle the queued events and failures within the shutdown deadline, keeping ownership meanwhile.
 
         Called once the run loop ends, and again after ``kill()`` and ``cleanup_sockets_after_kill()``,
-        which read the state changes the runner sends as it stops.
+        which read the state changes the runner sends as it stops. That second drain passes
+        ``restart_deadline``: ``kill()`` waits for the triggers' cleanups, which can outlast the deadline
+        set at the stop request.
         """
-        if self._shutdown_deadline == math.inf:
+        if restart_deadline or self._shutdown_deadline == math.inf:
             # The runner can also exit without a stop request.
             self._shutdown_deadline = self.clock() + self._shutdown_drain_timeout
         while self.events or self.failed_triggers:

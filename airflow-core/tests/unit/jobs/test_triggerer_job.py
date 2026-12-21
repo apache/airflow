@@ -3322,21 +3322,30 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
 
     @pytest.mark.parametrize("drain_fails", [False, True], ids=["drained", "drain-fails"])
     def test_execute_handles_what_the_runner_sends_while_it_stops(
-        self, mocker, session, supervisor_builder, drain_fails
+        self, mocker, session, supervisor_builder, triggerer_clock, drain_fails
     ):
-        """kill() reads the runner's last state changes; they are handled before the triggerer exits."""
+        """
+        kill() reads the runner's last state changes; they are handled before the triggerer exits.
+
+        Even when the triggers' cleanups, which kill() waits for, outlast the stop request's deadline.
+        """
         job = Job()
         session.add(job)
         session.flush()
         trigger_runner = supervisor_builder(job)
+        trigger_runner.clock = triggerer_clock
         entry = TriggerEventEntry(1, TriggerEvent(True), None)
+
+        def stop_after_slow_cleanups(self, **_):
+            triggerer_clock.return_value = self._shutdown_drain_timeout + 1
+            self.events.append(entry)
+
         mocker.patch.object(TriggerRunnerSupervisor, "start", autospec=True, return_value=trigger_runner)
-        mocker.patch.object(TriggerRunnerSupervisor, "run", autospec=True)
         mocker.patch.object(
-            TriggerRunnerSupervisor,
-            "kill",
-            autospec=True,
-            side_effect=lambda self, **_: self.events.append(entry),
+            TriggerRunnerSupervisor, "run", autospec=True, side_effect=TriggerRunnerSupervisor.request_stop
+        )
+        mocker.patch.object(
+            TriggerRunnerSupervisor, "kill", autospec=True, side_effect=stop_after_slow_cleanups
         )
         mocker.patch.object(TriggerRunnerSupervisor, "heartbeat", autospec=True)
         on_event = mocker.patch.object(
