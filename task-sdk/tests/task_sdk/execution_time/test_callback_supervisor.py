@@ -1763,11 +1763,7 @@ class TestSuperviseCallbackExchangesTokenFirst:
         client.callbacks.run.side_effect = exchange
         configure_logging.side_effect = configure
         start.return_value = _make_process()
-        with (
-            nullcontext()
-            if slow_exchange
-            else pytest.raises(TimeoutError, match="Lost the callback worker heartbeat")
-        ):
+        assert (
             supervise_callback(
                 id=self.CALLBACK_ID,
                 callback_path="does.not.matter",
@@ -1776,6 +1772,8 @@ class TestSuperviseCallbackExchangesTokenFirst:
                 log_path="callback.log",
                 client=client,
             )
+            == 0
+        )
 
         if slow_exchange:
             # A successful exchange retry renews the lease, regardless of how long exchange took.
@@ -1813,9 +1811,10 @@ class TestSuperviseCallbackExchangesTokenFirst:
 
         assert calls == ["exchange", "logging connection"]
 
+    @pytest.mark.parametrize("stage", ["logging", "finish"])
     @patch("airflow.sdk.execution_time.callback_supervisor._configure_logging", autospec=True)
     @patch.object(CallbackSubprocess, "start", autospec=True)
-    def test_renews_during_slow_logging_setup(self, start, configure):
+    def test_renews_during_slow_setup_and_reporting(self, start, configure, stage):
         client = _make_client()
         client.callbacks.run.return_value = 1
         blocked, renewed = Event(), Event()
@@ -1823,7 +1822,7 @@ class TestSuperviseCallbackExchangesTokenFirst:
 
         def wait_for_renewal(*args, **kwargs):
             blocked.set()
-            assert renewed.wait(3), "heartbeat stopped during logging setup"
+            assert renewed.wait(3), f"heartbeat stopped during {stage}"
             return structlog.get_logger(), BytesIO()
 
         def renew(*args, **kwargs):
@@ -1831,7 +1830,11 @@ class TestSuperviseCallbackExchangesTokenFirst:
                 renewed.set()
 
         client.callbacks.heartbeat.side_effect = renew
-        configure.side_effect = wait_for_renewal
+        configure.return_value = structlog.get_logger(), BytesIO()
+        if stage == "logging":
+            configure.side_effect = wait_for_renewal
+        else:
+            client.callbacks.finish.side_effect = wait_for_renewal
         supervise_callback(
             id=self.CALLBACK_ID,
             callback_path="some.callback",
@@ -1877,12 +1880,13 @@ class TestSuperviseCallbackReportsTerminalState:
 
     @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable")
     @patch.object(CallbackSubprocess, "start")
-    def test_nonzero_exit_reports_failed_before_raising(self, mock_start, _nondumpable, callback_client):
+    def test_nonzero_exit_is_acknowledged_without_an_executor_retry(
+        self, mock_start, _nondumpable, callback_client
+    ):
         client = callback_client
         mock_start.return_value = Mock(spec=CallbackSubprocess, wait=Mock(return_value=3), timed_out=False)
 
-        with pytest.raises(RuntimeError, match="exited with code 3"):
-            self._supervise(client)
+        assert self._supervise(client) == 0
 
         client.callbacks.finish.assert_called_once_with(
             uuid.UUID(self.CALLBACK_ID),
@@ -1902,8 +1906,7 @@ class TestSuperviseCallbackReportsTerminalState:
         failing_step = mock_logging if failure_stage == "logging" else mock_start
         failing_step.side_effect = ValueError("boom")
 
-        with pytest.raises(ValueError, match="boom"):
-            self._supervise(client, log_path="callback.log")
+        assert self._supervise(client, log_path="callback.log") == 0
 
         if failure_stage == "logging":
             mock_start.assert_not_called()
@@ -2004,9 +2007,13 @@ class TestSuperviseRoutedCallback:
         operation.side_effect = block
         kwargs = dict(fetch_method="dag_attribute", execution_timeout=0.25, log_path="callback.log")
         try:
-            with pytest.raises(TimeoutError, match="Callback timed out after 0.25 seconds during startup"):
-                self._supervise(client, **kwargs)
-            if stage != "exchange":
+            if stage == "exchange":
+                with pytest.raises(
+                    TimeoutError, match="Callback timed out after 0.25 seconds during startup"
+                ):
+                    self._supervise(client, **kwargs)
+            else:
+                assert self._supervise(client, **kwargs) == 0
                 assert client.callbacks.finish.call_args.kwargs["state"] == CallbackTerminalState.FAILED
                 assert (
                     "Callback timed out after 0.25 seconds during startup"
@@ -2047,10 +2054,12 @@ class TestSuperviseRoutedCallback:
 
         step.side_effect = consume_budget
 
-        with pytest.raises(TimeoutError, match="Callback timed out after 30 seconds during startup"):
+        assert (
             self._supervise(
                 client, fetch_method="dag_attribute", execution_timeout=30, log_path="callback.log"
             )
+            == 0
+        )
 
         start.assert_not_called()
         assert configure_logging.called is (stage != "exchange")
@@ -2144,8 +2153,7 @@ class TestSuperviseRoutedCallback:
         process._get_callback_execution_timeout.return_value = 30
         mock_start.return_value = process
 
-        with pytest.raises(RuntimeError, match=expected_output) if expected_output else nullcontext():
-            self._supervise(client, fetch_method="dag_attribute")
+        assert self._supervise(client, fetch_method="dag_attribute") == 0
 
         client.callbacks.finish.assert_called_once_with(
             uuid.UUID(self.CALLBACK_ID), state=expected_state, output=expected_output
@@ -2166,10 +2174,39 @@ class TestSuperviseRoutedCallback:
         process._upload_logs.side_effect = lambda: calls.append("upload")
         mock_start.return_value = process
 
-        with pytest.raises(RuntimeError) if exit_code else nullcontext():
-            self._supervise(client)
+        assert self._supervise(client) == 0
 
         assert calls == ["report", "upload"]
+
+    @pytest.mark.parametrize(
+        ("stage", "error_type", "expected_output"),
+        [
+            pytest.param("context", ValueError, "Callback supervisor error: ValueError: cannot load context"),
+            pytest.param("subprocess", RuntimeError, "Callback subprocess exited with code 3"),
+            pytest.param("timeout", RuntimeError, "Callback timed out after 30 seconds"),
+        ],
+    )
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
+    @patch.object(CallbackSubprocess, "start", autospec=True)
+    def test_unreported_failure_reaches_the_executor(
+        self, mock_start, _nondumpable, stage, error_type, expected_output
+    ):
+        client = _make_client()
+        client.callbacks.finish.side_effect = RuntimeError("API unavailable")
+        if stage == "context":
+            client.callbacks.get_context.side_effect = ValueError("cannot load context")
+        process = _make_process(exit_code=3 if stage == "subprocess" else 0, timed_out=stage == "timeout")
+        process._get_callback_execution_timeout.return_value = 30
+        mock_start.return_value = process
+
+        with pytest.raises(
+            error_type, match="cannot load context" if stage == "context" else expected_output
+        ):
+            self._supervise(client, fetch_method="dag_attribute")
+
+        client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID), state=CallbackTerminalState.FAILED, output=expected_output
+        )
 
 
 class TestParseCallbackDag:
