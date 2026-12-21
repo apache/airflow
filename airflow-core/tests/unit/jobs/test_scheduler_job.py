@@ -43,6 +43,7 @@ import pendulum
 import psutil
 import pytest
 import time_machine
+from fastapi import HTTPException, Response
 from sqlalchemy import Delete, delete, event as sa_event, false, func, inspect, select, text, update
 from sqlalchemy.dialects import mysql
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, OperationalError
@@ -58,11 +59,19 @@ from airflow._shared.timezones import timezone
 from airflow.api.common.delete_dag import delete_dag
 from airflow.api_fastapi.auth.tokens import JWTGenerator
 from airflow.api_fastapi.execution_api.datamodels.callback import (
+    CallbackRunPayload,
     CallbackTerminalState,
     CallbackTerminalStatePayload,
 )
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance as TIDataModel
-from airflow.api_fastapi.execution_api.routes.callbacks import update_callback_state
+from airflow.api_fastapi.execution_api.datamodels.dag_parsing import ProcessorWorkClaimBody
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+    DagRun as DRDataModel,
+    TaskInstance as TIDataModel,
+    TIRunContext,
+    task_instance_to_runtime,
+)
+from airflow.api_fastapi.execution_api.routes.callbacks import run_callback, update_callback_state
+from airflow.api_fastapi.execution_api.routes.dag_parsing import _CallbackWork, _claim_work
 from airflow.assets.manager import AssetManager
 from airflow.callbacks.callback_requests import (
     DagCallbackRequest,
@@ -81,7 +90,13 @@ from airflow.executors.executor_loader import ExecutorLoader
 from airflow.executors.executor_utils import ExecutorName
 from airflow.executors.local_executor import LocalExecutor
 from airflow.executors.workloads import ExecuteTask, WorkloadType
-from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY, CallbackLaunchUnconfirmed
+from airflow.executors.workloads.base import BundleInfo
+from airflow.executors.workloads.callback import (
+    DEADLINE_CONTEXT_KEY,
+    EXECUTION_TIMEOUT_KEY,
+    TRY_NUMBER_KEY,
+    CallbackLaunchUnconfirmed,
+)
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.job import EXECUTOR_JOB_TYPE, Job, JobState, run_job
 from airflow.jobs.scheduler_job_runner import (
@@ -89,6 +104,7 @@ from airflow.jobs.scheduler_job_runner import (
     _PARTITION_SNAPSHOT_REFRESH_SECONDS,
     CANDIDATE_BATCHES,
     MAX_PARTITION_CLAIM_REFILLS_PER_LOOP,
+    MAX_ROUTED_CALLBACK_TRIES,
     MAX_TI_REFILL_QUERIES_PER_LOOP,
     TASK_STUCK_IN_QUEUED_RESCHEDULE_EVENT,
     TI_METRIC_STATES,
@@ -109,7 +125,15 @@ from airflow.models.asset import (
     PartitionedAssetKeyLog,
 )
 from airflow.models.backfill import Backfill, BackfillDagRun, ReprocessBehavior, _create_backfill
-from airflow.models.callback import Callback, CallbackFetchMethod, CallbackKey, ExecutorCallback
+from airflow.models.callback import (
+    Callback,
+    CallbackFetchMethod,
+    CallbackKey,
+    CallbackType,
+    DagAttributeExecutorCallback,
+    DagProcessorCallback,
+    ExecutorCallback,
+)
 from airflow.models.connection_test import (
     ConnectionTestKey,
     ConnectionTestRequest,
@@ -1820,6 +1844,7 @@ class TestSchedulerJob:
             "Learn more: https://airflow.apache.org/docs/apache-airflow/stable/troubleshooting.html#task-state-changed-externally",
             context_from_server=mock.ANY,
             task_callback_type=TaskInstanceState.FAILED,
+            task_started=False,
         )
         self.job_runner.executor.callback_sink.send.assert_called_once_with(task_callback)
         self.job_runner.executor.callback_sink.reset_mock()
@@ -22749,3 +22774,1319 @@ class TestExecutorCallbackReaper:
         runner._release_settled_callbacks(session=session)
 
         session.scalars.assert_not_called()
+
+
+ROUTING_NOW = timezone.datetime(2026, 10, 22, 12, 0, 0)
+
+
+def empty_callback_for_deadline():
+    pass
+
+
+RUNS_CALLBACKS = frozenset({WorkloadType.EXECUTE_TASK, WorkloadType.EXECUTE_CALLBACK})
+
+
+class RoutingExecutor(MockExecutor):
+    """A mock executor that can be routed callbacks: it runs and revokes them."""
+
+    supported_workload_types = RUNS_CALLBACKS
+    supports_routed_callbacks = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.revoked: list[CallbackKey] = []
+
+    def revoke_callback(self, *, callback: ExecutorCallback) -> None:
+        self.revoked.append(callback.key)
+        self.executor_queues[WorkloadType.EXECUTE_CALLBACK].pop(callback.key, None)
+        self.running.discard(callback.key)
+
+
+def _add_waiting_callback(session, request, **data) -> UUID:
+    """Store a Dag processor callback as a callback sink does with routing on."""
+    callback = ExecutorCallback.from_dag_processor_request(request)
+    callback.data |= data
+    session.add(callback)
+    session.commit()
+    return callback.id
+
+
+class TestRouteDagProcessorCallbacks:
+    """Scheduler routing of Dag processor callbacks to executors."""
+
+    @pytest.fixture(autouse=True)
+    def _clean(self):
+        _clean_db()
+        yield
+        _clean_db()
+
+    @pytest.fixture
+    def dag_run(self, dag_maker, session):
+        with dag_maker("routed_dag", session=session):
+            EmptyOperator(task_id="task", retries=1, on_failure_callback=empty_callback_for_deadline)
+        return dag_maker.create_dagrun(run_id="test_run")
+
+    @staticmethod
+    def _make_executor(alias: str) -> RoutingExecutor:
+        executor = RoutingExecutor(do_update=False)
+        executor.name = ExecutorName(module_path=f"{alias}.module.path", alias=alias)
+        return executor
+
+    @staticmethod
+    def _make_runner(executors: list, *, enabled: bool = True, **config: str) -> SchedulerJobRunner:
+        with conf_vars(
+            {
+                ("callbacks", "route_dag_processor_callbacks"): str(enabled),
+                **{tuple(key.split(".")): value for key, value in config.items()},
+            }
+        ):
+            runner = SchedulerJobRunner(job=Job(), executors=executors)
+        runner.job.id = 42
+        return runner
+
+    @staticmethod
+    def _dag_request(dag_run, **kwargs) -> DagCallbackRequest:
+        return DagCallbackRequest(
+            filepath="moved_from.py",
+            dag_id=dag_run.dag_id,
+            run_id=kwargs.pop("run_id", dag_run.run_id),
+            bundle_name=dag_run.dag_model.bundle_name,
+            bundle_version=kwargs.pop("bundle_version", None),
+            **kwargs,
+        )
+
+    @staticmethod
+    def _task_request(dag_run, session, **kwargs) -> TaskCallbackRequest:
+        ti = dag_run.get_task_instance("task", session=session)
+        return TaskCallbackRequest(
+            filepath="moved_from.py",
+            bundle_name=dag_run.dag_model.bundle_name,
+            bundle_version=kwargs.pop("bundle_version", None),
+            ti=task_instance_to_runtime(ti, model=TIDataModel, map_index=-1),
+            **kwargs,
+        )
+
+    @staticmethod
+    def _queued_callbacks(executor) -> list:
+        return list(executor.executor_queues[WorkloadType.EXECUTE_CALLBACK].values())
+
+    @staticmethod
+    def _get_states(session, callback_ids) -> list:
+        session.expunge_all()
+        return [session.get_one(Callback, callback_id).state for callback_id in callback_ids]
+
+    @staticmethod
+    def _assert_handed_back(session, callback_id, request) -> None:
+        session.expunge_all()
+        callback = session.get_one(Callback, callback_id)
+        assert isinstance(callback, DagProcessorCallback)
+        assert callback.state is None
+        assert callback.get_callback_request() == request
+
+    @time_machine.travel(ROUTING_NOW, tick=False)
+    def test_routes_a_dag_callback_to_the_default_executor(self, dag_run, session):
+        default, other = self._make_executor("default_exec"), self._make_executor("other_exec")
+        runner = self._make_runner([default, other])
+        # The Dag file has moved since the run's Dag version was parsed.
+        dag_run.dag_model.relative_fileloc = "moved/elsewhere.py"
+        session.commit()
+        request = self._dag_request(dag_run, bundle_version="v1", version_data={"files": {"a.py": "1"}})
+        callback_id = _add_waiting_callback(session, request)
+
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        session.expunge_all()
+        callback = session.get_one(Callback, callback_id)
+        assert isinstance(callback, ExecutorCallback)
+        assert callback.state == CallbackState.QUEUED
+        assert callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
+        assert callback.data["dag_id"] == dag_run.dag_id
+        assert callback.dag_run_id == dag_run.id
+        # #78586's stuck-in-queued check covers it, not a start deadline of its own.
+        assert (callback.queued_at, callback.queued_by_job_id) == (ROUTING_NOW, runner.job.id)
+        assert callback.state_deadline is None
+        assert callback.data[EXECUTION_TIMEOUT_KEY] == 300
+        assert "executor" not in callback.data
+        assert "queue" not in callback.data
+        assert callback.get_callback_request() == request
+
+        (workload,) = self._queued_callbacks(default)
+        assert workload.callback.id == str(callback_id)
+        assert "req_data" not in workload.callback.data
+        assert workload.dag_rel_path == Path(request.filepath)
+        assert workload.bundle_info == BundleInfo(
+            name=request.bundle_name, version="v1", version_data={"files": {"a.py": "1"}}
+        )
+        assert workload.executor_config is None
+        assert not self._queued_callbacks(other)
+
+    def test_routing_leaves_dag_processor_claims_untouched(self, dag_run, session):
+        request = self._dag_request(dag_run)
+        processor_callback = DagProcessorCallback(priority_weight=1, callback=request)
+        processor_job = Job()
+        session.add_all([processor_callback, processor_job])
+        session.flush()
+        routed_id = _add_waiting_callback(session, request)
+        body = ProcessorWorkClaimBody(claim_id=uuid4(), claim_sequence=1, bundle_names=[request.bundle_name])
+        claimed = _claim_work(
+            _CallbackWork(),
+            processor_job.id,
+            body,
+            frozenset(body.bundle_names),
+            session=session,
+        )
+        session.commit()
+        assert [work.id for work in claimed] == [str(processor_callback.id)]
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner([executor])
+
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        assert [work.callback.id for work in self._queued_callbacks(executor)] == [str(routed_id)]
+        session.refresh(processor_callback)
+        assert processor_callback.type == CallbackType.DAG_PROCESSOR
+        assert processor_callback.state is None
+        assert processor_callback.processor_job_id == processor_job.id
+        assert processor_callback.processor_claim_id == body.claim_id
+        assert processor_callback.get_callback_request() == request
+
+    @pytest.mark.parametrize("callback_type", ["dag", "task"])
+    def test_waiting_callback_keeps_its_file_and_bundle_when_run_is_cleared_on_latest_version(
+        self, dag_maker, session, callback_type
+    ):
+        with dag_maker(
+            "routed_versioned_dag", relative_fileloc="moved_from.py", bundle_version="v1", session=session
+        ):
+            EmptyOperator(task_id="task", on_failure_callback=empty_callback_for_deadline)
+        dag_run = dag_maker.create_dagrun(run_id="test_run", bundle_version="v1")
+        old_version_id = dag_run.created_dag_version_id
+        old_manifest = {"files": {"moved_from.py": "v1-object"}}
+        dag_run.created_dag_version.version_data = old_manifest
+        dag_run.state = DagRunState.FAILED
+        ti = dag_run.get_task_instance("task", session=session)
+        ti.state = TaskInstanceState.FAILED
+        session.commit()
+        if callback_type == "dag":
+            request = self._dag_request(dag_run, bundle_version="v1", version_data=old_manifest)
+        else:
+            request = self._task_request(dag_run, session, bundle_version="v1", version_data=old_manifest)
+        callback_id = _add_waiting_callback(session, request)
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner([executor], **{"core.parallelism": "1"})
+        occupied_key = TaskInstanceUuid(uuid4())
+        executor.executor_queues[WorkloadType.EXECUTE_TASK][occupied_key] = mock.sentinel.occupied_task
+
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+        assert runner._waiting_callback_executors == {callback_id: executor}
+
+        with dag_maker(dag_run.dag_id, relative_fileloc="moved_to.py", bundle_version="v2", session=session):
+            EmptyOperator(task_id="task", on_failure_callback=empty_callback_for_deadline)
+        latest_version = DagVersion.get_latest_version(dag_run.dag_id, session=session)
+        assert latest_version.id != old_version_id
+        clear_task_instances([ti], session=session, run_on_latest_version=True)
+        session.commit()
+        session.refresh(dag_run)
+        assert (dag_run.created_dag_version_id, dag_run.bundle_version) == (latest_version.id, "v2")
+        assert (
+            runner.scheduler_dag_bag.get_dag_for_run(dag_run, session=session).relative_fileloc
+            == "moved_to.py"
+        )
+
+        del executor.executor_queues[WorkloadType.EXECUTE_TASK][occupied_key]
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        (workload,) = self._queued_callbacks(executor)
+        assert workload.callback.id == str(callback_id)
+        assert workload.dag_rel_path == Path("moved_from.py")
+        assert workload.bundle_info == BundleInfo(
+            name=request.bundle_name, version="v1", version_data=old_manifest
+        )
+
+    def test_unpinned_callback_follows_renamed_file_in_live_bundle(self, dag_maker, session):
+        with dag_maker("routed_live_dag", relative_fileloc="moved_from.py", session=session):
+            EmptyOperator(task_id="task")
+        run = dag_maker.create_dagrun(run_id="unpinned", bundle_version=None)
+        request = self._dag_request(run)
+        callback_id = _add_waiting_callback(session, request)
+        with dag_maker(run.dag_id, relative_fileloc="moved_to.py", session=session):
+            EmptyOperator(task_id="task")
+        executor = self._make_executor("default_exec")
+        self._make_runner([executor])._route_dag_processor_callbacks(session=session)
+        (workload,) = self._queued_callbacks(executor)
+        assert workload.callback.id == str(callback_id)
+        assert workload.bundle_info.version is None
+        assert workload.dag_rel_path == Path("moved_to.py")
+
+    @pytest.mark.parametrize("clear_before_routing", [False, True])
+    def test_routes_callback_produced_after_its_pinned_dag_file_moves(
+        self, dag_maker, session, clear_before_routing
+    ):
+        with dag_maker(
+            "routed_moved_dag",
+            relative_fileloc="moved_from.py",
+            bundle_version="v1",
+            on_failure_callback=empty_callback_for_deadline,
+            session=session,
+        ):
+            EmptyOperator(task_id="task")
+        original_dag = dag_maker.serialized_dag
+        dag_run = dag_maker.create_dagrun(run_id="test_run", bundle_version="v1")
+        old_version_id = dag_run.created_dag_version_id
+        old_manifest = {"files": {"moved_from.py": "v1-object"}}
+        dag_run.created_dag_version.version_data = old_manifest
+        dag_run.state = DagRunState.FAILED
+        ti = dag_run.get_task_instance("task", session=session)
+        ti.state = TaskInstanceState.FAILED
+        session.commit()
+
+        with dag_maker(
+            dag_run.dag_id,
+            relative_fileloc="moved_to.py",
+            bundle_version="v2",
+            on_failure_callback=empty_callback_for_deadline,
+            session=session,
+        ):
+            EmptyOperator(task_id="task")
+        session.refresh(dag_run)
+        assert dag_run.dag_model.relative_fileloc == "moved_to.py"
+        assert (dag_run.created_dag_version_id, dag_run.bundle_version) == (old_version_id, "v1")
+        request = dag_run.produce_dag_callback(dag=original_dag, success=False, session=session)
+        assert request is not None
+        assert request.bundle_version == "v1"
+        assert request.version_data == old_manifest
+        callback_id = _add_waiting_callback(session, request)
+
+        if clear_before_routing:
+            clear_task_instances([ti], session=session, run_on_latest_version=True)
+            session.commit()
+            session.refresh(dag_run)
+            assert dag_run.bundle_version == "v2"
+
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner([executor])
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        (workload,) = self._queued_callbacks(executor)
+        assert workload.callback.id == str(callback_id)
+        assert workload.dag_rel_path == Path("moved_from.py")
+        assert workload.bundle_info == BundleInfo(
+            name=request.bundle_name, version="v1", version_data=old_manifest
+        )
+
+    @pytest.mark.parametrize(
+        ("option", "message"),
+        [
+            pytest.param("max_routed_callbacks_per_loop", "must be at least 1", id="per-loop-limit"),
+            pytest.param("routed_callback_execution_timeout", "must be at least 1 second", id="timeout"),
+        ],
+    )
+    def test_rejects_routing_settings_below_one(self, option, message):
+        with pytest.raises(ValueError, match=message):
+            self._make_runner([self._make_executor("default_exec")], **{f"callbacks.{option}": "0"})
+
+        # They don't matter with routing off.
+        self._make_runner(
+            [self._make_executor("default_exec")], enabled=False, **{f"callbacks.{option}": "0"}
+        )
+
+    @pytest.mark.parametrize("gap", ["tasks-only", "old-callback-provider", "cannot-revoke"])
+    def test_refuses_to_start_unless_every_executor_runs_and_revokes_callbacks(self, gap):
+        other = MockExecutor(do_update=False)
+        other.supported_workload_types = (
+            frozenset({WorkloadType.EXECUTE_TASK}) if gap == "tasks-only" else RUNS_CALLBACKS
+        )
+        other.supports_routed_callbacks = gap != "old-callback-provider"
+        executors = [self._make_executor("default_exec"), other]
+
+        with pytest.raises(
+            ValueError, match="needs every executor to run and revoke callbacks, but MockExecutor cannot"
+        ):
+            self._make_runner(executors)
+
+        # It doesn't matter with routing off.
+        self._make_runner(executors, enabled=False)
+
+    @pytest.mark.parametrize(
+        ("task_started", "expected_executor", "expected_routing"),
+        [
+            pytest.param(True, "other_exec", {"executor": "other_exec", "queue": "task_queue"}, id="started"),
+            pytest.param(False, "default_exec", {}, id="never-started"),
+        ],
+    )
+    @pytest.mark.parametrize("request_type", [TaskCallbackRequest, EmailRequest])
+    @pytest.mark.parametrize("executor_config", [None, {"overrides": {"cpu": "1024"}}])
+    def test_routes_a_task_callback_by_whether_the_task_started(
+        self,
+        dag_run,
+        session,
+        task_started,
+        expected_executor,
+        expected_routing,
+        request_type,
+        executor_config,
+    ):
+        executors = {alias: self._make_executor(alias) for alias in ("default_exec", "other_exec")}
+        runner = self._make_runner(list(executors.values()))
+        ti = dag_run.get_task_instance("task", session=session)
+        ti.executor, ti.queue = "other_exec", "task_queue"
+        ti.executor_config = executor_config
+        session.commit()
+        request = request_type(
+            filepath="moved_from.py",
+            bundle_name=dag_run.dag_model.bundle_name,
+            bundle_version=None,
+            ti=task_instance_to_runtime(ti, model=TIDataModel, map_index=-1),
+            task_started=task_started,
+            context_from_server=TIRunContext(
+                dag_run=DRDataModel.model_validate(dag_run, from_attributes=True), max_tries=ti.max_tries
+            ),
+        )
+        callback_id = _add_waiting_callback(session, request)
+
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        session.expunge_all()
+        data = session.get_one(Callback, callback_id).data
+        assert {key: data[key] for key in ("executor", "queue") if key in data} == expected_routing
+        assert "executor_config" not in data
+        for alias, executor in executors.items():
+            assert len(self._queued_callbacks(executor)) == (alias == expected_executor)
+        (workload,) = self._queued_callbacks(executors[expected_executor])
+        assert workload.executor_config == (executor_config if task_started else None)
+
+    @pytest.mark.parametrize("advance_attempt", ["retry", "clear"])
+    @pytest.mark.parametrize("replace_callback", [False, True])
+    def test_callback_executor_config_follows_the_original_task_attempt(
+        self, dag_run, session, advance_attempt, replace_callback
+    ):
+        default, other = self._make_executor("default_exec"), self._make_executor("other_exec")
+        runner = self._make_runner([default, other])
+        ti = dag_run.get_task_instance("task", session=session)
+        ti.executor, ti.queue = "other_exec", "original_queue"
+        original_config = {"overrides": {"cpu": "1024"}}
+        ti.executor_config = original_config
+        ti.state = TaskInstanceState.FAILED
+        session.commit()
+        request = self._task_request(dag_run, session, task_started=True)
+        callback_id = _add_waiting_callback(session, request)
+
+        if advance_attempt == "retry":
+            ti.state = TaskInstanceState.UP_FOR_RETRY
+            ti.end_date = ROUTING_NOW
+            next_attempt = ti.prepare_db_for_next_try(session)
+        else:
+            (next_attempt,) = clear_task_instances([ti], session=session)
+        next_attempt.executor, next_attempt.queue = "default_exec", "next_queue"
+        next_attempt.executor_config = {"overrides": {"cpu": "2048"}}
+        session.commit()
+        assert ti.working_set is None
+        assert next_attempt.id != request.ti.id
+
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+        if replace_callback:
+            key = CallbackKey(str(callback_id))
+            other.release_callback(key)
+            other.event_buffer[key] = (TaskInstanceState.FAILED, "publish failed")
+            SchedulerJobRunner.process_executor_events(
+                executor=other,
+                job_id=None,
+                scheduler_dag_bag=runner.scheduler_dag_bag,
+                session=session,
+            )
+            session.commit()
+            runner._route_dag_processor_callbacks(session=session)
+            session.commit()
+
+        (workload,) = self._queued_callbacks(other)
+        assert (workload.callback.id != str(callback_id)) is replace_callback
+        assert workload.executor_config == original_config
+        assert workload.callback.data["queue"] == "original_queue"
+        assert "executor_config" not in workload.callback.data
+        assert not self._queued_callbacks(default)
+
+    @conf_vars({("scheduler", "num_stuck_in_queued_retries"): "0"})
+    @pytest.mark.parametrize("previous_pid", [None, 4242], ids=["never-started", "previous-worker-run"])
+    def test_a_task_failed_while_stuck_in_the_queue_uses_its_queue_only_if_it_previously_ran(
+        self, dag_run, session, previous_pid
+    ):
+        executors = {alias: self._make_executor(alias) for alias in ("default_exec", "other_exec")}
+        runner = self._make_runner(list(executors.values()))
+        ti = dag_run.get_task_instance("task", session=session)
+        ti.executor, ti.queue = "other_exec", "task_queue"
+        ti.state = TaskInstanceState.QUEUED
+        ti.pid = previous_pid
+        session.commit()
+
+        runner._maybe_requeue_stuck_ti(ti=ti, session=session, executor=executors["other_exec"])
+        session.commit()
+        (request,) = [call.args[0] for call in executors["other_exec"].callback_sink.send.call_args_list]
+        assert request.task_started is (previous_pid is not None)
+        callback_id = _add_waiting_callback(session, request)
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        session.expunge_all()
+        data = session.get_one(Callback, callback_id).data
+        assert data.get("queue") == ("task_queue" if previous_pid else None)
+        target = "other_exec" if previous_pid else "default_exec"
+        assert len(self._queued_callbacks(executors[target])) == 1
+
+    @pytest.mark.parametrize(
+        ("ti_state", "pid", "task_started"),
+        [
+            pytest.param(TaskInstanceState.QUEUED, None, False, id="queued"),
+            pytest.param(TaskInstanceState.QUEUED, 4242, True, id="queued-after-worker-run"),
+            pytest.param(TaskInstanceState.RUNNING, None, True, id="running"),
+        ],
+    )
+    def test_a_task_killed_externally_is_marked_by_whether_it_started(
+        self, dag_run, session, ti_state, pid, task_started
+    ):
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner([executor])
+        ti = dag_run.get_task_instance("task", session=session)
+        ti.state = ti_state
+        ti.pid = pid
+        ti.queued_by_job_id = runner.job.id
+        session.commit()
+        executor.event_buffer[TaskInstanceUuid(ti.id)] = (TaskInstanceState.FAILED, None)
+
+        SchedulerJobRunner.process_executor_events(
+            executor=executor,
+            job_id=runner.job.id,
+            scheduler_dag_bag=runner.scheduler_dag_bag,
+            session=session,
+        )
+
+        (request,) = [call.args[0] for call in executor.callback_sink.send.call_args_list]
+        assert isinstance(request, TaskCallbackRequest)
+        assert request.task_started is task_started
+
+    @pytest.mark.parametrize(
+        ("unroutable", "reason"),
+        [
+            pytest.param("no_request", "It stores no callback request", id="no-request"),
+            pytest.param("lang_sdk_dag", "Callbacks of Lang-SDK Dags are not supported", id="lang-sdk-dag"),
+            pytest.param("no_dag_run", "Dag run missing_run of routed_dag not found", id="no-dag-run"),
+            pytest.param(
+                "no_serialized_dag",
+                "No serialized Dag found for Dag run test_run of routed_dag",
+                id="no-serialized-dag",
+            ),
+            pytest.param(
+                "no_executor",
+                "No executor missing_exec able to run callbacks is configured for Dag routed_dag",
+                id="no-executor",
+            ),
+        ],
+    )
+    def test_fails_callbacks_no_executor_can_run(self, dag_run, session, unroutable, reason):
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner([executor])
+        if unroutable == "no_executor":
+            ti = dag_run.get_task_instance("task", session=session)
+            ti.executor = "missing_exec"
+            session.commit()
+            request = self._task_request(dag_run, session, task_started=True)
+        else:
+            request = self._dag_request(
+                dag_run, run_id="missing_run" if unroutable == "no_dag_run" else dag_run.run_id
+            )
+        callback_id = _add_waiting_callback(session, request)
+        if unroutable == "no_request":
+            session.execute(
+                update(Callback).where(Callback.id == callback_id).values(data={"dag_id": dag_run.dag_id})
+            )
+            session.commit()
+
+        with ExitStack() as stack:
+            if unroutable == "lang_sdk_dag":
+                stack.enter_context(
+                    mock.patch(
+                        "airflow.jobs.scheduler_job_runner.get_claiming_importer",
+                        autospec=True,
+                        return_value=mock.sentinel.importer,
+                    )
+                )
+            if unroutable == "no_serialized_dag":
+                stack.enter_context(
+                    mock.patch.object(
+                        runner.scheduler_dag_bag, "get_dag_for_run", autospec=True, return_value=None
+                    )
+                )
+            runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        session.expunge_all()
+        callback = session.get_one(Callback, callback_id)
+        assert (type(callback), callback.state, callback.output) == (
+            DagAttributeExecutorCallback,
+            CallbackState.FAILED,
+            reason,
+        )
+        assert not self._queued_callbacks(executor)
+
+    def test_retries_a_callback_that_fails_to_route_and_routes_the_rest(self, dag_run, session):
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner([executor])
+        broken_id = _add_waiting_callback(session, self._dag_request(dag_run, msg="broken"))
+        routed_id = _add_waiting_callback(session, self._dag_request(dag_run))
+        load_executor = runner._resolve_executor
+        errors = iter([RuntimeError("routing bug")])
+
+        def fail_first(*args, **kwargs):
+            if (error := next(errors, None)) is not None:
+                raise error
+            return load_executor(*args, **kwargs)
+
+        # Callbacks are routed oldest first, so the broken one fails.
+        with mock.patch.object(runner, "_resolve_executor", autospec=True, side_effect=fail_first):
+            runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        session.expunge_all()
+        broken = session.get_one(Callback, broken_id)
+        assert (broken.state, broken.data[TRY_NUMBER_KEY]) == (CallbackState.SCHEDULED, 2)
+        assert [w.callback.id for w in self._queued_callbacks(executor)] == [str(routed_id)]
+
+    def test_fails_a_callback_that_fails_to_route_on_every_try(self, dag_run, session):
+        runner = self._make_runner([self._make_executor("default_exec")])
+        callback_id = _add_waiting_callback(session, self._dag_request(dag_run))
+
+        with mock.patch.object(
+            runner, "_resolve_executor", autospec=True, side_effect=RuntimeError("routing bug")
+        ):
+            for _ in range(MAX_ROUTED_CALLBACK_TRIES - 1):
+                runner._route_dag_processor_callbacks(session=session)
+                session.commit()
+                assert self._get_states(session, [callback_id]) == [CallbackState.SCHEDULED]
+            runner._route_dag_processor_callbacks(session=session)
+            session.commit()
+
+        session.expunge_all()
+        callback = session.get_one(Callback, callback_id)
+        assert callback.state == CallbackState.FAILED
+        assert callback.output == f"Could not be routed in {MAX_ROUTED_CALLBACK_TRIES} tries: routing bug"
+
+    def test_retries_a_callback_its_executor_fails_to_queue(self, dag_run, session):
+        """The savepoint undoes the queued state written before the workload, so it waits again."""
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner([executor])
+        callback_id = _add_waiting_callback(session, self._dag_request(dag_run))
+
+        with mock.patch.object(
+            executor, "queue_workload", autospec=True, side_effect=RuntimeError("executor refused")
+        ):
+            runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        session.expunge_all()
+        callback = session.get_one(Callback, callback_id)
+        assert (type(callback), callback.state) == (DagAttributeExecutorCallback, CallbackState.SCHEDULED)
+        assert callback.data[TRY_NUMBER_KEY] == 2
+        assert callback.queued_at is None
+
+    @pytest.mark.backend("postgres", "mysql")
+    def test_skips_a_callback_another_scheduler_is_routing(self, dag_run, session):
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner([executor])
+        locked_id = _add_waiting_callback(session, self._dag_request(dag_run))
+        routed_id = _add_waiting_callback(session, self._dag_request(dag_run))
+
+        with create_session(scoped=False) as other_scheduler:
+            other_scheduler.scalar(select(Callback.id).where(Callback.id == locked_id).with_for_update())
+            runner._route_dag_processor_callbacks(session=session)
+            session.commit()
+
+        assert [w.callback.id for w in self._queued_callbacks(executor)] == [str(routed_id)]
+        assert self._get_states(session, [locked_id, routed_id]) == [
+            CallbackState.SCHEDULED,
+            CallbackState.QUEUED,
+        ]
+
+    @mock.patch("airflow.jobs.scheduler_job_runner.MAX_ROUTED_CALLBACK_HAND_BACK_BATCHES_PER_CALL", 2)
+    @mock.patch("airflow.jobs.scheduler_job_runner.ROUTED_CALLBACK_HAND_BACK_BATCH_SIZE", 2)
+    @mock.patch("airflow.jobs.scheduler_job_runner.create_session", autospec=True, side_effect=create_session)
+    def test_hands_back_waiting_callbacks_a_committed_batch_at_a_time(self, sessions, dag_run, session):
+        requests = [self._dag_request(dag_run, msg=str(i)) for i in range(5)]
+        callback_ids = [_add_waiting_callback(session, request) for request in requests]
+
+        SchedulerJobRunner._hand_back_waiting_callbacks()
+
+        assert sessions.call_count == 2
+        assert self._get_states(session, callback_ids).count(CallbackState.SCHEDULED) == 1
+
+        SchedulerJobRunner._hand_back_waiting_callbacks()
+
+        for callback_id, request in zip(callback_ids, requests, strict=True):
+            self._assert_handed_back(session, callback_id, request)
+
+    @pytest.mark.parametrize(
+        ("delete_dag_run", "expected_state", "expected_output"),
+        [
+            pytest.param(False, CallbackState.QUEUED, None, id="queued"),
+            pytest.param(
+                True, CallbackState.FAILED, "Dag run test_run of routed_dag not found", id="dag-run-deleted"
+            ),
+        ],
+    )
+    @mock.patch.object(
+        SchedulerJobRunner,
+        "_get_callback_target",
+        autospec=True,
+        side_effect=SchedulerJobRunner._get_callback_target,
+    )
+    def test_looks_up_a_waiting_callback_again_only_once_its_executor_has_a_free_slot(
+        self, lookups, dag_run, session, delete_dag_run, expected_state, expected_output
+    ):
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner([executor], **{"core.parallelism": "1"})
+        taken = TaskInstanceUuid(uuid4())
+        executor.executor_queues[WorkloadType.EXECUTE_TASK][taken] = mock.sentinel.occupied_task
+        dag_run_id = dag_run.id
+        callback_id = _add_waiting_callback(session, self._dag_request(dag_run))
+
+        for _ in range(2):
+            runner._route_dag_processor_callbacks(session=session)
+            session.commit()
+        assert lookups.call_count == 1
+        assert runner._waiting_callback_executors == {callback_id: executor}
+
+        if delete_dag_run:
+            session.execute(delete(DagRun).where(DagRun.id == dag_run_id))
+            session.commit()
+        del executor.executor_queues[WorkloadType.EXECUTE_TASK][taken]
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        assert lookups.call_count == 2
+        session.expunge_all()
+        callback = session.get_one(Callback, callback_id)
+        assert (callback.state, callback.output) == (expected_state, expected_output)
+        assert len(self._queued_callbacks(executor)) == (not delete_dag_run)
+        assert runner._waiting_callback_executors == {}
+
+    @pytest.mark.parametrize(
+        ("waiting", "expected_scans"),
+        [
+            pytest.param(1, 1, id="short-first-window"),
+            pytest.param(2, 2, id="full-first-window"),
+        ],
+    )
+    @mock.patch.object(
+        SchedulerJobRunner,
+        "_select_waiting_callbacks",
+        autospec=True,
+        side_effect=SchedulerJobRunner._select_waiting_callbacks,
+    )
+    def test_checks_a_second_window_only_after_a_full_first_one(
+        self, scans, dag_run, session, waiting, expected_scans
+    ):
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner([executor], **{"callbacks.max_routed_callbacks_per_loop": "2"})
+        for _ in range(waiting):
+            _add_waiting_callback(session, self._dag_request(dag_run))
+
+        runner._route_dag_processor_callbacks(session=session)
+
+        assert scans.call_count == expected_scans
+
+    @pytest.mark.parametrize(
+        ("parallelism", "per_loop", "expected_queued"),
+        [
+            pytest.param("5", "20", 2, id="half-the-free-slots"),
+            pytest.param("2", "20", 1, id="one-while-any-is-free"),
+            pytest.param("20", "1", 1, id="per-loop-limit"),
+            pytest.param("1", "20", 0, id="no-free-slot"),
+        ],
+    )
+    def test_routes_into_half_the_free_slots_up_to_the_per_loop_limit(
+        self, dag_run, session, parallelism, per_loop, expected_queued
+    ):
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner(
+            [executor],
+            **{"core.parallelism": parallelism, "callbacks.max_routed_callbacks_per_loop": per_loop},
+        )
+        # One slot is taken.
+        executor.executor_queues[WorkloadType.EXECUTE_TASK][TaskInstanceUuid(uuid4())] = (
+            mock.sentinel.occupied_task
+        )
+        callback_ids = [_add_waiting_callback(session, self._dag_request(dag_run)) for _ in range(3)]
+
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        states = self._get_states(session, callback_ids)
+        assert states == [CallbackState.QUEUED] * expected_queued + [CallbackState.SCHEDULED] * (
+            3 - expected_queued
+        )
+
+    @pytest.mark.parametrize(
+        ("parallelism", "executor_parallelism", "occupied_slots", "expected_callbacks", "expected_tasks"),
+        [
+            pytest.param(4, 4, 0, 2, 2, id="global-capacity"),
+            pytest.param(8, 2, 0, 1, 1, id="smaller-executor"),
+            pytest.param(8, 4, 1, 1, 2, id="partially-occupied-executor"),
+        ],
+    )
+    def test_tasks_keep_the_free_slots_callbacks_leave(
+        self,
+        dag_maker,
+        session,
+        parallelism,
+        executor_parallelism,
+        occupied_slots,
+        expected_callbacks,
+        expected_tasks,
+    ):
+        with dag_maker("busy_dag", session=session):
+            for task_id in ("a", "b", "c"):
+                EmptyOperator(task_id=task_id)
+        busy_run = dag_maker.create_dagrun(run_id="busy_run")
+        for ti in busy_run.get_task_instances(session=session):
+            ti.state = TaskInstanceState.SCHEDULED
+        session.commit()
+        executor = RoutingExecutor(do_update=False, parallelism=executor_parallelism)
+        executor.running.update(TaskInstanceUuid(uuid4()) for _ in range(occupied_slots))
+        runner = self._make_runner(
+            [executor, self._make_executor("other_exec")], **{"core.parallelism": str(parallelism)}
+        )
+        for _ in range(5):
+            _add_waiting_callback(session, self._dag_request(busy_run))
+
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+        queued_tasks = _queue_and_enqueue(runner, session)
+
+        assert len(self._queued_callbacks(executor)) == expected_callbacks
+        assert queued_tasks == expected_tasks
+        assert len(executor.executor_queues[WorkloadType.EXECUTE_TASK]) == expected_tasks
+
+    @pytest.mark.parametrize("occupied", [False, True])
+    def test_routes_only_into_the_target_executors_free_slots(self, dag_run, session, occupied):
+        default, other = self._make_executor("default_exec"), self._make_executor("other_exec")
+        default.parallelism = 1
+        if occupied:
+            default.running.add(TaskInstanceUuid(uuid4()))
+        runner = self._make_runner(
+            [default, other],
+            **{"core.parallelism": "8", "callbacks.max_routed_callbacks_per_loop": "2"},
+        )
+        ti = dag_run.get_task_instance("task", session=session)
+        ti.executor = "other_exec"
+        session.commit()
+        callback_ids = [_add_waiting_callback(session, self._dag_request(dag_run)) for _ in range(2)]
+        callback_ids.append(_add_waiting_callback(session, self._task_request(dag_run, session)))
+
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        assert self._get_states(session, callback_ids) == [
+            CallbackState.SCHEDULED if occupied else CallbackState.QUEUED,
+            CallbackState.SCHEDULED,
+            CallbackState.QUEUED,
+        ]
+        assert default.slots_available == 0
+        assert len(self._queued_callbacks(other)) == 1
+        assert session.get_one(Callback, callback_ids[1]).queued_at is None
+
+    def test_fails_unroutable_callbacks_without_using_up_free_slots(self, dag_run, session):
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner([executor], **{"core.parallelism": "1"})
+        unroutable = self._dag_request(dag_run, run_id="missing_run")
+        callback_ids = [
+            _add_waiting_callback(session, unroutable),
+            _add_waiting_callback(session, self._dag_request(dag_run)),
+            _add_waiting_callback(session, self._dag_request(dag_run)),
+        ]
+
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        assert self._get_states(session, callback_ids) == [
+            CallbackState.FAILED,
+            CallbackState.QUEUED,
+            CallbackState.SCHEDULED,
+        ]
+
+    def test_fails_unroutable_callbacks_without_waiting_for_a_slot(self, dag_run, session):
+        executor = self._make_executor("default_exec")
+        runner = self._make_runner(
+            [executor], **{"core.parallelism": "1", "callbacks.max_routed_callbacks_per_loop": "2"}
+        )
+        executor.executor_queues[WorkloadType.EXECUTE_TASK][TaskInstanceUuid(uuid4())] = (
+            mock.sentinel.occupied_task
+        )
+        unroutable = self._dag_request(dag_run, run_id="missing_run")
+        callback_ids = [
+            _add_waiting_callback(session, self._dag_request(dag_run)),
+            _add_waiting_callback(session, self._dag_request(dag_run)),
+            _add_waiting_callback(session, unroutable),
+        ]
+
+        for _ in range(2):
+            runner._route_dag_processor_callbacks(session=session)
+            session.commit()
+
+        assert self._get_states(session, callback_ids) == [
+            CallbackState.SCHEDULED,
+            CallbackState.SCHEDULED,
+            CallbackState.FAILED,
+        ]
+
+    def test_leaves_scheduled_deadline_callbacks_alone(self, dag_run, session):
+        runner = self._make_runner([self._make_executor("default_exec")])
+        deadline_callback = Deadline(
+            deadline_time=timezone.utcnow(),
+            callback=SyncCallback(empty_callback_for_deadline),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        ).callback
+        session.add(deadline_callback)
+        session.commit()
+
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+
+        session.expunge_all()
+        callback = session.get_one(Callback, deadline_callback.id)
+        assert isinstance(callback, ExecutorCallback)
+        assert callback.state == CallbackState.SCHEDULED
+
+    @pytest.mark.parametrize(
+        ("enabled", "hand_back_error", "expected_calls"),
+        [
+            pytest.param(True, None, ["route", "schedule", "route", "schedule"], id="routing-on"),
+            pytest.param(False, None, ["hand back", "schedule", "schedule"], id="routing-off"),
+            pytest.param(
+                False,
+                OperationalError("UPDATE callback", {}, Exception("lock wait timeout")),
+                ["hand back", "schedule", "schedule"],
+                id="routing-off-hand-back-fails",
+            ),
+        ],
+    )
+    @conf_vars({("scheduler", "task_queued_timeout_check_interval"): "77"})
+    def test_loop_routes_before_scheduling_tasks_or_hands_back_with_routing_off(
+        self, enabled, hand_back_error, expected_calls
+    ):
+        with conf_vars({("callbacks", "route_dag_processor_callbacks"): str(enabled)}):
+            runner = SchedulerJobRunner(
+                job=Job(), num_runs=2, executors=[self._make_executor("default_exec")]
+            )
+        runner.job.heartbeat = mock.create_autospec(runner.job.heartbeat)
+        calls: list[str] = []
+
+        def hand_back_waiting_callbacks():
+            calls.append("hand back")
+            if hand_back_error:
+                raise hand_back_error
+
+        with (
+            mock.patch.object(
+                SchedulerJobRunner,
+                "_route_dag_processor_callbacks",
+                autospec=True,
+                side_effect=lambda *args, **kwargs: calls.append("route"),
+            ),
+            mock.patch.object(
+                runner, "_hand_back_waiting_callbacks", autospec=True, side_effect=hand_back_waiting_callbacks
+            ) as hand_back,
+            mock.patch.object(
+                SchedulerJobRunner,
+                "_do_scheduling",
+                autospec=True,
+                side_effect=lambda *args, **kwargs: calls.append("schedule") or 0,
+            ),
+            mock.patch.object(EventScheduler, "call_regular_interval", autospec=True) as schedule,
+        ):
+            runner._run_scheduler_loop()
+
+        assert calls == expected_calls
+        scheduled_actions = [
+            call.kwargs["action"] if "action" in call.kwargs else call.args[2]
+            for call in schedule.call_args_list
+        ]
+        if enabled:
+            assert mock.call(mock.ANY, 77.0, runner._waiting_callback_executors.clear) in schedule.mock_calls
+            assert hand_back not in scheduled_actions
+        else:
+            assert mock.call(mock.ANY, 77.0, hand_back, non_fatal=True) in schedule.mock_calls
+            assert runner._waiting_callback_executors.clear not in scheduled_actions
+
+
+def _routed_request(dag_id: str = "test_dag", run_id: str = "test_run") -> DagCallbackRequest:
+    return DagCallbackRequest(
+        filepath="dag.py", dag_id=dag_id, run_id=run_id, bundle_name="testing", bundle_version=None
+    )
+
+
+@contextmanager
+def _interleave_after_callback_read(session, action):
+    """Run ``action`` once the first callback SELECT of ``session`` has read its rows."""
+    transitioned = False
+
+    def transition_after_read(execute_state):
+        nonlocal transitioned
+        if (
+            transitioned
+            or not execute_state.is_select
+            or execute_state.bind_mapper is None
+            or execute_state.bind_mapper.class_ not in (Callback, ExecutorCallback)
+        ):
+            return
+        result = execute_state.invoke_statement().freeze()
+        transitioned = True
+        action()
+        return result()
+
+    sa_event.listen(session, "do_orm_execute", transition_after_read, retval=True)
+    try:
+        yield
+    finally:
+        sa_event.remove(session, "do_orm_execute", transition_after_read)
+    assert transitioned
+
+
+class TestRoutedCallbackOutcomes:
+    """How the scheduler settles routed callbacks its executor reports on, and the reaper's reason."""
+
+    @pytest.fixture(autouse=True)
+    def _clean(self):
+        _clean_db()
+        yield
+        _clean_db()
+
+    @staticmethod
+    def _add_routed_callback(session, *, state, state_deadline=None, **data) -> UUID:
+        callback = ExecutorCallback.from_dag_processor_request(_routed_request())
+        callback.state = state
+        callback.state_deadline = state_deadline
+        callback.data |= data
+        session.add(callback)
+        session.commit()
+        session.expunge_all()
+        return callback.id
+
+    @pytest.mark.parametrize(
+        ("try_number", "info", "expected_output", "expected_replacement_try"),
+        [
+            pytest.param(
+                1,
+                "publish failed",
+                "Its executor failed it before it started: publish failed; routed again as a new callback",
+                2,
+                id="first-try",
+            ),
+            pytest.param(
+                MAX_ROUTED_CALLBACK_TRIES,
+                None,
+                "Its executor failed it before it started; not routed again after "
+                f"{MAX_ROUTED_CALLBACK_TRIES} tries",
+                None,
+                id="last-try",
+            ),
+        ],
+    )
+    def test_executor_failure_replaces_a_callback_that_never_started(
+        self, session, try_number, info, expected_output, expected_replacement_try
+    ):
+        """A new callback, which its token can't start, takes the place of one no worker started."""
+        callback_id = self._add_routed_callback(
+            session, state=CallbackState.QUEUED, **{TRY_NUMBER_KEY: try_number}
+        )
+        executor = MockExecutor(do_update=False)
+        # What the Celery executor reports for a workload it could not publish.
+        executor.event_buffer[CallbackKey(id=str(callback_id))] = (TaskInstanceState.FAILED, info)
+
+        SchedulerJobRunner.process_executor_events(
+            executor=executor, job_id=None, scheduler_dag_bag=mock.Mock(spec=CachedDBDagBag), session=session
+        )
+        session.commit()
+
+        session.expunge_all()
+        callback = session.get_one(Callback, callback_id)
+        assert (callback.state, callback.output) == (CallbackState.FAILED, expected_output)
+        replacements = session.scalars(select(Callback).where(Callback.id != callback_id)).all()
+        if expected_replacement_try is None:
+            assert not replacements
+        else:
+            (replacement,) = replacements
+            assert type(replacement) is DagAttributeExecutorCallback
+            assert replacement.state == CallbackState.SCHEDULED
+            assert replacement.data[TRY_NUMBER_KEY] == expected_replacement_try
+            assert replacement.get_callback_request() == callback.get_callback_request()
+
+    @time_machine.travel(ROUTING_NOW, tick=False)
+    @mock.patch("airflow.utils.sqlalchemy.USE_ROW_LEVEL_LOCKING", False)
+    @mock.patch("airflow.api_fastapi.execution_api.routes.callbacks.issue_execution_token", autospec=True)
+    @pytest.mark.parametrize("reported", [None, CallbackState.SUCCESS, CallbackState.FAILED])
+    def test_executor_failure_does_not_replace_a_callback_started_after_its_read(
+        self, issue_token, session, reported
+    ):
+        callback_id = self._add_routed_callback(session, state=CallbackState.QUEUED)
+        executor = MockExecutor(do_update=False)
+        executor.event_buffer[CallbackKey(id=str(callback_id))] = (CallbackState.FAILED, "publish failed")
+
+        def start_worker():
+            with create_session(scoped=False) as starting_session:
+                run_callback(
+                    callback_id,
+                    Response(),
+                    starting_session,
+                    body=CallbackRunPayload(hostname="worker", pid=123, attempt_id=uuid4()),
+                )
+            if reported is not None:
+                with create_session(scoped=False) as reporting_session:
+                    update_callback_state(
+                        callback_id,
+                        CallbackTerminalStatePayload(state=reported, output="worker result"),
+                        reporting_session,
+                    )
+
+        with _interleave_after_callback_read(session, start_worker):
+            SchedulerJobRunner.process_executor_events(
+                executor=executor,
+                job_id=None,
+                scheduler_dag_bag=mock.Mock(spec=CachedDBDagBag),
+                session=session,
+            )
+        session.commit()
+
+        issue_token.assert_called_once()
+        session.expunge_all()
+        callback = session.get_one(Callback, callback_id)
+        assert callback.state == (reported or CallbackState.RUNNING)
+        assert callback.started_at == ROUTING_NOW
+        assert callback.output == ("worker result" if reported else None)
+        assert not session.scalars(select(Callback).where(Callback.id != callback_id)).all()
+
+    @time_machine.travel(ROUTING_NOW, tick=False)
+    @mock.patch("airflow.jobs.scheduler_job_runner.stats.incr", autospec=True)
+    def test_reaper_names_the_report_window_of_a_dag_attribute_callback(self, mock_stats_incr, session):
+        callback_id = self._add_routed_callback(
+            session, state=CallbackState.RUNNING, state_deadline=ROUTING_NOW, dag_id="test_dag"
+        )
+        runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor(do_update=False)])
+
+        runner._reap_executor_callbacks()
+
+        callback = session.get_one(Callback, callback_id)
+        assert callback.state == CallbackState.FAILED
+        assert callback.output == (
+            f"No worker result by {ROUTING_NOW.isoformat()} "
+            "([callbacks] routed_callback_execution_timeout plus a reporting grace period)"
+        )
+        mock_stats_incr.assert_called_once_with("scheduler.executor_callbacks.reaped", tags={})
+
+
+class TestUnstartedRoutedCallbacks:
+    """Routed callbacks still queued after ``[scheduler] task_queued_timeout`` are routed again."""
+
+    @pytest.fixture(autouse=True)
+    def _clean(self):
+        _clean_db()
+        yield
+        _clean_db()
+
+    @pytest.fixture
+    def dag_run(self, dag_maker, session):
+        with dag_maker("routed_dag", session=session):
+            EmptyOperator(task_id="task")
+        return dag_maker.create_dagrun(run_id="test_run")
+
+    @pytest.fixture
+    def executor(self):
+        return RoutingExecutor(do_update=False)
+
+    @pytest.fixture
+    def runner(self, executor):
+        with conf_vars({("callbacks", "route_dag_processor_callbacks"): "True"}):
+            runner = SchedulerJobRunner(job=Job(), executors=[executor])
+        runner.job.id = 42
+        return runner
+
+    @staticmethod
+    def _route(runner, dag_run, session, **data) -> UUID:
+        callback_id = _add_waiting_callback(
+            session, _routed_request(dag_id=dag_run.dag_id, run_id=dag_run.run_id), **data
+        )
+        with time_machine.travel(ROUTING_NOW, tick=False):
+            runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+        return callback_id
+
+    @staticmethod
+    def _handle_stuck(runner, session) -> None:
+        with time_machine.travel(
+            ROUTING_NOW + timedelta(seconds=runner._task_queued_timeout + 1), tick=False
+        ):
+            runner._handle_callbacks_stuck_in_queued(session=session)
+        session.commit()
+
+    @staticmethod
+    def _timeout_reason(runner) -> str:
+        return f"Callback was in queued state for longer than {runner._task_queued_timeout} seconds"
+
+    @pytest.mark.parametrize("try_number", [1, MAX_ROUTED_CALLBACK_TRIES - 1])
+    def test_a_stuck_routed_callback_is_revoked_and_replaced(
+        self, executor, runner, dag_run, session, try_number
+    ):
+        callback_id = self._route(runner, dag_run, session, **{TRY_NUMBER_KEY: try_number})
+        assert len(executor.executor_queues[WorkloadType.EXECUTE_CALLBACK]) == 1
+
+        self._handle_stuck(runner, session)
+
+        assert executor.revoked == [CallbackKey(str(callback_id))]
+        assert not executor.executor_queues[WorkloadType.EXECUTE_CALLBACK]
+        session.expunge_all()
+        stuck = session.get_one(Callback, callback_id)
+        assert (stuck.state, stuck.output) == (
+            CallbackState.FAILED,
+            f"{self._timeout_reason(runner)}; routed again as a new callback",
+        )
+        (replacement,) = session.scalars(select(Callback).where(Callback.id != callback_id)).all()
+        assert type(replacement) is DagAttributeExecutorCallback
+        assert replacement.state == CallbackState.SCHEDULED
+        assert replacement.data[TRY_NUMBER_KEY] == try_number + 1
+        assert (replacement.dag_run_id, replacement.has_dag_run_reference) == (dag_run.id, True)
+        assert replacement.queued_at is None
+        assert replacement.get_callback_request() == stuck.get_callback_request()
+
+        # The replacement waits to be routed like any other callback.
+        runner._route_dag_processor_callbacks(session=session)
+        session.commit()
+        (workload,) = executor.executor_queues[WorkloadType.EXECUTE_CALLBACK].values()
+        assert workload.callback.id == str(replacement.id)
+
+    def test_a_stuck_routed_callback_is_failed_on_its_last_try(self, executor, runner, dag_run, session):
+        callback_id = self._route(runner, dag_run, session, **{TRY_NUMBER_KEY: MAX_ROUTED_CALLBACK_TRIES})
+
+        self._handle_stuck(runner, session)
+
+        assert executor.revoked == [CallbackKey(str(callback_id))]
+        session.expunge_all()
+        stuck = session.get_one(Callback, callback_id)
+        assert (stuck.state, stuck.output) == (
+            CallbackState.FAILED,
+            f"{self._timeout_reason(runner)}; not routed again after {MAX_ROUTED_CALLBACK_TRIES} tries",
+        )
+        assert session.scalars(select(Callback.id)).all() == [callback_id]
+
+    def test_stuck_import_path_callbacks_are_still_only_failed(self, executor, runner, dag_run, session):
+        routed_id = self._route(runner, dag_run, session)
+        deadline_callback = ExecutorCallback(
+            SyncCallback(empty_callback_for_deadline), CallbackFetchMethod.IMPORT_PATH
+        )
+        deadline_callback.data["dag_id"] = dag_run.dag_id
+        deadline_callback.state = CallbackState.QUEUED
+        deadline_callback.queued_at = ROUTING_NOW
+        deadline_callback.queued_by_job_id = runner.job.id
+        session.add(deadline_callback)
+        session.commit()
+        deadline_id = deadline_callback.id
+
+        self._handle_stuck(runner, session)
+
+        assert set(executor.revoked) == {CallbackKey(str(routed_id)), CallbackKey(str(deadline_id))}
+        session.expunge_all()
+        deadline_stored = session.get_one(Callback, deadline_id)
+        assert (deadline_stored.state, deadline_stored.output) == (
+            CallbackState.FAILED,
+            self._timeout_reason(runner),
+        )
+        new_ids = set(session.scalars(select(Callback.id)).all()) - {routed_id, deadline_id}
+        (replacement_id,) = new_ids
+        assert type(session.get_one(Callback, replacement_id)) is DagAttributeExecutorCallback
+
+    @mock.patch("airflow.api_fastapi.execution_api.routes.callbacks.issue_execution_token", autospec=True)
+    def test_the_replaced_callbacks_token_cannot_start_it(self, issue_token, runner, dag_run, session):
+        callback_id = self._route(runner, dag_run, session)
+        self._handle_stuck(runner, session)
+
+        with create_session(scoped=False) as worker_session, pytest.raises(HTTPException) as error:
+            run_callback(
+                callback_id,
+                Response(),
+                worker_session,
+                body=CallbackRunPayload(hostname="late-worker", pid=123, attempt_id=uuid4()),
+            )
+
+        assert error.value.status_code == 409
+        assert error.value.detail["previous_state"] == CallbackState.FAILED
+        assert error.value.detail["worker_is_monitored"] is False
+        issue_token.assert_not_called()
+        session.expunge_all()
+        stuck = session.get_one(Callback, callback_id)
+        assert (stuck.state, stuck.started_at) == (CallbackState.FAILED, None)
+
+    @mock.patch("airflow.utils.sqlalchemy.USE_ROW_LEVEL_LOCKING", False)
+    @mock.patch("airflow.api_fastapi.execution_api.routes.callbacks.issue_execution_token", autospec=True)
+    def test_a_callback_started_after_the_stuck_check_read_it_is_kept(
+        self, issue_token, executor, runner, dag_run, session
+    ):
+        callback_id = self._route(runner, dag_run, session)
+        session.expunge_all()
+
+        def start_worker():
+            with create_session(scoped=False) as starting_session:
+                run_callback(
+                    callback_id,
+                    Response(),
+                    starting_session,
+                    body=CallbackRunPayload(hostname="worker", pid=123, attempt_id=uuid4()),
+                )
+
+        with _interleave_after_callback_read(session, start_worker):
+            self._handle_stuck(runner, session)
+
+        issue_token.assert_called_once()
+        assert executor.revoked == []
+        session.expunge_all()
+        callback = session.get_one(Callback, callback_id)
+        assert (callback.state, callback.output) == (CallbackState.RUNNING, None)
+        assert session.scalars(select(Callback.id)).all() == [callback_id]
+
+    @pytest.mark.parametrize(
+        ("enabled", "expected_statements"),
+        [
+            pytest.param(False, 1, id="routing-off-only-enqueues-deadline-callbacks"),
+            pytest.param(True, 2, id="routing-on-also-scans-callbacks-waiting-to-be-routed"),
+        ],
+    )
+    def test_routing_off_adds_no_callback_query_to_the_scheduler_loop(
+        self, dag_run, session, enabled, expected_statements
+    ):
+        _add_waiting_callback(session, _routed_request(dag_id=dag_run.dag_id, run_id=dag_run.run_id))
+        executor = RoutingExecutor(do_update=False)
+        with conf_vars({("callbacks", "route_dag_processor_callbacks"): str(enabled)}):
+            runner = SchedulerJobRunner(job=Job(), num_runs=1, executors=[executor])
+        runner.job.heartbeat = mock.create_autospec(runner.job.heartbeat)
+        statements: list[str] = []
+
+        def record(conn, cursor, statement, *args):
+            if statement.lstrip().upper().startswith("SELECT") and re.search(r"\bFROM callback\b", statement):
+                statements.append(statement)
+
+        with (
+            mock.patch.object(EventScheduler, "call_regular_interval", autospec=True),
+            # Startup work, not part of a loop.
+            mock.patch.object(runner, "_hand_back_waiting_callbacks", autospec=True),
+            mock.patch.object(runner, "_do_scheduling", autospec=True, return_value=0),
+        ):
+            sa_event.listen(settings.engine, "before_cursor_execute", record)
+            try:
+                runner._run_scheduler_loop()
+            finally:
+                sa_event.remove(settings.engine, "before_cursor_execute", record)
+
+        # With routing off, only ``_enqueue_executor_callbacks`` reads callbacks, as before routing.
+        assert len(statements) == expected_statements, statements

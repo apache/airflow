@@ -147,6 +147,9 @@ def run_callback(
                         "exchanged once while QUEUED."
                     ),
                     "previous_state": callback.state,
+                    # Whether the scheduler fails the callback if its worker is lost, so a duplicate
+                    # delivery can stand down instead of reporting a failure.
+                    "worker_is_monitored": callback.state_deadline is not None,
                 },
             )
         # A retry whose first response was lost repeats the original negotiation.

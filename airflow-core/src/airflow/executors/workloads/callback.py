@@ -62,6 +62,8 @@ CALLBACK_REQUEST_DATA_KEY = "req_data"
 STARTED_BY_KEY = "started_by"
 # Seconds a Dag-attribute callback may run, so the worker and the API server agree on its timeout.
 EXECUTION_TIMEOUT_KEY = "execution_timeout"
+# Which try at getting a routed callback started this is, from 1; absent on a first try.
+TRY_NUMBER_KEY = "try_number"
 
 
 def get_callback_report_window(execution_timeout: int) -> int:
@@ -105,6 +107,8 @@ class ExecuteCallback(BaseDagBundleWorkload):
     """Execute the given Callback."""
 
     callback: CallbackDTO
+    # A started task's executor_config, for executors that apply it to its routed callbacks.
+    executor_config: dict | None = Field(default=None, exclude=True)
 
     type: Literal[WorkloadType.EXECUTE_CALLBACK] = Field(init=False, default=WorkloadType.EXECUTE_CALLBACK)
 
@@ -144,6 +148,7 @@ class ExecuteCallback(BaseDagBundleWorkload):
         dag_rel_path: Path | None = None,
         generator: JWTGenerator | None = None,
         bundle_info: BundleInfo | None = None,
+        executor_config: dict | None = None,
     ) -> ExecuteCallback:
         """Create an ExecuteCallback workload from a Callback ORM model."""
         if not bundle_info:
@@ -171,4 +176,5 @@ class ExecuteCallback(BaseDagBundleWorkload):
             token=cls.generate_token(str(callback.id), generator),
             log_path=fname,
             bundle_info=bundle_info,
+            executor_config=executor_config,
         )

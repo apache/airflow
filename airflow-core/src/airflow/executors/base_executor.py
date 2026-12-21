@@ -210,6 +210,9 @@ class BaseExecutor(LoggingMixin):
     supports_ad_hoc_ti_run: bool = False
     supported_workload_types: frozenset[WorkloadType] = frozenset({WorkloadType.EXECUTE_TASK})
     supports_callbacks = _LegacyWorkloadFlag(WorkloadType.EXECUTE_CALLBACK)
+    # EXECUTE_CALLBACK covers import-path deadline alerts. Routed Dag processor callbacks also need
+    # duplicate deliveries dropped, ``revoke_callback`` and ``release_callback``.
+    supports_routed_callbacks: bool = False
     supports_connection_test = _LegacyWorkloadFlag(WorkloadType.TEST_CONNECTION)
     supports_multi_team: bool = False
     # Opt in only when submission, adoption, result decoding and cleanup all carry UUIDs.
@@ -232,6 +235,20 @@ class BaseExecutor(LoggingMixin):
     job_id: None | int | str = None
     name: None | ExecutorName = None
     callback_sink: BaseCallbackSink | None = None
+
+    @property
+    def can_route_callbacks(self) -> bool:
+        """
+        Whether the scheduler can route Dag processor callbacks to this executor.
+
+        It must also revoke callbacks, or a routed callback it never starts would stay queued for
+        good instead of being routed again.
+        """
+        return (
+            self.supports_routed_callbacks
+            and WorkloadType.EXECUTE_CALLBACK in self.supported_workload_types
+            and type(self).revoke_callback is not BaseExecutor.revoke_callback
+        )
 
     @cached_property
     def jwt_generator(self) -> JWTGenerator:
