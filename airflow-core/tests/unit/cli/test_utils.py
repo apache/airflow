@@ -24,6 +24,7 @@ import warnings
 
 import pytest
 
+from airflow.cli.simple_table import AirflowConsole
 from airflow.cli.utils import (
     deprecated_for_airflowctl,
     get_hidden_entries_warning,
@@ -31,6 +32,23 @@ from airflow.cli.utils import (
 )
 
 from tests_common.test_utils.config import conf_vars
+
+
+@pytest.mark.parametrize("output", ["table", "plain"])
+def test_table_aligns_values_by_column_name(output, capsys):
+    rows = [
+        {"left": "A1", "right": "B1"},
+        {"right": "B2", "left": "A2"},
+        {"extra": "C3", "right": "B3"},
+    ]
+    AirflowConsole(force_terminal=False).print_as(rows, output=output)
+    lines = capsys.readouterr().out.splitlines()
+    header = lines[0]
+    second = next(line for line in lines if "B2" in line)
+    third = next(line for line in lines if "B3" in line)
+    assert second.index("A2") == header.index("left")
+    assert second.index("B2") == third.index("B3") == header.index("right")
+    assert third.index("C3") == header.index("extra")
 
 
 class TestDeprecatedForAirflowctl:
