@@ -81,11 +81,9 @@ class TestDatadogSensor:
             )
         )
 
-    @patch("airflow.providers.datadog.hooks.datadog.api.Event.query")
-    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query")
-    def test_sensor_ok(self, api1, api2):
-        api1.return_value = at_least_one_event
-        api2.return_value = at_least_one_event
+    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query", autospec=True)
+    def test_sensor_ok(self, mock_query):
+        mock_query.return_value = at_least_one_event
 
         sensor = DatadogSensor(
             task_id="test_datadog",
@@ -100,11 +98,9 @@ class TestDatadogSensor:
 
         assert sensor.poke({})
 
-    @patch("airflow.providers.datadog.hooks.datadog.api.Event.query")
-    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query")
-    def test_sensor_fail(self, api1, api2):
-        api1.return_value = zero_events
-        api2.return_value = zero_events
+    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query", autospec=True)
+    def test_sensor_fail(self, mock_query):
+        mock_query.return_value = zero_events
 
         sensor = DatadogSensor(
             task_id="test_datadog",
@@ -119,11 +115,9 @@ class TestDatadogSensor:
 
         assert not sensor.poke({})
 
-    @patch("airflow.providers.datadog.hooks.datadog.api.Event.query")
-    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query")
-    def test_sensor_fail_with_exception(self, api1, api2):
-        api1.return_value = zero_events
-        api2.return_value = {"status": "error"}
+    @patch("airflow.providers.datadog.sensors.datadog.api.Event.query", autospec=True)
+    def test_sensor_fail_with_exception(self, mock_query):
+        mock_query.return_value = {"status": "error"}
 
         sensor = DatadogSensor(
             task_id="test_datadog",
