@@ -20,6 +20,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import timedelta
 from typing import TYPE_CHECKING
+from unittest import mock
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -28,7 +29,7 @@ import pytest_asyncio
 from sqlalchemy import Delete, select
 
 from airflow import settings
-from airflow._shared.state import AssetStateStoreWriterKind
+from airflow._shared.state import AssetStateStoreWriterKind, BaseStoreBackend
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf
 from airflow.exceptions import DagRunNotFound
@@ -37,7 +38,7 @@ from airflow.models.asset_state_store import AssetStateStoreModel
 from airflow.models.dagrun import DagRun, DagRunType
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.state import AssetScope, TaskScope, resolve_state_backend
-from airflow.state.metastore import MetastoreBackend
+from airflow.state.metastore import MetastoreBackend, set_watcher_asset_state_store
 from airflow.utils.session import create_session, create_session_async
 
 from tests_common.test_utils.config import conf_vars
@@ -860,3 +861,14 @@ class TestResolveStoreBackend:
         """resolve_state_backend() raises TypeError when the configured class is not a BaseStoreBackend subclass."""
         with pytest.raises(TypeError, match="not a subclass of `BaseStoreBackend`"):
             resolve_state_backend()
+
+
+@patch("airflow.state.metastore.get_state_backend", autospec=True)
+def test_set_watcher_asset_state_store_uses_a_custom_backend(mock_get_backend):
+    backend = mock.create_autospec(BaseStoreBackend, instance=True)
+    mock_get_backend.return_value = backend
+    session = mock.Mock(spec=["execute"])
+
+    set_watcher_asset_state_store(AssetScope(asset_id=1), "cursor", '"a"', session=session)
+
+    backend.set.assert_called_once_with(AssetScope(asset_id=1), "cursor", '"a"', session=session)

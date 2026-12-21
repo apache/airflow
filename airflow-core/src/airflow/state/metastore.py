@@ -39,6 +39,7 @@ from airflow.exceptions import DagRunNotFound
 from airflow.models.asset_state_store import AssetStateStoreModel
 from airflow.models.dagrun import DagRun
 from airflow.models.task_state_store import TaskStateStoreModel
+from airflow.state import get_state_backend
 from airflow.typing_compat import assert_never
 from airflow.utils.session import NEW_SESSION, create_session, create_session_async, provide_session
 from airflow.utils.sqlalchemy import get_dialect_name
@@ -658,3 +659,14 @@ class MetastoreBackend(BaseStoreBackend):
 def _get_db_backend() -> MetastoreBackend:
     """Return a cached MetastoreBackend instance for DB-direct access."""
     return MetastoreBackend()
+
+
+def set_watcher_asset_state_store(scope: AssetScope, key: str, value: str, *, session: Session) -> None:
+    """Write an asset state store value for an asset watcher through the configured backend."""
+    backend = get_state_backend()
+    if isinstance(backend, MetastoreBackend):
+        backend.set_asset_state_store(
+            scope, key, value, kind=AssetStateStoreWriterKind.WATCHER, session=session
+        )
+    else:
+        backend.set(scope, key, value, session=session)

@@ -148,7 +148,7 @@ from airflow.sdk.execution_time.comms import (
     _RequestFrame,
     _ResponseFrame,
 )
-from airflow.sdk.execution_time.context import AssetStateStoreAccessors
+from airflow.sdk.execution_time.context import AssetStateStoreAccessors, _TriggerAssetStateStoreAccessors
 from airflow.sdk.log import init_log_file as create_log_file
 from airflow.sdk.plugins_manager import AirflowPlugin
 from airflow.sdk.serde import serialize
@@ -4976,11 +4976,76 @@ class TestTriggerRunner:
 
         events = list(trigger_runner.events)
         assert len(events) == 1
-        trigger_id, event, _seq = events[0]
+        trigger_id, event, _seq, _writes = events[0]
         assert trigger_id == 1
         assert event.payload == {"region": "us"}
         # Group is torn down on unsubscribe.
         assert trigger_runner._shared_streams._groups == {}
+
+    @pytest.mark.parametrize(
+        ("store_kind", "cursor", "expected_writes", "expected_warning"),
+        [
+            pytest.param(
+                "watcher",
+                "etag-1",
+                {"watched_a": {"cursor": "etag-1"}, "watched_b": {"cursor": "etag-1"}},
+                None,
+                id="watcher",
+            ),
+            pytest.param(
+                None,
+                "etag-1",
+                None,
+                "Ignoring asset_state_updates: the trigger does not watch an asset",
+                id="no-store",
+            ),
+            pytest.param(
+                "failing",
+                "etag-1",
+                None,
+                "Sending the event without its asset_state_updates: they could not be stored",
+                id="store-fails",
+            ),
+            pytest.param(
+                "watcher",
+                2**70,
+                None,
+                "Sending the event without its asset_state_updates: they could not be stored",
+                id="not-encodable",
+            ),
+        ],
+    )
+    def test_run_trigger_queues_asset_state_updates_as_writes(
+        self, cap_structlog, store_kind, cursor, expected_writes, expected_warning
+    ) -> None:
+        class _StateTrigger(BaseEventTrigger):
+            def serialize(self):
+                return ("tests._StateTrigger", {})
+
+            async def run(self):
+                yield AssetTriggerEvent({"key": "a"}, asset_state_updates={"cursor": cursor})
+
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": True, "name": "state", "events": 0}
+        }
+        trigger = _StateTrigger()
+        if store_kind == "watcher":
+            trigger.asset_state_store = _TriggerAssetStateStoreAccessors(
+                inlets=[Asset(name="watched_b", uri="s3://b"), Asset(name="watched_a", uri="s3://a")]
+            )
+        elif store_kind == "failing":
+            failing_store = mock.create_autospec(_TriggerAssetStateStoreAccessors, instance=True)
+            failing_store.build_event_writes.side_effect = OSError("object storage is down")
+            trigger.asset_state_store = failing_store
+
+        asyncio.run(trigger_runner.run_trigger(1, trigger))
+
+        (entry,) = trigger_runner.events
+        assert entry.event == AssetTriggerEvent({"key": "a"})
+        assert entry.asset_state_writes == expected_writes
+        warnings = [log["event"] for log in cap_structlog if log["log_level"] == "warning"]
+        assert warnings == ([expected_warning] if expected_warning else [])
 
     @pytest.mark.parametrize("partition_key", [None, "2026-10-16"])
     @pytest.mark.parametrize("commit_fails", [False, True])
@@ -5616,7 +5681,7 @@ async def test_trigger_firing():
             await asyncio.sleep(0.1)
             finished = await runner.cleanup_finished_triggers()
             if runner.events:
-                assert list(runner.events) == [(1, TriggerEvent(True), None)]
+                assert list(runner.events) == [TriggerEventEntry(1, TriggerEvent(True), None)]
                 assert finished == [1]
                 break
             await asyncio.sleep(0.1)
@@ -6949,7 +7014,10 @@ def test_trigger_state_messages_round_trip_with_seqs():
     )
     decoded = changes_adapter.validate_json(changes_adapter.dump_json(changes))
     assert isinstance(decoded, messages.TriggerStateChanges)
-    assert decoded.events == [(1, TriggerEvent(True), 3), (2, TriggerEvent("x"), None)]
+    assert decoded.events == [
+        TriggerEventEntry(1, TriggerEvent(True), 3),
+        TriggerEventEntry(2, TriggerEvent("x"), None),
+    ]
 
     sync_adapter = TypeAdapter(ToTriggerRunner)
     sync = messages.TriggerStateSync(to_create=[], to_cancel={5}, events_persisted=[3, 9])
@@ -6989,6 +7057,23 @@ def test_asset_trigger_event_state_message_round_trip(persist_seq, wire_format, 
     assert decoded.events[0].persist_seq == persist_seq
 
 
+@pytest.mark.parametrize("wire_format", ["json", "msgpack"])
+def test_asset_state_writes_state_message_round_trip(wire_format):
+    adapter = TypeAdapter(ToTriggerSupervisor)
+    writes = {"watched": {"cursor": {"etag": "a", "seen": [1, 2]}}}
+    changes = messages.TriggerStateChanges(
+        type="TriggerStateChanges", events=[TriggerEventEntry(1, AssetTriggerEvent(True), None, writes)]
+    )
+
+    if wire_format == "json":
+        decoded = adapter.validate_json(adapter.dump_json(changes))
+    else:
+        decoded = adapter.validate_python(msgspec.msgpack.decode(_new_encoder().encode(changes)))
+
+    assert isinstance(decoded, messages.TriggerStateChanges)
+    assert decoded.events == [TriggerEventEntry(1, AssetTriggerEvent(True), None, writes)]
+
+
 @pytest.mark.parametrize("event_class", [TriggerEvent, AssetTriggerEvent])
 def test_handle_events_records_persist_confirmations(jobless_supervisor, event_class):
     """handle_events confirms the seq of a persisted event; events without a seq are not confirmed."""
@@ -7006,6 +7091,31 @@ def test_handle_events_records_persist_confirmations(jobless_supervisor, event_c
     ]
     assert list(jobless_supervisor.persisted_event_seqs) == [7]
     assert len(jobless_supervisor.events) == 0
+
+
+@mock.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
+def test_handle_events_passes_asset_state_writes(mock_event, jobless_supervisor):
+    event = AssetTriggerEvent(True)
+    writes = {"watched": {"cursor": "etag-1"}}
+    jobless_supervisor.events.append(TriggerEventEntry(1, event, None, writes))
+
+    jobless_supervisor.handle_events()
+
+    assert mock_event.mock_calls == [
+        mock.call(jobless_supervisor, trigger_id=1, event=event, asset_state_writes=writes)
+    ]
+
+
+@mock.patch.object(Trigger, "submit_event", autospec=True, return_value=True)
+def test_on_trigger_event_submits_asset_state_writes(mock_submit, jobless_supervisor):
+    event = AssetTriggerEvent(True)
+    writes = {"watched": {"cursor": "etag-1"}}
+
+    assert jobless_supervisor.on_trigger_event(1, event, asset_state_writes=writes) is True
+
+    mock_submit.assert_called_once_with(
+        trigger_id=1, event=event, callback_sink=[], asset_state_writes=writes
+    )
 
 
 def test_handle_events_does_not_confirm_seq_of_event_discarded_by_paused_watcher(
@@ -7425,7 +7535,7 @@ def test_run_trigger_appends_none_seq_for_non_shared_trigger():
 
     events = list(trigger_runner.events)
     assert len(events) == 1
-    trigger_id, _event, seq = events[0]
+    trigger_id, _event, seq, _writes = events[0]
     assert trigger_id == 1
     assert seq is None
 
