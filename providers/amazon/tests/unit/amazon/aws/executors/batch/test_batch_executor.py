@@ -309,6 +309,12 @@ class TestAwsBatchExecutor:
             assert isinstance(info, CallbackLaunchUnconfirmed)
             assert str(info) == "submit failure"
             assert not mock_executor.pending_jobs
+
+            # The scheduler releases the slot once it has replaced the callback.
+            mock_executor.release_callback(key)
+
+            assert key not in mock_executor.running
+            assert not mock_executor._routed_callback_keys
         else:
             assert key not in events
             assert [job.key for job in mock_executor.pending_jobs] == [key]
