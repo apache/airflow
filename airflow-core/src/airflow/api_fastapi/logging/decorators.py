@@ -314,9 +314,10 @@ def action_logging(event: str | None = None):
         # name the resource the route acts on: the route path, or the request body of an endpoint that
         # takes one (a backfill names its dag_id in the body). A query parameter must never scope the
         # row, or ``POST /connections?dag_id=x`` would file that connection write among Dag x's rows.
+        # The body only scopes the row on a route that declares one, and never overrides the path.
         scope = {**request.path_params}
-        if has_json_body:
-            scope.update(masked_body_json)
+        if has_json_body and getattr(request.scope.get("route"), "body_field", None) is not None:
+            scope = {**masked_body_json, **scope}
         dag_id = scope.get("dag_id")
         try:
             task_instance_id = await _find_addressed_attempt(request.path_params, params, session=session)

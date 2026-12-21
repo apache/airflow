@@ -599,11 +599,11 @@ paths:
                 $ref: '#/components/schemas/HTTPExceptionResponse'
           description: Not Found
         '422':
-          description: Validation Error
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Unprocessable Entity
   /api/v2/assets/{asset_id}/materialize:
     post:
       tags:
@@ -1104,11 +1104,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/v2/assets/{asset_id}/watchers/{trigger_id}:
+    patch:
+      tags:
+      - Asset
+      summary: Patch Asset Watcher
+      description: Pause or resume an asset watcher.
+      operationId: patch_asset_watcher
+      security:
+      - OAuth2PasswordBearer: []
+      - HTTPBearer: []
+      parameters:
+      - name: asset_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Asset Id
+      - name: trigger_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Trigger Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssetWatcherPatchBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetWatcherResponse'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Not Found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/v2/backfills:
     get:
       tags:
       - Backfill
       summary: List Backfills
+      description: 'List backfills.
+
+
+        Leave out `dag_id` to list backfills across all Dags the user can read.'
       operationId: list_backfills
       security:
       - OAuth2PasswordBearer: []
@@ -1116,9 +1180,11 @@ paths:
       parameters:
       - name: dag_id
         in: query
-        required: true
+        required: false
         schema:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Dag Id
       - name: limit
         in: query
@@ -1150,6 +1216,250 @@ paths:
           title: Order By
         description: 'Attributes to order by, multi criteria sort is supported. Prefix
           with `-` for descending order. Supported attributes: `id`'
+      - name: from_date_gte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: From Date Gte
+      - name: from_date_gt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: From Date Gt
+      - name: from_date_lte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: From Date Lte
+      - name: from_date_lt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: From Date Lt
+      - name: to_date_gte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: To Date Gte
+      - name: to_date_gt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: To Date Gt
+      - name: to_date_lte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: To Date Lte
+      - name: to_date_lt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: To Date Lt
+      - name: created_at_gte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Created At Gte
+      - name: created_at_gt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Created At Gt
+      - name: created_at_lte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Created At Lte
+      - name: created_at_lt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Created At Lt
+      - name: completed_at_gte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Completed At Gte
+      - name: completed_at_gt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Completed At Gt
+      - name: completed_at_lte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Completed At Lte
+      - name: completed_at_lt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Completed At Lt
+      - name: max_active_runs_gte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Max Active Runs Gte
+      - name: max_active_runs_gt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Max Active Runs Gt
+      - name: max_active_runs_lte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Max Active Runs Lte
+      - name: max_active_runs_lt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Max Active Runs Lt
+      - name: duration_gte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: number
+          - type: 'null'
+          description: Seconds from creation to completion. Backfills that have not
+            completed have no duration and never match.
+          title: Duration Gte
+        description: Seconds from creation to completion. Backfills that have not
+          completed have no duration and never match.
+      - name: duration_gt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: number
+          - type: 'null'
+          description: Seconds from creation to completion. Backfills that have not
+            completed have no duration and never match.
+          title: Duration Gt
+        description: Seconds from creation to completion. Backfills that have not
+          completed have no duration and never match.
+      - name: duration_lte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: number
+          - type: 'null'
+          description: Seconds from creation to completion. Backfills that have not
+            completed have no duration and never match.
+          title: Duration Lte
+        description: Seconds from creation to completion. Backfills that have not
+          completed have no duration and never match.
+      - name: duration_lt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: number
+          - type: 'null'
+          description: Seconds from creation to completion. Backfills that have not
+            completed have no duration and never match.
+          title: Duration Lt
+        description: Seconds from creation to completion. Backfills that have not
+          completed have no duration and never match.
+      - name: reprocess_behavior
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - $ref: '#/components/schemas/ReprocessBehavior'
+          - type: 'null'
+          title: Reprocess Behavior
+      - name: active
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: '`true` returns backfills that have not completed yet, `false`
+            returns completed or cancelled ones.'
+          title: Active
+        description: '`true` returns backfills that have not completed yet, `false`
+          returns completed or cancelled ones.'
       responses:
         '200':
           description: Successful Response
@@ -5537,6 +5847,26 @@ paths:
           title: Bundle Name
         description: Exact bundle name match. Returns only import errors from this
           specific bundle.
+      - name: filename_folder
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Filter import errors by the folder (directory of the bundle-relative
+            ``filename``) the file lives in. Matches the given folder and all of its
+            subfolders; files at the bundle root never match. The value is literal
+            (no wildcards or ``|``). The same folder may exist in several bundles,
+            so combine it with ``bundle_name`` to scope to one bundle. Case sensitivity
+            follows the database column collation.
+          title: Filename Folder
+        description: Filter import errors by the folder (directory of the bundle-relative
+          ``filename``) the file lives in. Matches the given folder and all of its
+          subfolders; files at the bundle root never match. The value is literal (no
+          wildcards or ``|``). The same folder may exist in several bundles, so combine
+          it with ``bundle_name`` to scope to one bundle. Case sensitivity follows
+          the database column collation.
       responses:
         '200':
           description: Successful Response
@@ -11038,10 +11368,14 @@ paths:
           - type: string
           - type: 'null'
           description: Return only the triggers of watchers on assets this Dag is
-            scheduled on, directly or by an asset name or URI reference.
+            scheduled on, directly or by an asset name or URI reference. With a status
+            filter that leaves out ``paused``, only the triggers of those watchers
+            that are not paused.
           title: Scheduled Dag Id
         description: Return only the triggers of watchers on assets this Dag is scheduled
-          on, directly or by an asset name or URI reference.
+          on, directly or by an asset name or URI reference. With a status filter
+          that leaves out ``paused``, only the triggers of those watchers that are
+          not paused.
       - name: teams
         in: query
         required: false
@@ -11157,11 +11491,25 @@ paths:
         A response has a continuation token while the trigger''s triggerer is live.
         Passed back, it gets only the
 
-        lines that triggerer logged since, from it alone. An answer with no token
-        means they can''t be read that
+        lines logged since. A deferred task''s or callback''s token reads them from
+        the triggerer that handed it out
 
-        way any more, as when the trigger moved to another triggerer: ask again without
-        one.
+        alone. An asset watcher''s also reads on while its triggerer is late and after
+        it moves to another
+
+        triggerer: the rest of its lines on the one it left, then those on the one
+        it is on now. An answer with no
+
+        token means the lines can''t be read that way any more, as when a deferred
+        task''s or callback''s trigger
+
+        moved to another triggerer: ask again without one. ``has_more``, or the ``Airflow-Has-More``
+        header of an
+
+        NDJSON answer, says the read stopped at the most one request reads: ask again
+        with the token at once for
+
+        the rest.
 
 
         An API server reads a few trigger logs at once; past that it answers 429 at
@@ -11219,7 +11567,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TaskInstancesLogResponse'
+                $ref: '#/components/schemas/TriggerLogsResponse'
             application/x-ndjson:
               schema:
                 type: string
@@ -13299,6 +13647,11 @@ components:
             type: object
           - type: 'null'
           title: Extra
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
         created_at:
           type: string
           format: date-time
@@ -13457,6 +13810,16 @@ components:
         \ entry.\n\n``TASK`` \u2014 written by a task via the execution API.\n``WATCHER``\
         \ \u2014 written by a ``BaseEventTrigger`` (no task instance).\n``API`` \u2014\
         \ written directly through the Core API (e.g. manual admin write)."
+    AssetWatcherPatchBody:
+      properties:
+        is_paused:
+          type: boolean
+          title: Is Paused
+      type: object
+      required:
+      - is_paused
+      title: AssetWatcherPatchBody
+      description: Payload for pausing or resuming an asset watcher.
     AssetWatcherResponse:
       properties:
         name:
@@ -13474,12 +13837,16 @@ components:
         status:
           $ref: '#/components/schemas/TriggerStatus'
           description: Status of the watcher's trigger, as in `GET /triggers`.
+        is_paused:
+          type: boolean
+          title: Is Paused
       type: object
       required:
       - name
       - trigger_id
       - created_date
       - status
+      - is_paused
       title: AssetWatcherResponse
       description: Asset watcher serializer for responses.
     AsyncConnectionTestResponse:
@@ -20193,6 +20560,9 @@ components:
         watcher_name:
           type: string
           title: Watcher Name
+        is_paused:
+          type: boolean
+          title: Is Paused
         scheduled_dag_ids:
           items:
             type: string
@@ -20207,6 +20577,7 @@ components:
       - asset_name
       - asset_uri
       - watcher_name
+      - is_paused
       - scheduled_dag_ids
       title: TriggerAssetWatcherReferenceResponse
       description: An asset watcher a trigger serves.
@@ -20353,7 +20724,15 @@ components:
             a live triggerer and failed since it last recovered, that is `consecutive_failures`
             is above 0; it recovers when it fires an event or stays up for two minutes.
             `orphaned`: its triggerer stopped sending heartbeats; another triggerer
-            will take it.'
+            will take it. `finished`: its owner let go, it is kept for the failure-retention
+            window, it will never run again, and it is then deleted.'
+        finished_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Finished At
+          description: When it finished; set only for `finished` triggers.
         triggerer_hostname:
           anyOf:
           - type: string
@@ -20444,6 +20823,33 @@ components:
       title: TriggerKind
       description: What a trigger runs for, worked out from what it is used by rather
         than stored.
+    TriggerLogsResponse:
+      properties:
+        content:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/StructuredLogMessage'
+            type: array
+          - items:
+              type: string
+            type: array
+          title: Content
+        continuation_token:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Continuation Token
+        has_more:
+          type: boolean
+          title: Has More
+          default: false
+      type: object
+      required:
+      - content
+      - continuation_token
+      title: TriggerLogsResponse
+      description: A trigger's log lines, and whether its continuation token has more
+        to read at once.
     TriggerResponse:
       properties:
         id:
@@ -20452,10 +20858,6 @@ components:
         classpath:
           type: string
           title: Classpath
-        kwargs:
-          type: string
-          title: Kwargs
-          deprecated: true
         created_date:
           type: string
           format: date-time
@@ -20470,14 +20872,20 @@ components:
           - type: integer
           - type: 'null'
           title: Triggerer Id
+        kwargs:
+          type: string
+          title: Kwargs
+          description: Return empty trigger kwargs, kept for backwards compatibility.
+          deprecated: true
+          readOnly: true
       type: object
       required:
       - id
       - classpath
-      - kwargs
       - created_date
       - queue
       - triggerer_id
+      - kwargs
       title: TriggerResponse
       description: Trigger serializer for responses.
     TriggerStatus:
@@ -20487,6 +20895,8 @@ components:
       - running
       - failing
       - orphaned
+      - finished
+      - paused
       title: TriggerStatus
       description: How a trigger is doing, worked out the same way for every kind
         from its row and its triggerer's heartbeat.

@@ -49,6 +49,7 @@ ALLOWED_OFFLOADS = frozenset(
     {
         "airflow-core/src/airflow/api_fastapi/auth/middlewares/refresh_token.py::JWTRefreshMiddleware.refresh_user",
         "airflow-core/src/airflow/api_fastapi/auth/middlewares/team_authorization.py::TeamAuthorizationMiddleware.dispatch",
+        "airflow-core/src/airflow/api_fastapi/core_api/security.py::_run_auth_check",
     }
 )
 OFFLOAD_NAMES = frozenset({"run_in_threadpool", "run_in_executor", "to_thread"})
@@ -89,11 +90,11 @@ def _list_routes(app) -> list[tuple[str, str]]:
     )
 
 
-def _send_request(client: TestClient, queries: list, method: str, path: str, mode: str) -> list[str]:
-    """Send one request and return the sorted, unique sites that ran sync SQL on the event loop."""
+def _send_request(client: TestClient, records: list, method: str, path: str, mode: str) -> list[str]:
+    """Send one request and return the sorted, unique sites that ``records`` collected on the event loop."""
     # DagModel.get_team_name is cached, which would hide its query from every route after the first.
     clear_team_name_cache()
-    queries.clear()
+    records.clear()
     url = re.sub(r"\{[^}]+\}", "1", path)
     body: dict | None = {} if method in {"POST", "PUT", "PATCH"} else None
     with conf_vars({("core", "multi_team"): "True" if mode == "multi_team" else "False"}):
@@ -101,7 +102,15 @@ def _send_request(client: TestClient, queries: list, method: str, path: str, mod
         # error are all we need. Timeouts and interrupts must propagate so a hanging route is reported.
         with contextlib.suppress(Exception, BaseExceptionGroup):
             client.request(method, url, json=body)
-    return sorted({query.site for query in queries})
+    return sorted({record.site for record in records})
+
+
+def _clear_db_rows_the_routes_create() -> None:
+    clear_db_logs()
+    clear_db_connections()
+    clear_db_variables()
+    clear_db_pools()
+    clear_db_backfills()
 
 
 @pytest.mark.db_test
@@ -119,11 +128,7 @@ class TestNoSyncDbOnEventLoop:
     """
 
     def teardown_method(self):
-        clear_db_logs()
-        clear_db_connections()
-        clear_db_variables()
-        clear_db_pools()
-        clear_db_backfills()
+        _clear_db_rows_the_routes_create()
 
     @pytest.mark.parametrize("mode", MODES)
     def test_unlisted_routes_do_not_block_the_event_loop(self, test_client, event_loop_queries, mode):
@@ -214,6 +219,37 @@ class TestNoSyncDbOnEventLoop:
 
         assert response.status_code == expected_status
         assert [query.site for query in event_loop_queries] == []
+
+
+@pytest.mark.db_test
+class TestNoAuthManagerCallOnEventLoop:
+    """
+    No route may call the auth manager on the event loop.
+
+    Each root-app route is requested the same way as in ``TestNoSyncDbOnEventLoop``, with the same
+    coverage limits.
+    """
+
+    def teardown_method(self):
+        _clear_db_rows_the_routes_create()
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_no_route_calls_the_auth_manager_on_the_event_loop(
+        self, test_client, event_loop_auth_calls, mode
+    ):
+        routes = _list_routes(test_client.app)
+        assert routes, "found no routes, so this would pass vacuously"
+
+        offenders = []
+        for method, path in routes:
+            if sites := _send_request(test_client, event_loop_auth_calls.on_event_loop, method, path, mode):
+                offenders.append("\n    ".join([f"{method} {path}::{mode}", *sites]))
+
+        assert event_loop_auth_calls.total, "no route called the auth manager, so this would pass vacuously"
+        assert not offenders, (
+            "These routes called the auth manager on the event loop. Run the check in the threadpool:\n"
+            + "\n".join(offenders)
+        )
 
 
 class _OffloadFinder(ast.NodeVisitor):

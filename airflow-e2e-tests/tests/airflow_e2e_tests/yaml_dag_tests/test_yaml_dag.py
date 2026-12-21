@@ -34,6 +34,9 @@ into the Dags folder and the opt-in ``YamlDagImporter`` builds it (see
   Go coordinator, which runs the handler registered for this dag_id in the packed Go bundle. The
   upstream listing reaches it through ``{$x: list_objects}``.
 * ``done`` has no body, so the importer turns it into an ``EmptyOperator`` join.
+* ``check_listed`` and ``write_rows`` are mapped: the first expands a sensor over the listing's
+  XCom, the second expands literal rows into writes, one of them carrying a value that looks
+  like a template but must stay literal.
 """
 
 from __future__ import annotations
@@ -67,6 +70,7 @@ class _CompletedRun:
     logical_date: datetime
     state: str
     ti_states: dict[str, str]
+    map_indexes: dict[str, list[int]]
 
     @property
     def object_key(self) -> str:
@@ -78,6 +82,10 @@ class _CompletedRun:
         ds = self.logical_date.strftime("%Y-%m-%d")
         ts_nodash = self.logical_date.strftime("%Y%m%dT%H%M%S")
         return f"runs/{ds}/{ts_nodash}/payload.json"
+
+    def row_key(self, name: str) -> str:
+        """The key one of ``write_rows``'s rows templates from ``{{ ts_nodash }}``."""
+        return f"rows/{self.logical_date.strftime('%Y%m%dT%H%M%S')}/{name}.txt"
 
     def xcom(self, task_id: str, key: str = "return_value"):
         return self.client.get_xcom_value(dag_id=_DAG_ID, task_id=task_id, run_id=self.run_id, key=key).get(
@@ -109,24 +117,33 @@ def completed_run() -> _CompletedRun:
     resp = client.trigger_dag(_DAG_ID, json={"logical_date": logical_date.isoformat()})
     run_id = resp["dag_run_id"]
     state = client.wait_for_dag_run(dag_id=_DAG_ID, run_id=run_id, timeout=_RUN_TIMEOUT)
-    ti_resp = client.get_task_instances(dag_id=_DAG_ID, run_id=run_id)
-    ti_states = {ti["task_id"]: ti.get("state") for ti in ti_resp.get("task_instances", [])}
+    task_instances = client.get_task_instances(dag_id=_DAG_ID, run_id=run_id).get("task_instances", [])
+    states: dict[str, set[str]] = {}
+    map_indexes: dict[str, list[int]] = {}
+    for ti in task_instances:
+        states.setdefault(ti["task_id"], set()).add(ti.get("state"))
+        map_indexes.setdefault(ti["task_id"], []).append(ti["map_index"])
     return _CompletedRun(
         client=client,
         run_id=run_id,
         logical_date=logical_date,
         state=state,
-        ti_states=ti_states,
+        # A mapped task has one instance per map index; its state reads "success" only when
+        # every instance succeeded, and lists every state its instances ended in otherwise.
+        ti_states={task_id: "/".join(sorted(s)) for task_id, s in states.items()},
+        map_indexes={task_id: sorted(indexes) for task_id, indexes in map_indexes.items()},
     )
 
 
 def test_every_task_succeeded(completed_run: _CompletedRun):
-    """The importer built all six tasks and the run drove each of them to success."""
+    """The importer built all eight tasks and the run drove each of them to success."""
     expected = {
         "create_bucket": "success",
         "write_object": "success",
         "wait_for_object": "success",
         "list_objects": "success",
+        "check_listed": "success",
+        "write_rows": "success",
         "summarize": "success",
         "done": "success",
     }
@@ -149,6 +166,8 @@ def test_each_task_body_became_the_operator_it_names(completed_run: _CompletedRu
         "write_object": "S3CreateObjectOperator",
         "wait_for_object": "S3KeySensor",
         "list_objects": "S3ListOperator",
+        "check_listed": "S3KeySensor",
+        "write_rows": "S3CreateObjectOperator",
         "summarize": "@task.stub",
         "done": "EmptyOperator",
     }
@@ -202,3 +221,21 @@ def test_the_listing_reached_the_code_task(completed_run: _CompletedRun):
 def test_the_code_task_ran_on_the_go_runtime(completed_run: _CompletedRun):
     """The handler's own log line reaches Airflow, so the task body ran outside Python."""
     assert "Summarizing the YAML Dag's listing" in completed_run.logs("summarize")
+
+
+def test_mapped_tasks_expanded_into_one_instance_per_element(completed_run: _CompletedRun):
+    """``$expand`` over the one listed key gives one sensor; the two literal rows give two writes."""
+    assert completed_run.map_indexes["check_listed"] == [0]
+    assert completed_run.map_indexes["write_rows"] == [0, 1]
+    assert completed_run.map_indexes["list_objects"] == [-1]
+
+
+def test_mapped_rows_rendered_only_what_they_marked(completed_run: _CompletedRun):
+    """A row's ``$t`` key rendered, and its unmarked ``data`` stayed literal on a templated field."""
+    s3 = get_s3_client()
+
+    def read(key: str) -> str:
+        return s3.get_object(Bucket=YAML_DAG_BUCKET, Key=key)["Body"].read().decode()
+
+    assert read(completed_run.row_key("first")) == "{{ not rendered }}"
+    assert read(completed_run.row_key("second")) == "second"

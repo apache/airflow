@@ -21,13 +21,25 @@ from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from pydantic import AliasPath, AwareDatetime, Field, NonNegativeInt, field_validator, model_validator
+from pydantic import (
+    AliasPath,
+    AwareDatetime,
+    Field,
+    ModelWrapValidatorHandler,
+    NonNegativeInt,
+    PrivateAttr,
+    ValidationInfo,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
 from airflow.api_fastapi.core_api.datamodels.common import check_conf_reserved_keys
 from airflow.api_fastapi.core_api.datamodels.dag_versions import DagVersionResponse
 from airflow.timetables.base import DataInterval
+from airflow.typing_compat import Self
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -92,11 +104,14 @@ class PartitionSelectorMixin(StrictBaseModel):
         )
 
     def _validate_partition_date_window_order(self) -> None:
-        if (
-            self.partition_date_start is not None
-            and self.partition_date_end is not None
-            and self.partition_date_start > self.partition_date_end
-        ):
+        if self.partition_date_start is None or self.partition_date_end is None:
+            return
+        # Comparing a naive and an aware datetime raises TypeError, which pydantic does not turn into a 422.
+        if (self.partition_date_start.tzinfo is None) != (self.partition_date_end.tzinfo is None):
+            raise ValueError(
+                "partition_date_start and partition_date_end must both include a timezone offset or both omit it."
+            )
+        if self.partition_date_start > self.partition_date_end:
             raise ValueError("partition_date_start must be on or before partition_date_end.")
 
     def _check_exactly_one_selection_mode(
@@ -164,6 +179,23 @@ class BulkDAGRunClearBody(BaseDAGRunClear, PartitionSelectorMixin):
         return self
 
 
+def _allows_string(schema_type: Any) -> bool:
+    return schema_type == "string" or (isinstance(schema_type, list) and "string" in schema_type)
+
+
+def password_conf_keys(dag: SerializedDAG) -> frozenset[str]:
+    """Return the conf keys the Dag declares as string Params with format="password"."""
+    params = getattr(dag, "params", None)
+    if not params:
+        return frozenset()
+    keys = set()
+    for key in params:
+        schema = params.get_param(key).schema
+        if _allows_string(schema.get("type")) and schema.get("format") == "password":
+            keys.add(key)
+    return frozenset(keys)
+
+
 class DAGRunResponse(BaseModel):
     """Dag Run serializer for responses."""
 
@@ -190,6 +222,40 @@ class DAGRunResponse(BaseModel):
     partition_key: str | None
     partition_date: datetime | None
     team_name: str | None = None
+
+    _password_keys: frozenset[str] = PrivateAttr(default_factory=frozenset)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _attach_password_keys(
+        cls, data: Any, handler: ModelWrapValidatorHandler[Self], info: ValidationInfo
+    ) -> Self:
+        response = handler(data)
+        # no conf means nothing to redact, so the run's Dag isn't needed
+        if isinstance(data, cls) or (info.context or {}).get("unmasked") or not response.conf:
+            return response
+        dag = data.get("dag") if isinstance(data, dict) else getattr(data, "dag", None)
+        if dag is None:
+            raise ValueError(
+                "DAGRunResponse needs the run's Dag to redact password-format conf values; "
+                "set dag_run.dag before building the response."
+            )
+        response._password_keys = password_conf_keys(dag)
+        return response
+
+    @field_serializer("conf")
+    def _mask_password_conf(self, conf: dict | None) -> dict | None:
+        if not conf or not self._password_keys:
+            return conf
+        return {
+            key: "***" if key in self._password_keys and value is not None and value != "" else value
+            for key, value in conf.items()
+        }
+
+    @classmethod
+    def from_dag_run_unmasked(cls, dag_run: Any) -> DAGRunResponse:
+        """Build the response with the raw ``conf``, for internal callers that need the real value."""
+        return cls.model_validate(dag_run, context={"unmasked": True})
 
 
 class DAGRunCollectionResponse(BaseModel):

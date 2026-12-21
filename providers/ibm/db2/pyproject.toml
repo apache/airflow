@@ -25,7 +25,7 @@ build-backend = "flit_core.buildapi"
 
 [project]
 name = "apache-airflow-providers-ibm-db2"
-version = "0.1.0"
+version = "0.1.1"
 description = "Provider package apache-airflow-providers-ibm-db2 for Apache Airflow"
 readme = "README.rst"
 license = "Apache-2.0"
@@ -67,7 +67,6 @@ dependencies = [
     # depends on `ibm-db`, so it carries the same marker or it drags `ibm-db` back in.
     "ibm-db>=3.2.0; platform_machine != \"aarch64\"",
     "ibm-db-sa>=0.4.0; platform_machine != \"aarch64\"",
-    "methodtools>=0.4.7",
 ]
 
 # The optional dependencies should be modified in place in the generated file
@@ -112,8 +111,8 @@ apache-airflow-providers-common-sql = {workspace = true}
 apache-airflow-providers-standard = {workspace = true}
 
 [project.urls]
-"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-ibm-db2/0.1.0"
-"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-ibm-db2/0.1.0/changelog.html"
+"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-ibm-db2/0.1.1"
+"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-ibm-db2/0.1.1/changelog.html"
 "Bug Tracker" = "https://github.com/apache/airflow/issues"
 "Source Code" = "https://github.com/apache/airflow"
 "Slack Chat" = "https://s.apache.org/airflow-slack"

@@ -44,11 +44,11 @@ export const FieldRow = ({
   const [isValid, setIsValid] = useState(!(isRequired(param) && param.value === null));
 
   const onUpdate = (value?: string, _error?: unknown) => {
-    if (Boolean(_error)) {
+    if (_error) {
       setIsValid(false);
       setError(_error);
       rowOnUpdate(undefined, _error);
-    } else if (isRequired(param) && (!Boolean(value) || value === "")) {
+    } else if (isRequired(param) && (!value || value === "")) {
       setIsValid(false);
       setError(translate("flexibleForm.validationErrorRequired"));
       rowOnUpdate(undefined, translate("flexibleForm.validationErrorRequired"));
