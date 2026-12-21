@@ -1471,6 +1471,7 @@ def _run_dag_run_to_completion(
     # If the mapped task is marked success too, promote its TI to map_index 0 so it is
     # marked success as a single TI instead. The executor path runs every task, so there
     # the upstream pushes its XCom and normal expansion applies.
+    promoted_ti_ids: set[UUID] = set()
     if not use_executor and mark_success_re is not None:
         for ti in dr.get_task_instances(session=session):
             task = dag.task_dict[ti.task_id]
@@ -1481,12 +1482,23 @@ def _run_dag_run_to_completion(
                 and any(is_marked_success(dep.task_id) for dep in task.iter_mapped_dependencies())
             ):
                 ti.map_index = 0
+                promoted_ti_ids.add(ti.id)
         session.commit()
 
     previous_unfinished: set[tuple[UUID, str | None]] = set()
     while dr.state == DagRunState.RUNNING:
         session.expire_all()
         schedulable_tis, _ = dr.update_state(session=session)
+        # A marked mapped upstream finishes without XCom, so the scheduler counts a map length
+        # of 0 for a promoted TI downstream of it and revises the TI to REMOVED. Mark it success
+        # instead; its downstream tasks are only decided in a later pass, so they see SUCCESS.
+        for ti in dr.get_task_instances(session=session) if promoted_ti_ids else []:
+            if ti.id in promoted_ti_ids and ti.state == TaskInstanceState.REMOVED:
+                promoted_ti_ids.discard(ti.id)
+                ti.set_state(TaskInstanceState.SUCCESS, session=session)
+                log.info(
+                    "[DAG TEST] Marking success for %s on %s", dag.task_dict[ti.task_id], ti.logical_date
+                )
         for s in schedulable_tis:
             if s.try_number == 0:
                 s.try_number = 1

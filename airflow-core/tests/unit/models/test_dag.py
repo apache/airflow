@@ -2449,6 +2449,94 @@ class TestDag:
         assert mapped_calls == []
 
     @pytest.mark.parametrize(
+        ("mark_success_pattern", "expected_p1_tis"),
+        [
+            ("make_items|p1|p2", [(0, TaskInstanceState.SUCCESS)]),
+            (
+                "p1|p2",
+                [
+                    (0, TaskInstanceState.SUCCESS),
+                    (1, TaskInstanceState.SUCCESS),
+                    (2, TaskInstanceState.SUCCESS),
+                ],
+            ),
+        ],
+        ids=["upstream-marked", "upstream-runs"],
+    )
+    def test_dag_test_mark_success_pattern_chained_mapped_tasks(
+        self, mark_success_pattern, expected_p1_tis, testing_dag_bundle
+    ):
+        mapped_calls = []
+
+        @task_decorator
+        def make_items():
+            return [1, 2, 3]
+
+        @task_decorator
+        def p1(x):
+            mapped_calls.append(("p1", x))
+            return x
+
+        @task_decorator
+        def p2(y):
+            mapped_calls.append(("p2", y))
+
+        with DAG(dag_id="test_dag", schedule=None, start_date=DEFAULT_DATE) as dag:
+            p2.expand(y=p1.expand(x=make_items())) >> EmptyOperator(task_id="after")
+
+        sync_dag_to_db(dag)
+
+        dr = dag.test(mark_success_pattern=mark_success_pattern)
+
+        assert dr.state == DagRunState.SUCCESS
+        tis = sorted(dr.get_task_instances(), key=lambda ti: (ti.task_id, ti.map_index))
+        assert [(ti.map_index, ti.state) for ti in tis if ti.task_id == "p1"] == expected_p1_tis
+        assert [(ti.map_index, ti.state) for ti in tis if ti.task_id == "p2"] == [
+            (0, TaskInstanceState.SUCCESS)
+        ]
+        assert [ti.state for ti in tis if ti.task_id == "after"] == [TaskInstanceState.SUCCESS]
+        assert mapped_calls == []
+
+    # The marked p1 leaves the map length unknown, so p2 is one SUCCESS TI even when make_ys
+    # returns [], as in the non-chained case where only one of two upstreams is marked.
+    @pytest.mark.parametrize(
+        "ys", [[10, 20], []], ids=["non-empty-unmarked-upstream", "empty-unmarked-upstream"]
+    )
+    def test_dag_test_mark_success_pattern_chained_mapped_tasks_with_unmarked_upstream(
+        self, ys, testing_dag_bundle
+    ):
+        mapped_calls = []
+
+        @task_decorator
+        def make_xs():
+            return [1, 2, 3]
+
+        @task_decorator
+        def make_ys():
+            return ys
+
+        @task_decorator
+        def p1(x):
+            mapped_calls.append(("p1", x))
+            return x
+
+        @task_decorator
+        def p2(x, y):
+            mapped_calls.append(("p2", x, y))
+
+        with DAG(dag_id="test_dag", schedule=None, start_date=DEFAULT_DATE) as dag:
+            p2.expand(x=p1.expand(x=make_xs()), y=make_ys())
+
+        sync_dag_to_db(dag)
+
+        dr = dag.test(mark_success_pattern="p1|p2")
+
+        assert dr.state == DagRunState.SUCCESS
+        p2_tis = [ti for ti in dr.get_task_instances() if ti.task_id == "p2"]
+        assert [(ti.map_index, ti.state) for ti in p2_tis] == [(0, TaskInstanceState.SUCCESS)]
+        assert mapped_calls == []
+
+    @pytest.mark.parametrize(
         ("upstream_items", "expected_mapped_tis"),
         [
             (
