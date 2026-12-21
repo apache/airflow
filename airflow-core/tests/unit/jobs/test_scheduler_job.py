@@ -1782,6 +1782,83 @@ class TestSchedulerJob:
             "task_instance_key": deleted[0],
         } in caplog
 
+    @pytest.mark.parametrize(
+        "without_dag_version",
+        [pytest.param(False, id="dag_version"), pytest.param(True, id="legacy_without_dag_version")],
+    )
+    @pytest.mark.parametrize(
+        "callback_kwargs",
+        [
+            pytest.param({"on_failure_callback": lambda context: None}, id="on_failure_callback"),
+            pytest.param({"email": "test@example.com"}, id="email"),
+        ],
+    )
+    def test_process_executor_events_leaves_deleted_task_instance_alone(
+        self, callback_kwargs, without_dag_version, dag_maker, session, mocker
+    ):
+        """A row deleted after an earlier failure in the batch commits gets no callback, email or write."""
+        with dag_maker(dag_id="executor_event_deleted_ti_notification", fileloc="/test_path1/"):
+            EmptyOperator(task_id="first", **callback_kwargs)
+            EmptyOperator(task_id="second", **callback_kwargs)
+        dr = dag_maker.create_dagrun()
+        executor = MockExecutor(do_update=False)
+        scheduler_job = Job()
+        session.add(scheduler_job)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(scheduler_job, executors=[executor])
+        for ti in dr.task_instances:
+            ti.state = State.RUNNING
+            ti.try_number = 1
+            ti.queued_by_job_id = scheduler_job.id
+            if without_dag_version:
+                ti.dag_version_id = None
+            executor.event_buffer[TaskInstanceUuid(ti.id)] = State.FAILED, None
+        session.commit()
+        send_callback = mocker.patch.object(executor, "send_callback", autospec=True)
+
+        with _delete_running_ti_after_commit(session, dr.dag_id) as deleted:
+            self.job_runner._process_executor_events(executor=executor, session=session)
+        # A dag version backfilled for the deleted row would be flushed here as an update of no row.
+        session.commit()
+
+        notified = [call.args[0].ti.task_id for call in send_callback.call_args_list]
+        assert notified == [task_id for task_id in ("first", "second") if task_id != deleted[0].task_id]
+
+    def test_process_executor_events_locks_the_task_instance_it_fails(self, dag_maker, session, mocker):
+        """The commit after one failure releases the batch's row locks, so each failure locks its own row."""
+        with dag_maker(dag_id="executor_event_locked_ti", fileloc="/test_path1/"):
+            EmptyOperator(task_id="task", on_failure_callback=lambda context: None)
+        dr = dag_maker.create_dagrun()
+        executor = MockExecutor(do_update=False)
+        scheduler_job = Job()
+        session.add(scheduler_job)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(scheduler_job, executors=[executor])
+        ti = dr.task_instances[0]
+        ti.state = State.RUNNING
+        ti.try_number = 1
+        ti.queued_by_job_id = scheduler_job.id
+        executor.event_buffer[TaskInstanceUuid(ti.id)] = State.FAILED, None
+        session.commit()
+        calls: list[tuple[str, bool | None]] = []
+        refresh_from_db = TaskInstance.refresh_from_db
+
+        def record_reload(ti, **kwargs):
+            calls.append(("reload", kwargs.get("lock_for_update", False)))
+            return refresh_from_db(ti, **kwargs)
+
+        mocker.patch.object(TaskInstance, "refresh_from_db", autospec=True, side_effect=record_reload)
+        mocker.patch.object(
+            executor,
+            "send_callback",
+            autospec=True,
+            side_effect=lambda request: calls.append(("notify", None)),
+        )
+
+        self.job_runner._process_executor_events(executor=executor, session=session)
+
+        assert calls == [("reload", True), ("notify", None), ("reload", True)]
+
     def test_purge_task_instances_without_heartbeats_skips_deleted_task_instance(self, dag_maker, session):
         """A row deleted after an earlier heartbeat-timeout failure commits must not stop the scheduler."""
         with dag_maker(dag_id="heartbeat_timeout_deleted_ti"):

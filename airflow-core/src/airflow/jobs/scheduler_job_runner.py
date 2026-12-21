@@ -2715,6 +2715,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
 
             if ti_queued and not ti_requeued:
+                # An earlier failure in this batch committed and released the batch's row locks, so lock the
+                # row again and check it still exists before anything is queued or written for it.
+                if not ti.refresh_from_db(session=session, lock_for_update=True):
+                    cls.logger().warning(
+                        "Task instance no longer exists, skipping its failure handling",
+                        task_instance_key=ti.key,
+                    )
+                    continue
                 team_name = (
                     DagModel.get_team_name(ti.dag_id, session=session)
                     if conf.getboolean("core", "multi_team")

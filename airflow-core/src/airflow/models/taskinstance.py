@@ -1657,7 +1657,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             session is committed.
         :param keep_local_changes: Force all attributes to the values from the database if False (the default),
             or if True don't overwrite locally set attributes
-        :return: False if the task instance no longer exists in the database
+        :return: False if the task instance no longer exists in the database, in which case none of its
+            changes are left to be written
         """
         query = (
             select(
@@ -1690,7 +1691,12 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                     set_committed_value(self, "dag_run", dr)
             return True
 
-        # Not a pending change: flushing an update for the missing row would raise StaleDataError.
+        # The row is gone, so a pending change would be flushed as an update matching no row and
+        # raise StaleDataError.
+        target_state = inspect(self)
+        for attr_name in target_state.mapper.columns.keys():
+            if target_state.attrs[attr_name].history.has_changes():
+                set_committed_value(self, attr_name, getattr(self, attr_name))
         set_committed_value(self, "state", None)
         return False
 
@@ -3025,7 +3031,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         """
         if error:
             cls.logger().error("%s", error)
-        if not test_mode and not ti.refresh_from_db(session=session):
+        if not test_mode and not ti.refresh_from_db(session=session, lock_for_update=True):
             cls.logger().warning(
                 "Task instance no longer exists, skipping its failure handling", task_instance_key=ti.key
             )

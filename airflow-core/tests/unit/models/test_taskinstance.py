@@ -2972,6 +2972,40 @@ class TestTaskInstance:
         ti.handle_failure("test queued ti", test_mode=True)
         assert ti.state == State.UP_FOR_RETRY
 
+    def test_refresh_from_db_drops_pending_changes_of_a_deleted_row(self, dag_maker, session):
+        with dag_maker():
+            task = EmptyOperator(task_id="mytask")
+        dr = dag_maker.create_dagrun()
+        ti = dr.get_task_instance(task.task_id, session=session)
+        session.commit()
+        with create_session(scoped=False) as other:
+            other.execute(delete(TI).where(TI.id == ti.id))
+        ti.hostname = "pending-change"
+
+        assert ti.refresh_from_db(session=session) is False
+
+        assert ti.state is None
+        # A pending change would be flushed here as an update of the deleted row.
+        session.commit()
+
+    def test_handle_failure_skips_a_deleted_task_instance(self, dag_maker, session):
+        with dag_maker():
+            task = EmptyOperator(task_id="mytask", retries=1)
+        dr = dag_maker.create_dagrun()
+        ti = dr.get_task_instance(task.task_id, session=session)
+        ti.state = State.RUNNING
+        session.commit()
+        with create_session(scoped=False) as other:
+            other.execute(delete(TI).where(TI.id == ti.id))
+
+        assert ti.handle_failure("deleted meanwhile", session=session) is ti
+        session.commit()
+
+        remaining = session.scalars(
+            select(TI).where(TI.dag_id == ti.dag_id).execution_options(include_all_attempts=True)
+        ).all()
+        assert remaining == []
+
     @mock.patch("airflow.models.taskinstance._log_state", autospec=True)
     def test_handle_failure_logs_the_attempt_that_continues(self, mock_log_state, dag_maker, session):
         with dag_maker():
