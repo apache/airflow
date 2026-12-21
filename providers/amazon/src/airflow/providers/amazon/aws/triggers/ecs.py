@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import warnings
 from collections.abc import AsyncIterator
 from typing import Any
@@ -147,7 +148,11 @@ class TaskDoneTrigger(BaseTrigger):
     :param botocore_config: Configuration dictionary for the botocore client. Used to build the hook.
     :param region: (deprecated) use ``region_name`` instead.
     :param cancel_on_kill: If True, stop the ECS task when a user marks the deferred task as
-        failed or success, or clears it. Has no effect before Airflow 3.4. (default: True)
+        failed or success, or clears it (Airflow 3.4+), and when ``execution_deadline`` passes.
+        (default: True)
+    :param execution_deadline: Absolute time, in seconds since the epoch, at which the task's
+        ``execution_timeout`` expires. Once it passes, the trigger stops the ECS task (unless
+        ``cancel_on_kill`` is False) and emits a ``timeout`` event. (default: None)
     """
 
     def __init__(
@@ -165,6 +170,7 @@ class TaskDoneTrigger(BaseTrigger):
         region: str | None = None,
         log_region_name: str | None = None,
         cancel_on_kill: bool = True,
+        execution_deadline: float | None = None,
     ):
         if region is not None:
             warnings.warn(
@@ -188,6 +194,7 @@ class TaskDoneTrigger(BaseTrigger):
         self.log_stream = log_stream
         self.log_region_name = log_region_name
         self.cancel_on_kill = cancel_on_kill
+        self.execution_deadline = execution_deadline
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         kwargs: dict[str, Any] = {
@@ -207,6 +214,8 @@ class TaskDoneTrigger(BaseTrigger):
         # (rolling upgrade, rollback) can rebuild a default trigger instead of failing on an unknown kwarg.
         if not self.cancel_on_kill:
             kwargs["cancel_on_kill"] = False
+        if self.execution_deadline is not None:
+            kwargs["execution_deadline"] = self.execution_deadline
         return self.__class__.__module__ + "." + self.__class__.__qualname__, kwargs
 
     async def on_kill(self) -> None:
@@ -219,6 +228,9 @@ class TaskDoneTrigger(BaseTrigger):
         """
         if not self.cancel_on_kill or not AIRFLOW_V_3_4_PLUS:
             return
+        await self._stop_task(reason="Task killed by the user")
+
+    async def _stop_task(self, reason: str) -> None:
         self.log.info("Stopping ECS task %s on cluster %s.", self.task_arn, self.cluster)
         try:
             async with await EcsHook(
@@ -227,9 +239,7 @@ class TaskDoneTrigger(BaseTrigger):
                 verify=self.verify,
                 config=self.botocore_config,
             ).get_async_conn() as client:
-                await client.stop_task(
-                    cluster=self.cluster, task=self.task_arn, reason="Task killed by the user"
-                )
+                await client.stop_task(cluster=self.cluster, task=self.task_arn, reason=reason)
         except Exception:
             self.log.exception(
                 "Failed to stop ECS task %s on cluster %s. It may still be running.",
@@ -258,6 +268,19 @@ class TaskDoneTrigger(BaseTrigger):
             waiter = ecs_client.get_waiter("tasks_stopped")
             logs_token = None
             while self.waiter_max_attempts:
+                if self.execution_deadline is not None and time.time() >= self.execution_deadline:
+                    if self.cancel_on_kill:
+                        await self._stop_task(reason="Task exceeded the Airflow execution_timeout")
+                    yield TriggerEvent(
+                        {
+                            "status": "timeout",
+                            "task_arn": self.task_arn,
+                            "cluster": self.cluster,
+                            "message": f"ECS task {self.task_arn} exceeded the task's execution_timeout "
+                            "while deferred.",
+                        }
+                    )
+                    return
                 self.waiter_max_attempts -= 1
                 try:
                     await waiter.wait(
@@ -272,7 +295,10 @@ class TaskDoneTrigger(BaseTrigger):
                     if "terminal failure" in str(error):
                         raise
                     self.log.info("Status of the task is %s", error.last_response["tasks"][0]["lastStatus"])
-                    await asyncio.sleep(int(self.waiter_delay))
+                    delay: float = int(self.waiter_delay)
+                    if self.execution_deadline is not None:
+                        delay = min(delay, max(self.execution_deadline - time.time(), 0))
+                    await asyncio.sleep(delay)
                 finally:
                     if self.log_group and self.log_stream:
                         logs_token = await self._forward_logs(logs_client, logs_token)

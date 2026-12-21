@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Container, Sequence
 from datetime import timedelta
 from functools import cached_property
@@ -44,6 +45,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowFailException,
     AirflowSkipException,
+    AirflowTaskTimeout,
     conf,
 )
 from airflow.utils.helpers import prune_dict
@@ -412,6 +414,8 @@ class EcsRunTaskOperator(EcsBaseOperator):
         Deferring when ``wait_for_completion`` is False is deprecated; from the next major release
         this has no effect when ``wait_for_completion`` is False.
         This mode requires aiobotocore module to be installed.
+        ``execution_timeout`` is enforced while the task is deferred: on expiry the ECS task is
+        stopped (unless ``cancel_on_kill`` is False) and the task fails.
         (default: False)
     :param skip_on_exit_code: If task exits with this exit code, leave the task
         in ``skipped`` state (default: None). If set to ``None``, any non-zero
@@ -426,9 +430,10 @@ class EcsRunTaskOperator(EcsBaseOperator):
         after the ECS task has started. (default: True)
     :param cancel_on_kill: If True, stop the ECS task when this operator's
         ``on_kill`` callback runs or, in deferrable mode, when a user marks the deferred
-        task as failed or success, or clears it (requires Airflow 3.4+).
-        Set to False to leave the ECS task running. Local log fetching is stopped in
-        either case. This does not change ``stop_task_on_failure``. (default: True)
+        task as failed or success, or clears it (requires Airflow 3.4+), and when
+        ``execution_timeout`` expires while deferred. Set to False to leave the ECS task
+        running. Local log fetching is stopped in either case. This does not change
+        ``stop_task_on_failure``. (default: True)
     """
 
     ui_color = "#f0ede4"
@@ -584,6 +589,22 @@ class EcsRunTaskOperator(EcsBaseOperator):
                 context["ti"].xcom_push(key="ecs_task_arn", value=self.arn)
 
             if should_defer(deferrable=self.deferrable, wait_for_completion=self.wait_for_completion):
+                # timeout is set to ensure that if a trigger dies, the timeout does not restart
+                # 60 seconds is added to allow the trigger to exit gracefully (i.e. yield TriggerEvent)
+                trigger_timeout = timedelta(seconds=self.waiter_max_attempts * self.waiter_delay + 60)
+                execution_deadline = None
+                if self.execution_timeout:
+                    # ti.start_date keeps its first value when the task resumes after deferral,
+                    # so the deadline covers the whole try, as in non-deferrable mode.
+                    start_date = context["ti"].start_date
+                    anchor = start_date.timestamp() if start_date else time.time()
+                    execution_deadline = anchor + self.execution_timeout.total_seconds()
+                    # Backstop only: slack of at least a minute so the trigger stops the ECS task first.
+                    slack = max(60, 2 * self.waiter_delay)
+                    trigger_timeout = min(
+                        trigger_timeout,
+                        timedelta(seconds=max(execution_deadline - time.time(), 0) + slack),
+                    )
                 self.defer(
                     trigger=TaskDoneTrigger(
                         cluster=self.cluster,
@@ -598,11 +619,10 @@ class EcsRunTaskOperator(EcsBaseOperator):
                         verify=self.verify,
                         botocore_config=self.botocore_config,
                         cancel_on_kill=self.cancel_on_kill,
+                        execution_deadline=execution_deadline,
                     ),
                     method_name="execute_complete",
-                    # timeout is set to ensure that if a trigger dies, the timeout does not restart
-                    # 60 seconds is added to allow the trigger to exit gracefully (i.e. yield TriggerEvent)
-                    timeout=timedelta(seconds=self.waiter_max_attempts * self.waiter_delay + 60),
+                    timeout=trigger_timeout,
                 )
                 # self.defer raises a special exception, so execution stops here in this case.
 
@@ -653,6 +673,8 @@ class EcsRunTaskOperator(EcsBaseOperator):
     def execute_complete(self, context: Context, event: dict[str, Any] | None = None) -> str | None:
         validated_event = validate_execute_complete_event(event)
 
+        if validated_event["status"] == "timeout":
+            raise AirflowTaskTimeout(validated_event["message"])
         if validated_event["status"] != "success":
             raise AirflowException(f"Error in task execution: {validated_event}")
         self.arn = validated_event["task_arn"]  # restore arn to its updated value, needed for next steps

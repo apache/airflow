@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 from unittest.mock import MagicMock, PropertyMock
 
@@ -45,6 +45,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowFailException,
     AirflowSkipException,
+    AirflowTaskTimeout,
     TaskDeferred,
 )
 
@@ -997,6 +998,57 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
             self.ecs.execute(mock_context)
 
         assert deferred.value.trigger.cancel_on_kill is expected
+
+    def test_with_defer_sets_execution_deadline_from_start_date(self, monkeypatch):
+        monkeypatch.setattr(
+            self.client,
+            "run_task",
+            mock.create_autospec(self.client.run_task, return_value=RESPONSE_WITHOUT_FAILURES),
+        )
+        self.set_up_operator(deferrable=True, execution_timeout=timedelta(minutes=40))
+        start_date = datetime.now(UTC) - timedelta(minutes=10)
+        mock_ti = mock.MagicMock(spec=["xcom_push", "start_date"])
+        mock_ti.start_date = start_date
+        mock_context = {"ti": mock_ti, "task_instance": mock_ti}
+
+        with pytest.raises(TaskDeferred) as deferred:
+            self.ecs.execute(mock_context)
+
+        expected_deadline = start_date.timestamp() + timedelta(minutes=40).total_seconds()
+        assert deferred.value.trigger.execution_deadline == expected_deadline
+        # The trigger timeout is a backstop that fires a minute after the remaining 30 minutes.
+        assert deferred.value.timeout.total_seconds() == pytest.approx(31 * 60, abs=5)
+
+    def test_with_defer_without_execution_timeout(self, monkeypatch):
+        monkeypatch.setattr(
+            self.client,
+            "run_task",
+            mock.create_autospec(self.client.run_task, return_value=RESPONSE_WITHOUT_FAILURES),
+        )
+        self.set_up_operator(deferrable=True)
+        mock_ti = mock.MagicMock(spec=["xcom_push"])
+        mock_context = {"ti": mock_ti, "task_instance": mock_ti}
+
+        with pytest.raises(TaskDeferred) as deferred:
+            self.ecs.execute(mock_context)
+
+        assert deferred.value.trigger.execution_deadline is None
+        assert deferred.value.timeout == timedelta(
+            seconds=self.ecs.waiter_max_attempts * self.ecs.waiter_delay + 60
+        )
+
+    def test_execute_complete_raises_on_timeout_event(self):
+        event = {
+            "status": "timeout",
+            "task_arn": "my_arn",
+            "cluster": "test_cluster",
+            "message": "ECS task my_arn exceeded the task's execution_timeout while deferred.",
+        }
+        mock_ti = mock.MagicMock(spec=["xcom_push"])
+        mock_context = {"ti": mock_ti, "task_instance": mock_ti}
+
+        with pytest.raises(AirflowTaskTimeout, match="exceeded the task's execution_timeout"):
+            self.ecs.execute_complete(mock_context, event)
 
     @mock.patch.object(EcsRunTaskOperator, "client", new_callable=PropertyMock)
     def test_execute_complete(self, client_mock):
