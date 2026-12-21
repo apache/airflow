@@ -695,6 +695,8 @@ class ArgBindingsResult(UnsetSafeMessage):
     type: Literal["ArgBindingsResult"] = "ArgBindingsResult"
     bindings: list[Annotated[ResolvedLiteralArgBinding | XComSequenceArgBinding, Field(discriminator="kind")]]
 
+    # TODO: Move this rule onto ``ResolvedLiteralArgBinding.fallback`` with a field-level serializer, so it holds
+    #  for any dump path, such as a TypeAdapter or a model that nests this one, not only this method.
     def model_dump(self, **kwargs: Any) -> dict[str, Any]:  # type: ignore[override]
         # A binding's ``fallback`` means something by its presence alone, so no hop may fill in unset fields.
         # Not ``super()``: Cadwyn rebuilds this class for an older version and the zero-argument form breaks there.
@@ -1114,8 +1116,10 @@ class ResolveArgBindings(BaseModel):
 
     type: Literal["ResolveArgBindings"] = "ResolveArgBindings"
 
-    dag: dict[str, JsonValue]
-    """The serialized Dag, as the runtime writes it for the Dag processor."""
+    dag: dict[str, JsonValue] = Field(repr=False)
+    """
+    The serialized Dag document as the runtime writes it for the Dag processor: ``{"__version": ..., "dag": {...}}``.
+    """
 
 
 class GetXComCount(BaseModel):

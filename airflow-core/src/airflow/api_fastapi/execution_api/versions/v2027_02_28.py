@@ -179,7 +179,8 @@ class AddMappedStubArgBindings(VersionChangeWithSideEffects):
     """
     Add the ``sequence``, ``param`` and ``kwargs`` bindings and ``needs_mapped_length``, for mapped stub tasks.
 
-    An older client gets neither: a mapped stub keeps the earlier behavior and gets no ``arg_bindings``.
+    An older client gets no ``needs_mapped_length``, and a stub whose bindings need this version is failed at
+    ``ti_run`` rather than sent to it.
     """
 
     description = __doc__
