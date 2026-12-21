@@ -149,7 +149,7 @@ def test_a_teardown_runs_after_the_work_task_fails(completed_runs: dict[str, dic
 
 
 @_by_dag_id
-def test_the_setup_result_reaches_the_teardown(
+def test_the_setup_pushes_the_result_its_teardown_reads(
     parsed_dags: AirflowClient, completed_runs: dict[str, dict], dag_id: str
 ):
     value = parsed_dags.get_xcom_value(

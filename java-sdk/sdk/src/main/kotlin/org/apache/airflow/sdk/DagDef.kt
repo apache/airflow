@@ -478,8 +478,13 @@ class DagDef(
         exclude: String,
       ): Boolean = downstreamInGroup.getValue(task.id).any { it.id != exclude && !it.isTeardown }
 
-      fun firstNonTeardownBefore(task: TaskDef): List<TaskDef> =
-        upstreamInGroup.getValue(task.id).map { byId.getValue(it) }.flatMap { upstream ->
+      // A teardown is expanded once. What it stands for depends on it alone, and a cycle among
+      // teardowns, which the cycle check reports after this, would otherwise recurse without end.
+      val expanded = mutableSetOf<String>()
+
+      fun firstNonTeardownBefore(task: TaskDef): List<TaskDef> {
+        if (!expanded.add(task.id)) return emptyList()
+        return upstreamInGroup.getValue(task.id).map { byId.getValue(it) }.flatMap { upstream ->
           when {
             upstream.isTeardown -> firstNonTeardownBefore(upstream)
             // Not through the path from a setup to its teardown.
@@ -488,6 +493,7 @@ class DagDef(
             else -> listOf(upstream)
           }
         }
+      }
 
       return members
         .filter { downstreamInGroup.getValue(it.id).isEmpty() }

@@ -246,7 +246,7 @@ internal class SetupTeardownTest {
   }
 
   @Test
-  @DisplayName("Should leave a group from a setup when nothing else in the group is left")
+  @DisplayName("Should find no leaf in a group whose only tasks are a setup and its teardown")
   fun shouldLeaveGroupFromSetupWhenAlone() {
     val dag = DagDef("d")
     val job = dag.taskGroup("job")
@@ -257,6 +257,22 @@ internal class SetupTeardownTest {
 
     // Python does not go through the path from a setup to its teardown, so no task of the group is a leaf.
     assertEquals(emptySet<String>(), expansion(dag).upstreamsOf(report.def))
+  }
+
+  @Test
+  @DisplayName("Should report a cycle among teardowns as a cycle")
+  fun shouldReportTeardownCycleAsCycle() {
+    val dag = DagDef("d")
+    val job = dag.taskGroup("job")
+    val work = job.task<Unit>("work", NoopTask::class.java)
+    val first = job.teardown<Unit>("first", NoopTask::class.java).after(work)
+    val second = job.teardown<Unit>("second", NoopTask::class.java).after(first)
+    first.after(second)
+    job.before(dag.task<Unit>("report", NoopTask::class.java))
+
+    val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
+
+    assertTrue(error.message!!.contains("contain a cycle"), error.message)
   }
 
   @Test

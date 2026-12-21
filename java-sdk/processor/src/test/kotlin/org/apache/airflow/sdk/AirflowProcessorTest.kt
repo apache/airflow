@@ -3520,32 +3520,32 @@ class AirflowProcessorTest {
   @DisplayName("reject a hook for a task, setup or teardown that triggers a Dag run")
   fun rejectOnKillForTriggerTask() {
     listOf("Task", "Setup", "Teardown").forEach { annotation ->
-    val compilation =
-      compile(
-        """
-        package org.apache.airflow.example;
-        import org.apache.airflow.sdk.Airflow;
-        import org.apache.airflow.sdk.TriggerDagRun;
-        @Airflow.Dag
-        public class TestExample {
-          @Airflow.$annotation(id = "trigger")
-          public TriggerDagRun triggerDownstream() { return new TriggerDagRun("downstream"); }
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          import org.apache.airflow.sdk.TriggerDagRun;
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.$annotation(id = "trigger")
+            public TriggerDagRun triggerDownstream() { return new TriggerDagRun("downstream"); }
 
-          @Airflow.OnKill(task = "trigger")
-          public void stop() {}
+            @Airflow.OnKill(task = "trigger")
+            public void stop() {}
 
-          @Airflow.Deps
-          static class Wiring implements TestExampleDeps {
-            void depends() { triggerDownstream(); }
+            @Airflow.Deps
+            static class Wiring implements TestExampleDeps {
+              void depends() { triggerDownstream(); }
+            }
           }
-        }
-      """,
-      )
+        """,
+        )
 
-    assertThat(compilation).failed()
-    assertThat(compilation).hadErrorContaining(
-      "@Airflow.OnKill method 'stop' names task 'trigger', which returns a TriggerDagRun; that task has no body to stop",
-    )
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining(
+        "@Airflow.OnKill method 'stop' names task 'trigger', which returns a TriggerDagRun; that task has no body to stop",
+      )
     }
   }
 

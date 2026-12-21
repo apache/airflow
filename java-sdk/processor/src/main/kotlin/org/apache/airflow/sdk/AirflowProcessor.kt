@@ -1157,7 +1157,7 @@ private class TaskDeclaration(
   val classPath: List<String> = emptyList(),
   val kind: TaskKind = TaskKind.TASK,
   val onKill: ExecutableElement? = null,
-  /** SETUP or TEARDOWN for a trigger declared with that annotation; null otherwise. */
+  /** SETUP or TEARDOWN for a method under that annotation, a trigger included; null otherwise. */
   val role: TaskKind? = null,
 ) {
   val className: String =
