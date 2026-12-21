@@ -1578,6 +1578,59 @@ class TestKubernetesImportAvoidance:
 
         _has_kubernetes.cache_clear()
 
+    def test_has_kubernetes_does_not_cache_transient_import_error(self, monkeypatch):
+        """Transient ImportError (e.g. deadlock) must not permanently cache False."""
+        import builtins
+        import types
+
+        real_import = builtins.__import__
+        attempts = 0
+
+        def flaky_import(name, *args, **kwargs):
+            nonlocal attempts
+            if name.startswith("kubernetes.client"):
+                attempts += 1
+                if attempts == 1:
+                    raise ImportError("simulated concurrent import deadlock")
+                mod = types.ModuleType(name)
+                mod.ApiClient = object
+                return mod
+            return real_import(name, *args, **kwargs)
+
+        _has_kubernetes.cache_clear()
+        monkeypatch.setattr(builtins, "__import__", flaky_import)
+        try:
+            assert _has_kubernetes(attempt_import=True) is False
+            assert _has_kubernetes(attempt_import=True) is True
+            assert attempts >= 2
+        finally:
+            _has_kubernetes.cache_clear()
+
+    def test_has_kubernetes_concurrent_import_serialized(self):
+        """Concurrent callers on a cold cache must serialize the kubernetes import."""
+        import threading
+
+        pytest.importorskip("kubernetes")
+        _has_kubernetes.cache_clear()
+        barrier = threading.Barrier(6)
+        results: list[bool] = []
+        results_lock = threading.Lock()
+
+        def worker():
+            barrier.wait()
+            res = _has_kubernetes(attempt_import=True)
+            with results_lock:
+                results.append(res)
+
+        threads = [threading.Thread(target=worker) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+
+        assert results == [True] * 6
+        _has_kubernetes.cache_clear()
+
     def test_deserialized_v1pod_does_not_capture_unpicklable_config(self, monkeypatch):
         """A deserialized V1Pod must not capture the in-cluster Configuration.
 

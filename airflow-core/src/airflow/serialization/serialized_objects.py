@@ -29,6 +29,7 @@ import itertools
 import logging
 import math
 import sys
+import threading
 import weakref
 from collections.abc import Collection, Iterable, Mapping
 from functools import cache, cached_property, lru_cache
@@ -2349,7 +2350,15 @@ class TaskGroupSerialization(BaseSerialization):
         return group
 
 
-@cache
+_has_kubernetes_lock = threading.Lock()
+_has_kubernetes_cache: dict[bool, bool] = {}
+
+
+def _has_kubernetes_cache_clear() -> None:
+    with _has_kubernetes_lock:
+        _has_kubernetes_cache.clear()
+
+
 def _has_kubernetes(attempt_import: bool = False) -> bool:
     """
     Check if kubernetes libraries are available.
@@ -2358,20 +2367,43 @@ def _has_kubernetes(attempt_import: bool = False) -> bool:
         False, only check if already in sys.modules (avoids expensive import).
     :return: True if kubernetes libraries are available, False otherwise.
     """
+    cached = _has_kubernetes_cache.get(attempt_import)
+    if cached is not None:
+        return cached
+
     # Check if kubernetes is already imported before triggering expensive import
     if "kubernetes.client" not in sys.modules and not attempt_import:
         return False
 
-    # Loading kube modules is expensive, so delay it until the last moment
-    try:
-        from kubernetes.client import models as k8s
-        from kubernetes.client.api_client import ApiClient
+    with _has_kubernetes_lock:
+        if _has_kubernetes_cache.get(True) is True:
+            _has_kubernetes_cache[attempt_import] = True
+            return True
 
-        globals()["k8s"] = k8s
-        globals()["ApiClient"] = ApiClient
-        return True
-    except ImportError:
-        return False
+        # Loading kube modules is expensive, so delay it until the last moment
+        try:
+            from kubernetes.client import models as k8s
+            from kubernetes.client.api_client import ApiClient
+
+            globals()["k8s"] = k8s
+            globals()["ApiClient"] = ApiClient
+            _has_kubernetes_cache[True] = True
+            _has_kubernetes_cache[False] = True
+            return True
+        except ModuleNotFoundError:
+            _has_kubernetes_cache[True] = False
+            _has_kubernetes_cache[False] = False
+            return False
+        except ImportError:
+            # Do not permanently cache transient import failures (e.g. concurrent import deadlock).
+            log.warning(
+                "Failed to import kubernetes libraries; will retry on subsequent calls",
+                exc_info=True,
+            )
+            return False
+
+
+_has_kubernetes.cache_clear = _has_kubernetes_cache_clear  # type: ignore[attr-defined]
 
 
 AssetT = TypeVar("AssetT", bound=BaseAsset, covariant=True)
