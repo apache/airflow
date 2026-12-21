@@ -103,8 +103,11 @@ class TestRedshiftHook:
 
     @pytest.mark.parametrize("response", [{"Snapshots": []}, {}])
     def test_get_cluster_snapshot_status_returns_none_when_snapshots_empty_or_missing(self, response):
+        class ClusterSnapshotNotFoundFault(Exception):
+            pass
+
         hook = RedshiftHook(aws_conn_id="aws_default")
         with mock.patch.object(hook, "conn") as mock_conn:
-            mock_conn.exceptions.ClusterSnapshotNotFoundFault = Exception
+            mock_conn.exceptions.ClusterSnapshotNotFoundFault = ClusterSnapshotNotFoundFault
             mock_conn.describe_cluster_snapshots.return_value = response
             assert hook.get_cluster_snapshot_status("missing_snapshot") is None
