@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import functools
-import io
 import logging
 import os
 import re
@@ -740,9 +739,7 @@ def _write_all_to_fd(fd: int, data: bytes) -> None:
     while written < len(view):
         try:
             bytes_written = os.write(fd, view[written:])
-        except InterruptedError:
-            continue
-        except (BlockingIOError, BrokenPipeError, OSError):
+        except OSError:
             return
         if bytes_written <= 0:
             return
@@ -770,11 +767,11 @@ def sigquit_handler(sig, frame):
         return
     try:
         fd = stream.fileno()
-    except (AttributeError, io.UnsupportedOperation, ValueError):
+    except (AttributeError, ValueError):
         try:
             stream.write(output)
             stream.flush()
-        except (BrokenPipeError, OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError):
             return
         return
 

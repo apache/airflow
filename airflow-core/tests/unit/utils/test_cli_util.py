@@ -1317,15 +1317,10 @@ def test_sigquit_handler_writes_to_fd_without_reentering_buffered_writer():
             os.close(r_fd)
 
 
-def test_write_all_to_fd_handles_partial_writes_and_interrupted_error():
+def test_write_all_to_fd_handles_partial_writes():
     chunks: list[bytes] = []
-    calls = 0
 
     def fake_write(fd: int, data: memoryview) -> int:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise InterruptedError
         part = bytes(data[:5])
         chunks.append(part)
         return len(part)
@@ -1336,15 +1331,17 @@ def test_write_all_to_fd_handles_partial_writes_and_interrupted_error():
     assert b"".join(chunks) == b"hello world!"
 
 
-@pytest.mark.parametrize("exc", [BlockingIOError(), BrokenPipeError(), OSError()])
-def test_sigquit_handler_ignores_os_write_errors(exc):
+def test_sigquit_handler_ignores_os_write_errors():
     fake_stdout = mock.MagicMock(spec=io.TextIOWrapper)
     fake_stdout.fileno.return_value = 99
     with (
         mock.patch.object(sys, "stdout", fake_stdout),
-        mock.patch("airflow.utils.cli.os.write", autospec=True, side_effect=exc),
+        mock.patch("airflow.utils.cli.os.write", autospec=True, side_effect=OSError()) as mock_write,
     ):
         cli.sigquit_handler(signal.SIGQUIT, None)
+
+    mock_write.assert_called_once()
+    fake_stdout.write.assert_not_called()
 
 
 def test_sigquit_handler_handles_synthetic_and_none_stdout():
