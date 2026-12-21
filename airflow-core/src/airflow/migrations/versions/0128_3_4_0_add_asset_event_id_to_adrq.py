@@ -65,6 +65,11 @@ airflow_version = "3.4.0"
 
 _STAGING = "_adrq_migration_staging"
 
+# ``floor_date`` comes from a grouped join, not a correlated ``MAX(dag_run.run_after)``
+# subquery: Postgres inlined that subquery into the join with ``asset_event`` and ran it
+# once per candidate event, each run walking ``idx_dag_run_run_after`` backwards past
+# every newer run of other Dags. For Dags without a recent asset-triggered run that
+# took hours on a large ``dag_run``.
 _STAGE_SQL = f"""
 CREATE TABLE {_STAGING} AS
 SELECT DISTINCT
@@ -75,18 +80,17 @@ FROM asset_dag_run_queue adrq
 JOIN (
     SELECT t.target_dag_id,
            t.triggered_date,
-           (
-               SELECT MAX(dr.run_after)
-               FROM dag_run dr
-               WHERE dr.dag_id = t.target_dag_id
-                 AND dr.run_type = 'asset_triggered'
-                 AND dr.run_after < t.triggered_date
-           ) AS floor_date
+           MAX(dr.run_after) AS floor_date
     FROM (
         SELECT target_dag_id, MAX(created_at) AS triggered_date
         FROM asset_dag_run_queue
         GROUP BY target_dag_id
     ) t
+    LEFT JOIN dag_run dr
+        ON dr.dag_id = t.target_dag_id
+       AND dr.run_type = 'asset_triggered'
+       AND dr.run_after < t.triggered_date
+    GROUP BY t.target_dag_id, t.triggered_date
 ) td ON td.target_dag_id = adrq.target_dag_id
 LEFT JOIN dag_schedule_asset_reference dsar
     ON dsar.dag_id = adrq.target_dag_id
