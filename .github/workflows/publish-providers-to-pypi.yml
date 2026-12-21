@@ -1,0 +1,445 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+---
+# Publishes provider distributions of one release wave to PyPI with PyPI Trusted Publishing, so no
+# release manager needs a PyPI API token. It is dispatched on the signed `providers/<release date>`
+# wave tag, so the PyPI attestations of the files name the commit they were built from. The
+# distributions are always built here, from that commit:
+#
+#  * rc:    built with the rcN suffix and published. These files carry rcN in their version, so they
+#           cannot match the SVN files of the vote, which have none.
+#  * final: built without a suffix and compared byte for byte with the voted files in SVN
+#           (dist/release), after checking their signatures and checksums. Any difference stops the
+#           run; the SVN files themselves are then published.
+#
+# PyPI's trusted publisher entry of every provider project names this workflow file and the
+# `providers-pypi` environment, whose reviewers approve each publish (see .asf.yaml).
+#
+# Start it with start-providers-pypi-publish.yml from main, which checks the tag in reviewed code
+# first. This workflow refuses runs that the starter did not start, which stops a mistaken direct
+# dispatch. It cannot stop a run from a tag whose copy of this file leaves that check out: approvers
+# check the tag and commit that GitHub shows for the run against a passed starter run on main (see
+# the approver checklist in dev/README_RELEASE_PROVIDERS.md).
+name: Publish providers to PyPI
+run-name: >-
+  Publish ${{ inputs.release_type }} providers from ${{ github.ref_name }}
+  (starter run ${{ inputs.starter_run_id }})
+
+on:  # yamllint disable-line rule:truthy
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: "rc: build with the rcN suffix and publish. final: rebuild, compare with SVN, publish"
+        required: true
+        type: choice
+        options:
+          - rc
+          - final
+      distributions:
+        description: "Space separated provider ids to publish (for example: amazon cncf.kubernetes)"
+        required: true
+        type: string
+      rc_suffix:
+        description: "rc only: the rcN suffix to start from; providers with that RC tag move to the next one"
+        required: false
+        default: "rc1"
+        type: string
+      dry_run:
+        description: "Build and verify only, without publishing"
+        required: true
+        default: true
+        type: boolean
+      starter_run_id:
+        description: "Set by start-providers-pypi-publish.yml: the id of its run that started this one"
+        required: true
+        type: string
+      tag_commit:
+        description: "Set by start-providers-pypi-publish.yml: the wave tag commit that it checked"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-providers-to-pypi-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  KEYS_URL: "https://dist.apache.org/repos/dist/release/airflow/KEYS"
+  SVN_RELEASE_URL: "https://dist.apache.org/repos/dist/release/airflow/providers"
+  TWINE_VERSION: "7.0.0"
+
+jobs:
+  build-and-verify:
+    name: "Build and verify ${{ inputs.release_type }} distributions"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Reads the starter's run.
+      actions: read
+    outputs:
+      artifact_name: ${{ steps.manifest.outputs.artifact_name }}
+      manifest_sha256: ${{ steps.manifest.outputs.manifest_sha256 }}
+      starter_actor: ${{ steps.starter.outputs.starter_actor }}
+    steps:
+      - name: Require a start by start-providers-pypi-publish.yml
+        id: starter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          STARTER_RUN_ID: ${{ inputs.starter_run_id }}
+          TAG_COMMIT: ${{ inputs.tag_commit }}
+          DISPATCH_SHA: ${{ github.sha }}
+          DISPATCH_REF_NAME: ${{ github.ref_name }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+        run: |
+          set -euo pipefail
+          starter=".github/workflows/start-providers-pypi-publish.yml"
+          fail() {
+            echo "$1. Start this workflow with ${starter} from main." >&2
+            exit 1
+          }
+          [[ "${TRIGGERING_ACTOR}" == "github-actions[bot]" ]] || fail "Started by ${TRIGGERING_ACTOR}"
+          [[ "${STARTER_RUN_ID}" =~ ^[0-9]+$ ]] || fail "starter_run_id '${STARTER_RUN_ID}' is not a run id"
+          [[ "${TAG_COMMIT}" == "${DISPATCH_SHA}" ]] || fail "tag_commit is not the dispatched commit"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${STARTER_RUN_ID}" \
+            --jq '[.path, .head_branch, .event, .display_title, .triggering_actor.login, .status,
+                   (.conclusion // "")] | map(. // "" | tostring) | join("\u001f")' \
+            > "${RUNNER_TEMP}/starter.fields"
+          # Unit separator, not tab: read merges empty fields around IFS whitespace, which would shift
+          # every later field when one is empty.
+          IFS=$'\x1f' read -r path branch event name actor status conclusion < "${RUNNER_TEMP}/starter.fields"
+          [[ "${path%%@*}" == "${starter}" ]] || fail "Run ${STARTER_RUN_ID} is of ${path}"
+          [[ "${branch}" == "main" && "${event}" == "workflow_dispatch" ]] ||
+            fail "Run ${STARTER_RUN_ID} was a ${event} on ${branch}, not a dispatch on main"
+          [[ "${name}" == "Start ${RELEASE_TYPE} PyPI publish of ${DISPATCH_REF_NAME}" ]] ||
+            fail "Run ${STARTER_RUN_ID} is '${name}', not a ${RELEASE_TYPE} start for ${DISPATCH_REF_NAME}"
+          # The starter dispatches this run in its last step, so it may still be finishing.
+          [[ "${status}" != "completed" || "${conclusion}" == "success" ]] ||
+            fail "Run ${STARTER_RUN_ID} ended with ${conclusion}"
+          echo "starter_actor=${actor}" >> "${GITHUB_OUTPUT}"
+          starter_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${STARTER_RUN_ID}"
+          {
+            echo "## Started by [${name}](${starter_url}), run by ${actor}"
+            echo
+            echo "Approvers: follow the checklist in dev/README_RELEASE_PROVIDERS.md. It checks what"
+            echo "GitHub shows on the run pages, not this summary. Do not approve if you are ${actor}."
+            echo
+          } >> "${GITHUB_STEP_SUMMARY}"
+      - name: Validate the wave tag and inputs
+        id: inputs
+        env:
+          DISPATCH_REF: ${{ github.ref }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          DISTRIBUTIONS: ${{ inputs.distributions }}
+          RC_SUFFIX: ${{ inputs.rc_suffix }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${DISPATCH_REF}" =~ ^refs/tags/providers/([0-9]{4}-[0-9]{2}-[0-9]{2})$ ]]; then
+            echo "Dispatch this workflow on a wave tag such as providers/2026-12-18, not ${DISPATCH_REF}" >&2
+            exit 1
+          fi
+          echo "release_date=${BASH_REMATCH[1]}" >> "${GITHUB_OUTPUT}"
+          if [[ "${RELEASE_TYPE}" == "rc" && ! "${RC_SUFFIX}" =~ ^rc[1-9][0-9]*$ ]]; then
+            echo "rc_suffix must look like rc1, got '${RC_SUFFIX}'" >&2
+            exit 1
+          fi
+          read -ra providers <<< "${DISTRIBUTIONS}"
+          if [[ "${#providers[@]}" -eq 0 ]]; then
+            echo "distributions is empty" >&2
+            exit 1
+          fi
+          for provider in "${providers[@]}"; do
+            if [[ ! "${provider}" =~ ^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)*$ ]]; then
+              echo "'${provider}' is not a provider id" >&2
+              exit 1
+            fi
+          done
+          echo "providers=${providers[*]}" >> "${GITHUB_OUTPUT}"
+      - name: Checkout the wave tag with history and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Import the Airflow KEYS
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+          mkdir -m 700 "${GNUPGHOME}"
+          curl -fsSL --retry 3 "${KEYS_URL}" -o "${RUNNER_TEMP}/KEYS"
+          gpg --batch --import "${RUNNER_TEMP}/KEYS"
+      - name: Verify the signed wave tag
+        env:
+          DISPATCH_SHA: ${{ github.sha }}
+          RELEASE_DATE: ${{ steps.inputs.outputs.release_date }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+          tag="providers/${RELEASE_DATE}"
+          git verify-tag "${tag}"
+          commit="$(git rev-parse "refs/tags/${tag}^{commit}")"
+          # The attestations name the dispatched commit, so it must be the commit that is built.
+          test "${DISPATCH_SHA}" = "${commit}"
+          test "$(git rev-parse HEAD)" = "${commit}"
+          # Provider waves are cut from main; a tag on any other history is not one.
+          git merge-base --is-ancestor "${commit}" refs/remotes/origin/main
+          echo "Building ${tag} at ${commit}" >> "${GITHUB_STEP_SUMMARY}"
+      - name: Check the providers exist at the wave tag
+        env:
+          PROVIDERS: ${{ steps.inputs.outputs.providers }}
+        run: |
+          set -euo pipefail
+          read -ra providers <<< "${PROVIDERS}"
+          for provider in "${providers[@]}"; do
+            test -f "providers/${provider//.//}/provider.yaml" || {
+              echo "No provider '${provider}' at the wave tag" >&2
+              exit 1
+            }
+          done
+      # Breeze and prek come from the wave tag, as they do for the release manager who builds it.
+      # prek is installed without the shared hook cache, which other workflows write: fab, edge3 and
+      # common.ai compile their UI assets through prek hooks while they are built.
+      - name: Install Breeze
+        uses: ./.github/actions/breeze
+      - name: Install prek without the shared cache
+        run: |
+          set -euo pipefail
+          prek_version=$(sed -n '/^name = "prek"$/{n;s/^version = "\(.*\)"$/\1/p;}' uv.lock)
+          uv_version=$(sed -n '/^name = "uv"$/{n;s/^version = "\(.*\)"$/\1/p;}' uv.lock)
+          uv tool install "prek==${prek_version}" --with "uv==${uv_version}"
+      - name: Build the distributions
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          RC_SUFFIX: ${{ inputs.rc_suffix }}
+          PROVIDERS: ${{ steps.inputs.outputs.providers }}
+        run: |
+          set -euo pipefail
+          read -ra providers <<< "${PROVIDERS}"
+          args=(--distribution-format both --clean-dist --skip-git-fetch)
+          if [[ "${RELEASE_TYPE}" == "final" ]]; then
+            # The final release tags may already exist; without the flag breeze skips released providers.
+            args+=(--version-suffix "" --skip-tag-check)
+          else
+            args+=(--version-suffix "${RC_SUFFIX}")
+          fi
+          breeze release-management prepare-provider-distributions "${args[@]}" "${providers[@]}"
+      - name: Check one wheel and one sdist were built per provider
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          PROVIDERS: ${{ steps.inputs.outputs.providers }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          read -ra providers <<< "${PROVIDERS}"
+          expected=0
+          for provider in "${providers[@]}"; do
+            name="apache_airflow_providers_${provider//./_}"
+            wheels=(dist/"${name}"-*-py3-none-any.whl)
+            sdists=(dist/"${name}"-*.tar.gz)
+            if [[ "${#wheels[@]}" -ne 1 || "${#sdists[@]}" -ne 1 ]]; then
+              echo "Expected one wheel and one sdist for ${provider}, got: ${wheels[*]} ${sdists[*]}" >&2
+              exit 1
+            fi
+            version="${wheels[0]#dist/"${name}"-}"
+            version="${version%-py3-none-any.whl}"
+            if [[ "${RELEASE_TYPE}" == "final" && ! "${version}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+              echo "${provider} built as ${version}, which is not a final version" >&2
+              exit 1
+            fi
+            if [[ "${RELEASE_TYPE}" == "rc" && ! "${version}" =~ ^[0-9]+(\.[0-9]+)*rc[0-9]+$ ]]; then
+              echo "${provider} built as ${version}, which is not a release candidate" >&2
+              exit 1
+            fi
+            if [[ "${sdists[0]}" != "dist/${name}-${version}.tar.gz" ]]; then
+              echo "${provider}: sdist ${sdists[0]} does not match wheel version ${version}" >&2
+              exit 1
+            fi
+            expected=$((expected + 2))
+          done
+          built=(dist/*)
+          if [[ "${#built[@]}" -ne "${expected}" ]]; then
+            echo "dist holds files nobody asked for: ${built[*]}" >&2
+            exit 1
+          fi
+      - name: Compare the build with the voted files in SVN
+        if: inputs.release_type == 'final'
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+          svn_dir="${RUNNER_TEMP}/svn"
+          mkdir -p "${svn_dir}"
+          mismatched=()
+          for built in dist/*; do
+            file="$(basename "${built}")"
+            for suffix in "" .asc .sha512; do
+              curl -fsSL --retry 3 "${SVN_RELEASE_URL}/${file}${suffix}" -o "${svn_dir}/${file}${suffix}"
+            done
+            gpg --batch --verify "${svn_dir}/${file}.asc" "${svn_dir}/${file}"
+            expected_sha512="$(awk '{print $1}' "${svn_dir}/${file}.sha512")"
+            actual_sha512="$(sha512sum "${svn_dir}/${file}" | awk '{print $1}')"
+            if [[ "${expected_sha512}" != "${actual_sha512}" ]]; then
+              echo "${file}: SVN checksum does not match the SVN file" >&2
+              exit 1
+            fi
+            if cmp --silent "${built}" "${svn_dir}/${file}"; then
+              echo "${file}: identical to SVN"
+            else
+              mismatched+=("${file}")
+            fi
+          done
+          if [[ "${#mismatched[@]}" -gt 0 ]]; then
+            {
+              echo "### The build does not reproduce the voted files"
+              echo
+              for file in "${mismatched[@]}"; do echo "- \`${file}\`"; done
+              echo
+              echo "Compare them locally with diffoscope. Nothing was published."
+            } >> "${GITHUB_STEP_SUMMARY}"
+            echo "Not identical to SVN: ${mismatched[*]}" >&2
+            exit 1
+          fi
+          # Publish the voted files themselves; they are identical to the build.
+          rm -f dist/*
+          for built in "${svn_dir}"/*; do
+            case "${built}" in
+              *.asc|*.sha512) ;;
+              *) cp "${built}" dist/ ;;
+            esac
+          done
+      - name: Check the distributions with twine
+        run: uvx --from "twine==${TWINE_VERSION}" twine check --strict dist/*
+      - name: Write the manifest
+        id: manifest
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          RELEASE_DATE: ${{ steps.inputs.outputs.release_date }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -- * > "${RUNNER_TEMP}/SHA256SUMS")
+          mv "${RUNNER_TEMP}/SHA256SUMS" dist/SHA256SUMS
+          {
+            echo "### Distributions to publish (${RELEASE_TYPE})"
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "artifact_name=providers-${RELEASE_DATE}-${RELEASE_TYPE}" >> "${GITHUB_OUTPUT}"
+          echo "manifest_sha256=$(sha256sum dist/SHA256SUMS | awk '{print $1}')" >> "${GITHUB_OUTPUT}"
+      - name: Upload the distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ steps.manifest.outputs.artifact_name }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: "Publish ${{ inputs.release_type }} distributions to PyPI"
+    needs: build-and-verify
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    environment:
+      name: providers-pypi
+    permissions:
+      contents: read
+      # Reads the approvals of this run.
+      actions: read
+      id-token: write
+    steps:
+      - name: Require an approver other than the release manager who started the publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STARTER_ACTOR: ${{ needs.build-and-verify.outputs.starter_actor }}
+        run: |
+          set -euo pipefail
+          # prevent_self_review cannot do this: github-actions[bot] triggers every publish run.
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/approvals" \
+            --jq '.[] | select(.state == "approved") | .user.login' > "${RUNNER_TEMP}/approvers"
+          cat "${RUNNER_TEMP}/approvers"
+          if [[ -z "${STARTER_ACTOR}" ]]; then
+            echo "The build job did not report who started the publish" >&2
+            exit 1
+          fi
+          if [[ ! -s "${RUNNER_TEMP}/approvers" ]]; then
+            echo "No approval of this run found" >&2
+            exit 1
+          fi
+          if grep -qxF -- "${STARTER_ACTOR}" "${RUNNER_TEMP}/approvers"; then
+            echo "${STARTER_ACTOR} started the publish and approved it; another release manager must" >&2
+            exit 1
+          fi
+      - name: Download the distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ needs.build-and-verify.outputs.artifact_name }}
+          path: ${{ runner.temp }}/artifact
+      - name: Verify the distributions against the manifest
+        env:
+          MANIFEST_SHA256: ${{ needs.build-and-verify.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/artifact"
+          echo "${MANIFEST_SHA256}  SHA256SUMS" | sha256sum --check --strict -
+          sha256sum --check --strict SHA256SUMS
+          # The publish action uploads every file in its directory, so it gets the distributions only.
+          # It runs twine in a container that mounts only the workspace, so the directory is there.
+          dist="${GITHUB_WORKSPACE}/dist"
+          mkdir "${dist}"
+          awk '{print $2}' SHA256SUMS | while read -r file; do mv -- "${file}" "${dist}/"; done
+          ls -l "${dist}"
+      - name: Publish with PyPI Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          packages-dir: dist/
+          print-hash: true
+          # A retry after an upload that stopped halfway skips the files already on PyPI.
+          skip-existing: true
+      - name: List the published packages
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [[ "${#wheels[@]}" -eq 0 ]]; then
+            echo "No wheels in dist/" >&2
+            exit 1
+          fi
+          # The release guide's files/packages.txt: one https://pypi.org/project/<name>/<version>/ a line.
+          mkdir "${RUNNER_TEMP}/packages"
+          for wheel in "${wheels[@]}"; do
+            file="${wheel##*/}"
+            name="${file%%-*}"
+            rest="${file#*-}"
+            echo "https://pypi.org/project/${name//_/-}/${rest%%-*}/"
+          done | sort -u > "${RUNNER_TEMP}/packages/packages.txt"
+          {
+            echo "### Published packages"
+            echo
+            echo '```'
+            cat "${RUNNER_TEMP}/packages/packages.txt"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+      - name: Upload the list of published packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ needs.build-and-verify.outputs.artifact_name }}-packages
+          path: ${{ runner.temp }}/packages/packages.txt
+          if-no-files-found: error
+          retention-days: 7

@@ -1763,6 +1763,16 @@ class TriggerKind(str, Enum):
     ASSET_WATCHER = "asset_watcher"
 
 
+class TriggerLogsResponse(BaseModel):
+    """
+    A trigger's log lines, and whether its continuation token has more to read at once.
+    """
+
+    content: Annotated[list[StructuredLogMessage] | list[str], Field(title="Content")]
+    continuation_token: Annotated[str | None, Field(title="Continuation Token")]
+    has_more: Annotated[bool | None, Field(title="Has More")] = False
+
+
 class TriggerResponse(BaseModel):
     """
     Trigger serializer for responses.

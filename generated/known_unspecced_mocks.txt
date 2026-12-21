@@ -316,7 +316,7 @@ providers/amazon/tests/unit/amazon/aws/operators/test_ec2.py::4
 providers/amazon/tests/unit/amazon/aws/operators/test_ecr.py::3
 providers/amazon/tests/unit/amazon/aws/operators/test_ecs.py::94
 providers/amazon/tests/unit/amazon/aws/operators/test_eks.py::125
-providers/amazon/tests/unit/amazon/aws/operators/test_emr_add_steps.py::13
+providers/amazon/tests/unit/amazon/aws/operators/test_emr_add_steps.py::6
 providers/amazon/tests/unit/amazon/aws/operators/test_emr_containers.py::39
 providers/amazon/tests/unit/amazon/aws/operators/test_emr_create_job_flow.py::8
 providers/amazon/tests/unit/amazon/aws/operators/test_emr_modify_cluster.py::2
@@ -499,7 +499,7 @@ providers/apache/druid/tests/unit/apache/druid/operators/test_druid.py::2
 providers/apache/flink/tests/unit/apache/flink/operators/test_flink_kubernetes.py::6
 providers/apache/flink/tests/unit/apache/flink/sensors/test_flink_kubernetes.py::29
 providers/apache/hdfs/tests/unit/apache/hdfs/hooks/test_webhdfs.py::48
-providers/apache/hdfs/tests/unit/apache/hdfs/log/test_hdfs_task_handler.py::13
+providers/apache/hdfs/tests/unit/apache/hdfs/log/test_hdfs_task_handler.py::11
 providers/apache/hdfs/tests/unit/apache/hdfs/sensors/test_web_hdfs.py::4
 providers/apache/hive/tests/integration/apache/hive/transfers/test_mssql_to_hive.py::4
 providers/apache/hive/tests/unit/apache/hive/__init__.py::19
@@ -637,7 +637,7 @@ providers/common/ai/tests/unit/common/ai/toolsets/test_datafusion.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_hook.py::16
 providers/common/ai/tests/unit/common/ai/toolsets/test_logging.py::31
 providers/common/ai/tests/unit/common/ai/toolsets/test_mcp.py::13
-providers/common/ai/tests/unit/common/ai/toolsets/test_skills.py::7
+providers/common/ai/tests/unit/common/ai/toolsets/test_skills.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_sql.py::88
 providers/common/ai/tests/unit/common/ai/utils/test_file_analysis.py::2
 providers/common/ai/tests/unit/common/ai/utils/test_logging.py::2
@@ -741,7 +741,6 @@ providers/fab/tests/unit/fab/auth_manager/cli_commands/test_permissions_command.
 providers/fab/tests/unit/fab/auth_manager/cli_commands/test_sync_perm_command.py::4
 providers/fab/tests/unit/fab/auth_manager/cli_commands/test_user_command.py::1
 providers/fab/tests/unit/fab/auth_manager/models/test_db.py::30
-providers/fab/tests/unit/fab/auth_manager/security_manager/test_fab_alignment.py::13
 providers/fab/tests/unit/fab/auth_manager/security_manager/test_override.py::76
 providers/fab/tests/unit/fab/auth_manager/test_fab_auth_manager.py::57
 providers/fab/tests/unit/fab/auth_manager/test_middleware.py::26
@@ -753,7 +752,7 @@ providers/fab/tests/unit/fab/db_manager/test_fab_db_manager.py::4
 providers/fab/tests/unit/fab/utils.py::1
 providers/fab/tests/unit/fab/www/test_auth.py::32
 providers/fab/tests/unit/fab/www/test_views.py::4
-providers/fab/tests/unit/fab/www/views/test_views_custom_user_views.py::3
+providers/fab/tests/unit/fab/www/views/test_views_custom_user_views.py::1
 providers/facebook/tests/unit/facebook/ads/hooks/test_ads.py::7
 providers/ftp/tests/unit/ftp/hooks/test_ftp.py::18
 providers/ftp/tests/unit/ftp/operators/test_ftp.py::17
@@ -820,7 +819,7 @@ providers/google/tests/unit/google/cloud/hooks/test_vision.py::39
 providers/google/tests/unit/google/cloud/hooks/test_workflows.py::16
 providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_agent_engine.py::4
 providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_auto_ml.py::3
-providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_batch_prediction_job.py::37
+providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_batch_prediction_job.py::36
 providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_custom_job.py::32
 providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_dataset.py::10
 providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_endpoint_service.py::7
@@ -843,7 +842,7 @@ providers/google/tests/unit/google/cloud/links/test_ray.py::3
 providers/google/tests/unit/google/cloud/links/test_translate.py::4
 providers/google/tests/unit/google/cloud/links/test_vertex_ai.py::6
 providers/google/tests/unit/google/cloud/log/test_cloud_logging_task_handler.py::87
-providers/google/tests/unit/google/cloud/log/test_gcs_task_handler.py::35
+providers/google/tests/unit/google/cloud/log/test_gcs_task_handler.py::34
 providers/google/tests/unit/google/cloud/openlineage/test_mixins.py::45
 providers/google/tests/unit/google/cloud/openlineage/test_utils.py::42
 providers/google/tests/unit/google/cloud/operators/test_alloy_db.py::249
@@ -860,7 +859,7 @@ providers/google/tests/unit/google/cloud/operators/test_cloud_run.py::115
 providers/google/tests/unit/google/cloud/operators/test_cloud_sql.py::70
 providers/google/tests/unit/google/cloud/operators/test_cloud_storage_transfer_service.py::74
 providers/google/tests/unit/google/cloud/operators/test_compute.py::171
-providers/google/tests/unit/google/cloud/operators/test_dataflow.py::48
+providers/google/tests/unit/google/cloud/operators/test_dataflow.py::47
 providers/google/tests/unit/google/cloud/operators/test_dataform.py::40
 providers/google/tests/unit/google/cloud/operators/test_datafusion.py::39
 providers/google/tests/unit/google/cloud/operators/test_datapipeline.py::4
@@ -1040,7 +1039,7 @@ providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_utils.py::1
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_login.py::37
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_token.py::11
 providers/keycloak/tests/unit/keycloak/auth_manager/services/test_token.py::85
-providers/keycloak/tests/unit/keycloak/auth_manager/test_keycloak_auth_manager.py::96
+providers/keycloak/tests/unit/keycloak/auth_manager/test_keycloak_auth_manager.py::94
 providers/keycloak/tests/unit/keycloak/auth_manager/test_middleware.py::8
 providers/keycloak/tests/unit/keycloak/cli/test_definition.py::2
 providers/microsoft/azure/tests/unit/microsoft/azure/bundles/test_wasb.py::14
@@ -1154,7 +1153,6 @@ providers/oracle/tests/unit/oracle/transfers/test_oracle_to_oracle.py::2
 providers/pagerduty/tests/unit/pagerduty/hooks/test_pagerduty.py::1
 providers/pagerduty/tests/unit/pagerduty/hooks/test_pagerduty_events.py::4
 providers/pagerduty/tests/unit/pagerduty/notifications/test_pagerduty.py::4
-providers/papermill/tests/unit/papermill/hooks/test_kernel.py::1
 providers/papermill/tests/unit/papermill/operators/test_papermill.py::7
 providers/pgvector/tests/unit/pgvector/hooks/test_pgvector.py::14
 providers/pgvector/tests/unit/pgvector/operators/test_pgvector.py::10
