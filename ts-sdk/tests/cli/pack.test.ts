@@ -575,6 +575,48 @@ describe("runPack", () => {
     execFileSync(process.execPath, [bundlePath, "--airflow-metadata"], { encoding: "utf-8" });
   });
 
+  it("maps a stack trace from the bundle back to the author's files", async () => {
+    outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+    const entry = path.join(outdir, "entry.ts");
+    const failing = path.join(outdir, "failing.ts");
+    writeFileSync(
+      entry,
+      [
+        // Dropped from the code region, which moves every line the map points at.
+        "#!/usr/bin/env node",
+        `import { Bundle, Dag } from ${JSON.stringify(SDK_INDEX)};`,
+        'import { failWhenAsked } from "./failing.js";',
+        "failWhenAsked();",
+        'const dag = new Dag("mapped_dag");',
+        'dag.task("solo", async () => undefined);',
+        // Line breaks V8 counts besides "\n", embedded above the code with the rest of this file.
+        "/* \r \u2028 \u2029 \r\n */",
+        "await new Bundle(dag).serve();",
+      ].join("\n"),
+    );
+    writeFileSync(
+      failing,
+      [
+        "export function failWhenAsked(): void {",
+        "  if (process.env.AIRFLOW_TS_PACK_TEST_FAIL) {",
+        '    throw new Error("asked to fail");',
+        "  }",
+        "}",
+      ].join("\n"),
+    );
+    await runPack([entry, "--outdir", path.join(outdir, "dist")]);
+
+    const result = spawnSync(
+      process.execPath,
+      ["--enable-source-maps", path.join(outdir, "dist", "bundle.min.mjs")],
+      { encoding: "utf-8", env: { ...process.env, AIRFLOW_TS_PACK_TEST_FAIL: "1" } },
+    );
+
+    expect(result.stderr).toContain(`${failing}:3:`);
+    expect(result.stderr).toContain(`${entry}:4:`);
+    expect(existsSync(path.join(outdir, "dist", "bundle.pack-staging.mjs.map"))).toBe(false);
+  });
+
   it("leaves no bundle behind when the metadata exceeds the embedded size limit", async () => {
     outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
     const entry = path.join(outdir, "huge-entry.ts");
