@@ -76,6 +76,7 @@ from airflow.executors.workloads.trigger import RunTrigger
 from airflow.jobs.job import Job
 from airflow.jobs.triggerer_job_runner import (
     _CANCEL_REDELIVERY_DELAY,
+    _PAUSED_CANCEL_MSG,
     _REASSIGNED_CANCEL_MSG,
     _USER_ACTION_CANCEL_MSG,
     RUNNER_SOCKET_DRAIN_BUDGET_SECONDS,
@@ -4671,27 +4672,57 @@ class TestTriggerRunner:
             "name": "mock_name",
         } in cap_structlog
 
+    def test_run_trigger_skips_on_kill_and_runs_cleanup_when_trigger_paused(
+        self, session, cap_structlog
+    ) -> None:
+        """A paused trigger releases local resources through cleanup() without cancelling external work."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError(_PAUSED_CANCEL_MSG)
+        mock_trigger.task_instance = MagicMock(spec=TaskInstance)
+        mock_trigger.task_instance.map_index = -1
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+
+        mock_trigger.on_kill.assert_not_called()
+        mock_trigger.cleanup.assert_awaited_once()
+        assert {
+            "event": "Trigger paused or unassigned, dropping it without on_kill",
+            "log_level": "info",
+            "name": "mock_name",
+        } in cap_structlog
+
     @pytest.mark.asyncio
     async def test_cancel_triggers_uses_distinct_messages_for_user_action_and_reassignment(self) -> None:
         trigger_runner = TriggerRunner()
         user_task = MagicMock(spec=asyncio.Task)
         reassigned_task = MagicMock(spec=asyncio.Task)
+        paused_task = MagicMock(spec=asyncio.Task)
         trigger_runner.triggers = {
             1: {"task": user_task, "is_watcher": False, "name": "user", "events": 0},
             2: {"task": reassigned_task, "is_watcher": False, "name": "moved", "events": 0},
+            3: {"task": paused_task, "is_watcher": False, "name": "paused", "events": 0},
         }
         trigger_runner.to_cancel.append(1)
         trigger_runner.to_release.append(2)
-        # An id the runner no longer knows about is ignored on both queues.
-        trigger_runner.to_cancel.append(3)
-        trigger_runner.to_release.append(4)
+        trigger_runner.to_pause.append(3)
+        # An id the runner no longer knows about is ignored on all queues.
+        trigger_runner.to_cancel.append(4)
+        trigger_runner.to_release.append(5)
+        trigger_runner.to_pause.append(6)
 
         await trigger_runner.cancel_triggers()
 
         user_task.cancel.assert_called_once_with(_USER_ACTION_CANCEL_MSG)
         reassigned_task.cancel.assert_called_once_with(_REASSIGNED_CANCEL_MSG)
+        paused_task.cancel.assert_called_once_with(_PAUSED_CANCEL_MSG)
         assert not trigger_runner.to_cancel
         assert not trigger_runner.to_release
+        assert not trigger_runner.to_pause
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -4803,13 +4834,27 @@ class TestTriggerRunner:
         trigger_runner = TriggerRunner()
         trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
         trigger_runner.comms_decoder.asend.return_value = messages.TriggerStateSync(
-            to_create=[], to_cancel={1}, to_release={2}
+            to_create=[], to_cancel={1}, to_release={2}, to_pause={3}
         )
 
         await trigger_runner.sync_state_to_supervisor([])
 
         assert list(trigger_runner.to_cancel) == [1]
         assert list(trigger_runner.to_release) == [2]
+        assert list(trigger_runner.to_pause) == [3]
+
+    @pytest.mark.asyncio
+    async def test_sync_state_to_supervisor_passes_discarded_events_to_shared_streams(self) -> None:
+        trigger_runner = TriggerRunner()
+        trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
+        trigger_runner.comms_decoder.asend.return_value = messages.TriggerStateSync(
+            to_create=[], to_cancel=set(), events_discarded=[4, 8]
+        )
+
+        with mock.patch.object(trigger_runner._shared_streams, "mark_discarded", autospec=True) as mark:
+            await trigger_runner.sync_state_to_supervisor([])
+
+        mark.assert_called_once_with([4, 8])
 
     def test_run_trigger_on_kill_exception_does_not_swallow_cancelled_error(
         self, session, cap_structlog, mocker
@@ -6370,13 +6415,39 @@ def test_update_triggers_splits_cancel_set_by_row_existence(supervisor_builder, 
     fetch_assignments.assert_called_once()
 
 
+def test_update_triggers_distinguishes_pause_from_reassignment_log(supervisor_builder, mocker, cap_structlog):
+    supervisor = supervisor_builder()
+    supervisor.running_triggers = {1, 2, 3, 4}
+    mocker.patch.object(
+        TriggerRunnerSupervisor,
+        "fetch_trigger_assignments",
+        autospec=True,
+        return_value={2: 99, 3: None},
+    )
+
+    supervisor.update_triggers({4})
+
+    assert supervisor.releasing_triggers == {2}
+    assert supervisor.pausing_triggers == {3}
+    assert supervisor.cancelling_triggers == {1}
+    assert {
+        "event": "Triggers were reassigned to another triggerer, releasing them without on_kill",
+        "new_owners": {2: 99},
+    } in cap_structlog
+    assert {
+        "event": "Triggers were paused or unassigned, dropping them without on_kill",
+        "triggers": [3],
+    } in cap_structlog
+
+
 def test_state_sync_sends_released_triggers_separately_from_cancels(supervisor_builder, mocker):
     supervisor = supervisor_builder()
     send_msg = mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
     log = MagicMock(spec=FilteringBoundLogger)
-    supervisor.running_triggers = {1, 2}
+    supervisor.running_triggers = {1, 2, 3}
     supervisor.cancelling_triggers = {1}
     supervisor.releasing_triggers = {2}
+    supervisor.pausing_triggers = {3}
 
     supervisor._handle_request(messages.TriggerStateChanges(), log=log, req_id=1)
 
@@ -6384,11 +6455,13 @@ def test_state_sync_sends_released_triggers_separately_from_cancels(supervisor_b
     assert isinstance(resp, messages.TriggerStateSync)
     assert resp.to_cancel == {1}
     assert resp.to_release == {2}
+    assert resp.to_pause == {3}
 
-    # The runner reporting them finished clears both tracking sets.
-    supervisor._handle_request(messages.TriggerStateChanges(finished=[1, 2]), log=log, req_id=2)
+    # The runner reporting them finished clears all tracking sets.
+    supervisor._handle_request(messages.TriggerStateChanges(finished=[1, 2, 3]), log=log, req_id=2)
     assert supervisor.cancelling_triggers == set()
     assert supervisor.releasing_triggers == set()
+    assert supervisor.pausing_triggers == set()
     assert supervisor.running_triggers == set()
 
 
@@ -6935,6 +7008,67 @@ def test_handle_events_records_persist_confirmations(jobless_supervisor, event_c
     assert len(jobless_supervisor.events) == 0
 
 
+def test_handle_events_does_not_confirm_seq_of_event_discarded_by_paused_watcher(
+    jobless_supervisor, asset_watcher_trigger_id
+):
+    """An event queued before its only watcher was paused is reported discarded, not confirmed, and held."""
+    jobless_supervisor.events.append(TriggerEventEntry(asset_watcher_trigger_id, TriggerEvent(True), 7))
+    with create_session() as session:
+        session.execute(
+            update(AssetWatcherModel)
+            .where(AssetWatcherModel.trigger_id == asset_watcher_trigger_id)
+            .values(is_paused=True)
+        )
+
+    jobless_supervisor.handle_events()
+
+    assert list(jobless_supervisor.persisted_event_seqs) == []
+    assert list(jobless_supervisor.discarded_event_seqs) == [7]
+    assert jobless_supervisor.held_discarded_seqs == {asset_watcher_trigger_id: [7]}
+    assert _count_committed_asset_events() == 0
+
+
+@pytest.mark.parametrize(
+    ("still_paused", "running_here", "confirmed", "held"),
+    [
+        pytest.param(False, True, [7, 8], {}, id="resumed-without-leaving"),
+        pytest.param(True, True, [], {"trigger": [7, 8]}, id="still-paused"),
+        pytest.param(False, False, [], {"trigger": [7, 8]}, id="left-this-triggerer"),
+    ],
+)
+def test_release_resumed_discards_confirms_seqs_of_a_watcher_resumed_without_leaving(
+    jobless_supervisor, asset_watcher_trigger_id, still_paused, running_here, confirmed, held
+):
+    """A pause and resume within one loop keep the trigger here, so its discarded seqs must not wait."""
+    jobless_supervisor.held_discarded_seqs[asset_watcher_trigger_id] = [7, 8]
+    with create_session() as session:
+        session.execute(
+            update(AssetWatcherModel)
+            .where(AssetWatcherModel.trigger_id == asset_watcher_trigger_id)
+            .values(is_paused=still_paused)
+        )
+
+    jobless_supervisor.release_resumed_discards({asset_watcher_trigger_id} if running_here else set())
+
+    assert list(jobless_supervisor.persisted_event_seqs) == confirmed
+    assert jobless_supervisor.held_discarded_seqs == {
+        asset_watcher_trigger_id: seqs for seqs in held.values()
+    }
+
+
+def test_finished_trigger_forgets_its_discarded_seqs(jobless_supervisor):
+    jobless_supervisor.held_discarded_seqs[5] = [7]
+
+    with mock.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True):
+        jobless_supervisor._handle_request(
+            messages.TriggerStateChanges(events=None, failures=None, finished=[5]),
+            log=MagicMock(spec=FilteringBoundLogger),
+            req_id=1,
+        )
+
+    assert jobless_supervisor.held_discarded_seqs == {}
+
+
 def test_handle_events_does_not_confirm_seq_when_persist_fails(jobless_supervisor):
     """A seq whose event failed to persist is never confirmed, so the broker advance fails out."""
     jobless_supervisor.events.append(TriggerEventEntry(1, TriggerEvent(True), 7))
@@ -7241,6 +7375,7 @@ def test_emit_metrics_includes_team_name(supervisor_builder, mocker, team_name, 
 def test_state_sync_carries_and_drains_persist_confirmations(jobless_supervisor):
     """The state-sync response carries pending confirmations once, then None when there are none."""
     jobless_supervisor.persisted_event_seqs.extend([3, 9])
+    jobless_supervisor.discarded_event_seqs.append(4)
 
     with mock.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True) as mock_send:
         jobless_supervisor._handle_request(
@@ -7253,7 +7388,9 @@ def test_state_sync_carries_and_drains_persist_confirmations(jobless_supervisor)
     response = mock_send.call_args.args[1]
     assert isinstance(response, messages.TriggerStateSync)
     assert response.events_persisted == [3, 9]
+    assert response.events_discarded == [4]
     assert len(jobless_supervisor.persisted_event_seqs) == 0
+    assert len(jobless_supervisor.discarded_event_seqs) == 0
 
     # The next sync has nothing pending and carries None.
     with mock.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True) as mock_send:
@@ -7266,6 +7403,7 @@ def test_state_sync_carries_and_drains_persist_confirmations(jobless_supervisor)
     response = mock_send.call_args.args[1]
     assert isinstance(response, messages.TriggerStateSync)
     assert response.events_persisted is None
+    assert response.events_discarded is None
 
 
 def test_run_trigger_appends_none_seq_for_non_shared_trigger():

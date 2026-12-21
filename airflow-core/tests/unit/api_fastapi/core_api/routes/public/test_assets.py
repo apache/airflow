@@ -34,6 +34,7 @@ from airflow.api_fastapi.auth.managers.models.resource_details import (
     DagDetails,
 )
 from airflow.api_fastapi.core_api.security import PermittedAssetEventFilter
+from airflow.jobs.job import Job
 from airflow.models import DagModel
 from airflow.models.asset import (
     AssetActive,
@@ -558,6 +559,7 @@ class TestGetAssets(TestAssets):
                             "trigger_id": asset1.watchers[0].trigger_id,
                             "created_date": tz_datetime_format,
                             "status": "pending",
+                            "is_paused": False,
                         }
                     ],
                     "last_asset_event": {"id": None, "timestamp": None},
@@ -581,6 +583,7 @@ class TestGetAssets(TestAssets):
                             "trigger_id": asset2.watchers[0].trigger_id,
                             "created_date": tz_datetime_format,
                             "status": "pending",
+                            "is_paused": False,
                         }
                     ],
                     "last_asset_event": {"id": None, "timestamp": None},
@@ -2121,6 +2124,7 @@ class TestGetAssetEndpoint(TestAssets):
                     "trigger_id": asset.watchers[0].trigger_id,
                     "created_date": tz_datetime_format,
                     "status": "pending",
+                    "is_paused": False,
                 }
             ],
             "last_asset_event": {"id": None, "timestamp": None},
@@ -3840,3 +3844,147 @@ class TestDeleteDagAssetQueuedEvent(TestQueuedEventEndpoint):
             response.json()["detail"]
             == "Queued event with dag_id: `not_exists` and asset_id: `1` was not found"
         )
+
+
+class TestPatchAssetWatcher:
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        clear_db_assets()
+
+    def teardown_method(self):
+        clear_db_assets()
+
+    @provide_session
+    def test_patch_asset_watcher_pause_and_unpause(self, test_client, *, session):
+        assets = _create_assets_with_watchers(session=session, num=1)
+        asset = assets[0]
+        watcher = asset.watchers[0]
+
+        # Pause watcher
+        response = test_client.patch(
+            f"/assets/{asset.id}/watchers/{watcher.trigger_id}",
+            json={"is_paused": True},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["name"] == watcher.name
+        assert data["trigger_id"] == watcher.trigger_id
+        assert data["is_paused"] is True
+
+        # Verify DB
+        session.expire_all()
+        db_watcher = session.scalar(
+            select(AssetWatcherModel).where(
+                AssetWatcherModel.asset_id == asset.id,
+                AssetWatcherModel.trigger_id == watcher.trigger_id,
+            )
+        )
+        assert db_watcher.is_paused is True
+
+        # Unpause watcher
+        response = test_client.patch(
+            f"/assets/{asset.id}/watchers/{watcher.trigger_id}",
+            json={"is_paused": False},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["is_paused"] is False
+
+        session.expire_all()
+        db_watcher = session.scalar(
+            select(AssetWatcherModel).where(
+                AssetWatcherModel.asset_id == asset.id,
+                AssetWatcherModel.trigger_id == watcher.trigger_id,
+            )
+        )
+        assert db_watcher.is_paused is False
+
+    @provide_session
+    def test_patch_asset_watcher_leaves_trigger_owner_to_the_triggerer(self, test_client, *, session):
+        assets = _create_assets_with_watchers(session=session, num=1)
+        asset = assets[0]
+        watcher = asset.watchers[0]
+        job = Job(job_type="TriggererJob")
+        session.add(job)
+        session.flush()
+        trigger = watcher.trigger
+        trigger.triggerer_id = job.id
+        session.commit()
+
+        response = test_client.patch(
+            f"/assets/{asset.id}/watchers/{watcher.trigger_id}",
+            json={"is_paused": True},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "paused"
+        session.expire_all()
+        assert session.get(Trigger, trigger.id).triggerer_id == job.id
+
+    def test_patch_asset_watcher_not_found(self, test_client):
+        response = test_client.patch(
+            "/assets/9999/watchers/9999",
+            json={"is_paused": True},
+        )
+        assert response.status_code == 404
+        assert (
+            response.json()["detail"]
+            == "Asset watcher with asset_id: 9999 and trigger_id: 9999 was not found"
+        )
+
+    @provide_session
+    def test_patch_asset_watcher_with_slash_name_and_duplicate_names(self, test_client, *, session):
+        """Watchers with slashes in name or duplicate names on the same asset are disambiguated by trigger_id."""
+        asset = AssetModel(name="slash_asset", uri="test://slash")
+        session.add(asset)
+        session.flush()
+
+        trigger1 = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        trigger2 = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        session.add_all([trigger1, trigger2])
+        session.flush()
+
+        # Both watchers share the same name containing a slash
+        w1 = AssetWatcherModel(name="team/slash_w", asset_id=asset.id, trigger_id=trigger1.id)
+        w2 = AssetWatcherModel(name="team/slash_w", asset_id=asset.id, trigger_id=trigger2.id)
+        session.add_all([w1, w2])
+        session.commit()
+
+        # Pausing trigger1 does not affect trigger2
+        resp1 = test_client.patch(
+            f"/assets/{asset.id}/watchers/{trigger1.id}",
+            json={"is_paused": True},
+        )
+        assert resp1.status_code == 200
+        assert resp1.json()["is_paused"] is True
+        assert resp1.json()["trigger_id"] == trigger1.id
+
+        session.expire_all()
+        db_w1 = session.scalar(
+            select(AssetWatcherModel).where(
+                AssetWatcherModel.asset_id == asset.id,
+                AssetWatcherModel.trigger_id == trigger1.id,
+            )
+        )
+        db_w2 = session.scalar(
+            select(AssetWatcherModel).where(
+                AssetWatcherModel.asset_id == asset.id,
+                AssetWatcherModel.trigger_id == trigger2.id,
+            )
+        )
+        assert db_w1.is_paused is True
+        assert db_w2.is_paused is False
+
+    def test_should_respond_401(self, unauthenticated_test_client):
+        response = unauthenticated_test_client.patch(
+            "/assets/1/watchers/1",
+            json={"is_paused": True},
+        )
+        assert response.status_code == 401
+
+    def test_should_respond_403(self, unauthorized_test_client):
+        response = unauthorized_test_client.patch(
+            "/assets/1/watchers/1",
+            json={"is_paused": True},
+        )
+        assert response.status_code == 403
