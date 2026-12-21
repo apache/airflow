@@ -27,8 +27,8 @@ Proposed.
 
 A Lang SDK Dag cannot use assets: it cannot define one, schedule on one, declare inlets or outlets,
 or read and emit asset events. Its `schedule` takes only a cron expression or a preset. The runtimes
-send `task_outlets: []` and `outlet_events: []` on success, so even a stub TaskHandler behind a
-Python `@task.stub` with outlets records no asset event.
+send `task_outlets: []` and `outlet_events: []` on success, so even a `@task.stub` task with
+outlets records no asset event.
 
 This ADR fixes the contract every SDK shares. Each SDK records its own spelling in its own ADR:
 [TypeScript](../../../ts-sdk/adr/0005-assets-and-timetables-authoring-interface.md),
@@ -50,7 +50,7 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    definitions, aliases included, beside `outlet_events`, with normalized URIs (decision 5). Before
    the handler runs, the runtime sends the existing `ValidateInletsAndOutlets` and fails on an
    inactive asset, as Python does. Every Lang SDK task gets its inlets and outlets from the run
-   context (decision 5). For a stub TaskHandler they are the ones declared on the Python
+   context (decision 5). For a `@task.stub` task they are the ones declared on
    `@task.stub`.
 4. **The Dag processor validates and builds the stored form; each SDK validates on a best-effort
    basis at build time.** [Post-parse steps](#post-parse-steps) lists the steps and the sidecar
@@ -142,7 +142,7 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    time. TS and Java widen the field in place; Go
    changes its type, as its ADR records. Durations are seconds and datetimes carry an offset.
    Calendar durations (`relativedelta`) are out of scope; use `timetableRef`.
-9. **Accessors take an asset or a ref**, so a stub TaskHandler can name an asset by `name` or `uri`.
+9. **Accessors take an asset or a ref**, so the handler behind a `@task.stub` task can name an asset by `name` or `uri`.
    Outlet events and triggering events are on the task context, since they are local. Triggering
    events come from `consumed_asset_events` in the start-up details, so they have no `id` or asset
    `group` and add the source alias names; each SDK gives them their own type. An `Asset` matches an
@@ -522,7 +522,7 @@ parsing flow writes.
 
 ## Alternatives considered
 
-- **Have the sidecar import the Python Dag file for a stub TaskHandler's assets.** The runtime
+- **Have the sidecar import the Python Dag file for a `@task.stub` task's assets.** The runtime
   would send `GetStubTaskAssets`, and the sidecar would import the file, read the task's assets and
   normalize them. Every stub task would start a sidecar and import the file, even one with no
   assets, and its worker would need the Python Dag's dependencies. A `TIRunContext` flag saying
@@ -560,7 +560,7 @@ parsing flow writes.
   fails CI until it has one. A change to a built-in's `serialize()` needs no SDK change.
 - A Lang SDK's Dag JSON is a parse-time form, not a stored serialized Dag: only the Dag processor
   turns it into one.
-- A stub TaskHandler imports no Python Dag file for its assets. Only a mapped stub task with
+- A `@task.stub` task imports no Python Dag file for its assets. Only a mapped stub task with
   `_arg_bindings` imports it, for [ADR-0016](0016-mapped-tasks-across-lang-sdks.md)'s argument
   resolution.
 - For assets, a task starts the per-task sidecar only to normalize a URI built at run time, or its
