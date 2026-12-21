@@ -1724,6 +1724,30 @@ class TestRevokeWorkload:
             BaseExecutor().revoke_callback(callback=ExecutorCallback.__new__(ExecutorCallback))
 
 
+class _RevokingExecutor(BaseExecutor):
+    def revoke_callback(self, *, callback):
+        pass
+
+
+@pytest.mark.parametrize(
+    ("executor_class", "supports_routed_callbacks", "workload_types", "expected"),
+    [
+        pytest.param(_RevokingExecutor, True, {WorkloadType.EXECUTE_CALLBACK}, True, id="routes"),
+        pytest.param(_RevokingExecutor, False, {WorkloadType.EXECUTE_CALLBACK}, False, id="not-declared"),
+        pytest.param(_RevokingExecutor, True, set(), False, id="runs-no-callbacks"),
+        pytest.param(BaseExecutor, True, {WorkloadType.EXECUTE_CALLBACK}, False, id="cannot-revoke"),
+    ],
+)
+def test_can_route_callbacks_needs_routing_support_callbacks_and_revoke(
+    executor_class, supports_routed_callbacks, workload_types, expected
+):
+    executor = executor_class()
+    executor.supports_routed_callbacks = supports_routed_callbacks
+    executor.supported_workload_types = frozenset({WorkloadType.EXECUTE_TASK, *workload_types})
+
+    assert executor.can_route_callbacks is expected
+
+
 def test_release_callback_drops_it_from_queues_and_running():
     """The reaper frees the slot of a callback that will get no executor event."""
     executor = BaseExecutor()

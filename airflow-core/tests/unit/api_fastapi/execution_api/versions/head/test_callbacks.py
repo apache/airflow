@@ -136,6 +136,28 @@ class TestRunCallback:
         assert detail["reason"] == "invalid_state"
         assert detail["previous_state"] == CallbackState.RUNNING
 
+    @pytest.mark.parametrize("heartbeat", [False, True])
+    def test_a_second_delivery_learns_whether_the_started_worker_is_monitored(
+        self, client, session, queued_callback, heartbeat
+    ):
+        """A monitored worker lets a duplicate delivery stand down; the scheduler settles a lost one."""
+        first = client.patch(
+            f"/execution/callbacks/{queued_callback.id}/run",
+            json=WORKER,
+            headers={"Prefer": "callback-heartbeat"} if heartbeat else {},
+        )
+        assert first.status_code == 204
+
+        second = client.patch(
+            f"/execution/callbacks/{queued_callback.id}/run",
+            json={**WORKER, "attempt_id": str(uuid.uuid4())},
+        )
+
+        assert second.status_code == 409
+        detail = second.json()["detail"]
+        assert detail["previous_state"] == CallbackState.RUNNING
+        assert detail["worker_is_monitored"] is heartbeat
+
     @pytest.mark.parametrize("state", [CallbackState.SUCCESS, CallbackState.FAILED, CallbackState.PENDING])
     def test_run_rejects_non_queued_state(self, client, session, queued_callback, state):
         """The token can only be exchanged while the callback is QUEUED."""

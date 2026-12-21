@@ -50,6 +50,7 @@ from airflow.triggers.base import (
     AssetTriggerEvent,
     BaseEventTrigger,
     BaseTrigger,
+    StartTriggerArgs,
     TaskFailedEvent,
     TaskSkippedEvent,
     TaskSuccessEvent,
@@ -1098,6 +1099,59 @@ def test_submit_event_task_end_callback_includes_version_data(mock_send, session
     assert request.filepath == original_fileloc
     assert request.bundle_version == "some_hash"
     assert request.version_data == version_data
+
+
+@pytest.mark.parametrize(
+    ("rescheduled", "resumed", "expected_started"),
+    [(False, False, False), (False, True, True), (True, False, True)],
+    ids=["direct-deferral", "resumed-on-worker", "previous-worker-run-in-same-try"],
+)
+@time_machine.travel("2026-10-22 12:00:00+00:00", tick=False)
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send", autospec=True)
+def test_submit_event_callback_records_whether_a_trigger_started_attempt_ran_on_a_worker(
+    mock_send, session, create_task_instance, rescheduled, resumed, expected_started
+):
+    task_instance = create_task_instance(
+        session=session,
+        logical_date=timezone.utcnow(),
+        start_from_trigger=True,
+        start_trigger_args=StartTriggerArgs(trigger_cls="does.not.matter", next_method="execute_complete"),
+    )
+    if rescheduled:
+        # A reschedule keeps the attempt, and the heartbeat of its run on a worker.
+        task_instance.state = TaskInstanceState.UP_FOR_RESCHEDULE
+        task_instance.pid = 4242
+        task_instance.start_date = timezone.utcnow() - datetime.timedelta(minutes=2)
+        task_instance.last_heartbeat_at = timezone.utcnow() - datetime.timedelta(minutes=1)
+    assert task_instance.defer_task(session=session)
+    if resumed:
+        task_instance.pid = 4343
+    session.commit()
+
+    Trigger.submit_event(task_instance.trigger_id, TaskFailedEvent(), session=session)
+
+    mock_send.assert_called_once()
+    assert mock_send.call_args.kwargs["callback"].task_started is expected_started
+
+
+@pytest.mark.parametrize("routing", [False, True])
+@patch("airflow.callbacks.database_callback_sink.ExecutorCallbackSink.send", autospec=True)
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send", autospec=True)
+def test_submit_event_callback_uses_the_routing_sink_when_routing_is_on(
+    mock_db_send, mock_routing_send, session, create_task_instance, routing
+):
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    task_instance = create_task_instance(session=session, state=State.DEFERRED)
+    task_instance.trigger_id = trigger.id
+    session.commit()
+
+    with conf_vars({("callbacks", "route_dag_processor_callbacks"): str(routing)}):
+        Trigger.submit_event(trigger.id, TaskFailedEvent(), session=session)
+
+    (used, unused) = (mock_routing_send, mock_db_send) if routing else (mock_db_send, mock_routing_send)
+    used.assert_called_once()
+    unused.assert_not_called()
 
 
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")

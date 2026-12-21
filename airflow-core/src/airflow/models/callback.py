@@ -486,6 +486,18 @@ class ExecutorCallback(Callback):
         """Return the key that executors use to identify this callback."""
         return CallbackKey(id=str(self.id))
 
+    @staticmethod
+    def from_dag_processor_request(request: CallbackRequest) -> DagAttributeExecutorCallback:
+        """
+        Store a Dag processor callback request for the scheduler to route to an executor.
+
+        The callback waits SCHEDULED until a scheduler routes it: queues it, or fails it when no
+        executor can run it. A scheduler with routing turned off makes it a Dag processor callback
+        again instead. As an executor callback, no Dag processor claims it in the meantime, and
+        schedulers from before routing leave it alone: they only queue PENDING ones.
+        """
+        return DagAttributeExecutorCallback(request)
+
     def __repr__(self):
         return (
             f"{self.data['path']}({_format_kwargs_for_display(self.data['kwargs'])}) "
@@ -507,6 +519,8 @@ class DagAttributeExecutorCallback(ExecutorCallback):
         self.data |= request.serialize()
 
     def get_dag_id(self) -> str | None:
+        # The scheduler stamps ``dag_id`` only when it queues the callback, so one still waiting, or
+        # failed before it could be routed, has it only in its request.
         if dag_id := super().get_dag_id():
             return dag_id
         if (request := self.get_callback_request()) is None:

@@ -58,6 +58,10 @@ class BaseCallbackRequest(BaseModel):
     msg: str | None = None
     """Additional Message that can be used for logging to determine failure/task heartbeat timeout"""
 
+    @property
+    def needs_execution(self) -> bool:
+        return True
+
     @classmethod
     def from_json(cls, data: str | bytes | bytearray) -> Self:
         return cls.model_validate_json(data)
@@ -84,10 +88,12 @@ class TaskCallbackRequest(BaseCallbackRequest):
     """Whether on success, on failure, on retry"""
     context_from_server: ti_datamodel.TIRunContext | None = None
     """Task execution context from the Server"""
+    task_started: bool = True
+    """Whether the attempt ran on a worker. A routed callback for one that never did avoids its queue."""
     type: Literal["TaskCallbackRequest"] = "TaskCallbackRequest"
 
     def get_routing_info(self) -> tuple[str, str, UUID | None]:
-        return self.ti.dag_id, self.ti.run_id, self.ti.id
+        return self.ti.dag_id, self.ti.run_id, self.ti.id if self.task_started else None
 
     def build_callback_context(self) -> TaskCallbackContext:
         return TaskCallbackContext(
@@ -97,6 +103,10 @@ class TaskCallbackRequest(BaseCallbackRequest):
             msg=self.msg,
             ti_context=self.context_from_server,
         )
+
+    @property
+    def needs_execution(self) -> bool:
+        return self.is_failure_callback
 
     @property
     def is_failure_callback(self) -> bool:
@@ -119,10 +129,12 @@ class EmailRequest(BaseCallbackRequest):
     """Whether this is for a failure or retry email"""
     context_from_server: ti_datamodel.TIRunContext
     """Task execution context from the Server"""
+    task_started: bool = True
+    """Whether the attempt ran on a worker. A routed email for one that never did avoids its queue."""
     type: Literal["EmailRequest"] = "EmailRequest"
 
     def get_routing_info(self) -> tuple[str, str, UUID | None]:
-        return self.ti.dag_id, self.ti.run_id, self.ti.id
+        return self.ti.dag_id, self.ti.run_id, self.ti.id if self.task_started else None
 
     def build_callback_context(self) -> EmailCallbackContext:
         return EmailCallbackContext(
