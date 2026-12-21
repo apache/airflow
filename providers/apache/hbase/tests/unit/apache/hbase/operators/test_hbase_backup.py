@@ -111,7 +111,7 @@ class TestHBaseCreateBackupOperator:
     def test_create_incremental_backup_with_tables(self, mock_hook_class):
         """Test creating incremental backup with table list."""
         mock_hook = mock_hook_class.return_value
-        mock_hook.create_incremental_backup.return_value = "Incremental backup created"
+        mock_hook.create_incremental_backup.return_value = "Incremental backup created: backup_456"
 
         operator = HBaseCreateBackupOperator(
             task_id="test_task",
@@ -125,7 +125,7 @@ class TestHBaseCreateBackupOperator:
         mock_hook.create_incremental_backup.assert_called_once_with(
             backup_root="/tmp/backup", backup_set_name=None, tables=["table1", "table2"], workers=3
         )
-        assert result == "Incremental backup created"
+        assert result == "backup_456"
 
     @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_create_full_backup_with_string_type(self, mock_hook_class):
@@ -149,7 +149,7 @@ class TestHBaseCreateBackupOperator:
     def test_create_incremental_backup_with_string_type(self, mock_hook_class):
         """Test creating incremental backup with string backup_type."""
         mock_hook = mock_hook_class.return_value
-        mock_hook.create_incremental_backup.return_value = "Incremental backup created"
+        mock_hook.create_incremental_backup.return_value = "Incremental backup created: backup_456"
 
         operator = HBaseCreateBackupOperator(
             task_id="test_task",
@@ -161,7 +161,25 @@ class TestHBaseCreateBackupOperator:
         result = operator.execute()
 
         mock_hook.create_incremental_backup.assert_called_once()
-        assert result == "Incremental backup created"
+        assert result == "backup_456"
+
+    @pytest.mark.parametrize("backup_type", [BackupType.FULL, BackupType.INCREMENTAL])
+    @pytest.mark.parametrize("output", ["", "Backup command completed"])
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
+    def test_create_backup_without_id(self, mock_hook_class, output, backup_type):
+        mock_hook = mock_hook_class.return_value
+        mock_hook.create_full_backup.return_value = output
+        mock_hook.create_incremental_backup.return_value = output
+
+        operator = HBaseCreateBackupOperator(
+            task_id="test_task",
+            backup_type=backup_type,
+            backup_path="/tmp/backup",
+            tables=["table1"],
+        )
+
+        with pytest.raises(ValueError, match="Could not extract backup_id"):
+            operator.execute()
 
     def test_create_backup_invalid_type(self):
         """Test creating backup with invalid type."""

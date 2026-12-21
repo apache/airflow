@@ -446,8 +446,7 @@ class HBaseCreateBackupOperator(BaseOperator):
         if backup_id:
             self.log.info("Extracted backup_id: %s", backup_id)
             return backup_id
-        self.log.warning("Could not extract backup_id from output")
-        return output
+        raise ValueError("Could not extract backup_id from backup command output")
 
 
 class HBaseRestoreOperator(BaseOperator):

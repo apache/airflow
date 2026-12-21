@@ -335,7 +335,7 @@ Create a full or incremental backup.
    * - ``workers``
      - Number of workers (default: 3).
 
-Returns the backup ID extracted from HBase CLI output.
+Returns the backup ID extracted from HBase CLI output. Raises an error if no ID is found.
 
 **HBaseRestoreOperator**
 
