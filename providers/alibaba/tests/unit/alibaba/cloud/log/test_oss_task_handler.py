@@ -193,17 +193,16 @@ class TestOSSTaskHandler:
             MOCK_BUCKET_NAME, MOCK_CONTENT, "airflow/logs/1.log", 1
         )
 
-    @mock.patch(OSS_TASK_HANDLER_STRING.format("OSSRemoteLogIO.oss_log_exists"))
-    @mock.patch(OSS_TASK_HANDLER_STRING.format("OSSRemoteLogIO.hook"), new_callable=PropertyMock)
-    def test_oss_write_returns_false_when_head_key_fails(self, mock_service, mock_oss_log_exists):
-        mock_oss_log_exists.return_value = True
-        mock_service.return_value.head_key.side_effect = RuntimeError("head failed")
-
-        result = self.oss_task_handler.io.oss_write(MOCK_CONTENT, "1.log", append=True)
+    def test_oss_write_returns_false_when_head_key_fails(self):
+        mock_hook = mock.create_autospec(OSSHook, instance=True)
+        mock_hook.head_key.side_effect = RuntimeError("head failed")
+        self.oss_task_handler.io.hook = mock_hook
+        with mock.patch.object(self.oss_task_handler.io, "oss_log_exists", autospec=True, return_value=True):
+            result = self.oss_task_handler.io.oss_write(MOCK_CONTENT, "1.log", append=True)
 
         assert result is False
-        mock_service.return_value.head_key.assert_called_once_with(MOCK_BUCKET_NAME, "airflow/logs/1.log")
-        mock_service.return_value.append_string.assert_not_called()
+        mock_hook.head_key.assert_called_once_with(MOCK_BUCKET_NAME, "airflow/logs/1.log")
+        mock_hook.append_string.assert_not_called()
 
     @mock.patch(OSS_TASK_HANDLER_STRING.format("OSSRemoteLogIO.oss_log_exists"))
     @mock.patch(OSS_TASK_HANDLER_STRING.format("OSSRemoteLogIO.hook"), new_callable=PropertyMock)
