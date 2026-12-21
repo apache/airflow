@@ -3517,8 +3517,9 @@ class AirflowProcessorTest {
   }
 
   @Test
-  @DisplayName("reject a hook for a task that triggers a Dag run")
+  @DisplayName("reject a hook for a task, setup or teardown that triggers a Dag run")
   fun rejectOnKillForTriggerTask() {
+    listOf("Task", "Setup", "Teardown").forEach { annotation ->
     val compilation =
       compile(
         """
@@ -3527,7 +3528,7 @@ class AirflowProcessorTest {
         import org.apache.airflow.sdk.TriggerDagRun;
         @Airflow.Dag
         public class TestExample {
-          @Airflow.Task(id = "trigger")
+          @Airflow.$annotation(id = "trigger")
           public TriggerDagRun triggerDownstream() { return new TriggerDagRun("downstream"); }
 
           @Airflow.OnKill(task = "trigger")
@@ -3545,6 +3546,7 @@ class AirflowProcessorTest {
     assertThat(compilation).hadErrorContaining(
       "@Airflow.OnKill method 'stop' names task 'trigger', which returns a TriggerDagRun; that task has no body to stop",
     )
+    }
   }
 
   @Test
@@ -3693,8 +3695,39 @@ class AirflowProcessorTest {
   }
 
   @Test
-  @DisplayName("reject a setup or teardown method that returns a TriggerDagRun")
-  fun rejectTriggerDagRunOnSetupAndTeardown() {
+  @DisplayName("declare a setup or teardown that triggers a Dag run, keeping its annotation's settings")
+  fun generateTriggerDagRunSetupAndTeardown() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        import org.apache.airflow.sdk.TriggerDagRun;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Setup(id = "start", retries = 2)
+          public TriggerDagRun start() { return new TriggerDagRun("start_dag"); }
+
+          @Airflow.Teardown(id = "stop", onFailureFailDagrun = true)
+          public TriggerDagRun stop() { return new TriggerDagRun("stop_dag"); }
+
+          @Airflow.Deps
+          static class Wiring implements TestExampleDeps { void depends() { start().before(stop()); } }
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    val view = assertThat(compilation).generatedSourceFile("org.apache.airflow.example.TestExampleDeps")
+    view.contentsAsUtf8String().contains("TaskDef.setup(\"start\", new TestExample().start()).config(\"retries\", 2)")
+    view.contentsAsUtf8String().contains(
+      "TaskDef.teardown(\"stop\", new TestExample().stop()).config(\"on_failure_fail_dagrun\", true)",
+    )
+  }
+
+  @Test
+  @DisplayName("name the setup or teardown annotation when a trigger method takes parameters")
+  fun rejectTriggerDagRunSetupWithParameters() {
     listOf("Setup", "Teardown").forEach { annotation ->
       val compilation =
         compile(
@@ -3704,17 +3737,14 @@ class AirflowProcessorTest {
           import org.apache.airflow.sdk.TriggerDagRun;
           @Airflow.Dag
           public class TestExample {
-            @Airflow.$annotation public TriggerDagRun start() { return new TriggerDagRun("other"); }
-            @Airflow.Deps
-            static class Wiring implements TestExampleDeps { void depends() { start(); } }
+            @Airflow.$annotation public TriggerDagRun start(long rows) { return new TriggerDagRun("other"); }
           }
         """,
         )
 
       assertThat(compilation).failed()
       assertThat(compilation).hadErrorContaining(
-        "@Airflow.$annotation method 'start' returns a TriggerDagRun; a setup or teardown runs a task body, " +
-          "so declare the trigger with @Airflow.Task",
+        "@Airflow.$annotation method 'start' returns a TriggerDagRun, so it runs when the Dag is built",
       )
     }
   }

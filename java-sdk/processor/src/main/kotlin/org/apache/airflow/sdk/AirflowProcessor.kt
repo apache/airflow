@@ -427,7 +427,16 @@ class AirflowProcessor : AbstractProcessor() {
       CodeBlock
         .builder()
         .apply {
-          if (decl.kind == TaskKind.TRIGGER) {
+          if (decl.kind == TaskKind.TRIGGER && decl.role != null) {
+            add(
+              $$"$T.$L($S, new $T().$L())",
+              TASK_DEF_TYPE,
+              decl.role.factory,
+              decl.id,
+              ClassName.get(decl.owner),
+              decl.method.simpleName,
+            )
+          } else if (decl.kind == TaskKind.TRIGGER) {
             add($$"new $T($S, new $T().$L())", TASK_DEF_TYPE, decl.id, ClassName.get(decl.owner), decl.method.simpleName)
           } else if (decl.kind == TaskKind.SETUP || decl.kind == TaskKind.TEARDOWN) {
             add($$"$T.$L($S, $L.class)", TASK_DEF_TYPE, decl.kind.factory, decl.id, classRef)
@@ -435,14 +444,16 @@ class AirflowProcessor : AbstractProcessor() {
             add($$"new $T($S, $L.class)", TASK_DEF_TYPE, decl.id, classRef)
           }
         }
-    // A teardown also takes on_failure_fail_dagrun, which the generated task table leaves out.
+    // A teardown also takes on_failure_fail_dagrun, which the generated task table leaves out. A
+    // trigger declared as a setup or teardown reads the settings of the annotation it carries.
+    val declared = decl.role ?: decl.kind
     val table =
-      if (decl.kind == TaskKind.TEARDOWN) {
+      if (declared == TaskKind.TEARDOWN) {
         SchemaFields.TASK + (SchemaFields.ON_FAILURE_FAIL_DAGRUN.key to SchemaFields.ON_FAILURE_FAIL_DAGRUN)
       } else {
         SchemaFields.TASK
       }
-    explicitConfig(decl.method, decl.kind.annotation, TASK_STRUCTURAL_ATTRIBUTES, table).forEach { (key, value) ->
+    explicitConfig(decl.method, declared.annotation, TASK_STRUCTURAL_ATTRIBUTES, table).forEach { (key, value) ->
       taskDef.add($$".config($S, $L)", key, value)
     }
     return taskDef.build()
@@ -476,28 +487,24 @@ class AirflowProcessor : AbstractProcessor() {
             "Method '${inner.simpleName}' carries ${declared.joinToString { it.spelling }}; a task is " +
               "declared by one of them alone",
           )
-      // A task method that hands back a TriggerDagRun declares what to trigger
-      // rather than a body to run, so it is read when the Dag is built.
+      // A task, setup or teardown method that hands back a TriggerDagRun declares what to trigger
+      // rather than a body to run, so it is read when the Dag is built. A setup or teardown keeps
+      // its role, as Python's as_setup and as_teardown give one to a TriggerDagRunOperator.
+      val role = declaredKind.takeIf { it == TaskKind.SETUP || it == TaskKind.TEARDOWN }
       val triggers =
-        declaredKind == TaskKind.TASK && with(processingEnv) { isType(inner.returnType, TRIGGER_TYPE) }
+        (declaredKind == TaskKind.TASK || role != null) && with(processingEnv) { isType(inner.returnType, TRIGGER_TYPE) }
       val kind = if (triggers) TaskKind.TRIGGER else declaredKind
-      require(
-        !(kind == TaskKind.SETUP || kind == TaskKind.TEARDOWN) || !with(processingEnv) { isType(inner.returnType, TRIGGER_TYPE) },
-      ) {
-        "${kind.spelling} method '${inner.simpleName}' returns a TriggerDagRun; a setup or teardown runs a task " +
-          "body, so declare the trigger with @Airflow.Task"
-      }
-      val annotated = declaredId(inner, kind)
+      val annotated = declaredId(inner, declaredKind)
       if (inner.isVarArgs) throw IllegalArgumentException("Cannot create task from vararg function ${inner.simpleName}")
       checkDeciderReturn(kind, inner)
       if (kind == TaskKind.TRIGGER) {
         require(inner.parameters.isEmpty()) {
-          "@Airflow.Task method '${inner.simpleName}' returns a TriggerDagRun, so it runs when the Dag " +
+          "${declaredKind.spelling} method '${inner.simpleName}' returns a TriggerDagRun, so it runs when the Dag " +
             "is built rather than when the task runs; it takes no parameters"
         }
         val checked = inner.thrownTypes.filterNot { isUnchecked(it) }
         require(checked.isEmpty()) {
-          "@Airflow.Task method '${inner.simpleName}' returns a TriggerDagRun, so it runs when the Dag " +
+          "${declaredKind.spelling} method '${inner.simpleName}' returns a TriggerDagRun, so it runs when the Dag " +
             "is built, where a checked exception cannot be thrown; it must not throw: ${checked.joinToString()}"
         }
       }
@@ -505,7 +512,7 @@ class AirflowProcessor : AbstractProcessor() {
       require(tasks.none { it.method.simpleName.contentEquals(inner.simpleName) }) {
         "Class ${el.simpleName} overloads task method '${inner.simpleName}'; a method's name is the " +
           "name of its generated task class and of its wiring-view method, so rename one and keep its " +
-          "task id with ${kind.spelling}(id = \"$localId\")"
+          "task id with ${declaredKind.spelling}(id = \"$localId\")"
       }
       tasks +=
         TaskDeclaration(
@@ -516,6 +523,7 @@ class AirflowProcessor : AbstractProcessor() {
           classPath,
           kind,
           findKillHook(el, localId),
+          role,
         )
     }
 
@@ -859,7 +867,10 @@ class AirflowProcessor : AbstractProcessor() {
           "@Airflow.OnKill method '$name' names task '$taskId', but class ${owner.simpleName} declares more " +
             "than one such task; move the handlers into separate classes",
         )
-    val declaredAsTask = task.annotationMirrors.any { it.names(TaskKind.TASK.annotation) }
+    val declaredAsTask =
+      task.annotationMirrors.any { mirror ->
+        listOf(TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN).any { mirror.names(it.annotation) }
+      }
     require(!declaredAsTask || !with(processingEnv) { isType(task.returnType, TRIGGER_TYPE) }) {
       "@Airflow.OnKill method '$name' names task '$taskId', which returns a TriggerDagRun; that task has no " +
         "body to stop"
@@ -1146,6 +1157,8 @@ private class TaskDeclaration(
   val classPath: List<String> = emptyList(),
   val kind: TaskKind = TaskKind.TASK,
   val onKill: ExecutableElement? = null,
+  /** SETUP or TEARDOWN for a trigger declared with that annotation; null otherwise. */
+  val role: TaskKind? = null,
 ) {
   val className: String =
     (classPath + method.simpleName.toString().replaceFirstChar(Char::uppercase)).joinToString("_")

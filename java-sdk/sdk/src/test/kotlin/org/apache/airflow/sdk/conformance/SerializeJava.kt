@@ -206,10 +206,8 @@ private fun buildDag(case: JsonNode): DagDef {
     val branch = task.path("branch")
     val trigger = task.path("trigger_dag_run")
     val role = task.path("role").takeIf { !it.isMissingNode }?.asText()
-    // As serialize_python.py does: a role stands on a plain task, and is one of the two.
-    require(role == null || (branch.isMissingNode && trigger.isMissingNode)) {
-      "task '$localId': role cannot be combined with branch or trigger_dag_run"
-    }
+    // As serialize_python.py does: a role stands on a plain or a trigger task, and is one of the two.
+    require(role == null || branch.isMissingNode) { "task '$localId': role cannot be combined with branch" }
     require(role in listOf(null, "setup", "teardown")) { "task '$localId': role '$role' is not setup or teardown" }
     val definition =
       when {
@@ -224,14 +222,19 @@ private fun buildDag(case: JsonNode): DagDef {
       }
     val ref =
       when {
+        !trigger.isMissingNode ->
+          triggerDagRun(trigger).let {
+            val group = groups[groupId]
+            when (role) {
+              "setup" -> group?.setup(localId, it) ?: dag.setup(localId, it)
+              "teardown" -> group?.teardown(localId, it) ?: dag.teardown(localId, it)
+              else -> group?.task(localId, it) ?: dag.task(localId, it)
+            }
+          }
         role == "setup" ->
           if (groupId.isEmpty()) dag.setup<Any?>(localId, definition) else groups.getValue(groupId).setup<Any?>(localId, definition)
         role == "teardown" ->
           if (groupId.isEmpty()) dag.teardown<Any?>(localId, definition) else groups.getValue(groupId).teardown<Any?>(localId, definition)
-        !trigger.isMissingNode ->
-          triggerDagRun(trigger).let {
-            if (groupId.isEmpty()) dag.task(localId, it) else groups.getValue(groupId).task(localId, it)
-          }
         groupId.isEmpty() -> dag.task<Any?>(localId, definition)
         else -> groups.getValue(groupId).task<Any?>(localId, definition)
       }

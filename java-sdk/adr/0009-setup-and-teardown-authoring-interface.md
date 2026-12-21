@@ -34,9 +34,13 @@ defines setup and teardown for every SDK. This ADR records the Java spelling, on
 
 1. **Annotation surface:** `@Airflow.Setup` and `@Airflow.Teardown` stand where `@Airflow.Task` does, inside a
    `@Airflow.TaskGroup` class too. `@Airflow.Setup` has the attributes of `@Airflow.Task`. `@Airflow.Teardown`
-   has them without `triggerRule`, plus `onFailureFailDagrun`.
+   has them without `triggerRule`, plus `onFailureFailDagrun`. A method under either one that returns a
+   `TriggerDagRun` declares a setup or teardown that triggers a Dag run, as one under `@Airflow.Task` declares a
+   task that does.
 2. **Interface surface:** `setup(id, definition)` and `teardown(id, definition)` stand beside
-   `task(id, definition)` on `DagDef` and `TaskGroupRef`.
+   `task(id, definition)` on `DagDef` and `TaskGroupRef`, and so do `setup(id, trigger)` and
+   `teardown(id, trigger)` beside `task(id, trigger)`. Python's `as_setup` and `as_teardown` give either role to
+   a `TriggerDagRunOperator` too.
 3. **Only a teardown sets `on_failure_fail_dagrun`, and a teardown sets no trigger rule.** On the annotation
    surface either mistake fails to compile, because only `@Airflow.Teardown` has `onFailureFailDagrun` and it has
    no `triggerRule`. On the interface surface `TaskRef.config` throws `IllegalArgumentException` for

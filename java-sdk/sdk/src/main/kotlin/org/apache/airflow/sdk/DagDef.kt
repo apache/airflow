@@ -175,6 +175,25 @@ class DagDef(
   }
 
   /**
+   * Declares a setup task that starts a run of another Dag, as Python's `as_setup` makes a
+   * `TriggerDagRunOperator` one.
+   *
+   * @param id Task identifier, unique within this Dag.
+   * @param trigger What to trigger, and how.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if a task with the same ID is already
+   *    registered.
+   */
+  fun setup(
+    id: String,
+    trigger: TriggerDagRun,
+  ): TaskRef<Void> {
+    val def = TaskDef.setup(id, trigger)
+    addTask(def)
+    return TaskRef(def)
+  }
+
+  /**
    * Declares a teardown task, which cleans up what a setup task provisioned: Python's `@teardown`.
    *
    * A teardown pairs with the setup tasks upstream of it, whether the edge carries a value or only
@@ -199,6 +218,25 @@ class DagDef(
     definition: Class<out Task>,
   ): TaskRef<T> {
     val def = TaskDef.teardown(id, definition)
+    addTask(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Declares a teardown task that starts a run of another Dag, as Python's `as_teardown` makes a
+   * `TriggerDagRunOperator` one. It takes the same settings as [teardown] for a class.
+   *
+   * @param id Task identifier, unique within this Dag.
+   * @param trigger What to trigger, and how.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if a task with the same ID is already
+   *    registered.
+   */
+  fun teardown(
+    id: String,
+    trigger: TriggerDagRun,
+  ): TaskRef<Void> {
+    val def = TaskDef.teardown(id, trigger)
     addTask(def)
     return TaskRef(def)
   }
@@ -689,6 +727,13 @@ class TaskDef(
       definition: Class<out Task>,
     ): TaskDef = TaskDef(id, definition).also { it.isSetup = true }
 
+    /** Creates a setup task that starts a run of another Dag, as [DagDef.setup] does for a Dag. */
+    @JvmStatic
+    fun setup(
+      id: String,
+      trigger: TriggerDagRun,
+    ): TaskDef = TaskDef(id, trigger).also { it.isSetup = true }
+
     /**
      * Creates a teardown task, as [DagDef.teardown] does for a Dag.
      *
@@ -699,6 +744,13 @@ class TaskDef(
       id: String,
       definition: Class<out Task>,
     ): TaskDef = TaskDef(id, definition).also { it.isTeardown = true }
+
+    /** Creates a teardown task that starts a run of another Dag, as [DagDef.teardown] does for a Dag. */
+    @JvmStatic
+    fun teardown(
+      id: String,
+      trigger: TriggerDagRun,
+    ): TaskDef = TaskDef(id, trigger).also { it.isTeardown = true }
   }
 
   /** Records that this task runs after [upstreams], backing [Deps.Flow.before] and [Deps.Flow.after]. */

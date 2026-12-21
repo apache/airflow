@@ -105,6 +105,25 @@ class TaskGroupRef internal constructor(
   }
 
   /**
+   * Creates a setup task in this group that starts a run of another Dag, as [DagDef.setup] does for
+   * the Dag.
+   *
+   * @param id Task ID within this group; the task's ID is `<group ID>.<id>`.
+   * @param trigger What to trigger, and how.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if the Dag already has a task or task
+   *    group with the resulting ID.
+   */
+  fun setup(
+    id: String,
+    trigger: TriggerDagRun,
+  ): TaskRef<Void> {
+    val def = TaskDef.setup(qualify(id), trigger)
+    adopt(def)
+    return TaskRef(def)
+  }
+
+  /**
    * Creates a teardown task in this group, as [DagDef.teardown] does for the Dag.
    *
    * A group is never a setup or a teardown itself; it holds them. An edge out of the group leaves from
@@ -122,6 +141,25 @@ class TaskGroupRef internal constructor(
     definition: Class<out Task>,
   ): TaskRef<T> {
     val def = TaskDef.teardown(qualify(id), definition)
+    adopt(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Creates a teardown task in this group that starts a run of another Dag, as [DagDef.teardown]
+   * does for the Dag.
+   *
+   * @param id Task ID within this group; the task's ID is `<group ID>.<id>`.
+   * @param trigger What to trigger, and how.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if the Dag already has a task or task
+   *    group with the resulting ID.
+   */
+  fun teardown(
+    id: String,
+    trigger: TriggerDagRun,
+  ): TaskRef<Void> {
+    val def = TaskDef.teardown(qualify(id), trigger)
     adopt(def)
     return TaskRef(def)
   }

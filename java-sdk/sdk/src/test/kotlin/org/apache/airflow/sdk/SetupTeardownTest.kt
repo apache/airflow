@@ -161,6 +161,29 @@ internal class SetupTeardownTest {
   }
 
   @Test
+  @DisplayName("Should make a task that triggers a Dag run a setup or a teardown, as Python's as_setup does")
+  fun shouldDeclareTriggerDagRunWithRole() {
+    val dag = DagDef("d")
+    val start = dag.setup("start", TriggerDagRun("start_dag"))
+    val stop = dag.teardown("stop", TriggerDagRun("stop_dag")).config("on_failure_fail_dagrun", true)
+    val job = dag.taskGroup("job")
+    job.setup("start", TriggerDagRun("start_dag"))
+    job.teardown("stop", TriggerDagRun("stop_dag"))
+    stop.after(start)
+
+    val tasks = serialized(dag)
+
+    assertEquals(true, tasks.getValue("start")["is_setup"])
+    assertEquals("start_dag", tasks.getValue("start")["trigger_dag_id"])
+    assertEquals(true, tasks.getValue("stop")["is_teardown"])
+    assertEquals(true, tasks.getValue("stop")["on_failure_fail_dagrun"])
+    assertEquals("all_done_setup_success", tasks.getValue("stop")["trigger_rule"])
+    assertEquals(true, tasks.getValue("job.start")["is_setup"])
+    assertEquals(true, tasks.getValue("job.stop")["is_teardown"])
+    assertThrows(IllegalArgumentException::class.java) { stop.config("trigger_rule", "all_done") }
+  }
+
+  @Test
   @DisplayName("Should keep is_setup and is_teardown out of config")
   fun shouldKeepRoleOutOfConfig() {
     val task = DagDef("d").task<Unit>("work", NoopTask::class.java)
