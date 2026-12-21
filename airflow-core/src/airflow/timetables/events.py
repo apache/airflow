@@ -131,10 +131,11 @@ class EventsTimetable(Timetable):
 
     @classmethod
     def deserialize(cls, data: dict[str, Any]) -> Timetable:
+        # Older SDKs serialized events in input order. Even sorted wall times can
+        # change order when decoded with fixed offsets across a fall-back transition.
         timetable = cls(
-            event_dates=[pendulum.DateTime.fromisoformat(x) for x in data["event_dates"]],
+            event_dates=(pendulum.DateTime.fromisoformat(x) for x in data["event_dates"]),
             restrict_to_events=data["restrict_to_events"],
-            presorted=True,
             description=data["description"],
         )
         # The Task SDK encoder does not emit _summary; keep the one computed from description.
