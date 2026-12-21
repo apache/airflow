@@ -20,8 +20,11 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import logging.config
 import os
+import re
 import textwrap
+import threading
 import time
 from datetime import UTC, datetime as dt, timedelta
 from pathlib import Path
@@ -80,6 +83,7 @@ def _cleanup_cloudwatch_handlers():
     # up to FLUSH_TIMEOUT waiting for an undrainable queue — mock_aws is gone.
     # Closing here while mock_aws is still active drains cleanly.
     yield
+    CloudWatchRemoteLogIO._close_live_handlers()
     for handler_ref in logging._handlerList[:]:
         handler = handler_ref()
         if handler is not None and isinstance(handler, CloudWatchLogHandler):
@@ -133,6 +137,53 @@ class TestCloudWatchRemoteLogIOFromConfig:
     def test_from_config_rejects_non_dict_remote_task_handler_kwargs(self):
         with pytest.raises(ValueError, match="remote_task_handler_kwargs"):
             CloudWatchRemoteLogIO.from_config()
+
+    @conf_vars(
+        {
+            ("logging", "remote_base_log_folder"): (
+                "cloudwatch://arn:aws:logs:us-west-2:123456789098:log-group:log_group_name"
+            ),
+            ("logging", "remote_task_handler_kwargs"): (
+                '{"log_level": "warning", "write_to_cloudwatch": false}'
+            ),
+        }
+    )
+    def test_from_config_applies_log_level_and_write_to_cloudwatch(self):
+        subject = CloudWatchRemoteLogIO.from_config()
+
+        assert subject.log_level == logging.WARNING
+        assert subject.write_to_cloudwatch is False
+
+    @pytest.mark.parametrize("log_level", ['"verbose"', "null", "true"])
+    def test_from_config_rejects_invalid_log_level(self, log_level):
+        with conf_vars(
+            {
+                ("logging", "remote_base_log_folder"): (
+                    "cloudwatch://arn:aws:logs:us-west-2:123456789098:log-group:log_group_name"
+                ),
+                ("logging", "remote_task_handler_kwargs"): f'{{"log_level": {log_level}}}',
+            }
+        ):
+            with pytest.raises(ValueError, match=re.escape(f"log_level {json.loads(log_level)!r}")):
+                CloudWatchRemoteLogIO.from_config()
+
+    @pytest.mark.parametrize("write_to_cloudwatch", ['"false"', "0", "null"])
+    def test_from_config_rejects_invalid_write_to_cloudwatch(self, write_to_cloudwatch):
+        with conf_vars(
+            {
+                ("logging", "remote_base_log_folder"): (
+                    "cloudwatch://arn:aws:logs:us-west-2:123456789098:log-group:log_group_name"
+                ),
+                (
+                    "logging",
+                    "remote_task_handler_kwargs",
+                ): f'{{"write_to_cloudwatch": {write_to_cloudwatch}}}',
+            }
+        ):
+            with pytest.raises(
+                ValueError, match=re.escape(f"write_to_cloudwatch {json.loads(write_to_cloudwatch)!r}")
+            ):
+                CloudWatchRemoteLogIO.from_config()
 
     @conf_vars({("logging", "remote_base_log_folder"): "cloudwatch://"})
     def test_from_config_rejects_remote_base_without_log_group_arn(self):
@@ -344,6 +395,66 @@ class TestCloudRemoteLogIO:
         with conf_vars({("logging", "base_log_folder"): self.local_log_location.as_posix()}):
             self.subject.handler.close()
 
+    def test_upload_deletes_only_the_file_directly_under_base_log_folder(self):
+        log_file = self.local_log_location / "a.log"
+        log_file.touch()
+
+        with mock.patch.object(self.subject, "close", autospec=True):
+            self.subject.upload("a.log", self.ti)
+
+        assert not log_file.exists()
+        assert (self.local_log_location / "dag_id=a").exists()
+
+    @pytest.mark.parametrize("path", [".", "dag_id=a/.."])
+    def test_upload_of_base_log_folder_itself_deletes_nothing(self, path):
+        with mock.patch.object(self.subject, "close", autospec=True):
+            self.subject.upload(path, self.ti)
+
+        assert (self.local_log_location / "dag_id=a").exists()
+
+    def test_write_to_cloudwatch_false_writes_and_deletes_nothing_but_reads(self):
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=self.local_log_location,
+            log_group_arn=f"arn:aws:logs:{self.region_name}:11111111:log-group:{self.remote_log_group}",
+            write_to_cloudwatch=False,
+        )
+        conn = boto3.client("logs", region_name=self.region_name)
+        conn.create_log_stream(logGroupName=self.remote_log_group, logStreamName="dag_id=a/0_0.log")
+        conn.put_log_events(
+            logGroupName=self.remote_log_group,
+            logStreamName="dag_id=a/0_0.log",
+            logEvents=[{"timestamp": int(time.time() * 1000), "message": '{"event": "Hi"}'}],
+        )
+
+        assert subject.processors == ()
+        subject.upload(self.task_log_path, self.ti)
+
+        assert subject._cached_handler is None
+        assert (self.local_log_location / "dag_id=a").exists()
+        _, logs = subject.read(self.task_log_path, None)
+        assert [json.loads(line)["event"] for line in logs] == ["Hi"]
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            pytest.param({}, False, id="sends-every-line"),
+            pytest.param({"delete_local_copy": False}, False, id="sends-every-line-and-keeps-files"),
+            pytest.param({"write_to_cloudwatch": False}, True, id="writes-nowhere"),
+            pytest.param(
+                {"log_level": "WARNING", "delete_local_copy": False}, True, id="below-log-level-kept"
+            ),
+            pytest.param({"log_level": "WARNING"}, False, id="below-log-level-deleted"),
+        ],
+    )
+    def test_local_files_are_kept_when_they_hold_lines_not_sent(self, kwargs, expected):
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=self.local_log_location,
+            log_group_arn=f"arn:aws:logs:{self.region_name}:11111111:log-group:{self.remote_log_group}",
+            **kwargs,
+        )
+
+        assert subject.keeps_local_files is expected
+
     def test_upload_skips_deletion_outside_base_log_folder(self):
         """upload() logs a warning and skips deletion for paths outside base_log_folder."""
         outside_path = "/tmp/evil/../../../etc/passwd"
@@ -517,6 +628,23 @@ class TestCloudRemoteLogIO:
         )["events"]
         assert len(events) == 1
         assert events[0]["timestamp"] == datetime_to_epoch_utc_ms(event_dt)
+
+    @pytest.mark.parametrize("log_level", ["WARNING", logging.WARNING])
+    @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
+    def test_log_message_below_log_level_is_not_sent(self, log_level):
+        self.subject.log_level = log_level
+        with conf_vars({("logging", "base_log_folder"): self.local_log_location.as_posix()}):
+            import structlog
+
+            log = structlog.get_logger()
+            log.info("Dropped")
+            log.warning("Kept")
+            self.subject.close()
+
+            _, logs = self.subject.read(self.task_log_path.replace(":", "_"), self.ti)
+            assert logs == [
+                '{"event": "Kept", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "warning"}\n'
+            ]
 
     def test_handler_not_rebuilt_after_close(self):
         # Once the IO has been closed, a closed handler must NOT be rebuilt: a record arriving
@@ -698,7 +826,7 @@ class TestCloudRemoteLogIO:
         [
             pytest.param(None, None, [""], id="no-ti"),
             pytest.param(State.SUCCESS, None, ["", ".trigger.3.log", ".trigger.4.log"], id="finished"),
-            pytest.param(State.DEFERRED, "resume", ["", ".trigger.3.log"], id="deferred"),
+            pytest.param(State.DEFERRED, "resume", ["", ".trigger.3.log", ".trigger.4.log"], id="deferred"),
             pytest.param(State.RUNNING, "resume", ["", ".trigger.3.log", ".trigger.4.log"], id="resumed"),
             pytest.param(State.RUNNING, None, [""], id="never-deferred"),
         ],
@@ -778,7 +906,97 @@ class TestCloudRemoteLogIO:
         _, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
 
         assert mock_list.call_count == 1
-        assert _events(logs) == [names[0], names[1], "new"]
+        assert _events(logs) == [names[0], names[1], "new", names[2]]
+
+    @_spy_list_log_stream_names
+    def test_stream_reads_the_live_trigger_stream_by_name(self, mock_list):
+        names = [f"dag_id=a/attempt=1.log{suffix}" for suffix in ("", ".trigger.3.log")]
+        _put_events("tasks", {name: [name] for name in names})
+        subject = _subject()
+
+        messages, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        # Until the trigger's first upload, its stream does not exist, and that is no notice.
+        assert _events(logs) == names
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_stream(logGroupName="tasks", logStreamName="dag_id=a/attempt=1.log.trigger.4.log")
+        conn.put_log_events(
+            logGroupName="tasks",
+            logStreamName="dag_id=a/attempt=1.log.trigger.4.log",
+            logEvents=[{"timestamp": int(time.time() * 1000), "message": json.dumps({"event": "live"})}],
+        )
+        _, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+
+        assert mock_list.call_count == 1
+        assert messages[-1] == (
+            "Reading remote log from Cloudwatch log_group: tasks log_stream: dag_id=a/attempt=1.log.trigger.4.log"
+        )
+        assert _events(logs) == [*names, "live"]
+
+    def test_stream_with_tail_lines_reads_the_live_trigger_stream(self):
+        names = self._put_trigger_streams()
+
+        _, logs = _subject().stream("dag_id=a/attempt=1.log", self._deferred_ti(), tail_lines=5)
+
+        assert _events(logs) == names
+
+    @pytest.mark.parametrize(
+        "served", [pytest.param(True, id="served"), pytest.param(False, id="not-served")]
+    )
+    @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
+    def test_deferred_task_log_shows_each_trigger_line_once(self, tmp_path, served):
+        import structlog
+
+        from airflow.utils.log.file_task_handler import FileTaskHandler
+
+        lines = [f"trigger line {i}" for i in range(3)]
+        writer_dir, reader_dir = tmp_path / "triggerer", tmp_path / "api-server"
+        rel = "dag_id=d/run_id=r/task_id=t/attempt=1.log"
+        trigger_file = writer_dir / f"{rel}.trigger.4.log"
+        trigger_file.parent.mkdir(parents=True)
+        reader_dir.mkdir()
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
+        writer = CloudWatchRemoteLogIO(base_log_folder=writer_dir, log_group_arn=TASKS_ARN)
+        with conf_vars({("logging", "base_log_folder"): writer_dir.as_posix()}):
+            with trigger_file.open("w+") as fh:
+                logger = structlog.wrap_logger(
+                    structlog.PrintLogger(file=fh),
+                    processors=[
+                        structlog.processors.add_log_level,
+                        structlog.processors.TimeStamper(fmt="iso", utc=True),
+                        writer.processors[0],
+                        structlog.processors.JSONRenderer(),
+                    ],
+                )
+                for event in lines:
+                    logger.info(event)
+            writer.close()
+            writer.handler.close()
+        served_logs = (
+            (
+                [f"http://triggerer:8794/log/{rel}.trigger.4.log"],
+                [iter(trigger_file.read_text().splitlines())],
+            )
+            if served
+            else (["Could not read served logs: timed out"], [])
+        )
+        handler = FileTaskHandler(base_log_folder=reader_dir.as_posix())
+        ti = self._deferred_ti()
+        reader = _subject()
+
+        with (
+            mock.patch.object(
+                handler,
+                "_read_remote_logs",
+                autospec=True,
+                side_effect=lambda ti, *_: reader.stream(rel, ti),
+            ),
+            mock.patch.object(handler, "_render_filename", autospec=True, return_value=rel),
+            mock.patch.object(handler, "_read_from_logs_server", autospec=True, return_value=served_logs),
+        ):
+            stream, _ = handler._read(ti, 1)
+            events = [message.event for message in stream]
+
+        assert [event for event in events if event.startswith("trigger line")] == lines
 
     @pytest.mark.parametrize(
         "job_state",
@@ -847,7 +1065,7 @@ class TestCloudRemoteLogIO:
 
         assert mock_list.call_count == 2
         assert not any(message.startswith("Could not list") for message in messages)
-        assert _events(logs) == names[:2]
+        assert _events(logs) == names
 
     @pytest.mark.parametrize(
         ("path", "expected_calls"),
@@ -1076,6 +1294,142 @@ class TestCloudWatchPerStreamFlush:
 
         assert fake_handler.flush.call_count == 2
         mock_warn.assert_called_once()
+
+    def test_upload_does_not_prevent_handler_rebuild_after_close(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream_a = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
+        stream_b = "triggers/trigger_id=2/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, stream_a, "from-a")
+            subject.upload(stream_a, None)
+
+            closed = subject.handler
+            closed.close()
+            assert closed.shutting_down is True
+
+            self._emit(proc, tmp_path, stream_b, "from-b")
+            subject.upload(stream_b, None)
+
+            assert subject.handler is not closed
+            assert subject.handler.shutting_down is False
+            _, logs = subject.stream(stream_b, None)
+            assert _events(logs) == ["from-b"]
+
+    @pytest.fixture
+    def _restore_logging_state(self):
+        root = logging.getLogger()
+        saved_root = (root.level, list(root.handlers), list(root.filters))
+        manager = logging.Logger.manager
+        saved_disable = manager.disable
+        saved_logger_dict = dict(manager.loggerDict)
+        saved_logger_attrs = {
+            name: (lgr.level, list(lgr.handlers), list(lgr.filters), lgr.propagate, lgr.disabled)
+            for name, lgr in saved_logger_dict.items()
+            if isinstance(lgr, logging.Logger)
+        }
+        saved_handler_list = list(logging._handlerList)
+        saved_handlers = dict(logging._handlers)
+        try:
+            yield
+        finally:
+            root.setLevel(saved_root[0])
+            root.handlers[:] = saved_root[1]
+            root.filters[:] = saved_root[2]
+            manager.disable = saved_disable
+            manager.loggerDict.clear()
+            manager.loggerDict.update(saved_logger_dict)
+            for name, (level, handlers, filters, propagate, disabled) in saved_logger_attrs.items():
+                lgr = manager.loggerDict[name]
+                if isinstance(lgr, logging.Logger):
+                    lgr.setLevel(level)
+                    lgr.handlers[:] = handlers
+                    lgr.filters[:] = filters
+                    lgr.propagate = propagate
+                    lgr.disabled = disabled
+            logging._handlerList[:] = saved_handler_list
+            logging._handlers.clear()
+            logging._handlers.update(saved_handlers)
+
+    def test_dictconfig_reset_keeps_streaming_after_upload(self, tmp_path, _restore_logging_state):
+        subject = self._make_io(tmp_path)
+        stream_a = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
+        stream_b = "triggers/trigger_id=2/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, stream_a, "from-a")
+            subject.upload(stream_a, None)
+
+            handler = subject.handler
+            logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+            assert handler.shutting_down is False
+
+            self._emit(proc, tmp_path, stream_b, "from-b")
+            subject.upload(stream_b, None)
+
+            _, logs = subject.stream(stream_b, None)
+            assert _events(logs) == ["from-b"]
+
+    def test_dictconfig_reset_does_not_block_on_throttled_create_log_stream(
+        self, tmp_path, _restore_logging_state
+    ):
+        subject = self._make_io(tmp_path)
+        stream = "triggers/trigger_id=3/triggerer_job_id=1/trigger.log"
+        in_create = threading.Event()
+        release_create = threading.Event()
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            handler = subject.handler
+            client = handler.cwl_client
+            real_create = client.create_log_stream
+
+            def blocked_create_log_stream(**kwargs):
+                in_create.set()
+                release_create.wait(timeout=5)
+                return real_create(**kwargs)
+
+            with mock.patch.object(
+                client, "create_log_stream", autospec=True, side_effect=blocked_create_log_stream
+            ):
+                try:
+                    self._emit(proc, tmp_path, stream, "queued-while-throttled")
+                    handler.queues[stream].put(handler.FLUSH)
+                    assert in_create.wait(timeout=5)
+
+                    errors: list[BaseException] = []
+
+                    def run_dictconfig() -> None:
+                        try:
+                            logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+                        except BaseException as exc:
+                            errors.append(exc)
+
+                    reset_thread = threading.Thread(target=run_dictconfig, daemon=True)
+                    reset_thread.start()
+                    reset_thread.join(timeout=5)
+
+                    assert not reset_thread.is_alive()
+                    assert not errors
+                    assert handler.shutting_down is False
+                finally:
+                    release_create.set()
+
+    def test_atexit_hook_flushes_queued_logs_without_upload_or_close(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream = "triggers/trigger_id=4/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            for i in range(20):
+                self._emit(proc, tmp_path, stream, f"line-{i}")
+
+            CloudWatchRemoteLogIO._close_live_handlers()
+
+            _, logs = subject.stream(stream, None)
+            assert _events(logs) == [f"line-{i}" for i in range(20)]
 
 
 @pytest.mark.db_test

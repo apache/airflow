@@ -21,9 +21,10 @@ import dataclasses
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, create_autospec, patch
 
 import pytest
+import requests
 from jwt import InvalidTokenError
 from keycloak import KeycloakPostError
 
@@ -1071,11 +1072,13 @@ class TestKeycloakAuthManager:
             ("AUDIT_LOGS_ALL", "True", "AdminView#GET"),
             ("IMPORT_ERRORS_ALL", "True", "AdminView#GET"),
             ("REPARSE_ALL", "True", "AdminView#GET"),
-            ("AUDIT_LOGS_ALL", "False", "View#GET"),
+            ("AUDIT_LOGS_ALL", "False", "AdminView#GET"),
+            ("IMPORT_ERRORS_ALL", "False", "AdminView#GET"),
+            ("REPARSE_ALL", "False", "AdminView#GET"),
             ("IMPORT_ERRORS", "True", "View#GET"),
             ("PLUGINS", "True", "View#GET"),
             ("DAG_BUNDLES", "True", "AdminView#GET"),
-            ("DAG_BUNDLES", "False", "View#GET"),
+            ("DAG_BUNDLES", "False", "OpView#GET"),
         ],
     )
     def test_is_authorized_view_resource(
@@ -1101,19 +1104,143 @@ class TestKeycloakAuthManager:
             timeout=5,
         )
 
-    @pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="AccessView.AUDIT_LOGS_ALL not available")
+    @conf_vars({("core", "multi_team"): "False"})
+    def test_is_authorized_view_falls_back_to_admin_view_without_op_view(self, auth_manager, user, caplog):
+        if not hasattr(AccessView, "DAG_BUNDLES"):
+            pytest.skip("AccessView.DAG_BUNDLES is not available in this Airflow version")
+        missing = Mock(spec=requests.Response, status_code=400)
+        missing.text = (
+            '{"error": "invalid_resource", "error_description": "Resource with id [OpView] does not exist."}'
+        )
+        allowed = Mock(spec=requests.Response, status_code=200)
+        auth_manager.http_session.post = create_autospec(
+            requests.Session().post, side_effect=[missing, allowed]
+        )
+
+        assert auth_manager.is_authorized_view(access_view=AccessView.DAG_BUNDLES, user=user) is True
+
+        assert {
+            "event": "Keycloak authorization resource OpView is missing; checking AdminView instead. Re-run "
+            "`airflow keycloak-auth-manager create-all` to create it.",
+            "log_level": "warning",
+        } in caplog
+
+        assert [c.kwargs["data"] for c in auth_manager.http_session.post.call_args_list] == [
+            auth_manager._get_payload("client_id", permission, {RESOURCE_ID_ATTRIBUTE_NAME: "DAG_BUNDLES"})
+            for permission in ["OpView#GET", "AdminView#GET"]
+        ]
+
     @conf_vars({("core", "multi_team"): "True"})
-    def test_is_authorized_view_missing_admin_view_resource(self, auth_manager, user, caplog):
-        resp = Mock()
-        resp.status_code = 400
-        resp.text = '{"error": "invalid_resource", "error_description": "Resource with id [AdminView] does not exist."}'
-        auth_manager.http_session.post = Mock(return_value=resp)
+    @pytest.mark.parametrize("view_name", ["IMPORT_ERRORS_ALL", "REPARSE_ALL", "DAG_BUNDLES"])
+    def test_is_authorized_view_admin_view_with_team(self, view_name, auth_manager, user):
+        access_view = getattr(AccessView, view_name, None)
+        if access_view is None:
+            pytest.skip(f"AccessView.{view_name} is not available in this Airflow version")
+        auth_manager.http_session.post = create_autospec(
+            requests.Session().post, return_value=Mock(spec=requests.Response, status_code=200)
+        )
+
+        assert auth_manager.is_authorized_view(access_view=access_view, user=user, team_name="team-a") is True
+
+        auth_manager.http_session.post.assert_called_once_with(
+            auth_manager._get_token_url("server_url", "realm"),
+            data=auth_manager._get_payload(
+                "client_id", "AdminView:team-a#GET", {RESOURCE_ID_ATTRIBUTE_NAME: view_name}
+            ),
+            headers=auth_manager._get_headers(user.access_token),
+            timeout=5,
+        )
+
+    @conf_vars({("core", "multi_team"): "True"})
+    @pytest.mark.parametrize("admin_view_status_code", [200, 403])
+    def test_is_authorized_view_falls_back_to_admin_view_without_team_admin_view(
+        self, admin_view_status_code, auth_manager, user, caplog
+    ):
+        if not hasattr(AccessView, "IMPORT_ERRORS_ALL"):
+            pytest.skip("AccessView.IMPORT_ERRORS_ALL is not available in this Airflow version")
+        missing = Mock(spec=requests.Response, status_code=400)
+        missing.text = (
+            '{"error": "invalid_resource", "error_description": '
+            '"Resource with id [AdminView:team-a] does not exist."}'
+        )
+        admin_view = Mock(spec=requests.Response, status_code=admin_view_status_code)
+        auth_manager.http_session.post = create_autospec(
+            requests.Session().post, side_effect=[missing, admin_view]
+        )
+
+        result = auth_manager.is_authorized_view(
+            access_view=AccessView.IMPORT_ERRORS_ALL, user=user, team_name="team-a"
+        )
+
+        assert result is (admin_view_status_code == 200)
+        assert {
+            "event": "Keycloak authorization resource AdminView:team-a is missing; checking AdminView "
+            "instead. Re-run `airflow keycloak-auth-manager create-team team-a` to create it.",
+            "log_level": "warning",
+        } in caplog
+        assert [c.kwargs["data"] for c in auth_manager.http_session.post.call_args_list] == [
+            auth_manager._get_payload(
+                "client_id", permission, {RESOURCE_ID_ATTRIBUTE_NAME: "IMPORT_ERRORS_ALL"}
+            )
+            for permission in ["AdminView:team-a#GET", "AdminView#GET"]
+        ]
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_is_authorized_view_missing_team_admin_view_checked_once(self, auth_manager, user, caplog):
+        if not hasattr(AccessView, "IMPORT_ERRORS_ALL"):
+            pytest.skip("AccessView.IMPORT_ERRORS_ALL is not available in this Airflow version")
+        missing = Mock(spec=requests.Response, status_code=400)
+        missing.text = (
+            '{"error": "invalid_resource", "error_description": '
+            '"Resource with id [AdminView:team-a] does not exist."}'
+        )
+        allowed = Mock(spec=requests.Response, status_code=200)
+        auth_manager.http_session.post = create_autospec(
+            requests.Session().post, side_effect=[missing, allowed]
+        )
+
+        for _ in range(3):
+            assert auth_manager.is_authorized_view(
+                access_view=AccessView.IMPORT_ERRORS_ALL, user=user, team_name="team-a"
+            )
+
+        assert [c.kwargs["data"]["permission"] for c in auth_manager.http_session.post.call_args_list] == [
+            "AdminView:team-a#GET",
+            "AdminView#GET",
+        ]
+        assert [entry["event"] for entry in caplog.entries if entry["log_level"] == "warning"] == [
+            "Keycloak authorization resource AdminView:team-a is missing; checking AdminView instead. "
+            "Re-run `airflow keycloak-auth-manager create-team team-a` to create it."
+        ]
+
+    @pytest.mark.parametrize(
+        ("view_name", "multi_team", "resource"),
+        [
+            ("AUDIT_LOGS_ALL", "True", "AdminView"),
+            ("AUDIT_LOGS_ALL", "False", "AdminView"),
+            ("DAG_BUNDLES", "False", "OpView"),
+        ],
+    )
+    def test_is_authorized_view_missing_view_resource(
+        self, view_name, multi_team, resource, auth_manager, user, caplog
+    ):
+        access_view = getattr(AccessView, view_name, None)
+        if access_view is None:
+            pytest.skip(f"AccessView.{view_name} is not available in this Airflow version")
+        resp = Mock(spec=requests.Response, status_code=400)
+        resp.text = f'{{"error": "invalid_resource", "error_description": "Resource with id [{resource}] does not exist."}}'
+        auth_manager.http_session.post = create_autospec(requests.Session().post, return_value=resp)
         caplog.set_level("WARNING", logger="airflow.providers.keycloak.auth_manager.keycloak_auth_manager")
 
-        result = auth_manager.is_authorized_view(access_view=AccessView.AUDIT_LOGS_ALL, user=user)
+        with conf_vars({("core", "multi_team"): multi_team}):
+            result = auth_manager.is_authorized_view(access_view=access_view, user=user)
 
         assert result is False
-        assert "Keycloak authorization resource is missing; denying access" in caplog.text
+        assert {
+            "event": "Keycloak authorization resource is missing; denying access. Re-run "
+            f"`airflow keycloak-auth-manager create-all` to create it. Response: {resp.text}",
+            "log_level": "warning",
+        } in caplog
 
     @pytest.mark.parametrize(
         ("status_code", "expected"),

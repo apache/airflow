@@ -27,6 +27,26 @@
 Changelog
 ---------
 
+6.10.1
+......
+
+Misc
+~~~~
+
+* ``Remove airflow.utils.state dependency from elasticsearch provider (#79229)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``Read any trigger's logs by id with GET /triggers/{trigger_id}/logs (#76560)``
+   * ``Run Elasticsearch and OpenSearch integration tests per major version (#77231)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 6.10.0
 ......
 
