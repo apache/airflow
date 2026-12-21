@@ -33,6 +33,7 @@
 
   const state = { capability: 'all', provider: 'all', type: 'all', q: '' };
   let debounceTimer;
+  const trackSearch = window.createRegistrySearchTracker('registry-durable');
 
   function matches(item) {
     const search = state.q.toLowerCase();
@@ -62,6 +63,7 @@
     emptyState.hidden = visible !== 0;
     status.textContent = visible + ' module' + (visible === 1 ? '' : 's');
     updateURL();
+    return visible;
   }
 
   function setCapability(capability) {
@@ -105,7 +107,10 @@
   searchInput.addEventListener('input', () => {
     state.q = searchInput.value.trim();
     clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(apply, 200);
+    debounceTimer = setTimeout(() => {
+      const visible = apply();
+      trackSearch(state.q, visible);
+    }, 200);
   });
 
   capabilityButtons.forEach(btn => {

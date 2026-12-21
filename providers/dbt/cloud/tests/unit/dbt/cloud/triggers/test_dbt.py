@@ -20,7 +20,7 @@ import asyncio
 import time
 from contextlib import suppress
 from unittest import mock
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 from tenacity import stop_after_attempt, wait_fixed
@@ -89,7 +89,7 @@ class TestDbtCloudRunJobTrigger:
         assert any("hook_params['retry_args']" in message for message in caplog.messages)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status")
+    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status", autospec=True)
     async def test_dbt_run_job_trigger(self, mock_get_job_status, end_time):
         """Test DbtCloudRunJobTrigger is triggered with mocked details and run successfully."""
 
@@ -109,8 +109,8 @@ class TestDbtCloudRunJobTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.dbt.cloud.triggers.dbt.time")
-    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status")
+    @mock.patch("airflow.providers.dbt.cloud.triggers.dbt.time", autospec=True)
+    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status", autospec=True)
     async def test_dbt_run_job_trigger_uses_wall_clock_end_time(
         self, mock_get_job_status, mock_time, end_time
     ):
@@ -132,7 +132,7 @@ class TestDbtCloudRunJobTrigger:
         assert task.done() is False
         mock_time.time.assert_called()
         mock_time.monotonic.assert_not_called()
-        mock_get_job_status.assert_called_once_with(self.RUN_ID, self.ACCOUNT_ID)
+        mock_get_job_status.assert_called_once_with(ANY, self.RUN_ID, self.ACCOUNT_ID)
 
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -147,7 +147,7 @@ class TestDbtCloudRunJobTrigger:
             (DbtCloudJobRunStatus.ERROR.value, "error", "Job run 1234 has failed."),
         ],
     )
-    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status")
+    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status", autospec=True)
     async def test_dbt_job_run_for_terminal_status(
         self, mock_get_job_status, mock_value, mock_status, mock_message, end_time
     ):
@@ -172,7 +172,7 @@ class TestDbtCloudRunJobTrigger:
         assert TriggerEvent(expected_result) == events[0]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status")
+    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status", autospec=True)
     async def test_dbt_job_run_exception(self, mock_get_job_status, end_time):
         """Assert that run catch exception if dbt cloud job API throw exception."""
 
@@ -196,7 +196,7 @@ class TestDbtCloudRunJobTrigger:
         assert TriggerEvent(expected_result) == events[0]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status")
+    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status", autospec=True)
     async def test_dbt_job_run_timeout(self, mock_get_job_status):
         """Assert that run timeout after end_time elapsed."""
 
@@ -223,7 +223,7 @@ class TestDbtCloudRunJobTrigger:
         assert TriggerEvent(expected_result) == events[0]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status")
+    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status", autospec=True)
     async def test_dbt_job_run_execution_timeout(self, mock_get_job_status, end_time):
         """Assert that run emits timeout event after execution_deadline elapsed."""
 
@@ -258,7 +258,7 @@ class TestDbtCloudRunJobTrigger:
             (DbtCloudJobRunStatus.RUNNING.value, True),
         ],
     )
-    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status")
+    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status", autospec=True)
     async def test_dbt_job_run_is_still_running(
         self, mock_get_job_status, mock_response, expected_status, end_time
     ):

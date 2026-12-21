@@ -162,6 +162,7 @@ export type AssetResponse = {
     extra?: {
     [key: string]: JsonValue;
 } | null;
+    description?: string | null;
     created_at: string;
     updated_at: string;
     scheduled_dags: Array<DagScheduleAssetReference>;
@@ -222,6 +223,13 @@ export type AssetStateStoreResponse = {
 export type AssetStateStoreWriterKind = 'task' | 'watcher' | 'api';
 
 /**
+ * Payload for pausing or resuming an asset watcher.
+ */
+export type AssetWatcherPatchBody = {
+    is_paused: boolean;
+};
+
+/**
  * Asset watcher serializer for responses.
  */
 export type AssetWatcherResponse = {
@@ -235,6 +243,7 @@ export type AssetWatcherResponse = {
      * Status of the watcher's trigger, as in `GET /triggers`.
      */
     status: TriggerStatus;
+    is_paused: boolean;
 };
 
 /**
@@ -2754,6 +2763,7 @@ export type TriggerAssetWatcherReferenceResponse = {
     asset_name: string;
     asset_uri: string;
     watcher_name: string;
+    is_paused: boolean;
     /**
      * The Dags scheduled on the asset (directly or by an asset name or URI reference), which the watcher's events run; only those the caller can read.
      */
@@ -2813,9 +2823,13 @@ export type TriggerDetailResponse = {
     queue: string | null;
     team_name: string | null;
     /**
-     * `pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it.
+     * `pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it. `finished`: its owner let go, it is kept for the failure-retention window, it will never run again, and it is then deleted.
      */
     status: TriggerStatus;
+    /**
+     * When it finished; set only for `finished` triggers.
+     */
+    finished_at?: string | null;
     /**
      * Host of the triggerer the trigger is assigned to; whether it is alive is the `orphaned` status.
      */
@@ -2855,6 +2869,15 @@ export type TriggerDetailResponse = {
 export type TriggerKind = 'task' | 'callback' | 'asset_watcher';
 
 /**
+ * A trigger's log lines, and whether its continuation token has more to read at once.
+ */
+export type TriggerLogsResponse = {
+    content: Array<StructuredLogMessage> | Array<(string)>;
+    continuation_token: string | null;
+    has_more?: boolean;
+};
+
+/**
  * Trigger serializer for responses.
  */
 export type TriggerResponse = {
@@ -2873,7 +2896,7 @@ export type TriggerResponse = {
 /**
  * How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat.
  */
-export type TriggerStatus = 'pending' | 'running' | 'failing' | 'orphaned';
+export type TriggerStatus = 'pending' | 'running' | 'failing' | 'orphaned' | 'finished' | 'paused';
 
 /**
  * The task instance a trigger runs for.
@@ -4165,6 +4188,14 @@ export type DeleteDagAssetQueuedEventData = {
 };
 
 export type DeleteDagAssetQueuedEventResponse = void;
+
+export type PatchAssetWatcherData = {
+    assetId: number;
+    requestBody: AssetWatcherPatchBody;
+    triggerId: number;
+};
+
+export type PatchAssetWatcherResponse = AssetWatcherResponse;
 
 export type GetAssetsUiData = {
     dagIds?: Array<(string)>;
@@ -5606,6 +5637,10 @@ export type GetImportErrorsData = {
      */
     filename?: string | null;
     /**
+     * Filter import errors by the folder (directory of the bundle-relative ``filename``) the file lives in. Matches the given folder and all of its subfolders; files at the bundle root never match. The value is literal (no wildcards or ``|``). The same folder may exist in several bundles, so combine it with ``bundle_name`` to scope to one bundle. Case sensitivity follows the database column collation.
+     */
+    filenameFolder?: string | null;
+    /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `filename_prefix_pattern` on large tables — see "Filtering with pattern parameters".
      */
     filenamePattern?: string | null;
@@ -5981,7 +6016,7 @@ export type GetTriggersData = {
      */
     orderBy?: Array<(string)>;
     /**
-     * Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference.
+     * Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference. With a status filter that leaves out ``paused``, only the triggers of those watchers that are not paused.
      */
     scheduledDagId?: string | null;
     /**
@@ -6019,7 +6054,7 @@ export type GetTriggerLogsData = {
     triggerId: number;
 };
 
-export type GetTriggerLogsResponse = TaskInstancesLogResponse;
+export type GetTriggerLogsResponse = TriggerLogsResponse;
 
 export type DeleteVariableData = {
     variableKey: string;
@@ -6524,9 +6559,9 @@ export type $OpenApiTs = {
                  */
                 404: HTTPExceptionResponse;
                 /**
-                 * Validation Error
+                 * Unprocessable Entity
                  */
-                422: HTTPValidationError;
+                422: HTTPExceptionResponse;
             };
         };
     };
@@ -6729,6 +6764,33 @@ export type $OpenApiTs = {
                  * Bad Request
                  */
                 400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/assets/{asset_id}/watchers/{trigger_id}': {
+        patch: {
+            req: PatchAssetWatcherData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: AssetWatcherResponse;
                 /**
                  * Unauthorized
                  */
@@ -10294,7 +10356,7 @@ export type $OpenApiTs = {
                 /**
                  * Successful Response
                  */
-                200: TaskInstancesLogResponse;
+                200: TriggerLogsResponse;
                 /**
                  * Bad Request
                  */

@@ -128,6 +128,23 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture(autouse=True)
+def _release_cadwyn_route_caches():
+    """
+    Let the Execution API apps that a test built be garbage collected.
+
+    Cadwyn 9.0.0 to 9.2.0 keep every route that has migrated a request body, and through it its app,
+    in two module-level caches for the rest of the process; reported at
+    https://github.com/zmievsa/cadwyn/issues/706. Remove once the minimum Cadwyn version has the fix;
+    tracked at https://github.com/apache/airflow/issues/78884
+    """
+    yield
+    cadwyn_enums = sys.modules.get("cadwyn_core.structure.versions._enums")
+    for name in ("_CAN_BODY_HAVE_LAZY_ITERATORS", "_CAN_LAZY_ITEMS_BE_PLAIN_ENUM_COPIES"):
+        if isinstance(cache := getattr(cadwyn_enums, name, None), dict):
+            cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_in_process_api():
     """
     Remove what a test added to the cached InProcessExecutionAPI, and keep the API itself.

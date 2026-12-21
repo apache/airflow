@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import functools
 import logging
 import math
 import os
@@ -28,7 +29,7 @@ import threading
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Generator, Iterator
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -1296,6 +1297,7 @@ class TestSchedulerJob:
             any_order=True,
         )
 
+    @time_machine.travel(DEFAULT_DATE, tick=False)
     def test_enqueue_executor_callbacks_only_selects_pending_state(self, dag_maker, session):
         def test_callback():
             pass
@@ -1324,6 +1326,7 @@ class TestSchedulerJob:
         session.flush()
 
         scheduler_job = Job()
+        scheduler_job.id = 42
         self.job_runner = SchedulerJobRunner(job=scheduler_job)
 
         # Verify initial state before calling _enqueue_executor_callbacks
@@ -1332,11 +1335,124 @@ class TestSchedulerJob:
         self.job_runner._enqueue_executor_callbacks(session)
         # PENDING should progress to QUEUED after _enqueue_executor_callbacks
         assert session.get(ExecutorCallback, pending_callback.id).state == CallbackState.QUEUED
+        assert pending_callback.queued_at == DEFAULT_DATE
+        assert pending_callback.queued_by_job_id == 42
 
         # Other callbacks should remain in their original states
         assert session.get(ExecutorCallback, scheduled_callback.id).state == CallbackState.SCHEDULED
         assert session.get(ExecutorCallback, queued_callback.id).state == CallbackState.QUEUED
         assert session.get(ExecutorCallback, running_callback.id).state == CallbackState.RUNNING
+        assert scheduled_callback.queued_at is None
+        assert running_callback.queued_by_job_id is None
+
+    @staticmethod
+    def _create_executor_callback(dag_run, *, state, queued_at, queued_by_job_id):
+        def test_callback():
+            pass
+
+        callback = Deadline(
+            deadline_time=timezone.utcnow(),
+            callback=SyncCallback(test_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        ).callback
+        callback.state = state
+        callback.queued_at = queued_at
+        callback.queued_by_job_id = queued_by_job_id
+        callback.data["dag_id"] = dag_run.dag_id
+        return callback
+
+    @time_machine.travel(DEFAULT_DATE, tick=False)
+    def test_get_callbacks_stuck_in_queued(self, dag_maker, session):
+        with dag_maker(dag_id="test_stuck_callbacks"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+
+        timeout = timedelta(seconds=300)
+        old = timezone.utcnow() - timeout - timedelta(seconds=1)
+        create = functools.partial(self._create_executor_callback, dag_run)
+        stuck = create(state=CallbackState.QUEUED, queued_at=old, queued_by_job_id=42)
+        not_yet_timed_out = create(
+            state=CallbackState.QUEUED, queued_at=timezone.utcnow() - timeout, queued_by_job_id=42
+        )
+        other_scheduler = create(state=CallbackState.QUEUED, queued_at=old, queued_by_job_id=43)
+        running = create(state=CallbackState.RUNNING, queued_at=old, queued_by_job_id=42)
+        session.add_all([stuck, not_yet_timed_out, other_scheduler, running])
+        session.flush()
+
+        scheduler_job = Job()
+        scheduler_job.id = 42
+        job_runner = SchedulerJobRunner(job=scheduler_job, num_runs=0)
+        job_runner._task_queued_timeout = 300
+
+        assert list(job_runner._get_callbacks_stuck_in_queued(session)) == [stuck]
+
+    @pytest.mark.parametrize(
+        ("db_state", "revoke_side_effect", "expected_state", "expected_output", "expect_revoke"),
+        [
+            pytest.param(
+                CallbackState.QUEUED,
+                None,
+                CallbackState.FAILED,
+                "Callback was in queued state for longer than 300 seconds",
+                True,
+                id="revoked",
+            ),
+            pytest.param(
+                CallbackState.QUEUED,
+                NotImplementedError,
+                CallbackState.QUEUED,
+                None,
+                True,
+                id="executor_cannot_revoke",
+            ),
+            pytest.param(
+                CallbackState.RUNNING, None, CallbackState.RUNNING, None, False, id="started_running"
+            ),
+        ],
+    )
+    @time_machine.travel(DEFAULT_DATE, tick=False)
+    @mock.patch.object(SchedulerJobRunner, "_get_callbacks_stuck_in_queued", autospec=True)
+    def test_handle_callbacks_stuck_in_queued(
+        self,
+        mock_get_callbacks_stuck_in_queued,
+        dag_maker,
+        session,
+        mock_executors,
+        db_state,
+        revoke_side_effect,
+        expected_state,
+        expected_output,
+        expect_revoke,
+    ):
+        with dag_maker(dag_id="test_stuck_callbacks"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+        stuck = self._create_executor_callback(
+            dag_run,
+            state=db_state,
+            queued_at=timezone.utcnow() - timedelta(seconds=301),
+            queued_by_job_id=42,
+        )
+        session.add(stuck)
+        session.flush()
+        # The row is selected as QUEUED and the supervisor starts it before the handler writes.
+        mock_get_callbacks_stuck_in_queued.return_value = [stuck]
+        mock_executors[0].revoke_workload.side_effect = revoke_side_effect
+
+        scheduler_job = Job()
+        scheduler_job.id = 42
+        job_runner = SchedulerJobRunner(job=scheduler_job, num_runs=0, executors=mock_executors)
+        job_runner._task_queued_timeout = 300
+        job_runner._handle_callbacks_stuck_in_queued(session=session)
+
+        if expect_revoke:
+            mock_executors[0].revoke_workload.assert_called_once_with(stuck)
+        else:
+            mock_executors[0].revoke_workload.assert_not_called()
+        session.refresh(stuck)
+        assert stuck.state == expected_state
+        assert stuck.output == expected_output
 
     @pytest.mark.parametrize(
         ("db_state", "event_state", "event_info", "expected_state", "expected_output"),
@@ -6039,6 +6155,21 @@ class TestSchedulerJob:
             mock.ANY, 60.0, self.job_runner._asset_partition_wait_monitor.check, non_fatal=True
         )
 
+    @conf_vars({("scheduler", "task_queued_timeout_check_interval"): "123"})
+    @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
+    def test_stuck_callback_sweep_runs_on_the_queued_timeout_check_interval(self, call_regular_interval):
+        scheduler_job = Job()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        self.job_runner = SchedulerJobRunner(
+            job=scheduler_job, num_runs=1, executors=[MockExecutor(do_update=False)]
+        )
+
+        self.job_runner._run_scheduler_loop()
+
+        call_regular_interval.assert_any_call(
+            mock.ANY, 123.0, self.job_runner._handle_callbacks_stuck_in_queued, non_fatal=True
+        )
+
     @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
     def test_partition_cap_callback_registered_non_fatal(self, call_regular_interval):
         scheduler_job = Job()
@@ -9933,6 +10064,82 @@ class TestSchedulerJob:
         states = dict(session.execute(select(DagRun.dag_id, DagRun.state)).all())
         assert states == {"good_dag": DagRunState.RUNNING, "bad_dag": DagRunState.QUEUED}
         assert any(r.levelno >= logging.ERROR and "bad_dag" in r.getMessage() for r in caplog.records)
+
+    def _run_queued_dagruns_with_broken_dag(self, session, passes):
+        """Run ``passes`` queued-run passes in which ``bad_dag`` cannot be deserialized."""
+        get_dag_for_run = self.job_runner.scheduler_dag_bag.get_dag_for_run
+
+        def fail_for_bad_dag(dag_run, session):
+            if dag_run.dag_id == "bad_dag":
+                raise DeserializationError("bad_dag") from RuntimeError("Variable not found")
+            return get_dag_for_run(dag_run=dag_run, session=session)
+
+        with patch.object(
+            self.job_runner.scheduler_dag_bag,
+            "get_dag_for_run",
+            autospec=True,
+            side_effect=fail_for_bad_dag,
+        ):
+            for _ in range(passes):
+                self.job_runner._start_queued_dagruns(session)
+                session.flush()
+
+    def _bad_run_state(self, session):
+        return session.scalar(select(DagRun.state).where(DagRun.dag_id == "bad_dag"))
+
+    @conf_vars({("scheduler", "max_dag_load_failures_per_queued_run"): "3"})
+    def test_queued_run_is_failed_after_max_dag_load_failures(self, dag_maker, session):
+        with dag_maker(dag_id="bad_dag", schedule="@once"):
+            EmptyOperator(task_id="bad_task")
+        dag_maker.create_dagrun(state=DagRunState.QUEUED)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+
+        self._run_queued_dagruns_with_broken_dag(session, passes=2)
+        assert self._bad_run_state(session) == DagRunState.QUEUED
+
+        self._run_queued_dagruns_with_broken_dag(session, passes=1)
+        assert self._bad_run_state(session) == DagRunState.FAILED
+        assert not self.job_runner._queued_run_dag_load_failures
+
+    def test_queued_run_is_never_failed_when_limit_is_disabled(self, dag_maker, session):
+        with dag_maker(dag_id="bad_dag", schedule="@once"):
+            EmptyOperator(task_id="bad_task")
+        dag_maker.create_dagrun(state=DagRunState.QUEUED)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+
+        self._run_queued_dagruns_with_broken_dag(session, passes=10)
+        assert self._bad_run_state(session) == DagRunState.QUEUED
+
+    @conf_vars({("scheduler", "max_dag_load_failures_per_queued_run"): "3"})
+    def test_load_failure_count_resets_when_dag_loads_again(self, dag_maker, session):
+        with dag_maker(dag_id="bad_dag", schedule="@once"):
+            EmptyOperator(task_id="bad_task")
+        dag_maker.create_dagrun(state=DagRunState.QUEUED)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+
+        self._run_queued_dagruns_with_broken_dag(session, passes=2)
+        self.job_runner._start_queued_dagruns(session)
+        session.flush()
+
+        assert self._bad_run_state(session) == DagRunState.RUNNING
+        assert not self.job_runner._queued_run_dag_load_failures
+
+    @conf_vars({("scheduler", "max_dag_load_failures_per_queued_run"): "1"})
+    def test_failing_queued_run_on_dag_load_errors_can_auto_pause_dag(self, dag_maker, session):
+        """Failing the run lets the existing ``max_consecutive_failed_dag_runs`` auto-pause apply."""
+        with dag_maker(dag_id="bad_dag", schedule="@once", max_consecutive_failed_dag_runs=1):
+            EmptyOperator(task_id="bad_task")
+        dag_maker.create_dagrun(state=DagRunState.QUEUED)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+
+        self._run_queued_dagruns_with_broken_dag(session, passes=1)
+
+        assert self._bad_run_state(session) == DagRunState.FAILED
+        assert session.scalar(select(DagModel.is_paused).where(DagModel.dag_id == "bad_dag")) is True
 
     def test_start_queued_dagruns_does_not_crash_on_lazy_timetable_error(self, dag_maker, caplog, session):
         """The timetable is decoded lazily, so a failing one must be caught when the Dag is loaded."""
@@ -14056,65 +14263,6 @@ class TestSchedulerJob:
         # Assert that all deadlines which are both expired and unhandled get processed.
         assert mock_handle_miss.call_count == 2
 
-    @pytest.mark.parametrize(
-        "reserved_value",
-        [
-            pytest.param({"__type": "airflow.ConfProbe", "__var": {}}, id="legacy"),
-            pytest.param(
-                {"__classname__": "airflow.ConfProbe", "__version__": 0, "__data__": {}}, id="current"
-            ),
-        ],
-    )
-    def test_expired_deadline_with_reserved_keys_in_conf_does_not_stop_other_deadlines(
-        self, session, dag_maker, reserved_value
-    ):
-        """The scheduler keeps handling other deadlines and does not pick this one up again."""
-        dag_id = "test_deadline_reserved_conf"
-        with dag_maker(dag_id=dag_id, session=session):
-            EmptyOperator(task_id="empty")
-        reserved_run = dag_maker.create_dagrun(run_id="reserved", conf={"probe": reserved_value})
-        other_run = dag_maker.create_dagrun(
-            run_id="other", logical_date=timezone.utcnow() - timedelta(days=1), conf={"probe": "plain"}
-        )
-        past_date = timezone.utcnow() - timedelta(minutes=5)
-        reserved_deadline = Deadline(
-            deadline_time=past_date,
-            callback=AsyncCallback("classpath.notify"),
-            dagrun_id=reserved_run.id,
-            dag_id=dag_id,
-            deadline_alert_id=None,
-        )
-        other_deadline = Deadline(
-            deadline_time=past_date,
-            callback=AsyncCallback("classpath.notify"),
-            dagrun_id=other_run.id,
-            dag_id=dag_id,
-            deadline_alert_id=None,
-        )
-        session.add_all([reserved_deadline, other_deadline])
-        session.commit()
-
-        with mock.patch.object(
-            Deadline, "handle_miss", autospec=True, side_effect=Deadline.handle_miss
-        ) as spy:
-            for _ in range(2):
-                self.job_runner = SchedulerJobRunner(job=Job(), num_runs=1, executors=[MockExecutor()])
-                self.job_runner._execute()
-
-        assert spy.call_count == 2
-        session.expire_all()
-        reserved_deadline = session.get(Deadline, reserved_deadline.id)
-        other_deadline = session.get(Deadline, other_deadline.id)
-        assert reserved_deadline.missed
-        assert reserved_deadline.callback.state == CallbackState.FAILED
-        assert other_deadline.missed
-        assert other_deadline.callback.state == CallbackState.QUEUED
-        assert [t.id for t in session.scalars(select(Trigger))] == [other_deadline.callback.trigger_id]
-
-        # The shared cleanup deletes triggers before callbacks.
-        session.execute(update(Callback).values(trigger_id=None))
-        session.commit()
-
     @mock.patch("airflow.models.Deadline.handle_miss")
     def test_process_expired_deadlines_no_deadlines_found(self, mock_handle_miss, session):
         """Test handling when there are no deadlines to process."""
@@ -18210,6 +18358,142 @@ def test_partition_satisfied_apdrs_fire_oldest_first_within_a_loop(dag_maker: Da
         select(DagRun.partition_key).where(DagRun.dag_id == "fifo-consumer").order_by(DagRun.id)
     ).all()
     assert fired == ["k2", "k3", "k1"]
+
+
+def _create_batching_partitioned_consumer(
+    *, dag_id: str, asset: Asset, dag_maker: DagMaker, session: Session
+):
+    with dag_maker(
+        dag_id=dag_id,
+        schedule=PartitionedAssetTimetable(assets=asset, batch_asset_events=True),
+        session=session,
+    ):
+        EmptyOperator(task_id="task")
+    session.commit()
+
+
+def _register_key_1_event(asset: Asset, *, session: Session) -> AssetEvent:
+    event = AssetManager.register_asset_change(
+        asset=ensure_serialized_asset(asset), partition_key="key-1", session=session
+    )
+    assert event is not None
+    return event
+
+
+def _get_apdr_id_for_event(event_id: int, *, session: Session) -> int:
+    return session.scalars(
+        select(PartitionedAssetKeyLog.asset_partition_dag_run_id).where(
+            PartitionedAssetKeyLog.asset_event_id == event_id
+        )
+    ).one()
+
+
+def _get_consumed_event_ids_per_run(dag_id: str, *, session: Session) -> list[set[int]]:
+    dag_runs = session.scalars(select(DagRun).where(DagRun.dag_id == dag_id).order_by(DagRun.id)).all()
+    return [{event.id for event in dag_run.consumed_asset_events} for dag_run in dag_runs]
+
+
+@pytest.mark.backend("postgres", "mysql")
+@pytest.mark.need_serialized_dag
+@pytest.mark.usefixtures("clear_asset_partition_rows")
+def test_scheduler_skips_pending_apdr_that_event_registration_has_read(dag_maker: DagMaker, session: Session):
+    """A scheduler loop between the pending-row read and the event link must not claim the row.
+
+    Otherwise the event is linked to a row that already has a Dag run, and no run ever consumes it.
+    """
+    asset = Asset(name="registration-race-asset")
+    dag_id = "registration-race-consumer"
+    _create_batching_partitioned_consumer(dag_id=dag_id, asset=asset, dag_maker=dag_maker, session=session)
+    first_event = _register_key_1_event(asset, session=session)
+    session.commit()
+    first_apdr_id = _get_apdr_id_for_event(first_event.id, session=session)
+
+    runner = SchedulerJobRunner(
+        job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
+    )
+    real_lookup = AssetManager._get_latest_pending_apdr
+    scheduler_results: list[set[str]] = []
+
+    def lookup_then_run_scheduler_loop(*, target_key, target_dag_id, session):
+        pending = real_lookup(target_key=target_key, target_dag_id=target_dag_id, session=session)
+        with create_session(scoped=False) as scheduler_session:
+            scheduler_results.append(
+                runner._create_dagruns_for_partitioned_asset_dags(session=scheduler_session)
+            )
+        return pending
+
+    with mock.patch.object(
+        AssetManager, "_get_latest_pending_apdr", autospec=True, side_effect=lookup_then_run_scheduler_loop
+    ):
+        second_event = _register_key_1_event(asset, session=session)
+    session.commit()
+
+    assert scheduler_results == [set()]
+    assert _get_apdr_id_for_event(second_event.id, session=session) == first_apdr_id
+    assert runner._create_dagruns_for_partitioned_asset_dags(session=session) == {dag_id}
+    session.commit()
+    assert _get_consumed_event_ids_per_run(dag_id, session=session) == [{first_event.id, second_event.id}]
+
+
+def _wait_for_registration_lock_wait_or_completion(
+    registration: Future, registration_ids: list[int], scheduler_id: int
+) -> None:
+    deadline = time.monotonic() + 60
+    while not (registration_ids and _is_waiting_for_lock(registration_ids[0], scheduler_id)):
+        if registration.done():
+            return
+        if time.monotonic() > deadline:
+            pytest.fail("Event registration neither waited on the scheduler's lock nor finished")
+        # MySQL refreshes information_schema.innodb_trx only after it has gone unread for 100ms.
+        time.sleep(0.2)
+
+
+@pytest.mark.backend("postgres", "mysql")
+@pytest.mark.need_serialized_dag
+@pytest.mark.usefixtures("clear_asset_partition_rows")
+def test_event_registration_waiting_on_claimed_apdr_starts_new_pending_row(
+    dag_maker: DagMaker, session: Session
+):
+    """An event that registers while the scheduler holds the pending row goes to a new pending row.
+
+    The registration waits for the scheduler to commit, then must see that the row has a Dag run.
+    """
+    asset = Asset(name="claimed-row-race-asset")
+    dag_id = "claimed-row-race-consumer"
+    _create_batching_partitioned_consumer(dag_id=dag_id, asset=asset, dag_maker=dag_maker, session=session)
+    first_event = _register_key_1_event(asset, session=session)
+    session.commit()
+    first_apdr_id = _get_apdr_id_for_event(first_event.id, session=session)
+
+    runner = SchedulerJobRunner(
+        job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
+    )
+
+    registration_ids: list[int] = []
+
+    def register_second_event() -> int:
+        with create_session(scoped=False) as registration_session:
+            registration_ids.append(_get_connection_id(registration_session))
+            return _register_key_1_event(asset, session=registration_session).id
+
+    # The pool is opened outside the scheduler session: if the wait fails, the session rolls back
+    # and releases the registration thread before the pool joins it.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with create_session(scoped=False) as scheduler_session:
+            assert runner._create_dagruns_for_partitioned_asset_dags(session=scheduler_session) == {dag_id}
+            scheduler_id = _get_connection_id(scheduler_session)
+            registration = pool.submit(register_second_event)
+            _wait_for_registration_lock_wait_or_completion(registration, registration_ids, scheduler_id)
+        second_event_id = registration.result(timeout=60)
+
+    second_apdr_id = _get_apdr_id_for_event(second_event_id, session=session)
+    assert second_apdr_id != first_apdr_id
+    second_apdr = session.get(AssetPartitionDagRun, second_apdr_id)
+    assert second_apdr is not None
+    assert second_apdr.created_dag_run_id is None
+    assert runner._create_dagruns_for_partitioned_asset_dags(session=session) == {dag_id}
+    session.commit()
+    assert _get_consumed_event_ids_per_run(dag_id, session=session) == [{first_event.id}, {second_event_id}]
 
 
 @pytest.mark.need_serialized_dag

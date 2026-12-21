@@ -16,11 +16,21 @@
 # under the License.
 from __future__ import annotations
 
+import dataclasses
 from unittest.mock import MagicMock, patch
 
 import pytest
+from llama_index.core import MockEmbedding
+from llama_index.core.vector_stores.types import FilterOperator
 
-from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
+from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
+from airflow.providers.common.ai.operators.llamaindex_retrieval import (
+    LlamaIndexRetrievalOperator,
+    _filter_mismatch,
+)
+from airflow.providers.common.compat.sdk import AirflowFailException
+
+from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
 
 
 @pytest.fixture
@@ -230,3 +240,281 @@ class TestRetrievalOperatorCloudURI:
             persist_dir="s3://bucket/idx/",
             fs=target.fs,
         )
+
+
+class _WordCountEmbedding(MockEmbedding):
+    """Embed a text as how often it uses each of a few words, so a question finds its chunk."""
+
+    def _vector(self, text: str) -> list[float]:
+        words = text.lower().split()
+        return [sum(word.startswith(key) for word in words) + 0.01 for key in ("revenue", "risk", "cloud")]
+
+    def _get_text_embedding(self, text: str) -> list[float]:
+        return self._vector(text)
+
+    def _get_query_embedding(self, query: str) -> list[float]:
+        return self._vector(query)
+
+    async def _aget_query_embedding(self, query: str) -> list[float]:
+        return self._vector(query)
+
+
+class TestRetrievalOperatorVectorStore:
+    def test_finds_what_the_embedding_operator_added_to_the_store(self):
+        store = MemoryVectorStore()
+        LlamaIndexEmbeddingOperator(
+            task_id="embed",
+            documents=[
+                {
+                    "text": "Revenue grew in every segment.",
+                    "metadata": {"document_id": "aapl", "page_number": 4},
+                },
+                {
+                    "text": "Risk factors include supply.",
+                    "metadata": {"document_id": "aapl", "page_number": 9},
+                },
+                {"text": "Cloud revenue doubled.", "metadata": {"document_id": "msft", "page_number": 2}},
+            ],
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            vector_store=lambda: store,
+        ).execute(context={})
+
+        result = LlamaIndexRetrievalOperator(
+            task_id="retrieve",
+            query="What are the risk factors?",
+            vector_store=lambda: store,
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            top_k=1,
+        ).execute(context={})
+
+        [chunk] = result["chunks"]
+        assert chunk["text"] == "Risk factors include supply."
+        assert chunk["metadata"] == {"document_id": "aapl", "page_number": 9}
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({}, id="neither"),
+            pytest.param({"index_persist_dir": "/tmp/index", "vector_store": MemoryVectorStore}, id="both"),
+        ],
+    )
+    def test_an_index_persist_dir_or_a_vector_store_is_required(self, kwargs):
+        with pytest.raises(ValueError, match="Pass either index_persist_dir or vector_store"):
+            LlamaIndexRetrievalOperator(task_id="test", query="q", **kwargs)
+
+    def test_a_store_instead_of_a_function_is_refused(self):
+        with pytest.raises(TypeError, match="must be a function"):
+            LlamaIndexRetrievalOperator(task_id="test", query="q", vector_store=MemoryVectorStore())
+
+    def test_a_function_that_returns_no_store_fails_without_retrying(self):
+        op = LlamaIndexRetrievalOperator(
+            task_id="test", query="q", vector_store=lambda: None, embed_model=_WordCountEmbedding(embed_dim=3)
+        )
+
+        with pytest.raises(AirflowFailException, match="must return a LlamaIndex vector store"):
+            op.execute(context={})
+
+
+_FILINGS = [
+    {
+        "text": "Revenue grew in every segment.",
+        "metadata": {"document_id": "aapl-2024", "ticker": "AAPL", "fiscal_year": 2024},
+    },
+    {
+        "text": "Revenue fell in services.",
+        "metadata": {"document_id": "aapl-2025", "ticker": "AAPL", "fiscal_year": 2025},
+    },
+    {
+        "text": "Revenue doubled in cloud.",
+        "metadata": {"document_id": "msft-2025", "ticker": "MSFT", "fiscal_year": 2025},
+    },
+    {
+        "text": "Revenue rose in rides.",
+        "metadata": {"document_id": "uber-2023", "ticker": "UBER", "fiscal_year": 2023},
+    },
+]
+
+
+class _FilterIgnoringStore(MemoryVectorStore):
+    """A store that ignores metadata filters and searches every chunk."""
+
+    def query(self, query, **kwargs):
+        return super().query(dataclasses.replace(query, filters=None), **kwargs)
+
+
+def _retrieve(filters, **kwargs):
+    """Search the filings for revenue, keeping every match, and return the matching document IDs."""
+    result = LlamaIndexRetrievalOperator(
+        task_id="retrieve",
+        query="How did revenue change?",
+        embed_model=_WordCountEmbedding(embed_dim=3),
+        top_k=10,
+        filters=filters,
+        **kwargs,
+    ).execute(context={})
+    return sorted(chunk["metadata"]["document_id"] for chunk in result["chunks"])
+
+
+class TestRetrievalOperatorFilters:
+    @pytest.fixture
+    def store(self):
+        store = MemoryVectorStore()
+        LlamaIndexEmbeddingOperator(
+            task_id="embed",
+            documents=_FILINGS,
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            vector_store=lambda: store,
+        ).execute(context={})
+        return store
+
+    @pytest.mark.parametrize(
+        ("filters", "expected"),
+        [
+            pytest.param({"ticker": "AAPL"}, ["aapl-2024", "aapl-2025"], id="one-value"),
+            pytest.param({"fiscal_year": [2024, 2025]}, ["aapl-2024", "aapl-2025", "msft-2025"], id="list"),
+            pytest.param({"ticker": "AAPL", "fiscal_year": 2025}, ["aapl-2025"], id="every-key"),
+            pytest.param({"ticker": ("MSFT", "UBER")}, ["msft-2025", "uber-2023"], id="tuple"),
+            pytest.param({"document_id": "uber-2023"}, ["uber-2023"], id="document-id"),
+            pytest.param({}, ["aapl-2024", "aapl-2025", "msft-2025", "uber-2023"], id="empty"),
+        ],
+    )
+    def test_filters_limit_the_search_in_a_vector_store(self, store, filters, expected):
+        assert _retrieve(filters, vector_store=lambda: store) == expected
+
+    def test_a_string_is_compared_as_text_and_a_number_as_a_number(self):
+        # PGVectorStore compares an EQ value as a number whenever it reads as one, so a ticker
+        # such as "7203" (Toyota in Tokyo) would fail on a table that also holds "AAPL". It
+        # compares an IN list as text.
+        op = LlamaIndexRetrievalOperator(
+            task_id="retrieve",
+            query="How did revenue change?",
+            vector_store=MemoryVectorStore,
+            filters={"ticker": "7203", "fiscal_year": 2025},
+        )
+
+        conditions = {f.key: (f.operator, f.value) for f in op._build_metadata_filters().filters}
+
+        assert conditions == {
+            "ticker": (FilterOperator.IN, ["7203"]),
+            "fiscal_year": (FilterOperator.EQ, 2025),
+        }
+
+    def test_filters_work_on_a_persisted_index(self, tmp_path):
+        LlamaIndexEmbeddingOperator(
+            task_id="embed",
+            documents=_FILINGS,
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            persist_dir=str(tmp_path / "idx"),
+        ).execute(context={})
+
+        index_persist_dir = str(tmp_path / "idx")
+        assert _retrieve({"ticker": "AAPL", "fiscal_year": [2025]}, index_persist_dir=index_persist_dir) == [
+            "aapl-2025"
+        ]
+        assert _retrieve({"document_id": "msft-2025"}, index_persist_dir=index_persist_dir) == ["msft-2025"]
+
+    def test_a_persisted_index_takes_any_field_name_and_string(self, tmp_path):
+        # LlamaIndex's file store compares filters in Python and writes no query text.
+        mcdonalds = {
+            "text": "Revenue rose in restaurants.",
+            "metadata": {"document_id": "mcd-2025", "company": "McDonald's", "fiscal-year": 2025},
+        }
+        LlamaIndexEmbeddingOperator(
+            task_id="embed",
+            documents=[*_FILINGS, mcdonalds],
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            persist_dir=str(tmp_path / "idx"),
+        ).execute(context={})
+
+        index_persist_dir = str(tmp_path / "idx")
+        assert _retrieve({"company": "McDonald's"}, index_persist_dir=index_persist_dir) == ["mcd-2025"]
+        assert _retrieve({"fiscal-year": 2025}, index_persist_dir=index_persist_dir) == ["mcd-2025"]
+
+    def test_a_store_that_ignores_filters_fails_without_retrying(self):
+        # Its chunks would include another company's filings.
+        store = _FilterIgnoringStore()
+        LlamaIndexEmbeddingOperator(
+            task_id="embed",
+            documents=_FILINGS,
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            vector_store=lambda: store,
+        ).execute(context={})
+
+        with pytest.raises(
+            AirflowFailException,
+            match=r"_FilterIgnoringStore returned a chunk with ticker='(MSFT|UBER)', "
+            r"which the filters \{'ticker': 'AAPL'\} exclude",
+        ):
+            _retrieve({"ticker": "AAPL"}, vector_store=lambda: store)
+
+    @pytest.mark.parametrize(
+        ("metadata", "filters", "mismatch"),
+        [
+            # PGVectorStore compares a single number as a number, even with a string stored.
+            pytest.param({"fiscal_year": "2025"}, {"fiscal_year": 2025}, None, id="number-held-as-text"),
+            # It compares a string, or a list, as text.
+            pytest.param({"ticker": 7203}, {"ticker": "7203"}, None, id="text-held-as-number"),
+            pytest.param({"fiscal_year": 2024}, {"fiscal_year": [2024, 2025]}, None, id="in-list"),
+            pytest.param({"ticker": "MSFT"}, {"ticker": ["AAPL"]}, "ticker='MSFT'", id="other-value"),
+            pytest.param({"ticker": "AAPL"}, {"fiscal_year": 2025}, "no fiscal_year", id="missing-field"),
+        ],
+    )
+    def test_a_chunk_is_checked_against_the_filters_as_a_store_compares(self, metadata, filters, mismatch):
+        assert _filter_mismatch(metadata, filters) == mismatch
+
+    def test_no_match_returns_no_chunks_and_logs_a_warning(self, store, caplog):
+        assert _retrieve({"ticker": "NVDA"}, vector_store=lambda: store) == []
+        assert caplog.messages == [
+            "Retrieved 0 chunks for query: How did revenue change?",
+            "No chunk matches the filters {'ticker': 'NVDA'}. Check the field names, and that each value has "
+            "the type the metadata holds.",
+        ]
+
+    def test_filters_are_templated(self):
+        op = LlamaIndexRetrievalOperator(
+            task_id="retrieve",
+            query="q",
+            vector_store=MemoryVectorStore,
+            filters={"ticker": "{{ params.ticker }}"},
+        )
+        op.render_template_fields(context={"params": {"ticker": "AAPL"}})
+
+        assert op.filters == {"ticker": "AAPL"}
+
+    @pytest.mark.parametrize(
+        ("filters", "message"),
+        [
+            pytest.param("ticker=AAPL", "filters must be a dict", id="not-a-dict"),
+            pytest.param({"ticker' OR '1'='1": "AAPL"}, "must be a field name", id="quote-in-key"),
+            pytest.param({"fiscal year": 2025}, "must be a field name", id="space-in-key"),
+            pytest.param({"ticker": "AAPL' OR '1'='1"}, "a single quote or a backslash", id="quote-in-value"),
+            pytest.param({"ticker": "AAPL\\"}, "a single quote or a backslash", id="backslash-in-value"),
+            pytest.param({"ticker": ["AAPL", "MSFT'"]}, "a single quote or a backslash", id="quote-in-list"),
+            pytest.param({"ticker": "AAPL :x"}, "a colon that starts a word", id="colon-in-value"),
+            pytest.param({"ticker": []}, "an empty list", id="empty-list"),
+            pytest.param({"fiscal_year": float("nan")}, "takes a finite number", id="nan"),
+            pytest.param({"fiscal_year": [float("inf")]}, "takes a finite number", id="inf-in-list"),
+            pytest.param({"ticker": None}, "takes strings and numbers, got NoneType", id="none"),
+            pytest.param({"audited": True}, "takes strings and numbers, got bool", id="bool"),
+            pytest.param({"ticker": {"eq": "AAPL"}}, "takes strings and numbers, got dict", id="dict"),
+            pytest.param({"fiscal_year": [2025, "2024"]}, "mixes types", id="mixed-list"),
+        ],
+    )
+    def test_a_filter_a_store_could_misread_fails_before_the_store_is_opened(self, filters, message):
+        opened = []
+
+        def vector_store():
+            opened.append(True)
+            return MemoryVectorStore()
+
+        op = LlamaIndexRetrievalOperator(
+            task_id="retrieve",
+            query="q",
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            vector_store=vector_store,
+            filters=filters,
+        )
+
+        with pytest.raises(AirflowFailException, match=message):
+            op.execute(context={})
+        assert opened == []
