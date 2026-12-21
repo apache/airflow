@@ -1956,8 +1956,8 @@ class AirflowProcessorTest {
       )
     assertThat(compilation).failed()
     assertThat(compilation).hadErrorContaining(
-      "@Airflow.TaskGroup class 'Staging' must be nested in an @Airflow.Dag class or in another " +
-        "@Airflow.TaskGroup class",
+      "@Airflow.TaskGroup class 'Staging' must be nested in an @Airflow.Dag class or in an " +
+        "@Airflow.TaskGroup or @Airflow.Loop class",
     )
   }
 

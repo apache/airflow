@@ -23,7 +23,9 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.util.List;
 import org.apache.airflow.e2e.nativedag.AnnotationDag;
+import org.apache.airflow.e2e.nativedag.CappedLoopDag;
 import org.apache.airflow.e2e.nativedag.DynamicDags;
+import org.apache.airflow.e2e.nativedag.LoopDag;
 import org.apache.airflow.e2e.nativedag.ParamsAnnotationDag;
 import org.apache.airflow.e2e.nativedag.ParamsInterfaceDag;
 import org.apache.airflow.e2e.nativedag.TargetDag;
@@ -147,6 +149,8 @@ public class NativeBundleBuilder {
             .register(buildDag())
             .register(AnnotationDag.class)
             .register(TargetDag.build())
+            .register(LoopDag.class)
+            .register(CappedLoopDag.build())
             .register(ParamsAnnotationDag.class)
             .register(ParamsInterfaceDag.build());
     DynamicDags.load().forEach(bundle::register);

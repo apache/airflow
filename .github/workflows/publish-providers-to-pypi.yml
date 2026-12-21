@@ -119,11 +119,12 @@ jobs:
           [[ "${STARTER_RUN_ID}" =~ ^[0-9]+$ ]] || fail "starter_run_id '${STARTER_RUN_ID}' is not a run id"
           [[ "${TAG_COMMIT}" == "${DISPATCH_SHA}" ]] || fail "tag_commit is not the dispatched commit"
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${STARTER_RUN_ID}" \
-            --jq '[.path, .head_branch, .event, .display_name, .triggering_actor.login, .status,
-                   (.conclusion // "")] | @tsv' \
-            > "${RUNNER_TEMP}/starter.tsv"
-          # Tab is IFS whitespace, so read merges empty fields: only the last one, conclusion, may be empty.
-          IFS=$'\t' read -r path branch event name actor status conclusion < "${RUNNER_TEMP}/starter.tsv"
+            --jq '[.path, .head_branch, .event, .display_title, .triggering_actor.login, .status,
+                   (.conclusion // "")] | map(. // "" | tostring) | join("\u001f")' \
+            > "${RUNNER_TEMP}/starter.fields"
+          # Unit separator, not tab: read merges empty fields around IFS whitespace, which would shift
+          # every later field when one is empty.
+          IFS=$'\x1f' read -r path branch event name actor status conclusion < "${RUNNER_TEMP}/starter.fields"
           [[ "${path%%@*}" == "${starter}" ]] || fail "Run ${STARTER_RUN_ID} is of ${path}"
           [[ "${branch}" == "main" && "${event}" == "workflow_dispatch" ]] ||
             fail "Run ${STARTER_RUN_ID} was a ${event} on ${branch}, not a dispatch on main"
