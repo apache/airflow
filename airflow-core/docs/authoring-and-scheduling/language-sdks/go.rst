@@ -240,8 +240,8 @@ Setup and teardown
 
 ``dag.Setup`` and ``dag.Teardown`` take what ``dag.Task`` takes, and a task group has both too. They are Python's
 ``@setup`` and ``@teardown``, and the tasks run like any other. A teardown runs once its upstream tasks are done and
-its setups succeeded, and it is paired with the setups upstream of it. An edge that already exists draws the pairing,
-such as ``Inputs`` or ``After``, so there is no call for it:
+at least one of its setups succeeded, and it is paired with the setups upstream of it. An edge that already exists
+draws the pairing, such as ``Inputs`` or ``After``, so there is no call for it:
 
 .. code-block:: go
 

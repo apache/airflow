@@ -264,7 +264,7 @@ func (d *DagRef) Setup(fn any, opts ...TaskOption) *TaskRef {
 // Teardown adds a teardown task to the Dag and returns it, as Python's @teardown does. It takes
 // what [DagRef.Task] takes, and panics for the same reasons. The task is serialized with
 // is_teardown set and the trigger rule all_done_setup_success, so that it runs once its upstream
-// tasks are done and the setups among them succeeded.
+// tasks are done and at least one of the setups among them succeeded.
 //
 // A teardown is paired with the setups upstream of it: one that takes the result of a setup
 // through [Inputs], or runs [TaskRef.After] it. There is no separate call for the pairing.

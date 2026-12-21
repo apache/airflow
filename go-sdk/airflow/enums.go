@@ -173,8 +173,8 @@ func checkTaskSpec(spec TaskSpec) error {
 }
 
 // checkTaskRole rejects a TaskSpec that Python rejects for the role of the task. Python's
-// on_failure_fail_dagrun setter raises unless the task is a teardown, and its trigger_rule setter
-// raises for a teardown, whose rule is not configurable.
+// on_failure_fail_dagrun setter raises unless the task is a teardown, and its @teardown decorator
+// raises when it is given a trigger rule, since a teardown's rule is not configurable.
 func checkTaskRole(role taskRole, spec TaskSpec) error {
 	if spec.OnFailureFailDagrun && role != roleTeardown {
 		return errors.New(
