@@ -400,6 +400,35 @@ class TestS3RemoteLogIO:
         body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
         assert body == b"previous\n"
 
+    def test_write_appends_when_existing_log_read_succeeds_after_retries(self):
+        """A transient read failure is retried with backoff, so the append still goes ahead."""
+        self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"previous\n")
+        error = ClientError({"Error": {"Code": "503", "Message": "Slow Down"}}, "GetObject")
+
+        with mock.patch("airflow.providers.amazon.aws.log.s3_task_handler.time", autospec=True) as mock_time:
+            with mock.patch.object(
+                S3Hook, "read_key", autospec=True, side_effect=[error, error, "previous\n"]
+            ) as read_key:
+                assert self.subject.write("text", self.remote_log_location) is True
+
+        assert read_key.call_count == 3
+        assert mock_time.sleep.call_args_list == [mock.call(1), mock.call(2)]
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == b"previous\ntext"
+
+    def test_write_refuses_to_overwrite_when_existing_log_read_keeps_failing(self):
+        """Once the read retries are exhausted, the refusal is unchanged: nothing is written."""
+        self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"previous\n")
+        error = ClientError({"Error": {"Code": "503", "Message": "Slow Down"}}, "GetObject")
+
+        with mock.patch("airflow.providers.amazon.aws.log.s3_task_handler.time", autospec=True):
+            with mock.patch.object(S3Hook, "read_key", autospec=True, side_effect=error) as read_key:
+                assert self.subject.write("text", self.remote_log_location) is False
+
+        assert read_key.call_count == 3
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == b"previous\n"
+
     def test_upload_keeps_remote_and_local_log_when_existing_log_cannot_be_read(self):
         """A transient read failure leaves both copies intact, and the next upload appends everything."""
         self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"previous\n")

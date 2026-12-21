@@ -23,6 +23,7 @@ import logging
 import os
 import pathlib
 import shutil
+import time
 from functools import cached_property
 from typing import TYPE_CHECKING
 
@@ -50,6 +51,11 @@ if TYPE_CHECKING:
 # same way local log reads are. Not imported from core to avoid coupling the provider to a private
 # constant that older Airflow versions may not expose.
 CHUNK_SIZE = 1024 * 1024 * 5  # 5MB
+
+# Attempts to read the stored log before ``S3RemoteLogIO.write`` refuses to append. The read
+# gets a bounded retry with backoff because a failure is often transient (e.g. S3 throttling)
+# and there is no later retry: upload only runs when the task ends.
+EXISTING_LOG_READ_ATTEMPTS = 3
 
 
 @attrs.define
@@ -151,6 +157,24 @@ class S3RemoteLogIO(LoggingMixin):  # noqa: D101
                 return msg
         return ""
 
+    def _read_existing_log(self, remote_log_location: str) -> str:
+        """
+        Read the stored log at ``remote_log_location`` with a bounded retry and backoff.
+
+        A failed read is often transient (e.g. S3 throttling), and this is the only chance
+        to append: once :meth:`write` gives up, the local log is not uploaded again.
+        Re-raises the last error once every attempt has failed.
+        """
+        attempt = 0
+        while True:
+            try:
+                return self.hook.read_key(remote_log_location)
+            except Exception:
+                attempt += 1
+                if attempt >= EXISTING_LOG_READ_ATTEMPTS:
+                    raise
+                time.sleep(2 ** (attempt - 1))
+
     def write(
         self,
         log: str,
@@ -164,11 +188,12 @@ class S3RemoteLogIO(LoggingMixin):  # noqa: D101
         :param log: the contents to write to the remote_log_location
         :param remote_log_location: the log's location in remote storage
         :param append: if False, any existing log file is overwritten. If True,
-            the new log is appended to any existing logs; if the existing log cannot be
-            read, nothing is written and ``False`` is returned. The local log is then
-            left untouched, but it is not retried later: upload only runs when the task
-            ends, so on an ephemeral worker the un-uploaded log is lost with the worker
-            rather than risk destroying the stored log history.
+            the new log is appended to any existing logs. Reading the existing log is
+            retried a few times with backoff, since a failure is often transient; if it
+            still cannot be read, nothing is written and ``False`` is returned. The local
+            log is then left untouched, but it is not retried after that: upload only runs
+            when the task ends, so on an ephemeral worker the un-uploaded log is lost with
+            the worker rather than risk destroying the stored log history.
         :param max_retry: Maximum number of times to retry on upload failure
         :return: whether the log is successfully written to remote location or not.
         """
@@ -177,14 +202,16 @@ class S3RemoteLogIO(LoggingMixin):  # noqa: D101
                 # Not s3_read(): it returns "" on error, which is indistinguishable from an
                 # empty stored log, and uploading then would replace the stored history.
                 try:
-                    old_log = self.hook.read_key(remote_log_location)
+                    old_log = self._read_existing_log(remote_log_location)
                 except Exception as e:
                     self.log.warning(
-                        "Refusing to overwrite remote log %s: could not read existing content (%s). "
-                        "The local log is left untouched, but upload only runs when the task ends, "
-                        "so on an ephemeral worker (e.g. a Kubernetes pod) it is lost with the "
-                        "worker; the stored log history is preserved.",
+                        "Refusing to overwrite remote log %s: could not read existing content "
+                        "after %s attempts (%s). The local log is left untouched, but upload "
+                        "only runs when the task ends, so on an ephemeral worker (e.g. a "
+                        "Kubernetes pod) it is lost with the worker; the stored log history "
+                        "is preserved.",
                         remote_log_location,
+                        EXISTING_LOG_READ_ATTEMPTS,
                         e,
                         exc_info=True,
                     )
