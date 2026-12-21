@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import math
 import os
 import time
 from collections.abc import Callable, Iterator
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
     from airflow.providers.apache.hbase.client import HBaseThrift2Client
     from airflow.providers.apache.hbase.thrift2_pool import Thrift2ConnectionPool
 
-BATCH_DELAY = float(os.getenv("HBASE_BATCH_DELAY", "0.1"))
+DEFAULT_BATCH_DELAY = 0.1
 MAX_CHUNK_BYTES = int(os.getenv("HBASE_MAX_CHUNK_BYTES", str(64 * 1024 * 1024)))
 
 
@@ -158,7 +159,9 @@ class Thrift2Strategy:
         rows: list[dict[str, Any]],
         batch_size: int = 200,
         max_workers: int | None = None,
+        batch_delay: float = DEFAULT_BATCH_DELAY,
     ) -> None:
+        self._validate_batch_delay(batch_delay)
         if self.pool is None:
             if max_workers and max_workers > 1:
                 self.log.warning(
@@ -201,7 +204,8 @@ class Thrift2Strategy:
                         client.put_multiple(table_name, puts)
                     else:
                         self.log.warning("No puts prepared, check row format")
-                time.sleep(BATCH_DELAY)
+                if batch_delay:
+                    time.sleep(batch_delay)
             except Exception as e:
                 self.log.error("Chunk processing failed: %s", e)
                 raise
@@ -223,10 +227,23 @@ class Thrift2Strategy:
             results = client.scan(table_name, row_start, row_stop, columns, limit)
             return [self._convert_scan_result(r) for r in results]
 
+    @staticmethod
+    def _validate_batch_delay(batch_delay: float) -> None:
+        if isinstance(batch_delay, bool) or not isinstance(batch_delay, (int, float)):
+            raise ValueError("batch_delay must be a non-negative finite number")
+        if not math.isfinite(batch_delay) or batch_delay < 0:
+            raise ValueError("batch_delay must be a non-negative finite number")
+
     def batch_delete_rows(
-        self, table_name: str, row_keys: list[str], batch_size: int = 200, max_workers: int = 4
+        self,
+        table_name: str,
+        row_keys: list[str],
+        batch_size: int = 200,
+        max_workers: int = 4,
+        batch_delay: float = DEFAULT_BATCH_DELAY,
     ) -> None:
         """Delete rows in chunks, using parallel workers when a pool is available"""
+        self._validate_batch_delay(batch_delay)
         if self.pool is not None and self.pool.size < max_workers:
             self.log.warning(
                 "Pool size (%d) < max_workers (%d). Consider increasing pool size.",
@@ -240,7 +257,8 @@ class Thrift2Strategy:
             try:
                 with self._connection() as client:
                     client.delete_multiple(table_name, [(row_key, None) for row_key in chunk])
-                time.sleep(BATCH_DELAY)
+                if batch_delay:
+                    time.sleep(batch_delay)
             except Exception as e:
                 self.log.error("Chunk deletion failed: %s", e)
                 raise

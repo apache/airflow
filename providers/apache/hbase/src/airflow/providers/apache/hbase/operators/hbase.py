@@ -25,6 +25,7 @@ from typing import Any
 
 from airflow.providers.apache.hbase.hooks.hbase import HBaseThriftHook
 from airflow.providers.apache.hbase.hooks.hbase_cli import HBaseCLIHook
+from airflow.providers.apache.hbase.hooks.hbase_strategy import DEFAULT_BATCH_DELAY
 from airflow.providers.apache.hbase.utils.data_conversion import (
     convert_batch_results_to_serializable,
     convert_scan_results_to_serializable,
@@ -232,6 +233,7 @@ class HBaseBatchPutOperator(BaseOperator):
     :param rows: List of dictionaries with 'row_key' and data columns.
     :param batch_size: Number of rows per batch chunk (default: 200).
     :param max_workers: Number of parallel workers (default: 4).
+    :param batch_delay: Pause in seconds after each chunk (default: 0.1; 0 disables the pause).
     :param hbase_conn_id: The connection ID to use for HBase connection.
     """
 
@@ -244,6 +246,7 @@ class HBaseBatchPutOperator(BaseOperator):
         batch_size: int = 200,
         max_workers: int = 4,
         hbase_conn_id: str = HBaseThriftHook.default_conn_name,
+        batch_delay: float = DEFAULT_BATCH_DELAY,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -251,6 +254,7 @@ class HBaseBatchPutOperator(BaseOperator):
         self.rows = rows
         self.batch_size = batch_size
         self.max_workers = max_workers
+        self.batch_delay = batch_delay
         self.hbase_conn_id = hbase_conn_id
 
     def execute(self, context: Context | None = None) -> None:
@@ -258,7 +262,7 @@ class HBaseBatchPutOperator(BaseOperator):
         if not self.table_name:
             raise ValueError("table_name cannot be empty")
         hook = HBaseThriftHook(hbase_conn_id=self.hbase_conn_id)
-        hook.batch_put_rows(self.table_name, self.rows, self.batch_size, self.max_workers)
+        hook.batch_put_rows(self.table_name, self.rows, self.batch_size, self.max_workers, self.batch_delay)
 
 
 class HBaseBatchGetOperator(BaseOperator):

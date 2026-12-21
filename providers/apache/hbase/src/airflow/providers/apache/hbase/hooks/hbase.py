@@ -24,7 +24,7 @@ import os
 from typing import Any
 
 from airflow.providers.apache.hbase.client import HBaseThrift2Client
-from airflow.providers.apache.hbase.hooks.hbase_strategy import Thrift2Strategy
+from airflow.providers.apache.hbase.hooks.hbase_strategy import DEFAULT_BATCH_DELAY, Thrift2Strategy
 from airflow.providers.apache.hbase.thrift2_pool import get_or_create_thrift2_pool
 from airflow.providers.common.compat.sdk import BaseHook
 
@@ -193,9 +193,10 @@ class HBaseThriftHook(BaseHook):
         rows: list[dict[str, Any]],
         batch_size: int = 200,
         max_workers: int = 4,
+        batch_delay: float = DEFAULT_BATCH_DELAY,
     ) -> None:
-        """Insert multiple rows in batch."""
-        self._get_strategy().batch_put_rows(table_name, rows, batch_size, max_workers)
+        """Insert multiple rows in batch; batch_delay is the pause per chunk in seconds."""
+        self._get_strategy().batch_put_rows(table_name, rows, batch_size, max_workers, batch_delay)
         self.log.info(
             "Batch put %d rows into table %s (batch_size=%d, workers=%d)",
             len(rows),
@@ -204,9 +205,15 @@ class HBaseThriftHook(BaseHook):
             max_workers,
         )
 
-    def batch_delete_rows(self, table_name: str, row_keys: list[str], batch_size: int = 200) -> None:
-        """Delete multiple rows in batch."""
-        self._get_strategy().batch_delete_rows(table_name, row_keys, batch_size)
+    def batch_delete_rows(
+        self,
+        table_name: str,
+        row_keys: list[str],
+        batch_size: int = 200,
+        batch_delay: float = DEFAULT_BATCH_DELAY,
+    ) -> None:
+        """Delete multiple rows in batch; batch_delay is the pause per chunk in seconds."""
+        self._get_strategy().batch_delete_rows(table_name, row_keys, batch_size, batch_delay=batch_delay)
         self.log.info(
             "Batch deleted %d rows from table %s (batch_size=%d)", len(row_keys), table_name, batch_size
         )

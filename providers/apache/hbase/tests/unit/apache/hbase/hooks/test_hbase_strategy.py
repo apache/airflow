@@ -119,19 +119,19 @@ class TestThrift2StrategyBatchPutRows:
         strategy = Thrift2Strategy(client=mock_client, logger=logging.getLogger("test"))
         return strategy, mock_client
 
-    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
     def test_dict_format(self):
         strategy, mock_client = self._make_strategy()
         strategy.batch_put_rows("t", [{"row_key": "k1", "cf:col": "v1"}])
         mock_client.put_multiple.assert_called_once_with("t", [("k1", {"cf:col": "v1"})])
 
-    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
     def test_tuple_format(self):
         strategy, mock_client = self._make_strategy()
         strategy.batch_put_rows("t", [("k1", {"cf:col": "v1"})])
         mock_client.put_multiple.assert_called_once_with("t", [("k1", {"cf:col": "v1"})])
 
-    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
     def test_unknown_format_skipped(self):
         strategy, mock_client = self._make_strategy()
         strategy.batch_put_rows("t", ["bad_row"])
@@ -155,7 +155,7 @@ class TestPooledThrift2StrategyBatching:
         strategy = Thrift2Strategy(pool=mock_pool, logger=logging.getLogger("test"))
         return strategy, mock_client
 
-    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
     def test_batch_put_rows_respects_batch_size(self):
         """batch_put_rows must chunk by batch_size"""
 
@@ -170,7 +170,7 @@ class TestPooledThrift2StrategyBatching:
             _, puts = call[0]  # (table_name, puts)
             assert len(puts) <= 200
 
-    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
     def test_batch_put_rows_tuple_format(self):
         """Thrift2Strategy must accept tuple (row_key, data) format"""
 
@@ -181,7 +181,7 @@ class TestPooledThrift2StrategyBatching:
             "test_table", [("k1", {"cf:col": "v1"}), ("k2", {"cf:col": "v2"})]
         )
 
-    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
     def test_batch_put_rows_mixed_formats(self):
         """Thrift2Strategy must handle mix of tuple and dict rows"""
 
@@ -192,7 +192,7 @@ class TestPooledThrift2StrategyBatching:
             "test_table", [("k1", {"cf:col": "v1"}), ("k2", {"cf:col": "v2"})]
         )
 
-    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
     def test_batch_put_rows_unknown_format_skipped(self):
         """Thrift2Strategy must skip unknown row formats without crashing"""
 
@@ -201,7 +201,7 @@ class TestPooledThrift2StrategyBatching:
         strategy.batch_put_rows("test_table", rows, batch_size=200, max_workers=1)
         mock_client.put_multiple.assert_called_once_with("test_table", [("k1", {"cf:col": "v1"})])
 
-    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
     def test_batch_delete_rows_respects_batch_size(self):
         """batch_delete_rows must chunk by batch_size"""
 
@@ -218,7 +218,59 @@ class TestPooledThrift2StrategyBatching:
 
 
 @pytest.mark.parametrize("operation", ["put", "delete"])
-@patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+@pytest.mark.parametrize("pooled", [False, True])
+@pytest.mark.parametrize(
+    ("delay", "expected_delay"),
+    [(None, 0.1), (0.25, 0.25), (0, 0)],
+    ids=["default", "custom", "disabled"],
+)
+def test_batch_delay(operation, pooled, delay, expected_delay):
+    client = create_autospec(HBaseThrift2Client, instance=True)
+    if pooled:
+        pool = create_autospec(Thrift2ConnectionPool, instance=True)
+        pool.size = 1
+
+        @contextmanager
+        def connection():
+            yield client
+
+        pool.connection.side_effect = connection
+        strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
+    else:
+        strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
+
+    kwargs = {"batch_delay": delay} if delay is not None else {}
+    with patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", autospec=True) as sleep:
+        if operation == "put":
+            strategy.batch_put_rows("table", [{"row_key": "a"}, {"row_key": "b"}], 1, 1, **kwargs)
+            assert client.put_multiple.call_count == 2
+        else:
+            strategy.batch_delete_rows("table", ["a", "b"], 1, 1, **kwargs)
+            assert client.delete_multiple.call_count == 2
+
+    if expected_delay:
+        assert sleep.call_count == 2
+        sleep.assert_called_with(expected_delay)
+    else:
+        sleep.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["put", "delete"])
+@pytest.mark.parametrize("delay", [-1, float("nan"), float("inf"), True, "0.1"])
+def test_batch_delay_rejects_invalid_values(operation, delay):
+    client = create_autospec(HBaseThrift2Client, instance=True)
+    strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
+    with pytest.raises(ValueError, match="batch_delay"):
+        if operation == "put":
+            strategy.batch_put_rows("table", [{"row_key": "a"}], batch_delay=delay)
+        else:
+            strategy.batch_delete_rows("table", ["a"], batch_delay=delay)
+    client.put_multiple.assert_not_called()
+    client.delete_multiple.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["put", "delete"])
+@patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
 def test_batch_with_single_client_is_sequential(operation):
     client = create_autospec(HBaseThrift2Client, instance=True)
     strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
@@ -236,7 +288,7 @@ def test_batch_with_single_client_is_sequential(operation):
 
 
 @pytest.mark.parametrize("operation", ["put", "delete"])
-@patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+@patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
 def test_pooled_batch_processes_chunks_in_parallel(operation):
     barrier = threading.Barrier(2)
     clients = [create_autospec(HBaseThrift2Client, instance=True) for _ in range(2)]
@@ -269,7 +321,7 @@ def test_pooled_batch_processes_chunks_in_parallel(operation):
 
 @pytest.mark.parametrize("operation", ["put", "delete"])
 @pytest.mark.parametrize("pooled", [False, True])
-@patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+@patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
 def test_batch_propagates_client_errors(pooled, operation):
     client = create_autospec(HBaseThrift2Client, instance=True)
     method = client.put_multiple if operation == "put" else client.delete_multiple

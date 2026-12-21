@@ -204,12 +204,17 @@ class TestHBaseBatchPutOperator:
         rows = [{"row_key": "row1", "cf1:col1": "value1"}, {"row_key": "row2", "cf1:col1": "value2"}]
 
         operator = HBaseBatchPutOperator(
-            task_id="test_batch_put", table_name="test_table", rows=rows, batch_size=500, max_workers=2
+            task_id="test_batch_put",
+            table_name="test_table",
+            rows=rows,
+            batch_size=500,
+            max_workers=2,
+            batch_delay=0,
         )
 
         operator.execute()
 
-        mock_hook.batch_put_rows.assert_called_once_with("test_table", rows, 500, 2)
+        mock_hook.batch_put_rows.assert_called_once_with("test_table", rows, 500, 2, 0)
 
     @patch("airflow.providers.apache.hbase.operators.hbase.HBaseThriftHook", autospec=True)
     def test_execute_default_params(self, mock_hook_class):
@@ -222,7 +227,7 @@ class TestHBaseBatchPutOperator:
 
         operator.execute()
 
-        mock_hook.batch_put_rows.assert_called_once_with("test_table", rows, 200, 4)
+        mock_hook.batch_put_rows.assert_called_once_with("test_table", rows, 200, 4, 0.1)
 
 
 class TestHBaseBatchGetOperator:

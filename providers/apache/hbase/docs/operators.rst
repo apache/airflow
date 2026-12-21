@@ -191,6 +191,7 @@ Insert multiple rows in batch.
         rows=rows,
         batch_size=200,
         max_workers=4,
+        batch_delay=0.1,
     )
 
 .. list-table::
@@ -206,6 +207,11 @@ Insert multiple rows in batch.
      - Rows per chunk (default: 200).
    * - ``max_workers``
      - Parallel workers (default: 4).
+   * - ``batch_delay``
+     - Pause in seconds after each chunk (default: 0.1; set to 0 to disable).
+
+``HBaseThriftHook.batch_put_rows`` and ``batch_delete_rows`` also accept
+``batch_delay``
 
 **HBaseBatchGetOperator**
 

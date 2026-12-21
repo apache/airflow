@@ -48,6 +48,9 @@ Supported keys are ``max_versions`` (positive integer), ``min_versions``
 Compression codec availability depends on the HBase cluster; the server rejects
 unavailable codecs. An empty dictionary uses HBase defaults; unknown settings are rejected.
 
+``batch_put_rows`` and ``batch_delete_rows`` accept ``batch_delay``: the pause
+in seconds after each chunk. The default is ``0.1``; set it to ``0`` to disable the pause.
+
 ``batch_get_rows`` returns one ``(row_key, data)`` tuple per requested key, in
 request order, including repeated keys. ``data`` maps column names to
 values, or is ``None`` if no columns are visible (for example, the row is

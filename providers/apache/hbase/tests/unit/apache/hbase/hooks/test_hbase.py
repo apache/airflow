@@ -444,8 +444,8 @@ class TestHBaseThriftHookMethods:
         # Test batch_put_rows
         with patch.object(hook._get_strategy(), "batch_put_rows", autospec=True) as mock_batch_put:
             rows = [{"row_key": "row1", "cf1:col1": "value1"}]
-            hook.batch_put_rows("test_table", rows, batch_size=100, max_workers=2)
-            mock_batch_put.assert_called_once_with("test_table", rows, 100, 2)
+            hook.batch_put_rows("test_table", rows, batch_size=100, max_workers=2, batch_delay=0.25)
+            mock_batch_put.assert_called_once_with("test_table", rows, 100, 2, 0.25)
 
         # Test batch_get_rows
         with patch.object(
@@ -460,8 +460,8 @@ class TestHBaseThriftHookMethods:
 
         # Test batch_delete_rows
         with patch.object(hook._get_strategy(), "batch_delete_rows", autospec=True) as mock_batch_delete:
-            hook.batch_delete_rows("test_table", ["row1", "row2"], batch_size=100)
-            mock_batch_delete.assert_called_once_with("test_table", ["row1", "row2"], 100)
+            hook.batch_delete_rows("test_table", ["row1", "row2"], batch_size=100, batch_delay=0)
+            mock_batch_delete.assert_called_once_with("test_table", ["row1", "row2"], 100, batch_delay=0)
 
     @patch("airflow.providers.apache.hbase.client.thrift2_client.HBaseThrift2Client.open", autospec=True)
     @patch.object(HBaseThriftHook, "get_connection")
