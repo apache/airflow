@@ -1004,7 +1004,6 @@ class _SharedStreamGroup:
         binding.discarded_seqs.clear()
         self._maybe_complete(event_id=event_id, trigger_id=trigger_id)
 
-
     def _fail_subscriber_in_outstanding(
         self,
         trigger_id: int,
