@@ -21,10 +21,29 @@ import pytest
 from chart_utils.helm_template_generator import render_chart
 
 TEMPLATED_SERVICE_ACCOUNT_NAME = "{{ .Release.Name }}-sa"
-RENDERED_SERVICE_ACCOUNT_NAME = "release-name-sa"
+
+SERVICE_ACCOUNT_NAMES = [
+    pytest.param("airflow", {}, "airflow", id="plain"),
+    pytest.param("airflow-ml", {}, "airflow-ml", id="plain-with-suffix"),
+    pytest.param("airflow-{{ .Values.team }}", {"team": "ml"}, "airflow-ml", id="templated-team"),
+]
+
+
+def _replace_service_account_name(value, service_account_name):
+    if isinstance(value, dict):
+        return {key: _replace_service_account_name(item, service_account_name) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_replace_service_account_name(item, service_account_name) for item in value]
+    if value == TEMPLATED_SERVICE_ACCOUNT_NAME:
+        return service_account_name
+    return value
 
 
 class TestServiceAccountNameTemplating:
+    @pytest.mark.parametrize(
+        ("service_account_name", "extra_values", "rendered_service_account_name"),
+        SERVICE_ACCOUNT_NAMES,
+    )
     @pytest.mark.parametrize(
         ("values", "service_account_template"),
         [
@@ -121,17 +140,37 @@ class TestServiceAccountNameTemplating:
             ),
         ],
     )
-    def test_tpl_rendered_service_account_name(self, values, service_account_template):
-        docs = render_chart(values=values, show_only=[service_account_template])
-
-        assert len(docs) == 1
-        assert docs[0]["metadata"]["name"] == RENDERED_SERVICE_ACCOUNT_NAME
-
-    def test_tpl_rendered_external_service_account_name(self):
+    def test_tpl_rendered_service_account_name(
+        self,
+        values,
+        service_account_template,
+        service_account_name,
+        extra_values,
+        rendered_service_account_name,
+    ):
         docs = render_chart(
             values={
+                **_replace_service_account_name(values, service_account_name),
+                **extra_values,
+            },
+            show_only=[service_account_template],
+        )
+
+        assert len(docs) == 1
+        assert docs[0]["metadata"]["name"] == rendered_service_account_name
+
+    @pytest.mark.parametrize(
+        ("service_account_name", "extra_values", "rendered_service_account_name"),
+        SERVICE_ACCOUNT_NAMES,
+    )
+    def test_tpl_rendered_external_service_account_name(
+        self, service_account_name, extra_values, rendered_service_account_name
+    ):
+        docs = render_chart(
+            values={
+                **extra_values,
                 "scheduler": {
-                    "serviceAccount": {"create": False, "name": TEMPLATED_SERVICE_ACCOUNT_NAME},
+                    "serviceAccount": {"create": False, "name": service_account_name},
                 },
             },
             show_only=["templates/scheduler/scheduler-deployment.yaml"],
@@ -139,5 +178,5 @@ class TestServiceAccountNameTemplating:
 
         assert len(docs) == 1
         assert (
-            jmespath.search("spec.template.spec.serviceAccountName", docs[0]) == RENDERED_SERVICE_ACCOUNT_NAME
+            jmespath.search("spec.template.spec.serviceAccountName", docs[0]) == rendered_service_account_name
         )
