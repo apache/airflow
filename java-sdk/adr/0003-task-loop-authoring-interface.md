@@ -242,8 +242,11 @@ public <T> T getXCom(Class<T> type, String taskId);
 public <E> XComSequence<E> getXComSequence(Class<E> elementType, String taskId);
 
 /**
- * The lazy sequence of ADR-0016, reached as a declared parameter type or as Loop's T. length() and
- * get() fetch one value per call; toList() fetches them all in one, as the TS SDK's slice() does.
+ * The lazy sequence of ADR-0016, reached as a declared parameter type or as Loop's T. length()
+ * fetches the count once and get() one value per call; toList() fetches every value in one call, as
+ * the TS SDK's slice() does. It is not Iterable: a for-each loop, or Kotlin's last() or first(),
+ * would then fetch every value where get(-1) or get(0) fetches one, so reading them all stays a
+ * call the author can see.
  */
 public interface XComSequence<E> {
   int length();
