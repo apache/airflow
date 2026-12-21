@@ -50,15 +50,15 @@ def merge(
     """Replace entries for updated providers and write merged JSON files."""
     existing_providers: list[dict] = []
     if existing_providers_path.exists():
-        existing_providers = json.loads(existing_providers_path.read_text())["providers"]
-    new_providers = json.loads(new_providers_path.read_text())["providers"]
+        existing_providers = json.loads(existing_providers_path.read_text(encoding="utf-8"))["providers"]
+    new_providers = json.loads(new_providers_path.read_text(encoding="utf-8"))["providers"]
 
     existing_modules: list[dict] = []
     if existing_modules_path.exists():
-        existing_modules = json.loads(existing_modules_path.read_text())["modules"]
+        existing_modules = json.loads(existing_modules_path.read_text(encoding="utf-8"))["modules"]
     new_modules: list[dict] = []
     if new_modules_path.exists():
-        new_modules = json.loads(new_modules_path.read_text())["modules"]
+        new_modules = json.loads(new_modules_path.read_text(encoding="utf-8"))["modules"]
 
     # Provider IDs being replaced in providers.json
     new_provider_ids = {p["id"] for p in new_providers}
@@ -92,8 +92,8 @@ def merge(
 
     # Write merged output
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "providers.json").write_text(json.dumps(providers_payload, indent=2) + "\n")
-    (output_dir / "modules.json").write_text(json.dumps(modules_payload, indent=2) + "\n")
+    (output_dir / "providers.json").write_text(json.dumps(providers_payload, indent=2) + "\n", encoding="utf-8")
+    (output_dir / "modules.json").write_text(json.dumps(modules_payload, indent=2) + "\n", encoding="utf-8")
 
     print(f"Merged {len(new_provider_ids)} updated provider(s) into {len(merged_providers)} total providers")
     print(f"Total modules: {len(merged_modules)}")
