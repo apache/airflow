@@ -168,6 +168,8 @@ def _msgpack_enc_hook(obj: Any) -> Any:
         return str(obj)
     if isinstance(obj, BaseModel):
         return obj.model_dump(exclude_unset=True)
+    if isinstance(obj, str):
+        return str.__str__(obj)
 
     # Raise a NotImplementedError for other types
     raise NotImplementedError(f"Objects of type {type(obj)} are not supported")
