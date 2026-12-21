@@ -32,6 +32,7 @@ import aiohttp
 import pytest
 import requests
 import tenacity
+import time_machine
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from multidict import CIMultiDict
@@ -44,12 +45,13 @@ from urllib3.exceptions import ConnectTimeoutError, MaxRetryError, NewConnection
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.http.exceptions import HttpSrvLookupException
+from airflow.providers.http.exceptions import HttpErrorException, HttpSrvLookupException
 from airflow.providers.http.hooks.http import (
     HttpAsyncHook,
     HttpHook,
     _build_connection_header_middleware,
     _order_srv_targets,
+    _parse_retry_after,
     _process_extra_options_from_connection,
     _redirect_leaves_origin,
 )
@@ -321,6 +323,27 @@ class TestHttpHook:
         )
         with pytest.raises(AirflowException):
             self.post_hook.run("v1/test")
+
+    @pytest.mark.parametrize(
+        ("headers", "expected_retry_after"),
+        [
+            pytest.param({"Retry-After": "120"}, 120.0, id="retry-after"),
+            pytest.param({}, None, id="no-retry-after"),
+        ],
+    )
+    def test_error_status_raises_an_exception_carrying_the_status_and_retry_after(
+        self, requests_mock, headers, expected_retry_after
+    ):
+        requests_mock.post(
+            "http://test:8080/v1/test", status_code=429, reason="Too Many Requests", headers=headers
+        )
+
+        with pytest.raises(HttpErrorException, match="^429:Too Many Requests$") as exc_info:
+            self.post_hook.run("v1/test")
+
+        assert exc_info.value.http_status_code == 429
+        assert exc_info.value.retry_after == expected_retry_after
+        assert isinstance(exc_info.value.__cause__, requests.HTTPError)
 
     def test_post_request_do_not_raise_for_status_if_check_response_is_false(self, requests_mock):
         requests_mock.post(
@@ -712,6 +735,29 @@ def stable_dns_import():
         setattr(dns, name, importlib.import_module(f"dns.{name}"))
 
 
+class TestParseRetryAfter:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param("120", 120.0, id="seconds"),
+            pytest.param("0", 0.0, id="zero"),
+            pytest.param(" 5 ", 5.0, id="padded"),
+            pytest.param("Wed, 21 Oct 2026 07:28:30 GMT", 30.0, id="http-date"),
+            pytest.param("Wed, 21 Oct 2026 07:00:00 GMT", 0.0, id="http-date-in-the-past"),
+            pytest.param(None, None, id="missing"),
+            pytest.param("", None, id="empty"),
+            pytest.param("-5", None, id="negative"),
+            pytest.param("1.5", None, id="fraction"),
+            pytest.param("soon", None, id="garbage"),
+            pytest.param("9" * 400, None, id="seconds-too-large-for-a-float"),
+            pytest.param("Wed, 21 Oct 2026 99999999999:28:30 GMT", None, id="http-date-out-of-range"),
+        ],
+    )
+    @time_machine.travel("2026-10-21 07:28:00+00:00", tick=False)
+    def test_parse_retry_after(self, value, expected):
+        assert _parse_retry_after(value) == expected
+
+
 @pytest.mark.usefixtures("stable_dns_import")
 class TestHttpHookSrvLookup:
     """Test DNS SRV record resolution support in HttpHook."""
@@ -959,6 +1005,34 @@ class TestHttpAsyncHook:
                 async with aiohttp.ClientSession() as session:
                     with pytest.raises(AirflowException, match="400:Bad Request"):
                         await hook.run(session=session, endpoint="non_existent_endpoint")
+
+    @pytest.mark.asyncio
+    async def test_async_error_status_raises_an_exception_carrying_the_status_and_retry_after(
+        self, create_connection_without_db
+    ):
+        async def throttle(request: web.Request) -> web.Response:
+            return web.Response(status=429, headers={"Retry-After": "120"})
+
+        app = web.Application()
+        app.router.add_get("/throttled", throttle)
+        async with TestServer(app) as server:
+            create_connection_without_db(
+                Connection(
+                    conn_id="http_throttled_live",
+                    conn_type="http",
+                    host=server.host,
+                    port=server.port,
+                    schema="http",
+                )
+            )
+            hook = HttpAsyncHook(method="GET", http_conn_id="http_throttled_live")
+
+            with pytest.raises(HttpErrorException, match="^429:Too Many Requests$") as exc_info:
+                await hook.run(endpoint="throttled")
+
+        assert exc_info.value.http_status_code == 429
+        assert exc_info.value.retry_after == 120.0
+        assert isinstance(exc_info.value.__cause__, aiohttp.ClientResponseError)
 
     @pytest.mark.asyncio
     async def test_do_api_call_async_retryable_error(self, caplog):

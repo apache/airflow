@@ -44,6 +44,8 @@ class LightGridTaskInstanceSummary(BaseModel):
     latest_region_id: UUID | None = None
     latest_region_index: int | None = None
     retry_at: datetime | None = None
+    # Expanded map indexes of a mapped task; 0 while it has not expanded.
+    mapped_count: int | None = None
 
 
 class GridTISummaries(BaseModel):

@@ -47,12 +47,14 @@ from airflow.models.log import Log
 from airflow.timetables.base import compute_rollup_fingerprint
 from airflow.utils.helpers import is_container, prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
+from airflow.utils.sqlalchemy import get_dialect_name, with_row_locks
 
 if TYPE_CHECKING:
     from datetime import datetime
 
     from sqlalchemy.orm.session import Session
 
+    from airflow.models.asset import AssetWatcherModel
     from airflow.models.dag import DagModel
     from airflow.models.taskinstance import TaskInstance
     from airflow.serialization.definitions.assets import (
@@ -244,6 +246,7 @@ class AssetManager(LoggingMixin):
         api_allow_consumer_teams: list[str] | None = None,
         api_allow_global_consumers: bool = True,
         callback_sink: list[Callable[[], None]] | None = None,
+        source_asset_watcher: AssetWatcherModel | None = None,
         **kwargs,
     ) -> AssetEvent | None:
         """
@@ -271,6 +274,7 @@ class AssetManager(LoggingMixin):
             API-triggered event. Only used when source_is_api=True. Defaults to True.
         :param callback_sink: If specified, registration callbacks are added
             into the list instead of executed inline.
+        :param source_asset_watcher: The asset watcher whose trigger emitted the event, if any.
         """
         from airflow.models.dag import DagModel
 
@@ -378,7 +382,13 @@ class AssetManager(LoggingMixin):
             source_aliases=[aam.to_serialized() for aam in asset_alias_models],
             partition_key=partition_key,
             partition_date=partition_date,
+            id=asset_event.id,
+            timestamp=asset_event.timestamp,
+            asset_id=asset_model.id,
         )
+        if source_asset_watcher is not None:
+            listener_asset_event.source_watcher_name = source_asset_watcher.name
+            listener_asset_event.source_trigger_classpath = source_asset_watcher.trigger.classpath
         if callback_sink is None:
             cls.notify_asset_changed(asset=asset)
             cls.nofity_asset_event_emitted(asset_event=listener_asset_event)
@@ -790,9 +800,28 @@ class AssetManager(LoggingMixin):
         This also matches pending rows created while batching was disabled, which carry no
         ``pending_partition_key``, so a Dag that turns batching on keeps accumulating onto
         its most recent pending row.
+
+        The row found is then locked by primary key until the caller's transaction ends, so
+        the scheduler, which claims rows with ``FOR UPDATE SKIP LOCKED``, cannot turn it into
+        a Dag run before the caller links its event to it. If the scheduler holds the row
+        already, the lock waits for its commit and the re-checked ``created_dag_run_id``
+        filter then drops the row, so the caller starts a new pending row instead of linking
+        its event to a consumed one. Locking by primary key, rather than in the lookup,
+        keeps a producer from waiting on another producer's uncommitted pending row.
+
+        On PostgreSQL the lock is ``FOR KEY SHARE``: it conflicts with neither another
+        producer's lock nor the ``FOR NO KEY UPDATE`` of ``_reconcile_partition_date``, so
+        it adds no wait between producers. MySQL has no such mode, and two producers
+        holding a shared lock would deadlock once both update the row, so there the lock is
+        ``FOR UPDATE`` and producers of one pending row wait on each other. Two producers
+        that lock several pending rows in different orders, for example by emitting the
+        same assets in a different order, can then deadlock; MySQL aborts one of them.
+        Without row-level locks (``[scheduler] use_row_level_locking = False``, or MariaDB)
+        the race with the scheduler remains. SQLite has a single writer, which the caller
+        already holds once it has written its asset event, so the race cannot happen there.
         """
-        return session.scalar(
-            select(AssetPartitionDagRun)
+        pending_apdr_id = session.scalar(
+            select(AssetPartitionDagRun.id)
             .where(
                 AssetPartitionDagRun.partition_key == target_key,
                 AssetPartitionDagRun.target_dag_id == target_dag_id,
@@ -800,6 +829,18 @@ class AssetManager(LoggingMixin):
             )
             .order_by(AssetPartitionDagRun.id.desc())
             .limit(1)
+        )
+        if pending_apdr_id is None:
+            return None
+        return session.scalar(
+            with_row_locks(
+                select(AssetPartitionDagRun).where(
+                    AssetPartitionDagRun.id == pending_apdr_id,
+                    AssetPartitionDagRun.created_dag_run_id.is_(None),
+                ),
+                session=session,
+                read=get_dialect_name(session) != "mysql",
+            ).execution_options(populate_existing=True)
         )
 
     @staticmethod

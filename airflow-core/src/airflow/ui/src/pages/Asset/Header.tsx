@@ -17,11 +17,12 @@
  * under the License.
  */
 import { useTranslation } from "react-i18next";
-import { FiDatabase } from "react-icons/fi";
+import { FiBookOpen, FiDatabase } from "react-icons/fi";
 
 import type { AssetResponse } from "openapi/requests/types.gen";
 
 import { AliasesPopover, WatchersPopover } from "src/components/Assets/ListPopover";
+import DisplayMarkdownButton from "src/components/DisplayMarkdownButton";
 import { HeaderCard } from "src/components/HeaderCard";
 
 import { DependencyPopover } from "../AssetsList/DependencyPopover";
@@ -53,5 +54,24 @@ export const Header = ({ asset }: { readonly asset?: AssetResponse }) => {
       : []),
   ];
 
-  return <HeaderCard icon={<FiDatabase />} stats={stats} title={asset?.name} type="asset" />;
+  return (
+    <HeaderCard
+      actions={
+        asset?.description ? (
+          <DisplayMarkdownButton
+            bg="bg"
+            header={translate("description")}
+            icon={<FiBookOpen />}
+            mdContent={asset.description}
+            text={translate("description")}
+            variant="outline"
+          />
+        ) : undefined
+      }
+      icon={<FiDatabase />}
+      stats={stats}
+      title={asset?.name}
+      type="asset"
+    />
+  );
 };

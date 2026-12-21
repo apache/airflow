@@ -21,10 +21,12 @@ import type { ComponentProps, ReactNode } from "react";
 import { render, screen } from "@testing-library/react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
 
 import type { LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
 
+import { useGroups } from "src/context/groups";
 import { BaseWrapper, Wrapper } from "src/utils/Wrapper";
 
 import { TaskNode } from "./TaskNode";
@@ -32,7 +34,13 @@ import { readableTextForFill } from "./nodeColors";
 import type { CustomNodeProps } from "./reactflowUtils";
 
 vi.mock("src/context/groups", () => ({
-  useGroups: vi.fn(() => ({ toggleGroupId: vi.fn() })),
+  useGroups: vi.fn(() => ({
+    mappedPages: {},
+    mappedTaskIds: [],
+    openGroupIds: [],
+    setMappedPage: vi.fn(),
+    toggleGroupId: vi.fn(),
+  })),
 }));
 
 const TestWrapper = ({ children }: { readonly children: ReactNode }) => (
@@ -124,6 +132,99 @@ describe("TaskNode links", () => {
       "href",
       "/dags/test_dag/tasks/missing_task",
     );
+  });
+});
+
+const renderMapped = (taskInstance?: Partial<LightGridTaskInstanceSummary>) =>
+  render(
+    <TaskNode
+      {...({
+        data: {
+          height: 80,
+          id: "mapped",
+          isMapped: true,
+          label: "mapped",
+          taskInstance,
+          type: "task",
+          width: 200,
+        },
+        id: "mapped",
+      } as unknown as ComponentProps<typeof TaskNode>)}
+    />,
+    { wrapper: TestWrapper },
+  );
+
+describe("TaskNode mapped toggle", () => {
+  it("is hidden when there is no run to list map indexes from", () => {
+    renderMapped();
+
+    expect(screen.queryByRole("button", { name: /graph.mappedCount/u })).not.toBeInTheDocument();
+  });
+
+  it("is hidden while the run has not expanded the task", () => {
+    // An unexpanded mapped task still has one task instance, at map_index -1.
+    renderMapped({ child_states: { upstream_failed: 1 }, mapped_count: 0 });
+
+    expect(screen.queryByRole("button", { name: /graph.mappedCount/u })).not.toBeInTheDocument();
+  });
+
+  it("shows once the run has expanded the task", () => {
+    renderMapped({ child_states: { failed: 1, success: 2 }, mapped_count: 3 });
+
+    expect(screen.getByRole("button", { name: /graph.mappedCount/u })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
+  it("pages through the list's own total, not the run summary's count", () => {
+    const groups = useGroups();
+
+    vi.mocked(useGroups).mockReturnValue({ ...groups, mappedTaskIds: ["mapped"], openGroupIds: ["mapped"] });
+    render(
+      <TaskNode
+        {...({
+          data: {
+            height: 80,
+            id: "mapped",
+            isMapped: true,
+            label: "mapped",
+            mappedInstances: [{ map_index: 0, rendered_map_index: null, state: "success" }],
+            mappedTotal: 25,
+            taskInstance: { child_states: { success: 3 }, mapped_count: 3 },
+            type: "task",
+            width: 200,
+          },
+          id: "mapped",
+        } as unknown as ComponentProps<typeof TaskNode>)}
+      />,
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <BaseWrapper>
+            <ReactFlowProvider>
+              <MemoryRouter initialEntries={["/dags/test_dag/runs/test_run"]}>
+                <Routes>
+                  <Route element={children} path="/dags/:dagId/runs/:runId" />
+                </Routes>
+              </MemoryRouter>
+            </ReactFlowProvider>
+          </BaseWrapper>
+        ),
+      },
+    );
+
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /graph.mappedCount/u })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    vi.mocked(useGroups).mockReturnValue(groups);
+  });
+
+  it("leaves the count to the toggle and marks the name with an empty bracket", () => {
+    renderMapped({ child_states: { failed: 1, success: 2 }, mapped_count: 3 });
+
+    expect(screen.getByRole("link", { name: "mapped [ ]" })).toBeInTheDocument();
   });
 });
 

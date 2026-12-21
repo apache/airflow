@@ -1148,6 +1148,7 @@ class DataflowHook(GoogleBaseHook):
             dataflow=self.get_conn(),
             project_number=project_id,
             location=location,
+            num_retries=self.num_retries,
         )
         return jobs_controller.fetch_job_by_id(job_id)
 
