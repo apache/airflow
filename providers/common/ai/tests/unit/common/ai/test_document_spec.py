@@ -16,19 +16,38 @@
 # under the License.
 from __future__ import annotations
 
+import datetime
 import json
+import re
 from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
-from airflow.providers.common.ai.example_dags import document_spec
-from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec, Section, SpecCheck
+import airflow.providers.common.ai as common_ai
+from airflow.providers.common.ai.document_spec import DocumentSpec, Problem, Section, SpecCheck
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
 
-SPEC_FILE = Path(document_spec.__file__).parent / "filings_10k.spec.yaml"
+SPEC_FILE = Path(common_ai.__file__).parent / "example_dags" / "filings_10k.spec.yaml"
 SPEC = DocumentSpec.load(SPEC_FILE)
-APPLE = {"cik": "0000320193", "ticker": "AAPL", "form_type": "10-K"}
+APPLE = {
+    "cik": "0000320193",
+    "ticker": "AAPL",
+    "form_type": "10-K",
+    "fiscal_year_end": "0927",
+    "accession_number": "0000320193-25-000079",
+}
+APPLE_2025 = {**APPLE, "fiscal_period_end": "2025-09-27"}
+# What the check adds to each document of Apple's fiscal 2025 10-K that passes.
+APPLE_2025_LABELS = {
+    "domain": "US Financials",
+    "document_type": "10-K",
+    "spec_version": "0.3",
+    "language": "en",
+    "fiscal_year": 2025,
+    "document_id": "0000320193/10-K/2025-09-27",
+}
 MDA = "Item 7. Management's Discussion and Analysis of Financial Condition and Results of Operations"
 
 # The four items the spec requires, each repeated past the 2,000 characters it asks for. The same
@@ -47,18 +66,27 @@ _REPEATS = 20
 _FILING = "\n".join(f"{heading}\n{text * _REPEATS}" for heading, text in _ITEMS.items())
 
 
-def test_the_10k_spec_checks_metadata_and_labels_documents():
-    ok = {**APPLE, "fiscal_period_end": "2025-09-27"}
+def _extract(section: Section, text: str, spec: DocumentSpec = SPEC) -> str:
+    """Return the section's longest text, with the 10-K spec's headings, or "" without its heading."""
+    one = spec.model_copy(update={"sections": [section]})
+    spans = one.find_sections(text)[one.section_key(section)]
+    return spans[0] if spans else ""
 
-    assert SPEC.version == "0.2"
-    assert SPEC.find_problems(ok) == []
-    assert SPEC.find_problems({**ok, "form_type": "10-KT"}) == []
-    assert SPEC.find_problems({"ticker": "AAPL", "form_type": "10-K/A"}) == [
-        "missing cik",
-        "missing fiscal_period_end",
-        "form_type='10-K/A' is not one of ['10-K', '10-KT']",
-    ]
-    assert SPEC.build_label(ok) == "AAPL | 10-K | fiscal year ended 2025-09-27"
+
+def _document(text: str = _FILING, file_name: str = "a.htm", **metadata) -> dict:
+    return {"text": text, "metadata": {**APPLE_2025, "file_name": file_name, **metadata}}
+
+
+def _spec(**spec) -> DocumentSpec:
+    """Return a small spec, for testing one rule at a time."""
+    return DocumentSpec.model_validate({"document_type": "Note", "version": "1", **spec})
+
+
+def test_the_10k_spec_loads():
+    assert SPEC.label == "US Financials 10-K 0.3"
+    assert SPEC.primary_key == ["cik", "form_type", "fiscal_period_end"]
+    assert [SPEC.section_key(section) for section in SPEC.sections] == ["1", "1A", "7", "7A", "8"]
+    assert SPEC.fields["cik"].count == "1"
 
 
 @pytest.mark.parametrize(
@@ -66,7 +94,7 @@ def test_the_10k_spec_checks_metadata_and_labels_documents():
     [
         pytest.param(Section(item="1A", title="Risk Factors"), "Item 1A. Risk Factors", id="as-written"),
         pytest.param(
-            Section(item="1A", title="Risk Factors"), "ITEM 1A \u2014 RISK FACTORS", id="capitals-and-dash"
+            Section(item="1A", title="Risk Factors"), "ITEM 1A — RISK FACTORS", id="capitals-and-dash"
         ),
         pytest.param(Section(item="1A", title="Risk Factors"), "Item 1A.Risk Factors", id="no-space"),
         pytest.param(
@@ -81,43 +109,25 @@ def test_the_10k_spec_checks_metadata_and_labels_documents():
             id="table-row-with-an-empty-first-cell",
         ),
         pytest.param(
-            SPEC.required_sections[2],
+            SPEC.sections[2],
             "Item 7. Management\u2019s Discussion and Analysis of Financial Condition and Results of Operations",
             id="curly-apostrophe",
         ),
         pytest.param(
-            SPEC.required_sections[3],
+            SPEC.sections[4],
             "Item 8. Consolidated Financial Statements and Supplementary Data",
             id="another-title-the-spec-lists",
         ),
     ],
 )
 def test_an_item_is_found_by_its_heading(section, text):
-    assert section.extract(text) == text
+    assert _extract(section, text) == text
 
 
 def test_an_item_is_not_found_under_a_title_the_spec_does_not_list():
     statements = Section(item="8", title="Financial Statements and Supplementary Data")
 
-    assert statements.extract("Item 8. Consolidated Financial Statements and Supplementary Data") == ""
-
-
-def test_an_item_under_another_title_is_labeled_by_its_main_title():
-    # ServiceNow titles Item 8 "Consolidated Financial Statements and Supplementary Data".
-    filing = _FILING.replace("Item 8. Financial", "Item 8. Consolidated Financial")
-    documents = [
-        {"text": filing, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
-    ]
-
-    report = SPEC.check(documents, by_section=True)
-
-    assert report.held_back == {}
-    statements = report.passed[3]
-    assert statements["metadata"]["section"] == "Item 8. Financial Statements and Supplementary Data"
-    assert (
-        statements["text"].split("\n")[1]
-        == "Item 8. Consolidated Financial Statements and Supplementary Data"
-    )
+    assert _extract(statements, "Item 8. Consolidated Financial Statements and Supplementary Data") == ""
 
 
 @pytest.mark.parametrize(
@@ -128,11 +138,11 @@ def test_an_item_under_another_title_is_labeled_by_its_main_title():
     ],
 )
 def test_an_item_is_not_found_without_its_heading(text):
-    assert Section(item="1A", title="Risk Factors").extract(text) == ""
+    assert _extract(Section(item="1A", title="Risk Factors"), text) == ""
 
 
 def test_item_1_is_not_found_in_item_1a():
-    assert Section(item="1", title="Risk Factors").extract("Item 1A. Risk Factors") == ""
+    assert _extract(Section(item="1", title="Risk Factors"), "Item 1A. Risk Factors") == ""
 
 
 def test_an_item_runs_to_the_next_items_heading_not_to_a_reference():
@@ -141,7 +151,7 @@ def test_an_item_runs_to_the_next_items_heading_not_to_a_reference():
         "Item 7 of this report covers sales.\nItem 1B. Unresolved Staff Comments\nNone."
     )
 
-    assert Section(item="1A", title="Risk Factors").extract(text) == (
+    assert _extract(Section(item="1A", title="Risk Factors"), text) == (
         "Item 1A. Risk Factors\nDemand can fall; see Item 7 of this report.\nItem 7 of this report covers sales."
     )
 
@@ -151,7 +161,7 @@ def test_a_heading_laid_out_as_a_table_row_ends_the_item_before_it():
     # the number in place of a full stop.
     text = "| Item 1A. | Risk Factors |\nDemand can fall.\n| Item 1B | Unresolved Staff Comments |\nNone."
 
-    assert Section(item="1A", title="Risk Factors").extract(text) == (
+    assert _extract(Section(item="1A", title="Risk Factors"), text) == (
         "| Item 1A. | Risk Factors |\nDemand can fall."
     )
 
@@ -162,25 +172,24 @@ def test_a_cross_reference_row_ends_an_item_but_never_replaces_it():
     item = "Item 8. Financial Statements and Supplementary Data\n" + "The statements follow. " * 3
     index = "| Item 7 | see page 40 |\n| Item 8 | Financial Statements and Supplementary Data | 50 |"
     text = f"{item}\nItem 9. Changes in Accountants\nNone.\n{index}"
-
-    statements = Section(item="8", title="Financial Statements and Supplementary Data")
-    risk_factors = Section(item="1A", title="Risk Factors")
     with_row = "Item 1A. Risk Factors\nDemand can fall.\n| Item 7 | see page 40 |\nMore text."
+    statements = Section(item="8", title="Financial Statements and Supplementary Data")
 
-    assert statements.extract(text) == item.strip()
-    assert risk_factors.extract(with_row) == "Item 1A. Risk Factors\nDemand can fall."
+    assert _extract(statements, text) == item.strip()
+    assert _extract(Section(item="1A", title="Risk Factors"), with_row) == (
+        "Item 1A. Risk Factors\nDemand can fall."
+    )
 
 
 def test_a_page_header_before_a_table_row_does_not_end_an_item():
-    # As in MSFT's 10-K, which repeats "Item 8" alone at the top of every page of the item. A page
-    # that opened with a table used to end Item 8 there, with most of its notes left out.
+    # As in MSFT's 10-K, which repeats "Item 8" alone at the top of every page of the item.
     item = (
         "Item 8. Financial Statements and Supplementary Data\nIncome statements.\n"
         "Item 8\n| (In millions) | 2026 |\nNotes to the statements."
     )
     text = f"{item}\nItem 9. Changes in Accountants\nNone."
 
-    assert Section(item="8", title="Financial Statements and Supplementary Data").extract(text) == item
+    assert _extract(Section(item="8", title="Financial Statements and Supplementary Data"), text) == item
 
 
 def test_a_reference_that_ends_a_sentence_does_not_end_an_item():
@@ -191,7 +200,7 @@ def test_a_reference_that_ends_a_sentence_does_not_end_an_item():
         "Item 9. Changes in and Disagreements with Accountants\nNone."
     )
 
-    assert Section(item="8", title="Financial Statements and Supplementary Data").extract(text) == (
+    assert _extract(Section(item="8", title="Financial Statements and Supplementary Data"), text) == (
         "Item 8. Financial Statements and Supplementary Data\n"
         "We also audited internal control, appearing under Item 9A. Our responsibility is an opinion."
     )
@@ -202,7 +211,7 @@ def test_a_quoted_reference_is_not_a_heading():
         'Demand can fall; see the "Item 1A. Risk Factors" section.\nItem 1B. Unresolved Staff Comments\nNone.'
     )
 
-    assert Section(item="1A", title="Risk Factors").extract(text) == ""
+    assert _extract(Section(item="1A", title="Risk Factors"), text) == ""
 
 
 def test_the_item_itself_wins_over_its_table_of_contents_entry():
@@ -210,20 +219,41 @@ def test_the_item_itself_wins_over_its_table_of_contents_entry():
     item = "Item 1A. Risk Factors\n" + "Demand for the Company's products can fall. " * 3
     text = f"{toc}\n{item}\nItem 1B. Unresolved Staff Comments\nNone."
 
-    assert Section(item="1A", title="Risk Factors").extract(text) == item.strip()
+    assert _extract(Section(item="1A", title="Risk Factors"), text) == item.strip()
+
+
+def test_an_item_under_another_title_is_labeled_by_its_main_title():
+    # ServiceNow titles Item 8 "Consolidated Financial Statements and Supplementary Data".
+    filing = _FILING.replace("Item 8. Financial", "Item 8. Consolidated Financial")
+
+    check = SPEC.check([_document(filing)], by_section=True)
+
+    [statements] = [doc for doc in check.passed if doc["text"].startswith("Item 8.")]
+    assert statements["metadata"]["section"] == "Item 8. Financial Statements and Supplementary Data"
+    assert statements["text"].split("\n")[0] == (
+        "Item 8. Consolidated Financial Statements and Supplementary Data"
+    )
 
 
 def test_a_table_of_contents_entry_alone_does_not_count():
     toc_only = _FILING.replace(
         "Item 1A. Risk Factors\n", "Item 1A. Risk Factors 5\nItem 1B. Unresolved 17\n"
     ).replace(_ITEMS["Item 1A. Risk Factors"] * _REPEATS, "")
-    documents = [
-        {"text": toc_only, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
-    ]
 
-    assert SPEC.check(documents).held_back == {
-        "a.htm": ["Item 1A. Risk Factors has 23 characters, fewer than 2000"]
-    }
+    [result] = SPEC.check([_document(toc_only)]).results
+
+    assert not result.passed
+    assert result.problems == [
+        Problem(
+            kind="short_section",
+            about="Item 1A. Risk Factors",
+            message="Item 1A. Risk Factors has 23 characters, fewer than 2000",
+            found=23,
+            expected=2000,
+            holds_back=True,
+        )
+    ]
+    assert result.sections["1A"] == []
 
 
 @pytest.mark.parametrize(
@@ -251,103 +281,87 @@ def test_a_table_of_contents_entry_alone_does_not_count():
 def test_an_item_that_only_points_elsewhere_does_not_count(item, pointer):
     # Embedding it would index a pointer in place of the item.
     filing = _FILING.replace(f"{item}\n{_ITEMS[item] * _REPEATS}", pointer)
-    documents = [
-        {"text": filing, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
-    ]
 
-    assert SPEC.check(documents).held_back == {
-        "a.htm": [f"{item} has {len(pointer)} characters, fewer than 2000"]
-    }
+    [held_back] = SPEC.check([_document(filing)]).held_back
+
+    assert [problem.message for problem in held_back.problems] == [
+        f"{item} has {len(pointer)} characters, fewer than 2000"
+    ]
 
 
 MARKET_RISK = "Item 7A. Quantitative and Qualitative Disclosures About Market Risk"
 
 
 @pytest.mark.parametrize(
-    ("text", "held_back"),
+    ("text", "sections"),
     [
         pytest.param(
             # Written out in full and still under 2,000 characters, as Lyft's Item 7A is.
             "We are exposed to market risks in the ordinary course of our business, which primarily "
             "relate to fluctuations in interest rates and foreign currency exchange. " * 10,
-            {},
+            ["1", "1A", "7", "7A", "8"],
             id="written-out",
         ),
-        pytest.param(
-            "See Market Risk in Item 7 of this report.",
-            {"a.htm": [f"{MARKET_RISK} has 109 characters, fewer than 1000"]},
-            id="a-pointer",
-        ),
+        pytest.param("See Market Risk in Item 7 of this report.", ["1", "1A", "7", "8"], id="a-pointer"),
     ],
 )
-def test_an_item_may_set_its_own_minimum(text, held_back):
-    market_risk = Section(
-        item="7A", title="Quantitative and Qualitative Disclosures About Market Risk", min_chars=1000
-    )
-    spec = SPEC.model_copy(update={"required_sections": [*SPEC.required_sections, market_risk]})
+def test_an_optional_item_counts_from_its_own_minimum(text, sections):
+    # Item 7A is "0-1" with a minimum of 1,000 characters: a pointer doesn't count, and doesn't
+    # hold the filing back either.
     filing = _FILING.replace("Item 8. ", f"{MARKET_RISK}\n{text}\nItem 8. ")
-    documents = [
-        {"text": filing, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
-    ]
 
-    assert spec.check(documents).held_back == held_back
+    check = SPEC.check([_document(filing)], by_section=True)
+
+    [result] = check.results
+    assert result.passed
+    assert result.problems == []
+    assert [key for key, lengths in result.sections.items() if lengths] == sections
+    assert len(check.passed) == len(sections)
 
 
-def test_items_are_found_across_a_filings_pages():
+def test_items_are_found_across_a_documents_pages():
     # The loader gives one document per PDF page, and each item starts on a different page.
     pages = [
-        {
-            "text": f"{heading}\n{text * _REPEATS}",
-            "metadata": {
-                **APPLE,
-                "fiscal_period_end": "2025-09-27",
-                "file_name": "aapl-10k.pdf",
-                "page_number": n,
-            },
-        }
+        _document(f"{heading}\n{text * _REPEATS}", "aapl-10k.pdf", page_number=n)
         for n, (heading, text) in enumerate(_ITEMS.items(), start=1)
     ]
 
-    report = SPEC.check(pages)
+    check = SPEC.check(pages)
 
-    assert report.held_back == {}
-    assert [doc["metadata"]["page_number"] for doc in report.passed] == [1, 2, 3, 4]
+    assert check.summary == {"documents": 1, "passed": 1, "held_back": 0}
+    assert [doc["metadata"]["page_number"] for doc in check.passed] == [1, 2, 3, 4]
+    assert {doc["metadata"]["document_id"] for doc in check.passed} == {"0000320193/10-K/2025-09-27"}
 
 
-def test_by_section_gives_one_labeled_document_per_required_item():
+def test_by_section_gives_one_document_per_section_with_what_its_pages_share():
     # Two pages of one filing, two items on each: page_number differs between them, so it is
     # not carried over.
     items = [f"{heading}\n{text * _REPEATS}" for heading, text in _ITEMS.items()]
-    metadata = {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "aapl-10k.pdf"}
     pages = [
-        {"text": "\n".join(items[:2]), "metadata": {**metadata, "page_number": 1}},
-        {"text": "\n".join(items[2:]), "metadata": {**metadata, "page_number": 2}},
+        _document("\n".join(items[:2]), "aapl-10k.pdf", page_number=1),
+        _document("\n".join(items[2:]), "aapl-10k.pdf", page_number=2),
     ]
 
-    report = SPEC.check(pages, by_section=True)
+    check = SPEC.check(pages, by_section=True)
 
-    assert [(doc["metadata"], doc["text"].split("\n")[:2]) for doc in report.passed] == [
-        ({**metadata, "section": heading}, ["AAPL | 10-K | fiscal year ended 2025-09-27", heading])
-        for heading in _ITEMS
+    metadata = {**APPLE_2025, "file_name": "aapl-10k.pdf", **APPLE_2025_LABELS}
+    assert [(doc["metadata"], doc["text"].split("\n")[0]) for doc in check.passed] == [
+        ({**metadata, "section": heading}, heading) for heading in _ITEMS
     ]
 
 
-def test_an_amendment_spec_loads_from_json_and_unknown_keys_are_refused(tmp_path):
-    # Amendments get a spec of their own: a 10-K/A often holds only Part III or exhibits.
-    amendment = {
-        "document_type": "form_10k_amendment",
-        "version": "0.1",
-        "required_metadata": ["cik", "form_type"],
-        "vocabularies": {"form_type": ["10-K/A"]},
-    }
-    good = tmp_path / "filings_10k_amendment.spec.json"
-    good.write_text(json.dumps(amendment))
-    bad = tmp_path / "typo.spec.json"
-    bad.write_text(json.dumps({**amendment, "required_metdata": amendment.pop("required_metadata")}))
+def test_pages_with_the_same_primary_key_are_one_document():
+    # Two files of one filing saved under one name in different folders: the pages group by the
+    # filing's ID, not by the file name.
+    items = list(_ITEMS.items())
+    first = "\n".join(f"{heading}\n{text * _REPEATS}" for heading, text in items[:2])
+    second = "\n".join(f"{heading}\n{text * _REPEATS}" for heading, text in items[2:])
+    pages = [_document(first, file_path="x/a.htm"), _document(second, file_path="y/a.htm")]
 
-    assert DocumentSpec.load(good).find_problems({"cik": "0000320193", "form_type": "10-K/A"}) == []
-    with pytest.raises(ValidationError, match="required_metdata"):
-        DocumentSpec.load(bad)
+    [result] = SPEC.check(pages).results
+
+    assert result.passed
+    assert result.document_id == "0000320193/10-K/2025-09-27"
 
 
 def _load(tmp_path, name, text=_FILING, **metadata):
@@ -360,12 +374,8 @@ def _load(tmp_path, name, text=_FILING, **metadata):
 class TestAcceptance:
     """How DocumentSpec is used: the 10-K spec checks loaded filings before they are embedded."""
 
-    def test_filings_that_meet_the_spec_are_labeled_for_embedding(self, tmp_path):
-        """
-        AT1: AAPL's 10-Ks for fiscal 2024 and 2025 pass, and each chunk names its filing.
-
-        So the same boilerplate in two years becomes two different texts to embed.
-        """
+    def test_filings_that_meet_the_spec_pass_with_their_ids(self, tmp_path):
+        """AT1: AAPL's 10-Ks for fiscal 2024 and 2025 pass, each with its own document_id and fiscal year."""
         periods = {"2024": "2024-09-28", "2025": "2025-09-27"}
         documents = [
             doc
@@ -373,90 +383,410 @@ class TestAcceptance:
             for doc in _load(tmp_path, f"aapl-10k-{year}.txt", **APPLE, fiscal_period_end=end)
         ]
 
-        report = SPEC.check(documents)
+        check = SPEC.check(documents)
 
-        assert report == SpecCheck(
-            spec="form_10k 0.2",
-            passed=[
-                {
-                    "text": f"AAPL | 10-K | fiscal year ended {end}\n{_FILING}",
-                    "metadata": {
-                        **APPLE,
-                        "fiscal_period_end": end,
-                        "file_name": f"aapl-10k-{year}.txt",
-                        "file_path": str(tmp_path / f"aapl-10k-{year}.txt"),
-                    },
-                }
-                for year, end in periods.items()
-            ],
-            held_back={},
-        )
+        assert check.spec == "US Financials 10-K 0.3"
+        assert check.summary == {"documents": 2, "passed": 2, "held_back": 0}
+        assert [(r.document_id, r.language, r.passed, r.problems) for r in check.results] == [
+            ("0000320193/10-K/2024-09-28", "en", True, []),
+            ("0000320193/10-K/2025-09-27", "en", True, []),
+        ]
+        assert [doc["text"] for doc in check.passed] == [_FILING, _FILING]
+        assert [doc["metadata"]["fiscal_year"] for doc in check.passed] == [2024, 2025]
 
-    def test_a_filing_missing_required_metadata_is_held_back_with_the_reason(self, tmp_path):
-        """AT2: a filing loaded without fiscal_period_end is not passed on to embedding, and the report says why."""
+    def test_a_filing_missing_a_primary_key_field_is_held_back_with_the_reason(self, tmp_path):
+        """AT2: without fiscal_period_end there is no document_id, so the filing is held back."""
         documents = _load(tmp_path, "aapl-10k-2025.txt", **APPLE)
 
-        assert SPEC.check(documents) == SpecCheck(
-            spec="form_10k 0.2",
-            passed=[],
-            held_back={"aapl-10k-2025.txt": ["missing fiscal_period_end"]},
-        )
+        check = SPEC.check(documents)
 
-    def test_a_filing_outside_the_vocabulary_is_held_back_with_the_reason(self, tmp_path):
-        """AT3: an 8-K is not an annual report, so it is held back, and the report names the allowed form types."""
-        documents = _load(
-            tmp_path, "aapl-8k-2025.txt", **{**APPLE, "form_type": "8-K"}, fiscal_period_end="2025-09-27"
-        )
+        assert check.passed == []
+        [result] = check.results
+        assert result.document_id is None
+        assert result.file_name == "aapl-10k-2025.txt"
+        assert [(p.kind, p.message, p.holds_back) for p in result.problems] == [
+            ("count", "missing fiscal_period_end", True),
+            ("count", "missing fiscal_year", False),
+        ]
 
-        assert SPEC.check(documents) == SpecCheck(
-            spec="form_10k 0.2",
-            passed=[],
-            held_back={"aapl-8k-2025.txt": ["form_type='8-K' is not one of ['10-K', '10-KT']"]},
-        )
+    def test_a_filing_of_another_form_is_held_back_with_the_reason(self, tmp_path):
+        """AT3: an 8-K is not an annual report, so it is held back, and the result names the allowed form."""
+        documents = _load(tmp_path, "aapl-8k-2025.txt", **{**APPLE_2025, "form_type": "8-K"})
+
+        [result] = SPEC.check(documents).results
+
+        assert not result.passed
+        assert result.problems == [
+            Problem(
+                kind="value_not_allowed",
+                about="form_type",
+                message="form_type='8-K' is not one of ['10-K']",
+                found="8-K",
+                expected=["10-K"],
+                holds_back=True,
+            )
+        ]
 
     def test_a_filing_missing_a_required_item_is_held_back_with_the_reason(self, tmp_path):
-        """AT4: a 10-K without Item 1A, Risk Factors, is held back, and the report names the missing item."""
+        """AT4: a 10-K without Item 1A, Risk Factors, is held back, and the result names the missing item."""
         without_risk_factors = "\n".join(
             f"{heading}\n{text * _REPEATS}"
             for heading, text in _ITEMS.items()
             if heading != "Item 1A. Risk Factors"
         )
-        documents = _load(
-            tmp_path, "aapl-10k-2025.txt", without_risk_factors, **APPLE, fiscal_period_end="2025-09-27"
-        )
+        documents = _load(tmp_path, "aapl-10k-2025.txt", without_risk_factors, **APPLE_2025)
 
-        assert SPEC.check(documents) == SpecCheck(
-            spec="form_10k 0.2",
-            passed=[],
-            held_back={"aapl-10k-2025.txt": ["missing Item 1A. Risk Factors"]},
-        )
+        check = SPEC.check(documents)
+
+        assert check.summary == {"documents": 1, "passed": 0, "held_back": 1, "count": 1}
+        assert [p.message for p in check.results[0].problems] == ["missing Item 1A. Risk Factors"]
 
     def test_a_misspelled_rule_cannot_silently_turn_off_a_check(self, tmp_path):
         """
-        AT5: a spec with required_metdata instead of required_metadata fails to load, naming the key.
+        AT5: a spec with if_mising instead of if_missing fails to load, naming the key.
 
-        Ignored, the typo would leave no required metadata, and every filing would pass. The 10-K
-        examples load the spec when their Dag file is parsed, so they show as broken instead.
+        Ignored, the typo would keep filings without Item 1. The 10-K examples load the spec when
+        their Dag file is parsed, so they show as broken instead.
         """
         typo = tmp_path / "filings_10k.spec.yaml"
-        typo.write_text(SPEC_FILE.read_text().replace("required_metadata:", "required_metdata:"))
+        typo.write_text(SPEC_FILE.read_text().replace("if_missing: hold_back}", "if_mising: hold_back}", 1))
 
-        with pytest.raises(ValidationError, match="required_metdata"):
+        with pytest.raises(ValidationError, match="if_mising"):
             DocumentSpec.load(typo)
+
+
+def test_a_missing_field_keeps_the_document_and_takes_its_default():
+    spec = _spec(
+        fields={
+            "number": {"datatype": "Integer"},
+            "date_created": {"datatype": "Date", "default_from": "page_created"},
+            "audience": {"count": "0-1", "default": "everyone"},
+        },
+        primary_key=["number"],
+        document_id="NOTE-{number}",
+    )
+
+    check = spec.check([{"text": "x", "metadata": {"number": 7, "page_created": "2024-05-01"}}])
+
+    [result] = check.results
+    assert result.passed
+    assert result.document_id == "NOTE-7"
+    # A missing field is still a problem, so the task can report it, but it doesn't hold the
+    # document back. An optional field is just absent.
+    assert [(p.kind, p.about, p.holds_back) for p in result.problems] == [("count", "date_created", False)]
+    assert check.passed[0]["metadata"]["date_created"] == "2024-05-01"
+    assert "audience" not in check.passed[0]["metadata"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "kind", "message"),
+    [
+        pytest.param(
+            {"pattern": r"^\d{10}$"}, "320193", "value_pattern", "code='320193' does not match", id="pattern"
+        ),
+        pytest.param(
+            {"datatype": "Integer", "range": {"min": 1, "max": 999}},
+            1000,
+            "value_range",
+            "code=1000 is outside 1 to 999",
+            id="range",
+        ),
+        pytest.param(
+            {"datatype": "Date", "range": {"min": datetime.date(2001, 1, 1)}},
+            "1999-12-31",
+            "value_range",
+            "outside 2001-01-01",
+            id="date-range",
+        ),
+        pytest.param(
+            {"datatype": "Date"}, "Dec 31", "value_datatype", "code='Dec 31' is not a Date", id="date"
+        ),
+        pytest.param({"datatype": "Url"}, "the wiki", "value_datatype", "is not a Url", id="url"),
+        pytest.param(
+            {"allowed": ["a", "b"]}, "c", "value_not_allowed", "not one of ['a', 'b']", id="allowed"
+        ),
+    ],
+)
+def test_a_value_that_breaks_a_rule_is_reported(field, value, kind, message):
+    spec = _spec(fields={"code": field})
+
+    [result] = spec.check([{"text": "x", "metadata": {"code": value, "file_name": "a"}}]).results
+
+    [problem] = result.problems
+    assert (problem.kind, problem.found) == (kind, value)
+    assert message in problem.message
+    # The field isn't in the primary key and has no if_missing, so the document is kept.
+    assert result.passed
+
+
+def test_a_count_says_how_many_values_a_field_takes():
+    spec = _spec(fields={"bench": {"count": "1+"}, "citation": {"count": "0-1"}})
+    metadata = {
+        "bench": ["A. Judge", "B. Judge"],
+        "citation": ["2024 INSC 1", "2024 INSC 2"],
+        "file_name": "a",
+    }
+
+    [result] = spec.check([{"text": "x", "metadata": metadata}]).results
+
+    # Too many values is reported but doesn't hold the document back.
+    assert [(p.about, p.message, p.holds_back) for p in result.problems] == [
+        ("citation", "citation has 2 values, more than 1", False)
+    ]
+
+
+def test_count_1_in_yaml_reads_as_the_count_one(tmp_path):
+    path = tmp_path / "note.spec.yaml"
+    path.write_text("document_type: Note\nversion: '1'\nfields:\n  title: {count: 1}\n")
+
+    assert DocumentSpec.load(path).fields["title"].count == "1"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("document_type: Note\ndocument_type: Memo\nversion: '1'\n", id="top-level"),
+        pytest.param(
+            "document_type: Note\nversion: '1'\nfields:\n  a: {count: '1', count: '0+'}\n", id="nested"
+        ),
+    ],
+)
+def test_a_repeated_key_is_refused(tmp_path, text):
+    path = tmp_path / "note.spec.yaml"
+    path.write_text(text)
+
+    with pytest.raises(yaml.constructor.ConstructorError, match="repeated key"):
+        DocumentSpec.load(path)
+
+
+def test_a_repeated_key_in_a_json_spec_is_refused(tmp_path):
+    path = tmp_path / "note.spec.json"
+    path.write_text('{"document_type": "Note", "version": "1", "version": "2"}')
+
+    with pytest.raises(ValueError, match="Repeated keys"):
+        DocumentSpec.load(path)
 
 
 def test_a_json_spec_may_name_its_json_schema(tmp_path):
     # Editors find a JSON file's schema through a top-level "$schema" key.
     path = tmp_path / "filings_10k.spec.json"
     path.write_text(
-        json.dumps({"$schema": "./document_spec.schema.json", "document_type": "form_10k", "version": "1"})
+        json.dumps({"$schema": "./document_spec.schema.json", "document_type": "10-K", "version": "1"})
     )
 
     assert DocumentSpec.load(path).json_schema == "./document_spec.schema.json"
 
 
-def test_a_check_result_cannot_be_changed():
-    report = SPEC.check([])
+def test_the_schema_uses_the_spec_files_names():
+    schema = json.dumps(DocumentSpec.model_json_schema(by_alias=True))
 
+    for name in ('"range"', '"from"', '"primary_key"', '"datatype"', '"$schema"'):
+        assert name in schema
+
+
+AIP = {
+    "fields": {
+        "aip_number": {"datatype": "Integer"},
+        "state": {"allowed": ["Under discussion", "Accepted", "Completed"]},
+        "vote_thread": {"datatype": "Url", "when": {"state": ["Accepted", "Completed"]}},
+    },
+    "primary_key": ["aip_number"],
+    "document_id": "AIP-{aip_number}",
+    "sections": [{"title": "Motivation"}, {"title": "Considerations", "count": "1+"}],
+}
+AIP_TEXT = "Motivation\nWhy we need it.\nConsiderations\nWho it affects.\n2. Considerations\nWhat it costs."
+
+
+@pytest.mark.parametrize(
+    ("state", "problems"),
+    [
+        pytest.param("Under discussion", [], id="not-needed-yet"),
+        pytest.param("Accepted", [("count", "vote_thread")], id="needed-once-accepted"),
+    ],
+)
+def test_when_applies_a_count_only_in_some_states(state, problems):
+    spec = _spec(**AIP)
+
+    [result] = spec.check([{"text": AIP_TEXT, "metadata": {"aip_number": 76, "state": state}}]).results
+
+    assert [(p.kind, p.about) for p in result.problems] == problems
+    assert result.passed
+
+
+def test_sections_without_items_are_found_by_title_and_counted():
+    metadata = {"aip_number": 85, "state": "Completed", "vote_thread": "https://lists.apache.org/x"}
+
+    check = _spec(**AIP).check([{"text": AIP_TEXT, "metadata": metadata}], by_section=True)
+
+    [result] = check.results
+    assert result.sections == {"Motivation": [26], "Considerations": [32, 30]}
+    assert [(doc["metadata"]["section"], doc["text"]) for doc in check.passed] == [
+        ("Motivation", "Motivation\nWhy we need it."),
+        ("Considerations", "2. Considerations\nWhat it costs."),
+        ("Considerations", "Considerations\nWho it affects."),
+    ]
+    assert check.passed[0]["metadata"]["document_id"] == "AIP-85"
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        pytest.param("Considerations", True, id="the-title-alone"),
+        pytest.param("3. Considerations", True, id="numbered"),
+        pytest.param("Chapter 3: Considerations", True, id="chapter-and-colon"),
+        pytest.param("Security Considerations", False, id="another-heading-that-ends-with-it"),
+        pytest.param("We list the Considerations", False, id="a-sentence"),
+        pytest.param("Considerations and costs", False, id="more-after-the-title"),
+    ],
+)
+def test_a_title_ends_a_short_heading_line(line, found):
+    spec = _spec(sections=[{"title": "Considerations"}])
+
+    assert bool(spec.find_sections(f"Intro\n{line}\nText.")["Considerations"]) is found
+
+
+SWISS_ACT = {
+    "domain": "Swiss Federal Law",
+    "document_type": "Federal act",
+    "languages": ["de", "fr", "it"],
+    "fields": {
+        "sr_number": {"pattern": r"^\d{3}(\.\d+)*$"},
+        "consolidation_date": {"datatype": "Date"},
+    },
+    "primary_key": ["sr_number", "consolidation_date", "language"],
+    "document_id": "{sr_number}/{consolidation_date}/{language}",
+    "sections": [
+        {
+            "title": {"de": "Schlussbestimmungen", "fr": "Dispositions finales", "it": "Disposizioni finali"},
+            "count": "1",
+        }
+    ],
+}
+
+
+def test_each_translation_is_a_document_of_its_own():
+    # Headings are numbered each language's own way; the language is told from the titles found.
+    texts = {
+        "de": "1. Kapitel: Allgemeines\nText.\n6. Kapitel: Schlussbestimmungen\nDieses Gesetz tritt in Kraft.",
+        "fr": "Chapitre 1 Dispositions\nTexte.\nTitre 6 Dispositions finales\nLa présente loi entre en vigueur.",
+        "it": "Capitolo 1 Disposizioni\nTesto.\nTitolo sesto: Disposizioni finali\nLa presente legge entra.",
+    }
+    metadata = {"sr_number": "700", "consolidation_date": "2026-07-01"}
+    documents = [
+        {"text": text, "metadata": {**metadata, "file_name": f"700_{tag}.html"}}
+        for tag, text in texts.items()
+    ]
+
+    check = DocumentSpec.model_validate({"version": "0.1", **SWISS_ACT}).check(documents, by_section=True)
+
+    assert [(r.document_id, r.language, r.passed) for r in check.results] == [
+        ("700/2026-07-01/de", "de", True),
+        ("700/2026-07-01/fr", "fr", True),
+        ("700/2026-07-01/it", "it", True),
+    ]
+    assert [doc["metadata"]["section"] for doc in check.passed] == [
+        "Schlussbestimmungen",
+        "Dispositions finales",
+        "Disposizioni finali",
+    ]
+    assert {doc["metadata"]["domain"] for doc in check.passed} == {"Swiss Federal Law"}
+
+
+def test_a_language_the_spec_does_not_list_is_reported_and_the_document_kept():
+    spec = _spec(languages=["en"], sections=[{"title": "Summary", "count": "0-1"}])
+
+    [result] = spec.check([{"text": "Summary\nx", "metadata": {"language": "de", "file_name": "a"}}]).results
+
+    assert result.passed
+    assert result.language == "de"
+    assert [(p.kind, p.message) for p in result.problems] == [
+        ("language", "language 'de' is not one of ['en']")
+    ]
+
+
+def test_a_translation_whose_language_cant_be_told_is_held_back():
+    spec = DocumentSpec.model_validate({"version": "0.1", **SWISS_ACT})
+    metadata = {"sr_number": "700", "consolidation_date": "2026-07-01", "file_name": "700.html"}
+
+    [result] = spec.check([{"text": "No headings here.", "metadata": metadata}]).results
+
+    assert result.document_id is None
+    assert [(p.kind, p.holds_back) for p in result.problems] == [("language", True), ("count", False)]
+    assert not result.passed
+
+
+@pytest.mark.parametrize(
+    ("period_end", "year_end", "fiscal_year"),
+    [
+        pytest.param("2025-09-27", "0927", 2025, id="apple-10k"),
+        pytest.param("2025-12-27", "0927", 2026, id="apple-first-quarter-of-fiscal-2026"),
+        pytest.param("2025-11-02", "1102", 2025, id="broadcom-ends-in-the-first-week-of-november"),
+        pytest.param("2026-02-01", "1102", 2026, id="broadcom-first-quarter"),
+        pytest.param("2025-12-31", "1231", 2025, id="calendar-year"),
+        pytest.param("2026-01-31", "0131", 2026, id="year-ending-in-january"),
+    ],
+)
+def test_the_fiscal_year_is_worked_out_from_the_period_end(period_end, year_end, fiscal_year):
+    check = SPEC.check([_document(fiscal_period_end=period_end, fiscal_year_end=year_end)])
+
+    assert check.passed[0]["metadata"]["fiscal_year"] == fiscal_year
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        pytest.param(
+            {"primary_key": ["id"]}, "primary_key names 'id', which is not a field", id="unknown-key"
+        ),
+        pytest.param(
+            {"fields": {"a": {}, "b": {}}, "primary_key": ["a"], "document_id": "{a}/{b}"},
+            "document_id uses {b}, which is not in the primary key",
+            id="id-outside-the-key",
+        ),
+        pytest.param(
+            {"fields": {"a": {"if_missing": "keep"}}, "primary_key": ["a"]},
+            "'a' is in the primary key, so a document without it can't be kept",
+            id="key-kept-when-missing",
+        ),
+        pytest.param(
+            {"sections": [{"title": {"de": "Schlussbestimmungen"}}]},
+            "gives titles per language; list the languages",
+            id="titles-per-language-without-languages",
+        ),
+        pytest.param({"languages": ["english"]}, "'english' is not a language tag", id="language-tag"),
+        pytest.param({"fields": {"a": {"count": "one"}}}, "String should match pattern", id="count"),
+        pytest.param(
+            {"fields": {"y": {"from": "x"}}}, "'from' and 'part' go together", id="from-without-part"
+        ),
+        pytest.param(
+            {"section_headings": {"start": "Item", "next": "Item"}}, "must contain {item}", id="headings"
+        ),
+    ],
+)
+def test_a_spec_that_contradicts_itself_does_not_load(spec, message):
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        _spec(**spec)
+
+
+def test_params_come_from_the_fields_marked_param():
+    params = SPEC.params(ticker="AAPL,MSFT")
+
+    assert list(params) == ["ticker"]
+    assert params["ticker"].value == "AAPL,MSFT"
+    assert params["ticker"].description == "Ticker symbols, comma-separated"
+    assert params["ticker"].schema["type"] == "string"
+    with pytest.raises(ValueError, match=re.escape("No param field named ['cik']")):
+        SPEC.params(cik="0000320193")
+
+
+def test_a_check_result_cannot_be_changed():
+    check = SPEC.check([])
+
+    assert check == SpecCheck(
+        spec="US Financials 10-K 0.3",
+        summary={"documents": 0, "passed": 0, "held_back": 0},
+        results=[],
+        passed=[],
+    )
     with pytest.raises(ValidationError, match="frozen"):
-        report.held_back = {"a.htm": ["changed"]}
+        check.passed = []

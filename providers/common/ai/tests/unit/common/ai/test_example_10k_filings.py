@@ -31,13 +31,15 @@ import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from llama_index.core import MockEmbedding
 
+from airflow.providers.common.ai.document_spec import DocumentSpec
 from airflow.providers.common.ai.example_dags import filings_10k, sec_edgar
-from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
+from airflow.providers.common.ai.example_dags.sec_edgar import FORM_10K, EdgarSource
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
@@ -51,7 +53,8 @@ EXAMPLES = ["example_llamaindex_10k", "example_langchain_10k"]
 
 # EDGAR's list of a company's recent filings, newest first: an 8-K and a 10-Q came after the
 # latest 10-K.
-SUBMISSIONS = {
+SUBMISSIONS: dict[str, Any] = {
+    "fiscalYearEnd": "0927",
     "filings": {
         "recent": {
             "form": ["8-K", "10-Q", "10-K", "10-K"],
@@ -70,7 +73,7 @@ SUBMISSIONS = {
             "filingDate": ["2026-01-30", "2026-01-29", "2025-10-31", "2024-11-01"],
             "reportDate": ["2026-01-29", "2025-12-27", "2025-09-27", "2024-09-28"],
         }
-    }
+    },
 }
 
 # The required items as the filing's HTML has them, with EDGAR's entities for spaces and apostrophes.
@@ -133,10 +136,10 @@ def _loader_settings(name: str) -> dict:
     return {key: value for key, value in partial.items() if key in accepted and key != "task_id"}
 
 
-def _load(example, folder, html: str, spec: DocumentSpec = SPEC, name: str = EXAMPLES[0]) -> list[dict]:
+def _load(example, folder, html: str, source: EdgarSource = FORM_10K, name: str = EXAMPLES[0]) -> list[dict]:
     """Save the filing as the Dag's download_filings task does, then load it as its load_filings does."""
     with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=html.encode()):
-        kwargs = example.download_filing("AAPL", str(folder), spec, USER_AGENT)
+        kwargs = example.download_filing("AAPL", str(folder), source, USER_AGENT)
     return DocumentLoaderOperator(task_id="load_filings", **_loader_settings(name), **kwargs).execute(
         context={}
     )
@@ -150,14 +153,14 @@ def test_both_examples_use_the_sec_edgar_source_and_the_10k_spec(name, download)
     module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{name}")
 
     assert getattr(module, download) is getattr(sec_edgar, download)
-    assert module.check_filing is sec_edgar.check_filing
+    assert module.FORM_10K is sec_edgar.FORM_10K
     assert module.SPEC == SPEC
 
 
 def test_a_filing_is_saved_once_under_its_cik_and_accession_number(example, tmp_path):
     with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>") as get_bytes:
-        first = example.download_filing("AAPL", str(tmp_path), SPEC, USER_AGENT)
-        second = example.download_filing("AAPL", str(tmp_path), SPEC, USER_AGENT)
+        first = example.download_filing("AAPL", str(tmp_path), FORM_10K, USER_AGENT)
+        second = example.download_filing("AAPL", str(tmp_path), FORM_10K, USER_AGENT)
 
     path = tmp_path / "320193" / "000032019325000079" / "aapl-20250927.htm"
     get_bytes.assert_called_once_with(
@@ -175,34 +178,57 @@ def test_a_filing_is_saved_once_under_its_cik_and_accession_number(example, tmp_
                 "cik": "0000320193",
                 "ticker": "AAPL",
                 "company": "Apple Inc.",
+                "fiscal_year_end": "0927",
                 "form_type": "10-K",
                 "fiscal_period_end": "2025-09-27",
                 "filing_date": "2025-10-31",
+                "accession_number": "0000320193-25-000079",
             },
         }
     )
 
 
-def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(example, tmp_path):
-    report = example.check_filing(_load(example, tmp_path, _filing_html()), SPEC)
+# The items in the filing above: the spec's, without Item 7A, which is optional.
+ITEM_SECTIONS = [section for section in SPEC.sections if section.item in ITEMS]
 
-    assert report.held_back == {}
+
+def _check_filings(
+    example, loaded: list[list[dict]], name: str = EXAMPLES[0]
+) -> tuple[list[dict], list[dict]]:
+    """Run the index Dag's check_filings task; return what it gives build_index, and its held_back XCom."""
+    _, dag = _index_dag(name)
+    ti = MagicMock(spec=["xcom_push"])
+    result = dag.get_task("check_filings").python_callable(loaded=loaded, ti=ti)
+    [held_back] = [call.kwargs["value"] for call in ti.xcom_push.call_args_list]
+    return result, held_back
+
+
+def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(example, tmp_path):
+    check = SPEC.check(_load(example, tmp_path, _filing_html()), by_section=True)
+
+    assert check.held_back == []
     metadata = {
         "file_name": "aapl-20250927.htm",
         "file_path": str(tmp_path / "320193" / "000032019325000079" / "aapl-20250927.htm"),
         "cik": "0000320193",
         "ticker": "AAPL",
         "company": "Apple Inc.",
+        "fiscal_year_end": "0927",
         "form_type": "10-K",
         "fiscal_period_end": "2025-09-27",
         "filing_date": "2025-10-31",
+        "accession_number": "0000320193-25-000079",
+        # From the spec.
+        "domain": "US Financials",
+        "document_type": "10-K",
+        "spec_version": "0.3",
+        "language": "en",
+        "fiscal_year": 2025,
+        "document_id": "0000320193/10-K/2025-09-27",
     }
-    assert report.passed == [
-        {
-            "text": f"AAPL | 10-K | fiscal year ended 2025-09-27\n{_as_text(item)}",
-            "metadata": {**metadata, "section": section.heading},
-        }
-        for item, section in zip(ITEMS, SPEC.required_sections, strict=True)
+    assert check.passed == [
+        {"text": _as_text(item), "metadata": {**metadata, "section": section.heading()}}
+        for item, section in zip(ITEMS, ITEM_SECTIONS, strict=True)
     ]
 
 
@@ -211,13 +237,18 @@ def test_a_filing_with_an_item_only_in_its_table_of_contents_is_held_back(exampl
     loaded = _load(example, tmp_path, _filing_html(without="1A"))
     caplog.clear()
 
-    report = example.check_filing(loaded, SPEC)
+    with caplog.at_level(logging.WARNING):
+        result, held_back = _check_filings(example, [loaded])
 
-    assert report.passed == []
-    assert report.held_back == {
-        "aapl-20250927.htm": ["Item 1A. Risk Factors has 31 characters, fewer than 2000"]
-    }
-    assert caplog.messages == [
+    assert result == []
+    assert held_back == [
+        {
+            "ticker": "AAPL",
+            "file_name": "aapl-20250927.htm",
+            "reasons": ["Item 1A. Risk Factors has 31 characters, fewer than 2000"],
+        }
+    ]
+    assert [message for message in caplog.messages if message.startswith("Held back")] == [
         "Held back AAPL's 10-K (aapl-20250927.htm): Item 1A. Risk Factors has 31 characters, fewer than 2000"
     ]
 
@@ -229,10 +260,10 @@ def test_a_heading_split_across_spans_mid_word_is_found(example, tmp_path):
         '<div><span style="font-weight:700">ITEM&#160;1A.&#160;&#160;RIS</span>'
         '<span style="font-weight:700">K FACTORS</span></div>',
     )
-    documents = example.check_filing(_load(example, tmp_path, split), SPEC).passed
+    documents = SPEC.check(_load(example, tmp_path, split), by_section=True).passed
 
     assert documents
-    assert documents[1]["text"].split("\n")[1] == "ITEM 1A. RISK FACTORS"
+    assert documents[1]["text"].split("\n")[0] == "ITEM 1A. RISK FACTORS"
 
 
 def test_a_heading_laid_out_as_a_table_row_is_found(example, tmp_path):
@@ -241,67 +272,69 @@ def test_a_heading_laid_out_as_a_table_row_is_found(example, tmp_path):
         "<p><b>Item&#160;1A.&#160;&#160;Risk Factors</b></p>",
         "<table><tr><td>Item&#160;1A.</td><td>Risk Factors</td></tr></table>",
     )
-    documents = example.check_filing(_load(example, tmp_path, as_row), SPEC).passed
+    documents = SPEC.check(_load(example, tmp_path, as_row), by_section=True).passed
 
     assert documents
-    assert documents[1]["text"].split("\n")[1] == "| Item 1A. | Risk Factors |"
+    assert documents[1]["text"].split("\n")[0] == "| Item 1A. | Risk Factors |"
 
 
-def test_the_latest_10kt_is_fetched_too(example, tmp_path):
-    # A 10-KT, for a changed fiscal year end, is one of the forms the spec's source names.
+def test_a_10kt_is_not_a_10k(example, tmp_path):
+    # A 10-KT, the annual report for a changed fiscal year end, gets a spec of its own: the 10-K
+    # source skips it for the latest 10-K, and the 10-K spec holds it back if it is fetched.
     submissions = copy.deepcopy(SUBMISSIONS)
     submissions["filings"]["recent"]["form"][2] = "10-KT"
     example._edgar_get_json.return_value = submissions
+    annual_reports = EdgarSource(forms=["10-KT"], metadata=FORM_10K.metadata)
 
-    documents = example.check_filing(_load(example, tmp_path, _filing_html()), SPEC).passed
+    latest_10k = SPEC.check(_load(example, tmp_path / "10-K", _filing_html()))
+    the_10kt = SPEC.check(_load(example, tmp_path / "10-KT", _filing_html(), annual_reports))
 
-    assert {doc["metadata"]["form_type"] for doc in documents} == {"10-KT"}
+    assert [result.document_id for result in latest_10k.results] == ["0000320193/10-K/2024-09-28"]
+    assert [problem.message for problem in the_10kt.held_back[0].problems] == [
+        "form_type='10-KT' is not one of ['10-K']"
+    ]
 
 
-def test_another_spec_fetches_other_forms_through_the_same_source(example, tmp_path):
-    # The 10-Q's Part II has an Item 1A, Risk Factors, too. Only the spec changes.
+def test_another_source_and_spec_fetch_and_check_other_forms(example, tmp_path):
+    # The 10-Q's Part II has an Item 1A, Risk Factors, too. Only the source and the spec change.
+    quarterly_source = EdgarSource(forms=["10-Q"], metadata={"form_type": "form", "period_end": "reportDate"})
     quarterly = DocumentSpec.model_validate(
         {
-            "document_type": "form_10q",
+            "document_type": "10-Q",
             "version": "0.1",
-            "source": {
-                "sec_edgar": {
-                    "forms": ["10-Q"],
-                    "metadata": {"form_type": "form", "period_end": "reportDate"},
-                }
+            "fields": {
+                "cik": {"pattern": r"^\d{10}$"},
+                "form_type": {"allowed": ["10-Q"]},
+                "period_end": {"datatype": "Date"},
             },
-            "required_metadata": ["cik", "form_type", "period_end"],
-            "required_sections": [{"item": "1A", "title": "Risk Factors"}],
+            "sections": [{"item": "1A", "title": "Risk Factors"}],
+            "section_headings": SPEC.section_headings.model_dump(),
             "min_section_chars": 200,
-            "chunk_label": "{ticker} | {form_type} | quarter ended {period_end}",
         }
     )
 
-    documents = example.check_filing(_load(example, tmp_path, _filing_html(), quarterly), quarterly).passed
+    loaded = _load(example, tmp_path, _filing_html(), quarterly_source)
+    documents = quarterly.check(loaded, by_section=True).passed
 
     path = tmp_path / "320193" / "000032019326000006" / "aapl-20251227.htm"
     assert documents == [
         {
-            "text": f"AAPL | 10-Q | quarter ended 2025-12-27\n{_as_text('1A')}",
+            "text": _as_text("1A"),
             "metadata": {
                 "file_name": "aapl-20251227.htm",
                 "file_path": str(path),
                 "cik": "0000320193",
                 "ticker": "AAPL",
                 "company": "Apple Inc.",
+                "fiscal_year_end": "0927",
                 "form_type": "10-Q",
                 "period_end": "2025-12-27",
+                "document_type": "10-Q",
+                "spec_version": "0.1",
                 "section": "Item 1A. Risk Factors",
             },
         }
     ]
-
-
-def test_a_spec_without_a_source_fails_without_retrying(example, tmp_path):
-    no_source = SPEC.model_copy(update={"source": None})
-
-    with pytest.raises(AirflowFailException, match="form_10k spec has no source.sec_edgar section"):
-        example.download_filing("AAPL", str(tmp_path), no_source, USER_AGENT)
 
 
 def test_a_filing_cut_off_while_it_is_written_is_downloaded_again(example, tmp_path):
@@ -319,11 +352,11 @@ def test_a_filing_cut_off_while_it_is_written_is_downloaded_again(example, tmp_p
         patch.object(ObjectStoragePath, "write_bytes", autospec=True, side_effect=write_half_then_fail),
         pytest.raises(OSError, match="No space left"),
     ):
-        example.download_filing("AAPL", str(tmp_path), SPEC, USER_AGENT)
+        example.download_filing("AAPL", str(tmp_path), FORM_10K, USER_AGENT)
     assert not path.exists()
 
     with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>") as get_bytes:
-        example.download_filing("AAPL", str(tmp_path), SPEC, USER_AGENT)
+        example.download_filing("AAPL", str(tmp_path), FORM_10K, USER_AGENT)
 
     get_bytes.assert_called_once()
     assert path.read_bytes() == b"<p>10-K</p>"
@@ -337,11 +370,14 @@ def test_a_filing_without_a_ticker_is_held_back_with_the_reason(example, tmp_pat
         del doc["metadata"]["ticker"]
     caplog.clear()
 
-    with caplog.at_level(logging.WARNING, logger=example.__name__):
-        report = example.check_filing(loaded, SPEC)
+    with caplog.at_level(logging.WARNING):
+        result, held_back = _check_filings(example, [loaded])
 
-    assert report.held_back == {"aapl-20250927.htm": ["missing ticker"]}
-    assert caplog.messages == ["Held back a 10-K (aapl-20250927.htm): missing ticker"]
+    assert result == []
+    assert held_back == [{"ticker": None, "file_name": "aapl-20250927.htm", "reasons": ["missing ticker"]}]
+    assert [message for message in caplog.messages if message.startswith("Held back")] == [
+        "Held back a 10-K (aapl-20250927.htm): missing ticker"
+    ]
 
 
 @pytest.mark.parametrize("get", ["_edgar_get_json", "_edgar_get_bytes"])
@@ -402,7 +438,7 @@ for _field, _value in {
 def test_the_latest_filings_are_each_saved_under_their_own_path(example, tmp_path):
     example._edgar_get_json.return_value = THREE_10KS
     with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>") as get_bytes:
-        filings = example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=3)
+        filings = example.download_recent_filings("AAPL", str(tmp_path), FORM_10K, USER_AGENT, count=3)
 
     assert [
         (
@@ -421,14 +457,14 @@ def test_the_latest_filings_are_each_saved_under_their_own_path(example, tmp_pat
 
 def test_a_company_with_fewer_filings_gets_the_ones_it_has(example, tmp_path, caplog):
     with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>"):
-        filings = example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=3)
+        filings = example.download_recent_filings("AAPL", str(tmp_path), FORM_10K, USER_AGENT, count=3)
 
     assert [filing["metadata_fields"]["fiscal_period_end"] for filing in filings] == [
         "2025-09-27",
         "2024-09-28",
     ]
     assert (
-        "Found 2 10-K or 10-KT filings for CIK 0000320193 on EDGAR, fewer than the 3 asked for"
+        "Found 2 10-K filings for CIK 0000320193 on EDGAR, fewer than the 3 asked for"
         in caplog.messages
     )
 
@@ -462,7 +498,7 @@ def test_older_filings_are_read_from_edgars_further_lists_only_as_far_as_needed(
 
     example._edgar_get_json.side_effect = get_json
     with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>"):
-        filings = example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=3)
+        filings = example.download_recent_filings("AAPL", str(tmp_path), FORM_10K, USER_AGENT, count=3)
 
     assert [filing["metadata_fields"]["fiscal_period_end"] for filing in filings] == [
         "2025-09-27",
@@ -479,13 +515,13 @@ def test_a_company_without_such_a_filing_fails_without_retrying(fetch, example, 
     example._edgar_get_json.return_value = submissions
     count = {"count": 3} if fetch == "download_recent_filings" else {}
 
-    with pytest.raises(AirflowFailException, match="No 10-K or 10-KT filing found for CIK 0000320193"):
-        getattr(example, fetch)("AAPL", str(tmp_path), SPEC, USER_AGENT, **count)
+    with pytest.raises(AirflowFailException, match="No 10-K filing found for CIK 0000320193"):
+        getattr(example, fetch)("AAPL", str(tmp_path), FORM_10K, USER_AGENT, **count)
 
 
 def test_a_count_below_one_fails_without_retrying(example, tmp_path):
     with pytest.raises(AirflowFailException, match="count must be at least 1, got 0"):
-        example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=0)
+        example.download_recent_filings("AAPL", str(tmp_path), FORM_10K, USER_AGENT, count=0)
 
 
 def test_the_index_dag_fetches_only_the_latest_filing_by_default(example, tmp_path):
@@ -588,7 +624,7 @@ def test_check_filings_leaves_out_skipped_and_held_back_filings(name, example, t
 
     assert len(result) == 1
     assert [doc["metadata"]["section"] for doc in result[0]["documents"]] == [
-        section.heading for section in SPEC.required_sections
+        section.heading() for section in ITEM_SECTIONS
     ]
     ti.xcom_push.assert_called_once_with(
         key="held_back",
@@ -629,7 +665,7 @@ def test_each_item_of_a_filing_carries_the_filings_id_and_fiscal_year(example, t
     assert list(kwargs) == ["documents"]
     assert [
         (doc["metadata"]["document_id"], doc["metadata"]["fiscal_year"]) for doc in kwargs["documents"]
-    ] == [("0000320193/10-K/2025-09-27", 2025)] * len(SPEC.required_sections)
+    ] == [("0000320193/10-K/2025-09-27", 2025)] * len(ITEM_SECTIONS)
 
 
 def test_indexing_a_filing_again_replaces_its_chunks(example, tmp_path):
@@ -652,7 +688,7 @@ def test_indexing_a_filing_again_replaces_its_chunks(example, tmp_path):
     # Each chunk sits under the filing's ID, and keeps the item it came from.
     assert {row["metadata"]["ref_doc_id"] for row in store.rows} == {"0000320193/10-K/2025-09-27"}
     assert {row["metadata"]["section"] for row in store.rows} == {
-        section.heading for section in SPEC.required_sections
+        section.heading() for section in ITEM_SECTIONS
     }
 
 

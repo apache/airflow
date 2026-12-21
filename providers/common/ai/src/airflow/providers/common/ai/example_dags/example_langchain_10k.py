@@ -115,6 +115,7 @@ Before running:
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -122,8 +123,8 @@ from pathlib import Path
 from pydantic import BaseModel
 from pydantic_ai.usage import UsageLimits
 
-from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
-from airflow.providers.common.ai.example_dags.sec_edgar import check_filing, download_filing
+from airflow.providers.common.ai.document_spec import DocumentSpec
+from airflow.providers.common.ai.example_dags.sec_edgar import FORM_10K, download_filing
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
 from airflow.providers.common.ai.operators.llm import LLMOperator
 from airflow.providers.common.compat.sdk import Param, dag, task
@@ -133,6 +134,8 @@ from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS
 # params and the report is left in XCom for the analyst to read.
 if AIRFLOW_V_3_1_PLUS:
     from airflow.providers.standard.operators.hitl import ApprovalOperator, HITLEntryOperator
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -147,8 +150,8 @@ INDEX_BASE_DIR = "/opt/airflow/data/indexes/10k_langchain"
 FILINGS_PATH = "/opt/airflow/data/filings/10k"
 DEFAULT_TICKERS = "AAPL,MSFT,UBER,LYFT,AMZN"
 
-# What each filing must contain and carry before it is embedded, and where filings come from:
-# the latest 10-K or 10-KT on SEC EDGAR. See document_spec.py and sec_edgar.py.
+# What each filing must carry and contain before it is embedded, and how it is identified. Where
+# filings come from, each company's latest 10-K on SEC EDGAR, is FORM_10K in sec_edgar.py.
 SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
 
 # SEC EDGAR requires a User-Agent header with your name and email on every request. Set the
@@ -251,7 +254,9 @@ def example_langchain_10k_index():
     @task
     def download_filings(params: dict) -> list[dict]:
         tickers = [t.strip().upper() for t in params["tickers"].split(",") if t.strip()]
-        return [download_filing(ticker, params["filings_path"], SPEC, EDGAR_USER_AGENT) for ticker in tickers]
+        return [
+            download_filing(ticker, params["filings_path"], FORM_10K, EDGAR_USER_AGENT) for ticker in tickers
+        ]
 
     # One task per filing. A file that cannot be parsed is skipped and listed in the
     # ``skipped_files`` XCom; a stray byte that is not UTF-8 is replaced rather than failing it.
@@ -269,18 +274,18 @@ def example_langchain_10k_index():
             # last good index.
             if not documents:
                 continue
-            check = check_filing(documents, SPEC)
-            if check.held_back:
-                held_back += [
-                    {
-                        "ticker": documents[0]["metadata"].get("ticker"),
-                        "file_name": file_name,
-                        "reasons": reasons,
-                    }
-                    for file_name, reasons in check.held_back.items()
-                ]
-            else:
-                result.append({"ticker": documents[0]["metadata"]["ticker"], "documents": check.passed})
+            # One document per item of a filing that passes, each carrying the filing's
+            # document_id and fiscal_year, which the spec builds from its fields.
+            check = SPEC.check(documents, by_section=True)
+            ticker = documents[0]["metadata"].get("ticker")
+            for filing in check.held_back:
+                # Any of these may be what is missing, which is a reason to hold the filing back.
+                reasons = [problem.message for problem in filing.problems if problem.holds_back]
+                whose = f"{ticker}'s" if ticker else "a"
+                log.warning("Held back %s 10-K (%s): %s", whose, filing.file_name, "; ".join(reasons))
+                held_back.append({"ticker": ticker, "file_name": filing.file_name, "reasons": reasons})
+            if check.passed:
+                result.append({"ticker": ticker, "documents": check.passed})
         # Why each filing was held back, to read without opening the task log.
         ti.xcom_push(key="held_back", value=held_back)
         return result

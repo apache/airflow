@@ -17,8 +17,8 @@
 """
 The parts of the LlamaIndex 10-K examples that another Dag can reuse.
 
-Where the filings' chunks are stored, how a filing is identified, and how the statements in a
-report are checked against the passages they cite. This module has no Dag, so a Dag can import
+Where the filings' chunks are stored, and how the statements in a report are checked against the
+passages they cite. How a filing is identified is in the 10-K spec, ``filings_10k.spec.yaml``. This module has no Dag, so a Dag can import
 it without building the example's Dags.
 """
 
@@ -74,16 +74,6 @@ def filings_store():
         hybrid_search=True,
         text_search_config="english",
     )
-
-
-def filing_id(metadata: dict) -> str:
-    """
-    Identify a filing by its filer, form and fiscal period, such as ``0000320193/10-K/2025-09-27``.
-
-    Every chunk of a filing carries this ``document_id``, so indexing the filing again replaces
-    its chunks, and the next year's filing gets an ID of its own.
-    """
-    return f"{metadata['cik']}/{metadata['form_type']}/{metadata['fiscal_period_end']}"
 
 
 # [END 10k_filings_store]
