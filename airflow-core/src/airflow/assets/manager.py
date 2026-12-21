@@ -443,6 +443,7 @@ class AssetManager(LoggingMixin):
             event=asset_event,
             task_instance=task_instance,
             source_asset_watcher=source_asset_watcher,
+            source_is_api=source_is_api,
             session=session,
         )
         return asset_event
@@ -490,6 +491,7 @@ class AssetManager(LoggingMixin):
         event: AssetEvent,
         task_instance: TaskInstance | None,
         source_asset_watcher: AssetWatcherModel | None = None,
+        source_is_api: bool = False,
         session: Session,
     ) -> None:
         log.debug("Dags to queue", dags_to_queue=dags_to_queue)
@@ -510,6 +512,7 @@ class AssetManager(LoggingMixin):
             partition_date=partition_date,
             task_instance=task_instance,
             source_asset_watcher=source_asset_watcher,
+            source_is_api=source_is_api,
             session=session,
         )
 
@@ -530,16 +533,23 @@ class AssetManager(LoggingMixin):
         partition_date: datetime | None,
         task_instance: TaskInstance | None,
         source_asset_watcher: AssetWatcherModel | None = None,
+        source_is_api: bool = False,
         session: Session,
     ) -> None:
         if partition_dags and not partition_key:
-            source: dict[str, str | None]
+            source: dict[str, str | int | None]
             if source_asset_watcher is not None:
                 prefix = "Listening Dags are partition-aware but the asset watcher event has no partition key"
                 source = {
                     "watcher_name": source_asset_watcher.name,
                     "trigger_classpath": source_asset_watcher.trigger.classpath,
                 }
+            elif source_is_api:
+                # The audit row of the API call that created the event names its user.
+                prefix = (
+                    "Listening Dags are partition-aware but the REST API asset event has no partition key"
+                )
+                source = {"asset_event_id": event.id}
             else:
                 prefix = "Listening Dags are partition-aware but the run has no partition key"
                 source = {
