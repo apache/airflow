@@ -736,15 +736,7 @@ class EdgeWorker:
         logger.info("Received job: %s", edge_job.identifier)
 
         workload = edge_job.command
-
-        # Manual type checking for attributes if older Airlow Version (<3.3)
-        # Note: Airflow 3.3 added some types but we can not test against because in older versions they are not existing.
-        if not hasattr(workload, "log_path"):
-            logger.error("Unable to handle workload of type %s", type(workload))
-            exit_code = 1
-            sys.exit(exit_code)
-
-        log_path = str(workload.log_path or workload.type)
+        log_path = getattr(workload, "log_path", None) or f"{edge_job.dag_id}/{edge_job.task_id}.log"
         logfile = Path(self.base_log_folder, log_path)
         job = self._launch_job(edge_job, workload, logfile)
         self.jobs.append(job)
