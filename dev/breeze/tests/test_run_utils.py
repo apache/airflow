@@ -145,6 +145,9 @@ def test_find_local_port_listeners_reports_current_process():
     [
         pytest.param(psutil.AccessDenied(pid=1), id="access-denied"),
         pytest.param(psutil.NoSuchProcess(pid=1), id="no-such-process"),
+        pytest.param(
+            RuntimeError("proc_pidinfo(PROC_PIDLISTFDS) 2/2 syscall failed"), id="macos-proc-pidinfo"
+        ),
     ],
 )
 @mock.patch("psutil.process_iter")
