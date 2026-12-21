@@ -46,41 +46,21 @@ def _normalize_and_validate_scope(scope: str) -> str:
 
 @dataclass(frozen=True)
 class SSLConfig:
-    """Structured SSL/TLS configuration split by subsystem."""
+    """Structured SSL/TLS configuration for HDFS clients."""
 
-    ozone: dict[str, str] = field(default_factory=dict)
     hdfs: dict[str, str] = field(default_factory=dict)
 
     def as_env(self) -> dict[str, str]:
         """Merge all subsystem env vars into a single mapping."""
-        merged: dict[str, str] = {}
-        merged.update(self.ozone)
-        merged.update(self.hdfs)
-        return merged
+        return self.hdfs.copy()
 
     @classmethod
     def from_snapshot(cls, snapshot: OzoneConnSnapshot, *, scope: str) -> SSLConfig:
-        """Build SSL configuration from typed snapshot by explicit scope."""
-        normalized_scope = _normalize_and_validate_scope(scope)
-        return cls(
-            ozone=cls._build_ozone_env(snapshot) if normalized_scope in {"ozone", "all"} else {},
-            hdfs=cls._build_hdfs_env(snapshot) if normalized_scope in {"hdfs", "all"} else {},
-        )
-
-    @classmethod
-    def _build_ozone_env(cls, snapshot: OzoneConnSnapshot) -> dict[str, str]:
-        """Build SSL env vars for Ozone Native CLI (ozone-site.xml mapping)."""
-        env: dict[str, str] = {}
-        if snapshot.ozone_security_enabled:
-            env["OZONE_SECURITY_ENABLED"] = "true"
-            for field_name, env_key, is_secret in OzoneConnSnapshot.OZONE_SSL_ENV_MAPPING:
-                value = getattr(snapshot, field_name)
-                if value is None:
-                    continue
-                if is_secret:
-                    mask_secret(str(value))
-                env[env_key] = str(value)
-        return env
+        """Build HDFS SSL configuration from typed snapshot."""
+        normalized_scope = str(scope).strip().lower()
+        if normalized_scope != "hdfs":
+            raise ValueError("scope must be 'hdfs'")
+        return cls(hdfs=cls._build_hdfs_env(snapshot))
 
     @classmethod
     def _build_hdfs_env(cls, snapshot: OzoneConnSnapshot) -> dict[str, str]:
@@ -149,8 +129,7 @@ class KerberosConfig:
         """Kerberos env for Ozone/Hadoop core tools."""
         env_vars: dict[str, str] = {}
 
-        if str(snapshot.hadoop_security_authentication or "").lower() == "kerberos":
-            env_vars["HADOOP_SECURITY_AUTHENTICATION"] = "kerberos"
+        if snapshot.kerberos_enabled:
             for field_name, env_key in OzoneConnSnapshot.OZONE_KERBEROS_ENV_MAPPING:
                 value = getattr(snapshot, field_name)
                 if value is None:
@@ -342,19 +321,16 @@ class KerberosConfig:
 
     @staticmethod
     def apply_env_vars(
-        env_vars: dict[str, str], existing_env: dict[str, str] | None = None
+        env_vars: dict[str, str],
+        existing_env: dict[str, str] | None = None,
+        *,
+        kerberos_enabled: bool = False,
     ) -> dict[str, str]:
         """Build Kerberos-related environment overrides for a subprocess."""
         base_env = (existing_env if existing_env is not None else os.environ).copy()
         overrides: dict[str, str] = env_vars.copy()
 
-        enabled = (
-            overrides.get(
-                "HADOOP_SECURITY_AUTHENTICATION", base_env.get("HADOOP_SECURITY_AUTHENTICATION", "")
-            ).lower()
-            == "kerberos"
-        )
-        if not enabled:
+        if not kerberos_enabled:
             return overrides
 
         hadoop_opts = overrides.get("HADOOP_OPTS") or base_env.get("HADOOP_OPTS", "")
@@ -388,11 +364,10 @@ class KerberosConfig:
         """Build Kerberos env for Ozone CLI."""
         try:
             kerberos_env_vars = cls.get_env_vars(snapshot, scope="ozone")
-            if kerberos_env_vars:
-                kerberos_env = cls.apply_env_vars(kerberos_env_vars)
+            if snapshot.kerberos_enabled:
+                kerberos_env = cls.apply_env_vars(kerberos_env_vars, kerberos_enabled=True)
                 log.debug("Kerberos configuration loaded from connection: %s", list(kerberos_env_vars.keys()))
-                if str(snapshot.hadoop_security_authentication or "").lower() == "kerberos":
-                    log.debug("Kerberos authentication enabled for Ozone Native CLI")
+                log.debug("Kerberos authentication enabled for Ozone Native CLI")
                 return kerberos_env
             log.debug("No Kerberos configuration found in connection Extra")
             return None

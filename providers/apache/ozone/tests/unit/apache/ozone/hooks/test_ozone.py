@@ -112,6 +112,7 @@ class TestOzoneCliHookConnectionSnapshot:
             env = hook._prepared_cli_env()
         assert env["OZONE_CONF_DIR"] == "/opt/airflow/ozone-conf"
         assert env["HADOOP_CONF_DIR"] == "/opt/airflow/ozone-conf"
+        assert "OZONE_OM_ADDRESS" not in env
 
     def test_prepared_cli_env_uses_connection_ticket_cache(self):
         conn = MagicMock()
@@ -127,6 +128,46 @@ class TestOzoneCliHookConnectionSnapshot:
         with patch.object(hook, "get_connection", return_value=conn):
             env = hook._prepared_cli_env()
         assert env["KRB5CCNAME"] == KerberosConfig.get_ticket_cache_name("ozone_default", "ozone")
+
+    def test_prepared_cli_env_omits_unread_security_variables(self, monkeypatch):
+        conn = MagicMock()
+        conn.host = "om-host"
+        conn.port = 9862
+        conn.extra_dejson = {
+            "ozone_security_enabled": "true",
+            "ozone_om_https_port": "9879",
+            "ozone_ssl_keystore_location": "/etc/ozone.ks",
+            "ozone_ssl_keystore_password": "keystore-password",
+            "ozone_ssl_keystore_type": "JKS",
+            "ozone_ssl_truststore_location": "/etc/ozone.ts",
+            "ozone_ssl_truststore_password": "truststore-password",
+            "ozone_ssl_truststore_type": "JKS",
+            "hadoop_security_authentication": "kerberos",
+            "kerberos_principal": "airflow@EXAMPLE.COM",
+            "kerberos_keytab": "/tmp/airflow.keytab",
+            "ozone_conf_dir": "/opt/airflow/ozone-conf",
+        }
+        unread_names = (
+            "OZONE_OM_ADDRESS",
+            "OZONE_SECURITY_ENABLED",
+            "OZONE_OM_HTTPS_PORT",
+            "OZONE_SSL_KEYSTORE_LOCATION",
+            "OZONE_SSL_KEYSTORE_PASSWORD",
+            "OZONE_SSL_KEYSTORE_TYPE",
+            "OZONE_SSL_TRUSTSTORE_LOCATION",
+            "OZONE_SSL_TRUSTSTORE_PASSWORD",
+            "OZONE_SSL_TRUSTSTORE_TYPE",
+            "KERBEROS_PRINCIPAL",
+            "KERBEROS_KEYTAB",
+            "HADOOP_SECURITY_AUTHENTICATION",
+        )
+        for name in unread_names:
+            monkeypatch.delenv(name, raising=False)
+        hook = OzoneCliHook(ozone_conn_id="ozone_default")
+        with patch.object(hook, "get_connection", return_value=conn):
+            env = hook._prepared_cli_env()
+        for name in unread_names:
+            assert name not in env
 
     def test_prepared_cli_env_uses_ozone_conf_dir_from_environment(self, monkeypatch, caplog):
         conn = MagicMock()

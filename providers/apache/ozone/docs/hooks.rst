@@ -31,7 +31,7 @@ Main responsibilities:
 
 * read Airflow connection data into ``OzoneConnSnapshot``;
 * prepare Ozone CLI environment variables;
-* apply SSL and Kerberos settings from connection extra;
+* apply Kerberos settings from connection extra;
 * run commands through the common CLI runner with retries and timeouts;
 * implement ``test_connection()`` for the ``ozone`` connection type.
 

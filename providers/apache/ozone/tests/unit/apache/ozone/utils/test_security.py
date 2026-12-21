@@ -37,7 +37,8 @@ class TestGetKerberosEnvVars:
         snapshot = OzoneConnSnapshot(host="om", port=9862)
         assert KerberosConfig.get_env_vars(snapshot, scope="ozone") == {}
 
-    def test_ozone_kerberos_from_snapshot(self):
+    @patch("airflow.providers.apache.ozone.utils.security.mask_secret", autospec=True)
+    def test_ozone_kerberos_from_snapshot(self, mock_mask_secret):
         snapshot = OzoneConnSnapshot(
             host="om",
             port=9862,
@@ -46,9 +47,10 @@ class TestGetKerberosEnvVars:
             kerberos_keytab="/etc/keytab/user.keytab",
         )
         result = KerberosConfig.get_env_vars(snapshot, scope="ozone")
-        assert result["HADOOP_SECURITY_AUTHENTICATION"] == "kerberos"
-        assert result["KERBEROS_PRINCIPAL"] == "user@REALM"
-        assert result["KERBEROS_KEYTAB"] == "/etc/keytab/user.keytab"
+        assert "HADOOP_SECURITY_AUTHENTICATION" not in result
+        assert "KERBEROS_PRINCIPAL" not in result
+        assert "KERBEROS_KEYTAB" not in result
+        mock_mask_secret.assert_not_called()
 
     def test_ozone_kerberos_password_is_not_exported_to_env(self):
         snapshot = OzoneConnSnapshot(
@@ -59,8 +61,8 @@ class TestGetKerberosEnvVars:
             kerberos_password="secret_password",
         )
         result = KerberosConfig.get_env_vars(snapshot, scope="ozone")
-        assert result["HADOOP_SECURITY_AUTHENTICATION"] == "kerberos"
-        assert result["KERBEROS_PRINCIPAL"] == "user@REALM"
+        assert "HADOOP_SECURITY_AUTHENTICATION" not in result
+        assert "KERBEROS_PRINCIPAL" not in result
         assert "KERBEROS_PASSWORD" not in result
 
     def test_ozone_scope_does_not_include_hdfs_kerberos_env(self):
@@ -107,43 +109,17 @@ class TestGetKerberosEnvVars:
         assert result["HDFS_KERBEROS_PRINCIPAL"] == "hdfs@REALM"
         assert "HDFS_KERBEROS_PASSWORD" not in result
 
-    @pytest.mark.parametrize(
-        ("scope", "snapshot_kwargs", "env_key", "path"),
-        [
-            (
-                "ozone",
-                {
-                    "hadoop_security_authentication": "kerberos",
-                    "kerberos_principal": "user@REALM",
-                    "kerberos_keytab": "/etc/keytab/user.keytab",
-                },
-                "KERBEROS_KEYTAB",
-                "/etc/keytab/user.keytab",
-            ),
-            (
-                "hdfs",
-                {
-                    "hdfs_kerberos_enabled": True,
-                    "hdfs_kerberos_principal": "hdfs@REALM",
-                    "hdfs_kerberos_keytab": "/etc/keytab/hdfs.keytab",
-                },
-                "HDFS_KERBEROS_KEYTAB",
-                "/etc/keytab/hdfs.keytab",
-            ),
-        ],
-    )
     @patch("airflow.providers.apache.ozone.utils.security.mask_secret", autospec=True)
-    def test_keytab_path_is_not_masked(
-        self,
-        mock_mask_secret,
-        scope,
-        snapshot_kwargs,
-        env_key,
-        path,
-    ):
-        snapshot = OzoneConnSnapshot(host="om", port=9862, **snapshot_kwargs)
-        result = KerberosConfig.get_env_vars(snapshot, scope=scope)
-        assert result[env_key] == path
+    def test_hdfs_keytab_path_is_not_masked(self, mock_mask_secret):
+        snapshot = OzoneConnSnapshot(
+            host="om",
+            port=9862,
+            hdfs_kerberos_enabled=True,
+            hdfs_kerberos_principal="hdfs@REALM",
+            hdfs_kerberos_keytab="/etc/keytab/hdfs.keytab",
+        )
+        result = KerberosConfig.get_env_vars(snapshot, scope="hdfs")
+        assert result["HDFS_KERBEROS_KEYTAB"] == "/etc/keytab/hdfs.keytab"
         mock_mask_secret.assert_not_called()
 
 
@@ -156,19 +132,10 @@ class TestApplySslEnvVars:
         result = SSLConfig.apply_ssl_env_vars(overrides, existing)
         assert result == {"A": "1", "B": "2"}
 
-    def test_scope_ozone_does_not_include_hdfs_ssl_env(self):
-        snapshot = OzoneConnSnapshot(
-            host="om",
-            port=9862,
-            ozone_security_enabled=True,
-            ozone_om_https_port="9879",
-            hdfs_ssl_enabled=True,
-            hdfs_ssl_keystore_location="/etc/hdfs.ks",
-        )
-        config = SSLConfig.from_snapshot(snapshot, scope="ozone")
-        env = config.as_env()
-        assert env["OZONE_SECURITY_ENABLED"] == "true"
-        assert "HDFS_SSL_ENABLED" not in env
+    def test_from_snapshot_rejects_ozone_scope(self):
+        snapshot = OzoneConnSnapshot(host="om", port=9862, hdfs_ssl_enabled=True)
+        with pytest.raises(ValueError, match="scope must be 'hdfs'"):
+            SSLConfig.from_snapshot(snapshot, scope="ozone")
 
     def test_scope_hdfs_does_not_include_ozone_ssl_env(self):
         snapshot = OzoneConnSnapshot(
@@ -185,46 +152,27 @@ class TestApplySslEnvVars:
         assert "OZONE_SECURITY_ENABLED" not in env
 
     @pytest.mark.parametrize(
-        ("scope", "enabled", "field_name", "env_key"),
+        ("field_name", "env_key"),
         [
-            (
-                "ozone",
-                {"ozone_security_enabled": True},
-                "ozone_ssl_keystore_password",
-                "OZONE_SSL_KEYSTORE_PASSWORD",
-            ),
-            (
-                "ozone",
-                {"ozone_security_enabled": True},
-                "ozone_ssl_truststore_password",
-                "OZONE_SSL_TRUSTSTORE_PASSWORD",
-            ),
-            (
-                "hdfs",
-                {"hdfs_ssl_enabled": True},
-                "hdfs_ssl_keystore_password",
-                "HDFS_SSL_KEYSTORE_PASSWORD",
-            ),
-            (
-                "hdfs",
-                {"hdfs_ssl_enabled": True},
-                "hdfs_ssl_truststore_password",
-                "HDFS_SSL_TRUSTSTORE_PASSWORD",
-            ),
+            ("hdfs_ssl_keystore_password", "HDFS_SSL_KEYSTORE_PASSWORD"),
+            ("hdfs_ssl_truststore_password", "HDFS_SSL_TRUSTSTORE_PASSWORD"),
         ],
     )
     @patch("airflow.providers.apache.ozone.utils.security.mask_secret", autospec=True)
     def test_ssl_password_is_exported_as_is_and_masked(
         self,
         mock_mask_secret,
-        scope,
-        enabled,
         field_name,
         env_key,
     ):
-        value = "secret://vault/ssl/password"
-        snapshot = OzoneConnSnapshot(host="om", port=9862, **enabled, **{field_name: value})
-        env = SSLConfig.from_snapshot(snapshot, scope=scope).as_env()
+        value = "keystore-password"
+        snapshot = OzoneConnSnapshot(
+            host="om",
+            port=9862,
+            hdfs_ssl_enabled=True,
+            **{field_name: value},
+        )
+        env = SSLConfig.from_snapshot(snapshot, scope="hdfs").as_env()
         assert env[env_key] == value
         mock_mask_secret.assert_called_once_with(value)
 
@@ -233,18 +181,23 @@ class TestApplyKerberosEnvVars:
     """Tests for KerberosConfig.apply_env_vars."""
 
     def test_sets_hadoop_opts_when_kerberos_enabled(self):
-        env_vars = {"HADOOP_SECURITY_AUTHENTICATION": "kerberos"}
-        result = KerberosConfig.apply_env_vars(env_vars)
+        result = KerberosConfig.apply_env_vars({}, kerberos_enabled=True)
         assert "-Dhadoop.security.authentication=kerberos" in result.get("HADOOP_OPTS", "")
         assert "-Dhadoop.security.authentication=kerberos" in result.get("OZONE_OPTS", "")
 
+    def test_apply_env_vars_ignores_worker_kerberos_env(self):
+        result = KerberosConfig.apply_env_vars(
+            {}, existing_env={"HADOOP_SECURITY_AUTHENTICATION": "kerberos"}
+        )
+        assert "HADOOP_OPTS" not in result
+        assert "OZONE_OPTS" not in result
+
     def test_reuses_existing_jvm_opts_when_kerberos_enabled(self):
-        env_vars = {"HADOOP_SECURITY_AUTHENTICATION": "kerberos"}
         existing = {
             "HADOOP_OPTS": "-Dexisting.hadoop=true",
             "OZONE_OPTS": "-Dexisting.ozone=true",
         }
-        result = KerberosConfig.apply_env_vars(env_vars, existing)
+        result = KerberosConfig.apply_env_vars({}, existing, kerberos_enabled=True)
         assert "-Dexisting.hadoop=true" in result["HADOOP_OPTS"]
         assert "-Dhadoop.security.authentication=kerberos" in result["HADOOP_OPTS"]
         assert "-Dexisting.ozone=true" in result["OZONE_OPTS"]
@@ -252,21 +205,20 @@ class TestApplyKerberosEnvVars:
         assert "-Dozone.security.enabled=true" in result["OZONE_OPTS"]
 
     def test_reuses_explicit_existing_ozone_conf_dir_when_kerberos_enabled(self):
-        env_vars = {"HADOOP_SECURITY_AUTHENTICATION": "kerberos"}
         result = KerberosConfig.apply_env_vars(
-            env_vars,
+            {},
             existing_env={"OZONE_CONF_DIR": "/opt/airflow/ozone-conf"},
+            kerberos_enabled=True,
         )
         assert result["OZONE_CONF_DIR"] == "/opt/airflow/ozone-conf"
         assert result["HADOOP_CONF_DIR"] == "/opt/airflow/ozone-conf"
 
     def test_reuses_process_env_when_existing_env_is_not_provided(self, monkeypatch):
-        env_vars = {"HADOOP_SECURITY_AUTHENTICATION": "kerberos"}
         monkeypatch.setenv("OZONE_CONF_DIR", "/env/ozone-conf")
         monkeypatch.setenv("HADOOP_OPTS", "-Dexisting.hadoop=true")
         monkeypatch.setenv("OZONE_OPTS", "-Dexisting.ozone=true")
 
-        result = KerberosConfig.apply_env_vars(env_vars)
+        result = KerberosConfig.apply_env_vars({}, kerberos_enabled=True)
 
         assert result["OZONE_CONF_DIR"] == "/env/ozone-conf"
         assert result["HADOOP_CONF_DIR"] == "/env/ozone-conf"
@@ -274,6 +226,20 @@ class TestApplyKerberosEnvVars:
         assert "-Dhadoop.security.authentication=kerberos" in result["HADOOP_OPTS"]
         assert "-Dexisting.ozone=true" in result["OZONE_OPTS"]
         assert "-Dhadoop.security.authentication=kerberos" in result["OZONE_OPTS"]
+
+    def test_load_ozone_env_adds_kerberos_flags_without_extra_paths(self):
+        snapshot = OzoneConnSnapshot(
+            host="om",
+            port=9862,
+            hadoop_security_authentication="kerberos",
+            kerberos_principal="user@REALM",
+            kerberos_keytab="/etc/keytab/user.keytab",
+        )
+        result = KerberosConfig.load_ozone_env(snapshot=snapshot)
+        assert result is not None
+        assert "HADOOP_SECURITY_AUTHENTICATION" not in result
+        assert "-Dhadoop.security.authentication=kerberos" in result.get("HADOOP_OPTS", "")
+        assert "-Dozone.security.enabled=true" in result.get("OZONE_OPTS", "")
 
 
 class TestSnapshotDrivenKerberosRuntime:

@@ -180,5 +180,5 @@ Design notes
 The operators intentionally stay thin:
 
 * validation and CLI execution live in hooks and utils;
-* SSL and Kerberos wiring come from the connection contract;
+* Kerberos wiring comes from the connection contract;
 * operator code focuses on task arguments and Airflow integration.

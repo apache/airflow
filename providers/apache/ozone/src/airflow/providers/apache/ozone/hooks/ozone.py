@@ -48,8 +48,8 @@ from airflow.providers.apache.ozone.utils.helpers import (
     TypeNormalizationHelper,
     URIHelper,
 )
-from airflow.providers.apache.ozone.utils.security import KerberosConfig, SSLConfig
-from airflow.providers.apache.ozone.version_compat import AirflowException, BaseHook, mask_secret, redact
+from airflow.providers.apache.ozone.utils.security import KerberosConfig
+from airflow.providers.apache.ozone.version_compat import BaseHook, mask_secret, redact
 
 RETRY_ATTEMPTS = 3
 FAST_TIMEOUT_SECONDS = 5 * 60
@@ -101,26 +101,6 @@ class OzoneCliHook(BaseHook):
         )
 
     @cached_property
-    def _cached_ssl_env(self) -> dict[str, str] | None:
-        """SSL/TLS configuration from snapshot."""
-        try:
-            ssl_env_vars = SSLConfig.from_snapshot(
-                self.connection_snapshot,
-                scope="ozone",
-            ).as_env()
-            if not ssl_env_vars:
-                self.log.debug("No SSL/TLS configuration found in connection snapshot")
-                return None
-            ssl_env = SSLConfig.apply_ssl_env_vars(ssl_env_vars)
-            self.log.debug("SSL/TLS configuration loaded from connection: %s", list(ssl_env_vars.keys()))
-            if self.connection_snapshot.ozone_security_enabled:
-                self.log.info("SSL/TLS enabled for connection")
-            return ssl_env
-        except AirflowException as err:
-            self.log.debug("Could not load SSL configuration: %s", str(err))
-            return None
-
-    @cached_property
     def _cached_kerberos_env(self) -> dict[str, str] | None:
         """Kerberos configuration from connection Extra."""
         return KerberosConfig.load_ozone_env(snapshot=self.connection_snapshot)
@@ -151,10 +131,7 @@ class OzoneCliHook(BaseHook):
     def _prepared_cli_env(self) -> dict[str, str]:
         """Build subprocess environment for Ozone CLI calls."""
         env = CliRunner.merge_env(None)
-        env["OZONE_OM_ADDRESS"] = f"{self.connection_snapshot.host}:{self.connection_snapshot.port}"
 
-        if self._cached_ssl_env:
-            env.update(self._cached_ssl_env)
         if self._cached_kerberos_env:
             env.update(self._cached_kerberos_env)
 

@@ -111,15 +111,6 @@ class OzoneConnSnapshot:
     CORE_SITE_XML_KEY = "core_site_xml"
     OZONE_SITE_XML_KEY = "ozone_site_xml"
     MAX_CONTENT_SIZE_BYTES_KEY = "max_content_size_bytes"
-    OZONE_SSL_ENV_MAPPING = (
-        ("ozone_om_https_port", "OZONE_OM_HTTPS_PORT", False),
-        ("ozone_ssl_keystore_location", "OZONE_SSL_KEYSTORE_LOCATION", False),
-        ("ozone_ssl_keystore_password", "OZONE_SSL_KEYSTORE_PASSWORD", True),
-        ("ozone_ssl_keystore_type", "OZONE_SSL_KEYSTORE_TYPE", False),
-        ("ozone_ssl_truststore_location", "OZONE_SSL_TRUSTSTORE_LOCATION", False),
-        ("ozone_ssl_truststore_password", "OZONE_SSL_TRUSTSTORE_PASSWORD", True),
-        ("ozone_ssl_truststore_type", "OZONE_SSL_TRUSTSTORE_TYPE", False),
-    )
     HDFS_SSL_ENV_MAPPING = (
         ("dfs_encrypt_data_transfer", "DFS_ENCRYPT_DATA_TRANSFER", False),
         ("hdfs_ssl_keystore_location", "HDFS_SSL_KEYSTORE_LOCATION", False),
@@ -130,8 +121,6 @@ class OzoneConnSnapshot:
         ("hdfs_ssl_truststore_type", "HDFS_SSL_TRUSTSTORE_TYPE", False),
     )
     OZONE_KERBEROS_ENV_MAPPING = (
-        ("kerberos_principal", "KERBEROS_PRINCIPAL"),
-        ("kerberos_keytab", "KERBEROS_KEYTAB"),
         ("krb5_conf", "KRB5_CONFIG"),
         ("ozone_conf_dir", "OZONE_CONF_DIR"),
     )

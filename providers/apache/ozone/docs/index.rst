@@ -75,7 +75,7 @@ This provider is Native CLI-first and supports Ozone workflows through
 * Ozone path sensors
 * HDFS -> Ozone DistCp transfer
 * Ozone bucket snapshot backup operator
-* Connection-driven SSL and Kerberos runtime wiring
+* Connection-driven Kerberos runtime wiring
 
 Runtime deployment model
 ------------------------

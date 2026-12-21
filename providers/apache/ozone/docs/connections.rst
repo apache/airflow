@@ -45,10 +45,13 @@ Connection fields
 -----------------
 
 Host (required in Ozone CLI scope)
-    Ozone Manager hostname for CLI endpoint wiring.
+    The provider requires this field when it checks the connection. It does
+    not pass the value to the Ozone client. The OM address comes from
+    ``ozone-site.xml`` in ``ozone_conf_dir`` and from the URI in the task.
 
 Port (required in Ozone CLI scope)
-    Ozone Manager port for CLI endpoint wiring.
+    The provider requires this field when it checks the connection. It does
+    not pass the value to the Ozone client.
 
 Extra
     JSON dictionary with canonical provider keys. Built-in provider code reads
@@ -157,16 +160,17 @@ Field-by-field explanation for SSL + Kerberos extra
 ----------------------------------------------------
 
 ``ozone_security_enabled``
-    Enables Ozone security mode in provider runtime. Use ``"true"`` for SSL and
-    SSL+Kerberos scenarios.
+    Accepted in connection extra. The provider does not pass this value,
+    ``ozone_om_https_port``, or the ``ozone_ssl_*`` fields to the Ozone client.
+    TLS is configured in ``ozone-site.xml`` on the worker.
 
 ``ozone_om_https_port``
     HTTPS port used by Ozone OM in your cluster (for example ``9879`` in local
-    demo setups). Must match actual OM SSL config.
+    demo setups). The provider does not pass this value to the Ozone client.
 
 ``ozone_ssl_keystore_location`` / ``ozone_ssl_truststore_location``
     Absolute paths inside the Airflow worker runtime to keystore and truststore
-    files used by Ozone CLI/JVM SSL layer.
+    files. The provider does not pass these paths to the Ozone client.
 
 ``ozone_ssl_keystore_password`` / ``ozone_ssl_truststore_password``
     Passwords for the stores above. They are stored in the connection extra as
@@ -178,7 +182,7 @@ Field-by-field explanation for SSL + Kerberos extra
 
 ``hadoop_security_authentication``
     Kerberos switch for provider runtime. Set exactly to ``"kerberos"`` to
-    enable Kerberos env wiring and ``kinit`` flow.
+    enable ``kinit``, the connection ticket cache, and Kerberos JVM flags.
 
 ``kerberos_principal``
     Principal used by tasks before CLI calls (for example
@@ -204,9 +208,9 @@ Field-by-field explanation for SSL + Kerberos extra
     ``core-site.xml``). This is one of the most important fields: provider uses
     it to set ``OZONE_CONF_DIR`` and (when needed) ``HADOOP_CONF_DIR``.
 
-``host`` and ``port`` still matter even when ``ozone_conf_dir`` points to a
-valid runtime config directory: the provider uses them to prepare CLI endpoint
-wiring for task execution.
+Connection ``host`` and ``port`` are required. The provider does not pass them
+to the Ozone client. The client takes the OM address from ``ozone-site.xml``
+in ``ozone_conf_dir`` and from the URI in the task.
 
 Common validation checklist for DAG developers
 ----------------------------------------------
@@ -230,8 +234,9 @@ The provider uses this value to prepare CLI runtime environment
 ``ozone fs`` can resolve OM/SCM addresses and security policy.
 
 If ``ozone_conf_dir`` is missing or points to the wrong path, commands may fail
-even with correct connection host/port (for example: unresolved endpoints,
-auth/security initialization failures, or generic Ozone CLI connection errors).
+(for example: unresolved endpoints, auth/security initialization failures, or
+generic Ozone CLI connection errors). Connection host and port do not replace
+that config.
 
 HDFS DistCp transfer scope (when ``hdfs_conn_id`` is provided)
 ---------------------------------------------------------------
