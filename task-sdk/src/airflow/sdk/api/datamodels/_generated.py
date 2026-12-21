@@ -798,6 +798,13 @@ class TriggerDAGRunPayload(BaseModel):
     reset_dag_run: Annotated[bool | None, Field(title="Reset Dag Run")] = False
     partition_key: Annotated[str | None, Field(title="Partition Key")] = None
     note: Annotated[str | None, Field(title="Note")] = None
+    operation_id: Annotated[
+        UUID | None,
+        Field(
+            description="UUIDv7 identifying a trigger operation. Retries must reuse the same ID. The ID expires seven days after its timestamp and may be at most five minutes in the future.",
+            title="Operation Id",
+        ),
+    ] = None
 
 
 class UpdateHITLDetailPayload(BaseModel):

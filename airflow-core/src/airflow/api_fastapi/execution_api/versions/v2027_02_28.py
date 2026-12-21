@@ -29,9 +29,19 @@ from cadwyn import (
 )
 
 from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
+from airflow.api_fastapi.execution_api.datamodels.dagrun import TriggerDAGRunPayload
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
 from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
+
+
+class AddDagRunOperationId(VersionChange):
+    """Allow trigger requests to identify retries of the same operation."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(TriggerDAGRunPayload).field("operation_id").didnt_exist,
+    )
 
 
 class AddDagProcessorJobEndpoints(VersionChange):

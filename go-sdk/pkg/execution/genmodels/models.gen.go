@@ -846,6 +846,7 @@ const ErrorTypeASSETNOTFOUND ErrorType = "ASSET_NOT_FOUND"
 const ErrorTypeASSETSTORENOTFOUND ErrorType = "ASSET_STORE_NOT_FOUND"
 const ErrorTypeCONNECTIONNOTFOUND ErrorType = "CONNECTION_NOT_FOUND"
 const ErrorTypeDAGRUNALREADYEXISTS ErrorType = "DAGRUN_ALREADY_EXISTS"
+const ErrorTypeDAGRUNCLEARFAILED ErrorType = "DAGRUN_CLEAR_FAILED"
 const ErrorTypeGENERICERROR ErrorType = "GENERIC_ERROR"
 const ErrorTypePERMISSIONDENIED ErrorType = "PERMISSION_DENIED"
 const ErrorTypeTASKSTORENOTFOUND ErrorType = "TASK_STORE_NOT_FOUND"
@@ -1991,24 +1992,7 @@ type TaskState struct {
 type TaskStateState string
 
 const TaskStateStateFailed TaskStateState = "failed"
-
-type Warnings []interface{}
-
-type TriggerKwargs map[string]interface{}
-
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
-
 const TaskStateStateRemoved TaskStateState = "removed"
-
-type VersionData map[string]interface{}
-
 const TaskStateStateSkipped TaskStateState = "skipped"
 
 // Response to GetTaskStateStore; wraps the generated API response for supervisor
@@ -2059,6 +2043,21 @@ type TriggerDagRun struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
+
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
+}
+
+type VersionData map[string]interface{}
+
+type Warnings []interface{}
+
+type TriggerKwargs map[string]interface{}
 
 type UpdateDagRunNote struct {
 	// Note corresponds to the JSON schema field "note".
