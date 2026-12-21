@@ -17,7 +17,7 @@
  under the License.
  -->
 
-# ADR-0029: Deferral Is Not Supported in Lang SDKs
+# ADR-0029: Lang SDK Tasks Cannot Defer Yet
 
 ## Status
 
@@ -36,16 +36,21 @@ standard provider's `DagStateTrigger` and resumes with `execute_complete`
 
 ## Decision
 
-Lang SDKs do not support deferral for now.
+A task that runs in a Lang SDK runtime cannot defer yet. The future path below could add it.
+
+Whether a task can defer depends on where it runs:
+
+| Task | Runs on | Can defer |
+|---|---|---|
+| Task a Dag author writes in a Lang SDK | Lang SDK runtime | Not yet |
+| Built-in operator, such as a deferrable `TriggerDagRun` | Lang SDK runtime | Yes, to a fixed Python trigger |
+| Provider operator generated under [ADR-0009](0009-provider-operators-as-generated-dsl.md) | Python worker | Yes, as in Python |
+| Python operator in a Python Dag that uses `@task.stub` | Python worker | Yes |
 
 - A Lang SDK has no trigger interface, and the triggerer runs no Lang SDK code.
 - A Dag author's task cannot defer, even to an existing Python trigger.
-- Built-in operators the SDK owns, such as `TriggerDagRun`, keep deferring to a fixed Python trigger.
-  That trigger must ship in the standard provider, as `DagStateTrigger` does, so a built-in never needs
-  another provider installed on the triggerer.
-- A Python Dag with stub TaskHandlers is unaffected, and its Python operators still defer.
-- A Lang SDK task that starts with a `next_method` it cannot resume fails with an error naming the
-  method. It does not run `execute` again.
+- A built-in operator's trigger must ship in the standard provider, as `DagStateTrigger` does, so a built-in never needs another provider installed on the triggerer.
+- A resumed task accepts only `execute_complete` and `__fail__` as `next_method`. Any other value fails the task with an error naming the method, and `execute` does not run again.
 
 The likely future path is a public `defer` that names a Python trigger by classpath and kwargs and
 resumes through the operator lifecycle of ADR-0027.
@@ -53,6 +58,10 @@ Resumable jobs (`ResumableJobMixin`) are covered by ADR-0030.
 
 ## Consequences
 
-- A long wait in a Lang SDK task holds a worker slot. Authors can use sensors in reschedule mode
-  (ADR-0028) or split the work across tasks instead.
+- A long wait in a Lang SDK task holds a worker slot. Authors can use sensors in reschedule mode (ADR-0028), run poke-mode sensors in a dedicated pool on a high-concurrency worker, or split the work across tasks.
 - Adding a public `defer` later is additive. The protocol already carries `DeferTask`.
+- Every Lang SDK hardcodes the classpath of `DagStateTrigger`, the keys of its `serialize()` and the shape of the event it fires. A standard provider release that changes any of them, major or not, breaks `TriggerDagRun` in those SDKs until they release a matching change.
+
+## Rejected alternatives
+
+**Run the Lang SDK runtime on the triggerer.** Each SDK would need a trigger interface and a protocol for it, and the triggerer would need every SDK's runtime installed. Poke-mode sensors in a dedicated pool on a high-concurrency worker already handle polling at scale, with no change to the triggerer.
