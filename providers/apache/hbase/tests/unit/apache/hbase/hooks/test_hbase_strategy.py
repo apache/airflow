@@ -131,13 +131,6 @@ class TestThrift2StrategyBatchPutRows:
         strategy.batch_put_rows("t", [("k1", {"cf:col": "v1"})])
         mock_client.put_multiple.assert_called_once_with("t", [("k1", {"cf:col": "v1"})])
 
-    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
-    def test_unknown_format_skipped(self):
-        strategy, mock_client = self._make_strategy()
-        strategy.batch_put_rows("t", ["bad_row"])
-        mock_client.put_multiple.assert_not_called()
-
-
 class TestPooledThrift2StrategyBatching:
     """Test that batch_size controls chunk size"""
 
@@ -193,15 +186,6 @@ class TestPooledThrift2StrategyBatching:
         )
 
     @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
-    def test_batch_put_rows_unknown_format_skipped(self):
-        """Thrift2Strategy must skip unknown row formats without crashing"""
-
-        strategy, mock_client = self._make_strategy()
-        rows = ["bad_row", ("k1", {"cf:col": "v1"})]
-        strategy.batch_put_rows("test_table", rows, batch_size=200, max_workers=1)
-        mock_client.put_multiple.assert_called_once_with("test_table", [("k1", {"cf:col": "v1"})])
-
-    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.time.sleep", new=lambda _: None)
     def test_batch_delete_rows_respects_batch_size(self):
         """batch_delete_rows must chunk by batch_size"""
 
@@ -215,6 +199,28 @@ class TestPooledThrift2StrategyBatching:
         for call in calls:
             _, deletes = call[0]  # (table_name, deletes)
             assert len(deletes) <= 200
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+@pytest.mark.parametrize("invalid", ["bad_row", {}, ("one",), ("one", None), (123, {}), {"row_key": None}])
+@pytest.mark.parametrize("invalid_first", [False, True])
+def test_batch_put_rejects_invalid_rows_before_writing(pooled, invalid, invalid_first):
+    client = create_autospec(HBaseThrift2Client, instance=True)
+    if pooled:
+        pool = create_autospec(Thrift2ConnectionPool, instance=True)
+        pool.size = 2
+        strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
+    else:
+        strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
+
+    valid = {"row_key": "one", "cf:col": "value"}
+    rows = [invalid, valid] if invalid_first else [valid, invalid]
+    with pytest.raises(ValueError, match=f"Invalid batch row format at index {0 if invalid_first else 1}"):
+        strategy.batch_put_rows("table", rows, batch_size=1, max_workers=2, batch_delay=0)
+
+    client.put_multiple.assert_not_called()
+    if pooled:
+        pool.connection.assert_not_called()
 
 
 @pytest.mark.parametrize("pooled", [False, True])

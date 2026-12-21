@@ -202,7 +202,8 @@ Insert multiple rows in batch.
    * - ``table_name``
      - Table name (templated).
    * - ``rows``
-     - List of dicts with ``row_key`` and data columns (templated).
+     - List of dicts with ``row_key`` and data columns, or ``(row_key, data)`` tuples.
+       Invalid row formats raise ``ValueError`` before sending any chunks
    * - ``batch_size``
      - Rows per chunk (default: 200).
    * - ``max_workers``

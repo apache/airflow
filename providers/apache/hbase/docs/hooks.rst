@@ -51,6 +51,9 @@ unavailable codecs. An empty dictionary uses HBase defaults; unknown settings ar
 ``batch_put_rows`` and ``batch_delete_rows`` accept ``batch_delay``: the pause
 in seconds after each chunk. The default is ``0.1``; set it to ``0`` to disable the pause.
 
+``batch_put_rows`` accepts dictionaries with ``row_key`` or ``(row_key, data)``
+tuples. It raises ``ValueError`` for an invalid row format before sending any chunks.
+
 ``batch_put_rows`` also accepts ``chunk_size_warning_threshold``. If the total
 length of row string representations exceeds this threshold (default: 67,108,864
 characters), the hook logs a warning and still sends the chunk.

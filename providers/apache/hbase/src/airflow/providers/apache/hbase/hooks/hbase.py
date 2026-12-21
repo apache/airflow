@@ -194,7 +194,7 @@ class HBaseThriftHook(BaseHook):
     def batch_put_rows(
         self,
         table_name: str,
-        rows: list[dict[str, Any]],
+        rows: list[dict[str, Any] | tuple[str, dict[str, Any]]],
         batch_size: int = 200,
         max_workers: int = 4,
         batch_delay: float = DEFAULT_BATCH_DELAY,

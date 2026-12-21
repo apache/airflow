@@ -104,9 +104,14 @@ class Thrift2Strategy:
     @staticmethod
     def _parse_row(row: Any) -> tuple[str, dict[str, Any]] | None:
         """Parse a row in either tuple or dict format into (row_key, data)."""
-        if isinstance(row, tuple) and len(row) == 2:
+        if (
+            isinstance(row, tuple)
+            and len(row) == 2
+            and isinstance(row[0], str)
+            and isinstance(row[1], dict)
+        ):
             return row[0], row[1]
-        if isinstance(row, dict) and "row_key" in row:
+        if isinstance(row, dict) and isinstance(row.get("row_key"), str):
             return row["row_key"], {k: v for k, v in row.items() if k != "row_key"}
         return None
 
@@ -155,7 +160,7 @@ class Thrift2Strategy:
     def batch_put_rows(
         self,
         table_name: str,
-        rows: list[dict[str, Any]],
+        rows: list[dict[str, Any] | tuple[str, dict[str, Any]]],
         batch_size: int = 200,
         max_workers: int | None = None,
         batch_delay: float = DEFAULT_BATCH_DELAY,
@@ -163,6 +168,12 @@ class Thrift2Strategy:
     ) -> None:
         self._validate_batch_delay(batch_delay)
         self._validate_chunk_size_warning_threshold(chunk_size_warning_threshold)
+        parsed_rows = []
+        for index, row in enumerate(rows):
+            parsed = self._parse_row(row)
+            if parsed is None:
+                raise ValueError(f"Invalid batch row format at index {index}")
+            parsed_rows.append((row, parsed))
         if self.pool is None:
             if max_workers and max_workers > 1:
                 self.log.warning(
@@ -179,8 +190,8 @@ class Thrift2Strategy:
                 )
 
         def process_chunk(chunk):
-            """Prepare valid rows and write the chunk using the Thrift2 batch API"""
-            chunk_chars = sum(len(str(row)) for row in chunk)
+            """Write the chunk using the Thrift2 batch API"""
+            chunk_chars = sum(len(str(row)) for row, _ in chunk)
             if chunk_chars > chunk_size_warning_threshold:
                 self.log.warning(
                     "Chunk string representations contain %d characters, exceeding warning threshold %d. "
@@ -193,28 +204,14 @@ class Thrift2Strategy:
             )
             try:
                 with self._connection() as client:
-                    puts = []
-                    skipped = 0
-                    for row in chunk:
-                        parsed = self._parse_row(row)
-                        if parsed is None:
-                            self.log.warning("Unknown row format: %s, %s", type(row), row)
-                            skipped += 1
-                        else:
-                            puts.append(parsed)
-                    if skipped:
-                        self.log.warning("Skipped %d rows with unknown format", skipped)
-                    if puts:
-                        client.put_multiple(table_name, puts)
-                    else:
-                        self.log.warning("No puts prepared, check row format")
+                    client.put_multiple(table_name, [parsed for _, parsed in chunk])
                 if batch_delay:
                     time.sleep(batch_delay)
             except Exception as e:
                 self.log.error("Chunk processing failed: %s", e)
                 raise
 
-        chunks = self._create_chunks(rows, batch_size)
+        chunks = self._create_chunks(parsed_rows, batch_size)
         self.log.info("Processing %d rows in %d chunks (batch_size=%d)", len(rows), len(chunks), batch_size)
         self._run_chunks(chunks, process_chunk, workers)
 

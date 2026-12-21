@@ -233,7 +233,7 @@ class HBaseBatchPutOperator(BaseOperator):
     Operator to insert multiple rows into HBase table in batch with optimization.
 
     :param table_name: Name of the table.
-    :param rows: List of dictionaries with 'row_key' and data columns.
+    :param rows: Dictionaries with 'row_key' and data columns, or (row_key, data) tuples.
     :param batch_size: Number of rows per batch chunk (default: 200).
     :param max_workers: Number of parallel workers (default: 4).
     :param batch_delay: Pause in seconds after each chunk (default: 0.1; 0 disables the pause).
@@ -246,7 +246,7 @@ class HBaseBatchPutOperator(BaseOperator):
     def __init__(
         self,
         table_name: str,
-        rows: list[dict[str, Any]],
+        rows: list[dict[str, Any] | tuple[str, dict[str, Any]]],
         batch_size: int = 200,
         max_workers: int = 4,
         hbase_conn_id: str = HBaseThriftHook.default_conn_name,
