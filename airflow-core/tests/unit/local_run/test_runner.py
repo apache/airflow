@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime
 import errno
+import fcntl
 import importlib.util
 import json
 import os
@@ -37,6 +38,7 @@ import sys
 import textwrap
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -50,7 +52,7 @@ from sqlalchemy.orm import Session, scoped_session
 from airflow.local_run import runner
 from airflow.local_run.logs import TaskFailure
 from airflow.models.taskinstance import TaskInstance
-from airflow.sdk import DAG, Param
+from airflow.sdk import DAG, Param, task, task_group
 from airflow.sdk.definitions.local_run import (
     CHILD_MODULE,
     PROTOCOL_VERSION,
@@ -309,6 +311,8 @@ def test_loop_outputs_keep_each_iteration_and_mapped_position(project, fail_last
     assert result.output("batch.process") == [10, 20, 20, 30]
     assert result.output("batch.process", (2, 0)) == 20
     assert result.task_states["batch.process", (1, 0)] == "success"
+    assert ("batch.process", (1, 0)) in result.ran
+    assert ("batch.process", (2, 0)) in result.ran
 
 
 @pytest.mark.parametrize(("timeout", "defaults"), [(True, ["yes"]), (True, None), (False, None)])
@@ -678,7 +682,7 @@ def test_retried_attempt_is_reported_on_one_line(project, capfd):
 
 
 @pytest.mark.parametrize("debug", [False, True], ids=["supervised", "debug"])
-def test_without_retries_each_task_gets_one_attempt(project, capfd, debug):
+def test_without_retries_each_task_and_rerun_gets_one_attempt(project, capfd, debug):
     source = write_dag_file(
         project,
         "retried.py",
@@ -704,11 +708,14 @@ def test_without_retries_each_task_gets_one_attempt(project, capfd, debug):
 
     with pytest.raises(DagExecutionError):
         run_dag_file(source, retries=False, debug=debug)
+    with pytest.raises(DagExecutionError):
+        run_dag_file(source, task_ids=["fails"], retries=False, debug=debug)
 
     assert "↻" not in capfd.readouterr().err
+    # The mapped instances are created during the run, and the rerun clears them.
     assert query(
         project, "SELECT task_id, try_number, state FROM task_instance WHERE working_set = 1 ORDER BY task_id"
-    ) == [("fails", 1, "failed"), ("fails", 1, "failed"), ("numbers", 1, "success")]
+    ) == [("fails", 2, "failed"), ("fails", 2, "failed"), ("numbers", 1, "success")]
 
 
 @pytest.mark.parametrize(
@@ -1025,14 +1032,14 @@ def test_setup_errors_say_what_to_fix(project, source, dag_id, error, match):
 
 
 @pytest.mark.parametrize(
-    ("main_call", "expected_code", "expected_confs"),
+    ("main_call", "expected_code", "expected_runs"),
     [
-        pytest.param("workflow.run()", 0, [(None,), (1,)], id="command-line"),
-        pytest.param('workflow.run(run_conf={"n": 2})', 1, [(None,)], id="differs-from-run"),
+        pytest.param("workflow.run()", 0, 1, id="command-line"),
+        pytest.param('workflow.run(task_ids=["double"])', 1, 1, id="differs-from-run"),
     ],
 )
 def test_a_dag_file_run_as_a_script_takes_airflow_runs_options(
-    project, main_call, expected_code, expected_confs
+    project, main_call, expected_code, expected_runs
 ):
     source = write_dag_file(
         project,
@@ -1043,7 +1050,7 @@ def test_a_dag_file_run_as_a_script_takes_airflow_runs_options(
     run_dag_file(source)
 
     script = subprocess.run(
-        [sys.executable, str(source), "--conf", '{"n": 1}'],
+        [sys.executable, str(source), "--task", "total"],
         cwd=project,
         capture_output=True,
         text=True,
@@ -1053,10 +1060,13 @@ def test_a_dag_file_run_as_a_script_takes_airflow_runs_options(
 
     assert script.returncode == expected_code, script.stderr
     if expected_code:
-        assert "--conf on the command line gives {'n': 1}, but run() gives run_conf={'n': 2}" in script.stderr
+        assert (
+            "--task on the command line gives ['total'], but run() gives task_ids=['double']" in script.stderr
+        )
     else:
+        assert "total (try 2)" in script.stderr
         assert "total: 12" in script.stdout
-    assert query(project, "SELECT json_extract(conf, '$.n') FROM dag_run ORDER BY id") == expected_confs
+    assert query(project, "SELECT COUNT(*) FROM dag_run") == [(expected_runs,)]
 
 
 def test_import_failure_is_reported_once(project, capfd):
@@ -1213,6 +1223,892 @@ def test_history_is_private_to_its_owner(project):
     run_dag_file(write_dag_file(project, "pipeline.py", PIPELINE))
 
     assert stat.S_IMODE((project / ".airflow").stat().st_mode) == 0o700
+
+
+GROUPED = """
+from airflow.sdk import dag, task, task_group
+
+
+@task
+def extract():
+    return 1
+
+
+@task_group
+def transform(value):
+    @task
+    def add(number):
+        return number + 1
+
+    @task
+    def scale(number):
+        return number * 10
+
+    return scale(add(value))
+
+
+@task
+def load(value):
+    return value
+
+
+@dag(schedule=None)
+def grouped():
+    load(transform(extract()))
+
+
+workflow = grouped()
+"""
+
+CURRENT_TRIES = """
+SELECT task_instance.task_id, task_instance.region_index, task_instance.try_number FROM task_instance
+WHERE task_instance.working_set = 1 ORDER BY task_instance.task_id, task_instance.region_index
+"""
+
+
+def test_rerun_runs_the_selected_task_with_the_outputs_its_run_kept(project, capfd):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    first = run_dag_file(source)
+    source.write_text(textwrap.dedent(PIPELINE).replace("return sum(values)", "return sum(values) * 10"))
+    capfd.readouterr()
+
+    rerun = run_dag_file(source, task_ids=["total"])
+
+    err = capfd.readouterr().err
+    assert f"Rerunning total in run {first.run_id}, with the outputs of double, numbers\n" in err
+    assert "  ✓ total (try 2)\n" in err
+    assert rerun.run_id == first.run_id
+    assert rerun.output("total") == 120
+    assert rerun.ran == {("total", -1)}
+    assert [row for row in query(project, CURRENT_TRIES) if row[2] != 1] == [("total", -1, 2)]
+    # The rerun's own job drove the run.
+    assert query(project, RUN_JOBS) == [("example", "success", "LocalRunJob", "success")]
+    assert query(project, "SELECT COUNT(*) FROM job") == [(2,)]
+
+
+def test_rerun_of_a_mapped_task_and_what_feeds_it_expands_it_again(project):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    run_dag_file(source)
+
+    rerun = run_dag_file(source, task_ids=["numbers"], include_downstream=True)
+
+    assert rerun.ran == {("numbers", -1), ("double", 0), ("double", 1), ("double", 2), ("total", -1)}
+    assert rerun.output("total") == 12
+
+
+def test_rerun_after_a_structural_edit_moves_the_run_to_the_new_dag_version(project):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    run_dag_file(source)
+    source.write_text(
+        textwrap.dedent(PIPELINE).replace("@dag(schedule=None)", "@dag(schedule=None, tags=['edited'])")
+    )
+
+    run_dag_file(source, task_ids=["total"])
+
+    assert query(
+        project,
+        "SELECT DISTINCT dag_version.version_number FROM dag_run "
+        "JOIN dag_version ON dag_version.id = dag_run.created_dag_version_id",
+    ) == [(2,)]
+
+
+@pytest.mark.parametrize(
+    ("selection", "expected_ran"),
+    [
+        pytest.param({"task_ids": [("double", 1)]}, {("double", 1)}, id="one-map-index"),
+        pytest.param(
+            {"task_ids": ["double"], "include_downstream": True},
+            {("double", 0), ("double", 1), ("double", 2), ("total", -1)},
+            id="downstream",
+        ),
+        pytest.param(
+            {"task_ids": ["total"], "include_upstream": True},
+            {("numbers", -1), ("double", 0), ("double", 1), ("double", 2), ("total", -1)},
+            id="upstream",
+        ),
+    ],
+)
+def test_rerun_selects_relatives_as_clear_does(project, selection, expected_ran):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    run_dag_file(source)
+
+    rerun = run_dag_file(source, **selection)
+
+    assert rerun.ran == expected_ran
+    assert rerun.output("total") == 12
+
+
+def test_rerun_of_a_task_group_reruns_each_of_its_tasks(project):
+    source = write_dag_file(project, "grouped.py", GROUPED)
+    run_dag_file(source)
+
+    rerun = run_dag_file(source, task_group_ids=["transform"])
+
+    assert rerun.ran == {("transform.add", -1), ("transform.scale", -1)}
+    assert rerun.output("load") == 20
+
+
+def test_rerun_uses_the_latest_run_that_has_the_inputs(project):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    first = run_dag_file(source)
+    source.write_text(textwrap.dedent(PIPELINE).replace("return number * 2", "raise ValueError('boom')"))
+    with pytest.raises(DagExecutionError) as failed:
+        run_dag_file(source)
+
+    assert run_dag_file(source, task_ids=["total"]).run_id == first.run_id
+    with pytest.raises(LocalRunError, match="lacks the outputs total needs: double did not run successfully"):
+        run_dag_file(source, task_ids=["total"], run_id=failed.value.result.run_id)
+
+
+STATEFUL = """
+from datetime import timedelta
+
+from airflow.sdk import dag, get_current_context, task
+
+
+def count_tries():
+    store = get_current_context()["task_state_store"]
+    tries = store.get("tries", 0) + 1
+    store.set("tries", tries)
+    return tries
+
+
+@task(retries=1, retry_delay=timedelta(0))
+def first():
+    tries = count_tries()
+    if tries == 1:
+        raise RuntimeError("its first try fails")
+    return tries
+
+
+@task
+def second(value):
+    return count_tries()
+
+
+@task
+def each(number):
+    return count_tries()
+
+
+@dag(schedule=None)
+def stateful():
+    second(first())
+    each.expand(number=[1, 2])
+
+
+workflow = stateful()
+"""
+
+
+def test_rerun_starts_over_unless_it_keeps_task_state(project, capfd):
+    source = write_dag_file(project, "stateful.py", STATEFUL)
+    first = run_dag_file(source)
+    assert (first.output("first"), first.output("second")) == (2, 1)
+    capfd.readouterr()
+
+    rerun = run_dag_file(source, task_ids=["first"], include_downstream=True)
+
+    # The rerun's first try starts over, so it fails; its retry resumes from what that try stored.
+    assert (rerun.output("first"), rerun.output("second")) == (2, 1)
+    err = capfd.readouterr().err
+    assert f"Rerunning first in run {first.run_id}\n" in err
+    assert "retrying: RuntimeError: its first try fails\n" in err
+
+    kept = run_dag_file(source, task_ids=["first"], include_downstream=True, keep_task_state=True)
+
+    assert (kept.output("first"), kept.output("second")) == (3, 2)
+    assert f"Rerunning first in run {first.run_id}, keeping task state\n" in capfd.readouterr().err
+
+
+def test_rerun_of_one_map_index_discards_only_its_task_state(project):
+    source = write_dag_file(project, "stateful.py", STATEFUL)
+    run_dag_file(source)
+    run_dag_file(source, task_ids=["each"], keep_task_state=True)
+
+    rerun = run_dag_file(source, task_ids=[("each", 1)])
+
+    assert rerun.output("each") == [2, 1]
+    assert query(
+        project,
+        "SELECT region_index, value FROM task_state_store WHERE task_id = 'each' ORDER BY region_index",
+    ) == [(0, "2"), (1, "1")]
+
+
+@pytest.mark.parametrize(
+    ("task_id", "match"),
+    [
+        pytest.param(
+            "first", "No earlier run to rerun first in, so there is no task state to keep", id="no-run"
+        ),
+        pytest.param(
+            "second",
+            "No earlier run has the outputs second needs, so there is no task state to keep",
+            id="no-outputs",
+        ),
+    ],
+)
+def test_keeping_task_state_needs_an_earlier_run_to_rerun_in(project, task_id, match):
+    source = write_dag_file(project, "stateful.py", STATEFUL)
+
+    with pytest.raises(LocalRunUsageError, match=match):
+        run_dag_file(source, task_ids=[task_id], keep_task_state=True)
+
+    assert query(project, "SELECT COUNT(*) FROM dag_run") == [(0,)]
+
+
+def test_keeping_task_state_says_when_the_run_it_needs_is_in_use(project):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    first = run_dag_file(source)
+
+    with hold_run_lock(project, first.run_id):
+        with pytest.raises(
+            LocalRunUsageError, match=re.escape(f"Run {first.run_id} has what total needs but is in use")
+        ):
+            run_dag_file(source, task_ids=["total"], keep_task_state=True)
+
+
+@pytest.fixture(scope="module")
+def finished_project(tmp_path_factory) -> Path:
+    """A project with one finished run of PIPELINE, for reruns refused before they change anything."""
+    project = tmp_path_factory.mktemp("finished")
+    (project / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0"\n')
+    run_dag_file(write_dag_file(project, "pipeline.py", PIPELINE))
+    return project
+
+
+@pytest.mark.parametrize(
+    ("selection", "match"),
+    [
+        pytest.param(
+            {"task_ids": ["totl"]}, "Dag 'example' has no task 'totl'. Did you mean 'total'?", id="task"
+        ),
+        pytest.param({"task_group_ids": ["nope"]}, "Dag 'example' has no task group 'nope'.$", id="group"),
+        pytest.param({"task_ids": [("total", 3)]}, "Task 'total' is not mapped", id="not-mapped"),
+        pytest.param(
+            {"task_ids": [("double", 7)]}, r"has no map index 7 in run \S+; it has 0, 1, 2", id="map-index"
+        ),
+        pytest.param(
+            {"task_ids": ["total"], "run_id": "nope"}, "Dag 'example' has no run 'nope'", id="run-id"
+        ),
+    ],
+)
+def test_rerun_of_what_the_dag_or_run_lacks_is_refused(finished_project, selection, match):
+    with pytest.raises(LocalRunUsageError, match=match):
+        run_dag_file(finished_project / "pipeline.py", **selection)
+
+
+SKIPPED_TRIES = """
+SELECT task_instance.task_id, task_instance.start_date IS NULL, task_instance_note.content FROM task_instance
+LEFT JOIN task_instance_note ON task_instance_note.ti_id = task_instance.id
+WHERE task_instance.run_id = '{run_id}' AND task_instance.state = 'skipped' ORDER BY task_instance.task_id
+"""
+
+
+@pytest.mark.parametrize(
+    ("task_id", "heading", "expected_ran", "skipped"),
+    [
+        pytest.param(
+            "total",
+            "No earlier run has the outputs total needs; running double, numbers first, in run ",
+            {("numbers", -1), ("double", 0), ("double", 1), ("double", 2), ("total", -1)},
+            ["nothing"],
+            id="needs-inputs",
+        ),
+        pytest.param(
+            "numbers",
+            "No earlier run to rerun numbers in; running numbers in run ",
+            {("numbers", -1)},
+            ["double", "nothing", "total"],
+            id="no-inputs",
+        ),
+    ],
+)
+def test_selection_without_an_earlier_run_runs_in_a_new_run(
+    project, capfd, task_id, heading, expected_ran, skipped
+):
+    result = run_dag_file(write_dag_file(project, "pipeline.py", PIPELINE), task_ids=[task_id])
+
+    assert heading + result.run_id in capfd.readouterr().err
+    assert result.ran == expected_ran
+    assert result.state == "success"
+    # Skipped without a start date, unlike a task the Dag skips itself.
+    assert query(project, SKIPPED_TRIES.format(run_id=result.run_id)) == [
+        (task, 1, f"Not selected: {task_id} did not need it") for task in skipped
+    ]
+    assert query(project, "SELECT content FROM dag_run_note") == [(f"Selected: {task_id}",)]
+
+
+def test_selection_with_a_new_conf_runs_in_a_new_run(project):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    first = run_dag_file(source)
+
+    result = run_dag_file(source, task_ids=["total"], run_conf={"n": 1})
+
+    assert result.run_id != first.run_id
+    assert ("numbers", -1) in result.ran
+    assert query(project, f"SELECT conf FROM dag_run WHERE run_id = '{result.run_id}'") == [('{"n": 1}',)]
+
+
+def test_selection_without_history_runs_in_a_new_run_with_the_tasks_it_needs(project):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    first = run_dag_file(source)
+
+    result = run_dag_file(source, task_ids=["total"], keep_history=False)
+
+    assert result.run_id != first.run_id
+    assert result.ran == {("numbers", -1), ("double", 0), ("double", 1), ("double", 2), ("total", -1)}
+    assert query(project, "SELECT run_id FROM dag_run") == [(first.run_id,)]
+
+
+def test_task_a_selection_left_out_is_not_an_input_of_a_later_rerun(project):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    first = run_dag_file(source, task_ids=["numbers"])
+
+    # Its upstream ran there, so the left-out task reruns in that run.
+    assert run_dag_file(source, task_ids=["nothing"]).run_id == first.run_id
+    # double was left out, so that run has no outputs for total.
+    assert run_dag_file(source, task_ids=["total"]).run_id != first.run_id
+
+
+@pytest.mark.parametrize(
+    ("earlier_run", "selection", "expected_ran", "expected_total"),
+    [
+        pytest.param(True, {}, {("double", 0), ("double", 1), ("double", 2)}, "success", id="rerun"),
+        pytest.param(
+            True,
+            {"task_ids": ["numbers", "double"]},
+            {("numbers", -1), ("double", 0), ("double", 1), ("double", 2)},
+            "success",
+            id="rerun-with-its-upstream",
+        ),
+        pytest.param(
+            False,
+            {},
+            {("numbers", -1), ("double", 0), ("double", 1), ("double", 2)},
+            "skipped",
+            id="new-run",
+        ),
+        pytest.param(
+            True,
+            {"keep_history": False},
+            {("numbers", -1), ("double", 0), ("double", 1), ("double", 2)},
+            "skipped",
+            id="without-history",
+        ),
+        pytest.param(
+            False,
+            {"inputs": {"numbers": [1, 2]}},
+            {("double", 0), ("double", 1)},
+            "skipped",
+            id="inputs",
+        ),
+    ],
+)
+@pytest.mark.parametrize("debug", [False, True], ids=["supervised", "debug"])
+def test_selection_whose_task_failed_fails(
+    project, capfd, earlier_run, selection, expected_ran, expected_total, debug
+):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    if earlier_run:
+        first = run_dag_file(source)
+    source.write_text(textwrap.dedent(PIPELINE).replace("return number * 2", "raise ValueError('boom')"))
+    capfd.readouterr()
+
+    with pytest.raises(DagExecutionError) as failed:
+        run_dag_file(source, **{"task_ids": ["double"], "debug": debug, **selection})
+
+    result = failed.value.result
+    assert result.state == "failed"
+    assert result.ran == expected_ran
+    # The leaf the selection left alone does not decide the run.
+    assert result.task_states[("total", -1)] == expected_total
+    assert re.search(r"Failed in \S+ \(\S+ total\): double\[0\], double\[1\]", capfd.readouterr().err)
+    if selection.get("keep_history", True):
+        assert query(project, f"SELECT state FROM dag_run WHERE run_id = '{result.run_id}'") == [("failed",)]
+        if earlier_run:
+            assert result.run_id == first.run_id
+
+
+BRANCHING = """
+from airflow.sdk import dag, task
+
+
+@task.branch
+def choose():
+    return "left"
+
+
+@task
+def left():
+    return 1
+
+
+@task
+def right():
+    return 2
+
+
+@task(trigger_rule="none_failed")
+def join():
+    return "joined"
+
+
+@dag(schedule=None)
+def branching():
+    chosen, sides = choose(), [left(), right()]
+    chosen >> sides
+    sides >> join()
+
+
+workflow = branching()
+"""
+
+
+def test_side_a_branch_skipped_still_lets_its_join_rerun_in_place(project):
+    source = write_dag_file(project, "branching.py", BRANCHING)
+    first = run_dag_file(source)
+    assert first.task_states[("right", -1)] == "skipped"
+
+    assert run_dag_file(source, task_ids=["join"]).run_id == first.run_id
+
+
+EMPTY_MAP = """
+from airflow.sdk import dag, task
+
+
+@task
+def produce():
+    return []
+
+
+@task
+def double(number):
+    return number * 2
+
+
+@task(trigger_rule="all_done")
+def join(values):
+    return list(values)
+
+
+@dag(schedule=None)
+def empty():
+    join(double.expand(number=produce()))
+
+
+workflow = empty()
+"""
+
+
+def test_a_mapped_task_with_nothing_to_map_over_still_gives_a_rerun_its_run(project):
+    source = write_dag_file(project, "empty.py", EMPTY_MAP)
+    first = run_dag_file(source)
+    assert first.task_states[("double", -1)] == "skipped"
+
+    rerun = run_dag_file(source, task_ids=["join"])
+
+    assert rerun.run_id == first.run_id
+    assert rerun.ran == {("join", -1)}
+    assert [row for row in query(project, CURRENT_TRIES) if row[0] == "produce"] == [("produce", -1, 1)]
+
+
+@contextmanager
+def hold_run_lock(project: Path, dag_run_id: str):
+    """Hold the lock that the process running a run holds, as that process would."""
+    (dag_run_row,) = query(project, f"SELECT id FROM dag_run WHERE run_id = '{dag_run_id}'")
+    runs = project / ".airflow" / "runs"
+    runs.mkdir(exist_ok=True)
+    with (runs / f"{dag_run_row[0]}.lock").open("w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+
+
+TRIES_OF_TOTAL = """
+SELECT run_id, try_number FROM task_instance WHERE task_id = 'total' AND working_set = 1 ORDER BY run_id
+"""
+
+
+def test_a_run_that_another_airflow_run_is_using_is_not_rerun(project):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    first = run_dag_file(source)
+    second = run_dag_file(source)
+    tries = dict(query(project, TRIES_OF_TOTAL))
+
+    with hold_run_lock(project, second.run_id):
+        rerun = run_dag_file(source, task_ids=["total"])
+        with pytest.raises(LocalRunUsageError, match="is in use by another airflow run"):
+            run_dag_file(source, task_ids=["total"], run_id=second.run_id)
+
+    # The latest run that is free takes it; the run in use keeps what it had.
+    assert rerun.run_id == first.run_id
+    assert dict(query(project, TRIES_OF_TOTAL)) == {**tries, first.run_id: tries[first.run_id] + 1}
+    assert {row[0] for row in query(project, "SELECT state FROM dag_run")} == {"success"}
+
+
+def test_a_selection_runs_in_a_new_run_when_every_run_it_could_rerun_is_in_use(project, capfd):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    first = run_dag_file(source)
+    capfd.readouterr()
+
+    with hold_run_lock(project, first.run_id):
+        rerun = run_dag_file(source, task_ids=["nothing"])
+
+    assert rerun.run_id != first.run_id
+    assert rerun.ran == {("nothing", -1)}
+    assert (
+        f"Run {first.run_id} has what nothing needs but is in use by another airflow run; "
+        f"running nothing in run {rerun.run_id}\n"
+    ) in capfd.readouterr().err
+
+
+RESOURCES = """
+from airflow.sdk import dag, task
+
+
+@task
+def create():
+    return "resource"
+
+
+@task
+def use(resource):
+    return resource
+
+
+@task
+def delete():
+    pass
+
+
+@task
+def other():
+    pass
+
+
+@dag(schedule=None)
+def resources():
+    resource = create()
+    use(resource) >> delete().as_teardown(setups=resource)
+    other()
+
+
+workflow = resources()
+"""
+
+
+def test_new_run_for_a_selection_runs_the_teardown_of_its_setup(project, capfd):
+    result = run_dag_file(write_dag_file(project, "resources.py", RESOURCES), task_ids=["use"])
+
+    # The teardown runs after the selected task, not first.
+    assert f"running create first, in run {result.run_id}" in capfd.readouterr().err
+    assert result.ran == {("create", -1), ("use", -1), ("delete", -1)}
+    assert result.task_states[("other", -1)] == "skipped"
+
+
+def test_one_map_index_is_refused_in_a_new_run(project):
+    with pytest.raises(
+        LocalRunError, match="double\\[1\\] can be rerun only in a run where double has expanded"
+    ):
+        run_dag_file(write_dag_file(project, "pipeline.py", PIPELINE), task_ids=[("double", 1)])
+
+
+def test_rerun_in_a_run_still_running_or_without_the_task_is_refused(project):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    first = run_dag_file(source)
+    source.write_text(
+        textwrap.dedent(PIPELINE)
+        .replace("    nothing()\n", "    nothing() >> extra()\n")
+        .replace("@dag(schedule=None)", EXTRA + "@dag(schedule=None)")
+    )
+
+    with pytest.raises(LocalRunError, match="has no extra: the Dag gained it after that run"):
+        run_dag_file(source, task_ids=["extra"], run_id=first.run_id)
+
+    with sqlite3.connect(project / ".airflow" / "airflow.db") as conn:
+        conn.execute("UPDATE dag_run SET state = 'running'")
+    with pytest.raises(LocalRunError, match="is still running; rerun its tasks once it has finished"):
+        run_dag_file(source, task_ids=["total"], run_id=first.run_id)
+
+
+EXTRA = """
+@task
+def extra():
+    pass
+
+
+"""
+
+INPUT_TRIES = """
+SELECT task_instance.task_id, task_instance.region_index, task_instance.state, task_instance.start_date IS NULL,
+task_instance_note.content FROM task_instance
+LEFT JOIN task_instance_note ON task_instance_note.ti_id = task_instance.id
+WHERE task_instance.run_id = '{run_id}' AND task_instance.working_set = 1
+ORDER BY task_instance.task_id, task_instance.region_index
+"""
+
+
+@pytest.mark.parametrize(
+    ("selection", "inputs", "expected_ran", "expected_states", "expected_outputs"),
+    [
+        pytest.param(
+            {"task_ids": ["total"]},
+            {"double": [2, 4]},
+            {("total", -1)},
+            {("numbers", -1): "skipped", ("double", 0): "success", ("double", 1): "success"},
+            {"double": [2, 4], "total": 6},
+            id="mapped-upstream",
+        ),
+        pytest.param(
+            {"task_ids": ["total"], "keep_history": False},
+            {"double": [2, 4]},
+            {("total", -1)},
+            {("numbers", -1): "skipped", ("double", 0): "success", ("double", 1): "success"},
+            {"double": [2, 4], "total": 6},
+            id="without-history",
+        ),
+        pytest.param(
+            {"task_ids": ["double"], "include_downstream": True},
+            {"numbers": [5, 6]},
+            {("double", 0), ("double", 1), ("total", -1)},
+            {("numbers", -1): "success", ("nothing", -1): "skipped"},
+            {"numbers": [5, 6], "double": [10, 12], "total": 22},
+            id="expanded-from-an-input",
+        ),
+        pytest.param(
+            {"task_ids": ["total"]},
+            {"double": []},
+            set(),
+            {("double", -1): "skipped", ("total", -1): "skipped"},
+            {},
+            id="empty-expansion",
+        ),
+    ],
+)
+def test_inputs_run_the_selected_tasks_alone(
+    project, capfd, selection, inputs, expected_ran, expected_states, expected_outputs
+):
+    result = run_dag_file(write_dag_file(project, "pipeline.py", PIPELINE), **selection, inputs=inputs)
+
+    heading = (
+        f"Running {selection['task_ids'][0]} in run {result.run_id}, with inputs for {', '.join(inputs)}\n"
+    )
+    assert heading in capfd.readouterr().err
+    assert result.ran == expected_ran
+    assert {key: result.task_states[key] for key in expected_states} == expected_states
+    assert {task_id: result.output(task_id) for task_id in expected_outputs} == expected_outputs
+
+
+def test_tasks_given_inputs_are_recorded_as_not_run(project):
+    result = run_dag_file(
+        write_dag_file(project, "pipeline.py", PIPELINE), task_ids=["total"], inputs={"double": [2, 4]}
+    )
+
+    assert query(project, INPUT_TRIES.format(run_id=result.run_id)) == [
+        ("double", 0, "success", 1, "Not run: its output was given as an input of total"),
+        ("double", 1, "success", 1, "Not run: its output was given as an input of total"),
+        ("nothing", -1, "skipped", 1, "Not selected: total did not need it"),
+        ("numbers", -1, "skipped", 1, "Not selected: total did not need it"),
+        ("total", -1, "success", 0, None),
+    ]
+    assert query(project, "SELECT content FROM dag_run_note") == [
+        ("Selected: total, with inputs for double",)
+    ]
+
+
+def test_rerun_never_takes_the_outputs_inputs_stood_in_for(project, capfd):
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    given = run_dag_file(source, task_ids=["double"], inputs={"numbers": [5]})
+
+    rerun = run_dag_file(source, task_ids=["total"])
+
+    assert rerun.run_id != given.run_id
+    assert rerun.output("total") == 12
+    assert "No earlier run has the outputs total needs" in capfd.readouterr().err
+    with pytest.raises(
+        LocalRunUsageError, match="lacks the outputs total needs: numbers did not run successfully"
+    ):
+        run_dag_file(source, task_ids=["total"], run_id=given.run_id)
+
+
+@pytest.mark.parametrize(
+    ("selection", "match"),
+    [
+        pytest.param(
+            {"task_ids": ["total"], "inputs": {"dubble": [2]}},
+            "Dag 'example' has no task 'dubble'. Did you mean 'double'?",
+            id="unknown-task",
+        ),
+        pytest.param(
+            {"task_ids": ["total"], "inputs": {"numbers": [1]}},
+            "numbers is not directly upstream of total. Inputs are for double.",
+            id="not-directly-upstream",
+        ),
+        pytest.param(
+            {"task_ids": ["numbers"], "inputs": {"double": [1]}},
+            "double is not directly upstream of numbers. numbers has no upstream tasks.",
+            id="no-upstream",
+        ),
+        pytest.param(
+            {"task_ids": ["total"], "inputs": {"double": 3}},
+            "double is mapped, so its input is a list of the outputs of its map indexes",
+            id="mapped-not-a-list",
+        ),
+        pytest.param(
+            {"task_ids": ["double"], "inputs": {"numbers": 3}},
+            "numbers feeds a mapped task, so its input must be a list or a dict",
+            id="feeds-a-mapped-task",
+        ),
+        pytest.param(
+            {"task_ids": [("double", 1)], "inputs": {"numbers": [1, 2]}},
+            "double\\[1\\] can be rerun only in a run where double has expanded",
+            id="one-map-index",
+        ),
+    ],
+)
+def test_inputs_the_selection_cannot_run_with_are_refused(finished_project, selection, match):
+    with pytest.raises(LocalRunUsageError, match=match):
+        run_dag_file(finished_project / "pipeline.py", **selection)
+
+    assert query(finished_project, "SELECT COUNT(*) FROM dag_run") == [(1,)]
+
+
+GIVEN = """
+from airflow.sdk import dag, task, task_group
+
+
+@task
+def extract():
+    return 1
+
+
+@task(multiple_outputs=True)
+def split():
+    return {"a": 1, "b": 2}
+
+
+@task
+def wait():
+    pass
+
+
+@task
+def combine(value, a):
+    return value + a
+
+
+@task
+def push(ti=None):
+    ti.xcom_push("custom", 1)
+
+
+@task
+def read(value):
+    return value
+
+
+@task_group
+def each(value):
+    @task
+    def inner(number):
+        return number
+
+    @task
+    def after(number):
+        return number
+
+    return after(inner(value))
+
+
+@dag(schedule=None)
+def given():
+    wait() >> combine(extract(), split()["a"])
+    read(push()["custom"])
+    each.expand(value=[1, 2])
+
+
+workflow = given()
+"""
+
+
+@pytest.mark.parametrize(
+    ("inputs", "wait_output"),
+    [
+        pytest.param({"extract": 10, "split": {"a": 5, "b": 0}}, None, id="upstream-it-does-not-read"),
+        pytest.param({"extract": 10, "split": {"a": 5, "b": 0}, "wait": "w"}, "w", id="input-for-xcom-pull"),
+    ],
+)
+def test_inputs_give_each_key_of_multiple_outputs_and_upstream_tasks_without_one_succeed(
+    project, inputs, wait_output
+):
+    result = run_dag_file(write_dag_file(project, "given.py", GIVEN), task_ids=["combine"], inputs=inputs)
+
+    assert result.output("combine") == 15
+    assert (result.output("split", key="a"), result.output("split", key="b")) == (5, 0)
+    assert result.output("wait") == wait_output
+    note = (
+        "Not run: combine ran with inputs instead"
+        if wait_output is None
+        else "Not run: its output was given as an input of combine"
+    )
+    assert [row for row in query(project, INPUT_TRIES.format(run_id=result.run_id)) if row[0] == "wait"] == [
+        ("wait", -1, "success", 1, note)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("selection", "match"),
+    [
+        pytest.param(
+            {"task_ids": ["combine"], "inputs": {"extract": 10}},
+            "No input given for split, read by combine",
+            id="missing",
+        ),
+        pytest.param(
+            {"task_ids": ["combine"], "inputs": {"extract": 10, "split": [5]}},
+            "split has multiple_outputs, so its input must be a dict",
+            id="multiple-outputs-not-a-dict",
+        ),
+        pytest.param(
+            {"task_ids": ["read"], "inputs": {"push": 1}},
+            "read reads the XCom 'custom' of push, which no input can give: an input is a task's return value",
+            id="xcom-key",
+        ),
+        pytest.param(
+            {"task_ids": ["each.after"], "inputs": {"each.inner": [1, 2]}},
+            "each.inner is in a mapped task group or a loop, where no input can stand in for its output",
+            id="mapped-task-group",
+        ),
+    ],
+)
+def test_inputs_for_outputs_no_input_can_give_are_refused(project, selection, match):
+    with pytest.raises(LocalRunUsageError, match=match):
+        run_dag_file(write_dag_file(project, "given.py", GIVEN), **selection)
+
+
+def build_loop_dag():
+    with DAG("looped", schedule=None) as dag:
+
+        @task_group
+        def refine():
+            @task
+            def improve():
+                return 1
+
+            improve()
+
+        @task
+        def after(): ...
+
+        refine.loop(max_iterations=3) >> after()
+    return dag
+
+
+def test_an_input_for_a_task_in_a_loop_is_refused():
+    improve = build_loop_dag().task_dict["refine.improve"]
+
+    with pytest.raises(runner.UsageSetupError, match="refine.improve is in a mapped task group or a loop"):
+        runner.check_input(improve, 1)
 
 
 def write_run_request(tmp_path: Path, source: Path, *, debug: bool) -> tuple[Path, Path]:
@@ -1755,9 +2651,10 @@ def test_breakpoint_in_debug_mode_opens_the_debugger(project, tmp_path):
     assert "(Pdb) 410" in child.stdout
 
 
+@mock.patch.object(runner, "lock_run", autospec=True)
 @mock.patch.object(runner, "create_dag_run", autospec=True)
 @mock.patch.object(runner, "register_dags", autospec=True)
-def test_start_run_retries_in_a_new_transaction_when_the_database_is_locked(register, create, tmp_path):
+def test_start_run_retries_in_a_new_transaction_when_the_database_is_locked(register, create, lock, tmp_path):
     session = mock.create_autospec(Session, instance=True)
     locked = OperationalError("INSERT INTO dag_run", {}, sqlite3.OperationalError("database is locked"))
     create.side_effect = [locked, (mock.sentinel.scheduler_dag, mock.sentinel.dag_run)]
@@ -1777,6 +2674,7 @@ def test_start_run_retries_in_a_new_transaction_when_the_database_is_locked(regi
 
     assert started == (mock.sentinel.scheduler_dag, mock.sentinel.dag_run)
     assert register.call_count == 2
+    lock.assert_called_once_with(tmp_path, mock.sentinel.dag_run)
     session.rollback.assert_called_once_with()
 
 

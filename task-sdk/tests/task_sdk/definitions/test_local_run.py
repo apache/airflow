@@ -87,6 +87,7 @@ def make_payload(**kwargs) -> dict[str, Any]:
         "output_reprs": {("numbers", -1, "return_value"): "[1, 2]"},
         "output_errors": {},
         "dag_module": None,
+        "ran": frozenset({("numbers", -1)}),
         "cancelled": False,
     }
     payload.update(kwargs)
@@ -315,6 +316,7 @@ class TestBuildResult:
 
         assert result.output("numbers") == [1, 2]
         assert result.project_home == tmp_path
+        assert result.ran == {("numbers", -1)}
 
     def test_failed_run_raises_with_result(self, tmp_path):
         payload = make_payload(
@@ -630,6 +632,149 @@ class TestRunDagFile:
     def test_rejects_a_number_of_retries(self, source):
         with pytest.raises(TypeError, match="retries takes True, .* or False, for one attempt; not 1$"):
             run_dag_file(source, retries=1)
+
+    @mock.patch("airflow.sdk.definitions.local_run.subprocess.Popen", autospec=True)
+    def test_task_selection_reaches_the_request(self, mock_popen, source):
+        seen = {}
+
+        def fake_child(command, env):
+            seen.update(json.loads(Path(command[-1]).read_text()))
+            Path(seen["result_path"]).write_bytes(pickle.dumps(make_payload()))
+            process = mock.create_autospec(REAL_POPEN, instance=True)
+            process.wait.return_value = 0
+            return process
+
+        mock_popen.side_effect = fake_child
+
+        run_dag_file(
+            source,
+            task_ids=["total", ("double", 1)],
+            task_group_ids=["transform"],
+            include_downstream=True,
+            run_id="manual__1",
+            keep_task_state=True,
+        )
+
+        # JSON carries the (task_id, map_index) tuple as a list.
+        assert {key: seen[key] for key in SELECTION_KEYS} == {
+            "task_ids": ["total", ["double", 1]],
+            "task_group_ids": ["transform"],
+            "include_upstream": False,
+            "include_downstream": True,
+            "run_id": "manual__1",
+            "inputs": None,
+            "keep_task_state": True,
+        }
+
+    @mock.patch("airflow.sdk.definitions.local_run.subprocess.Popen", autospec=True)
+    def test_inputs_reach_the_request_serialized_as_xcom_values(self, mock_popen, source):
+        seen = {}
+
+        def fake_child(command, env):
+            seen.update(json.loads(Path(command[-1]).read_text()))
+            Path(seen["result_path"]).write_bytes(pickle.dumps(make_payload()))
+            process = mock.create_autospec(REAL_POPEN, instance=True)
+            process.wait.return_value = 0
+            return process
+
+        mock_popen.side_effect = fake_child
+
+        run_dag_file(source, task_ids=["total"], inputs={"double": [2, 4], "pair": (1, 2)})
+
+        # A tuple is serialized with its class, as a task's return value is for XCom.
+        assert seen["inputs"] == {
+            "double": [2, 4],
+            "pair": {"__classname__": "builtins.tuple", "__version__": 1, "__data__": [1, 2]},
+        }
+
+    @pytest.mark.parametrize(
+        ("kwargs", "error", "match"),
+        [
+            pytest.param({"task_ids": "total"}, TypeError, "take a list", id="string-task-ids"),
+            pytest.param({"task_group_ids": "group"}, TypeError, "take a list", id="string-group-ids"),
+            pytest.param(
+                {"task_ids": [("double", "1")]}, TypeError, "not \\('double', '1'\\)", id="bad-index"
+            ),
+            pytest.param(
+                {"task_ids": [("double", True)]}, TypeError, "not \\('double', True\\)", id="bool-index"
+            ),
+            pytest.param(
+                {"include_upstream": True}, ValueError, "apply to selected tasks", id="no-selection"
+            ),
+            pytest.param({"run_id": "manual__1"}, ValueError, "apply to selected tasks", id="run-id-alone"),
+            pytest.param(
+                {"task_ids": ["total"], "run_id": "manual__1", "run_conf": {"n": 1}},
+                ValueError,
+                "Run manual__1 keeps the conf it ran with",
+                id="conf-for-an-earlier-run",
+            ),
+            pytest.param(
+                {"task_ids": ["total"], "run_id": "manual__1", "keep_history": False},
+                ValueError,
+                "run_id names a run in the project's history",
+                id="run-id-without-history",
+            ),
+            pytest.param(
+                {"inputs": {"double": [2]}}, ValueError, "apply to selected tasks", id="inputs-alone"
+            ),
+            pytest.param(
+                {"task_ids": ["total"], "inputs": [("double", [2])]},
+                TypeError,
+                "inputs takes a dict of task IDs to their outputs",
+                id="inputs-not-a-dict",
+            ),
+            pytest.param(
+                {"task_ids": ["total"], "inputs": {"double": [2]}, "run_id": "manual__1"},
+                ValueError,
+                "inputs run the selected tasks in a new run; leave out run_id",
+                id="inputs-for-an-earlier-run",
+            ),
+            pytest.param(
+                {"task_ids": ["total"], "inputs": {"double": [2]}, "include_upstream": True},
+                ValueError,
+                "so those tasks do not run; leave out include_upstream",
+                id="inputs-with-upstream",
+            ),
+            pytest.param(
+                {"keep_task_state": True},
+                LocalRunUsageError,
+                "a run of the whole Dag is a new run, which has none; pass task_ids or task_group_ids",
+                id="keep-task-state-alone",
+            ),
+            pytest.param(
+                {"task_ids": ["total"], "keep_task_state": True, "keep_history": False},
+                LocalRunUsageError,
+                "keep_task_state keeps task state from a run in the project's history",
+                id="keep-task-state-without-history",
+            ),
+            pytest.param(
+                {"task_ids": ["total"], "keep_task_state": True, "run_conf": {"n": 1}},
+                LocalRunUsageError,
+                "run_conf runs the selected tasks in a new run, which has no task state to keep",
+                id="keep-task-state-with-conf",
+            ),
+            pytest.param(
+                {"task_ids": ["total"], "keep_task_state": True, "inputs": {"double": [2]}},
+                LocalRunUsageError,
+                "inputs run the selected tasks in a new run, which has no task state to keep",
+                id="keep-task-state-with-inputs",
+            ),
+            pytest.param(
+                {"task_ids": ["total"], "inputs": {"double": object()}},
+                TypeError,
+                "The input for double cannot be stored as an XCom: ",
+                id="input-not-serializable",
+            ),
+        ],
+    )
+    @mock.patch("airflow.sdk.definitions.local_run.subprocess.Popen", autospec=True)
+    def test_invalid_task_selection_is_refused_before_the_run_starts(
+        self, mock_popen, source, kwargs, error, match
+    ):
+        with pytest.raises(error, match=match):
+            run_dag_file(source, **kwargs)
+
+        mock_popen.assert_not_called()
 
     @mock.patch(
         "airflow.sdk.definitions.local_run.importlib.util.find_spec", autospec=True, return_value=None

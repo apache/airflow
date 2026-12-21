@@ -465,7 +465,7 @@ class LocalRunError(RuntimeError):
 
 
 class LocalRunUsageError(LocalRunError, ValueError):
-    """A local Dag run cannot start as asked, e.g. the conf breaks a param."""
+    """A local Dag run cannot start as asked, e.g. the Dag lacks a selected task or the conf breaks a param."""
 
 
 class LocalRunDagFileError(LocalRunError):

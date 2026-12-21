@@ -39,7 +39,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import FrameType, ModuleType
@@ -89,6 +89,8 @@ class DagRunResult:
     output_errors: Mapping[tuple[str, TaskIndex, str], str] = field(default_factory=dict, repr=False)
     # The error each failed task instance's last attempt ended with, e.g. "ValueError: boom".
     failures: Mapping[tuple[str, TaskIndex], str] = field(default_factory=dict, repr=False)
+    # The task instances this call ran: in a rerun, the selected ones; otherwise every one that ran.
+    ran: frozenset[tuple[str, TaskIndex]] = field(default_factory=frozenset, repr=False)
 
     @property
     def succeeded(self) -> bool:
@@ -162,6 +164,13 @@ def run_dag_file(
     *,
     dag_id: str | None = None,
     run_conf: dict[str, Any] | None = None,
+    task_ids: Sequence[str | tuple[str, int]] | None = None,
+    task_group_ids: Sequence[str] | None = None,
+    include_upstream: bool = False,
+    include_downstream: bool = False,
+    run_id: str | None = None,
+    inputs: Mapping[str, Any] | None = None,
+    keep_task_state: bool = False,
     triggered_by: str = "test",
     debug: bool = False,
     keep_history: bool = True,
@@ -170,13 +179,28 @@ def run_dag_file(
     """
     Run one Dag defined in ``source`` in its project's environment and wait for it to finish.
 
+    With ``task_ids`` or ``task_group_ids``, rerun only those tasks, as Clear does in the UI, in the latest
+    finished run that has the outputs of their upstream tasks, or in ``run_id``. With ``run_conf``, or when no
+    earlier run has those outputs, a new run runs them and the tasks they need, and records the others as
+    skipped. With ``inputs``, a new run runs them alone, and the inputs are the outputs of the tasks they read.
+    The rerun tasks start with no task state, as Clear's default does, unless ``keep_task_state``.
+
     :param dag_id: required when the file defines more than one Dag.
+    :param task_ids: task IDs, or ``(task_id, map_index)`` tuples for one mapped task instance.
+    :param task_group_ids: task groups whose tasks to rerun.
+    :param include_upstream: also rerun the upstream tasks of the selected ones.
+    :param include_downstream: also rerun the downstream tasks of the selected ones.
+    :param run_id: the run to rerun the selected tasks in.
+    :param inputs: the return value of each task directly upstream of the selected ones that they read, by
+        task ID; a mapped task's is the list of its map indexes' return values. Those tasks do not run.
+    :param keep_task_state: keep the task state of the rerun tasks in their earlier run, so that they resume
+        from it. Needs an earlier run to rerun them in.
     :param debug: run task tries inside the run's process rather than each in a process of its own.
     :param keep_history: record the run in the project's history. Otherwise it runs against a database of its
-        own, deleted when it ends.
+        own, deleted when it ends; selected tasks then always run in a new run, with the tasks they need.
     :param retries: retry failed tasks as their ``retries`` say. Otherwise each task gets one attempt.
     :raises DagExecutionError: the run finished in a failed state.
-    :raises LocalRunUsageError: the run cannot start as asked, e.g. the conf breaks one of the Dag's params.
+    :raises LocalRunUsageError: the run cannot start as asked, e.g. the Dag lacks a selected task.
     :raises LocalRunDagFileError: the file failed to import, does not define the Dag, or defines an invalid one.
     :raises LocalRunConfigError: the project is not set up for the run, e.g. its ``[tool.airflow]`` table.
     :raises LocalRunError: the run's process ended without reporting a result.
@@ -195,6 +219,25 @@ def run_dag_file(
         raise TypeError(
             f"retries takes True, to retry as each task's retries say, or False, for one attempt; not {retries!r}"
         )
+    if run_id is not None and not keep_history:
+        raise ValueError(
+            "run_id names a run in the project's history, which a run without history cannot use"
+        )
+    if keep_task_state and not keep_history:
+        raise LocalRunUsageError(
+            "keep_task_state keeps task state from a run in the project's history, which a run without "
+            "history does not use"
+        )
+    selection = build_task_selection(
+        task_ids,
+        task_group_ids,
+        include_upstream=include_upstream,
+        include_downstream=include_downstream,
+        run_id=run_id,
+        run_conf=run_conf,
+        inputs=inputs,
+        keep_task_state=keep_task_state,
+    )
     if importlib.util.find_spec(CHILD_MODULE) is None:
         raise LocalRunConfigError(
             "Running a Dag locally needs apache-airflow-core installed in this environment"
@@ -222,6 +265,7 @@ def run_dag_file(
                     "source": str(source_path),
                     "dag_id": dag_id,
                     "run_conf": run_conf,
+                    **selection,
                     "triggered_by": triggered_by,
                     "debug": debug,
                     "keep_history": keep_history,
@@ -237,6 +281,98 @@ def run_dag_file(
         return_code = wait_for_child(process)
         payload = pickle.loads(result_path.read_bytes()) if result_path.exists() else None
     return build_result(payload, return_code, home if keep_history else None, source_path)
+
+
+def build_task_selection(
+    task_ids: Sequence[str | tuple[str, int]] | None,
+    task_group_ids: Sequence[str] | None,
+    *,
+    include_upstream: bool,
+    include_downstream: bool,
+    run_id: str | None,
+    run_conf: dict[str, Any] | None,
+    inputs: Mapping[str, Any] | None = None,
+    keep_task_state: bool = False,
+) -> dict[str, Any]:
+    """Check a selection of tasks to rerun, and return it as the run's request carries it."""
+    if inputs is not None and (
+        not isinstance(inputs, Mapping) or not all(isinstance(task_id, str) for task_id in inputs)
+    ):
+        raise TypeError("inputs takes a dict of task IDs to their outputs, e.g. inputs={'double': [2, 4]}")
+    if isinstance(task_ids, str) or isinstance(task_group_ids, str):
+        raise TypeError("task_ids and task_group_ids take a list, e.g. task_ids=['total']")
+    markers: list[str | list[str | int]] = []
+    for marker in task_ids or ():
+        if isinstance(marker, str):
+            markers.append(marker)
+        elif (
+            isinstance(marker, tuple)
+            and len(marker) == 2
+            and isinstance(marker[0], str)
+            and isinstance(marker[1], int)
+            and not isinstance(marker[1], bool)
+        ):
+            markers.append([marker[0], marker[1]])
+        else:
+            raise TypeError(f"A task ID or a (task_id, map_index) tuple is expected, not {marker!r}")
+    group_ids = list(task_group_ids or ())
+    if not markers and not group_ids:
+        if include_upstream or include_downstream or run_id is not None or inputs:
+            raise ValueError(
+                "include_upstream, include_downstream, run_id and inputs apply to selected tasks; "
+                "pass task_ids or task_group_ids"
+            )
+        if keep_task_state:
+            raise LocalRunUsageError(
+                "keep_task_state keeps the task state of rerun tasks, and a run of the whole Dag is a new run, "
+                "which has none; pass task_ids or task_group_ids"
+            )
+        return {}
+    if run_conf is not None and run_id is not None:
+        raise ValueError(
+            f"Run {run_id} keeps the conf it ran with; leave out run_id to run the tasks in a new run "
+            "with this conf"
+        )
+    if inputs and run_id is not None:
+        raise ValueError("inputs run the selected tasks in a new run; leave out run_id")
+    if inputs and include_upstream:
+        raise ValueError(
+            "inputs stand in for the upstream tasks' outputs, so those tasks do not run; "
+            "leave out include_upstream"
+        )
+    if keep_task_state and run_conf is not None:
+        raise LocalRunUsageError(
+            "run_conf runs the selected tasks in a new run, which has no task state to keep; "
+            "leave out keep_task_state"
+        )
+    if keep_task_state and inputs:
+        raise LocalRunUsageError(
+            "inputs run the selected tasks in a new run, which has no task state to keep; "
+            "leave out keep_task_state"
+        )
+    return {
+        "task_ids": markers,
+        "task_group_ids": group_ids,
+        "include_upstream": include_upstream,
+        "include_downstream": include_downstream,
+        "run_id": run_id,
+        "inputs": serialize_inputs(inputs) if inputs else None,
+        "keep_task_state": keep_task_state,
+    }
+
+
+def serialize_inputs(inputs: Mapping[str, Any]) -> dict[str, Any]:
+    """Serialize each input as a task's return value is for XCom, so the run stores it as such."""
+    # Imported only for inputs: every Dag file imports this module.
+    from airflow.sdk.serde import serialize
+
+    serialized = {}
+    for task_id, value in inputs.items():
+        try:
+            serialized[task_id] = serialize(value)
+        except (AttributeError, RecursionError, TypeError) as e:
+            raise TypeError(f"The input for {task_id} cannot be stored as an XCom: {e}") from None
+    return serialized
 
 
 def wait_for_child(process: subprocess.Popen) -> int:
@@ -331,6 +467,7 @@ def build_result(
         output_reprs=payload["output_reprs"],
         output_errors=output_errors,
         failures=payload.get("failures", {}),
+        ran=payload["ran"],
     )
     if not result.succeeded:
         raise DagExecutionError(result)

@@ -20,12 +20,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from airflow.sdk.exceptions import LocalRunUsageError
+
+# How the run labels one map index of a task, e.g. double[1].
+TASK_MARKER = re.compile(r"(?P<task_id>.+)\[(?P<map_index>\d+)\]")
 
 # The options airflow run takes after the file, but --dag-id. airflow-core defines its own copies, so that
 # every CLI command does not import the Task SDK; a test there keeps them the same as these.
@@ -36,6 +40,71 @@ CONF_ARGUMENT: tuple[tuple[str, ...], dict[str, Any]] = (
 
 # Each as (flags, argparse keyword arguments).
 RUN_ARGUMENTS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
+    (
+        ("--task",),
+        {
+            "dest": "task_ids",
+            "action": "append",
+            "metavar": "TASK_ID",
+            "help": (
+                "Rerun this task, as Clear does in the UI, in the latest run that has the outputs of its "
+                "upstream tasks; with --conf, or when no run has them, run it and the tasks it needs in a new "
+                "run. TASK_ID[1] reruns one map index. Repeatable"
+            ),
+        },
+    ),
+    (
+        ("--group",),
+        {
+            "dest": "task_group_ids",
+            "action": "append",
+            "metavar": "GROUP_ID",
+            "help": "Rerun every task in this task group. Repeatable",
+        },
+    ),
+    (
+        ("--upstream",),
+        {
+            "dest": "include_upstream",
+            "action": "store_true",
+            "help": "Also rerun the upstream tasks of the selected ones",
+        },
+    ),
+    (
+        ("--downstream",),
+        {
+            "dest": "include_downstream",
+            "action": "store_true",
+            "help": "Also rerun the downstream tasks of the selected ones",
+        },
+    ),
+    (
+        ("--run-id",),
+        {"help": "Rerun the selected tasks in this run instead of the latest one that has their inputs"},
+    ),
+    (
+        ("--input",),
+        {
+            "dest": "inputs",
+            "action": "append",
+            "metavar": "TASK_ID=JSON",
+            "help": (
+                "Run the selected tasks alone in a new run, with JSON as what TASK_ID returned, a task directly "
+                "upstream of them that then does not run; for a mapped task, the list of what each map index "
+                "returned. Needed for each task whose output they read. Repeatable"
+            ),
+        },
+    ),
+    (
+        ("--keep-task-state",),
+        {
+            "action": "store_true",
+            "help": (
+                "Keep what the rerun tasks stored in their task state in the earlier run, so they resume from "
+                "it, as Clear's 'Keep task state and resume' does; otherwise they start with none"
+            ),
+        },
+    ),
     (
         ("--debug",),
         {
@@ -52,7 +121,8 @@ RUN_ARGUMENTS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
             "dest": "keep_history",
             "action": "store_false",
             "help": (
-                "Run against a database of the run's own, deleted when it ends, instead of the project's history"
+                "Run against a database of the run's own, deleted when it ends, instead of the project's "
+                "history; selected tasks run in a new run with the tasks they need"
             ),
         },
     ),
@@ -69,6 +139,13 @@ RUN_ARGUMENTS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
 # The options as run_dag_file() takes them, with its defaults: an option at its default is not given.
 RUN_OPTION_DEFAULTS: dict[str, Any] = {
     "run_conf": None,
+    "task_ids": None,
+    "task_group_ids": None,
+    "include_upstream": False,
+    "include_downstream": False,
+    "run_id": None,
+    "inputs": None,
+    "keep_task_state": False,
     "debug": False,
     "keep_history": True,
     "retries": True,
@@ -77,6 +154,13 @@ RUN_OPTION_DEFAULTS: dict[str, Any] = {
 # How the command line names each option.
 RUN_OPTION_FLAGS = {
     "run_conf": "--conf",
+    "task_ids": "--task",
+    "task_group_ids": "--group",
+    "include_upstream": "--upstream",
+    "include_downstream": "--downstream",
+    "run_id": "--run-id",
+    "inputs": "--input",
+    "keep_task_state": "--keep-task-state",
     "debug": "--debug",
     "keep_history": "--no-history",
     "retries": "--no-retries",
@@ -102,10 +186,53 @@ def options_from_args(args: argparse.Namespace) -> dict[str, Any]:
     """Return the run_dag_file() options that parsed command-line arguments give, refusing malformed values."""
     return {
         "run_conf": parse_conf(args.conf),
+        "task_ids": parse_task_ids(args.task_ids),
+        "task_group_ids": args.task_group_ids,
+        "include_upstream": args.include_upstream,
+        "include_downstream": args.include_downstream,
+        "run_id": args.run_id,
+        "inputs": parse_inputs(args.inputs),
+        "keep_task_state": args.keep_task_state,
         "debug": args.debug,
         "keep_history": args.keep_history,
         "retries": args.retries,
     }
+
+
+def check_run_options(options: Mapping[str, Any]) -> None:
+    """Refuse options that do not go together, naming them as the command line does."""
+    selected = bool(options["task_ids"] or options["task_group_ids"])
+    if not selected and (
+        options["include_upstream"]
+        or options["include_downstream"]
+        or options["run_id"]
+        or options["inputs"]
+        or options["keep_task_state"]
+    ):
+        raise LocalRunUsageError(
+            "--upstream, --downstream, --run-id, --input and --keep-task-state apply to the tasks chosen with "
+            "--task or --group"
+        )
+    if options["run_id"] and not options["keep_history"]:
+        raise LocalRunUsageError(
+            "--run-id names a run in the project's history, which --no-history does not use"
+        )
+    if options["inputs"] and options["run_id"]:
+        raise LocalRunUsageError("--input runs the selected tasks in a new run, so it does not take --run-id")
+    if options["inputs"] and options["include_upstream"]:
+        raise LocalRunUsageError(
+            "--input stands in for the upstream tasks' outputs, so it does not take --upstream"
+        )
+    for flag, new_run in (
+        ("--no-history", not options["keep_history"]),
+        ("--conf", options["run_conf"] is not None),
+        ("--input", options["inputs"]),
+    ):
+        if options["keep_task_state"] and new_run:
+            raise LocalRunUsageError(
+                f"{flag} runs the selected tasks in a new run, which has no task state to keep, so it does not "
+                "take --keep-task-state"
+            )
 
 
 def parse_conf(value: str | None) -> dict[str, Any] | None:
@@ -119,6 +246,34 @@ def parse_conf(value: str | None) -> dict[str, Any] | None:
     if not isinstance(conf, dict):
         raise LocalRunUsageError("--conf must be a JSON object")
     return conf
+
+
+def parse_task_ids(values: list[str] | None) -> list[str | tuple[str, int]] | None:
+    """Read ``--task`` values; ``TASK_ID[i]`` selects one map index."""
+    if not values:
+        return None
+    return [
+        (match["task_id"], int(match["map_index"])) if (match := TASK_MARKER.fullmatch(value)) else value
+        for value in values
+    ]
+
+
+def parse_inputs(values: list[str] | None) -> dict[str, Any] | None:
+    """Read ``--input`` values, each ``TASK_ID=JSON``."""
+    if not values:
+        return None
+    inputs: dict[str, Any] = {}
+    for value in values:
+        task_id, separator, data = value.partition("=")
+        if not separator or not task_id:
+            raise LocalRunUsageError(f"--input takes TASK_ID=JSON, not {value!r}")
+        if task_id in inputs:
+            raise LocalRunUsageError(f"--input gives {task_id} more than once")
+        try:
+            inputs[task_id] = json.loads(data)
+        except json.JSONDecodeError as e:
+            raise LocalRunUsageError(f"--input {task_id} is not valid JSON: {e.msg}") from None
+    return inputs
 
 
 def read_script_options(dag_file: str) -> dict[str, Any]:
@@ -146,8 +301,19 @@ def merge_run_options(given: Mapping[str, Any], command_line: Mapping[str, Any])
         f"{RUN_OPTION_FLAGS[name]} on the command line gives {command_line[name]!r}, but run() gives "
         f"{name}={given[name]!r}"
         for name in RUN_OPTION_DEFAULTS
-        if name in given and name in command_line and given[name] != command_line[name]
+        if name in given
+        and name in command_line
+        and _normalize(name, given[name]) != _normalize(name, command_line[name])
     ]
     if conflicts:
         raise LocalRunUsageError("; ".join(conflicts) + ". Give each in one place.")
-    return {**RUN_OPTION_DEFAULTS, **given, **command_line}
+    options = {**RUN_OPTION_DEFAULTS, **given, **command_line}
+    if command_line:
+        check_run_options(options)
+    return options
+
+
+def _normalize(name: str, value: Any) -> Any:
+    if name in ("task_ids", "task_group_ids"):
+        return [tuple(item) if isinstance(item, list) else item for item in value]
+    return value

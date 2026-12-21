@@ -556,11 +556,67 @@ ARG_RUN_DEBUG = Arg(
     ),
     action="store_true",
 )
+ARG_RUN_TASK = Arg(
+    ("--task",),
+    dest="task_ids",
+    action="append",
+    metavar="TASK_ID",
+    help=(
+        "Rerun this task, as Clear does in the UI, in the latest run that has the outputs of its upstream "
+        "tasks; with --conf, or when no run has them, run it and the tasks it needs in a new run. "
+        "TASK_ID[1] reruns one map index. Repeatable"
+    ),
+)
+ARG_RUN_GROUP = Arg(
+    ("--group",),
+    dest="task_group_ids",
+    action="append",
+    metavar="GROUP_ID",
+    help="Rerun every task in this task group. Repeatable",
+)
+ARG_RUN_UPSTREAM = Arg(
+    ("--upstream",),
+    dest="include_upstream",
+    action="store_true",
+    help="Also rerun the upstream tasks of the selected ones",
+)
+ARG_RUN_DOWNSTREAM = Arg(
+    ("--downstream",),
+    dest="include_downstream",
+    action="store_true",
+    help="Also rerun the downstream tasks of the selected ones",
+)
+ARG_RUN_IN_RUN_ID = Arg(
+    ("--run-id",),
+    help="Rerun the selected tasks in this run instead of the latest one that has their inputs",
+)
+ARG_RUN_INPUT = Arg(
+    ("--input",),
+    dest="inputs",
+    action="append",
+    metavar="TASK_ID=JSON",
+    help=(
+        "Run the selected tasks alone in a new run, with JSON as what TASK_ID returned, a task directly "
+        "upstream of them that then does not run; for a mapped task, the list of what each map index "
+        "returned. Needed for each task whose output they read. Repeatable"
+    ),
+)
+ARG_RUN_KEEP_TASK_STATE = Arg(
+    ("--keep-task-state",),
+    action="store_true",
+    help=(
+        "Keep what the rerun tasks stored in their task state in the earlier run, so they resume from it, as "
+        "Clear's 'Keep task state and resume' does; otherwise they start with none"
+    ),
+)
 ARG_RUN_NO_HISTORY = Arg(
     ("--no-history",),
     dest="keep_history",
     action="store_false",
-    help="Run against a database of the run's own, deleted when it ends, instead of the project's history",
+    help=(
+        "Run against a database of the run's own, deleted when it ends, instead of the project's history; "
+        "selected tasks run in a new run with the tasks they need"
+    ),
 )
 ARG_RUN_NO_RETRIES = Arg(
     ("--no-retries",),
@@ -2498,13 +2554,23 @@ core_commands: list[CLICommand] = [
             "same for two minor releases. "
             "Import the file the way Airflow discovers Dags (its __main__ block does not run), run "
             "the Dag once, and keep the run in .airflow/ next to the project's pyproject.toml, or, with "
-            "--no-history, nowhere. No scheduler, API server or database setup is needed."
+            "--no-history, nowhere. No scheduler, API server or database setup is needed. With --task or "
+            "--group, only those tasks run again, in an earlier run whose upstream outputs they read, or "
+            "with the tasks they need in a new run; with --input, alone in a new run, with the upstream "
+            "outputs given."
         ),
         func=lazy_load_command("airflow.cli.commands.run_command.run"),
         args=(
             ARG_RUN_FILE,
             ARG_DAG_ID_OPT,
             ARG_CONF,
+            ARG_RUN_TASK,
+            ARG_RUN_GROUP,
+            ARG_RUN_UPSTREAM,
+            ARG_RUN_DOWNSTREAM,
+            ARG_RUN_IN_RUN_ID,
+            ARG_RUN_INPUT,
+            ARG_RUN_KEEP_TASK_STATE,
             ARG_RUN_DEBUG,
             ARG_RUN_NO_HISTORY,
             ARG_RUN_NO_RETRIES,

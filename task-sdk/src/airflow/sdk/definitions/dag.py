@@ -28,7 +28,7 @@ import sys
 import warnings
 import weakref
 from collections import abc
-from collections.abc import Callable, Collection, Iterable, MutableSet
+from collections.abc import Callable, Collection, Iterable, Mapping, MutableSet, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 from inspect import signature
@@ -1443,6 +1443,13 @@ class DAG:
         self,
         *,
         run_conf: dict[str, Any] | None = None,
+        task_ids: Sequence[str | tuple[str, int]] | None = None,
+        task_group_ids: Sequence[str] | None = None,
+        include_upstream: bool = False,
+        include_downstream: bool = False,
+        run_id: str | None = None,
+        inputs: Mapping[str, Any] | None = None,
+        keep_task_state: bool = False,
         debug: bool = False,
         keep_history: bool = True,
         retries: bool = True,
@@ -1460,19 +1467,37 @@ class DAG:
         of its own, as on a worker.
 
         When this Dag's file runs as a script, the options ``airflow run`` takes after the file can also
-        be given on the script's command line, e.g. ``python pipeline.py --no-retries``. Each option may
+        be given on the script's command line, e.g. ``python pipeline.py --task total``. Each option may
         come from either; one given both ways must have the same value, or the run is refused. A keyword
         argument left at its default counts as not given.
 
+        With ``task_ids`` or ``task_group_ids``, only those tasks run again, as Clear does in the UI:
+        in the latest finished run that has the outputs of their upstream tasks, or in ``run_id``.
+        With ``run_conf``, or when no earlier run has those outputs, a new run runs them and the tasks
+        they need, and records the others as skipped. With ``inputs``, a new run runs them alone, and
+        the inputs stand in for the outputs they read. The result describes the whole run. The rerun
+        tasks start with no task state, as they do after Clear in the UI, unless ``keep_task_state``.
+
         :param run_conf: configuration for the Dag run
+        :param task_ids: task IDs, or ``(task_id, map_index)`` tuples for one mapped task instance
+        :param task_group_ids: task groups whose tasks to rerun
+        :param include_upstream: also rerun the upstream tasks of the selected ones
+        :param include_downstream: also rerun the downstream tasks of the selected ones
+        :param run_id: the run to rerun the selected tasks in, instead of the latest one with their inputs
+        :param inputs: what each task directly upstream of the selected ones returned, by task ID, e.g.
+            ``{"double": [2, 4]}``; for a mapped task, the list of its map indexes' return values. Those
+            tasks do not run, and every one whose output the selected tasks read must be given.
+        :param keep_task_state: keep what the rerun tasks stored in ``task_state_store`` in their earlier
+            run, so that they resume from it, as Clear's "Keep task state and resume" does. Needs an earlier
+            run to rerun them in, so it is refused with ``run_conf``, ``inputs`` or ``keep_history=False``.
         :param debug: run every task try inside the run's process instead, so that a terminal debugger such
             as ``pdb`` reads the terminal at ``breakpoint()``. Module state then carries over from one try to
             the next.
         :param keep_history: record the run in ``.airflow/``. Otherwise it runs against a database of its
-            own that is deleted when it ends.
+            own that is deleted when it ends, and selected tasks run in a new run with the tasks they need.
         :param retries: retry failed tasks as their ``retries`` say. Otherwise each task gets one attempt.
         :raises DagExecutionError: the run finished in a failed state; ``.result`` holds its outcome.
-        :raises LocalRunUsageError: the run cannot start as asked, e.g. the conf breaks one of the Dag's params.
+        :raises LocalRunUsageError: the run cannot start as asked, e.g. the Dag lacks a selected task.
         :raises LocalRunDagFileError: the file failed to import, or the Dag is invalid, e.g. a param's default.
         :raises LocalRunConfigError: the project is not set up for the run, e.g. its ``[tool.airflow]`` table.
         :raises LocalRunError: the run's process ended without reporting a result.
@@ -1489,6 +1514,13 @@ class DAG:
             )
         keyword_options = {
             "run_conf": run_conf,
+            "task_ids": task_ids,
+            "task_group_ids": task_group_ids,
+            "include_upstream": include_upstream,
+            "include_downstream": include_downstream,
+            "run_id": run_id,
+            "inputs": inputs,
+            "keep_task_state": keep_task_state,
             "debug": debug,
             "keep_history": keep_history,
             "retries": retries,

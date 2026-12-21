@@ -34,7 +34,7 @@ from airflow.sdk.exceptions import (
 )
 
 
-def make_result(state: str = "success", outputs: dict | None = None) -> DagRunResult:
+def make_result(state: str = "success", outputs: dict | None = None, ran: set | None = None) -> DagRunResult:
     if outputs is None:
         outputs = {("total", -1, "return_value"): 12}
     return DagRunResult(
@@ -45,6 +45,7 @@ def make_result(state: str = "success", outputs: dict | None = None) -> DagRunRe
         project_home=Path("/project/.airflow"),
         outputs=outputs,
         output_reprs={key: repr(value) for key, value in outputs.items()},
+        ran=frozenset(ran) if ran is not None else frozenset((t, m) for t, m, _ in outputs),
     )
 
 
@@ -85,12 +86,58 @@ class TestRunCommand:
             "pipeline.py",
             dag_id="example",
             run_conf={"n": 1},
+            task_ids=None,
+            task_group_ids=None,
+            include_upstream=False,
+            include_downstream=False,
+            run_id=None,
+            inputs=None,
+            keep_task_state=False,
             triggered_by="cli",
             debug=debug,
             keep_history=keep_history,
             retries=retries,
         )
         assert capsys.readouterr().out.splitlines() == ["Outputs:", "  total = 12"]
+
+    @mock.patch.object(run_command, "run_dag_file", autospec=True)
+    def test_passes_task_selection_to_launcher(self, mock_run_dag_file):
+        mock_run_dag_file.return_value = make_result()
+        args = self.parser.parse_args(
+            [
+                "run",
+                "pipeline.py",
+                "--task",
+                "total",
+                "--task",
+                "double[1]",
+                "--group",
+                "transform",
+                "--upstream",
+                "--downstream",
+                "--run-id",
+                "manual__1",
+                "--keep-task-state",
+            ]
+        )
+
+        args.func(args)
+
+        assert mock_run_dag_file.call_args.kwargs == {
+            "dag_id": None,
+            "run_conf": None,
+            "task_ids": ["total", ("double", 1)],
+            "task_group_ids": ["transform"],
+            "include_upstream": True,
+            "include_downstream": True,
+            "run_id": "manual__1",
+            "inputs": None,
+            "keep_task_state": True,
+            "triggered_by": "cli",
+            "debug": False,
+            "keep_history": True,
+            "retries": True,
+        }
 
     def test_takes_the_options_a_dag_file_run_as_a_script_takes(self):
         def options(parser) -> set[tuple]:
@@ -122,9 +169,94 @@ class TestRunCommand:
         assert raised.value.code == 0
         assert "(Experimental)" in capsys.readouterr().out
 
+    @mock.patch.object(run_command, "run_dag_file", autospec=True)
+    def test_passes_inputs_to_launcher(self, mock_run_dag_file):
+        mock_run_dag_file.return_value = make_result()
+        args = self.parser.parse_args(
+            [
+                "run",
+                "pipeline.py",
+                "--task",
+                "total",
+                "--input",
+                "double=[2, 4]",
+                "--input",
+                'label={"text": "a=b"}',
+                "--downstream",
+                "--no-history",
+            ]
+        )
+
+        args.func(args)
+
+        kwargs = mock_run_dag_file.call_args.kwargs
+        assert kwargs["inputs"] == {"double": [2, 4], "label": {"text": "a=b"}}
+        assert (kwargs["include_downstream"], kwargs["keep_history"]) == (True, False)
+
     @pytest.mark.parametrize(
         ("extra_args", "message"),
         [
+            pytest.param(["--upstream"], "apply to the tasks chosen with --task or --group", id="upstream"),
+            pytest.param(
+                ["--downstream"], "apply to the tasks chosen with --task or --group", id="downstream"
+            ),
+            pytest.param(
+                ["--run-id", "manual__1"], "apply to the tasks chosen with --task or --group", id="run-id"
+            ),
+            pytest.param(
+                ["--task", "total", "--run-id", "manual__1", "--no-history"],
+                "--run-id names a run in the project's history",
+                id="run-id-without-history",
+            ),
+            pytest.param(
+                ["--input", "double=[2]"], "apply to the tasks chosen with --task or --group", id="input"
+            ),
+            pytest.param(
+                ["--task", "total", "--input", "double=[2"],
+                "--input double is not valid JSON: ",
+                id="input-not-json",
+            ),
+            pytest.param(
+                ["--task", "total", "--input", "[2, 4]"],
+                "--input takes TASK_ID=JSON, not '[2, 4]'",
+                id="input-no-id",
+            ),
+            pytest.param(
+                ["--task", "total", "--input", "double=[2]", "--input", "double=[4]"],
+                "--input gives double more than once",
+                id="input-twice",
+            ),
+            pytest.param(
+                ["--task", "total", "--input", "double=[2]", "--run-id", "manual__1"],
+                "--input runs the selected tasks in a new run, so it does not take --run-id",
+                id="input-with-run-id",
+            ),
+            pytest.param(
+                ["--task", "total", "--input", "double=[2]", "--upstream"],
+                "so it does not take --upstream",
+                id="input-with-upstream",
+            ),
+            pytest.param(
+                ["--keep-task-state"],
+                "apply to the tasks chosen with --task or --group",
+                id="keep-task-state",
+            ),
+            pytest.param(
+                ["--task", "total", "--keep-task-state", "--no-history"],
+                "--no-history runs the selected tasks in a new run, which has no task state to keep, so it "
+                "does not take --keep-task-state",
+                id="keep-task-state-without-history",
+            ),
+            pytest.param(
+                ["--task", "total", "--keep-task-state", "--conf", "{}"],
+                "--conf runs the selected tasks in a new run, which has no task state to keep",
+                id="keep-task-state-with-conf",
+            ),
+            pytest.param(
+                ["--task", "total", "--keep-task-state", "--input", "double=[2]"],
+                "--input runs the selected tasks in a new run, which has no task state to keep",
+                id="keep-task-state-with-input",
+            ),
             pytest.param(["--conf", "{not json"], "--conf is not valid JSON", id="conf-not-json"),
             pytest.param(["--conf", ""], "--conf is not valid JSON", id="empty-conf"),
             pytest.param(["--conf", "[1]"], "--conf must be a JSON object", id="conf-not-object"),
@@ -142,6 +274,29 @@ class TestRunCommand:
         assert err.startswith("Error: ")
         assert message in err
         mock_run_dag_file.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("error", "expected_code"),
+        [
+            pytest.param(DagExecutionError(make_result("failed", ran={("total", -1)})), 1, id="failed"),
+            pytest.param(None, 0, id="succeeded"),
+        ],
+    )
+    @mock.patch.object(run_command, "run_dag_file", autospec=True)
+    def test_selection_prints_only_the_outputs_it_ran(self, mock_run_dag_file, capsys, error, expected_code):
+        outputs = {("total", -1, "return_value"): 12, ("numbers", -1, "return_value"): [1, 2, 3]}
+        mock_run_dag_file.return_value = make_result(outputs=outputs, ran={("total", -1)})
+        mock_run_dag_file.side_effect = error
+        args = self.parser.parse_args(["run", "pipeline.py", "--task", "total"])
+
+        if expected_code:
+            with pytest.raises(SystemExit) as ctx:
+                args.func(args)
+            assert ctx.value.code == expected_code
+        else:
+            args.func(args)
+
+        assert capsys.readouterr().out.splitlines() == ["Outputs:", "  total = 12"]
 
     @pytest.mark.parametrize(
         ("error", "expected_code", "expected_out", "expected_err"),

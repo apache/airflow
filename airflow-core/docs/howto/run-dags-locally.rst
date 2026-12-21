@@ -20,7 +20,8 @@ Run Dags locally
 ================
 
 Run a Dag the way you run any Python script: there is nothing to initialize and no server to start first.
-Every run is kept in the project that holds the Dag file.
+Every run is kept in the project that holds the Dag file, and you can rerun a single task of an earlier run
+after you change its code.
 
 Local runs are for developing Dags, not for production. They need macOS or Linux; on Windows, use WSL2 as
 described in :doc:`/start`.
@@ -151,10 +152,11 @@ To run a Dag from the command line instead, without a ``__main__`` block:
 ``airflow run`` prints the same summary, then what each task returned. It leaves out the other
 XComs tasks push, such as an agent's token usage: ``result.output(task_id, key=...)`` returns them in Python.
 ``airflow run`` takes ``--dag-id`` for a file that defines several Dags, ``--conf``, ``--debug``,
-``--no-history`` and ``--no-retries``.
+``--no-history`` and ``--no-retries``, and the options that select tasks, see
+:ref:`run-dags-locally:run-one-task`.
 
 The file run as a script takes the same options on its command line, all but ``--dag-id``, such as
-``uv run pipeline.py --no-retries``, and ``workflow.run()`` takes each as a keyword argument:
+``uv run pipeline.py --task total``, and ``workflow.run()`` takes each as a keyword argument:
 
 .. list-table::
    :header-rows: 1
@@ -163,12 +165,18 @@ The file run as a script takes the same options on its command line, all but ``-
      - ``workflow.run()``
    * - ``--conf``
      - ``run_conf``
+   * - ``--task``, ``--group``
+     - ``task_ids``, ``task_group_ids``
+   * - ``--upstream``, ``--downstream``
+     - ``include_upstream=True``, ``include_downstream=True``
+   * - ``--run-id``, ``--input``, ``--keep-task-state``
+     - ``run_id``, ``inputs``, ``keep_task_state=True``
    * - ``--debug``, ``--no-history``, ``--no-retries``
      - ``debug=True``, ``keep_history=False``, ``retries=False``
 
 Each option can come from either. One given both ways must have the same value; otherwise the run is refused
-before it starts, naming both, as when the file calls ``workflow.run(run_conf={"n": 2})`` and the command
-line says ``--conf '{"n": 1}'``. A keyword argument left at its default counts as not given. ``workflow.run()``
+before it starts, naming both, as when the file calls ``workflow.run(task_ids=["double"])`` and the command
+line says ``--task total``. A keyword argument left at its default counts as not given. ``workflow.run()``
 reads the command line only when its Dag's file is the script that runs, so a test or a notebook that calls it
 is not affected. Every ``workflow.run()`` call in the script reads the same command line, and an option the
 script parses for itself is refused as unknown.
@@ -184,7 +192,8 @@ with the ``all_done`` trigger rule can leave the run successful after an upstrea
    * - 1
      - The Dag run failed, or the child process ended without reporting a result.
    * - 2
-     - The command, such as a Dag ID the file lacks, or a ``--conf`` that breaks one of the Dag's params.
+     - The command, such as a task or Dag ID the file lacks, an option that does not go with another, or a
+       ``--conf`` that breaks one of the Dag's params.
    * - 3
      - The Dag file, such as an import error or a param's invalid default.
    * - 4
@@ -197,6 +206,106 @@ In Python, ``workflow.run()`` raises ``DagExecutionError`` for a failed run and 
 missing result. Invalid arguments raise ``ValueError`` or ``TypeError``, including ``LocalRunUsageError``
 when a run cannot proceed as requested. A bad Dag file raises ``LocalRunDagFileError`` and a project
 setup problem raises ``LocalRunConfigError``.
+
+.. _run-dags-locally:run-one-task:
+
+Run one task
+------------
+
+After a run, you can change one task and run only that task again. The tasks before it don't run again: it
+gets the outputs they returned in the earlier run.
+
+.. code-block:: bash
+
+    uv run airflow run pipeline.py --task total
+
+.. code-block:: text
+
+    Rerunning total in run manual__2026-11-06T10:00:00.000000+00:00, with the outputs of double, numbers
+      ✓ total (try 2)
+    Succeeded in 0.4s (2.1s total). History: /path/to/demo/.airflow
+    Outputs:
+      total = 12
+
+The task runs as a new try in the latest finished run that has the outputs it needs, which can be a failed run,
+the way **Clear** reruns a task in the UI: the run keeps its ID, the tries of the tasks that did not run again stay as they were, the new
+try of the selected task runs the file as it is now, and the earlier try and its log stay in the history.
+``uv run pipeline.py --task total`` reruns it the same way, and the file's ``__main__`` block then goes on
+with the result. ``airflow run`` prints what the tasks it ran returned, the first ten outputs and how many more
+there are. When one of them fails, the run is
+recorded as failed and ``airflow run`` exits with 1, whatever the states of the tasks it left alone.
+
+``--task`` takes a task ID, or one mapped try as the run prints it: ``--task 'double[1]'``. Repeat it to
+select more tasks, and use ``--group`` to select every task in a task group. With a selection:
+
+* ``--downstream`` also runs the tasks after the selected ones, and ``--upstream`` the tasks before them.
+* ``--run-id`` reruns the tasks in that run instead of the latest one.
+* ``--conf`` starts a new run with that conf, in which the selected tasks and the tasks before them run.
+* ``--keep-task-state`` lets the tasks resume from what their earlier tries stored in their task state, instead
+  of starting over; see :ref:`run-dags-locally:task-state`.
+
+When no finished run has the outputs the selected tasks need, for example after you add a task before them,
+they run in a new run too. The tasks they need run first, without you adding ``--upstream``, and the run
+records the tasks it leaves out as skipped. A run that is still running is never reused, and neither is one
+that finished before a task you select existed.
+
+A run that another ``airflow run`` is using, which includes one that has just finished while its process is
+still ending, is left alone: the latest run that is free is reused instead, or, when none is free, the selected tasks run in
+a new run with the tasks they need, which run again. ``--run-id`` for a run in use is refused with exit code 2.
+
+To run a task with inputs you choose instead, give what each task before it returned with ``--input``, as
+JSON:
+
+.. code-block:: bash
+
+    uv run airflow run pipeline.py --task total --input double='[2, 4]'
+
+.. code-block:: text
+
+    Running total in run manual__2026-11-06T10:05:00.000000+00:00, with inputs for double
+      ✓ total
+    Succeeded in 0.4s (2.0s total). History: /path/to/demo/.airflow
+    Outputs:
+      total = 6
+
+The selected tasks then run alone, in a new run: no task before them runs, and no earlier run's outputs are
+used. Repeat ``--input`` for each task directly upstream of them whose output they take as an argument. A
+missing one is refused before the run starts, naming the task, and so is an input for a task that is not
+directly upstream of them; both exit with 2. Also:
+
+* A mapped task's input is the list of what each map index returned, so ``double='[2, 4]'`` stands for two
+  ``double`` tries. A selected mapped task expands over its input, as it would over the task's output:
+  ``--task double --input numbers='[1, 2, 3]'`` runs three ``double`` tries.
+* The input of a task with ``multiple_outputs`` is the dict it returns, and each of its keys is an output too.
+  An input cannot give any other XCom key, so a task that reads one from the task before it cannot run with
+  inputs. Nor can an input stand in for a task in a mapped task group or a loop.
+* A task's own code can also pull an output, with ``xcom_pull``. Those pulls are not checked: give an input for
+  that task too, or the pull returns ``None``.
+* ``--downstream`` also runs the tasks after the selected ones, which then need inputs for what they read from
+  other tasks too, and ``--conf`` sets the new run's conf. ``--upstream`` and ``--run-id`` are refused: the
+  tasks before the selected ones do not run, and the run is always new.
+
+The run records the tasks directly upstream of the selected ones as succeeded, with no start time and a note
+that they did not run, so that the selected tasks' trigger rules let them run; a selected task whose trigger
+rule waits for a failure, such as ``one_failed``, is skipped. The tasks you gave inputs for hold those as their
+outputs. The other tasks are skipped. A later ``--task`` without inputs never takes the outputs you gave: it
+reruns in a run where the tasks before it ran.
+
+In Python, ``workflow.run()`` takes the same selection as keyword arguments:
+
+.. code-block:: python
+
+    if __name__ == "__main__":
+        result = workflow.run(task_ids=["total"])
+        print("total:", result.output("total"))
+
+``task_ids`` takes task IDs and ``(task_id, map_index)`` tuples. The other arguments are
+``task_group_ids``, ``include_upstream``, ``include_downstream``, ``run_id``, ``keep_task_state`` and
+``inputs``, which takes the objects the tasks returned, by task ID:
+``workflow.run(task_ids=["total"], inputs={"double": [2, 4]})``.
+
+To test a task's code without Airflow, call its function with the arguments you choose:
+``total.function([2, 4, 6])`` returns ``12``.
 
 Debug mode
 ----------
@@ -228,7 +337,9 @@ To run without keeping anything, for example in CI or a read-only checkout, add 
 folder only its owner can reach, that is deleted when the run ends, and leaves ``.airflow/`` alone. Its
 summary ends with ``No history kept``, and the task logs go with the database. The terminal keeps your tasks'
 own log lines, warnings and each failure, and the heading of each group of lines in a task's log, such as an
-agent's ``Tool call: query``, but not Airflow's other informational lines.
+agent's ``Tool call: query``, but not Airflow's other informational lines. With no earlier runs to take
+outputs from, ``--task`` runs the selected tasks in a new run with the tasks they need, or alone with the
+outputs you give with ``--input``, and ``--run-id`` is refused.
 
 .. _run-dags-locally:settings:
 
@@ -286,13 +397,26 @@ Task state
 
 What tasks store with ``task_state_store``, such as a checkpoint or the ID of a job they submitted, and with
 ``asset_state_store``, such as an asset's watermark, is kept in the project's history and read as in a
-deployment. For task state, retries resume (see :ref:`concepts-resumable-tasks-resumable`):
+deployment. For task state, retries resume and clearing starts over (see
+:ref:`concepts-resumable-tasks-resumable`):
 
 * A task's retries read what its earlier tries in the run stored, and so does a deferred task when it resumes.
   That is how a task carries on from a checkpoint.
-* Each run starts with no task state.
-* Asset state belongs to the asset, not to a run: each run reads what the last one stored. To start an asset
-  over, delete ``.airflow/``. A run with ``--no-history`` starts with none.
+* A new run starts with no task state: a run of the whole Dag, a run with ``--conf``, ``--input`` or
+  ``--no-history``, and a selection that no earlier run has the outputs for.
+* A rerun with ``--task`` or ``--group`` discards the task state of each task instance it runs, the ones
+  ``--upstream`` and ``--downstream`` add included, as **Clear** does in the UI. The tasks start over with the
+  code as it is now: an operator that resumes an external job submits a new one, rather than returning the result
+  of the job its earlier try submitted before you changed it. ``--task 'double[1]'`` discards that map index's
+  task state alone.
+* ``--keep-task-state``, or ``keep_task_state=True`` in ``workflow.run()``, keeps it, as **Keep task state and
+  resume** does in the Clear dialog: the tasks resume from what their earlier tries stored. Use it when neither
+  the code nor the inputs changed and a task should carry on where it stopped. The run's first line then ends
+  with ``keeping task state``. It needs an earlier run to rerun the tasks in, so it is refused, with exit code 2,
+  together with ``--conf``, ``--input`` or ``--no-history``, and when no earlier run has the outputs the tasks
+  need.
+* Asset state belongs to the asset, not to a run: each run reads what the last one stored, and a rerun keeps
+  it. To start an asset over, delete ``.airflow/``. A run with ``--no-history`` starts with none.
 
 Limits
 ------

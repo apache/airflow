@@ -26,7 +26,10 @@ from airflow.local_run.exit_codes import (
     EXIT_USAGE,
     exit_with_error,
 )
-from airflow.sdk.definitions._internal.local_run_args import options_from_args  # noqa: SDK001
+from airflow.sdk.definitions._internal.local_run_args import (  # noqa: SDK001
+    check_run_options,
+    options_from_args,
+)
 from airflow.sdk.definitions.local_run import DagRunResult, run_dag_file
 from airflow.sdk.exceptions import (
     DagExecutionError,
@@ -47,12 +50,14 @@ def run(args) -> None:
     """
     try:
         options = options_from_args(args)
+        check_run_options(options)
     except LocalRunUsageError as e:
         exit_with_error(str(e), EXIT_USAGE)
+    selected = bool(options["task_ids"] or options["task_group_ids"])
     try:
         result = run_dag_file(args.file, dag_id=args.dag_id, triggered_by="cli", **options)
     except DagExecutionError as e:
-        print_outputs(e.result)
+        print_outputs(e.result, only_ran=selected)
         raise SystemExit(EXIT_FAILED)
     except KeyboardInterrupt:
         raise SystemExit(EXIT_INTERRUPTED)
@@ -67,12 +72,12 @@ def run(args) -> None:
     # a unique run.
     except LocalRunError as e:
         exit_with_error(str(e), EXIT_FAILED)
-    print_outputs(result)
+    print_outputs(result, only_ran=selected)
 
 
-def print_outputs(result: DagRunResult) -> None:
+def print_outputs(result: DagRunResult, *, only_ran: bool = False) -> None:
     """
-    Print what the run's tasks returned.
+    Print what the run's tasks returned; with ``only_ran``, what the task instances this command ran returned.
 
     The other XComs that tasks push, such as an agent's usage, stay in the result. Each output is shown as the
     run's process showed it: this process has not imported the Dag file, so it cannot load the file's classes.
@@ -80,7 +85,7 @@ def print_outputs(result: DagRunResult) -> None:
     keys = sorted(
         (task_id, map_index)
         for task_id, map_index, key in {*result.output_reprs, *result.output_errors}
-        if key == "return_value"
+        if key == "return_value" and (not only_ran or (task_id, map_index) in result.ran)
     )
     if keys:
         print("Outputs:")

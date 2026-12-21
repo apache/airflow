@@ -1515,30 +1515,99 @@ class TestDagRunMethod:
             dag.fileloc,
             dag_id="local_dag",
             run_conf={"n": 1},
+            task_ids=None,
+            task_group_ids=None,
+            include_upstream=False,
+            include_downstream=False,
+            run_id=None,
+            inputs=None,
+            keep_task_state=False,
             debug=debug,
             keep_history=keep_history,
             retries=retries,
+        )
+
+    @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
+    def test_run_hands_its_task_selection_to_the_launcher(self, mock_run_dag_file):
+        dag = DAG("local_dag", schedule=None, start_date=DEFAULT_DATE)
+
+        dag.run(
+            task_ids=["total", ("double", 1)],
+            task_group_ids=["transform"],
+            include_upstream=True,
+            include_downstream=True,
+            run_id="manual__1",
+            keep_task_state=True,
+        )
+
+        mock_run_dag_file.assert_called_once_with(
+            dag.fileloc,
+            dag_id="local_dag",
+            run_conf=None,
+            task_ids=["total", ("double", 1)],
+            task_group_ids=["transform"],
+            include_upstream=True,
+            include_downstream=True,
+            run_id="manual__1",
+            inputs=None,
+            keep_task_state=True,
+            debug=False,
+            keep_history=True,
+            retries=True,
+        )
+
+    @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
+    def test_run_hands_its_inputs_to_the_launcher(self, mock_run_dag_file):
+        dag = DAG("local_dag", schedule=None, start_date=DEFAULT_DATE)
+
+        dag.run(task_ids=["total"], inputs={"double": [2, 4]}, keep_history=False)
+
+        mock_run_dag_file.assert_called_once_with(
+            dag.fileloc,
+            dag_id="local_dag",
+            run_conf=None,
+            task_ids=["total"],
+            task_group_ids=None,
+            include_upstream=False,
+            include_downstream=False,
+            run_id=None,
+            inputs={"double": [2, 4]},
+            keep_task_state=False,
+            debug=False,
+            keep_history=False,
+            retries=True,
         )
 
     @pytest.mark.parametrize(
         ("command_line", "keywords", "expected"),
         [
             pytest.param(
-                ["--conf", '{"n": 1}', "--no-history"],
+                ["--task", "total", "--input", "double=[2, 4]", "--no-history"],
                 {},
-                {"run_conf": {"n": 1}, "keep_history": False},
+                {"task_ids": ["total"], "inputs": {"double": [2, 4]}, "keep_history": False},
                 id="command-line",
             ),
             pytest.param(
-                ["--no-retries"],
+                ["--task", "double[1]", "--downstream"],
                 {"run_conf": {"n": 1}, "debug": True},
-                {"retries": False, "run_conf": {"n": 1}, "debug": True},
+                {
+                    "task_ids": [("double", 1)],
+                    "include_downstream": True,
+                    "run_conf": {"n": 1},
+                    "debug": True,
+                },
                 id="both",
             ),
             pytest.param(
-                ["--conf", '{"n": 1}', "--no-retries"],
-                {"run_conf": {"n": 1}, "retries": False},
-                {"run_conf": {"n": 1}, "retries": False},
+                ["--downstream"],
+                {"task_ids": ["total"]},
+                {"task_ids": ["total"], "include_downstream": True},
+                id="selection-from-a-keyword",
+            ),
+            pytest.param(
+                ["--task", "double[1]", "--no-retries"],
+                {"task_ids": [("double", 1)], "retries": False},
+                {"task_ids": [("double", 1)], "retries": False},
                 id="same-both-ways",
             ),
         ],
@@ -1566,12 +1635,12 @@ class TestDagRunMethod:
         script.__file__ = str(tmp_path / "pipeline.py")
         script.workflow = dag
         monkeypatch.setitem(sys.modules, "__main__", script)
-        monkeypatch.setattr(sys, "argv", [script.__file__, "--no-retries"])
+        monkeypatch.setattr(sys, "argv", [script.__file__, "--task", "total"])
 
         dag.run()
 
         mock_run_dag_file.assert_called_once_with(
-            script.__file__, dag_id="local_dag", **(RUN_OPTION_DEFAULTS | {"retries": False})
+            script.__file__, dag_id="local_dag", **(RUN_OPTION_DEFAULTS | {"task_ids": ["total"]})
         )
 
     @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
@@ -1587,16 +1656,22 @@ class TestDagRunMethod:
         ("command_line", "keywords", "match"),
         [
             pytest.param(
-                ["--conf", '{"n": 1}'],
-                {"run_conf": {"n": 2}},
-                r"--conf on the command line gives \{'n': 1\}, but run\(\) gives run_conf=\{'n': 2\}\. "
+                ["--task", "total"],
+                {"task_ids": ["double"]},
+                r"--task on the command line gives \['total'\], but run\(\) gives task_ids=\['double'\]\. "
                 r"Give each in one place\.",
                 id="differs",
             ),
             pytest.param(
-                ["--conf", "{not json"],
+                ["--upstream"],
                 {},
-                "--conf is not valid JSON",
+                "--upstream, --downstream, --run-id, --input and --keep-task-state apply to the tasks chosen",
+                id="rule-of-the-command-line",
+            ),
+            pytest.param(
+                ["--input", "double=[2"],
+                {"task_ids": ["total"]},
+                "--input double is not valid JSON",
                 id="malformed",
             ),
         ],
