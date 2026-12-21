@@ -126,6 +126,32 @@ def _configure_deferred_path_bundle(dag_file: Path, tmp_path: Path):
         yield
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        pytest.param(["--field", "data_interval.start"], ["None"], id="missing-interval-start"),
+        pytest.param(["--field", "data_interval.end"], ["None"], id="missing-interval-end"),
+        pytest.param(["--num-executions", "2"], ["2015-01-01T00:00:00", "None"], id="end-date"),
+    ],
+)
+def test_next_execution_partitioned_fields_and_end_date(dag_maker, stdout_capture, options, expected):
+    dag_id = "next_execution_partitioned"
+    with dag_maker(
+        dag_id,
+        schedule=CronPartitionTimetable("@daily", timezone=pendulum.UTC),
+        start_date=DEFAULT_DATE,
+        end_date=DEFAULT_DATE,
+        catchup=True,
+        serialized=True,
+    ):
+        EmptyOperator(task_id="task")
+    dag_maker.sync_dagbag_to_db()
+    args = cli_parser.get_parser().parse_args(["dags", "next-execution", dag_id, *options])
+    with stdout_capture as out:
+        dag_command.dag_next_execution(args)
+    assert out.getvalue().splitlines() == expected
+
+
 class TestCliDags:
     parser: argparse.ArgumentParser
 
