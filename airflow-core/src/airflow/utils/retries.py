@@ -76,8 +76,8 @@ def retry_db_transaction(_func: Callable | None = None, *, retries: int = MAX_DB
         @retry_db_transaction
         def func(..., *, session: Session = NEW_SESSION): ...
 
-    The opposite order raises ``TypeError`` at call time, since no session has been
-    created yet.
+    The opposite order raises ``TypeError`` at call time unless the caller passes ``session``
+    explicitly, since ``@provide_session`` has not created one yet.
     """
 
     def retry_decorator(func: Callable) -> Callable:
