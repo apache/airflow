@@ -241,11 +241,16 @@ public <T> T getXCom(Class<T> type, String taskId);
 // index nor includePriorDates.
 public <E> XComSequence<E> getXComSequence(Class<E> elementType, String taskId);
 
-/** The lazy sequence of ADR-0016, reached as a declared parameter type or as Loop's T. */
+/**
+ * The lazy sequence of ADR-0016, reached as a declared parameter type or as Loop's T. length() and
+ * get() fetch one value per call; toList() fetches them all in one, as the TS SDK's slice() does.
+ */
 public interface XComSequence<E> {
   int length();
 
   E get(int offset);
+
+  List<E> toList();
 }
 
 /** What an until method returns. A boolean return is a decision with no reason. */
