@@ -732,6 +732,18 @@ class TestDagProcessorCallback:
         assert retrieved.priority_weight == 11
         assert retrieved.state is None
 
+    def test_get_callback_request_without_a_stored_request_raises(self):
+        callback = DagProcessorCallback(
+            priority_weight=1,
+            callback=DagCallbackRequest(
+                dag_id="test_dag", bundle_name="testing", bundle_version=None, filepath="dag.py", run_id="r"
+            ),
+        )
+        callback.data = {}
+
+        with pytest.raises(ValueError, match="stores no callback request"):
+            callback.get_callback_request()
+
 
 class TestAcceptsContext:
     def test_true_when_var_keyword_present(self):
