@@ -84,6 +84,7 @@ from airflow.sdk.api.datamodels._generated import (
     PreviousTIResponse,
     TaskInstance,
     TaskInstanceState,
+    TaskInstanceStateEntry,
     TIRunContext,
 )
 from airflow.sdk.bases.operator import ExecutorSafeguard
@@ -5380,7 +5381,14 @@ class TestRuntimeTaskInstance:
 
     def test_get_task_states(self, mock_supervisor_comms):
         """Test that get_task_states sends the correct request and returns the states."""
-        mock_supervisor_comms.send.return_value = TaskStatesResult(task_states={"run1": {"task1": "running"}})
+        mock_supervisor_comms.send.return_value = TaskStatesResult(
+            task_states={"run1": {"task1": "running"}},
+            task_instance_states={
+                "run1": [
+                    TaskInstanceStateEntry(task_id="task1", map_index=-1, state=TaskInstanceState.RUNNING)
+                ]
+            },
+        )
 
         states = RuntimeTaskInstance.get_task_states(
             dag_id="test_dag",
@@ -5396,6 +5404,38 @@ class TestRuntimeTaskInstance:
             ),
         )
         assert states == {"run1": {"task1": "running"}}
+
+    def test_get_task_instance_states(self, mock_supervisor_comms):
+        """Test that get_task_instance_states sends the same request and returns one entry per task instance."""
+        mock_supervisor_comms.send.return_value = TaskStatesResult(
+            task_states={"run1": {"load_1": "failed"}},
+            task_instance_states={
+                "run1": [
+                    TaskInstanceStateEntry(task_id="load", map_index=1, state=TaskInstanceState.SUCCESS),
+                    TaskInstanceStateEntry(task_id="load_1", map_index=-1, state=TaskInstanceState.FAILED),
+                ]
+            },
+        )
+
+        states = RuntimeTaskInstance.get_task_instance_states(
+            dag_id="test_dag",
+            task_group_id="group",
+            run_ids=["run1"],
+        )
+
+        mock_supervisor_comms.send.assert_called_once_with(
+            msg=GetTaskStates(
+                dag_id="test_dag",
+                task_group_id="group",
+                run_ids=["run1"],
+            ),
+        )
+        assert states == {
+            "run1": [
+                TaskInstanceStateEntry(task_id="load", map_index=1, state=TaskInstanceState.SUCCESS),
+                TaskInstanceStateEntry(task_id="load_1", map_index=-1, state=TaskInstanceState.FAILED),
+            ]
+        }
 
     def test_get_previous_dagrun_basic(self, create_runtime_ti, mock_supervisor_comms):
         """Test that get_previous_dagrun sends the correct request without state filter."""

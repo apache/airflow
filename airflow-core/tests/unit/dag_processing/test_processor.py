@@ -82,7 +82,12 @@ from airflow.models.dagwarning import DagWarning
 from airflow.models.pool import Pool
 from airflow.sdk import DAG, BaseOperator, task_group
 from airflow.sdk.api.client import Client
-from airflow.sdk.api.datamodels._generated import ConnectionResponse, DagRunState, VariableResponse
+from airflow.sdk.api.datamodels._generated import (
+    ConnectionResponse,
+    DagRunState,
+    TaskInstanceStateEntry,
+    VariableResponse,
+)
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time import comms, supervisor, task_runner
@@ -1924,7 +1929,12 @@ class TestExecuteDagCallbacks:
                     dag_id="test_dag",
                     task_ids=["test_task"],
                 ),
-                TaskStatesResult(task_states={"test_run": {"task1": "running"}}),
+                TaskStatesResult(
+                    task_states={"test_run": {"task1": "running"}},
+                    task_instance_states={
+                        "test_run": [TaskInstanceStateEntry(task_id="task1", map_index=-1, state=None)]
+                    },
+                ),
                 "Got response {'test_run': {'task1': 'running'}}",
             ),
         ],

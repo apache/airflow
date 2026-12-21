@@ -57,6 +57,8 @@ from airflow.sdk.api.datamodels._generated import (
     HITLDetailResponse,
     HITLUser,
     LoopDecisionPayload,
+    TaskInstanceState,
+    TaskInstanceStateEntry,
     TaskStateStoreResponse,
     TerminalTIState,
     VariableResponse,
@@ -511,6 +513,17 @@ class TestClient:
         assert requests_seen == []
 
 
+TASK_STATES_BODY = {
+    "task_states": {"run_id": {"group1.task1": "success", "group1.task2": "failed"}},
+    "task_instance_states": {
+        "run_id": [
+            {"task_id": "group1.task1", "map_index": -1, "state": "success"},
+            {"task_id": "group1.task2", "map_index": -1, "state": "failed"},
+        ]
+    },
+}
+
+
 class TestTaskInstanceOperations:
     """
     Test that the TestTaskInstanceOperations class works as expected. While the operations are simple, it
@@ -912,13 +925,17 @@ class TestTaskInstanceOperations:
             assert request.url.path == "/task-instances/states"
             assert request.url.params.get("dag_id") == "test_dag"
             assert request.url.params.get("task_group_id") == "group1"
-            return httpx2.Response(
-                200, json={"task_states": {"run_id": {"group1.task1": "success", "group1.task2": "failed"}}}
-            )
+            return httpx2.Response(200, json=TASK_STATES_BODY)
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
         result = client.task_instances.get_task_states(dag_id="test_dag", task_group_id="group1")
         assert result.task_states == {"run_id": {"group1.task1": "success", "group1.task2": "failed"}}
+        assert result.task_instance_states == {
+            "run_id": [
+                TaskInstanceStateEntry(task_id="group1.task1", map_index=-1, state=TaskInstanceState.SUCCESS),
+                TaskInstanceStateEntry(task_id="group1.task2", map_index=-1, state=TaskInstanceState.FAILED),
+            ]
+        }
 
     def test_get_task_states_with_all_params(self):
         """Test get_task_states with all optional parameters."""
@@ -936,9 +953,7 @@ class TestTaskInstanceOperations:
             assert params.get_list("task_ids") == []
             assert params.get_list("run_ids") == []
             assert params.get("map_index") == "0"
-            return httpx2.Response(
-                200, json={"task_states": {"run_id": {"group1.task1": "success", "group1.task2": "failed"}}}
-            )
+            return httpx2.Response(200, json=TASK_STATES_BODY)
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
         result = client.task_instances.get_task_states(

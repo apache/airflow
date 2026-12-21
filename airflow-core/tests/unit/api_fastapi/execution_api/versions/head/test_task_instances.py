@@ -109,6 +109,23 @@ DEFAULT_RENDERED_MAP_INDEX = "test rendered map index"
 CONTINUE = {"stop": False}
 
 
+def assert_task_states(body, expected):
+    """Check ``task_states``, and that ``task_instance_states`` lists the same task instances once each."""
+    assert body["task_states"] == expected
+    for entries in body["task_instance_states"].values():
+        pairs = [(entry["task_id"], entry["map_index"]) for entry in entries]
+        assert pairs == sorted(set(pairs))
+    assert {
+        run_id: {
+            entry["task_id"] if entry["map_index"] < 0 else f"{entry['task_id']}_{entry['map_index']}": entry[
+                "state"
+            ]
+            for entry in entries
+        }
+        for run_id, entries in body["task_instance_states"].items()
+    } == expected
+
+
 def _stored_loop_decision_reasons(session, ti_id):
     return session.scalars(
         select(XComModelV2.value).where(
@@ -341,7 +358,7 @@ def test_execution_states_report_the_latest_loop_pass(client, session, loop_read
     response = client.get("/execution/task-instances/states", params=params)
 
     assert response.status_code == 200
-    assert response.json() == {"task_states": {current.run_id: {current.task_id: latest.state}}}
+    assert_task_states(response.json(), {current.run_id: {current.task_id: latest.state}})
 
 
 @pytest.mark.parametrize("endpoint", ["count", "states"])
@@ -479,12 +496,13 @@ def test_execution_states_ignore_slots_of_older_passes_that_the_latest_pass_lack
         params={"dag_id": run.dag_id, "task_ids": ["body.mapped"], "run_ids": ["old", "current"]},
     )
 
-    assert response.json() == {
-        "task_states": {
+    assert_task_states(
+        response.json(),
+        {
             "old": {"body.mapped_0": "success", "body.mapped_1": "success"},
             "current": {"body.mapped_0": "failed"},
-        }
-    }
+        },
+    )
 
 
 @pytest.mark.parametrize(
@@ -6700,7 +6718,7 @@ class TestGetTaskStates:
 
         response = client.get("/execution/task-instances/states", params={"dag_id": "dag"})
         assert response.status_code == 200
-        assert response.json() == {"task_states": {"test": {"test_task": "success"}}}
+        assert_task_states(response.json(), {"test": {"test_task": "success"}})
 
     def test_get_task_states_group_id_basic(self, client, dag_maker, session):
         with dag_maker(dag_id="test_dag", serialized=True):
@@ -6715,13 +6733,14 @@ class TestGetTaskStates:
             params={"dag_id": "test_dag", "task_group_id": "group1"},
         )
         assert response.status_code == 200
-        assert response.json() == {
-            "task_states": {
+        assert_task_states(
+            response.json(),
+            {
                 "test": {
                     "group1.task1": None,
                 },
             },
-        }
+        )
 
     def test_get_task_states_with_task_group_id_and_task_id(self, client, session, dag_maker):
         with dag_maker("test_get_task_group_states_with_multiple_task_tasks", serialized=True):
@@ -6748,14 +6767,15 @@ class TestGetTaskStates:
             },
         )
         assert response.status_code == 200
-        assert response.json() == {
-            "task_states": {
+        assert_task_states(
+            response.json(),
+            {
                 "test": {
                     "group1.task1": "success",
                     "task2": "failed",
                 },
             },
-        }
+        )
 
     def test_get_task_group_states_with_multiple_task(self, client, session, dag_maker):
         with dag_maker("test_get_task_group_states_with_multiple_task_tasks", serialized=True):
@@ -6782,15 +6802,16 @@ class TestGetTaskStates:
             },
         )
         assert response.status_code == 200
-        assert response.json() == {
-            "task_states": {
+        assert_task_states(
+            response.json(),
+            {
                 "test": {
                     "group1.task1": "success",
                     "group1.task2": "failed",
                     "group1.task3": "skipped",
                 },
             },
-        }
+        )
 
     def test_get_task_group_states_with_logical_dates(self, client, session, dag_maker):
         with dag_maker("test_get_task_group_states_with_logical_dates", serialized=True):
@@ -6814,8 +6835,9 @@ class TestGetTaskStates:
             },
         )
         assert response.status_code == 200
-        assert response.json() == {
-            "task_states": {
+        assert_task_states(
+            response.json(),
+            {
                 "test_run_id1": {
                     "group1.task1": None,
                 },
@@ -6823,7 +6845,7 @@ class TestGetTaskStates:
                     "group1.task1": None,
                 },
             },
-        }
+        )
 
     def test_get_task_group_states_with_run_ids(self, client, session, dag_maker):
         with dag_maker("test_get_task_group_states_with_run_ids", serialized=True):
@@ -6844,8 +6866,9 @@ class TestGetTaskStates:
             },
         )
         assert response.status_code == 200
-        assert response.json() == {
-            "task_states": {
+        assert_task_states(
+            response.json(),
+            {
                 "run1": {
                     "group1.task1": None,
                 },
@@ -6853,7 +6876,7 @@ class TestGetTaskStates:
                     "group1.task1": None,
                 },
             },
-        }
+        )
 
     def test_get_task_states_task_group_not_found(self, client, session, dag_maker):
         with dag_maker(dag_id="test_get_task_states_task_group_not_found", serialized=True):
@@ -6939,7 +6962,7 @@ class TestGetTaskStates:
 
         response = client.get("/execution/task-instances/states", params={"dag_id": dr.dag_id, **map_index})
         assert response.status_code == 200
-        assert response.json() == {"task_states": {dr.run_id: expected}}
+        assert_task_states(response.json(), {dr.run_id: expected})
 
     @pytest.mark.parametrize(
         ("map_index", "dynamic_task_args", "task_ids", "task_group_name", "states", "expected"),
@@ -7062,7 +7085,63 @@ class TestGetTaskStates:
 
         response = client.get("/execution/task-instances/states", params={"dag_id": dr.dag_id, **params})
         assert response.status_code == 200
-        assert response.json() == {"task_states": {dr.run_id: expected}}
+        assert_task_states(response.json(), {dr.run_id: expected})
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            pytest.param({}, id="dag"),
+            pytest.param({"task_group_id": "group"}, id="task-group"),
+            pytest.param({"task_ids": ["group.load", "group.load_1"]}, id="task-ids"),
+        ],
+    )
+    def test_get_task_states_tells_a_map_index_from_a_numbered_task(self, client, dag_maker, session, params):
+        with dag_maker(session=session, serialized=True) as dag:
+            with TaskGroup("group"):
+
+                @dag.task()
+                def load(x):
+                    return x
+
+                load.expand(x=[1, 2])
+                EmptyOperator(task_id="load_1")
+
+        dr = dag_maker.create_dagrun(session=session)
+        for ti in dr.get_task_instances(session=session):
+            ti.state = State.FAILED if ti.map_index < 0 else State.SUCCESS
+            session.merge(ti)
+        session.commit()
+
+        response = client.get("/execution/task-instances/states", params={"dag_id": dr.dag_id, **params})
+
+        assert response.status_code == 200
+        assert response.json()["task_instance_states"] == {
+            dr.run_id: [
+                {"task_id": "group.load", "map_index": 0, "state": "success"},
+                {"task_id": "group.load", "map_index": 1, "state": "success"},
+                {"task_id": "group.load_1", "map_index": -1, "state": "failed"},
+            ]
+        }
+
+    def test_get_task_instance_states_lists_a_task_in_both_task_ids_and_task_group_once(
+        self, client, dag_maker, session
+    ):
+        with dag_maker(session=session, serialized=True):
+            with TaskGroup("group"):
+                EmptyOperator(task_id="task")
+
+        dr = dag_maker.create_dagrun(session=session)
+        session.commit()
+
+        response = client.get(
+            "/execution/task-instances/states",
+            params={"dag_id": dr.dag_id, "task_ids": ["group.task"], "task_group_id": "group"},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["task_instance_states"] == {
+            dr.run_id: [{"task_id": "group.task", "map_index": -1, "state": None}]
+        }
 
 
 class TestGetTaskInstanceBreadcrumbs:
