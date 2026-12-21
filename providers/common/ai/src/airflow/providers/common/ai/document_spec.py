@@ -36,12 +36,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, WithJsonSchema, model_validator
 
 if TYPE_CHECKING:
     import os
-
-    from airflow.sdk import Param
 
 __all__ = ["DocumentField", "DocumentResult", "DocumentSpec", "Problem", "Section", "SpecCheck"]
 
@@ -51,18 +49,30 @@ def _normalize_count(value: Any) -> Any:
     return str(value) if isinstance(value, int) and not isinstance(value, bool) else value
 
 
+_COUNT_PATTERN = r"^\d+(\+|-\d+)?$"
 # How many values a field takes, or how many times a section appears: "1", "0-1", "1+", "0+", or
-# in general "N", "N+" or "N-M".
+# in general "N", "N+" or "N-M". The JSON Schema says what the loader accepts, a whole number
+# included, so a spec checked against it in CI loads the same way.
 Count = Annotated[
     str,
     BeforeValidator(_normalize_count),
-    Field(pattern=r"^\d+(\+|-\d+)?$", description='"N", "N+" or "N-M", such as "1", "1+" or "0-1"'),
+    Field(pattern=_COUNT_PATTERN),
+    WithJsonSchema(
+        {
+            "anyOf": [{"type": "integer", "minimum": 0}, {"type": "string", "pattern": _COUNT_PATTERN}],
+            "description": '"N", "N+" or "N-M", such as "1", "1+" or "0-1"',
+        }
+    ),
 ]
 Datatype = Literal["String", "Integer", "Decimal", "Date", "Url"]
 IfMissing = Literal["keep", "hold_back"]
 
 _LANGUAGE_TAG = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$")
-_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+# A BCP 47 language tag, such as "en" or "de-CH". The spec's own check gives the error message; the
+# JSON Schema carries the same pattern.
+LanguageTag = Annotated[str, WithJsonSchema({"type": "string", "pattern": _LANGUAGE_TAG.pattern})]
+# Characters that make a heading's ``start`` a regular expression rather than plain text.
+_REGEX_CHARACTERS = frozenset("\\()[]{}*+?|^$")
 # Where a line may start before a heading: spaces, or the start of a table row, as the loader's
 # HTML parser writes a heading laid out as a table, with any empty cells before it
 # ("|  | Item 1A. | Risk Factors |").
@@ -73,13 +83,6 @@ _AFTER_ITEM = r"\b[\s.:|–—-]*"
 # What must follow the next item's number for it to end the item before it, which tells a heading
 # from a reference such as "Item 7 of this report" at the start of a line.
 _AFTER_NEXT = r"[ \t]*[.:|–—-]"
-_PARAM_TYPES = {
-    "String": "string",
-    "Integer": "integer",
-    "Decimal": "number",
-    "Date": "string",
-    "Url": "string",
-}
 
 
 def _bounds(count: str) -> tuple[int, int | None]:
@@ -123,27 +126,24 @@ def _as_date(value: Any) -> datetime.date | None:
 
 
 def _as_number(value: Any) -> Decimal | None:
-    if isinstance(value, bool):
+    """Read a number. NaN and infinity aren't numbers here: compared with a range, NaN would raise."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)):
         return None
     try:
-        return Decimal(str(value)) if isinstance(value, (int, float, Decimal, str)) else None
+        number = Decimal(str(value))
     except InvalidOperation:
         return None
+    return number if number.is_finite() else None
 
 
-def _fiscal_year(end: datetime.date, year_end: str) -> int:
-    """
-    Return the fiscal year a period ending on ``end`` belongs to, for a company whose year ends ``year_end``.
+def _present(value: Any) -> bool:
+    """Whether a metadata value is there: an empty string counts as missing, as EDGAR writes one."""
+    return value is not None and not (isinstance(value, str) and not value.strip())
 
-    ``year_end`` is the month and day the company's fiscal year ends, as SEC EDGAR writes it, such
-    as "0927". The fiscal year is the year the period ends, plus one when it ends after the
-    fiscal-year-end month. A 52/53-week year can end a few days into the next month, so an end in
-    a month's first week counts as the month before: Broadcom's fiscal 2025 ended on November 2.
-    """
-    year, month = end.year, end.month
-    if end.day <= 7:
-        year, month = (year - 1, 12) if month == 1 else (year, month - 1)
-    return year + 1 if month > int(year_end[:2]) else year
+
+def _values(value: Any) -> list[Any]:
+    """Return a field's values in a document's metadata: a list is several, and empty ones don't count."""
+    return [item for item in (value if isinstance(value, list) else [value]) if _present(item)]
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -152,6 +152,10 @@ class _UniqueKeyLoader(yaml.SafeLoader):
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
         seen = set()
         for key_node, _ in node.value:
+            # A merge key ("<<: *defaults") brings in another mapping's keys. PyYAML merges them
+            # below, and a key written out here overrides a merged one, as YAML intends.
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
             key = self.construct_object(key_node, deep=deep)
             if key in seen:
                 raise yaml.constructor.ConstructorError(
@@ -189,30 +193,18 @@ class DocumentField(BaseModel, extra="forbid", populate_by_name=True):
     # A regular expression the value must match, such as '^\d{10}$' for a CIK.
     pattern: str | None = None
     value_range: ValueRange | None = Field(default=None, alias="range")
-    # Whether :meth:`DocumentSpec.params` makes a Dag param of this field.
-    param: bool = False
     # The field's count applies only when these fields have one of these values, such as
-    # ``{state: [Accepted, Completed]}``; otherwise the field is optional.
+    # ``{state: [Accepted, Completed]}``; otherwise the field doesn't apply to the document.
     when: dict[str, list[Any]] | None = None
     if_missing: IfMissing | None = None
     # The value a document without the field gets, as it is, or from another metadata key.
     default: Any = None
     default_from: str | None = None
-    # A field worked out from another one when the document doesn't carry it: ``part`` of the
-    # date in field ``from``, its ``year``, or its ``fiscal_year`` for the fiscal year end in
-    # field ``year_end``.
-    derived_from: str | None = Field(default=None, alias="from")
-    part: Literal["year", "fiscal_year"] | None = None
-    year_end: str | None = None
 
     @model_validator(mode="after")
     def _check(self) -> DocumentField:
         if self.pattern is not None:
             re.compile(self.pattern)
-        if (self.derived_from is None) != (self.part is None):
-            raise ValueError("'from' and 'part' go together")
-        if (self.part == "fiscal_year") != (self.year_end is not None):
-            raise ValueError("part 'fiscal_year' needs 'year_end', the field holding the fiscal year end")
         return self
 
 
@@ -222,11 +214,14 @@ class SectionHeadings(BaseModel, extra="forbid"):
 
     ``start`` is a regular expression for a section's heading before its title, with ``{item}``
     where its item goes. ``next`` matches the start of any numbered heading, which ends the
-    section before it. A space matches any spacing, and case doesn't matter.
+    section before it. A space matches any spacing, and case doesn't matter. ``label`` is how a
+    numbered section's name starts in results and on its chunks, such as ``"Article {item}"``;
+    when ``start`` is plain text, it is ``start`` itself.
     """
 
     start: str
     next: str
+    label: str | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SectionHeadings:
@@ -234,7 +229,18 @@ class SectionHeadings(BaseModel, extra="forbid"):
             raise ValueError("'start' must contain {item}")
         re.compile(self.start.replace("{item}", "1"))
         re.compile(self.next)
+        if self.label is not None and "{item}" not in self.label:
+            raise ValueError("'label' must contain {item}")
+        if self.label is None and _REGEX_CHARACTERS.intersection(self.start.replace("{item}", "")):
+            raise ValueError(
+                f"'start' {self.start!r} is a regular expression, so give a 'label' to name its "
+                "sections by, such as 'Item {item}'"
+            )
         return self
+
+    def name(self, item: str) -> str:
+        """Return how a numbered section's name starts, such as "Item 1A"."""
+        return (self.label or self.start).replace("{item}", item)
 
     def start_pattern(self, item: str) -> str:
         return self.start.replace(" ", r"\s+").replace("{item}", re.escape(item))
@@ -250,15 +256,15 @@ class Section(BaseModel, extra="forbid"):
 
     A section with an ``item`` is found by the spec's ``section_headings``. One without is found by
     its title, where the title ends a short heading line: after at most three words, one of them
-    with a digit or ending in a colon, such as ``1. Kapitel:`` or ``Chapitre 6``. With languages,
-    ``title`` and ``other_titles`` can map each language to its titles.
+    with a digit or ending in a colon, such as ``1. Kapitel:`` or ``Chapitre 6``. A spec for
+    documents in several languages lists each language's titles in ``other_titles``.
     """
 
     item: str | None = None
-    title: str | dict[str, str]
+    title: str
     # Other titles writers give the section, such as "Consolidated Financial Statements and
     # Supplementary Data" for a 10-K's Item 8. Reasons and labels still use ``title``.
-    other_titles: list[str] | dict[str, list[str]] = []
+    other_titles: list[str] = []
     description: str | None = None
     count: Count = "1"
     # The fewest characters the section's text may have for it to count, for a section that is
@@ -267,35 +273,15 @@ class Section(BaseModel, extra="forbid"):
     if_missing: IfMissing | None = None
     when: dict[str, list[Any]] | None = None
 
-    @model_validator(mode="after")
-    def _check(self) -> Section:
-        if isinstance(self.title, str) and isinstance(self.other_titles, dict):
-            raise ValueError("other_titles can be given per language only when the title is")
-        return self
+    def titles(self) -> list[str]:
+        return [self.title, *self.other_titles]
 
-    def titles(self, language: str | None = None) -> list[str]:
-        """Return the section's titles in ``language``, or in every language when it isn't given or listed."""
-        if isinstance(self.title, str):
-            return [self.title, *self.other_titles]
-        others = self.other_titles if isinstance(self.other_titles, dict) else {}
-        if language in self.title:
-            return [self.title[language], *others.get(language, [])]
-        return [*self.title.values(), *(title for titles in others.values() for title in titles)]
-
-    def main_title(self, language: str | None = None) -> str:
-        if isinstance(self.title, str):
-            return self.title
-        return self.title.get(language or "", next(iter(self.title.values())))
-
-    def heading(self, language: str | None = None) -> str:
+    def heading(self, headings: SectionHeadings | None) -> str:
         """Return the section's name in results and on its chunks, such as "Item 1A. Risk Factors"."""
-        title = self.main_title(language)
-        return f"Item {self.item}. {title}" if self.item else title
+        return f"{headings.name(self.item)}. {self.title}" if self.item and headings else self.title
 
-    def heading_pattern(
-        self, headings: SectionHeadings | None, language: str | None = None
-    ) -> re.Pattern[str]:
-        titles = "|".join(_title_pattern(title) for title in self.titles(language))
+    def heading_pattern(self, headings: SectionHeadings | None) -> re.Pattern[str]:
+        titles = "|".join(_title_pattern(title) for title in self.titles())
         if self.item and headings:
             return re.compile(
                 rf"{_LINE_START}{headings.start_pattern(self.item)}{_AFTER_ITEM}(?:{titles})",
@@ -315,7 +301,8 @@ class Problem(BaseModel, frozen=True):
     One thing a document lacks or gets wrong, with its parts kept apart so a task can count them.
 
     ``kind`` is ``count`` (a field, section or value missing or too many), ``value_datatype``,
-    ``value_not_allowed``, ``value_pattern``, ``value_range``, ``short_section`` or ``language``.
+    ``value_not_allowed``, ``value_pattern``, ``value_range``, ``short_section``, ``language``, or
+    ``document_id`` (no ID could be built from the primary key).
     """
 
     kind: str
@@ -330,7 +317,7 @@ class Problem(BaseModel, frozen=True):
 class DocumentResult(BaseModel, frozen=True):
     """What the check found in one document. It holds no text, so results stay small."""
 
-    # None when a primary-key field is missing, which also holds the document back.
+    # None for a spec without a primary key, or for a document held back because its ID can't be built.
     document_id: str | None
     # The file the document was loaded from, to tell held-back documents apart.
     file_name: str | None = None
@@ -372,15 +359,17 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
     version: str
     description: str | None = None
     # The languages documents may be written in, as BCP 47 tags, such as "en" or "de-CH".
-    languages: list[str] = []
+    languages: list[LanguageTag] = []
     fields: dict[str, DocumentField] = {}
     # The fields that identify a document. ``language`` may be one of them, so that each
-    # translation is a document of its own.
+    # translation is a document of its own. A document's ID is the spec's domain and document
+    # type, then these fields' values, joined with "/", such as
+    # "US Financials/10-K/0000320193/10-K/2025-09-27". Every chunk carries it, so loading a
+    # document again replaces its chunks, and documents of other domains and types can share a store.
     primary_key: list[str] = []
+    # Other fields, or groups of fields, that each identify a document too, such as a filing's
+    # accession number. Documents that repeat one aren't caught yet.
     unique_keys: list[list[str]] = []
-    # The document's ID, built from the primary key's fields, such as "{cik}/{form_type}/{fiscal_period_end}".
-    # Every chunk carries it, so loading a document again replaces its chunks.
-    document_id: str | None = None
     sections: list[Section] = []
     section_headings: SectionHeadings | None = None
     # A section counts only where its text is at least this long, so a table of contents line
@@ -396,39 +385,38 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
         for name in self.primary_key:
             if name not in known:
                 raise ValueError(f"primary_key names {name!r}, which is not a field")
-            if name in self.fields and self.fields[name].if_missing == "keep":
+            field = self.fields.get(name)
+            if field is None:
+                continue
+            # Every document needs one value of each key field, or it has no ID.
+            if _bounds(field.count) != (1, 1) or field.when:
+                raise ValueError(f'{name!r} is in the primary key, so its count is "1" and it has no "when"')
+            if field.if_missing == "keep":
                 raise ValueError(f"{name!r} is in the primary key, so a document without it can't be kept")
         for key in self.unique_keys:
             for name in key:
                 if name not in known:
                     raise ValueError(f"unique_keys names {name!r}, which is not a field")
-        if self.document_id is not None:
-            if not self.primary_key:
-                raise ValueError("document_id needs a primary_key")
-            for name in _PLACEHOLDER.findall(self.document_id):
-                if name not in self.primary_key:
-                    raise ValueError(f"document_id uses {{{name}}}, which is not in the primary key")
         for name, field in self.fields.items():
-            for other in (field.derived_from, field.year_end, *(field.when or {})):
-                if other is not None and other not in known:
+            for other in field.when or {}:
+                if other not in known:
                     raise ValueError(f"field {name!r} refers to {other!r}, which is not a field")
+            # A document without the field is held back, so a default would never be used.
+            if (field.default is not None or field.default_from is not None) and (
+                name in self.primary_key or field.if_missing == "hold_back"
+            ):
+                raise ValueError(f"{name!r} holds a document back when missing, so it can't have a default")
         for section in self.sections:
+            if section.item and self.section_headings is None:
+                raise ValueError(
+                    f"section {section.item} has an item, so the spec needs section_headings to find it"
+                )
             for other in section.when or {}:
                 if other not in known:
                     raise ValueError(
-                        f"section {section.heading()!r} refers to {other!r}, which is not a field"
+                        f"section {section.heading(self.section_headings)!r} refers to {other!r}, "
+                        "which is not a field"
                     )
-            for titles in (section.title, section.other_titles):
-                if isinstance(titles, dict):
-                    if not self.languages:
-                        raise ValueError(
-                            f"section {section.heading()!r} gives titles per language; list the languages"
-                        )
-                    unknown = sorted(set(titles) - set(self.languages))
-                    if unknown:
-                        raise ValueError(
-                            f"section {section.heading()!r} has titles in {unknown}, not in languages"
-                        )
         return self
 
     @classmethod
@@ -448,35 +436,8 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
         return " ".join(part for part in (self.domain, self.document_type, self.version) if part)
 
     def section_key(self, section: Section) -> str:
-        """Return a section's key in the results: its item, or else its title in the spec's first language."""
-        return section.item or section.main_title(self.languages[0] if self.languages else None)
-
-    def params(self, **defaults: Any) -> dict[str, Param]:
-        """
-        Return a Dag param for each field marked ``param``, with the default given for it here.
-
-        The param takes the field's data type and description. A field's count is per document,
-        so a param can still take a list, such as the tickers to fetch.
-        """
-        from airflow.providers.common.compat.sdk import Param
-
-        unknown = sorted(set(defaults) - {name for name, field in self.fields.items() if field.param})
-        if unknown:
-            raise ValueError(f"No param field named {unknown}; mark a field 'param: true' in the spec")
-        params = {}
-        for name, field in self.fields.items():
-            if not field.param:
-                continue
-            default = defaults.get(name)
-            param_type: str | list[str] = _PARAM_TYPES[field.datatype]
-            extra: dict[str, Any] = {"format": "date"} if field.datatype == "Date" else {}
-            params[name] = Param(
-                default,
-                type=param_type if default is not None else [param_type, "null"],
-                description=field.description,
-                **extra,
-            )
-        return params
+        """Return a section's key in the results: its item, or else its title."""
+        return section.item or section.title
 
     def check(self, documents: list[dict[str, Any]], *, by_section: bool = False) -> SpecCheck:
         """
@@ -484,11 +445,13 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
 
         A document's pages are checked together and held back or passed whole: pages with the
         same primary-key values are one document, or, where those can't be read from a page yet,
-        pages loaded from the same file. Each passed document carries ``document_type``,
-        ``spec_version``, ``document_id``, and ``domain`` and ``language`` when the spec has them,
-        and gets any field the spec works out or defaults. With ``by_section``, it becomes one
-        document per section found, with the metadata its pages share and the section's heading
-        as ``section``. The check logs nothing: the task reads the results.
+        pages loaded from the same file. Each passed document carries ``spec_document_type``,
+        ``spec_version``, ``document_id``, and ``spec_domain`` and ``language`` when the spec has
+        them, and gets any field the spec defaults. The ``spec_`` keys say which rules checked it,
+        so leave them, and ``language``, out of the text an embedding step embeds. With
+        ``by_section``, it becomes one document per section found, with the metadata its pages
+        share and the section's heading as ``section``. The check logs nothing: the task reads
+        the results.
         """
         groups: dict[str, list[dict[str, Any]]] = {}
         for document in documents:
@@ -509,29 +472,13 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
         return SpecCheck(spec=self.label, summary=summary, results=results, passed=passed)
 
     def _group_key(self, metadata: dict[str, Any]) -> str:
-        values = {**metadata, **self._derived(metadata)}
-        if len(self.languages) == 1:
-            values.setdefault("language", self.languages[0])
-        if self.primary_key and all(values.get(name) not in (None, "") for name in self.primary_key):
-            return "id:" + json.dumps([str(values[name]) for name in self.primary_key])
+        values = dict(metadata)
+        if len(self.languages) == 1 and not _present(values.get("language")):
+            values["language"] = self.languages[0]
+        keys = [_values(values.get(name)) for name in self.primary_key]
+        if self.primary_key and all(len(key) == 1 for key in keys):
+            return "id:" + json.dumps([_as_text(key[0]) for key in keys])
         return "file:" + str(metadata.get("file_path") or metadata.get("file_name"))
-
-    def _derived(self, metadata: dict[str, Any]) -> dict[str, Any]:
-        """Work out the fields derived from other fields, for a document that doesn't carry them."""
-        values = {}
-        for name, field in self.fields.items():
-            if field.derived_from is None or metadata.get(name) is not None:
-                continue
-            end = _as_date(metadata.get(field.derived_from))
-            if end is None:
-                continue
-            if field.part == "year":
-                values[name] = end.year
-            elif field.year_end is not None:
-                year_end = metadata.get(field.year_end)
-                if isinstance(year_end, str) and re.fullmatch(r"\d{4}", year_end):
-                    values[name] = _fiscal_year(end, year_end)
-        return values
 
     def _check_document(
         self, docs: list[dict[str, Any]], *, by_section: bool
@@ -542,12 +489,12 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
             for key, value in first.items()
             if all(doc["metadata"].get(key) == value for doc in docs)
         }
-        added: dict[str, Any] = self._derived(shared)
-        values = {**shared, **added}
+        added: dict[str, Any] = {}
+        values = dict(shared)
         problems: list[Problem] = []
         text = "\n".join(doc["text"] for doc in docs)
 
-        language = self._language(values, text, problems)
+        language = self._language(values, problems)
         if language is not None:
             added["language"] = values["language"] = language
 
@@ -556,22 +503,8 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
             if default is not None:
                 added[name] = values[name] = default
 
-        document_id = None
-        if self.primary_key and all(values.get(name) not in (None, "") for name in self.primary_key):
-            if not any(p.holds_back and p.about in self.primary_key for p in problems):
-                template = self.document_id or "/".join(f"{{{name}}}" for name in self.primary_key)
-                document_id = template.format_map({name: _as_text(values[name]) for name in self.primary_key})
-        elif self.primary_key and "language" in self.primary_key and language is None:
-            problems.append(
-                Problem(
-                    kind="language",
-                    about="language",
-                    message="the language could not be told from the section titles",
-                    holds_back=True,
-                )
-            )
-
-        sections, bodies = self._check_sections(text, values, language, problems)
+        document_id = self._document_id(values, language, problems)
+        sections, bodies = self._check_sections(text, values, problems)
         result = DocumentResult(
             document_id=document_id,
             file_name=first.get("file_name"),
@@ -583,8 +516,9 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
         if not result.passed:
             return result, []
 
-        labels = {"domain": self.domain} if self.domain else {}
-        labels |= {"document_type": self.document_type, "spec_version": self.version, **added}
+        # The spec_ keys say which rules checked the document, apart from any key of its own.
+        labels = {"spec_domain": self.domain} if self.domain else {}
+        labels |= {"spec_document_type": self.document_type, "spec_version": self.version, **added}
         if document_id is not None:
             labels["document_id"] = document_id
         if by_section:
@@ -596,25 +530,53 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
             labeled = [{**doc, "metadata": {**doc["metadata"], **labels}} for doc in docs]
         return result, labeled
 
-    def _language(self, values: dict[str, Any], text: str, problems: list[Problem]) -> str | None:
-        """Tell the language: the loader's, else the spec's only one, else the one whose titles matched."""
+    def _document_id(
+        self, values: dict[str, Any], language: str | None, problems: list[Problem]
+    ) -> str | None:
+        """
+        Build the document's ID: the domain and document type, then the primary key's values.
+
+        A document of a spec with a primary key that gets no ID is held back, since its chunks
+        couldn't be replaced when it is loaded again.
+        """
+        if not self.primary_key:
+            return None
+        keys = {name: _values(values.get(name)) for name in self.primary_key}
+        explained = any(p.holds_back and p.about in self.primary_key for p in problems)
+        if all(len(key) == 1 for key in keys.values()) and not explained:
+            parts = [part for part in (self.domain, self.document_type) if part]
+            return "/".join([*parts, *(_as_text(key[0]) for key in keys.values())])
+        if "language" in self.primary_key and language is None:
+            problems.append(
+                Problem(
+                    kind="language",
+                    about="language",
+                    message="the document's language isn't known: the loader gave none, and the spec lists "
+                    f"several ({', '.join(self.languages)})",
+                    holds_back=True,
+                )
+            )
+        elif not explained:
+            missing = [name for name, key in keys.items() if len(key) != 1]
+            problems.append(
+                Problem(
+                    kind="document_id",
+                    about="document_id",
+                    message=f"no document_id: no single value for {', '.join(missing)}",
+                    found=missing,
+                    expected=self.primary_key,
+                    holds_back=True,
+                )
+            )
+        return None
+
+    def _language(self, values: dict[str, Any], problems: list[Problem]) -> str | None:
+        """Tell the language: the loader's, else the spec's only one."""
         if not self.languages:
             return None
         language = values.get("language")
-        if language is None and len(self.languages) == 1:
-            language = self.languages[0]
-        if language is None:
-            matches = {
-                tag: sum(
-                    len(section.heading_pattern(self.section_headings, tag).findall(text))
-                    for section in self.sections
-                    if isinstance(section.title, dict) and tag in section.title
-                )
-                for tag in self.languages
-            }
-            best = max(matches.values(), default=0)
-            winners = [tag for tag, found in matches.items() if found == best]
-            language = winners[0] if best and len(winners) == 1 else None
+        if not _present(language):
+            language = self.languages[0] if len(self.languages) == 1 else None
         if language is not None and language not in self.languages:
             problems.append(
                 Problem(
@@ -631,9 +593,13 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
     def _check_field(
         self, name: str, field: DocumentField, values: dict[str, Any], problems: list[Problem]
     ) -> Any:
-        """Check one field's values; return the default a document without the field gets, if any."""
-        value = values.get(name)
-        given = [] if value is None else value if isinstance(value, list) else [value]
+        """
+        Check one field's values; return the default a document without the field gets, if any.
+
+        An empty string counts as missing. A field whose ``when`` doesn't hold doesn't apply to the
+        document, so it is optional there and gets no default.
+        """
+        given = _values(values.get(name))
         bad = []
         for item in given:
             problem = _value_problem(name, field, item)
@@ -641,9 +607,11 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
                 bad.append(problem)
         good = len(given) - len(bad)
         low, high = _bounds(field.count)
-        if not _applies(field.when, values):
+        applies = _applies(field.when, values)
+        if not applies:
             low = 0
-        holds_back = name in self.primary_key or field.if_missing == "hold_back"
+        in_key = name in self.primary_key
+        holds_back = in_key or field.if_missing == "hold_back"
         if good < low:
             if bad:
                 problems += [problem.model_copy(update={"holds_back": holds_back}) for problem in bad]
@@ -659,42 +627,37 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
                         holds_back=holds_back,
                     )
                 )
-            if not given:
-                if field.default_from is not None and values.get(field.default_from) is not None:
-                    return values[field.default_from]
-                return field.default
-            return None
-        problems += bad
-        if high is not None and good > high:
-            problems.append(
-                Problem(
-                    kind="count",
-                    about=name,
-                    message=f"{name} has {good} values, more than {high}",
-                    found=good,
-                    expected=field.count,
-                    holds_back=False,
+        else:
+            problems += bad
+            if high is not None and good > high:
+                # Too many values is reported, except in the primary key, where it leaves no ID.
+                problems.append(
+                    Problem(
+                        kind="count",
+                        about=name,
+                        message=f"{name} has {good} values, more than {high}",
+                        found=good,
+                        expected=field.count,
+                        holds_back=in_key,
+                    )
                 )
-            )
-        return None
+        if given or not applies:
+            return None
+        if field.default_from is not None and _present(values.get(field.default_from)):
+            return values[field.default_from]
+        return field.default
 
-    def find_sections(self, text: str, language: str | None = None) -> dict[str, list[str]]:
+    def find_sections(self, text: str) -> dict[str, list[str]]:
         """
         Find each section's text in a document: each time its heading appears, longest first.
 
-        A numbered section runs from its heading to the next numbered heading; a section without
-        an item runs to the next heading of any section the spec names. Keyed by
-        :meth:`section_key`. With ``language``, only titles in that language are looked for.
+        A numbered section runs from its heading to the next numbered heading. A section without
+        an item runs to the next heading of any section the spec names, numbered or not, so a
+        numbered list inside it doesn't end it. Sections nested inside others, such as a chapter
+        that contains articles, aren't supported yet. Keyed by :meth:`section_key`.
         """
-        patterns = [
-            (section, section.heading_pattern(self.section_headings, language)) for section in self.sections
-        ]
-        starts = sorted(
-            match.start()
-            for section, pattern in patterns
-            if not (section.item and self.section_headings)
-            for match in pattern.finditer(text)
-        )
+        patterns = [(section, section.heading_pattern(self.section_headings)) for section in self.sections]
+        starts = sorted(match.start() for _, pattern in patterns for match in pattern.finditer(text))
         next_item = self.section_headings.next_pattern() if self.section_headings else None
         found = {}
         for section, pattern in patterns:
@@ -710,17 +673,17 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
         return found
 
     def _check_sections(
-        self, text: str, values: dict[str, Any], language: str | None, problems: list[Problem]
+        self, text: str, values: dict[str, Any], problems: list[Problem]
     ) -> tuple[dict[str, list[int]], list[tuple[str, str]]]:
         """Count each section's appearances; return their lengths, and the text of each one to embed."""
-        all_spans = self.find_sections(text, language)
+        all_spans = self.find_sections(text)
         lengths: dict[str, list[int]] = {}
         bodies: list[tuple[str, str]] = []
         for section in self.sections:
             spans = all_spans[self.section_key(section)]
             minimum = self.min_section_chars if section.min_chars is None else section.min_chars
             counted = [span for span in spans if len(span) >= minimum]
-            heading = section.heading(language)
+            heading = section.heading(self.section_headings)
             lengths[self.section_key(section)] = [len(span) for span in counted]
             low, high = _bounds(section.count)
             if not _applies(section.when, values):

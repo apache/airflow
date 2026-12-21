@@ -27,6 +27,7 @@ SEC's requests: SEC requires a contact name and email on every EDGAR request.
 
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import urllib.request
@@ -48,11 +49,13 @@ class EdgarSource(BaseModel, extra="forbid", frozen=True):
     forms: list[str]
     # Metadata key: field in EDGAR's list of a company's filings, such as "reportDate".
     metadata: dict[str, str] = {}
+    # For an annual report, the metadata key holding the end of the fiscal year it covers, such as
+    # "fiscal_period_end": each filing then gets a ``fiscal_year`` from it (see :func:`fiscal_year`).
+    fiscal_year_from: str | None = None
 
 
 # The 10-K examples' source: each company's latest 10-Ks, with the fields the 10-K spec asks for.
-# Every filing also gets its company's CIK, ticker and name, and ``fiscal_year_end``, the month and
-# day the company's fiscal year ends, such as "0927".
+# Every filing also gets its company's CIK, ticker and name, and its fiscal year.
 FORM_10K = EdgarSource(
     forms=["10-K"],
     metadata={
@@ -61,7 +64,24 @@ FORM_10K = EdgarSource(
         "filing_date": "filingDate",
         "accession_number": "accessionNumber",
     },
+    fiscal_year_from="fiscal_period_end",
 )
+
+
+def fiscal_year(period_end: Any) -> int | None:
+    """
+    Return the fiscal year an annual report covers, from the date its fiscal year ends.
+
+    It is the year the period ends in, except that a 52/53-week year can end in the first days
+    of January: a fiscal year that ends on Saturday, January 3, 2026 is fiscal 2025. Taken from
+    each filing's own period end, so a company that has since moved its year end still gets the
+    right year on its older filings. Returns ``None`` when the date is missing or not a date.
+    """
+    try:
+        end = datetime.date.fromisoformat(period_end)
+    except (TypeError, ValueError):
+        return None
+    return end.year - 1 if end.month == 1 and end.day <= 7 else end.year
 
 
 def _edgar_get_json(url: str, user_agent: str) -> Any:
@@ -122,13 +142,18 @@ def _find_filings(cik: int, source: EdgarSource, user_agent: str, count: int) ->
                 continue
             accession = listed["accessionNumber"][i].replace("-", "")
             primary_doc = listed["primaryDocument"][i]
+            metadata = {key: listed[field][i] for key, field in source.metadata.items()}
+            if source.fiscal_year_from is not None:
+                year = fiscal_year(metadata.get(source.fiscal_year_from))
+                if year is not None:
+                    metadata["fiscal_year"] = year
             filings.append(
                 {
                     "url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{primary_doc}",
                     "accession": accession,
                     "file_name": primary_doc,
                     "form": form,
-                    "metadata": {key: listed[field][i] for key, field in source.metadata.items()},
+                    "metadata": metadata,
                 }
             )
             if len(filings) == count:

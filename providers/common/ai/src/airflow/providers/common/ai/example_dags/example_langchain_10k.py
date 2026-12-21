@@ -275,7 +275,7 @@ def example_langchain_10k_index():
             if not documents:
                 continue
             # One document per item of a filing that passes, each carrying the filing's
-            # document_id and fiscal_year, which the spec builds from its fields.
+            # document_id, which the spec builds from its primary key.
             check = SPEC.check(documents, by_section=True)
             ticker = documents[0]["metadata"].get("ticker")
             for filing in check.held_back:

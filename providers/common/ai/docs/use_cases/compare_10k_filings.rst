@@ -123,9 +123,9 @@ The LlamaIndex Dags share the ``data_filings_10k`` table. Each chunk carries its
 and the analysis Dag searches only the sub-question's company, so index a ticker before
 analyzing it. List one ticker per company: GOOG and GOOGL, for example, share one 10-K, and the
 index Dag fails when both are listed. Every chunk of a filing also carries the
-``document_id`` the spec builds from the filer's CIK, the form type and the fiscal period end,
-such as ``0000320193/10-K/2025-09-27``: indexing the filing again replaces its chunks, and the
-next year's filing is added beside it. The index Dag
+``document_id`` the spec builds from its domain and document type and the filer's CIK, the form
+type and the fiscal period end, such as ``US Financials/10-K/0000320193/10-K/2025-09-27``:
+indexing the filing again replaces its chunks, and the next year's filing is added beside it. The index Dag
 fetches each company's latest 10-K; set its ``filings_per_company`` param to fetch more, such as
 3 for the latest three fiscal years, so a question about an earlier year has a filing to search
 from the first run. Each filing is checked on its own: when one year's is held back, the table
@@ -142,8 +142,9 @@ The document spec
 -----------------
 
 Every filing is checked against this file before it is embedded. It says what each filing must
-carry and contain, and builds each filing's ``document_id`` and ``fiscal_year``. The format is
-in :doc:`../document_specs`:
+carry and contain, and builds each filing's ``document_id``. ``fiscal_year`` comes from each
+filing's own fiscal period end, set when the filing is fetched. The format is in
+:doc:`../document_specs`:
 
 .. literalinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/filings_10k.spec.yaml
     :language: yaml
@@ -151,7 +152,8 @@ in :doc:`../document_specs`:
 
 Raise ``version`` when you change the rules. Every chunk records it as ``spec_version``, so a
 company whose new filing is held back keeps chunks that say which version of the rules passed
-them.
+them. The LlamaIndex index Dag leaves ``spec_version`` and the spec's other keys out of the text
+it embeds, so a new version doesn't change every vector.
 
 The indexing Dag
 ----------------
