@@ -58,10 +58,10 @@ from airflow.utils.log.logging_mixin import LoggingMixin
 if TYPE_CHECKING:
     from datetime import datetime
 
+    from airflow.providers.common.compat.sdk import DagRunState
     from airflow.providers.openlineage.extractors import OperatorLineage
     from airflow.providers.openlineage.plugins.facets import AirflowDagRunFacet, AirflowRunFacet
     from airflow.sdk.execution_time.secrets_masker import SecretsMasker, _secrets_masker
-    from airflow.utils.state import DagRunState
 else:
     try:
         from airflow.sdk._shared.secrets_masker import SecretsMasker, _secrets_masker
