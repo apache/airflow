@@ -310,7 +310,7 @@ async def test_find_shards_follows_pagination(trigger):
         ]
     )
 
-    assert await trigger._find_shards(client, {}) == ([SHARD_ID, CHILD_SHARD_ID], set())
+    assert await trigger._find_shards(client, {}) == ([SHARD_ID, CHILD_SHARD_ID], {})
     paginator.paginate.assert_called_once_with(StreamName=STREAM_NAME)
 
 
@@ -756,10 +756,105 @@ async def test_restart_follows_checkpointed_ancestor_across_pages(mock_sleep, ho
     with pytest.raises(StopPolling):
         await anext(trigger.run())
 
-    assert client.get_shard_iterator.await_args_list == [
-        mock.call(StreamName=STREAM_NAME, ShardId=shard_id, ShardIteratorType="TRIM_HORIZON")
-        for shard_id in (NEW_SHARD_ID, CHILD_SHARD_ID)
+    client.get_shard_iterator.assert_awaited_once_with(
+        StreamName=STREAM_NAME, ShardId=CHILD_SHARD_ID, ShardIteratorType="TRIM_HORIZON"
+    )
+
+
+@pytest.mark.asyncio
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
+@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
+async def test_restart_drains_each_generation_once_in_order(mock_sleep, hook_property, trigger):
+    client, _ = create_client(
+        [
+            {
+                "Shards": [
+                    {"ShardId": SHARD_ID},
+                    {"ShardId": CHILD_SHARD_ID, "ParentShardId": SHARD_ID},
+                    {"ShardId": NEW_SHARD_ID, "ParentShardId": CHILD_SHARD_ID},
+                ]
+            }
+        ]
+    )
+    client.get_shard_iterator.side_effect = [
+        {"ShardIterator": "parent"},
+        {"ShardIterator": "child"},
+        {"ShardIterator": "grandchild"},
     ]
+    client.get_records.side_effect = [
+        {"Records": [create_record("101")], "NextShardIterator": "parent-next"},
+        {"Records": [create_record("102")], "ChildShards": [{"ShardId": CHILD_SHARD_ID}]},
+        {"Records": [create_record("103")], "ChildShards": [{"ShardId": NEW_SHARD_ID}]},
+        {"Records": [create_record("104")], "NextShardIterator": "grandchild-next"},
+    ]
+    mock_sleep.side_effect = [None, None, None, StopPolling]
+    configure_hook(hook_property, client)
+    configure_checkpoint_store(trigger, {SHARD_ID: "100"})
+
+    generator = trigger.run()
+    records = [(await anext(generator)).payload["message_batch"][0] for _ in range(4)]
+    with pytest.raises(StopPolling):
+        await anext(generator)
+
+    assert [(record["ShardId"], record["SequenceNumber"]) for record in records] == [
+        (SHARD_ID, "101"),
+        (SHARD_ID, "102"),
+        (CHILD_SHARD_ID, "103"),
+        (NEW_SHARD_ID, "104"),
+    ]
+    assert client.get_shard_iterator.await_args_list == [
+        mock.call(
+            StreamName=STREAM_NAME,
+            ShardId=SHARD_ID,
+            ShardIteratorType="AFTER_SEQUENCE_NUMBER",
+            StartingSequenceNumber="100",
+        ),
+        mock.call(StreamName=STREAM_NAME, ShardId=CHILD_SHARD_ID, ShardIteratorType="TRIM_HORIZON"),
+        mock.call(StreamName=STREAM_NAME, ShardId=NEW_SHARD_ID, ShardIteratorType="TRIM_HORIZON"),
+    ]
+
+
+@pytest.mark.asyncio
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
+@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
+async def test_restart_waits_for_both_merge_parents(mock_sleep, hook_property, trigger):
+    client, _ = create_client(
+        [
+            {
+                "Shards": [
+                    {"ShardId": SHARD_ID},
+                    {"ShardId": CHILD_SHARD_ID},
+                    {
+                        "ShardId": NEW_SHARD_ID,
+                        "ParentShardId": SHARD_ID,
+                        "AdjacentParentShardId": CHILD_SHARD_ID,
+                    },
+                ]
+            }
+        ]
+    )
+    client.get_shard_iterator.return_value = {"ShardIterator": "iterator"}
+    client.get_records.side_effect = [
+        {"ChildShards": [{"ShardId": NEW_SHARD_ID}]},
+        {"NextShardIterator": "still-reading"},
+        {"Records": [create_record("101")], "ChildShards": [{"ShardId": NEW_SHARD_ID}]},
+    ]
+    mock_sleep.side_effect = [None, StopPolling]
+    configure_hook(hook_property, client)
+    configure_checkpoint_store(trigger, {SHARD_ID: "100"})
+
+    generator = trigger.run()
+    await anext(generator)
+
+    assert [call.kwargs["ShardId"] for call in client.get_shard_iterator.await_args_list] == [
+        SHARD_ID,
+        CHILD_SHARD_ID,
+    ]
+    with pytest.raises(StopPolling):
+        await anext(generator)
+    client.get_shard_iterator.assert_awaited_with(
+        StreamName=STREAM_NAME, ShardId=NEW_SHARD_ID, ShardIteratorType="TRIM_HORIZON"
+    )
 
 
 @pytest.mark.asyncio
@@ -775,10 +870,9 @@ async def test_restart_resumes_checkpointed_shard_and_keeps_idle_shard_at_latest
         ]
     )
 
-    # Configure responses: first call for known shard, then for unknown shard
     client.get_shard_iterator.side_effect = [
         {"ShardIterator": "known-shard-iterator"},
-        {"ShardIterator": "unknown-shard-iterator"},
+        {"ShardIterator": "idle-shard-iterator"},
     ]
     client.get_records.return_value = {"Records": [], "NextShardIterator": "next-iterator"}
     mock_sleep.side_effect = StopPolling
@@ -788,7 +882,6 @@ async def test_restart_resumes_checkpointed_shard_and_keeps_idle_shard_at_latest
     with pytest.raises(StopPolling):
         await anext(trigger.run())
 
-    # Known shard should use AFTER_SEQUENCE_NUMBER
     assert client.get_shard_iterator.await_args_list[0] == mock.call(
         StreamName=STREAM_NAME,
         ShardId=SHARD_ID,
@@ -805,24 +898,18 @@ async def test_restart_resumes_checkpointed_shard_and_keeps_idle_shard_at_latest
 @pytest.mark.asyncio
 @mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
 @mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-async def test_unknown_shard_expired_iterator_preserves_trim_horizon(mock_sleep, hook_property, trigger):
-    """
-    Verify that when an iterator expires for an unknown shard during recovery,
-    the fallback to TRIM_HORIZON is preserved.
-    """
+async def test_descendant_expired_iterator_keeps_trim_horizon(mock_sleep, hook_property, trigger):
+    """A descendant of a checkpointed shard keeps TRIM_HORIZON after iterator expiry."""
     checkpoint = {SHARD_ID: "100"}
     client, _ = create_client([{"Shards": [{"ShardId": NEW_SHARD_ID, "ParentShardId": SHARD_ID}]}])
-    # _get_records retries up to 2 times on ExpiredIteratorException
-    # Sequence: get_shard_iterator (startup) -> get_records (expire) -> get_shard_iterator (recovery 1)
-    #           -> get_records (expire) -> get_shard_iterator (recovery 2) -> get_records (success)
     client.get_shard_iterator.side_effect = [
-        {"ShardIterator": "initial-iterator"},  # Initial iterator during startup
-        {"ShardIterator": "first-recovered-iterator"},  # First recovery
-        {"ShardIterator": "second-recovered-iterator"},  # Second recovery
+        {"ShardIterator": "initial-iterator"},
+        {"ShardIterator": "first-recovered-iterator"},
+        {"ShardIterator": "second-recovered-iterator"},
     ]
     client.get_records.side_effect = [
-        ExpiredIteratorException,  # First get_records call - iterator expires
-        ExpiredIteratorException,  # Second get_records call - still expires
+        ExpiredIteratorException,
+        ExpiredIteratorException,
         {"Records": [create_record("101")], "NextShardIterator": "next-iterator"},
     ]
     mock_sleep.side_effect = StopPolling
@@ -838,9 +925,8 @@ async def test_unknown_shard_expired_iterator_preserves_trim_horizon(mock_sleep,
 
     store.set.assert_called_once_with(trigger._asset_store_checkpoint_key, {NEW_SHARD_ID: "101"})
 
-    # All iterators should be created with TRIM_HORIZON (parent is checkpointed)
     call_args = [call.kwargs for call in client.get_shard_iterator.await_args_list]
-    assert len(call_args) == 3  # 1 initial + 2 recovery calls
+    assert len(call_args) == 3
     for args in call_args:
         assert args["StreamName"] == STREAM_NAME
         assert args["ShardId"] == NEW_SHARD_ID
