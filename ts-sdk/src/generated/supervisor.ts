@@ -644,6 +644,8 @@ export type Breadcrumbs = {
   [k: string]: unknown;
 }[];
 export type Type80 = "TaskBreadcrumbsResult";
+export type TaskId11 = string;
+export type MapIndex8 = number;
 export type StartDate7 = string | null;
 export type Type81 = "TaskRescheduleStartDate";
 export type State8 = "failed" | "skipped" | "removed";
@@ -1988,6 +1990,17 @@ export interface TaskBreadcrumbsResult {
   type?: Type80;
 }
 /**
+ * The state of one task instance in a task states response.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "TaskInstanceStateEntry".
+ */
+export interface TaskInstanceStateEntry {
+  task_id: TaskId11;
+  map_index: MapIndex8;
+  state: TaskInstanceState | null;
+}
+/**
  * Response containing the first reschedule date for a task instance.
  *
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2031,10 +2044,14 @@ export interface TaskStateStoreResult {
  */
 export interface TaskStatesResult {
   task_states: TaskStates;
+  task_instance_states: TaskInstanceStates;
   type?: Type84;
 }
 export interface TaskStates {
   [k: string]: unknown;
+}
+export interface TaskInstanceStates {
+  [k: string]: TaskInstanceStateEntry[];
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema

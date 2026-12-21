@@ -43,6 +43,7 @@ from cadwyn_core import (
 from airflow.dag_processing.processor import DagFileParseRequest  # noqa: SDK002
 from airflow.sdk.api.datamodels._generated import (
     AssetResponse,
+    TaskStatesResponse,
     TIRunContext,
     TISuccessStatePayload,
     VariableResponse,
@@ -74,6 +75,21 @@ class AddDescriptionToAssetResult(VersionChange):
     instructions_to_migrate_to_previous_version = (
         # AssetResult inherits the field, and Cadwyn only removes a field from the class that declares it.
         schema(AssetResponse).field("description").didnt_exist,
+    )
+
+
+class AddTaskInstanceStatesToTaskStatesResult(VersionChange):
+    """
+    Add ``task_instance_states``, one entry per task instance with its task id and map index, to ``TaskStatesResult``.
+
+    The supervisor-schema mirror of the execution API's ``AddTaskInstanceStatesField``.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        # TaskStatesResult inherits the field, and Cadwyn only removes a field from the class that declares it.
+        schema(TaskStatesResponse).field("task_instance_states").didnt_exist,
     )
 
 
