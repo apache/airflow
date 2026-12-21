@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-18T15:31:39.796661
+# This constraints file was automatically generated on 2026-12-21T22:15:44.376780
 # via `uv sync --resolution highest for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version of both
 # 'apache-airflow' package and all available community provider distributions.
@@ -431,7 +431,7 @@ microsoft-kiota-serialization-json==1.19.0
 microsoft-kiota-serialization-text==1.19.0
 mistune==3.4.0
 mmh3==5.3.1
-modal==1.6.4
+modal==1.7.1
 more-itertools==11.2.1
 moto==5.2.6
 mpmath==1.3.0
@@ -735,7 +735,6 @@ time-machine==3.6.0
 tinycss2==1.5.1
 tinytag==2.3.2
 tokenizers==0.23.3
-toml==0.10.2
 tomli==2.5.0
 tomli_w==1.2.0
 tomlkit==0.15.3
