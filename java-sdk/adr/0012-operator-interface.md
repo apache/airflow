@@ -284,7 +284,7 @@ package org.apache.airflow.example;
 
 import org.apache.airflow.providers.example.operators.BashOperator;
 import org.apache.airflow.sdk.Airflow;
-import org.apache.airflow.sdk.provider.OperatorTask;
+import org.apache.airflow.sdk.OperatorTask;
 
 @Airflow.Dag(id = "reference_annotation", queue = "java")
 public class ReferenceAnnotationDag {

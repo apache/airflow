@@ -43,7 +43,7 @@ has only `execute`, and there is no interface for a provider operator.
    task functions do: `getContext()` in TypeScript, an argument in Go and Java. One operator instance serves one
    task run, so `execute` and `onKill` can share state.
 2. **Scheduling arguments are not part of the interface.** `retries`, `queue`, `pool` and the rest are set where
-   the task is added to a Dag, as they are today. For a Python Dag, they are arguments of the Python stub or wrapper.
+   the task is added to a Dag, as they are today. For a Python Dag, they are arguments of the Python stub or binding.
 3. **Every task runs through the same steps, in Python's order.**
 
    ```

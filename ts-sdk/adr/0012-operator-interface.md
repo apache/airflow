@@ -72,7 +72,7 @@ export class TaskOperator<TArgs, TResult> extends BaseOperator<TArgs, TResult> {
 
 | Task | Becomes |
 |---|---|
-| `dag.task(taskId, fn, options)` | `new TaskOperator(fn)` |
+| `dag.task(taskId, fn)` | `new TaskOperator(fn)` |
 | `new TaskHandler(dagId, taskId, fn)` | `new TaskOperator(getTaskHandlerFunction(handler))` |
 | `defineProviderOperator(meta, OperatorClass)` | `new OperatorClass()` |
 
@@ -158,8 +158,8 @@ export const SubmitJobOperator = defineProviderOperator<SubmitJobArgs, string>(
 );
 
 const dag = new Dag("reference_operators", { queue: "typescript" });
-const hello = dag.task("hello", BashOperator({ bashCommand: "echo {{ run_id }}" }), { retries: 2 })();
-dag.task("submit", SubmitJobOperator({ job: hello }))();
+const hello = dag.task("hello", BashOperator({ bashCommand: "echo {{ run_id }}" }), { retries: 2 });
+dag.task("submit", SubmitJobOperator({ job: hello }));
 ```
 
 ## Consequences
