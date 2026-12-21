@@ -1122,6 +1122,42 @@ def test_submit_event_task_end_callback_uses_run_bundle_after_code_only_update(
     assert mock_send.call_args.kwargs["callback"].bundle_version == "v1-sha"
 
 
+@pytest.mark.parametrize(
+    ("retries", "expected_state"),
+    [
+        (0, TaskInstanceState.FAILED),
+        (1, TaskInstanceState.UP_FOR_RETRY),
+    ],
+)
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send", autospec=True)
+def test_submit_failure_event_callback_uses_file_from_pinned_run(
+    mock_send, session, create_task_instance, retries, expected_state
+):
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    task_instance = create_task_instance(
+        session=session,
+        state=State.DEFERRED,
+        relative_fileloc="original.py",
+        bundle_version="v1",
+        default_args={"retries": retries},
+    )
+    task_instance.trigger_id = trigger.id
+    task_instance.try_number = 1
+    task_instance.max_tries = retries
+    task_instance.dag_model.relative_fileloc = "moved.py"
+    session.commit()
+
+    Trigger.submit_event(trigger.id, TaskFailedEvent(), session=session)
+
+    mock_send.assert_called_once()
+    request = mock_send.call_args.kwargs["callback"]
+    assert request.filepath == "original.py"
+    assert request.bundle_version == "v1"
+    assert request.task_callback_type == expected_state
+    assert session.scalar(select(TaskInstance)).state == expected_state
+
+
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
 def test_submit_event_task_end_callback_uses_run_manifest_when_ti_on_newer_version(
     mock_send, session, create_task_instance
