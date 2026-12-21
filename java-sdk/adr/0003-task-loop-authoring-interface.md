@@ -237,6 +237,8 @@ public final class Loop<T> {
 public <T> T getXCom(Class<T> type, String taskId);
 
 // A Class cannot carry XComSequence<Metrics>, so the sequence read names the element type instead.
+// A sequence holds every value of one run, so it takes the key, Dag and run, but neither a map
+// index nor includePriorDates.
 public <E> XComSequence<E> getXComSequence(Class<E> elementType, String taskId);
 
 /** The lazy sequence of ADR-0016, reached as a declared parameter type or as Loop's T. */

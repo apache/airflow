@@ -80,7 +80,7 @@ else:
 
 VERTEX_AI_AGENT_ENGINE_API_VERSION = "v1beta1"
 VERTEX_AI_AGENT_ENGINE_OPERATION_URL = (
-    "https://{location}-aiplatform.googleapis.com/{api_version}/{operation_name}"
+    "https://{location}-aiplatform.{universe_domain}/{api_version}/{operation_name}"
 )
 DEFAULT_AGENT_ENGINE_OPERATION_REQUEST_TIMEOUT = 60.0
 
@@ -251,9 +251,7 @@ class AgentEngineHook(GoogleBaseHook, BaseManagedAgentHook):
         ).agent_engines
 
     def _get_api_endpoint(self, location: str | None = None) -> str | None:
-        if location and location != "global" and self.is_default_universe():
-            return f"{location}-aiplatform.googleapis.com:443"
-        return None
+        return self.get_regional_api_endpoint("aiplatform", location)
 
     def get_reasoning_engine_execution_service_client(
         self, location: str | None = None
@@ -510,6 +508,7 @@ class AgentEngineHook(GoogleBaseHook, BaseManagedAgentHook):
         operation_name = self.build_operation_name(project_id, location, operation_id)
         url = VERTEX_AI_AGENT_ENGINE_OPERATION_URL.format(
             location=location,
+            universe_domain=self.get_universe_domain(),
             api_version=VERTEX_AI_AGENT_ENGINE_API_VERSION,
             operation_name=operation_name,
         )
