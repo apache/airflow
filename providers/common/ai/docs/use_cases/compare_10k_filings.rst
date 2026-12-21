@@ -72,7 +72,8 @@ Run it
    Postgres connection named ``pgvector_default`` to a database where the pgvector extension
    can be created, such as one run from the ``pgvector/pgvector`` Docker image. The first run
    creates the extension and the ``data_filings_10k`` table (``PGVectorStore`` adds ``data_`` to
-   the example's ``FILINGS_TABLE``).
+   the example's ``FILINGS_TABLE``). On Airflow 2, also install ``pgvector<0.5``: later
+   releases need SQLAlchemy 2.
 
 4. Set the ``EDGAR_USER_AGENT`` environment variable to your name and email, or replace its
    default in the example Dag. SEC requires a contact address on every EDGAR request. No API

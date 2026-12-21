@@ -81,9 +81,10 @@ Before running:
 
 1. Create an LLM connection ``pydanticai_default`` for synthesis and
    decomposition, and ``llamaindex_default`` for embedding and retrieval.
-2. Install ``llama-index-vector-stores-postgres``, and create a Postgres
-   connection ``pgvector_default`` to a database where the pgvector extension
-   can be created. The first run creates the extension and the table.
+2. Install ``llama-index-vector-stores-postgres`` (on Airflow 2, with
+   ``pgvector<0.5``, since later releases need SQLAlchemy 2), and create a
+   Postgres connection ``pgvector_default`` to a database where the pgvector
+   extension can be created. The first run creates the extension and the table.
 3. Set the ``EDGAR_USER_AGENT`` environment variable to your name and email, or
    replace its default below (SEC requires a descriptive User-Agent header on all
    EDGAR API requests).
