@@ -266,7 +266,9 @@ class SFTPHook(SSHHook):
             f.filename: {
                 "size": f.st_size,
                 "type": "dir" if stat.S_ISDIR(f.st_mode) else "file",  # type: ignore[union-attr]
-                "modify": datetime.datetime.fromtimestamp(f.st_mtime or 0).strftime("%Y%m%d%H%M%S"),
+                "modify": datetime.datetime.fromtimestamp(f.st_mtime or 0, tz=timezone.utc).strftime(
+                    "%Y%m%d%H%M%S"
+                ),
             }
             for f in sorted(self.conn.listdir_attr(path), key=lambda f: f.filename)  # type: ignore[union-attr]
         }
@@ -635,12 +637,12 @@ class SFTPHook(SSHHook):
     @handle_connection_management
     def get_mod_time(self, path: str) -> str:
         """
-        Get an entry's modification time.
+        Get an entry's modification time in UTC, formatted as ``%Y%m%d%H%M%S``.
 
         :param path: full path to the remote file
         """
         ftp_mdtm = self.conn.stat(path).st_mtime  # type: ignore[union-attr]
-        return datetime.datetime.fromtimestamp(ftp_mdtm).strftime("%Y%m%d%H%M%S")  # type: ignore
+        return datetime.datetime.fromtimestamp(ftp_mdtm, tz=timezone.utc).strftime("%Y%m%d%H%M%S")  # type: ignore
 
     @handle_connection_management
     def path_exists(self, path: str) -> bool:
@@ -1304,7 +1306,7 @@ class SFTPHookAsync(BaseHook):
         Make SFTP async connection.
 
         Looks for last modified time in the specific file path and returns last modification time for
-         the file path.
+         the file path in UTC, formatted as ``%Y%m%d%H%M%S``.
 
         :param path: full path to the remote file
         """
@@ -1313,7 +1315,9 @@ class SFTPHookAsync(BaseHook):
         except asyncssh.SFTPNoSuchFile:
             raise AirflowException("No files matching")
         modified_time = ftp_mdtm.mtime
-        mod_time = datetime.datetime.fromtimestamp(modified_time).strftime("%Y%m%d%H%M%S")  # type: ignore[arg-type]
+        mod_time = datetime.datetime.fromtimestamp(modified_time, tz=timezone.utc).strftime(  # type: ignore[arg-type]
+            "%Y%m%d%H%M%S"
+        )
         self.log.info("Found File %s last modified: %s", str(path), str(mod_time))
         return mod_time
 
@@ -1359,10 +1363,16 @@ class SFTPHookAsync(BaseHook):
 
     @staticmethod
     def _mod_time_to_utc(mod_time: int | float | str) -> datetime.datetime:
-        """Convert a modification time, either an epoch timestamp or ``%Y%m%d%H%M%S`` string, to UTC."""
+        """
+        Convert a modification time to UTC.
+
+        ``mod_time`` is either an epoch timestamp or a ``%Y%m%d%H%M%S`` string
+        in UTC, as returned by ``get_mod_time``. Neither form depends on the
+        process timezone or Airflow's default timezone.
+        """
         if not isinstance(mod_time, str):
-            mod_time = datetime.datetime.fromtimestamp(float(mod_time)).strftime("%Y%m%d%H%M%S")
-        return timezone.convert_to_utc(datetime.datetime.strptime(mod_time, "%Y%m%d%H%M%S"))
+            return datetime.datetime.fromtimestamp(float(mod_time), tz=timezone.utc).replace(microsecond=0)
+        return datetime.datetime.strptime(mod_time, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
 
     @handle_connection_management
     async def isdir(self, path: str) -> bool:
