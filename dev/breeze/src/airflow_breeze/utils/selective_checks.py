@@ -1255,8 +1255,20 @@ class SelectiveChecks:
         # Only `ci-amd.yml` / `ci-arm.yml` opt in: other push-triggered workflows (constraints, image
         # cache) rely on a push selecting all Python versions.
         if self._selective_tests_on_push:
+            if self._is_selective_dispatch():
+                return [GithubEvents.SCHEDULE]
             return [GithubEvents.SCHEDULE, GithubEvents.WORKFLOW_DISPATCH]
         return [GithubEvents.PUSH, GithubEvents.SCHEDULE, GithubEvents.WORKFLOW_DISPATCH]
+
+    def _is_selective_dispatch(self) -> bool:
+        # `dispatch-pr-ci.yml` dispatches CI for a pull request whose own runs GitHub holds, passing
+        # the PR's merge base for a backport: such a run selects tests from the PR's changes, as a
+        # selective push does from the last tested commit, instead of being a full run.
+        return (
+            self._selective_tests_on_push
+            and self._github_event == GithubEvents.WORKFLOW_DISPATCH
+            and bool(self._push_base_commit)
+        )
 
     def _get_previous_file_content(self, path: str) -> str | None:
         if self._fork_merge_base:
@@ -2402,8 +2414,11 @@ class SelectiveChecks:
             console_print("[warning]Upgrade to newer dependencies: Dependency files changed[/]")
             return True
         # A dispatched run is a full run, like a scheduled canary: on release branches it replaces the
-        # push runs that used to update the constraints after a dependency backport.
-        if self._github_event in (GithubEvents.SCHEDULE, GithubEvents.WORKFLOW_DISPATCH):
+        # push runs that used to update the constraints after a dependency backport. A dispatched run
+        # for a pull request's changes is not.
+        if self._github_event == GithubEvents.SCHEDULE or (
+            self._github_event == GithubEvents.WORKFLOW_DISPATCH and not self._is_selective_dispatch()
+        ):
             console_print(f"[warning]Upgrade to newer dependencies: {self._github_event} event[/]")
             return True
         if UPGRADE_TO_NEWER_DEPENDENCIES_LABEL in self._pr_labels:
@@ -2858,7 +2873,9 @@ class SelectiveChecks:
             if self._fork_changes_truncated or not self._fork_merge_base:
                 return True
             base = self._fork_merge_base
-        elif self._selective_tests_on_push and self._github_event == GithubEvents.PUSH:
+        elif (
+            self._selective_tests_on_push and self._github_event == GithubEvents.PUSH
+        ) or self._is_selective_dispatch():
             if not self._push_base_commit:
                 return True
             base = self._push_base_commit

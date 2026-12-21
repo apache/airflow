@@ -262,77 +262,18 @@ jobs:
                     re-run the workflow if needed.
 
                     <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View failed run>
-  # A pull request that GITHUB_TOKEN opens or force-pushes gets its `pull_request` runs held for
-  # approval, so the upgrade PR starts no CI of its own. That token may dispatch a workflow, so this
-  # job starts `Tests (AMD)` on the PR branch, which posts its result to the PR as a `CI passed`
-  # commit status, reports `CI run started` (which the fork CI monitor posts only for `pull_request`
-  # runs), and deletes the held runs, so the PR opens ready with nothing to approve. It used to open
-  # as a draft, for a maintainer to mark it ready, which raised a real event that started CI; on
-  # GitHub's pull request page that button sits next to *Approve workflows*, and pressing both
-  # started two runs. A job of its own, like `mirror-base-images`, so the token that may dispatch
-  # workflows never reaches the upgrade job.
+  # The upgrade PR's own runs are held for approval, so this starts its CI by dispatch (see
+  # `dispatch-pr-ci.yml`), as a full run. A job of its own, like `mirror-base-images`, so the token
+  # that may dispatch workflows never reaches the upgrade job.
   dispatch-pr-ci:
-    timeout-minutes: 10
     name: >-
       [${{ inputs.target-branch }}] Start CI of the upgrade PR
     needs: [createupgrade-check]
     if: needs.createupgrade-check.outputs.pr-url != ''
-    # The smallest RunsOn runner, not `ubuntu-slim`, for the reason given on `mirror-base-images`.
-    runs-on: >-
-      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
-      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
-      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+    uses: ./.github/workflows/dispatch-pr-ci.yml
     permissions:
-      # Dispatching `Tests (AMD)` and deleting the held runs.
       actions: write
-      # The comment linking the dispatched run.
       pull-requests: write
-      # `CI run started`.
       statuses: write
-    steps:
-      - name: >-
-          [${{ inputs.target-branch }}] Dispatch CI on the upgrade PR branch
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ needs.createupgrade-check.outputs.pr-url }}
-          BRANCH: ci-upgrade-${{ inputs.target-branch }}
-          RUNS_URL: >-
-            ${{ github.server_url }}/${{ github.repository }}/actions/workflows/ci-amd.yml?query=branch%3Aci-upgrade-${{ inputs.target-branch }}
-        run: |
-          set -euo pipefail
-          sha=$(gh pr view "${PR_URL}" --json headRefOid --jq .headRefOid)
-          [[ "${sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "Unexpected head sha: ${sha}"; exit 1; }
-          # A run that found nothing to upgrade leaves the open PR's head as it was, and that head
-          # already has its dispatched run; re-run that one from the PR comment if needed.
-          started=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${sha}/status?per_page=100" \
-            --jq '.statuses[] | select(.context == "CI run started" and .state == "success") | .context')
-          if [[ -n "${started}" ]]; then
-            echo "The head ${sha} of ${PR_URL} already has its CI run: nothing to dispatch." \
-              | tee -a "${GITHUB_STEP_SUMMARY}"
-            exit 0
-          fi
-          # `gh workflow run` prints the new run's URL; link the runs of the branch otherwise.
-          run_url=$(gh workflow run ci-amd.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}" \
-            -f post-ci-passed-status=true | grep -o 'https://[^ ]*/actions/runs/[0-9]*' || true)
-          run_url=${run_url:-${RUNS_URL}}
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${sha}" \
-            -f state=success -f context="CI run started" -f target_url="${run_url}" \
-            -f description="Tests (AMD) dispatched on the PR branch" --silent
-          {
-            echo "CI of ${sha} runs in this dispatched \`Tests (AMD)\` run: ${run_url}"
-            echo
-            echo "It posts \`CI passed\` here as a commit status when it finishes."
-          } > "${RUNNER_TEMP}/ci-comment.md"
-          gh pr comment "${PR_URL}" --body-file "${RUNNER_TEMP}/ci-comment.md"
-          echo "Dispatched ${run_url} for ${PR_URL} (${sha})" >> "${GITHUB_STEP_SUMMARY}"
-          # The held runs appear a few seconds after the PR event, so keep looking for a minute. The
-          # dispatched run already tests this commit, so with nothing to approve the PR shows no
-          # *Approve workflows* button.
-          held="repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${sha}&event=pull_request&status=action_required"
-          for _ in $(seq 12); do
-            sleep 5
-            for id in $(gh api "${held}" --jq '.workflow_runs[].id'); do
-              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/runs/${id}"
-              echo "Deleted the held run ${id}" >> "${GITHUB_STEP_SUMMARY}"
-            done
-          done
+    with:
+      pr-url: ${{ needs.createupgrade-check.outputs.pr-url }}

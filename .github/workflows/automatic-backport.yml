@@ -94,6 +94,9 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      # Only the job of backport-cli.yml that starts the backport PR's CI (`dispatch-pr-ci.yml`).
+      actions: write
+      statuses: write
     with:
       target-branch: ${{ matrix.branch }}
       commit-sha: ${{ needs.get-pr-info.outputs.commit-sha }}

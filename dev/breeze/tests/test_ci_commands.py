@@ -104,6 +104,31 @@ def test_selective_tests_on_push_without_a_base_commit_run_all_tests(
     assert mock_selective_checks.call_args.kwargs["files"] == ()
 
 
+@patch("airflow_breeze.commands.ci_commands.get_changed_files", autospec=True)
+@patch("airflow_breeze.commands.ci_commands.get_changed_files_since", autospec=True, return_value=("a.py",))
+@patch("airflow_breeze.utils.selective_checks.SelectiveChecks", autospec=True)
+def test_dispatch_with_a_base_commit_selects_from_files_since_base_commit(
+    mock_selective_checks, mock_get_changed_files_since, mock_get_changed_files
+):
+    CliRunner().invoke(
+        selective_check,
+        [
+            "--commit-ref",
+            PUSHED_COMMIT,
+            "--github-event-name",
+            "workflow_dispatch",
+            "--selective-tests-on-push",
+            "--push-base-commit",
+            BASE_COMMIT,
+        ],
+        catch_exceptions=False,
+    )
+
+    mock_get_changed_files_since.assert_called_once_with(base_ref=BASE_COMMIT, commit_ref=PUSHED_COMMIT)
+    mock_get_changed_files.assert_not_called()
+    assert mock_selective_checks.call_args.kwargs["files"] == ("a.py",)
+
+
 @patch("airflow_breeze.commands.ci_commands.get_changed_files", autospec=True, return_value=("a.py",))
 @patch("airflow_breeze.commands.ci_commands.get_changed_files_since", autospec=True)
 @patch("airflow_breeze.utils.selective_checks.SelectiveChecks", autospec=True)

@@ -148,8 +148,8 @@ flowchart TD
     FP -->|no| B{event is<br/>PUSH / SCHEDULE / DISPATCH?}
     B -->|yes| C{PUSH and only<br/>.txt/.md files changed?}
     C -->|yes| NO1[False<br/>skip full tests]
-    C -->|no| D{PUSH with<br/>--selective-tests-on-push?}
-    D -->|yes - release branch push in ci-amd.yml| NO2[treated like PULL_REQUEST<br/>selective]
+    C -->|no| D{PUSH, or DISPATCH with<br/>--push-base-commit, with<br/>--selective-tests-on-push?}
+    D -->|yes - release branch push or<br/>backport PR run in ci-amd.yml| NO2[treated like PULL_REQUEST<br/>selective]
     NO2 --> E
     D -->|no| YES1[True<br/>run everything]
     B -->|no - PULL_REQUEST| E{commit_ref missing?}
@@ -192,7 +192,10 @@ Two related booleans share this machinery:
   when more than just `.txt`/`.md` changed, or whenever the `canary` label is set. A PUSH with
   `--selective-tests-on-push` (env `SELECTIVE_TESTS_ON_PUSH`) is **not** a canary: `ci-amd.yml` passes
   that flag, so a push to a release branch runs the selective tests of the changes since the last
-  successful run of the branch (`--push-base-commit`), exactly as a pull request would. Workflows that run on push for other reasons (constraints, image cache) do not
+  successful run of the branch (`--push-base-commit`), exactly as a pull request would. A
+  WORKFLOW_DISPATCH given `--push-base-commit` with that flag is not a canary either: it is the run
+  `dispatch-pr-ci.yml` starts for a backport PR, whose own `pull_request` runs GitHub holds, and it
+  selects the tests of the changes since the PR's merge base. Workflows that run on push for other reasons (constraints, image cache) do not
   pass it, and keep getting the full set of Python versions they need. Canary runs always run unit
   tests even when `full_tests_needed` is `False`.
 
@@ -355,7 +358,10 @@ flowchart TD
    `--push-base-commit` (the commit of the last successful run of the workflow on the branch), so the
    push is treated like a pull request whose files are those changed since that commit:
    `full_tests_needed` and `is_canary_run` follow the PR rules, and the run selects only the tests
-   those changes need, on default versions. If the diff cannot be computed, all tests run.
+   those changes need, on default versions. If the diff cannot be computed, all tests run. The run
+   that `dispatch-pr-ci.yml` dispatches for a backport PR (WORKFLOW_DISPATCH with the
+   `pull-request-base-commit` input) is selected the same way, from the files changed since the PR's
+   merge base, and does not upgrade to newer dependencies unless the changes call for it.
 6. **Scheduled nightly canary** (SCHEDULE on `apache/airflow`). Full matrix on all versions, every
    canary-only job. The most thorough run; it is what gives us confidence that the PR-time shortcuts
    never let a regression through.
@@ -498,7 +504,9 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   checks are performed. See also [1] note below. Two exceptions narrow this: a PUSH that changed **only**
   `.txt`/`.md` files skips full tests, and a PUSH with `--selective-tests-on-push` (which `ci-amd.yml`
   passes for pushes to release branches) is treated like a pull request — selective tests on default
-  versions, not a `canary` run. A PUSH in a contributor fork is not a PUSH for this rule either: it is
+  versions, not a `canary` run. So is a WORKFLOW_DISPATCH with `--selective-tests-on-push` and
+  `--push-base-commit`, which `dispatch-pr-ci.yml` starts for a backport PR; a dispatch without a base
+  commit stays a full run. A PUSH in a contributor fork is not a PUSH for this rule either: it is
   selected like a pull request against `apache/airflow`, and runs everything only when its change set
   reaches the compare API's 300-file cap (a list of 300 may be missing files) or the compare fails. The
   incremental base of a release-branch push (the last successful run of the branch) is only looked up in

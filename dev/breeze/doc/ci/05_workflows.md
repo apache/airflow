@@ -79,13 +79,18 @@ is how a PR whose earlier runs failed, were cancelled or still wait for approval
 gets a fresh run when a maintainer marks it ready.
 
 The scheduled CI upgrade PRs (`ci-upgrade-<branch>`, opened by `upgrade-check.yml`)
-open ready for review and get no `pull_request` runs: GitHub holds the
-`pull_request` runs of a PR that `GITHUB_TOKEN` opens or force-pushes for
-approval. That token may dispatch a workflow, so after opening or updating the
-PR, the `Start CI of the upgrade PR` job of `upgrade-check.yml`:
+and the backport PRs (`backport-<sha>-<branch>`, opened by `cherry_picker` in
+`backport-cli.yml`) open ready for review and get no `pull_request` runs: GitHub
+holds the `pull_request` runs of a PR that `GITHUB_TOKEN` opens or force-pushes
+for approval. That token may dispatch a workflow, so after opening or updating
+the PR, both call `dispatch-pr-ci.yml`, which:
 
 - dispatches `Tests (AMD)` (`ci-amd.yml`) on the PR branch with
-  `post-ci-passed-status`, a full run like the canary,
+  `post-ci-passed-status`. For an upgrade PR it is a full run, like the canary.
+  For a backport PR it also passes the PR's merge base as
+  `pull-request-base-commit`, so the run selects the tests of the PR's changes,
+  as a push to a release branch does from its last successful run (see
+  [Selective checks](04_selective_checks.md)),
 - posts `CI run started` on the head commit, pointing at that run, and comments
   the run's link on the PR,
 - deletes the held `pull_request` runs, so the PR shows nothing to approve.
@@ -93,11 +98,14 @@ PR, the `Start CI of the upgrade PR` job of `upgrade-check.yml`:
 GitHub attaches a dispatched run's check runs to no PR, so the `Report CI passed
 to the pull request` job of the dispatched run posts its result as a `CI passed`
 commit status, which the PR's ruleset counts because the required checks are not
-pinned to the GitHub Actions app. A head that already has `CI run started`, because
-the upgrade found nothing new, is not dispatched again; re-run its run from the PR
-comment. The upgrade PRs used to open as drafts, for a maintainer to mark ready,
-which raised a real event that started CI. On GitHub's pull request page that
-button sits next to *Approve workflows*, and pressing both started two runs.
+pinned to the GitHub Actions app. A head that already has `CI run started`, such
+as an upgrade PR left as it was because nothing new was found, is not dispatched
+again; re-run its run from the PR comment. A backport PR's CI runs `ci-amd.yml`
+of its base branch: when that predates these inputs, the dispatch fails and the
+PR keeps its held runs, for a maintainer to approve as before. These PRs used to
+open as drafts, for a maintainer to mark ready, which raised a real event that
+started CI. On GitHub's pull request page that button sits next to *Approve
+workflows*, and pressing both started two runs.
 
 Regular PR builds run in a "stable" environment:
 
