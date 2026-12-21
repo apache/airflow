@@ -38,6 +38,8 @@ to execute a command on a remote instance.
 This operator uses either the Cloud OS Login or instance metadata to manage SSH keys. To use
 Cloud OS Login, the service account must have ``compute.osAdminLogin`` IAM roles and the instance
 metadata must have Cloud OS Login enabled. This can be done by setting the instance metadata - ``enable-oslogin=TRUE``
+When ``impersonation_chain`` is set, the impersonated service account is the one that needs those roles,
+because the SSH key is imported into its Cloud OS Login profile.
 
 To use instance metadata, make sure to set the Cloud OS Login argument to False in the hook.
 
