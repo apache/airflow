@@ -110,7 +110,7 @@ dependencies = [
 "ty" = [
     # Type checker ty dependencies
     # TODO: upgrade to newer versions of ty continuously as they are released
-    "ty==1.1.0"
+    "ty==1.5.0"
 ]
 "mypy" = [
     # Mypy dependencies
