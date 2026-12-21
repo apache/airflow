@@ -113,7 +113,7 @@ images:
     pullPolicy: IfNotPresent
   pgbouncer:
     repository: apache/airflow
-    tag: airflow-pgbouncer-2026.11.22-1.26.1
+    tag: airflow-pgbouncer-2026.12.21-1.26.2
     pullPolicy: IfNotPresent
   pgbouncerExporter:
     repository: apache/airflow
