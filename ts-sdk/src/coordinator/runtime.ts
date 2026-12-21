@@ -695,9 +695,13 @@ function toDate(value: string | null | undefined, logs: LogChannel): Date | null
 function buildContext(details: StartupDetails, signal: AbortSignal, logs: LogChannel): TaskContext {
   const dagRun = details.ti_context.dag_run;
   return {
-    dagId: details.ti.dag_id,
+    get dagId() {
+      return this.dagRun.dagId;
+    },
     taskId: details.ti.task_id,
-    runId: details.ti.run_id,
+    get runId() {
+      return this.dagRun.runId;
+    },
     tryNumber: details.ti.try_number,
     mapIndex: details.ti.map_index ?? -1,
     dagRun: {
