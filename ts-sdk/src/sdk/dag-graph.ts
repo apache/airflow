@@ -341,12 +341,26 @@ class GroupEnds {
       [...exitsOf(task)].some(
         (other) => other !== exclude && members.has(other) && !this.#teardowns.has(other),
       );
-    const upstreamsOf = (task: string): string[] =>
-      [...members].filter((other) => exitsOf(other).has(task));
+    // The upstream tasks of each task in the group, indexed once: looking them up by scanning the
+    // group for each teardown made a large group of teardowns take seconds to resolve.
+    const upstreams = new Map<string, string[]>();
+    for (const task of members) {
+      for (const other of exitsOf(task)) {
+        if (!members.has(other)) continue;
+        const known = upstreams.get(other);
+        if (known === undefined) upstreams.set(other, [task]);
+        else known.push(task);
+      }
+    }
     const teardowns = this.#teardowns;
     const setups = this.#setups;
+    // A teardown is expanded once. What it stands for depends on it alone, and a cycle among
+    // teardowns, which the cycle check reports later, would otherwise recurse without end.
+    const expanded = new Set<string>();
     function* firstNonTeardown(task: string): Generator<string> {
-      for (const upstream of upstreamsOf(task)) {
+      if (expanded.has(task)) return;
+      expanded.add(task);
+      for (const upstream of upstreams.get(task) ?? []) {
         if (teardowns.has(upstream)) {
           yield* firstNonTeardown(upstream);
         } else if (teardowns.has(task) && setups.has(upstream)) {

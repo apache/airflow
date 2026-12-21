@@ -389,29 +389,11 @@ function taskGroupObject(
  * `all_success` trigger rule, unless it is a teardown. The edges are read off the resolved graph, so
  * a group at either end of an edge counts as the tasks it stands for.
  *
- * A loop body cannot hold a setup or a teardown, as ADR-0023 section 7 decides; Python has no rule for
- * it. The Dag processor does not make the checks that section gives it, so this is the only check.
+ * The Dag processor does not make the checks ADR-0023 section 7 gives it, so this is the only check.
+ * `finalizeDag` rejects a setup or teardown in a loop body.
  */
 function validateSetupTeardown(dag: Dag, graph: DagGraph): void {
   const records = getDagTaskRecords(dag);
-  const groups = getDagTaskGroups(dag);
-  for (const { groupId: loopId } of getDagLoops(dag).values()) {
-    const pending = [loopId];
-    for (let groupId = pending.pop(); groupId !== undefined; groupId = pending.pop()) {
-      const group = groups.get(groupId);
-      if (group === undefined) continue;
-      for (const taskId of group.taskIds) {
-        const role = records.get(taskId)?.role;
-        if (role !== undefined) {
-          throw new Error(
-            `The body of loop "${loopId}" of Dag "${dag.dagId}" holds ${role} task "${taskId}"; ` +
-              "a loop body cannot hold a setup or teardown task",
-          );
-        }
-      }
-      pending.push(...group.childGroupIds);
-    }
-  }
   for (const [taskId, record] of records) {
     if (record.role !== "setup") continue;
     for (const downstreamId of graph.downstreamTaskIds.get(taskId) ?? []) {

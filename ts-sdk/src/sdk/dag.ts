@@ -1894,6 +1894,25 @@ export class Dag {
           `loop; order the loop itself through the reference loop() returned for "${loop}"`,
       );
     }
+    // ADR-0023 rejects a setup or teardown in a loop body; Python has no rule for it. This runs
+    // first, since such a body also fails the check on how it ends, which hides the reason.
+    for (const { groupId: loopId } of this.#loops.values()) {
+      const pending = [loopId];
+      for (let groupId = pending.pop(); groupId !== undefined; groupId = pending.pop()) {
+        const group = this.#groups.get(groupId);
+        if (group === undefined) continue;
+        for (const taskId of group.taskIds) {
+          const role = this.#tasks.get(taskId)?.role;
+          if (role !== undefined) {
+            throw new Error(
+              `The body of loop "${loopId}" of Dag "${this.dagId}" holds ${role} task "${taskId}"; ` +
+                "a loop body cannot hold a setup or teardown task",
+            );
+          }
+        }
+        pending.push(...group.childGroupIds);
+      }
+    }
     const { loopTerminals, downstreamTaskIds } = buildDagGraph(this);
     for (const { groupId, gateTaskId } of this.#loops.values()) {
       const found = loopTerminals.get(groupId) ?? [];

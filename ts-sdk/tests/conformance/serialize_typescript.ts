@@ -175,6 +175,8 @@ function buildDag(dagCase: DagCase): Dag {
       throw new Error(`${label}: role "${task.role}" is not setup or teardown`);
     // on_failure_fail_dagrun is no task field of the schema table: a teardown takes it as its option.
     const { on_failure_fail_dagrun: failDagrun, ...taskSpec } = task.spec ?? {};
+    if (failDagrun !== undefined && task.role !== "teardown")
+      throw new Error(`${label}: only a teardown sets on_failure_fail_dagrun`);
     const spec = toAuthoringSpec(taskSpec, TASK_NAMES, label) as TaskSpec;
     const scope = task.group === undefined ? dag : groups.get(task.group)!;
     const handler = async (_inputs: Record<string, TaskRef>) => undefined;

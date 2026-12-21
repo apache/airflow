@@ -543,8 +543,8 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     task that triggers a Dag run can be a setup or a teardown, as Python's ``as_setup`` and
     ``as_teardown`` allow.
 
-    ADR-0023 makes the Dag processor check these rules. An SDK should also fail fast on them when the
-    Dag is defined:
+    ADR-0023 assigns these checks to the Dag processor, but the Dag processor does not make them, so
+    an SDK must reject these when the Dag is defined:
 
     - a trigger rule set on a teardown, which Python's ``@teardown`` decorator rejects;
     - ``on_failure_fail_dagrun`` set to true on a task that is not a teardown, which Python's setter

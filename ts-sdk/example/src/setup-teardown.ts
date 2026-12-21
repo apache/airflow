@@ -26,13 +26,12 @@
 //
 // `typescript_setup_teardown_example` pairs a setup with a teardown at the top level, and again in a task
 // group whose teardown fails. `typescript_setup_teardown_strict` does the same with a teardown that fails
-// the Dag run.
+// the Dag run. Neither has a schedule, as Python's example_setup_teardown has none: a teardown fails on
+// purpose, so they run only when triggered.
 
 import { Dag, getContext } from "@apache-airflow/ts-sdk";
 
 export const dag = new Dag("typescript_setup_teardown_example", {
-  schedule: "@daily",
-  catchup: false,
   tags: ["typescript", "setup-teardown"],
   description: "Setup and teardown tasks declared in TypeScript.",
   queue: "typescript",
@@ -70,8 +69,6 @@ scratch
 scratch.before(dag.task("report", async () => "reported"));
 
 export const strictDag = new Dag("typescript_setup_teardown_strict", {
-  schedule: "@daily",
-  catchup: false,
   tags: ["typescript", "setup-teardown"],
   description: "A teardown that fails the Dag run when it fails.",
   queue: "typescript",

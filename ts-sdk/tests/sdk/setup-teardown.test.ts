@@ -495,6 +495,34 @@ describe("the end of a group holding teardowns", () => {
     expect(downstream.get("job.drop_b")).toEqual([]);
   });
 
+  it("is not a task that runs another task in the group besides the teardown", () => {
+    const dag = new Dag("leaves_busy_upstream");
+    const job = dag.taskGroup("job");
+    const create = job.setup("create", none);
+    const work = job.task("work", none).after(create);
+    job.task("check", none).after(work);
+    job.teardown("drop", none).after(work, create);
+    job.before(dag.task("after_group", none));
+    const downstream = downstreamOf(serialize(dag));
+
+    // drop stands for work only if work runs nothing else in the group that is not a teardown, as
+    // Python's has_non_teardown_downstream decides. check follows work, so check is the end.
+    expect(downstream.get("job.check")).toEqual(["after_group"]);
+    expect(downstream.get("job.work")).toEqual(["job.check", "job.drop"]);
+  });
+
+  it("reports a cycle among teardowns as a cycle", () => {
+    const dag = new Dag("leaves_teardown_cycle");
+    const job = dag.taskGroup("job");
+    const work = job.task("work", none);
+    const first = job.teardown("first", none).after(work);
+    const second = job.teardown("second", none).after(first);
+    first.after(second);
+    job.before(dag.task("after_group", none));
+
+    expect(() => serialize(dag)).toThrow(/contains a dependency cycle/);
+  });
+
   it("is the work, for a chain of teardowns after it", () => {
     const dag = new Dag("leaves_chain");
     const job = dag.taskGroup("job");
@@ -582,6 +610,16 @@ describe("a loop body", () => {
     job.loop({ maxIterations: 3 });
 
     expect(() => serialize(dag)).toThrow(/holds teardown task "job\.cleanup\.drop"/);
+  });
+
+  it("names the setup, rather than how the body ends, when that is what is wrong", () => {
+    const dag = new Dag("loop_setup_first");
+    const job = dag.taskGroup("job");
+    const create = job.setup("create", none);
+    job.teardown("drop", none).after(create);
+    job.loop({ maxIterations: 3 });
+
+    expect(() => serialize(dag)).toThrow(/holds setup task "job\.create"/);
   });
 });
 
