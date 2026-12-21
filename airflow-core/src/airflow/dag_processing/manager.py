@@ -1810,6 +1810,8 @@ class DagFileProcessorManager(LoggingMixin):
                     # Only run cleanup if we actually deactivated any DAGs
                     # This avoids unnecessary DELETE queries in the common case where no DAGs were deleted
                     if any_deactivated:
+                        # Flush first so the removal query sees the Dags just marked stale.
+                        session.flush()
                         remove_references_to_deleted_dags(session=session)
                     session.flush()
             except OperationalError as e:

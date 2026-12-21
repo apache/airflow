@@ -112,7 +112,7 @@ from airflow.dag_processing.requested_work import RequestedWorkSource
 from airflow.exceptions import AirflowConfigException
 from airflow.jobs.job import Job, JobState
 from airflow.models import DagModel, DbCallbackRequest
-from airflow.models.asset import TaskOutletAssetReference
+from airflow.models.asset import DagScheduleAssetReference, TaskOutletAssetReference
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DagPriorityParsingRequest
 from airflow.models.dagbundle import DagBundleModel
@@ -120,7 +120,7 @@ from airflow.models.dagcode import DagCode
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.team import Team
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import DAG as SdkDAG, BaseOperator, Connection, SecretCache
+from airflow.sdk import DAG as SdkDAG, Asset, BaseOperator, Connection, SecretCache
 from airflow.sdk.execution_time import task_runner
 from airflow.sdk.importers import DagDefinition, DagImporterRegistry, DagImportError, DagSourceCode
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
@@ -4752,6 +4752,29 @@ class TestDagFileProcessorManager:
         assert session.get(DagModel, "test_dag1").is_stale is False
         # and the DAG from test_dag2.py is deactivated
         assert session.get(DagModel, "test_dag2").is_stale is True
+
+    def test_deactivate_deleted_dags_removes_asset_references_of_the_deleted_dag(self, dag_maker, session):
+        """The asset references of a Dag go away in the same pass that finds its file deleted."""
+        for dag_id in ("kept_dag", "deleted_dag"):
+            with dag_maker(dag_id, schedule=[Asset(f"s3://bucket/{dag_id}/in")]) as dag:
+                dag.relative_fileloc = f"{dag_id}.py"
+                EmptyOperator(task_id="task", outlets=[Asset(f"s3://bucket/{dag_id}/out")])
+        dag_maker.sync_dagbag_to_db()
+
+        manager = DagFileProcessorManager(max_runs=1)
+        manager.deactivate_deleted_dags(
+            "dag_maker",
+            {
+                DagFileInfo(
+                    bundle_name="dag_maker", rel_path=Path("kept_dag.py"), bundle_path=TEST_DAGS_FOLDER
+                )
+            },
+        )
+
+        session.expire_all()
+        assert session.get(DagModel, "deleted_dag").is_stale is True
+        assert set(session.scalars(select(DagScheduleAssetReference.dag_id))) == {"kept_dag"}
+        assert set(session.scalars(select(TaskOutletAssetReference.dag_id))) == {"kept_dag"}
 
     @pytest.mark.parametrize("failed_source", ["archive.zip", "archive.zip/nested"])
     def test_failed_discovery_preserves_dags_and_import_errors(
