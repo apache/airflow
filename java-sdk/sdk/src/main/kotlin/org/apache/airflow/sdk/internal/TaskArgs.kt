@@ -22,9 +22,20 @@ package org.apache.airflow.sdk.internal
 import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
+import org.apache.airflow.sdk.LazyXComSequence
 import org.apache.airflow.sdk.MissingXComException
+import org.apache.airflow.sdk.TaskRef
+import org.apache.airflow.sdk.XComSequence
 import org.apache.airflow.sdk.execution.ArgBinding
+import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Type
+
+private fun Type.rawClass(): Class<*>? =
+  when (this) {
+    is Class<*> -> this
+    is ParameterizedType -> rawType as? Class<*>
+    else -> null
+  }
 
 /**
  * @suppress
@@ -83,7 +94,11 @@ class TaskArgs private constructor(
           "Task '${context.ti.taskId}' declares $declared data parameter(s) " +
             "but the Dag wired ${wired.size} argument(s)"
         }
-        return TaskArgs(context, client, emptyList(), wired, ArgValues.resolveWiredAll(wired, client))
+        // A sequence fetches nothing until the task reads it, so its input is not pulled here.
+        val sequences =
+          context.taskDef?.let { def -> def.inputNames.indices.filter { def.inputNames[it] in def.sequenceInputNames } }.orEmpty()
+        val pulled = wired.mapIndexed { i, arg -> if (i in sequences) Arg.lit(null) else arg }
+        return TaskArgs(context, client, emptyList(), wired, ArgValues.resolveWiredAll(pulled, client))
       }
       val bound = client.argBindings
       val arguments = if (bound.size == declared) bound else bound.filterNot { it.fromDefault }
@@ -154,11 +169,40 @@ class TaskArgs private constructor(
     position: Int,
     type: Type,
   ): Any? =
-    if (wired != null) {
+    if (type.rawClass() == XComSequence::class.java) {
+      sequenceAt(position, type)
+    } else if (wired != null) {
       ArgValues.decodeWired(wiredValues[position], type)
     } else {
       ArgValues.valueAt(client, arguments[position], type)
     }
+
+  /** Every value of the upstream task that position [position] reads, fetched as it is read. */
+  private fun sequenceAt(
+    position: Int,
+    type: Type,
+  ): XComSequence<Any?> {
+    val taskId =
+      if (wired != null) {
+        (wired[position] as? TaskRef<*>)?.def?.id
+      } else {
+        (arguments[position] as? ArgBinding.XCom)?.taskId
+      }
+    requireNotNull(taskId) {
+      "Task '${context.ti.taskId}' reads parameter #$position as an XComSequence, which reads the results of a " +
+        "task, but the Dag passes it a literal"
+    }
+    val element = (type as? ParameterizedType)?.actualTypeArguments?.firstOrNull() ?: Any::class.java
+    return LazyXComSequence(
+      client.impl,
+      context.ti.dagId,
+      context.ti.runId,
+      taskId,
+      Client.XCOM_RETURN_KEY,
+      previousIteration = false,
+      elementType = element,
+    )
+  }
 
   // A bound argument is labelled with the stub signature's own parameter name,
   // which is what the Dag author has to change. A wired one has no such name,

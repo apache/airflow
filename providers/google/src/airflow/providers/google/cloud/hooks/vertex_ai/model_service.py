@@ -49,9 +49,7 @@ class ModelServiceHook(GoogleBaseHook, OperationHelper):
         self,
         region: str | None = None,
     ) -> str | None:
-        if region and region != "global" and self.is_default_universe():
-            return f"{region}-aiplatform.googleapis.com:443"
-        return None
+        return self.get_regional_api_endpoint("aiplatform", region)
 
     def get_model_service_client(self, region: str | None = None) -> ModelServiceClient:
         """Return ModelServiceClient object."""

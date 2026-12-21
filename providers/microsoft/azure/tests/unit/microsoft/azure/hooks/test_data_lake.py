@@ -425,6 +425,39 @@ class TestAzureDataLakeStorageV2Hook:
 
         file_client.delete_file.assert_not_called()
 
+    def load_file(self, tmp_path, **kwargs):
+        local_file = tmp_path / "file.jsonl"
+        local_file.write_bytes(b"data")
+        hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
+        hook.load_file(self.file_system_name, "dir/file.jsonl", str(local_file), **kwargs)
+
+    def test_load_file_streams_the_local_file(self, file_client, tmp_path):
+        uploaded = {}
+
+        def upload_data(data, **kwargs):
+            uploaded.update(streamed=not isinstance(data, bytes), content=data.read(), options=kwargs)
+
+        file_client.upload_data.side_effect = upload_data
+
+        self.load_file(tmp_path, chunk_size=2, metadata={"source": "test"})
+
+        file_client.create_file.assert_called_once_with(
+            metadata={"source": "test"}, match_condition=MatchConditions.IfMissing
+        )
+        assert uploaded == {
+            "streamed": True,
+            "content": b"data",
+            "options": {"chunk_size": 2, **CREATED_FILE},
+        }
+
+    def test_load_file_deletes_the_file_it_created_when_the_upload_fails(self, file_client, tmp_path):
+        file_client.upload_data.side_effect = ServiceRequestError("The upload failed.")
+
+        with pytest.raises(ServiceRequestError, match="The upload failed."):
+            self.load_file(tmp_path)
+
+        file_client.delete_file.assert_called_once_with(**CREATED_FILE)
+
     @staticmethod
     def async_service_client():
         """An async DataLakeServiceClient mock whose file client records the upload."""
