@@ -5054,6 +5054,67 @@ class TestTriggerRunner:
         asyncio.run(_drive())
         assert advanced == ([] if commit_fails else ["receipt-handle-1"])
 
+    def test_shared_stream_ack_mode_cancel_during_log_does_not_ack(self) -> None:
+        """Cancelling a trigger during post-yield logging must not drop the event and ack its window."""
+        advanced: list[str] = []
+
+        class _AckCancelProducer(SharedStreamProducer):
+            async def open_stream(self):
+                yield {"region": "us"}, "receipt-cancel"
+                await asyncio.Event().wait()
+
+            async def advance(self, batch):
+                advanced.extend(item.broker_payload for item in batch)
+
+        class _AckCancelTrigger(BaseEventTrigger):
+            def serialize(self):
+                return (f"{type(self).__module__}.{type(self).__qualname__}", {})
+
+            def shared_stream_key(self):
+                return ("ack-cancel-queue", "https://ack-q")
+
+            @classmethod
+            def create_shared_stream_producer(cls, kwargs):
+                return _AckCancelProducer()
+
+            async def filter_shared_stream(self, shared_stream):
+                async for raw in shared_stream:
+                    yield TriggerEvent(raw)
+
+            async def run(self):  # pragma: no cover - replaced by filter_shared_stream
+                yield TriggerEvent({})
+
+        async def _drive():
+            trigger_runner = TriggerRunner()
+            trigger_runner.triggers = {
+                1: {
+                    "task": MagicMock(spec=asyncio.Task),
+                    "is_watcher": True,
+                    "name": "cancel-watcher",
+                    "events": 0,
+                }
+            }
+            trigger = _AckCancelTrigger()
+
+            run_task: asyncio.Task
+
+            async def cancel_on_fire(msg: str, *args, **kwargs) -> None:
+                if msg == "Trigger fired event":
+                    run_task.cancel()
+                    await asyncio.sleep(0)
+
+            with mock.patch.object(trigger_runner.log, "ainfo", autospec=True, side_effect=cancel_on_fire):
+                run_task = asyncio.create_task(trigger_runner.run_trigger(1, trigger))
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(run_task, timeout=2.0)
+
+            assert len(trigger_runner.events) == 1
+            assert trigger_runner.events[0].persist_seq is not None
+            assert trigger_runner._shared_streams._groups == {}
+
+        asyncio.run(_drive())
+        assert advanced == []
+
     def test_run_trigger_on_kill_timeout_does_not_block_cleanup(self, session) -> None:
         """A hanging on_kill() is interrupted after the timeout and cleanup still runs."""
         trigger_runner = TriggerRunner()

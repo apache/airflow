@@ -563,6 +563,10 @@ class _SharedStreamGroup:
         # Set to True by _fail_group; guards against double-broadcast when both
         # the pump's advance failure and _poll's finally reach the terminal path.
         self._terminated: bool = False
+        # Set synchronously the moment the group leaves SharedStreamManager._groups,
+        # so still-open windows cannot resolve as acked after bind_pending_event
+        # starts returning None for this group.
+        self._evicted: bool = False
 
     def start(self) -> None:
         """Start the underlying poll loop. Call exactly once per group."""
@@ -582,6 +586,10 @@ class _SharedStreamGroup:
         """
         self._pump_stopping = True
         self._advance_wakeup.set()
+
+    def mark_evicted(self) -> None:
+        """Mark the group evicted from the manager so no open window resolves as acked."""
+        self._evicted = True
 
     def _fail_group(self, exc: BaseException) -> None:
         """
@@ -880,6 +888,8 @@ class _SharedStreamGroup:
 
     def _maybe_complete(self, *, event_id: int, trigger_id: int) -> None:
         """Resolve the subscriber as acknowledged once the window is closed and all persist confirmations are in."""
+        if self._evicted:
+            return
         entry = self._outstanding.get(event_id)
         if entry is None:
             return
@@ -1296,6 +1306,7 @@ class SharedStreamManager:
         group.unsubscribe(trigger_id)
         if group.is_empty():
             del self._groups[key]
+            group.mark_evicted()
             await group.stop()
             self.log.debug("Shared stream group stopped", key=key)
 
@@ -1303,6 +1314,8 @@ class SharedStreamManager:
         """Cancel every active group; used during triggerer shutdown."""
         groups = list(self._groups.values())
         self._groups.clear()
+        for group in groups:
+            group.mark_evicted()
         for group in groups:
             await group.stop()
 
@@ -1318,3 +1331,4 @@ class SharedStreamManager:
         """
         if self._groups.get(group.key) is group:
             del self._groups[group.key]
+        group.mark_evicted()

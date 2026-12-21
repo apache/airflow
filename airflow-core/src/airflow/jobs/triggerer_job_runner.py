@@ -2619,6 +2619,17 @@ class TriggerRunner:
                     event_stream = trigger.run()
 
                 async for event in event_stream:
+                    self.triggers[trigger_id]["events"] += 1
+                    seq: int | None = None
+                    if shared_key is not None:
+                        # Bind and append synchronously before any await so
+                        # cancellation during logging cannot drop an unbound
+                        # event and let unsubscribe ack its open window, and no
+                        # coroutine can observe the event bound without being
+                        # queued (or vice versa).
+                        seq = self._shared_streams.bind_pending_event(trigger_id=trigger_id, key=shared_key)
+                    self.events.append(TriggerEventEntry(trigger_id=trigger_id, event=event, persist_seq=seq))
+
                     # Avoid logging the full payload at INFO — it may contain sensitive data and
                     # inflate log storage on every execution. DEBUG is used instead so developers
                     # can still inspect the payload when needed without cluttering production logs.
@@ -2626,15 +2637,6 @@ class TriggerRunner:
                     await self.log.adebug(
                         "Trigger fired event payload", name=self.triggers[trigger_id]["name"], result=event
                     )
-
-                    self.triggers[trigger_id]["events"] += 1
-                    seq: int | None = None
-                    if shared_key is not None:
-                        # Bind and append back to back with no await in
-                        # between, so no other coroutine can observe the
-                        # event bound but not yet queued (or vice versa).
-                        seq = self._shared_streams.bind_pending_event(trigger_id=trigger_id, key=shared_key)
-                    self.events.append(TriggerEventEntry(trigger_id=trigger_id, event=event, persist_seq=seq))
                 span.set_status(Status(StatusCode.OK))
             except asyncio.CancelledError as e:
                 # A trigger can be cancelled for three reasons:

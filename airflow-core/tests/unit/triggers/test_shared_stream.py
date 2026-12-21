@@ -3456,3 +3456,139 @@ async def test_trickle_resolution_yields_singleton_batches():
     finally:
         await _cancel_quietly(next_task)
         await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_stop_all_does_not_ack_event_bound_after_eviction():
+    """After stop_all() evicts a group, closing an open window whose event could not bind must not ack."""
+    advance_started = asyncio.Event()
+    advance_release = asyncio.Event()
+    advanced: list = []
+
+    class _GateProducer(SharedStreamProducer):
+        async def open_stream(self):
+            yield {"n": 1}, "p1"
+            yield {"n": 2}, "p2"
+            await asyncio.Event().wait()
+
+        async def advance(self, batch):
+            advance_started.set()
+            await advance_release.wait()
+            advanced.extend(item.broker_payload for item in batch)
+
+    class _GateTrigger(_ProgrammableSharedStreamTrigger):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return _GateProducer()
+
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                yield TriggerEvent(raw)
+
+    t1 = _GateTrigger()
+    key = t1.shared_stream_key()
+    manager = SharedStreamManager()
+    next_task = None
+    try:
+        stream = manager.subscribe(trigger_id=1, trigger=t1, key=key)
+        it = stream.__aiter__()
+
+        # Resolve event 1 so the advance pump holds an in-flight advance while
+        # event 2 sits in an open binding window.
+        await _pull_raw(it)
+        pull2 = await _resume_past_yield(it)
+        await asyncio.wait_for(advance_started.wait(), timeout=1.0)
+        await asyncio.wait_for(pull2, timeout=1.0)
+
+        # stop_all() evicts the key synchronously, then waits for the in-flight advance.
+        stop_task = asyncio.create_task(manager.stop_all())
+        await asyncio.sleep(0)
+        assert key not in manager._groups
+        assert not stop_task.done()
+
+        # Subscriber tries to bind a trigger event for event 2 after eviction and
+        # moves on, closing the open window while the pump is still draining.
+        assert manager.bind_pending_event(trigger_id=1, key=key) is None
+        next_task = await _resume_past_yield(it)
+
+        advance_release.set()
+        await asyncio.wait_for(stop_task, timeout=1.0)
+
+        assert advanced == ["p1"], (
+            "already-resolved event 1 must still drain, but unstored event 2 must not be acked"
+        )
+    finally:
+        advance_release.set()
+        await _cancel_quietly(next_task)
+
+
+@pytest.mark.asyncio
+async def test_poll_failure_does_not_ack_event_bound_after_eviction():
+    """After a poll failure evicts a group, closing an open window whose event could not bind must not ack."""
+    advance_started = asyncio.Event()
+    advance_release = asyncio.Event()
+    fail_poll = asyncio.Event()
+    aclose_done = asyncio.Event()
+    advanced: list = []
+
+    class _FailingProducer(SharedStreamProducer):
+        async def open_stream(self):
+            yield {"n": 1}, "p1"
+            yield {"n": 2}, "p2"
+            await fail_poll.wait()
+            raise RuntimeError("poll boom")
+
+        async def advance(self, batch):
+            advance_started.set()
+            await advance_release.wait()
+            advanced.extend(item.broker_payload for item in batch)
+
+        async def aclose(self):
+            aclose_done.set()
+
+    class _FailingTrigger(_ProgrammableSharedStreamTrigger):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return _FailingProducer()
+
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                yield TriggerEvent(raw)
+
+    t1 = _FailingTrigger()
+    key = t1.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        stream = manager.subscribe(trigger_id=1, trigger=t1, key=key)
+        it = stream.__aiter__()
+
+        # Resolve event 1 so the advance pump stays alive while event 2 is open.
+        await _pull_raw(it)
+        pull2 = await _resume_past_yield(it)
+        await asyncio.wait_for(advance_started.wait(), timeout=1.0)
+        await asyncio.wait_for(pull2, timeout=1.0)
+
+        # Trigger a poll failure: _fail_group evicts the key synchronously and queues
+        # _PollFailure, while _poll's finally waits on the in-flight advance to drain.
+        fail_poll.set()
+        for _ in range(5):
+            if key not in manager._groups:
+                break
+            await asyncio.sleep(0)
+        assert key not in manager._groups
+
+        # Subscriber tries to bind event 2 after eviction, then resumes the stream
+        # (closing event 2's window before hitting the queued _PollFailure).
+        assert manager.bind_pending_event(trigger_id=1, key=key) is None
+        with pytest.raises(RuntimeError, match="poll boom"):
+            await asyncio.wait_for(it.__anext__(), timeout=1.0)
+
+        advance_release.set()
+        await asyncio.wait_for(aclose_done.wait(), timeout=1.0)
+
+        assert advanced == ["p1"], (
+            "already-resolved event 1 must still drain, but unstored event 2 must not be acked"
+        )
+    finally:
+        fail_poll.set()
+        advance_release.set()
