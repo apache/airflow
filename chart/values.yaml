@@ -2671,6 +2671,16 @@ statsd:
   service:
     extraAnnotations: {}
 
+  # Prometheus ServiceMonitor configuration for StatsD
+  serviceMonitor:
+    enabled: false
+    namespace: ~
+    interval: ~
+    scrapeTimeout: ~
+    path: "/metrics"
+    honorLabels: false
+    additionalLabels: {}
+
   # Select certain nodes for StatsD pods.
   nodeSelector: {}
   affinity: {}
@@ -2899,6 +2909,16 @@ pgbouncer:
   service:
     extraAnnotations: {}
     clusterIp: ~
+
+  # Prometheus ServiceMonitor configuration for PgBouncer
+  serviceMonitor:
+    enabled: false
+    namespace: ~
+    interval: ~
+    scrapeTimeout: ~
+    path: "/metrics"
+    honorLabels: false
+    additionalLabels: {}
 
   # https://www.pgbouncer.org/config.html
   verbose: 0

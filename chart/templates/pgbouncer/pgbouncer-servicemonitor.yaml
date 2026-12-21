@@ -1,0 +1,66 @@
+{{/*
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the specific language
+ governing permissions and limitations
+ under the License.
+*/}}
+
+################################
+## Airflow PgBouncer ServiceMonitor
+#################################
+{{- if and .Values.pgbouncer.enabled .Values.pgbouncer.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "airflow.fullname" . }}-pgbouncer
+  {{- if .Values.pgbouncer.serviceMonitor.namespace }}
+  namespace: {{ .Values.pgbouncer.serviceMonitor.namespace }}
+  {{- end }}
+  labels:
+    tier: airflow
+    component: pgbouncer
+    release: {{ .Release.Name }}
+    chart: "{{ .Chart.Name }}-{{ .Chart.Version }}"
+    heritage: {{ .Release.Service }}
+    {{- if or .Values.labels .Values.pgbouncer.labels }}
+      {{- mustMerge .Values.pgbouncer.labels .Values.labels | toYaml | nindent 4 }}
+    {{- end }}
+    {{- if .Values.pgbouncer.serviceMonitor.additionalLabels }}
+      {{- toYaml .Values.pgbouncer.serviceMonitor.additionalLabels | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      tier: airflow
+      component: pgbouncer
+      release: {{ .Release.Name }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace | quote }}
+  endpoints:
+    - port: pgb-metrics
+      {{- if .Values.pgbouncer.serviceMonitor.interval }}
+      interval: {{ .Values.pgbouncer.serviceMonitor.interval }}
+      {{- end }}
+      {{- if .Values.pgbouncer.serviceMonitor.scrapeTimeout }}
+      scrapeTimeout: {{ .Values.pgbouncer.serviceMonitor.scrapeTimeout }}
+      {{- end }}
+      {{- if .Values.pgbouncer.serviceMonitor.path }}
+      path: {{ .Values.pgbouncer.serviceMonitor.path }}
+      {{- end }}
+      {{- if .Values.pgbouncer.serviceMonitor.honorLabels }}
+      honorLabels: {{ .Values.pgbouncer.serviceMonitor.honorLabels }}
+      {{- end }}
+{{- end }}

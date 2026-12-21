@@ -7257,6 +7257,60 @@
                         }
                     }
                 },
+                "serviceMonitor": {
+                    "description": "Prometheus ServiceMonitor configuration for StatsD.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "description": "Enable StatsD Prometheus ServiceMonitor resource.",
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "namespace": {
+                            "description": "Namespace to deploy the ServiceMonitor into.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "interval": {
+                            "description": "Scrape interval for StatsD metrics.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "scrapeTimeout": {
+                            "description": "Scrape timeout for StatsD metrics.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "path": {
+                            "description": "Metrics HTTP path for StatsD.",
+                            "type": "string",
+                            "default": "/metrics"
+                        },
+                        "honorLabels": {
+                            "description": "Honor labels scraped from StatsD.",
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "additionalLabels": {
+                            "description": "Additional labels for the StatsD ServiceMonitor.",
+                            "type": "object",
+                            "default": {},
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
                 "terminationGracePeriodSeconds": {
                     "description": "Grace period for statsd to finish after SIGTERM is sent from Kubernetes.",
                     "type": "integer",
@@ -8032,6 +8086,60 @@
                                 "string"
                             ],
                             "default": null
+                        }
+                    }
+                },
+                "serviceMonitor": {
+                    "description": "Prometheus ServiceMonitor configuration for PgBouncer.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "description": "Enable PgBouncer Prometheus ServiceMonitor resource.",
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "namespace": {
+                            "description": "Namespace to deploy the ServiceMonitor into.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "interval": {
+                            "description": "Scrape interval for PgBouncer metrics.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "scrapeTimeout": {
+                            "description": "Scrape timeout for PgBouncer metrics.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "path": {
+                            "description": "Metrics HTTP path for PgBouncer.",
+                            "type": "string",
+                            "default": "/metrics"
+                        },
+                        "honorLabels": {
+                            "description": "Honor labels scraped from PgBouncer.",
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "additionalLabels": {
+                            "description": "Additional labels for the PgBouncer ServiceMonitor.",
+                            "type": "object",
+                            "default": {},
+                            "additionalProperties": {
+                                "type": "string"
+                            }
                         }
                     }
                 },
