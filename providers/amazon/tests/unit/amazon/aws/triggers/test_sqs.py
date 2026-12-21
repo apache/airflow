@@ -105,10 +105,14 @@ class TestSqsTriggers:
         self.sqs_trigger.num_batches = 2
         self.sqs_trigger.delete_message_on_reception = True
         self.sqs_trigger.message_filtering = None
-        mock_client = AsyncMock()
+        mock_client = AsyncMock(spec=["receive_message", "delete_message_batch"])
         message = {"MessageId": "1", "ReceiptHandle": "handle-1", "Body": "test"}
-        mock_client.receive_message.side_effect = [{"Messages": [message]}, RuntimeError("throttled")]
-        mock_client.delete_message_batch.return_value = {"Successful": [{"Id": "1"}]}
+        mock_client.receive_message = AsyncMock(
+            spec=["__call__"], side_effect=[{"Messages": [message]}, RuntimeError("throttled")]
+        )
+        mock_client.delete_message_batch = AsyncMock(
+            spec=["__call__"], return_value={"Successful": [{"Id": "1"}]}
+        )
 
         with pytest.raises(RuntimeError, match="throttled"):
             await self.sqs_trigger.poke(client=mock_client)
@@ -120,12 +124,16 @@ class TestSqsTriggers:
         self.sqs_trigger.num_batches = 2
         self.sqs_trigger.delete_message_on_reception = True
         self.sqs_trigger.message_filtering = None
-        mock_client = AsyncMock()
+        mock_client = AsyncMock(spec=["receive_message", "delete_message_batch"])
         first = {"MessageId": "1", "ReceiptHandle": "handle-1", "Body": "a"}
         second = {"MessageId": "2", "ReceiptHandle": "handle-2", "Body": "b"}
         redelivered = {**first, "ReceiptHandle": "handle-1-new"}
-        mock_client.receive_message.side_effect = [{"Messages": [first]}, {"Messages": [redelivered, second]}]
-        mock_client.delete_message_batch.return_value = {"Successful": [{"Id": "1"}]}
+        mock_client.receive_message = AsyncMock(
+            spec=["__call__"], side_effect=[{"Messages": [first]}, {"Messages": [redelivered, second]}]
+        )
+        mock_client.delete_message_batch = AsyncMock(
+            spec=["__call__"], return_value={"Successful": [{"Id": "1"}]}
+        )
 
         messages = await self.sqs_trigger.poke(client=mock_client)
 
