@@ -413,24 +413,32 @@ class TestSQLParser:
         )
         assert metadata.job_facets["sql"].query.replace(" ", "") == formatted_sql.replace(" ", "")
 
-    @mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.parse")
-    def test_generate_metadata_reports_table_missing_from_information_schema(self, mock_parse):
+    def test_get_tables_hierarchy_quoted_parts_keep_case(self):
+        # Quoted identifiers are stored exactly as written in Postgres, while
+        # unquoted ones fold to lowercase, so only the unquoted parts normalize.
+        parser = SQLParser(dialect="postgres", default_schema="public")
+        quoted = parser.parse('INSERT INTO "Sales"."Orders" SELECT * FROM landing.orders').out_tables
+        assert SQLParser._get_tables_hierarchy(quoted, normalize_name_lower) == {None: {"Sales": ["Orders"]}}
+
+        unquoted = parser.parse("INSERT INTO Raw.Orders_Unquoted SELECT * FROM landing.orders").out_tables
+        assert SQLParser._get_tables_hierarchy(unquoted, normalize_name_lower) == {
+            None: {"raw": ["orders_unquoted"]}
+        }
+
+        mixed = parser.parse('INSERT INTO raw."Orders" SELECT * FROM landing.orders').out_tables
+        assert SQLParser._get_tables_hierarchy(mixed, normalize_name_lower) == {None: {"raw": ["Orders"]}}
+
+    def test_generate_metadata_reports_table_missing_from_information_schema(self):
         parser = SQLParser(dialect="postgres", default_schema="public")
         db_info = DatabaseInfo(scheme="postgres", authority="host:5432", database="shop")
-        hook = MagicMock()
-        # The input is found in the information schema, the quoted mixed-case
-        # output is not, because Postgres stores it as "Sales"."Orders" while
-        # the lookup asks for the normalized schema.
+        hook = MagicMock(spec=["get_conn"])
+        # The input is found in the information schema; the quoted mixed-case
+        # output is not returned, so it is reported with its parsed name
+        # instead of being dropped.
         hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = [
             [("landing", "orders", "id", 1, "int4")],
             [],
         ]
-        mock_sql_meta = MagicMock()
-        mock_sql_meta.in_tables = [DbTableMeta("landing.orders")]
-        mock_sql_meta.out_tables = [DbTableMeta("Sales.Orders")]
-        mock_sql_meta.column_lineage = []
-        mock_sql_meta.errors = []
-        mock_parse.return_value = mock_sql_meta
 
         metadata = parser.generate_openlineage_metadata_from_sql(
             sql='INSERT INTO "Sales"."Orders" SELECT * FROM landing.orders',
@@ -443,23 +451,16 @@ class TestSQLParser:
             Dataset(namespace="postgres://host:5432", name="shop.Sales.Orders", facets={})
         ]
 
-    @mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.parse")
-    def test_generate_metadata_does_not_duplicate_case_folded_table(self, mock_parse):
+    def test_generate_metadata_does_not_duplicate_case_folded_table(self):
         parser = SQLParser(dialect="postgres", default_schema="public")
         db_info = DatabaseInfo(scheme="postgres", authority="host:5432", database="shop")
-        hook = MagicMock()
+        hook = MagicMock(spec=["get_conn"])
         # Postgres folds the unquoted Raw.Orders_Unquoted to
-        # raw.orders_unquoted, which the lookup now asks for and finds.
+        # raw.orders_unquoted, which the lookup asks for and finds.
         hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = [
             [("landing", "orders", "id", 1, "int4")],
             [("raw", "orders_unquoted", "id", 1, "int4")],
         ]
-        mock_sql_meta = MagicMock()
-        mock_sql_meta.in_tables = [DbTableMeta("landing.orders")]
-        mock_sql_meta.out_tables = [DbTableMeta("Raw.Orders_Unquoted")]
-        mock_sql_meta.column_lineage = []
-        mock_sql_meta.errors = []
-        mock_parse.return_value = mock_sql_meta
 
         metadata = parser.generate_openlineage_metadata_from_sql(
             sql="INSERT INTO Raw.Orders_Unquoted SELECT * FROM landing.orders",
@@ -469,6 +470,29 @@ class TestSQLParser:
 
         assert [dataset.name for dataset in metadata.inputs] == ["shop.landing.orders"]
         assert [dataset.name for dataset in metadata.outputs] == ["shop.raw.orders_unquoted"]
+        assert "schema" in metadata.outputs[0].facets
+
+    def test_generate_metadata_quoted_table_is_not_the_lowercase_table(self):
+        parser = SQLParser(dialect="postgres", default_schema="public")
+        db_info = DatabaseInfo(scheme="postgres", authority="host:5432", database="shop")
+        hook = MagicMock(spec=["get_conn"])
+        # raw."Orders" and raw.orders are different tables in Postgres. When
+        # the lookup returns only the lowercase one, the quoted target must
+        # still be reported under its own name, not conflated with it.
+        hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = [
+            [("landing", "orders", "id", 1, "int4")],
+            [("raw", "orders", "id", 1, "int4")],
+        ]
+
+        metadata = parser.generate_openlineage_metadata_from_sql(
+            sql='INSERT INTO raw."Orders" SELECT * FROM landing.orders',
+            hook=hook,
+            database_info=db_info,
+        )
+
+        assert [dataset.name for dataset in metadata.outputs] == ["shop.raw.orders", "shop.raw.Orders"]
+        assert "schema" in metadata.outputs[0].facets
+        assert metadata.outputs[1].facets == {}
 
 
 class TestGetOpenlineageFacetsWithSql:

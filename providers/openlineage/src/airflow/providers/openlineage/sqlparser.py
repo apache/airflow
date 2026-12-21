@@ -249,19 +249,56 @@ class SQLParser(LoggingMixin):
         ]
 
     @staticmethod
+    def _normalize_part(part: str, quote: str | None, normalize_name: Callable[[str], str]) -> str:
+        """
+        Return the stored form of one parsed identifier part.
+
+        Quoted identifiers are stored exactly as written (for example Postgres
+        ``"Sales"."Orders"``), so only unquoted parts fold to the dialect's
+        normalized case.
+        """
+        return part if quote else normalize_name(part)
+
+    @classmethod
+    def _part_matches(
+        cls, part: str, quote: str | None, dataset_part: str, normalize_name: Callable[[str], str]
+    ) -> bool:
+        # A quoted part names a distinct, case-sensitive table, so it must
+        # match exactly; an unquoted part matches after case folding, which
+        # also covers dialects whose stored case differs from the folded form.
+        if quote:
+            return dataset_part == part
+        return normalize_name(dataset_part) == normalize_name(part)
+
+    @classmethod
     def _is_table_represented(
-        table: DbTableMeta, datasets: list[Dataset], normalize_name: Callable[[str], str]
+        cls, table: DbTableMeta, datasets: list[Dataset], normalize_name: Callable[[str], str]
     ) -> bool:
         """Whether an enriched dataset already represents a parsed table."""
+        quote_style = getattr(table, "quote_style", None)
         for dataset in datasets:
             parts = dataset.name.split(".")
-            if normalize_name(parts[-1]) != normalize_name(table.name):
+            if not cls._part_matches(
+                table.name, getattr(quote_style, "name", None), parts[-1], normalize_name
+            ):
                 continue
             schema = parts[-2] if len(parts) >= 2 else None
-            if table.schema and schema and normalize_name(schema) != normalize_name(table.schema):
+            if (
+                table.schema
+                and schema
+                and not cls._part_matches(
+                    table.schema, getattr(quote_style, "schema", None), schema, normalize_name
+                )
+            ):
                 continue
             database = parts[-3] if len(parts) >= 3 else None
-            if table.database and database and normalize_name(database) != normalize_name(table.database):
+            if (
+                table.database
+                and database
+                and not cls._part_matches(
+                    table.database, getattr(quote_style, "database", None), database, normalize_name
+                )
+            ):
                 continue
             return True
         return False
@@ -517,13 +554,26 @@ class SQLParser(LoggingMixin):
         """
         hierarchy: TablesHierarchy = {}
         for table in tables:
-            if is_cross_db:
-                db = table.database or database
+            quote_style = getattr(table, "quote_style", None)
+            if not is_cross_db:
+                db = None
+            elif table.database:
+                db = SQLParser._normalize_part(
+                    table.database, getattr(quote_style, "database", None), normalize_name
+                )
+            elif database:
+                db = normalize_name(database)
             else:
                 db = None
-            schemas = hierarchy.setdefault(normalize_name(db) if db else db, {})
-            table_names = schemas.setdefault(normalize_name(table.schema) if table.schema else None, [])
-            table_names.append(normalize_name(table.name))
+            schema = (
+                SQLParser._normalize_part(table.schema, getattr(quote_style, "schema", None), normalize_name)
+                if table.schema
+                else None
+            )
+            table_names = hierarchy.setdefault(db, {}).setdefault(schema, [])
+            table_names.append(
+                SQLParser._normalize_part(table.name, getattr(quote_style, "name", None), normalize_name)
+            )
         return hierarchy
 
 
