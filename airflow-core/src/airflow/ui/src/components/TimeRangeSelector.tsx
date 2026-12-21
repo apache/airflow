@@ -74,7 +74,7 @@ const TimeRangeSelector = ({
         width="200px"
       >
         <Select.Trigger>
-          <Select.ValueText placeholder={translate("timeRange.duration")} />
+          <Select.ValueText placeholder={translate("duration")} />
         </Select.Trigger>
         <Select.Content>
           {timeOptions.items.map((option) => (

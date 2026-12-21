@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -182,6 +183,9 @@ def log_github_rate_limit_error(response: Response) -> None:
     print(f"Rate limit error. Status: {response.status_code}, Message: {message}")
 
 
+DOWNLOAD_ATTEMPTS = 3
+
+
 def download_file_from_github(
     reference: str,
     path: str,
@@ -193,7 +197,8 @@ def download_file_from_github(
     """
     Downloads a file from a GitHub repository (Apache Airflow by default) using the GitHub API.
 
-    In case of any error different from 404, it will exit the process with error code 1.
+    Connection errors and timeouts are retried, and re-raised after the last attempt. In case of any
+    HTTP error different from 404, it will exit the process with error code 1.
 
     :param reference: tag to download from
     :param path: path of the file relative to the repository root
@@ -212,27 +217,35 @@ def download_file_from_github(
         if github_token:
             headers["Authorization"] = f"Bearer {github_token}"
             headers["X-GitHub-Api-Version"] = "2022-11-28"
-        try:
-            response = requests.get(url, headers=headers, timeout=timeout)
-            log_github_rate_limit_error(response)
-            if response.status_code == 403:
-                console_print(
-                    f"[error]Access denied to {url}. This may be caused by:\n"
-                    f"   1. Network issues or VPN settings\n"
-                    f"   2. GitHub API rate limiting\n"
-                    f"   3. Invalid or missing GitHub token"
-                )
-                sys.exit(1)
-            if response.status_code == 404:
-                console_print(f"[warning]The {url} has not been found. Skipping")
-                return False
-            if response.status_code != 200:
-                console_print(f"[error]{url} could not be downloaded. Status code {response.status_code}")
-                sys.exit(1)
-            output_file.write_bytes(response.content)
-        except requests.Timeout:
-            console_print(f"[error]The request to {url} timed out after {timeout} seconds.")
+        for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+            try:
+                response = requests.get(url, headers=headers, timeout=timeout)
+                break
+            except (requests.ConnectionError, requests.Timeout) as e:
+                # GitHub drops some of the many parallel connections that a constraints refresh opens.
+                if attempt == DOWNLOAD_ATTEMPTS:
+                    console_print(f"[error]{url} could not be downloaded after {attempt} attempts: {e}")
+                    # Re-raise rather than sys.exit: callers run this in multiprocessing pools, whose
+                    # workers swallow SystemExit and leave pool.map waiting forever.
+                    raise
+                console_print(f"[warning]Attempt {attempt} to download {url} failed: {e}. Retrying.")
+                time.sleep(2**attempt)
+        log_github_rate_limit_error(response)
+        if response.status_code == 403:
+            console_print(
+                f"[error]Access denied to {url}. This may be caused by:\n"
+                f"   1. Network issues or VPN settings\n"
+                f"   2. GitHub API rate limiting\n"
+                f"   3. Invalid or missing GitHub token"
+            )
             sys.exit(1)
+        if response.status_code == 404:
+            console_print(f"[warning]The {url} has not been found. Skipping")
+            return False
+        if response.status_code != 200:
+            console_print(f"[error]{url} could not be downloaded. Status code {response.status_code}")
+            sys.exit(1)
+        output_file.write_bytes(response.content)
     console_print(f"[success]Downloaded {url} to {output_file}")
     return True
 

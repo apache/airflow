@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import inspect
 import json
 import re
 import threading
@@ -38,10 +39,12 @@ from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.ai.toolsets.hook import (
     _BASE64_PARAM_NOTE,
     _DATETIME_PARAM_NOTE,
+    _SERIALIZED_RETURN_NOTE,
     HookToolset,
     _extract_description,
     _introspect_signature,
     _parse_param_docs,
+    _parse_return_doc,
 )
 from airflow.providers.common.ai.utils.tool_definition import (
     _SUPPORTS_RETURN_SCHEMA,
@@ -752,7 +755,7 @@ class TestExtractDescription:
             Second paragraph with details.
             """
 
-        assert _extract_description(fn) == "First paragraph."
+        assert _extract_description(fn, inspect.getdoc(fn) or "") == "First paragraph."
 
     def test_multiline_first_paragraph(self):
         def fn():
@@ -762,13 +765,31 @@ class TestExtractDescription:
             Second paragraph.
             """
 
-        assert _extract_description(fn) == "First line of the first paragraph."
+        assert _extract_description(fn, inspect.getdoc(fn) or "") == "First line of the first paragraph."
 
     def test_no_docstring_uses_method_name(self):
         def some_method():
             pass
 
-        assert _extract_description(some_method) == "Some method"
+        assert _extract_description(some_method, inspect.getdoc(some_method) or "") == "Some method"
+
+    @pytest.mark.parametrize(
+        ("docstring", "expected"),
+        [
+            pytest.param(
+                ":class:`Foo` URI of the thing.\n\n:return: x",
+                ":class:`Foo` URI of the thing.",
+                id="rst_role",
+            ),
+            pytest.param(":param x: An x.\n:return: y", "Fn", id="field_first_falls_back_to_name"),
+        ],
+    )
+    def test_a_sphinx_field_ends_the_summary_but_a_role_does_not(self, docstring, expected):
+        def fn():
+            pass
+
+        fn.__doc__ = docstring
+        assert _extract_description(fn, inspect.getdoc(fn) or "") == expected
 
 
 class TestParseParamDocs:
@@ -1045,3 +1066,91 @@ class TestHookToolsetPinnedArguments:
             asyncio.run(ts.call_tool("copy", {"key": "k"}, ctx=ctx, tool=tools["copy"]))
 
         assert [call[2]["tags"] for call in hook.calls] == [{"a": "1"}, {"a": "1"}]
+
+
+class TestReturnDescription:
+    @pytest.mark.parametrize(
+        ("docstring", "expected"),
+        [
+            pytest.param(
+                "Do it.\n\n:param x: An x.\n:return: the content of the key\n",
+                "the content of the key",
+                id="sphinx_return",
+            ),
+            pytest.param("Do it.\n\n:returns: the keys\n", "the keys", id="sphinx_returns"),
+            pytest.param(
+                "Do it.\n\n:return: the whole object,\n    decoded as UTF-8.\n\nExample:\n    x = 1\n",
+                "the whole object, decoded as UTF-8.",
+                id="sphinx_continuation_stops_at_dedented_text",
+            ),
+            pytest.param(
+                "Do it.\n\nArgs:\n    x: An x.\n\nReturns:\n    The matched keys,\n    newest first.\n",
+                "The matched keys, newest first.",
+                id="google",
+            ),
+            pytest.param(
+                "Do it.\n\nReturns:\n    The keys.\n\nRaises:\n    ValueError: When empty.\n",
+                "The keys.",
+                id="google_stops_before_raises",
+            ),
+            pytest.param(
+                "Do it.\n\n:return: the first part.\n\n    The second part.\n\n:raises ValueError: Never.\n",
+                "the first part. The second part.",
+                id="sphinx_blank_line_inside_description",
+            ),
+            pytest.param("Do it.\n\n:param x: An x.\n", "", id="no_return_field"),
+            pytest.param("", "", id="empty"),
+        ],
+    )
+    def test_parse_return_doc(self, docstring, expected):
+        assert _parse_return_doc(docstring) == expected
+
+    @staticmethod
+    def _get_description(hook, method):
+        ts = HookToolset(hook, allowed_methods=[method])
+        return asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))[method].tool_def.description
+
+    def test_the_return_description_follows_the_summary(self):
+        class Hook:
+            def read_key(self, key: str) -> str:
+                """
+                Read a key from S3.
+
+                :param key: S3 key.
+                :return: the content of the key
+                """
+                return key
+
+        assert self._get_description(Hook(), "read_key") == (
+            "<summary>Read a key from S3.</summary>\n"
+            "<returns>\n<description>the content of the key "
+            f"{_SERIALIZED_RETURN_NOTE}</description>\n</returns>"
+        )
+
+    def test_a_return_field_directly_after_the_summary_is_not_repeated(self):
+        class Hook:
+            def read_key(self, key: str) -> str:
+                """Read a key.
+                :return: the content
+                """
+                return key
+
+        description = self._get_description(Hook(), "read_key")
+        assert description.startswith("<summary>Read a key.</summary>")
+        assert description.count("the content") == 1
+
+    def test_an_override_without_a_docstring_keeps_the_parent_return_text(self):
+        class Parent:
+            def get_uri(self) -> str:
+                """
+                Get the URI.
+
+                :return: the extracted uri.
+                """
+                return ""
+
+        class Child(Parent):
+            def get_uri(self) -> str:
+                return ""
+
+        assert "the extracted uri." in self._get_description(Child(), "get_uri")

@@ -70,10 +70,12 @@ from airflow.api_fastapi.execution_api.versions.v2026_10_30 import (
 )
 from airflow.api_fastapi.execution_api.versions.v2026_12_01 import RemoveStringTriggerKwargs
 from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
+    AddAssetDescriptionField,
     AddCallbackStateEndpoint,
     AddDagProcessorJobEndpoints,
     AddExecutionTimeoutToTIRunContext,
     AddExternalClearTargetField,
+    AddRegionToXComFilterParams,
     MakeVariableValueNonNullable,
     ResolveCallbackTokenTeam,
     ResolveOmittedXComMapIndexByTaskDefinition,
@@ -90,6 +92,8 @@ bundle = VersionBundle(
         AddCallbackStateEndpoint,
         ResolveOmittedXComMapIndexByTaskDefinition,
         ResolveCallbackTokenTeam,
+        AddRegionToXComFilterParams,
+        AddAssetDescriptionField,
     ),
     Version("2026-12-01", RemoveStringTriggerKwargs),
     Version(

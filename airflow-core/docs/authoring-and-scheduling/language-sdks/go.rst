@@ -289,6 +289,75 @@ Exactly one case runs, and the others are skipped. There is no default: a decide
 than a case fails, naming what it returned and the cases it could have returned. The deciding task's value is
 the id of the task it chose.
 
+Task loops
+~~~~~~~~~~
+
+``group.Loop`` runs a task group again and again, up to ``maxIterations``, until the function given to
+``airflow.Until`` says stop. That function runs after every iteration as the loop's gate task, and
+``actx.Loop()`` gives a task its iteration and the previous iteration's result:
+
+.. code-block:: go
+
+    type Metrics struct {
+        Estimate float64 `json:"estimate"`
+        Error    float64 `json:"error"`
+    }
+
+    func improve(actx airflow.Context) (float64, error) {
+        loop, err := actx.Loop()
+        if err != nil {
+            return 0, err
+        }
+        // UnmarshalPrevious leaves previous as it is in the first iteration.
+        previous := Metrics{Estimate: 1.0}
+        if err := loop.UnmarshalPrevious(&previous); err != nil {
+            return 0, err
+        }
+        return (previous.Estimate + 2.0/previous.Estimate) / 2.0, nil
+    }
+
+    func evaluate(_ airflow.Context, estimate float64) (Metrics, error) {
+        return Metrics{Estimate: estimate, Error: math.Abs(estimate*estimate - 2)}, nil
+    }
+
+    func accurateEnough(_ airflow.Context, result Metrics) (airflow.LoopDecision, error) {
+        return airflow.LoopDecision{
+            Stop:   result.Error < 1e-6,
+            Reason: fmt.Sprintf("error %.2g", result.Error),
+        }, nil
+    }
+
+    func report(actx airflow.Context, history airflow.XComSequence) error {
+        n, err := history.Len()
+        if err != nil {
+            return err
+        }
+        actx.Logger().Info("settled", "iterations", n)
+        return nil
+    }
+
+    refine := dag.TaskGroup("refine")
+    improved := refine.Task(improve)
+    evaluated := refine.Task(evaluate, airflow.Inputs(improved))
+    refinement := refine.Loop(10, airflow.Until(accurateEnough, airflow.Inputs(evaluated)))
+
+    dag.Task(report, airflow.Inputs(evaluated)) // every iteration's Metrics, as an XComSequence
+    refinement.Before(dag.Task(cleanup))        // after the whole loop
+
+The body of a loop ends in exactly one task, its terminal task, whose result is what an iteration answers, and the
+gate runs after it. ``Loop`` closes the group, so add every task of the body, and every edge between them, before
+it. An until function returns ``(airflow.LoopDecision, error)``, or ``(bool, error)`` for a decision with no reason.
+A decision to continue at the last iteration fails the gate without a retry, and an error the function returns
+fails it like any other task.
+
+Without ``airflow.Until``, ``poll.Loop(3)`` runs the group a fixed number of times, with a gate called
+``__loop_gate``. A task outside the loop runs after its last iteration. One that takes a body task's result through
+``airflow.Inputs`` reads every iteration of it, so it declares the parameter as ``airflow.XComSequence`` and reads
+an element with ``At`` or ``UnmarshalAt``. Registration rejects any other parameter type there. To order a task
+after the loop without passing data, call ``Before`` on the ``*airflow.LoopRef`` that ``Loop`` returns: an edge
+that only orders cannot leave a task of the body. Loops do not nest. See :ref:`loops-and-mapped-tasks` for when to
+use a loop.
+
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
 
@@ -477,6 +546,14 @@ Its first parameter is an ``airflow.Context``, which gives it what Airflow provi
 that runs under ``context.WithoutCancel(actx)``. A helper that takes a plain ``context.Context`` gets the
 ``airflow.Context`` back with ``airflow.FromContext``.
 
+When the task runs past its ``execution_timeout``, ``Done()`` fires with ``sdk.TaskTimeout`` as the cause, so
+``errors.Is(context.Cause(actx), sdk.TaskTimeout)`` tells a timeout from Airflow stopping the task. The task then
+has :ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` seconds to clean up and return.
+It fails with the timeout whatever it returns, and retries if it has retries. A value it returns after the timeout
+is not pushed as an XCom. A task that has not returned by then is reported as timed out and its process is stopped.
+As in Python, only the task function counts against the timeout: reading its arguments from upstream XComs,
+pushing its return value and skipping downstream tasks do not.
+
 ``Conf`` is a ``map[string]any`` whose values follow the :ref:`XCom type mapping <go-sdk/types>`. Use a map lookup
 or ``len`` to check for configuration entries, or :ref:`read the conf into a struct <go-sdk/dag-run-conf>` with
 typed fields.
@@ -619,7 +696,8 @@ and ``Clear``.
 * ``Set`` without options keeps the key for ``[state_store] default_retention_days``.
   ``sdk.WithRetention(d)`` keeps it for a positive ``time.Duration``, and ``sdk.NeverExpire`` keeps it forever.
 * ``[workers] state_store_backend`` is not used from Go tasks, so values are always stored in the database. A
-  key a Python task wrote through such a backend reads back as the backend's reference marker.
+  key a Python task's backend offloaded reads back as the backend's reference marker; a value the backend
+  kept in the database reads back as-is.
 
 .. _go-sdk/logging:
 

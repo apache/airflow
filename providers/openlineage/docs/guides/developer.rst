@@ -204,7 +204,7 @@ When the task succeeds, ``extract_on_complete`` is called and if not overwritten
 When the task fails, ``extract_on_failure`` is called and if not overwritten, by default, it delegates to ``extract_on_complete``.
 If you want to provide some additional information available after the task execution, you can
 override ``extract_on_complete`` and ``extract_on_failure`` methods.
-This is useful for extracting data the Operator sets as it's own properties during or after execution.
+This is useful for extracting data the Operator sets as its own properties during or after execution.
 Good example is an SQL operator that sets ``query_ids`` after execution.
 
 The ``get_operator_classnames`` is a classmethod that is used to provide list of Operators that your Extractor can get lineage from.

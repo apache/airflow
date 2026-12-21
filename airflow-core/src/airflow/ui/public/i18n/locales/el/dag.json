@@ -1,4 +1,5 @@
 {
+  "allMapIndexes": "Όλοι οι Δείκτες Χάρτη",
   "allRuns": "Όλες οι Εκτελέσεις",
   "blockingDeps": {
     "dependency": "Εξάρτηση",
@@ -35,6 +36,21 @@
       "wednesday": "Τετ"
     }
   },
+  "callbacks": {
+    "callback_one": "Callback",
+    "callback_other": "Callbacks",
+    "columns": {
+      "alertName": "Ειδοποίηση Προθεσμίας",
+      "callback": "Callback",
+      "deadlineTime": "Χρόνος Προθεσμίας",
+      "missedBy": "Υπέρβαση κατά",
+      "type": "Τύπος"
+    },
+    "types": {
+      "executor": "Σύγχρονο",
+      "triggerer": "Ασύγχρονο"
+    }
+  },
   "code": {
     "bundleUrl": "Σύνδεσμος Πακέτου",
     "noCode": "Δεν βρέθηκε Κώδικας",
@@ -69,6 +85,8 @@
     "upcomingCount_other": "{{count, number}} Επερχόμενες Προθεσμίες"
   },
   "extraLinks": "Επιπλέον Σύνδεσμοι",
+  "failingWatcherTriggers_one": "{{count, number}} ενεργοποίηση παρατηρητή αποτυγχάνει",
+  "failingWatcherTriggers_other": "{{count, number}} ενεργοποιήσεις παρατηρητών αποτυγχάνουν",
   "grid": {
     "buttons": {
       "newerRuns": "Νεότερες εκτελέσεις",
@@ -92,21 +110,80 @@
     "allSources": "Όλες οι Πηγές",
     "critical": "ΚΡΙΣΙΜΟ",
     "debug": "DEBUG",
+    "durable": {
+      "detail": {
+        "already_succeeded": "Η διεργασία είχε ήδη ολοκληρωθεί, επομένως δεν χρειάστηκε νέα εκτέλεση.",
+        "reconnected": "Αποφεύχθηκε η εκτέλεση δεύτερου αντιγράφου μιας διεργασίας διάρκειας ~{{duration}}.",
+        "reconnectedFailed": "Αναμενόταν η υπάρχουσα διεργασία αντί να ξεκινήσει δεύτερο αντίγραφο, αλλά αυτή απέτυχε.",
+        "reconnectedNoDuration": "Χρησιμοποιήθηκε η υπάρχουσα διεργασία αντί να ξεκινήσει δεύτερο αντίγραφο.",
+        "reconnectedRunning": "Αναμονή για την εκτελούμενη διεργασία αντί να ξεκινήσει ξανά.",
+        "resumed": "Επανεκτελέστηκαν μόνο τα αποτυχημένα τμήματα της διεργασίας αντί να ξεκινήσει από την αρχή.",
+        "resumedFailed": "Επανεκτελέστηκαν μόνο τα αποτυχημένα τμήματα της διεργασίας, αλλά απέτυχε ξανά.",
+        "resumedRunning": "Επανεκτελούνται μόνο τα αποτυχημένα τμήματα της διεργασίας αντί να ξεκινήσει από την αρχή."
+      },
+      "job": {
+        "id": "ID Διεργασίας: {{id}}",
+        "runTime": "Χρόνος εκτέλεσης: {{duration}}",
+        "submittedAt": "Υποβλήθηκε:"
+      },
+      "title": {
+        "already_succeeded": "Χρησιμοποιήθηκε το αποτέλεσμα ήδη ολοκληρωμένης διεργασίας",
+        "reconnected": "Επανασύνδεση με υπάρχουσα διεργασία",
+        "resumed": "Συνέχιση αποτυχημένης διεργασίας"
+      }
+    },
     "error": "ΣΦΑΛΜΑ",
     "info": "INFO",
     "noTryNumber": "Χωρίς αριθμό προσπάθειας",
     "search": {
       "matchCount": "{{current, number}} από {{total, number}}",
+      "nextMatch": "Επόμενη αντιστοιχία",
       "noMatches": "Δεν βρέθηκαν αντιστοιχίες",
-      "placeholder": "Αναζήτηση στις καταγραφές..."
+      "placeholder": "Αναζήτηση στις καταγραφές...",
+      "previousMatch": "Προηγούμενη αντιστοιχία"
     },
     "settings": "Ρυθμίσεις Καταγραφής",
+    "trigger": {
+      "forbidden": "Δεν έχετε δικαίωμα ανάγνωσης των καταγραφών αυτής της ενεργοποίησης. Για την ανάγνωσή τους απαιτείται πρόσβαση στις καταγραφές της εργασίας, του callback ή του Dag για το οποίο εκτελείται.",
+      "openOwnerLog": "Άνοιγμα πλήρους καταγραφής"
+    },
     "tryNotStarted": "Αυτή η προσπάθεια δεν έχει ξεκινήσει ακόμη.",
     "viewFailedTry": "Προβολή καταγραφών για την αποτυχημένη προσπάθεια {{tryNumber}}",
     "viewInExternal": "Προβολή καταγραφών στο {{name}} (προσπάθεια {{attempt}})",
     "viewPreviousTry": "Προβολή καταγραφών για την προηγούμενη προσπάθεια {{tryNumber}}",
     "waitingToRetry": "Η προσπάθεια {{tryNumber}} αναμένει να επαναληφθεί.",
     "warning": "ΠΡΟΕΙΔΟΠΟΙΗΣΗ"
+  },
+  "loop": {
+    "history": {
+      "capLabel": "Όριο: {{max}}",
+      "iterationsAxis": "Επαναλήψεις",
+      "stats": {
+        "capHits": "Έφτασαν το όριο",
+        "medianIterations": "Διάμεσος επαναλήψεων"
+      },
+      "title": "Επαναλήψεις ανά εκτέλεση"
+    },
+    "iterationLabel": "Επανάληψη {{index}}",
+    "iterations": "Επαναλήψεις",
+    "outcome": "Αποτέλεσμα",
+    "reason": {
+      "cap_reached": "Συμπληρώθηκε το όριο επαναλήψεων ({{max}})",
+      "failed": "Αποτυχία κατά την επανάληψη {{index}}",
+      "iteration_failed": "Η επανάληψη {{index}} απέτυχε στο {{taskId}}",
+      "ran_to_cap": "Εκτελέστηκαν και οι {{max}} επιτρεπόμενες επαναλήψεις",
+      "removed": "Αφαιρέθηκε",
+      "running": "Εκτελείται",
+      "skipped": "Παραλείφθηκε",
+      "stopped_early": "Διακόπηκε πρόωρα στην επανάληψη {{index}}"
+    },
+    "rules": {
+      "behaviour": "Συμπεριφορά",
+      "boundedFor": "Εκτελεί σταθερό αριθμό επαναλήψεων",
+      "exitCriteria": "Κριτήρια εξόδου",
+      "maxIterations": "Μέγιστες επαναλήψεις",
+      "whileUntil": "Επαναλαμβάνεται μέχρι {{criteria}}"
+    }
   },
   "notFound": {
     "back": "Επιστροφή",
@@ -212,6 +289,7 @@
     "auditLog": "Καταγραφή Ελέγχου",
     "backfills": "Backfills",
     "calendar": "Ημερολόγιο",
+    "callbacks": "Callbacks",
     "code": "Κώδικας",
     "details": "Λεπτομέρειες",
     "logs": "Καταγραφές",
@@ -285,6 +363,11 @@
       "provenance": "Προέλευση",
       "unknown": "Άγνωστο"
     },
+    "limitReached": {
+      "description": "Υπάρχουν περισσότερες αλλαγές από όσες επιτρέπει το όριο «Μέγιστες αλλαγές». Αυξήστε το όριο για να δείτε τις υπόλοιπες.",
+      "descriptionDefault": "Υπάρχουν περισσότερες αλλαγές από όσες επιτρέπει το προεπιλεγμένο όριο. Αυξήστε την τιμή «Μέγιστες αλλαγές» για να δείτε τις υπόλοιπες.",
+      "title": "Εμφανίζονται μόνο οι πρώτες {{limit, number}} αλλαγές"
+    },
     "maxChanges": "Μέγιστες αλλαγές",
     "maxChangesDefault": "Προεπιλογή",
     "noChanges": "Αυτές οι εκδόσεις έχουν την ίδια κατάσταση.",
@@ -293,11 +376,18 @@
       "changed": "Άλλαξε",
       "removed": "Αφαιρέθηκε"
     },
+    "pathOccurrences_one": "{{count, number}} αλλαγή έχει αυτήν τη διαδρομή",
+    "pathOccurrences_other": "{{count, number}} αλλαγές έχουν αυτήν τη διαδρομή",
+    "pathOccurrencesAtLeast_one": "Τουλάχιστον {{count, number}} αλλαγή έχει αυτήν τη διαδρομή",
+    "pathOccurrencesAtLeast_other": "Τουλάχιστον {{count, number}} αλλαγές έχουν αυτήν τη διαδρομή",
     "record_one": "Εγγραφή",
     "record_other": "Εγγραφές",
+    "schemaChange": "Σειριοποιημένο schema {{baseSchema}} → {{targetSchema}}",
     "selectPrompt": "Επιλέξτε δύο εκδόσεις για να δείτε τι άλλαξε μεταξύ τους.",
     "summary_one": "{{count, number}} αλλαγή",
     "summary_other": "{{count, number}} αλλαγές",
+    "summaryAtLeast_one": "Τουλάχιστον {{count, number}} αλλαγή",
+    "summaryAtLeast_other": "Τουλάχιστον {{count, number}} αλλαγές",
     "target": "Σύγκριση με",
     "unavailable": {
       "description": "Δεν ήταν δυνατή η σύγκριση αυτών των εκδόσεων. Αιτία:",

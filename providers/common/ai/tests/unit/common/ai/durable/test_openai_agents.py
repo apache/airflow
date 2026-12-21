@@ -1480,6 +1480,7 @@ class _Reviewer:
         self.comms = mock_supervisor_comms
         self.decide: Any = lambda request: _answer("Approve")
         self.keys: list[str] = []
+        self.timeouts: list[datetime.timedelta | None] = []
 
     @property
     def requests(self) -> list[CreateHITLDetailPayload]:
@@ -1492,6 +1493,7 @@ class _Reviewer:
             parked = deserialize(msg.next_kwargs)
             assert isinstance(parked, dict)
             self.keys.append(parked["key"])
+            self.timeouts.append(msg.timeout)
             resumed = self.create_runtime_ti(task=op, ti_id=ti.id)
             resumed._ti_context_from_server.next_method = msg.next_method
             resumed._ti_context_from_server.next_kwargs = serialize(
@@ -1587,6 +1589,74 @@ class TestToolApproval:
         assert calls == []
         assert reviewer.returned() == [f"answer: {told_to_model}"]
         assert model.calls == 2
+
+    @pytest.mark.parametrize(("on_timeout", "defaults"), [("fail", None), ("deny", ["Reject"])])
+    def test_a_request_waits_for_the_assigned_users_until_the_timeout(self, reviewer, on_timeout, defaults):
+        finance = {"id": "7", "name": "finance"}
+        agent = Agent(name="analyst", model=_ScriptedModel(), tools=[_lookup_tool([])])
+
+        state, _ = reviewer.run(
+            _agent_task(
+                MemoryStorage(),
+                agent,
+                [],
+                tool_approval_timeout=datetime.timedelta(hours=4),
+                on_tool_approval_timeout=on_timeout,
+                tool_approval_assigned_users=finance,
+            )
+        )
+
+        assert state == TaskInstanceState.SUCCESS
+        [request] = reviewer.requests
+        assert request.defaults == defaults
+        assert [user.model_dump() for user in request.assigned_users] == [finance]
+        assert reviewer.timeouts == [datetime.timedelta(hours=4)]
+
+    def test_a_request_nobody_answers_in_time_denies_the_call(self, reviewer, caplog):
+        calls: list[str] = []
+        reviewer.decide = lambda request: {**_answer("Reject"), "responded_by_user": None, "timedout": True}
+        agent = Agent(name="analyst", model=_ScriptedModel(), tools=[_lookup_tool(calls)])
+
+        caplog.set_level(logging.INFO)
+        state, _ = reviewer.run(
+            _agent_task(
+                MemoryStorage(),
+                agent,
+                [],
+                tool_approval_timeout=datetime.timedelta(hours=4),
+                on_tool_approval_timeout="deny",
+            )
+        )
+
+        assert state == TaskInstanceState.SUCCESS
+        assert (
+            "Durable: lookup denied: nobody answered within tool_approval_timeout=4:00:00" in caplog.messages
+        )
+        assert calls == []
+        assert reviewer.returned() == [
+            "answer: No reviewer answered within the approval timeout, so this call was not run."
+        ]
+
+    @pytest.mark.parametrize(
+        ("options", "error", "message"),
+        [
+            ({"on_tool_approval_timeout": "deny"}, ValueError, "needs a tool_approval_timeout"),
+            (
+                {"tool_approval_assigned_users": ["finance"]},
+                TypeError,
+                "tool_approval_assigned_users entries must be",
+            ),
+        ],
+        ids=["deny-without-timeout", "malformed-users"],
+    )
+    def test_invalid_approval_options_fail_before_the_model_is_called(self, options, error, message):
+        model = _ScriptedModel()
+        agent = Agent(name="analyst", model=model, tools=[_lookup_tool([])])
+
+        with pytest.raises(error, match=message):
+            run_durably_sync(agent, "go", run_config=NO_TRACING, **options)
+
+        assert model.calls == 0
 
     def test_a_later_approval_replays_the_calls_before_it(self, reviewer):
         storage, calls, journals, model = MemoryStorage(), [], [], _ScriptedModel(lookups=2)

@@ -25,6 +25,7 @@ from uuid import UUID
 
 import httpx2
 import pytest
+from cadwyn import route_generation
 from fastapi import APIRouter, Depends, FastAPI, Request, status
 from fastapi.params import Security as SecurityParam
 from fastapi.routing import APIRoute
@@ -38,6 +39,7 @@ from airflow.api_fastapi.app import create_app
 from airflow.api_fastapi.execution_api.app import (
     InProcessExecutionAPI,
     _extract_w3c_trace_context,
+    _get_newest_version_only,
     _inject_trace_context_dep,
     _is_trace_context_dep,
     create_jwt_generator,
@@ -45,6 +47,7 @@ from airflow.api_fastapi.execution_api.app import (
 )
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance
 from airflow.api_fastapi.execution_api.datamodels.token import TIClaims, TIToken
+from airflow.api_fastapi.execution_api.routes import execution_api_router
 from airflow.api_fastapi.execution_api.security import require_auth
 from airflow.api_fastapi.execution_api.versions import bundle
 from airflow.models.xcom import XComModel
@@ -69,6 +72,63 @@ def test_create_app_initializes_dag_bag(mock_create_dag_bag, supply_dag_bag):
     else:
         assert app.state.dag_bag is mock_create_dag_bag.return_value
         mock_create_dag_bag.assert_called_once_with()
+
+
+NEWEST_VERSION = bundle.versions[0].value
+ALL_VERSIONS = [version.value for version in bundle.versions]
+
+
+@pytest.mark.parametrize(
+    ("only_version", "served"),
+    [
+        pytest.param(None, ALL_VERSIONS, id="not-requested"),
+        pytest.param(NEWEST_VERSION, [NEWEST_VERSION], id="newest"),
+        pytest.param(ALL_VERSIONS[-1], ALL_VERSIONS, id="older"),
+    ],
+)
+def test_only_version_serves_just_the_newest_version(only_version, served):
+    app = create_task_execution_api_app(dag_bag=mock.sentinel.dag_bag, only_version=only_version)
+
+    assert [version.value for version in app.versions.versions] == served
+
+
+def test_newest_version_only_app_handles_requests():
+    # Routes that exist only in older versions are left out; a single version could not place them.
+    app = create_task_execution_api_app(dag_bag=mock.sentinel.dag_bag, only_version=NEWEST_VERSION)
+
+    with TestClient(app) as client:
+        assert client.get("/health", headers={"Airflow-API-Version": NEWEST_VERSION}).status_code == 200
+        assert client.get("/health", headers={"Airflow-API-Version": ALL_VERSIONS[-1]}).status_code == 404
+
+
+@pytest.mark.parametrize("missing", ["_DELETED_ROUTE_TAG", "copy_router"])
+def test_only_version_serves_every_version_without_cadwyn_helpers(monkeypatch, missing):
+    monkeypatch.delattr(route_generation, missing)
+
+    app = create_task_execution_api_app(dag_bag=mock.sentinel.dag_bag, only_version=NEWEST_VERSION)
+
+    assert [version.value for version in app.versions.versions] == ALL_VERSIONS
+
+
+def test_only_version_serves_every_version_when_head_has_changes(monkeypatch):
+    monkeypatch.setattr(bundle.head_version, "changes", (mock.sentinel.change,))
+
+    app = create_task_execution_api_app(dag_bag=mock.sentinel.dag_bag, only_version=NEWEST_VERSION)
+
+    assert [version.value for version in app.versions.versions] == ALL_VERSIONS
+
+
+def test_newest_version_only_apps_share_one_version_bundle():
+    first = _get_newest_version_only(execution_api_router, bundle, NEWEST_VERSION)
+    second = _get_newest_version_only(execution_api_router, bundle, NEWEST_VERSION)
+
+    assert first is not None
+    assert second is not None
+    # Cadwyn keeps the models it generates for each bundle for good, so a bundle per app would pile them up.
+    assert first[0] is second[0]
+    # Each app adds its own dependencies to its router's routes.
+    assert first[1] is not second[1]
+    assert first[1].routes is not second[1].routes
 
 
 @pytest.mark.parametrize("in_process_first", [False, True])

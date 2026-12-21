@@ -128,9 +128,35 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture(autouse=True)
-def _clear_in_process_api_cache():
-    """Clear the cached InProcessExecutionAPI after each test to prevent state leakage."""
+def _release_cadwyn_route_caches():
+    """
+    Let the Execution API apps that a test built be garbage collected.
+
+    Cadwyn 9.0.0 to 9.2.0 keep every route that has migrated a request body, and through it its app,
+    in two module-level caches for the rest of the process; reported at
+    https://github.com/zmievsa/cadwyn/issues/706. Remove once the minimum Cadwyn version has the fix;
+    tracked at https://github.com/apache/airflow/issues/78884
+    """
+    yield
+    cadwyn_enums = sys.modules.get("cadwyn_core.structure.versions._enums")
+    for name in ("_CAN_BODY_HAVE_LAZY_ITERATORS", "_CAN_LAZY_ITEMS_BE_PLAIN_ENUM_COPIES"):
+        if isinstance(cache := getattr(cadwyn_enums, name, None), dict):
+            cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_in_process_api():
+    """
+    Remove what a test added to the cached InProcessExecutionAPI, and keep the API itself.
+
+    Building a new one per test costs seconds, and about 50 MiB that the process never gives back.
+    """
     yield
     supervisor_module = sys.modules.get("airflow.sdk.execution_time.supervisor")
-    if supervisor_module is not None:
-        supervisor_module.in_process_api_server.cache_clear()
+    if supervisor_module is None:
+        return
+    in_process_api_server = supervisor_module.in_process_api_server
+    if in_process_api_server.cache_info().currsize:
+        from airflow.api_fastapi.common.dagbag import dag_bag_from_app
+
+        in_process_api_server().app.dependency_overrides.pop(dag_bag_from_app, None)
