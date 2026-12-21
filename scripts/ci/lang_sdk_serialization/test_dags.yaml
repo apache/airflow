@@ -50,8 +50,9 @@
 #   list a task of the loop in its `upstream`; it then runs after the loop's gate.
 # - setup_teardown: a task's `role` is `setup` or `teardown`, which an SDK spells with its `setup` and
 #   `teardown` beside `task` (ADR-0023). A teardown's `spec` may set `on_failure_fail_dagrun`. The
-#   teardown's setups are the setups in its `upstream`, which draw the edge that pairs them. `role`
-#   cannot be combined with `branch` or `trigger_dag_run`, and both builders fail on it.
+#   teardown's setups are the setups in its `upstream`, which draw the edge that pairs them. A task
+#   with `trigger_dag_run` can take a `role`, as Python's as_setup and as_teardown allow. `role`
+#   cannot be combined with `branch`, and both builders fail on it.
 dags:
   # No schedule and no options: NullTimetable plus the fields Python always emits.
   - dag_id: conformance_minimal
@@ -563,3 +564,24 @@ dags:
     order_edges:
       - [outer.inner, outer.finish]
       - [outer, report]
+
+  # A setup and a teardown that trigger other Dags, as TriggerDagRunOperator(...).as_setup() and
+  # .as_teardown() make them. A task that triggers a Dag takes no inputs, so order edges pair them.
+  - dag_id: conformance_setup_teardown_trigger_dag_run
+    requires: [setup_teardown, trigger_dag_run]
+    tasks:
+      - task_id: start_upstream
+        role: setup
+        trigger_dag_run:
+          trigger_dag_id: conformance_minimal
+      - task_id: work
+      - task_id: stop_upstream
+        role: teardown
+        trigger_dag_run:
+          trigger_dag_id: conformance_once
+        spec:
+          on_failure_fail_dagrun: true
+    order_edges:
+      - [start_upstream, work]
+      - [work, stop_upstream]
+      - [start_upstream, stop_upstream]

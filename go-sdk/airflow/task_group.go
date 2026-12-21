@@ -529,8 +529,9 @@ func (e *groupExpansion) tasksAt(end nodeEndpoint, first bool) []*TaskRef {
 // A group has no first task when it holds no task, or when each of its tasks has an upstream task
 // inside it, which only a cycle inside the group allows. A group has no last task when it holds no
 // task, when each of its tasks has a downstream task inside it, which only a cycle allows, or when
-// its only tasks are a setup and its teardown, since the teardown is never a last task and the
-// setup has the teardown downstream. Registration rejects such a cycle anyway. seen holds the groups already
+// [groupExpansion.leaves] finds none behind its teardowns: a teardown is never a last task, and
+// the edge from a setup to its own teardown is not followed, so a group of only setups and
+// teardowns has none. Registration rejects such a cycle anyway. seen holds the groups already
 // stepped over, so that a loop of group edges between such groups ends.
 func (e *groupExpansion) tasksBeyond(
 	group *TaskGroupRef, first bool, seen map[*TaskGroupRef]bool, found *[]*TaskRef,
@@ -568,8 +569,9 @@ func (e *groupExpansion) tasksBeyond(
 }
 
 // ends returns the first tasks of group when first is true, and its last tasks otherwise, as the
-// Dag stands: the tasks in the group that no edge reaches from another task in it, or that no edge
-// leaves for another task in it.
+// Dag stands. The first tasks are those in the group that no edge reaches from another task in it,
+// setups included, as Python's TaskGroup.get_roots finds them. The last tasks are what
+// [groupExpansion.leaves] returns.
 func (e *groupExpansion) ends(group *TaskGroupRef, first bool) []*TaskRef {
 	if !first {
 		return e.leaves(group)
@@ -578,11 +580,7 @@ func (e *groupExpansion) ends(group *TaskGroupRef, first bool) []*TaskRef {
 	isInside := func(task *TaskRef) bool { return inside[task] }
 	var found []*TaskRef
 	for _, task := range members {
-		neighbours := task.downstreams
-		if first {
-			neighbours = task.upstreams
-		}
-		if !slices.ContainsFunc(neighbours, isInside) {
+		if !slices.ContainsFunc(task.upstreams, isInside) {
 			found = append(found, task)
 		}
 	}

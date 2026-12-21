@@ -150,6 +150,7 @@ func TestRegisterRejectsATaskDownstreamOfASetupWithAnotherTriggerRule(t *testing
 			msg := panicMessage(t, func() { Bundle().Register(dag) })
 			if name == "group edge" {
 				assert.Contains(t, msg, `task "runQuery" is downstream of setup "job.createCluster"`)
+				assert.False(t, dag.registered)
 				return
 			}
 			assert.Equal(t, want, msg)
@@ -257,4 +258,55 @@ func TestGroupLeavesSkipTeardownsOfNestedGroups(t *testing.T) {
 	Bundle().Register(dag)
 
 	assert.Equal(t, []string{"outer.inner.runQuery"}, taskIDs(reported.upstreams))
+}
+
+func TestGroupLeavesSkipAnUpstreamOutsideTheGroup(t *testing.T) {
+	dag := Dag("etl")
+	inspected := dag.Task(inspectCluster)
+	job := dag.TaskGroup("job")
+	created := job.Setup(createCluster)
+	queried := job.Task(runQuery, Inputs(created))
+	job.Teardown(deleteCluster, Inputs(created)).After(queried, inspected)
+	reported := dag.Task(finish)
+	job.Before(reported)
+	Bundle().Register(dag)
+
+	// The teardown stands for its upstream tasks in the group only, as in Python's get_leaves.
+	assert.Equal(t, []string{"job.runQuery"}, taskIDs(reported.upstreams))
+}
+
+func TestGroupLeavesVisitATeardownReachedTwiceOnce(t *testing.T) {
+	dag := Dag("etl")
+	job := dag.TaskGroup("job")
+	created := job.Setup(createCluster)
+	queried := job.Task(runQuery, Inputs(created))
+	first := job.Teardown(deleteCluster, Inputs(created), TaskSpec{TaskID: "first"})
+	left := job.Teardown(deleteCluster, Inputs(created), TaskSpec{TaskID: "left"})
+	right := job.Teardown(deleteCluster, Inputs(created), TaskSpec{TaskID: "right"})
+	last := job.Teardown(deleteCluster, Inputs(created), TaskSpec{TaskID: "last"})
+	first.After(queried)
+	left.After(first)
+	right.After(first)
+	last.After(left, right)
+	reported := dag.Task(finish)
+	job.Before(reported)
+	Bundle().Register(dag)
+
+	assert.Equal(t, []string{"job.runQuery"}, taskIDs(reported.upstreams))
+}
+
+func TestAnEdgeOutOfANestedGroupWithNoLastTaskStepsOverItsParent(t *testing.T) {
+	dag := Dag("etl")
+	inspected := dag.Task(inspectCluster)
+	outer := dag.TaskGroup("outer")
+	inner := outer.TaskGroup("inner")
+	created := inner.Setup(createCluster)
+	inner.Teardown(deleteCluster, Inputs(created))
+	inspected.Before(outer)
+	reported := dag.Task(finish)
+	inner.Before(reported)
+	Bundle().Register(dag)
+
+	// Neither group has a last task, so the edge leaves from what runs before the outer group.
+	assert.Equal(t, []string{"inspectCluster"}, taskIDs(reported.upstreams))
 }

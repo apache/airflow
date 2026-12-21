@@ -191,15 +191,24 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 		}
 		if task.Role != "" {
 			require.Nil(t, task.Branch, "%s: role cannot be combined with branch", label)
-			require.Zero(
-				t, task.TriggerDagRun.Kind, "%s: role cannot be combined with trigger_dag_run", label,
-			)
+		}
+		add := func(fn any, opts ...airflow.TaskOption) *airflow.TaskRef {
+			switch task.Role {
+			case "":
+				return adder.Task(fn, opts...)
+			case "setup":
+				return adder.Setup(fn, opts...)
+			case "teardown":
+				return adder.Teardown(fn, opts...)
+			}
+			require.Failf(t, "unknown role", "%s: %q is not setup or teardown", label, task.Role)
+			return nil
 		}
 		switch {
 		case task.TriggerDagRun.Kind != 0:
 			// A task that triggers a Dag takes no Inputs.
 			trigger := conformanceTriggerDagRun(t, task.TriggerDagRun, label)
-			tasks[fullID] = adder.Task(airflow.TriggerDagRun(trigger), taskSpec)
+			tasks[fullID] = add(airflow.TriggerDagRun(trigger), taskSpec)
 		case task.Branch != nil && len(task.Branch.Cases) > 0:
 			fn := conformanceTaskFunction(len(inputs), reflect.TypeFor[*airflow.TaskRef]())
 			deciders = append(deciders, conformanceDecider{
@@ -211,17 +220,7 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 				ifRef: adder.If(fn, opts...), branch: *task.Branch,
 			})
 		default:
-			fn := conformanceTaskFunction(len(inputs), reflect.TypeFor[any]())
-			switch task.Role {
-			case "":
-				tasks[fullID] = adder.Task(fn, opts...)
-			case "setup":
-				tasks[fullID] = adder.Setup(fn, opts...)
-			case "teardown":
-				tasks[fullID] = adder.Teardown(fn, opts...)
-			default:
-				require.Failf(t, "unknown role", "%s: %q is not setup or teardown", label, task.Role)
-			}
+			tasks[fullID] = add(conformanceTaskFunction(len(inputs), reflect.TypeFor[any]()), opts...)
 		}
 	}
 
