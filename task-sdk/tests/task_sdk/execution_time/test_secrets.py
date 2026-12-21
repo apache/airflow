@@ -50,6 +50,7 @@ from airflow.sdk.execution_time.secrets import (
     DEFAULT_SECRETS_SEARCH_PATH_WORKERS,
 )
 from airflow.sdk.execution_time.secrets.execution_api import ExecutionAPISecretsBackend
+from airflow.secrets.metastore import MetastoreBackend
 
 
 class TestExecutionAPISecretsBackend:
@@ -208,6 +209,32 @@ class _AnsweringBackend(BaseSecretsBackend):
         return self._answer()
 
 
+class _AnsweringMetastore(MetastoreBackend):
+    """Answer like the metadata database backend, with ``result`` in place of a query."""
+
+    def __init__(self, result: object) -> None:
+        self.result = result
+        self.calls = 0
+
+    def _answer(self):
+        self.calls += 1
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+    def get_connection(self, conn_id: str, team_name: str | None = None, **kwargs):
+        return self._answer()
+
+    def get_variable(self, key: str, team_name: str | None = None, **kwargs):
+        return self._answer()
+
+    async def aget_connection(self, conn_id: str, team_name: str | None = None, **kwargs):
+        return self._answer()
+
+    async def aget_variable(self, key: str, team_name: str | None = None, **kwargs):
+        return self._answer()
+
+
 class TestDispatcherBackendErrors:
     """An Execution API failure is not an answer about whether the secret exists."""
 
@@ -224,7 +251,9 @@ class TestDispatcherBackendErrors:
         return _get_variable("target", deserialize_json=False)
 
     @staticmethod
-    def use_backends(monkeypatch: pytest.MonkeyPatch, *backends: BaseSecretsBackend) -> None:
+    def use_backends(
+        monkeypatch: pytest.MonkeyPatch, *backends: BaseSecretsBackend | MetastoreBackend
+    ) -> None:
         monkeypatch.setattr(
             "airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded", lambda: list(backends)
         )
@@ -313,7 +342,7 @@ class TestDispatcherBackendErrors:
             Connection(conn_id="target", conn_type="http", host="fallback") if kind == "connection" else "v"
         )
         later = _AnsweringBackend(value if found_later else None)
-        self.use_backends(monkeypatch, _AnsweringBackend(error), later)
+        self.use_backends(monkeypatch, _AnsweringMetastore(error), later)
 
         if found_later:
             assert await self.lookup(kind, is_async) == value
@@ -325,12 +354,29 @@ class TestDispatcherBackendErrors:
 
     @pytest.mark.parametrize("kind", ["connection", "variable"])
     @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            pytest.param(RuntimeError("vault unavailable"), id="runtime-error"),
+            pytest.param(
+                AirflowRuntimeError(ErrorResponse(error=ErrorType.API_SERVER_ERROR, detail={})),
+                id="api-error-from-another-backend",
+            ),
+            pytest.param(
+                OperationalError("SELECT", {}, RuntimeError("database unavailable")),
+                id="database-error-from-another-backend",
+            ),
+            pytest.param(
+                SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout-from-another-backend"
+            ),
+        ],
+    )
     @pytest.mark.asyncio
     async def test_other_backend_errors_still_report_missing(
-        self, monkeypatch: pytest.MonkeyPatch, kind: str, is_async: bool
+        self, monkeypatch: pytest.MonkeyPatch, kind: str, is_async: bool, failure: Exception
     ) -> None:
         later = _AnsweringBackend(None)
-        self.use_backends(monkeypatch, _AnsweringBackend(RuntimeError("vault unavailable")), later)
+        self.use_backends(monkeypatch, _AnsweringBackend(failure), later)
 
         if kind == "connection":
             with pytest.raises(AirflowNotFoundException):

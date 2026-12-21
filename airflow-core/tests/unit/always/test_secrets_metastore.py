@@ -27,9 +27,11 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as SQ
 from sqlalchemy.orm.exc import StaleDataError
 
 from airflow import settings
+from airflow.exceptions import AirflowNotFoundException
 from airflow.models.connection import Connection
 from airflow.models.variable import Variable
 from airflow.sdk.exceptions import AirflowSecretsBackendAccessDenied
+from airflow.secrets import BaseSecretsBackend
 from airflow.secrets.cache import SecretCache
 from airflow.secrets.environment_variables import EnvironmentVariablesBackend
 from airflow.secrets.metastore import MetastoreBackend
@@ -220,6 +222,45 @@ class TestMetastoreBackendErrors:
             failed.get_variable.return_value = "recovered"
             assert Variable.get_variable_from_secrets(key="target") == "recovered"
         later.get_variable.assert_called_once_with(key="target", team_name=None)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            OperationalError("SELECT", {}, RuntimeError("database unavailable")),
+            StaleDataError("stale secret"),
+            pytest.param(SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout"),
+        ],
+    )
+    @mock.patch.dict("sys.modules", {"airflow.sdk.execution_time.task_runner": None})
+    @mock.patch("airflow.configuration.ensure_secrets_loaded", autospec=True)
+    def test_connection_database_error_from_another_backend_is_a_miss(
+        self, load: mock.Mock, error: SQLAlchemyError
+    ) -> None:
+        custom = mock.create_autospec(BaseSecretsBackend, instance=True)
+        custom.get_connection.side_effect = error
+        load.return_value = [custom]
+
+        with pytest.raises(AirflowNotFoundException, match="isn't defined"):
+            Connection.get_connection_from_secrets(conn_id="target")
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            OperationalError("SELECT", {}, RuntimeError("database unavailable")),
+            StaleDataError("stale secret"),
+            pytest.param(SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout"),
+        ],
+    )
+    @mock.patch("airflow.models.variable.ensure_secrets_loaded", autospec=True)
+    def test_variable_database_error_from_another_backend_is_a_miss(
+        self, load: mock.Mock, error: SQLAlchemyError
+    ) -> None:
+        custom = mock.create_autospec(BaseSecretsBackend, instance=True)
+        custom.get_variable.side_effect = error
+        load.return_value = [custom]
+
+        assert Variable.get_variable_from_secrets(key="target") is None
+        assert SecretCache.get_variable(key="target") is None
 
     @pytest.mark.parametrize("kind", ["connection", "variable"])
     @mock.patch.dict("sys.modules", {"airflow.sdk.execution_time.task_runner": None})

@@ -107,6 +107,7 @@ if TYPE_CHECKING:
 
     from airflow.sdk._shared.state import TaskScope
     from airflow.sdk.bases.operator import BaseOperator
+    from airflow.sdk.bases.secrets_backend import BaseSecretsBackend
     from airflow.sdk.definitions.connection import Connection
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.dag import DAG
@@ -275,17 +276,30 @@ def set_current_team_name(team_name: str | None) -> None:
         os.environ.pop(_CURRENT_TEAM_NAME_ENV_VAR, None)
 
 
-def _is_backend_failure(error: Exception) -> bool:
-    """Return True when a backend failed to answer rather than reporting a missing secret."""
-    if isinstance(error, AirflowRuntimeError):
-        return True
+# airflow-core's metadata database backend, matched by its path because the SDK cannot import core.
+_METASTORE_BACKEND = "airflow.secrets.metastore.MetastoreBackend"
+
+
+def _is_backend_failure(secrets_backend: BaseSecretsBackend, error: Exception) -> bool:
+    """
+    Return True when the Execution API or the metadata database failed to answer a lookup.
+
+    That says nothing about whether the secret exists. Errors from any other backend are handled as a
+    missing secret.
+    """
+    from airflow.sdk.execution_time.secrets.execution_api import ExecutionAPISecretsBackend
+
+    if isinstance(secrets_backend, ExecutionAPISecretsBackend):
+        return isinstance(error, AirflowRuntimeError)
     if "sqlalchemy" not in sys.modules:
         return False
     try:
         from sqlalchemy.exc import SQLAlchemyError
     except ImportError:
         return False
-    return isinstance(error, SQLAlchemyError)
+    return isinstance(error, SQLAlchemyError) and any(
+        f"{cls.__module__}.{cls.__qualname__}" == _METASTORE_BACKEND for cls in type(secrets_backend).__mro__
+    )
 
 
 def _get_connection(conn_id: str) -> Connection:
@@ -326,7 +340,7 @@ def _get_connection(conn_id: str) -> Connection:
             # Authoritative deny — must NOT fall through to a less-restrictive backend.
             raise
         except Exception as error:
-            if _is_backend_failure(error):
+            if _is_backend_failure(secrets_backend, error):
                 # The Execution API or metastore failed to answer, which says nothing about whether
                 # the secret exists.
                 backend_error = error
@@ -402,7 +416,7 @@ async def _async_get_connection(conn_id: str) -> Connection:
             # Authoritative deny — must NOT fall through to a less-restrictive backend.
             raise
         except Exception as error:
-            if _is_backend_failure(error):
+            if _is_backend_failure(secrets_backend, error):
                 # The Execution API or metastore failed to answer, which says nothing about whether
                 # the secret exists.
                 backend_error = error
@@ -483,7 +497,7 @@ def _get_variable(key: str, deserialize_json: bool) -> Any:
             # Authoritative deny — must NOT fall through to a less-restrictive backend.
             raise
         except Exception as error:
-            if _is_backend_failure(error):
+            if _is_backend_failure(secrets_backend, error):
                 # The Execution API or metastore failed to answer, which says nothing about whether
                 # the secret exists.
                 backend_error = error
@@ -539,7 +553,7 @@ async def _async_get_variable(key: str, deserialize_json: bool) -> Any:
             # Authoritative deny — must NOT fall through to a less-restrictive backend.
             raise
         except Exception as error:
-            if _is_backend_failure(error):
+            if _is_backend_failure(secrets_backend, error):
                 # The Execution API or metastore failed to answer, which says nothing about whether
                 # the secret exists.
                 backend_error = error

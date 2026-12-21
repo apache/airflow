@@ -537,7 +537,7 @@ class Variable(Base, LoggingMixin):
                 # Authoritative deny — must NOT fall through to a less-restrictive backend.
                 raise
             except Exception as error:
-                if isinstance(error, SQLAlchemyError):
+                if isinstance(error, SQLAlchemyError) and isinstance(secrets_backend, MetastoreBackend):
                     database_error = error
                 log.exception(
                     "Unable to retrieve variable from secrets backend (%s). "

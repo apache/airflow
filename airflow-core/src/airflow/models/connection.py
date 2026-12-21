@@ -562,6 +562,7 @@ class Connection(Base, FernetFieldsMixin, LoggingMixin):
                 raise
 
         from airflow.configuration import conf, ensure_secrets_loaded
+        from airflow.secrets.metastore import MetastoreBackend
 
         if team_name and not conf.getboolean("core", "multi_team"):
             raise ValueError(
@@ -589,7 +590,7 @@ class Connection(Base, FernetFieldsMixin, LoggingMixin):
                 # Authoritative deny — must NOT fall through to a less-restrictive backend.
                 raise
             except Exception as error:
-                if isinstance(error, SQLAlchemyError):
+                if isinstance(error, SQLAlchemyError) and isinstance(secrets_backend, MetastoreBackend):
                     database_error = error
                 log.debug(
                     "Unable to retrieve connection from secrets backend (%s). "
