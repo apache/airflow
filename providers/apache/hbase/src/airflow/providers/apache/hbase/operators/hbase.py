@@ -186,7 +186,7 @@ class HBaseScanOperator(BaseOperator):
     :param row_start: Start row key for scan.
     :param row_stop: Stop row key for scan.
     :param columns: List of columns to retrieve.
-    :param limit: Maximum number of rows to return.
+    :param limit: Maximum number of rows to return; must be a positive integer.
     :param encoding: Encoding to use for decoding bytes (default: 'utf-8').
     :param hbase_conn_id: The connection ID to use for HBase connection.
     """
@@ -196,10 +196,10 @@ class HBaseScanOperator(BaseOperator):
     def __init__(
         self,
         table_name: str,
+        limit: int,
         row_start: str | None = None,
         row_stop: str | None = None,
         columns: list[str] | None = None,
-        limit: int | None = None,
         encoding: str = "utf-8",
         hbase_conn_id: str = HBaseThriftHook.default_conn_name,
         **kwargs,
@@ -217,6 +217,8 @@ class HBaseScanOperator(BaseOperator):
         """Execute the operator."""
         if not self.table_name:
             raise ValueError("table_name cannot be empty")
+        if isinstance(self.limit, bool) or not isinstance(self.limit, int) or self.limit <= 0:
+            raise ValueError("limit must be a positive integer")
         hook = HBaseThriftHook(hbase_conn_id=self.hbase_conn_id)
         results = hook.scan_table(
             table_name=self.table_name,

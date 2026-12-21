@@ -165,7 +165,7 @@ Scan rows from an HBase table.
    * - ``columns``
      - List of columns to retrieve (optional).
    * - ``limit``
-     - Max rows to return (optional).
+     - Maximum rows to return (required positive integer).
    * - ``encoding``
      - Byte decoding encoding (default: ``utf-8``).
 

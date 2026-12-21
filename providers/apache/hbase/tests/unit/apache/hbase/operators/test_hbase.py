@@ -183,7 +183,7 @@ class TestHBaseScanOperator:
             (b"row2", {b"cf1:col1": "naïve".encode("latin-1")}),
         ]
 
-        operator = HBaseScanOperator(task_id="test_scan", table_name="test_table", encoding="latin-1")
+        operator = HBaseScanOperator(task_id="test_scan", table_name="test_table", limit=10, encoding="latin-1")
 
         result = operator.execute()
 
@@ -191,6 +191,20 @@ class TestHBaseScanOperator:
         assert result[0]["row_key"] == "row1"
         assert result[0]["cf1:col1"] == "café"
         assert result[1]["cf1:col1"] == "naïve"
+
+    def test_limit_is_required(self):
+        with pytest.raises(TypeError, match="limit"):
+            HBaseScanOperator(task_id="test_scan", table_name="test_table")
+
+    @pytest.mark.parametrize("limit", [None, 0, -1, True, 1.5, "10"])
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseThriftHook", autospec=True)
+    def test_limit_must_be_a_positive_integer(self, mock_hook_class, limit):
+        operator = HBaseScanOperator(task_id="test_scan", table_name="test_table", limit=limit)
+
+        with pytest.raises(ValueError, match="limit must be a positive integer"):
+            operator.execute()
+
+        mock_hook_class.assert_not_called()
 
 
 class TestHBaseBatchPutOperator:
