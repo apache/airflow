@@ -22,8 +22,10 @@ import pytest
 
 from airflow_shared.dagnode.mapping.nodes import Concat, ForeignTask, Map, NestedRefs, Value, XComRef, Zip
 from airflow_shared.dagnode.mapping.rules import (
+    check_expand_trigger_rule,
     check_foreign_expand,
     check_foreign_task,
+    check_mapped_parameters,
     check_return_value_keys,
     check_trigger_rule,
     prevent_duplicates,
@@ -73,6 +75,32 @@ class TestGeneralRules:
 
     def test_other_trigger_rule_passes(self):
         check_trigger_rule("all_success", where="a mapped task group")
+
+    @pytest.mark.parametrize(
+        ("value", "rejected"),
+        [
+            pytest.param({"x": A}, True, id="expand-upstream"),
+            pytest.param({"x": Map(A)}, True, id="expand-map"),
+            pytest.param({"x": Value([1])}, False, id="expand-literal"),
+            pytest.param({"x": NestedRefs((A,))}, False, id="expand-literal-holding-upstream"),
+            pytest.param([{"x": A}], True, id="expand-kwargs-dict-holding-upstream"),
+            pytest.param(A, False, id="expand-kwargs-upstream"),
+            pytest.param([A, {"x": Value(1)}], False, id="expand-kwargs-upstream-item"),
+        ],
+    )
+    def test_expand_trigger_rule_follows_what_python_checks(self, value, rejected):
+        if not rejected:
+            check_expand_trigger_rule("always", value, where="a task using 'expand'")
+            return
+        with pytest.raises(ValueError, match="is not allowed with trigger rule 'always'"):
+            check_expand_trigger_rule("always", value, where="a task using 'expand'")
+
+    def test_mapped_parameters_without_a_value_are_rejected_in_order(self):
+        with pytest.raises(ValueError, match=r"Task 't' mapping gives no value for parameters \['b', 'a'\]"):
+            check_mapped_parameters("Task 't'", ["b", "c", "a"], {"c"})
+
+    def test_mapped_parameters_with_values_pass(self):
+        check_mapped_parameters("Task 't'", ["a"], {"a", "b"})
 
 
 class TestForeignExpand:

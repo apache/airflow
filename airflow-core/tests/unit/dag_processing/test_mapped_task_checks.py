@@ -181,6 +181,19 @@ def test_mapping_over_upstream_with_trigger_rule_always_is_rejected():
         check_mapped_tasks(data, DagSerialization.from_dict(data))
 
 
+def test_expand_kwargs_dict_holding_an_upstream_with_trigger_rule_always_is_rejected():
+    with DAG("d") as dag:
+        show.expand_kwargs([{"x": nums()}])
+
+    data = DagSerialization.to_dict(dag)
+    _get_encoded_task(data, "show")["partial_kwargs"]["trigger_rule"] = "always"
+
+    with pytest.raises(
+        ValueError, match="within a task using 'expand_kwargs' is not allowed with trigger rule 'always'"
+    ):
+        check_mapped_tasks(data, DagSerialization.from_dict(data))
+
+
 @pytest.mark.parametrize(
     "build",
     [
@@ -193,14 +206,11 @@ def test_mapping_over_upstream_with_trigger_rule_always_is_rejected():
         ),
     ],
 )
-def test_expand_kwargs_over_an_upstream_with_trigger_rule_always_is_rejected(build):
+def test_expand_kwargs_over_an_upstream_with_trigger_rule_always_passes_as_in_a_python_dag(build):
     with DAG("d") as dag:
         build(nums())
 
-    with pytest.raises(
-        ValueError, match="within a task using 'expand_kwargs' is not allowed with trigger rule 'always'"
-    ):
-        _check(dag)
+    _check(dag)
 
 
 def test_trigger_rule_always_is_allowed_when_nothing_is_expanded_over_an_upstream():
@@ -353,9 +363,7 @@ def test_a_param_binding_that_neither_partial_nor_expand_gives_is_rejected(build
     data = _serialize_mapped(build)
     _set_arg_bindings(data, "show", [{"name": "x", "kind": "param"}, {"name": "z", "kind": "param"}])
 
-    with pytest.raises(
-        ValueError, match="Task 'show' binds parameter 'z' that neither partial\\(\\) nor expand\\(\\) gives"
-    ):
+    with pytest.raises(ValueError, match=r"Task 'show' mapping gives no value for parameters \['z'\]"):
         check_mapped_tasks(data, DagSerialization.from_dict(data))
 
 

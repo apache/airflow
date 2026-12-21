@@ -40,8 +40,10 @@ from airflow._shared.dagnode.mapping.nodes import (
     Zip,
 )
 from airflow._shared.dagnode.mapping.rules import (
+    check_expand_trigger_rule,
     check_foreign_expand,
     check_foreign_task,
+    check_mapped_parameters,
     check_trigger_rule,
     is_ref,
     prevent_duplicates,
@@ -104,9 +106,9 @@ def _check_partial_overlap(task: dict[str, Any], foreign: ForeignTask) -> None:
 
 
 def _check_upstream_trigger_rule(op: SerializedOperator, foreign: ForeignTask) -> None:
-    if foreign.expand is not None and _maps_over_upstream(foreign.expand):
+    if foreign.expand is not None:
         method = "expand" if isinstance(foreign.expand, Mapping) else "expand_kwargs"
-        check_trigger_rule(op.trigger_rule, where=f"a task using {method!r}")
+        check_expand_trigger_rule(op.trigger_rule, foreign.expand, where=f"a task using {method!r}")
 
 
 def _check_mapped_group(group_id: str, expand_input: dict[str, Any], dag: SerializedDAG) -> None:
@@ -131,14 +133,12 @@ def _check_param_bindings(task: dict[str, Any], foreign: ForeignTask) -> None:
         return
     if (expanded := _get_expanded_names(foreign.expand)) is None:
         return
-    given = expanded.union(foreign.args)
-    for entry in entries:
-        if entry.get("kind") != "param" or "default" in entry or "group_arg" in entry:
-            continue
-        if (name := entry.get("name")) not in given:
-            raise ValueError(
-                f"{foreign.label} binds parameter {name!r} that neither partial() nor expand() gives"
-            )
+    required = [
+        entry["name"]
+        for entry in entries
+        if entry.get("kind") == "param" and "default" not in entry and "group_arg" not in entry
+    ]
+    check_mapped_parameters(foreign.label, required, expanded.union(foreign.args))
 
 
 def _get_expanded_names(expand: ExpandValue) -> set[str] | None:
@@ -219,17 +219,6 @@ def _read_plain_ref(task_id: str, key: str, dag: SerializedDAG) -> XComRef:
 
 def _get_group_ids(op: Any) -> tuple[str | None, ...]:
     return tuple(group.group_id for group in op.iter_mapped_task_groups())
-
-
-def _maps_over_upstream(expand: ExpandValue) -> bool:
-    if isinstance(expand, Mapping):
-        return any(is_ref(node) for node in expand.values())
-    if isinstance(expand, REF_TYPES):
-        return True
-    return any(
-        is_ref(item) or (isinstance(item, Mapping) and any(is_ref(node) for node in item.values()))
-        for item in expand
-    )
 
 
 def _decode(value: Any) -> Any:

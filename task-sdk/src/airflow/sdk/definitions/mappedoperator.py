@@ -29,6 +29,7 @@ from lazy_object_proxy import Proxy
 
 from airflow.sdk._shared.dagnode.mapping.nodes import (
     Concat,
+    ExpandValue,
     Map,
     NestedRefs,
     Node,
@@ -160,6 +161,22 @@ def _build_mapping_node(value: Any) -> Node:
         return NestedRefs(tuple(refs)) if refs else None
 
     return find_refs(value) or Value(value)
+
+
+def build_expand_node(value: Any) -> ExpandValue:
+    """Describe an ``expand()`` mapping or an ``expand_kwargs()`` input for the shared mapped task rules."""
+    from airflow.sdk.definitions.xcom_arg import XComArg
+
+    if isinstance(value, Mapping):
+        return {name: _build_mapping_node(item) for name, item in value.items()}
+    if isinstance(value, XComArg):
+        return cast("Ref", _build_mapping_node(value))
+    return [
+        cast("Ref", _build_mapping_node(item))
+        if isinstance(item, XComArg)
+        else {name: _build_mapping_node(entry) for name, entry in item.items()}
+        for item in value
+    ]
 
 
 def ensure_xcomarg_return_value(arg: Any) -> None:

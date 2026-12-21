@@ -54,7 +54,11 @@ from airflow._shared.dagnode.mapping.nodes import (
     XComRef,
     Zip,
 )
-from airflow._shared.dagnode.mapping.rules import check_foreign_expand, check_foreign_task
+from airflow._shared.dagnode.mapping.rules import (
+    check_foreign_expand,
+    check_foreign_task,
+    check_mapped_parameters,
+)
 from airflow.sdk import XComArg
 from airflow.sdk.definitions._internal.expandinput import DictOfListsExpandInput, MappedArgument
 from airflow.sdk.definitions._internal.types import is_arg_set  # noqa: SDK001
@@ -471,12 +475,10 @@ def build_mapped_arg_bindings(op: DecoratedMappedOperator) -> list[NamedArgBindi
     except TypeError as e:
         raise ValueError(f"{_label(op)} TaskFlow mapping does not bind to its signature: {e}")
     if isinstance(expand_value, Mapping):
-        bound.apply_defaults()
-        if missing := set(op_signature.parameters).difference(bound.arguments):
-            raise ValueError(
-                f"{_label(op)} TaskFlow mapping does not bind to its signature: "
-                f"missing parameters {sorted(missing)}"
-            )
+        required = [
+            name for name, param in op_signature.parameters.items() if param.default is Parameter.empty
+        ]
+        check_mapped_parameters(_label(op), required, bound.arguments)
 
     expanded = expand_value if isinstance(expand_value, Mapping) else {}
     defaults = {

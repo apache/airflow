@@ -40,7 +40,7 @@ import attr
 import typing_extensions
 
 from airflow.sdk import TriggerRule, timezone
-from airflow.sdk._shared.dagnode.mapping.rules import check_trigger_rule, prevent_duplicates
+from airflow.sdk._shared.dagnode.mapping.rules import check_expand_trigger_rule, prevent_duplicates
 from airflow.sdk.bases.operator import (
     BASEOPERATOR_ARGS_EXPECTED_TYPES,
     DEFAULT_POOL_NAME,
@@ -66,6 +66,7 @@ from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.mappedoperator import (
     ITERATION_CONCURRENCY_REJECTED,
     MappedOperator,
+    build_expand_node,
     ensure_xcomarg_return_value,
 )
 from airflow.sdk.definitions.xcom_arg import XComArg
@@ -637,8 +638,12 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
         ``name`` is the method the user called and ``noun`` what it does to the task ("mapping",
         "iterating"), both for the error messages. A teardown task's trigger rule is set here too.
         """
-        if any(isinstance(expanded, XComArg) for expanded in map_kwargs.values()):
-            check_trigger_rule(self.kwargs.get("trigger_rule"), where=f"a task using {name!r}", noun=noun)
+        check_expand_trigger_rule(
+            self.kwargs.get("trigger_rule"),
+            build_expand_node(map_kwargs),
+            where=f"a task using {name!r}",
+            noun=noun,
+        )
         if not map_kwargs:
             raise TypeError(f"no arguments to {name} against")
         self._validate_arg_names(name, map_kwargs)
@@ -661,13 +666,12 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
                     raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
         elif not isinstance(kwargs, XComArg):
             raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
-        if not isinstance(kwargs, XComArg) and any(
-            isinstance(v, XComArg)
-            for kwarg in kwargs
-            if not isinstance(kwarg, XComArg)
-            for v in kwarg.values()
-        ):
-            check_trigger_rule(self.kwargs.get("trigger_rule"), where=f"a task using {name!r}", noun=noun)
+        check_expand_trigger_rule(
+            self.kwargs.get("trigger_rule"),
+            build_expand_node(kwargs),
+            where=f"a task using {name!r}",
+            noun=noun,
+        )
 
     def _expand(
         self,

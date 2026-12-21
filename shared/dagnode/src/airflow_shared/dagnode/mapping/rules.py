@@ -25,7 +25,7 @@ language SDK runtime, which receives its arguments as bindings rather than as Py
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import Any, Literal, TypeGuard
 
 from .nodes import (
@@ -96,6 +96,36 @@ def check_trigger_rule(trigger_rule: str | None, *, where: str, noun: str = "map
     """Raise ``ValueError`` if a task with *trigger_rule* takes its *noun* from an upstream output in *where*."""
     if trigger_rule == "always":
         raise ValueError(f"Task-generated {noun} within {where} is not allowed with trigger rule 'always'.")
+
+
+def check_expand_trigger_rule(
+    trigger_rule: str | None, value: ExpandValue, *, where: str, noun: str = "mapping"
+) -> None:
+    """
+    Raise ``ValueError`` if a task with *trigger_rule* takes its *noun* from an upstream output in *value*.
+
+    For ``expand()`` that is an argument that is an upstream output. For ``expand_kwargs()`` only a literal
+    dict holding one counts, not an upstream output in place of the list or of one of its dicts.
+    """
+    if isinstance(value, Mapping):
+        takes_upstream = any(is_ref(node) for node in value.values())
+    elif isinstance(value, REF_TYPES):
+        takes_upstream = False
+    else:
+        takes_upstream = any(
+            isinstance(item, Mapping) and any(is_ref(node) for node in item.values()) for item in value
+        )
+    if takes_upstream:
+        check_trigger_rule(trigger_rule, where=where, noun=noun)
+
+
+def check_mapped_parameters(label: str, required: Iterable[str], given: Collection[str]) -> None:
+    """Raise ``ValueError`` for a parameter in *required*, which has no default, that *given* lacks."""
+    if missing := [name for name in required if name not in given]:
+        raise ValueError(
+            f"{label} mapping gives no value for parameters {missing}, which have no default; "
+            "set them in partial() or expand()"
+        )
 
 
 def check_foreign_task(task: ForeignTask) -> None:

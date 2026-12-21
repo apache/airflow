@@ -296,7 +296,7 @@ class TestMappedStubArgBindings:
         with DAG(dag_id="d"):
             result = stub(fn_transform).expand(country=["uk"])
 
-        with pytest.raises(ValueError, match="does not bind to its signature"):
+        with pytest.raises(ValueError, match=r"mapping gives no value for parameters \['extracted'\]"):
             self.get_hook_fields(result.operator)
 
     def test_partial_kwarg_over_mapped_upstream_allowed(self):
