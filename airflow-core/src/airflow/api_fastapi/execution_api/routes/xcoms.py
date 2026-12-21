@@ -29,12 +29,13 @@ from cadwyn import current_dependency_solver
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, Response, status
 from fastapi.datastructures import URL
 from fastapi.responses import RedirectResponse
-from pydantic import JsonValue
+from pydantic import BeforeValidator
 from sqlalchemy import select
 from sqlalchemy.sql.selectable import Select
 
 from airflow.api_fastapi.common.dagbag import DagBagDep
 from airflow.api_fastapi.common.db.common import SessionDep
+from airflow.api_fastapi.common.types import DecodedJsonValue
 from airflow.api_fastapi.common.xcom import reject_reserved_xcom_key
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.execution_api.datamodels.token import DagParseToken, ExecutionToken, TIToken
@@ -773,6 +774,16 @@ def get_xcom(
     return XComResponse(key=key, value=result.value)
 
 
+def _reject_raw_bytes(value):
+    # The body is the bare value, so a non-JSON body reaches here as raw bytes, which are never
+    # decoded JSON. Reject them so the request fails validation with 422 instead of reaching the
+    # database, where serializing bytes fails with a 500. Model bodies do not need this: FastAPI
+    # already rejects a non-JSON body for them.
+    if isinstance(value, (bytes, bytearray)):
+        raise ValueError("A decoded JSON value cannot be raw bytes; send the value as a JSON body")
+    return value
+
+
 # TODO: once we have JWT tokens, then remove dag_id/run_id/task_id from the URL and just use the info in
 # the token
 @router.post(
@@ -800,7 +811,8 @@ def set_xcom(
     session: SessionDep,
     dag_bag: DagBagDep,
     value: Annotated[
-        JsonValue,
+        DecodedJsonValue,
+        BeforeValidator(_reject_raw_bytes),
         Body(
             description="A JSON-formatted string representing the value to set for the XCom.",
             openapi_examples={
