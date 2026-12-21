@@ -29,6 +29,7 @@ source-date-epoch: 1792489528
 # In such case adding >= NEW_VERSION and bumping to NEW_VERSION in a provider have
 # to be done in the same PR
 versions:
+  - 6.10.1
   - 6.10.0
   - 6.9.2
   - 6.9.1

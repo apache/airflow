@@ -25,6 +25,7 @@ import { useImportErrorServiceGetImportErrors } from "openapi/queries/queries";
 import { StateBadge } from "src/components/StateBadge";
 import { StatsCard } from "src/components/StatsCard";
 
+import { getDagImportErrorsSummaryParams } from "src/queries/dashboardQueryParams";
 import { formatNumber } from "src/utils";
 
 import { DagImportErrorsModal } from "./DagImportErrorsModal";
@@ -41,11 +42,9 @@ export const DagImportErrors = ({ bundleName, folder, iconOnly = false }: DagImp
 
   const isRTL = i18n.dir() === "rtl";
 
-  const { data, isLoading } = useImportErrorServiceGetImportErrors({
-    bundleName,
-    filenameFolder: folder,
-    limit: 1,
-  });
+  const { data, isLoading } = useImportErrorServiceGetImportErrors(
+    getDagImportErrorsSummaryParams({ bundleName, folder }),
+  );
   const importErrorsCount = data?.total_entries ?? 0;
 
   if (isLoading) {

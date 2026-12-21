@@ -354,6 +354,33 @@ These are all of the available flags for the ``merge-prod-images`` command:
 
 The images are also aliased in dockerhub as appropriate.
 
+Publishing staged Production images
+"""""""""""""""""""""""""""""""""""
+
+The release workflow does not build or merge the images in Docker Hub. It builds them in a staging
+repository in GitHub Container Registry and merges them there with ``--staged-digests-folder``, which
+tags each merged image with a suffix unique to the run, records its digest and skips the aliases. Only then, in a job that needs a release
+manager's approval, it copies the images from the staging repository to Docker Hub, by the recorded
+digests, and creates the aliases:
+
+.. code-block:: bash
+
+     breeze release-management merge-prod-images --airflow-version 3.0.0 --metadata-folder dist \
+         --dockerhub-repo ghcr.io/apache/airflow/release-staging --staged-digests-folder staged \
+         --staging-tag-suffix run-1
+     breeze release-management publish-prod-images --airflow-version 3.0.0 \
+         --staging-repo ghcr.io/apache/airflow/release-staging --staged-digests-folder staged
+
+Copying keeps the digests, so the published images are the ones the release manager approved, along
+with the SBOM and provenance attestations BuildKit stored in them.
+
+These are all of the available flags for the ``publish-prod-images`` command:
+
+.. image:: ./images/output_release-management_publish-prod-images.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_release-management_publish-prod-images.svg
+  :width: 100%
+  :alt: Breeze release management publish prod images
+
 Adding git tags for providers
 """""""""""""""""""""""""""""
 

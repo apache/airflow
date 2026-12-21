@@ -1149,6 +1149,33 @@ class TestIntervalCheckOperator:
 
         operator.execute(context=MagicMock())
 
+    @pytest.mark.parametrize("ignore_zero", [True, False])
+    @pytest.mark.parametrize("ratio_formula", ["max_over_min", "relative_diff"])
+    @pytest.mark.parametrize(
+        ("reference", "current"),
+        [pytest.param(10, None, id="current-null"), pytest.param(None, 10, id="reference-null")],
+    )
+    @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook", autospec=True)
+    def test_execute_fails_on_null_metric(
+        self, mock_get_db_hook, reference, current, ratio_formula, ignore_zero
+    ):
+        mock_hook = mock.Mock(spec=DbApiHook)
+        # execute() fetches the reference row first, then the current row
+        mock_hook.get_first.side_effect = [[reference], [current]]
+        mock_get_db_hook.return_value = mock_hook
+
+        operator = self._construct_operator(
+            table="test_table",
+            metric_thresholds={"f1": 1.5},
+            ratio_formula=ratio_formula,
+            ignore_zero=ignore_zero,
+        )
+
+        with pytest.raises(AirflowException, match="The following tests have failed"):
+            operator.execute(context={})
+        assert operator.check_results[0].success is False
+        assert operator.check_results[0].actual == "NULL"
+
     @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook")
     def test_execute_min_max(self, mock_get_db_hook):
         mock_hook = mock.Mock()
