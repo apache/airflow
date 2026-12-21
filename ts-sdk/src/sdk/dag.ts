@@ -785,15 +785,17 @@ export interface Branch extends Node {
   after(...upstream: readonly Node[]): Branch;
 }
 
-/** The role a task is declared with: Airflow's `is_setup` or `is_teardown`. */
-export type TaskRole = "setup" | "teardown";
+/** What `setup()` or `teardown()` declares, which the task record keeps as `isSetup` or `isTeardown`. */
+type SetupOrTeardown = "setup" | "teardown";
 
 /** Per-task record a Dag retains: the reference, what runs it, and its spec. */
 export type TaskRecord = {
   readonly task: TaskRef;
   readonly spec: TaskSpec;
-  /** Set by `setup()` and `teardown()`; absent for any other task. */
-  readonly role?: TaskRole;
+  /** Set by `setup()`, as Python sets `is_setup`; absent for any other task. */
+  readonly isSetup?: boolean;
+  /** Set by `teardown()`, as Python sets `is_teardown`; absent for any other task. */
+  readonly isTeardown?: boolean;
   /** Set on a teardown by its `onFailureFailDagrun`. */
   readonly onFailureFailDagrun?: boolean;
   /** Whether this task decides which of its downstream tasks to skip. */
@@ -1337,7 +1339,7 @@ export class Dag {
     taskIdOrBody: unknown,
     rest: readonly unknown[],
     method = "dag.task",
-    role?: TaskRole,
+    role?: SetupOrTeardown,
   ): TaskRef {
     const idGiven = typeof taskIdOrBody === "string";
     const body = idGiven ? rest[0] : taskIdOrBody;
@@ -1419,7 +1421,7 @@ export class Dag {
         throw new Error(
           `Task "${taskId}" of Dag "${this.dagId}" takes no inputs but was given its options ` +
             `(${keys.join(", ")}) in their place; a task's options follow its inputs: ` +
-            `dag.task("${declared}", handler, undefined, { ${keys[0]}: ... })`,
+            `${method}("${declared}", handler, undefined, { ${keys[0]}: ... })`,
         );
       }
     }
@@ -1475,7 +1477,8 @@ export class Dag {
         role === "teardown" ? { ...spec, triggerRule: "all_done_setup_success" } : spec,
         () => `The spec for Dag "${this.dagId}" task "${taskId}"`,
       ),
-      ...(role !== undefined && { role }),
+      ...(role === "setup" && { isSetup: true }),
+      ...(role === "teardown" && { isTeardown: true }),
       ...(onFailureFailDagrun !== undefined && { onFailureFailDagrun }),
     });
     this.#inputs.set(taskId, recorded);
@@ -1493,7 +1496,7 @@ export class Dag {
   #splitRoleOptions(
     taskId: string,
     options: TaskOptions,
-    role: TaskRole | undefined,
+    role: SetupOrTeardown | undefined,
   ): { rest: TaskOptions; onFailureFailDagrun?: boolean } {
     const value: unknown = options;
     if (!isPlainRecord(value)) return { rest: options };
@@ -1894,7 +1897,8 @@ export class Dag {
         const group = this.#groups.get(groupId);
         if (group === undefined) continue;
         for (const taskId of group.taskIds) {
-          const role = this.#tasks.get(taskId)?.role;
+          const record = this.#tasks.get(taskId);
+          const role = record?.isSetup ? "setup" : record?.isTeardown ? "teardown" : undefined;
           if (role !== undefined) {
             throw new Error(
               `The body of loop "${loopId}" of Dag "${this.dagId}" holds ${role} task "${taskId}"; ` +

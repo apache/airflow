@@ -26,7 +26,8 @@
 //
 // `typescript_setup_teardown_example` pairs a setup with a teardown at the top level, and again in a task
 // group whose teardown fails. `typescript_setup_teardown_strict` does the same with a teardown that fails
-// the Dag run. Neither has a schedule, as Python's example_setup_teardown has none: a teardown fails on
+// the Dag run, and `typescript_setup_teardown_work_fails` has work that fails, which its teardown still
+// cleans up after. None has a schedule, as Python's example_setup_teardown has none: a task fails on
 // purpose, so they run only when triggered.
 
 import { Dag, getContext } from "@apache-airflow/ts-sdk";
@@ -86,3 +87,23 @@ strictDag
     { onFailureFailDagrun: true },
   )
   .after(strictQuery);
+
+export const workFailsDag = new Dag("typescript_setup_teardown_work_fails", {
+  tags: ["typescript", "setup-teardown"],
+  description: "A teardown that runs after the work between it and its setup fails.",
+  queue: "typescript",
+});
+
+// The work fails, and the teardown still runs and deletes the cluster, since its setup succeeded. The
+// failed work fails the Dag run.
+const failingCluster = workFailsDag.setup("create_cluster", createCluster);
+const failedQuery = workFailsDag.task(
+  "run_query",
+  async ({ clusterId: id }: { clusterId: string }) => {
+    throw new Error(`the query failed on ${id}`);
+  },
+  { clusterId: failingCluster },
+);
+workFailsDag
+  .teardown("delete_cluster", deleteCluster, { clusterId: failingCluster })
+  .after(failedQuery);

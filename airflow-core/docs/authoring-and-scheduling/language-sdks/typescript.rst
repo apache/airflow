@@ -459,10 +459,14 @@ throws, as it does for Python's ``@teardown`` decorator, and so does ``onFailure
 that is not a teardown, as Python's ``on_failure_fail_dagrun`` setter does. As in Python, a task after a setup
 must keep the ``all_success`` trigger rule unless it is a teardown; serializing the Dag throws otherwise. A loop
 body cannot hold a setup or a teardown, as ADR-0023 decides; finishing the Dag's definition throws otherwise,
-before it is serialized. The Dag processor does not check these rules. In a task group, an edge out of the group leaves from its last tasks that are not teardowns, so a group's
-teardown runs beside what follows the group. An operator such as ``triggerDagRun(...)`` can be a setup or a
-teardown, as in Python; a condition from ``if`` or a switch from ``switch`` cannot. Mapped setup and teardown
-tasks are not supported. ``ts-sdk/example/src/setup-teardown.ts`` has a Dag of each shape.
+before it is serialized. The Dag processor does not check these rules.
+
+In a task group, an edge out of the group leaves from its last tasks that are not teardowns, so a group's
+teardown runs beside what follows the group. A group that holds only setups and teardowns has none, so the edge
+leaves from the tasks before the group; with none there, the Dag throws when it is finished, where Python fails
+with a cycle error. An operator such as ``triggerDagRun(...)`` can be a setup or a teardown, as in Python; a
+condition from ``if`` or a switch from ``switch`` cannot. Mapped setup and teardown tasks are not supported.
+``ts-sdk/example/src/setup-teardown.ts`` has a Dag of each shape.
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -994,9 +998,9 @@ the Dag bundle it was read from.
 Limitations
 -----------
 
-* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables, dynamic task
-  mapping and setup and teardown tasks have no TypeScript form. Declare such a Dag in Python, and implement
-  its tasks in TypeScript with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables and dynamic task
+  mapping have no TypeScript form. Declare such a Dag in Python, and implement its tasks in TypeScript with
+  :func:`@task.stub <airflow.sdk.task.stub>`.
 * **Cluster policies do not apply to Dags declared in TypeScript.** ``dag_policy`` and ``task_policy`` do not
   run when the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in TypeScript.** ``airflow dags test``, ``tasks test`` and

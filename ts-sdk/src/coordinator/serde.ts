@@ -277,9 +277,9 @@ function serializeTask(
   }
   const bindings = serializeArgBindings(inputs, label);
   if (bindings) data["_arg_bindings"] = bindings;
-  // The role is declared with the task, so these are written from it and are no task option.
-  if (record.role === "setup") data["is_setup"] = true;
-  if (record.role === "teardown") {
+  // setup() and teardown() set these on the record, so they are no task option.
+  if (record.isSetup) data["is_setup"] = true;
+  if (record.isTeardown) {
     data["is_teardown"] = true;
     if (record.onFailureFailDagrun) data["on_failure_fail_dagrun"] = true;
   }
@@ -395,15 +395,15 @@ function taskGroupObject(
 function validateSetupTeardown(dag: Dag, graph: DagGraph): void {
   const records = getDagTaskRecords(dag);
   for (const [taskId, record] of records) {
-    if (record.role !== "setup") continue;
+    if (!record.isSetup) continue;
     for (const downstreamId of graph.downstreamTaskIds.get(taskId) ?? []) {
       const downstream = records.get(downstreamId);
-      if (downstream === undefined || downstream.role === "teardown") continue;
+      if (downstream === undefined || downstream.isTeardown) continue;
       const rule = downstream.spec.triggerRule ?? "all_success";
       if (rule !== "all_success") {
         throw new Error(
           `Setup task "${taskId}" of Dag "${dag.dagId}" is followed by task "${downstreamId}" with ` +
-            `trigger rule ${rule}. Setup tasks must be followed with trigger rule ALL_SUCCESS.`,
+            `trigger rule ${rule}. Setup tasks must be followed with trigger rule "all_success".`,
         );
       }
     }

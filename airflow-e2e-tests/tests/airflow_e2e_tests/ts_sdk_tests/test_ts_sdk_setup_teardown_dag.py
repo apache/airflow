@@ -22,10 +22,11 @@ Run with::
     E2E_TEST_MODE=ts_sdk uv run --project airflow-e2e-tests pytest \\
         tests/airflow_e2e_tests/ts_sdk_tests/test_ts_sdk_setup_teardown_dag.py -xvs
 
-``ts-sdk/example/src/setup-teardown.ts`` declares two Dags. ``typescript_setup_teardown_example`` has a
+``ts-sdk/example/src/setup-teardown.ts`` declares three Dags. ``typescript_setup_teardown_example`` has a
 setup, its work and a teardown at the top level, and a task group with a teardown that fails. In
-``typescript_setup_teardown_strict`` the teardown that fails sets ``onFailureFailDagrun``. Core's scheduler
-reads the flags and the trigger rule the SDK serializes; the TypeScript runtime runs the tasks like any other.
+``typescript_setup_teardown_strict`` the teardown that fails sets ``onFailureFailDagrun``. In
+``typescript_setup_teardown_work_fails`` the work fails and the teardown still runs. Core's scheduler reads the
+flags and the trigger rule the SDK serializes; the TypeScript runtime runs the tasks like any other.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ _TS_TASK_TIMEOUT = 600
 
 _DAG_ID = "typescript_setup_teardown_example"
 _STRICT_DAG_ID = "typescript_setup_teardown_strict"
+_WORK_FAILS_DAG_ID = "typescript_setup_teardown_work_fails"
 
 
 def _run(dag_id: str) -> tuple[AirflowClient, str, str, dict[str, str]]:
@@ -60,6 +62,11 @@ def completed_run() -> tuple[AirflowClient, str, str, dict[str, str]]:
 @pytest.fixture(scope="module")
 def strict_run() -> tuple[AirflowClient, str, str, dict[str, str]]:
     return _run(_STRICT_DAG_ID)
+
+
+@pytest.fixture(scope="module")
+def work_fails_run() -> tuple[AirflowClient, str, str, dict[str, str]]:
+    return _run(_WORK_FAILS_DAG_ID)
 
 
 def test_the_trigger_rule_and_the_group_edges_are_registered_with_core():
@@ -103,4 +110,12 @@ def test_the_task_after_the_group_does_not_wait_for_its_teardown(completed_run):
 def test_a_teardown_with_on_failure_fail_dagrun_fails_the_dag_run(strict_run):
     _, _, state, tis = strict_run
     assert tis["delete_cluster"] == "failed", tis
+    assert state == "failed", tis
+
+
+def test_the_teardown_runs_after_the_work_failed(work_fails_run):
+    _, _, state, tis = work_fails_run
+    assert tis["create_cluster"] == "success", tis
+    assert tis["run_query"] == "failed", tis
+    assert tis["delete_cluster"] == "success", tis
     assert state == "failed", tis

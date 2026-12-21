@@ -109,8 +109,8 @@ export function buildDagGraph(dag: Dag): DagGraph {
   const teardowns = new Set<string>();
   const setups = new Set<string>();
   for (const [id, record] of getDagTaskRecords(dag)) {
-    if (record.role === "teardown") teardowns.add(id);
-    else if (record.role === "setup") setups.add(id);
+    if (record.isTeardown) teardowns.add(id);
+    else if (record.isSetup) setups.add(id);
   }
   const ends = new GroupEnds(groups, loops, downstreamTaskIds, teardowns, setups);
 
@@ -180,6 +180,17 @@ export function buildDagGraph(dag: Dag): DagGraph {
     if (!upstreamIsGroup && !downstreamIsGroup) continue;
 
     const from = tasksAt(upstream, "upstream");
+    // Only setups and teardowns leave a group that holds tasks with no task to leave from, and with
+    // none upstream of it either, Python makes the task after the group depend on itself and fails
+    // the Dag with a cycle error. A group that holds no task is left as it was.
+    if (upstreamIsGroup && from.length === 0 && ends.members(upstream).size > 0) {
+      throw new Error(
+        `The edge from task group "${upstream}" to ${downstreamIsGroup ? "task group" : "task"} ` +
+          `"${downstream}" of Dag "${dag.dagId}" leaves from no task: the group holds only setups ` +
+          "and teardowns, and no task is upstream of it. Add a task to the group that is not a " +
+          "setup or a teardown, or an upstream to the group",
+      );
+    }
     const to = tasksAt(downstream, "downstream");
     if (upstreamIsGroup !== downstreamIsGroup && label !== undefined) {
       const reached = groupEndsReached.get(upstream) ?? new Map<string, readonly string[]>();

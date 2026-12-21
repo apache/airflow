@@ -31,6 +31,7 @@ import {
 import {
   dag as exampleDag,
   strictDag as exampleStrictDag,
+  workFailsDag as exampleWorkFailsDag,
 } from "../../example/src/setup-teardown.js";
 import { triggerDagRun } from "../../src/sdk/trigger-dag-run.js";
 import { untyped } from "../helpers/casts.js";
@@ -165,7 +166,8 @@ describe("Dag.teardown", () => {
     });
     const record = getDagTaskRecords(dag).get("delete_cluster")!;
 
-    expect(record.role).toBe("teardown");
+    expect(record.isTeardown).toBe(true);
+    expect(record.isSetup).toBeUndefined();
     expect(record.onFailureFailDagrun).toBe(true);
     expect(record.spec).toEqual({
       retries: 3,
@@ -219,6 +221,21 @@ describe("Dag.teardown", () => {
       ),
     ).toThrow(/takes no inputs but was given its options \(onFailureFailDagrun\) in their place/);
     expect(dag.taskIds).toEqual([]);
+  });
+
+  it("names the call that was made in the hint for options given in place of inputs", () => {
+    const dag = new Dag("teardown_hint");
+    const options = untyped<undefined>({ onFailureFailDagrun: true });
+
+    expect(() => dag.teardown("delete_cluster", async () => {}, options)).toThrow(
+      'dag.teardown("delete_cluster", handler, undefined, { onFailureFailDagrun: ... })',
+    );
+    expect(() => dag.taskGroup("job").teardown("delete_cluster", async () => {}, options)).toThrow(
+      'taskGroup("job").teardown("delete_cluster", handler, undefined, { onFailureFailDagrun: ... })',
+    );
+    expect(() =>
+      dag.setup("create_cluster", async () => {}, untyped<undefined>({ retries: 2 })),
+    ).toThrow('dag.setup("create_cluster", handler, undefined, { retries: ... })');
   });
 });
 
@@ -303,7 +320,7 @@ describe("a task after a setup", () => {
 
     expect(() => serialize(dag)).toThrow(
       'Setup task "create_cluster" of Dag "after_setup_rule" is followed by task "run_query" with ' +
-        "trigger rule all_done. Setup tasks must be followed with trigger rule ALL_SUCCESS.",
+        'trigger rule all_done. Setup tasks must be followed with trigger rule "all_success".',
     );
   });
 
@@ -454,10 +471,11 @@ describe("TaskGroupRef.setup and teardown", () => {
     const job = dag.taskGroup("job");
     const created = job.setup("create", async () => {});
     job.teardown("delete", async () => {}).after(created);
-    job.before(dag.task("after_group", async () => {}));
+    job.after(dag.task("extract", async () => {})).before(dag.task("after_group", async () => {}));
     const serialized = serialize(dag);
 
-    // Python does not go through the teardown-to-setup path, so no edge leaves from the setup.
+    // Python does not go through the teardown-to-setup path, so no edge leaves from the setup. With
+    // nothing upstream of the group, no task is left to leave from, which a test below covers.
     expect(taskOf(serialized, "job.create")["downstream_task_ids"]).toEqual(["job.delete"]);
   });
 });
@@ -493,6 +511,32 @@ describe("the end of a group holding teardowns", () => {
     expect(downstream.get("job.create")).toEqual(["job.drop_a", "job.drop_b", "job.work"]);
     expect(downstream.get("job.drop_a")).toEqual([]);
     expect(downstream.get("job.drop_b")).toEqual([]);
+  });
+
+  it("is the task before the group, for a group of only a setup and its teardown", () => {
+    const dag = new Dag("leaves_only_setup_teardown");
+    const extract = dag.task("extract", none);
+    const job = dag.taskGroup("job");
+    const create = job.setup("create", none);
+    job.teardown("drop", none).after(create);
+    job.after(extract).before(dag.task("report", none));
+    const downstream = downstreamOf(serialize(dag));
+
+    expect(downstream.get("extract")).toEqual(["job.create", "report"]);
+  });
+
+  it("throws for a group of only a setup and its teardown with nothing upstream", () => {
+    const dag = new Dag("leaves_none");
+    const job = dag.taskGroup("job");
+    const create = job.setup("create", none);
+    job.teardown("drop", none).after(create);
+    job.before(dag.task("report", none));
+
+    // Python finds no leaf for the group, makes report depend on itself and raises a cycle error.
+    expect(() => serialize(dag)).toThrow(
+      'The edge from task group "job" to task "report" of Dag "leaves_none" leaves from no task: ' +
+        "the group holds only setups and teardowns, and no task is upstream of it.",
+    );
   });
 
   it("is not a task that runs another task in the group besides the teardown", () => {
@@ -659,5 +703,17 @@ describe("the setup and teardown example", () => {
 
     expect(taskOf(serialized, "delete_cluster")["on_failure_fail_dagrun"]).toBe(true);
     expect(taskOf(serialized, "delete_cluster")["trigger_rule"]).toBe("all_done_setup_success");
+  });
+
+  it("has a Dag whose teardown runs after the work that fails", () => {
+    const serialized = serialize(exampleWorkFailsDag);
+
+    expect(taskOf(serialized, "create_cluster")["downstream_task_ids"]).toEqual([
+      "delete_cluster",
+      "run_query",
+    ]);
+    expect(taskOf(serialized, "run_query")["downstream_task_ids"]).toEqual(["delete_cluster"]);
+    expect(taskOf(serialized, "delete_cluster")["trigger_rule"]).toBe("all_done_setup_success");
+    expect(taskOf(serialized, "delete_cluster")).not.toHaveProperty("on_failure_fail_dagrun");
   });
 });

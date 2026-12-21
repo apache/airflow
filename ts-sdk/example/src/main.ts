@@ -29,7 +29,11 @@ import { Bundle, getClient, getContext, NEVER_EXPIRE, TaskHandler } from "@apach
 import { loadDynamicDags } from "./dynamic.js";
 import { dag as loopDag } from "./loop.js";
 import { dag as nativeDag } from "./native.js";
-import { dag as setupTeardownDag, strictDag as setupTeardownStrictDag } from "./setup-teardown.js";
+import {
+  dag as setupTeardownDag,
+  strictDag as setupTeardownStrictDag,
+  workFailsDag as setupTeardownWorkFailsDag,
+} from "./setup-teardown.js";
 import { buildSummaryMessage, report, summarize } from "./taskflow.js";
 
 export async function buildMessage() {
@@ -118,6 +122,7 @@ bundle.register(
   loopDag,
   setupTeardownDag,
   setupTeardownStrictDag,
+  setupTeardownWorkFailsDag,
   ...loadDynamicDags(),
   new TaskHandler("typescript_example", "build_message", buildMessage),
   new TaskHandler("typescript_example", "read_connection", readConnection),
