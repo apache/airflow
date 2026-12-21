@@ -50,7 +50,7 @@ from airflow.providers.edge3.models.types import (
     is_callback_execute,
     is_connection_test_execute,
 )
-from airflow.providers.edge3.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_4_PLUS
+from airflow.providers.edge3.version_compat import AIRFLOW_V_3_4_PLUS
 from airflow.utils.db import DBLocks, create_global_lock
 from airflow.utils.helpers import prune_dict
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
@@ -66,15 +66,10 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.cli.cli_config import GroupCommand
-    from airflow.models.callback import CallbackKey
+    from airflow.models.callback import CallbackKey, ExecutorCallback
     from airflow.models.connection_test import ConnectionTestKey
 
     JobKey: TypeAlias = TaskInstanceUuid | TaskInstanceKey | CallbackKey | ConnectionTestKey
-
-    if AIRFLOW_V_3_2_PLUS:
-        from airflow.models.callback import ExecutorCallback
-    else:
-        ExecutorCallback: TypeAlias = Any  # type: ignore[no-redef, misc]
 
     # TODO: Airflow 2 type hints; remove when Airflow 2 support is removed
     CommandType = Sequence[str]
