@@ -59,6 +59,7 @@ from airflow.api_fastapi.common.parameters.asset import (
     QueryAssetTriggerIdFilter,
 )
 from airflow.api_fastapi.common.router import AirflowRouter
+from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
 from airflow.api_fastapi.core_api.datamodels.assets import (
     AssetAliasCollectionResponse,
     AssetAliasResponse,
@@ -66,6 +67,8 @@ from airflow.api_fastapi.core_api.datamodels.assets import (
     AssetEventCollectionResponse,
     AssetEventResponse,
     AssetResponse,
+    AssetWatcherPatchBody,
+    AssetWatcherResponse,
     CreateAssetEventsBody,
     MaterializeAssetBody,
     QueuedEventCollectionResponse,
@@ -335,6 +338,9 @@ def get_assets(
             subqueryload(AssetModel.watchers)
             .joinedload(AssetWatcherModel.trigger)
             .joinedload(Trigger.triggerer_job),
+            subqueryload(AssetModel.watchers)
+            .joinedload(AssetWatcherModel.trigger)
+            .selectinload(Trigger.asset_watchers),
         )
     )
 
@@ -529,7 +535,7 @@ def get_asset_events(
 
 @assets_router.post(
     "/assets/events",
-    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND, HTTP_422_UNPROCESSABLE_CONTENT]),
     dependencies=[
         Depends(requires_access_asset(method="POST", asset_id_from_body=True)),
         Depends(action_logging()),
@@ -541,9 +547,19 @@ def create_asset_event(
     user: GetUserDep,
 ) -> AssetEventResponse:
     """Create asset events."""
-    asset_model = session.scalar(select(AssetModel).where(AssetModel.id == body.asset_id).limit(1))
+    asset_model = session.scalar(
+        select(AssetModel)
+        .where(AssetModel.id == body.asset_id)
+        .options(joinedload(AssetModel.active))
+        .limit(1)
+    )
     if not asset_model:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Asset with ID: `{body.asset_id}` was not found")
+    if not asset_model.active:
+        raise HTTPException(
+            HTTP_422_UNPROCESSABLE_CONTENT,
+            f"Asset with ID: `{body.asset_id}` is not active, so an asset event cannot be created for it",
+        )
     timestamp = timezone.utcnow()
 
     api_user_teams: set[str] = set()
@@ -653,7 +669,7 @@ def materialize_asset(
                     status.HTTP_403_FORBIDDEN, f"Draining requires permission to edit Dag: {dag_id}"
                 )
             DagModel.start_drain(dag_id, session=session)
-        return dag.create_dagrun(
+        dag_run = dag.create_dagrun(
             run_id=params["run_id"],
             logical_date=params["logical_date"],
             data_interval=params["data_interval"],
@@ -674,6 +690,8 @@ def materialize_asset(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
     except DagVersionNotFound as e:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from e
+
+    return dag_run
 
 
 @assets_router.get(
@@ -747,6 +765,9 @@ def get_asset(
             joinedload(AssetModel.watchers)
             .joinedload(AssetWatcherModel.trigger)
             .joinedload(Trigger.triggerer_job),
+            joinedload(AssetModel.watchers)
+            .joinedload(AssetWatcherModel.trigger)
+            .selectinload(Trigger.asset_watchers),
         )
     )
 
@@ -964,3 +985,46 @@ def delete_dag_asset_queued_event(
                 f"Queued event with dag_id: `{dag_id}` and asset_id: `{asset_id}`", partition_key
             ),
         )
+
+
+@assets_router.patch(
+    "/assets/{asset_id}/watchers/{trigger_id}",
+    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+    dependencies=[
+        Depends(requires_access_asset(method="PUT")),
+        Depends(action_logging()),
+    ],
+)
+def patch_asset_watcher(
+    asset_id: int,
+    trigger_id: int,
+    patch_body: AssetWatcherPatchBody,
+    session: SessionDep,
+) -> AssetWatcherResponse:
+    """Pause or resume an asset watcher."""
+    watcher = session.scalar(
+        select(AssetWatcherModel)
+        .where(
+            AssetWatcherModel.asset_id == asset_id,
+            AssetWatcherModel.trigger_id == trigger_id,
+        )
+        .options(joinedload(AssetWatcherModel.trigger))
+    )
+    if watcher is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"Asset watcher with asset_id: {asset_id} and trigger_id: {trigger_id} was not found",
+        )
+
+    # Only the watcher row is written; the triggerer that owns the trigger releases it once it is
+    # paused (Trigger.release_paused), so concurrent pauses of watchers sharing it cannot race.
+    watcher.is_paused = patch_body.is_paused
+    session.flush()
+
+    return AssetWatcherResponse(
+        name=watcher.name,
+        trigger_id=watcher.trigger_id,
+        created_date=watcher.trigger.created_date,
+        status=watcher.trigger.status(),
+        is_paused=watcher.is_paused,
+    )

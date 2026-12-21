@@ -28,7 +28,8 @@ from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, NoReturn
 
 from airflow.models import Log
-from airflow_shared.secrets_masker import DEFAULT_SENSITIVE_FIELDS
+
+from tests_common.test_utils.devel_compat import get_default_sensitive_fields
 
 if TYPE_CHECKING:
     from structlog.typing import EventDict, WrappedLogger
@@ -78,7 +79,7 @@ def check_last_log(session, dag_id, event, logical_date, expected_extra=None, ch
         assert json.loads(logs[0].extra) == expected_extra
     if check_masked:
         extra_json = json.loads(logs[0].extra)
-        _masked_value_check(extra_json, DEFAULT_SENSITIVE_FIELDS)
+        _masked_value_check(extra_json, get_default_sensitive_fields())
 
     session.execute(delete(Log))
 

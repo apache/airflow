@@ -51,7 +51,7 @@ export const LoopHistoryChart = ({ groupId }: { readonly groupId: string }) => {
   const cap = runs.at(-1)?.max_iterations ?? 0;
 
   return (
-    <Box borderRadius={4} borderWidth={1} flex="1 1 400px" maxWidth="900px" minWidth="320px" p={4}>
+    <Box borderRadius="sm" borderWidth={1} flex="1 1 400px" maxWidth="900px" minWidth="320px" p={4}>
       <Heading mb={2} size="sm">
         {translate("loop.history.title")}
       </Heading>

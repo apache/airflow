@@ -87,13 +87,8 @@ export const HourlyCalendarView = ({
               const weekNumber = Math.floor(index / 7) + 1;
 
               return (
-                <Box
-                  key={day.day}
-                  marginRight={index % 7 === 6 ? "8px" : "0"}
-                  position="relative"
-                  width="14px"
-                >
-                  {Boolean(isFirstOfWeek) && (
+                <Box key={day.day} marginRight={index % 7 === 6 ? 2 : 0} position="relative" width="14px">
+                  {isFirstOfWeek ? (
                     <Text
                       color="fg.muted"
                       fontSize="xs"
@@ -106,7 +101,7 @@ export const HourlyCalendarView = ({
                     >
                       {translate("calendar.week", { weekNumber })}
                     </Text>
-                  )}
+                  ) : undefined}
                 </Box>
               );
             })}
@@ -123,7 +118,7 @@ export const HourlyCalendarView = ({
               const dayName = dayjs(day.day).format("dd").charAt(0);
 
               return (
-                <Box key={day.day} marginRight={index % 7 === 6 ? "8px" : "0"} width="14px">
+                <Box key={day.day} marginRight={index % 7 === 6 ? 2 : 0} width="14px">
                   <Text
                     color={isWeekend ? "red.400" : "gray.600"}
                     fontSize={dateFontSize}
