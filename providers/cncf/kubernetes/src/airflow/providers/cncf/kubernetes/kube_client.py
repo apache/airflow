@@ -24,6 +24,7 @@ import logging
 import socket
 import warnings
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -313,15 +314,20 @@ async def get_async_kube_client(
         # An exec plugin that returns no expirationTimestamp gives a token that never expires. The loader
         # only records an expiry when one is returned, so reloading would run the plugin on every request.
         # Keep the token loaded above instead, as the sync client does.
+        # ``_user`` is private; it is only read here to detect exec-based auth.
         exec_token_never_expires = "exec" in (getattr(loader, "_user", None) or {}) and not hasattr(
             loader, "exec_plugin_expiry"
         )
         refresh_lock = asyncio.Lock()
 
         async def refresh_api_key(client_configuration: async_client.Configuration) -> None:
-            if exec_token_never_expires:
+            # Skip the lock while the exec token is still valid, so concurrent requests don't queue.
+            if exec_token_never_expires or _exec_token_still_valid(loader):
                 return
             async with refresh_lock:
+                # Another request may have refreshed the token while this one waited for the lock.
+                if _exec_token_still_valid(loader):
+                    return
                 # Reloading the kubeconfig must not overwrite the client's TLS overrides.
                 verify_ssl = client_configuration.verify_ssl
                 ssl_ca_cert = client_configuration.ssl_ca_cert
@@ -336,6 +342,19 @@ async def get_async_kube_client(
         configuration.ssl_ca_cert = ssl_ca_cert
 
     return async_client.CoreV1Api(_TimeoutAsyncK8sApiClient(configuration))
+
+
+_EXEC_TOKEN_REFRESH_MARGIN = timedelta(minutes=5)
+
+
+def _exec_token_still_valid(loader: Any) -> bool:
+    """Return True if the exec plugin token is not yet close to expiry."""
+    expiry = getattr(loader, "exec_plugin_expiry", None)
+    if not isinstance(expiry, datetime):
+        return False
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=UTC)
+    return expiry - _EXEC_TOKEN_REFRESH_MARGIN > datetime.now(UTC)
 
 
 def _team_kwargs(team_name: str | None) -> dict[str, str]:
