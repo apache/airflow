@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import datetime
+from unittest import mock
 
 import dateutil.relativedelta
 import pendulum
@@ -332,6 +333,31 @@ def test_no_catchup_calendar_delta_uses_one_period_at_a_time_clamping() -> None:
         start=pendulum.DateTime(2026, 5, 28, tzinfo=utc),
         end=pendulum.DateTime(2026, 6, 28, tzinfo=utc),
     )
+
+
+@time_machine.travel(pendulum.DateTime(2025, 3, 1, tzinfo=utc))
+def test_no_catchup_calendar_delta_preserves_start_before_clamping() -> None:
+    next_info = MONTHLY_RELATIVEDELTA_TIMETABLE.next_dagrun_info(
+        last_automated_data_interval=None,
+        restriction=TimeRestriction(
+            earliest=pendulum.DateTime(2024, 12, 31, tzinfo=utc), latest=None, catchup=False
+        ),
+    )
+    assert next_info == DagRunInfo.interval(
+        start=pendulum.DateTime(2025, 1, 31, tzinfo=utc),
+        end=pendulum.DateTime(2025, 2, 28, tzinfo=utc),
+    )
+
+
+@time_machine.travel(CURRENT_TIME)
+@mock.patch.object(DeltaDataIntervalTimetable, "_get_next", autospec=True, side_effect=[START_DATE])
+def test_no_catchup_calendar_delta_rejects_stalled_boundary(mock_get_next) -> None:
+    # A finite side effect keeps a regression from hanging the test runner.
+    with pytest.raises(ValueError, match="timetable did not advance past"):
+        MONTHLY_RELATIVEDELTA_TIMETABLE.next_dagrun_info(
+            last_automated_data_interval=None,
+            restriction=TimeRestriction(earliest=START_DATE, latest=None, catchup=False),
+        )
 
 
 @pytest.mark.parametrize(
