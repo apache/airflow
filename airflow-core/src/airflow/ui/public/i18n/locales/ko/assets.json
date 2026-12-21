@@ -46,6 +46,7 @@
     },
     "title": "{{name}}에 대한 에셋 이벤트 생성"
   },
+  "description": "설명",
   "events": "이벤트",
   "filters": {
     "groupPlaceholder": "그룹 검색",
