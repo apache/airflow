@@ -63,6 +63,8 @@ from tests_common.test_utils.version_compat import (
 
 if hasattr(BaseExecutor, "get_task_key"):
     from airflow.executors.workloads.types import TaskInstanceUuid
+if hasattr(BaseExecutor, "revoke_callback"):
+    from airflow.models.callback import ExecutorCallback
 
 try:
     # Check whether a module-level function from stats is importable.
@@ -1444,6 +1446,114 @@ def test_uuid_publish_timeout_keeps_task_queued_for_retry(identity_executor, ide
     assert executor.workload_publish_retries[key] == 1
     assert executor.has_task(workload.ti)
     assert executor.get_event_buffer() == {}
+
+
+@pytest.mark.skipif(
+    not hasattr(BaseExecutor, "release_callback"),
+    reason="BaseExecutor.release_callback not available in this Airflow version",
+)
+@pytest.mark.parametrize("published", [False, True])
+def test_release_callback_stops_celery_tracking(identity_executor, identity_workload, published, mocker):
+    executor = identity_executor
+    callback = workloads.ExecuteCallback(
+        callback={
+            "id": str(identity_workload.ti.id),
+            "fetch_method": "dag_attribute",
+            "data": {},
+        },
+        dag_rel_path="dag.py",
+        bundle_info=workloads.BundleInfo(name="bundle"),
+        token="",
+        log_path=None,
+    )
+    task_key = (
+        TaskInstanceUuid(identity_workload.ti.id)
+        if executor.supports_task_instance_uuid
+        else identity_workload.ti.key
+    )
+    results = {
+        task_key: executor.celery_app.AsyncResult("celery-task"),
+        callback.key: executor.celery_app.AsyncResult("celery-callback"),
+    }
+    mocker.patch.object(
+        executor,
+        "_send_workloads_to_celery",
+        autospec=True,
+        side_effect=lambda items: [(item[0], None, results[item[0]]) for item in items],
+    )
+    for workload in (identity_workload, callback):
+        executor.queue_workload(workload, session=None)
+    executor._process_workloads([identity_workload, callback] if published else [identity_workload])
+    if not published:
+        executor.workload_publish_retries[callback.key] = 1
+    executor.get_event_buffer()
+    fetcher = mocker.patch.object(
+        executor.bulk_state_fetcher,
+        "get_many",
+        autospec=True,
+        return_value={"celery-task": ("PENDING", None), "celery-callback": ("PENDING", None)},
+    )
+
+    executor.release_callback(callback.key)
+    executor.sync()
+
+    fetcher.assert_called_once()
+    assert list(fetcher.call_args.args[0]) == [results[task_key]]
+    assert executor.workloads == {task_key: results[task_key]}
+    assert executor.running == {task_key}
+    assert not executor.workload_publish_retries
+    assert not executor.executor_queues[celery_executor.WorkloadType.EXECUTE_CALLBACK]
+    assert executor.get_event_buffer() == {}
+
+
+@pytest.mark.skipif(
+    not hasattr(BaseExecutor, "can_route_callbacks"),
+    reason="Routed callbacks are not available in this Airflow version",
+)
+def test_can_route_callbacks(identity_executor):
+    assert identity_executor.can_route_callbacks
+
+
+@pytest.mark.skipif(
+    not hasattr(BaseExecutor, "revoke_callback"),
+    reason="BaseExecutor.revoke_callback not available in this Airflow version",
+)
+@pytest.mark.parametrize("published", [False, True])
+def test_revoke_callback_revokes_its_celery_task_and_stops_tracking(identity_executor, published, mocker):
+    executor = identity_executor
+    workload = workloads.ExecuteCallback(
+        callback={"id": str(uuid4()), "fetch_method": "dag_attribute", "data": {}},
+        dag_rel_path="dag.py",
+        bundle_info=workloads.BundleInfo(name="bundle"),
+        token="",
+        log_path=None,
+    )
+    key = workload.callback.key
+    result = executor.celery_app.AsyncResult("celery-callback")
+    mocker.patch.object(
+        executor,
+        "_send_workloads_to_celery",
+        autospec=True,
+        side_effect=lambda items: [(item[0], None, result) for item in items],
+    )
+    executor.queue_workload(workload, session=None)
+    if published:
+        executor._process_workloads([workload])
+        executor.running.add(key)
+    else:
+        executor.workload_publish_retries[key] = 1
+    revoke = mocker.patch.object(executor.celery_app.control, "revoke", autospec=True)
+
+    executor.revoke_callback(callback=mock.create_autospec(ExecutorCallback, instance=True, key=key))
+
+    if published:
+        revoke.assert_called_once_with("celery-callback")
+    else:
+        revoke.assert_not_called()
+    assert key not in executor.workloads
+    assert key not in executor.running
+    assert not executor.workload_publish_retries
+    assert not executor.executor_queues[celery_executor.WorkloadType.EXECUTE_CALLBACK]
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Callback keys require Airflow 3.3+")

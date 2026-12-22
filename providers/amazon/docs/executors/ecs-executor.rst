@@ -142,6 +142,12 @@ permissions based on the tasks that are described in the Dag being run.
 If you are loading Dags via an S3 bucket, this role needs to have
 permission to read the S3 bucket.
 
+With ``[callbacks] route_dag_processor_callbacks`` on, the scheduler routes Dag and task callbacks
+to this executor. One still queued after ``[scheduler] task_queued_timeout`` is revoked and routed
+again, so grant the scheduler's AWS identity ``ecs:StopTask`` to stop its ECS task. The executor does
+not launch a routed callback again after its RunTask call or its ECS task fails: the scheduler routes
+a replacement while the callback has not started.
+
 To create a new Task Role or Task Execution Role, follow the steps
 below:
 

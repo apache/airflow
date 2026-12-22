@@ -38,7 +38,12 @@ from airflow.api_fastapi.common.db.common import SessionDep
 from airflow.api_fastapi.common.types import DecodedJsonValue
 from airflow.api_fastapi.common.xcom import reject_reserved_xcom_key
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
-from airflow.api_fastapi.execution_api.datamodels.token import DagParseToken, ExecutionToken, TIToken
+from airflow.api_fastapi.execution_api.datamodels.token import (
+    CallbackExecutionToken,
+    DagParseToken,
+    ExecutionToken,
+    TIToken,
+)
 from airflow.api_fastapi.execution_api.datamodels.xcom import (
     GetXcomFilterParams,
     GetXComSliceFilterParams,
@@ -53,7 +58,7 @@ from airflow.api_fastapi.execution_api.security import (
     DagInGrantedBundle,
     ExecutionAPIRoute,
     ExecutionOrDagParseToken,
-    require_task_token,
+    require_task_or_callback_token,
 )
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
 from airflow.api_fastapi.execution_api.versions.v2027_02_28 import ResolveOmittedXComMapIndexByTaskDefinition
@@ -130,14 +135,11 @@ def has_xcom_access(
         return True
 
     from airflow.api_fastapi.execution_api.security import (
-        _team_name_for_callback_stmt,
         _team_name_for_dag_stmt,
-        _team_name_for_ti_stmt,
+        _team_name_for_requester_stmt,
     )
 
-    requester_team = session.scalar(_team_name_for_ti_stmt(token.id))
-    if requester_team is None:
-        requester_team = session.scalar(_team_name_for_callback_stmt(token.id))
+    requester_team = session.scalar(_team_name_for_requester_stmt(token))
     target_team = session.scalar(_team_name_for_dag_stmt(dag_id))
 
     # Same team (including a teamless task accessing a global, teamless dag) is always allowed.
@@ -371,8 +373,8 @@ def _resolve_trigger_token(
 _TriggerAwareToken = Depends(_resolve_trigger_token)
 
 
-def _resolve_trigger_ti_token(token: ExecutionToken = _TriggerAwareToken) -> TIToken:
-    return require_task_token(token)
+def _resolve_trigger_ti_token(token: ExecutionToken = _TriggerAwareToken) -> TIToken | CallbackExecutionToken:
+    return require_task_or_callback_token(token)
 
 
 _TriggerAwareTIToken = Depends(_resolve_trigger_ti_token)
@@ -965,7 +967,7 @@ def delete_xcom(
 
 
 def _find_writer_id(
-    token: TIToken,
+    token: TIToken | CallbackExecutionToken,
     *,
     dag_id: str,
     run_id: str,

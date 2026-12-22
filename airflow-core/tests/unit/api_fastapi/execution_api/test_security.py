@@ -38,6 +38,8 @@ from airflow.api_fastapi.auth.tokens import JWTGenerator, JWTValidator
 from airflow.api_fastapi.execution_api import security
 from airflow.api_fastapi.execution_api.app import InProcessExecutionAPI, lifespan
 from airflow.api_fastapi.execution_api.datamodels.token import (
+    CallbackClaims,
+    CallbackExecutionToken,
     DagParseClaims,
     DagParseToken,
     DagProcessorClaims,
@@ -64,6 +66,7 @@ from airflow.api_fastapi.execution_api.security import (
 from airflow.jobs.job import Job, JobState
 from airflow.models import DagModel
 from airflow.models.callback import Callback, CallbackFetchMethod, ExecutorCallback
+from airflow.models.connection import Connection
 from airflow.models.connection_test import ConnectionTestRequest, ConnectionTestState
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.renderedtifields import RenderedTaskInstanceFields
@@ -81,6 +84,7 @@ from airflow.utils.state import CallbackState, TaskInstanceState
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_callbacks,
+    clear_db_connections,
     clear_db_dag_bundles,
     clear_db_dags,
     clear_db_jobs,
@@ -365,6 +369,26 @@ class TestJWTBearer:
         app.include_router(router)
         return app
 
+    @pytest.mark.parametrize("identity", [{}, {"dag_id": "only_a_dag"}, {"bundle_name": "callback_bundle"}])
+    def test_callback_execution_token_construction(self, app, identity):
+        validator = MagicMock(spec=JWTValidator)
+        validator.avalidated_claims.return_value = {
+            "sub": SESSION_SUB,
+            "scope": "execution",
+            "typ": "callback",
+            **identity,
+        }
+        app.state.svcs_registry.register_value(JWTValidator, validator)
+        client = TestClient(app)
+        headers = {"Authorization": "Bearer callback-token"}
+        assert client.get("/protected", headers=headers).status_code == 403
+        response = client.get("/principal", headers=headers)
+        assert response.status_code == 200
+        assert response.json() == {
+            "token_type": "CallbackExecutionToken",
+            "claims_type": "CallbackClaims",
+        }
+
     @pytest.mark.parametrize("scope", [pytest.param(None, id="legacy"), "execution", "workload", "callback"])
     def test_task_token_dependency_returns_task_token(self, app, scope):
         validator = MagicMock(spec=JWTValidator)
@@ -634,6 +658,30 @@ class TestGetTeamNameDep:
             clear_db_teams()
 
         assert result == "team_cb"
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("async_db_engine")
+    async def test_callback_token_resolves_the_team_of_its_signed_bundle(self, session):
+        """A callback's token has no task instance to resolve its team from, so its bundle claim does."""
+        clear_db_dag_bundles()
+        clear_db_teams()
+        bundle = DagBundleModel(name="callback_bundle")
+        bundle.teams.append(Team(name="team_a"))
+        session.add(bundle)
+        session.commit()
+        token = CallbackExecutionToken(
+            id=UUID(int=3), claims=CallbackClaims(typ="callback", bundle_name="callback_bundle")
+        )
+
+        try:
+            with conf_vars({("core", "multi_team"): "True"}):
+                result = await get_team_name_dep(token=token, dag_bundle=None)
+        finally:
+            clear_db_dag_bundles()
+            clear_db_teams()
+
+        assert result == "team_a"
 
 
 _TOKEN_TYPES: dict[type, type[ExecutionToken]] = {
@@ -1088,6 +1136,59 @@ class TestDagProcessorTokenOverHTTP:
 
 
 @pytest.mark.db_test
+class TestCallbackTeamIsolation:
+    """A callback has no task instance, so its token's signed bundle decides which team's secrets it reads."""
+
+    @pytest.fixture(autouse=True)
+    def team_secrets(self, session):
+        clear_db_connections(add_default_connections_back=False)
+        clear_db_variables()
+        clear_db_dag_bundles()
+        clear_db_teams()
+        for team in ("team_a", "team_b"):
+            bundle = DagBundleModel(name=f"bundle_{team}")
+            bundle.teams.append(Team(name=team))
+            session.add(bundle)
+        session.flush()
+        session.add(Variable(key="team_b_var", val="secret", team_name="team_b"))
+        session.add(Connection(conn_id="team_b_conn", conn_type="http", team_name="team_b"))
+        session.commit()
+        yield
+        clear_db_connections(add_default_connections_back=False)
+        clear_db_variables()
+        clear_db_dag_bundles()
+        clear_db_teams()
+
+    @pytest.mark.parametrize(
+        "path", ["/execution/variables/team_b_var", "/execution/connections/team_b_conn"], ids=["var", "conn"]
+    )
+    @pytest.mark.parametrize(
+        ("bundle_name", "expected_status"),
+        [
+            pytest.param("bundle_team_b", 200, id="own-team"),
+            pytest.param("bundle_team_a", 404, id="other-team"),
+        ],
+    )
+    def test_callback_reads_only_its_bundle_team_secrets(
+        self, client, exec_app, monkeypatch, path, bundle_name, expected_status
+    ):
+        token = CallbackExecutionToken(
+            id=uuid4(), claims=CallbackClaims(typ="callback", dag_id="a_dag", bundle_name=bundle_name)
+        )
+
+        async def authenticated_token():
+            return token
+
+        monkeypatch.delitem(exec_app.dependency_overrides, require_auth)
+        monkeypatch.setitem(exec_app.dependency_overrides, _jwt_bearer, authenticated_token)
+
+        with conf_vars({("core", "multi_team"): "True"}):
+            response = client.get(path)
+
+        assert response.status_code == expected_status, response.text
+
+
+@pytest.mark.db_test
 class TestAttemptLiveness:
     @pytest.fixture
     def caller(self, client, exec_app, monkeypatch, create_task_instance, session):
@@ -1207,26 +1308,30 @@ class TestAttemptLiveness:
 
         assert response.status_code == 410, response.text
 
-    def test_callback_execution_token_can_write_xcom(self, client, caller, session):
-        ti, token = caller
+    @pytest.mark.parametrize("operation", ["write_xcom", "trigger_dag_run"])
+    def test_exchanged_callback_token_can_mutate(
+        self, client, create_task_instance, session, exchange_callback_token, operation
+    ):
+        ti = create_task_instance(state=TaskInstanceState.RUNNING, serialized=True)
         callback = Callback()
         callback.fetch_method = CallbackFetchMethod.IMPORT_PATH
         callback.state = CallbackState.QUEUED
         session.add(callback)
         session.commit()
-        token.id = callback.id
-        token.claims.scope = "callback"
         try:
-            response = client.patch(f"/execution/callbacks/{callback.id}/run")
-            assert response.status_code == 204
-            claims = jwt.decode(response.headers["Refreshed-API-Token"], options={"verify_signature": False})
-            token.id = UUID(claims["sub"])
-            token.claims = TIClaims(**claims)
-
-            response = client.post(
-                f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/key", json="callback"
-            )
-            assert response.status_code == 201, response.text
+            headers = {"Authorization": f"Bearer {exchange_callback_token(callback.id)}"}
+            if operation == "write_xcom":
+                response = client.post(
+                    f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/key",
+                    json="callback",
+                    headers=headers,
+                )
+                assert response.status_code == 201, response.text
+            else:
+                response = client.post(
+                    f"/execution/dag-runs/{ti.dag_id}/callback-triggered", json={}, headers=headers
+                )
+                assert response.status_code == 204, response.text
         finally:
             session.delete(callback)
             session.commit()

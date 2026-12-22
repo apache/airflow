@@ -117,6 +117,13 @@ permissions based on the tasks that are described in the Dag being run.
 If you are loading Dags via an S3 bucket, this role needs to have
 permission to read the S3 bucket.
 
+With ``[callbacks] route_dag_processor_callbacks`` on, the scheduler routes Dag and task callbacks
+to this executor. Grant the scheduler's AWS identity ``batch:CancelJob``, to remove a settled
+callback's job from the Batch queue, and ``batch:TerminateJob``, to stop the job of a callback still
+queued after ``[scheduler] task_queued_timeout``, which is revoked and routed again. The executor
+does not submit a routed callback again after its SubmitJob call or its Batch job fails: the scheduler
+routes a replacement while the callback has not started.
+
 To create a new Job Role or Execution Role, follow the steps
 below:
 
