@@ -323,8 +323,9 @@ its ``conf``. ``description`` and ``schema`` return a new ``Param``, and ``schem
     var days = Param.of(7).description("Days to report").schema(Map.of("type", "integer", "minimum", 1));
     var owner = Param.required().schema(Map.of("type", "string"));
 
-``DagDef.param`` and ``TaskRef.param`` declare them with the interface. A param of a task overrides the Dag's
-param of the same name for that task:
+``DagDef.param`` declares them with the interface, and so do ``param`` on a task's handle (``TaskRef``,
+``TaskDef``, ``ConditionRef`` and ``SwitchRef``). A param of a task overrides the Dag's param of the same name
+for that task:
 
 .. code-block:: java
 
@@ -333,7 +334,8 @@ param of the same name for that task:
 
 With annotations, mark a ``static`` method of the ``@Airflow.Dag`` class that returns a ``Map<String, Param>``
 with ``@Airflow.Params``, because an annotation attribute cannot hold a map. Name a task to give that task's
-params instead of the Dag's:
+params instead of the Dag's. A task inside a task group or a loop is named by its full dotted ID, such as
+``"extract.load"``:
 
 .. code-block:: java
 
@@ -352,7 +354,9 @@ params instead of the Dag's:
     }
 
 A param name cannot be empty or blank. A default is a string, number, boolean, list, map or ``null``, and
-``Param.of`` rejects anything else. A param name can be declared once.
+``Param.of`` rejects anything else. A number is a ``Byte``, ``Short``, ``Integer``, ``Long``, ``Float`` or
+``Double``, or a ``BigInteger`` within the range of a ``Long``. A ``BigDecimal``, as Python's ``Decimal``, is
+rejected: pass a ``Double`` or a ``String``. A param name can be declared once.
 
 The ``schema`` is the JSON schema that a run's ``conf`` value is validated against. It cannot have the top-level
 keys ``default``, ``description`` or ``source``, and ``schema`` rejects them. The server reads those as the
@@ -373,11 +377,9 @@ Params follow these rules, which Python's ``DAG`` applies too:
   a Dag from parsing. Give the param a default, or remove the schedule.
 * **The SDK does not check a default against its schema.** Python's ``DAG`` rejects a Dag with a schedule whose
   default does not match its schema, such as ``Param.of("x").schema(Map.of("type", "integer"))``. The Java SDK has
-  no JSON Schema validator, so it rejects only a required param. Airflow checks the params when it creates a run,
-  so a scheduled Dag with a default that does not match its schema is accepted, and then every run it creates
-  fails. Check such a default by hand.
-
-A task cannot read its params.
+  no JSON Schema validator, so it rejects only a required param. Airflow checks the params when it creates a run:
+  for a default that does not match its schema, the scheduler logs ``Failed creating DagRun`` and creates no run,
+  and a manual trigger without a valid value is refused with a 400. Check such a default by hand.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -1425,4 +1427,6 @@ Limitations
   the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in Java.** ``airflow dags test``, ``tasks test`` and
   ``tasks render`` refuse it, and ``airflow dags reserialize`` skips it.
+* **A task cannot read its params.** Params validate the conf of a run and build the trigger form, and the
+  Java SDK has no call that gives a task their values. Read the conf with ``getConf``.
 * **One JVM per task instance.** Tasks cannot share in-process state; use XComs or an external store.

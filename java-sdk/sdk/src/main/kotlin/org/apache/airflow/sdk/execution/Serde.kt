@@ -105,6 +105,7 @@ internal fun serializeDag(
   }
 
   checkScheduledParams(dag)
+  val dagTaskParams = dag.params.mapValues { (name, param) -> listOf(name, serializeParam(param, "dag")) }
   val dagQueue = dag.dagConfig["queue"] as String?
   val result =
     linkedMapOf<String, Any?>(
@@ -113,7 +114,7 @@ internal fun serializeDag(
       "relative_fileloc" to relativeFileloc,
       "timezone" to dagTimezone(dag.dagConfig),
       "timetable" to serializeTimetable(dag.id, dag.dagConfig),
-      "tasks" to dag.tasks.map { (taskId, def) -> serializeTask(taskId, def, downstream[taskId], dagQueue, dag.params) },
+      "tasks" to dag.tasks.map { (taskId, def) -> serializeTask(taskId, def, downstream[taskId], dagQueue, dagTaskParams) },
       "dag_dependencies" to serializeDagDependencies(dag),
       "task_group" to serializeTaskGroups(dag, expansion),
       "edge_info" to serializeEdgeInfo(dag, expansion),
@@ -136,16 +137,15 @@ private fun serializeParams(
 ): List<List<Any?>> = params.map { (name, param) -> listOf(name, serializeParam(param, source)) }
 
 /**
- * What Python serializes as a task's params: the Dag's params, each marked `"dag"`, with the task's own on top,
- * each marked `"task"`. A task param replaces the Dag's of the same name where it stands, as `ParamsDict.update`
- * does. The coordinator resolves a task's params from this list alone.
+ * What Python serializes as a task's params: the Dag's params, already serialized and marked `"dag"` (once per Dag,
+ * not once per task), with the task's own on top, each marked `"task"`. A task param replaces the Dag's of the same
+ * name where it stands, as `ParamsDict.update` does. The coordinator resolves a task's params from this list alone.
  */
 private fun serializeTaskParams(
-  dagParams: Map<String, Param>,
+  dagParams: Map<String, List<Any?>>,
   taskParams: Map<String, Param>,
 ): List<List<Any?>> {
-  val merged = linkedMapOf<String, List<Any?>>()
-  dagParams.forEach { (name, param) -> merged[name] = listOf(name, serializeParam(param, "dag")) }
+  val merged = LinkedHashMap(dagParams)
   taskParams.forEach { (name, param) -> merged[name] = listOf(name, serializeParam(param, "task")) }
   return merged.values.toList()
 }
@@ -172,8 +172,8 @@ private fun serializeParam(
  * every one of them would fail validation.
  *
  * This is less than Python's `DAG._validate_params`, which also rejects a default that does not match its schema.
- * The SDK has no JSON Schema validator, so it does not check that: Airflow validates the params when a run is
- * created, and on a scheduled Dag every run then fails.
+ * The SDK has no JSON Schema validator, so it does not check that: Airflow validates the params when it creates
+ * a run, and the scheduler then logs "Failed creating DagRun" and creates none.
  */
 private fun checkScheduledParams(dag: DagDef) {
   val required = dag.params.filterValues { it.isRequired }.keys
@@ -193,7 +193,7 @@ private fun serializeTask(
   def: TaskDef,
   downstream: List<String>?,
   dagQueue: String?,
-  dagParams: Map<String, Param>,
+  dagParams: Map<String, List<Any?>>,
 ): Map<String, Any?> {
   val data = linkedMapOf<String, Any?>("task_id" to taskId)
   val trigger = def.trigger

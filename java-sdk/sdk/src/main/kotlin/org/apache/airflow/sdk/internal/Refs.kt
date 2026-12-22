@@ -26,7 +26,6 @@ import org.apache.airflow.sdk.Param
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
-import org.apache.airflow.sdk.requireParamName
 import java.util.SortedMap
 
 /**
@@ -126,9 +125,7 @@ object Refs {
     requireNotNull(params) { "The @Airflow.Params method of task '$taskId' returned null" }
     val task = requireNotNull(dag.tasks[taskId]) { "Dag '${dag.id}' has no task '$taskId'" }
     declarationOrder(params).forEach { (name, param) ->
-      requireParamName("task '$taskId'", name)
-      requireNotNull(param) { "The @Airflow.Params method of task '$taskId' has a null param '$name'" }
-      require(task.params.putIfAbsent(name, param) == null) { "Task '$taskId' already has a param named: $name" }
+      task.param(name, requireNotNull(param) { "The @Airflow.Params method of task '$taskId' has a null param '$name'" })
     }
   }
 

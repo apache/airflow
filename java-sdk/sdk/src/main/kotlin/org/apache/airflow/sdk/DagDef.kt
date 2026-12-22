@@ -120,7 +120,7 @@ class DagDef(
    *
    * A Dag with a schedule cannot have a [Param.required] param, as in Python, because a scheduled run has no
    * conf: the Dag fails with an import error when it is serialized. The SDK does not check a default against its
-   * schema, which Airflow does only when a run is created. See [Param].
+   * schema. Airflow does when it creates a run, and the scheduler creates none for a default that fails. See [Param].
    *
    * @param name Param name, which is the key of the run's conf that it validates.
    * @param param Default value, description and schema of the param.
@@ -633,6 +633,29 @@ class TaskDef(
     value: Any?,
   ): TaskDef {
     configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
+    return this
+  }
+
+  /**
+   * Declares a param of this task, which overrides the Dag's param of the same name for this task.
+   *
+   * ```java
+   * dag.addTask(new TaskDef("report", Report.class).param("dry_run", Param.of(false)));
+   * ```
+   *
+   * @param name Param name.
+   * @param param Default value, description and schema of the param.
+   * @return This task definition, for chaining.
+   * @throws IllegalArgumentException if [name] is empty or blank, or the task already has a param with that name.
+   *
+   * @see Param
+   */
+  fun param(
+    name: String,
+    param: Param,
+  ): TaskDef {
+    requireParamName("task '$id'", name)
+    require(params.putIfAbsent(name, param) == null) { "Task '$id' already has a param named: $name" }
     return this
   }
 

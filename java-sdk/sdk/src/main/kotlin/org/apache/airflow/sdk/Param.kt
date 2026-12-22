@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk
 
+import java.math.BigInteger
 import java.util.Collections
 
 /**
@@ -38,8 +39,8 @@ import java.util.Collections
  *
  * The SDK does not check a default against its [schema] when the Dag is defined, because it has no JSON Schema
  * validator. Python's `DAG` rejects a Dag with a schedule whose default does not match its schema, and the SDK
- * rejects only a [required] param there. A default that does not match is not caught until a run is created,
- * where Airflow validates the params and fails the run, so on a scheduled Dag every run fails.
+ * rejects only a [required] param there. Airflow validates the params when it creates a run: the scheduler logs
+ * "Failed creating DagRun" and creates no run, and a manual trigger without a valid value is refused with a 400.
  */
 class Param private constructor(
   internal val isRequired: Boolean,
@@ -61,16 +62,30 @@ class Param private constructor(
    * @param schema A JSON schema, such as `Map.of("type", "integer", "minimum", 1)`. It holds JSON values only,
    *    which are strings, numbers, booleans, lists, maps with string keys, and null.
    * @throws IllegalArgumentException if [schema] holds a value that is not JSON, or has the key `default`,
-   *    `description` or `source`, which the server reads as the param's own.
+   *    `description` or `source`, which the server reads as the param's own, or `self`, which the server cannot
+   *    pass on.
    */
   fun schema(schema: Map<String, Any?>): Param {
-    val reserved = schema.keys.filter { it in RESERVED_SCHEMA_KEYS }
+    // Check the key types first: a raw map may hold a key that is not a string, which the filters below would cast.
+    val copy = jsonMap(schema, "schema")
+    val reserved = copy.keys.filter { it in RESERVED_SCHEMA_KEYS }
     require(reserved.isEmpty()) {
       "The schema of a Param cannot have the key(s) ${reserved.joinToString { "'$it'" }}, which the server reads as the " +
         "param's own default, description and source"
     }
-    return Param(isRequired, default, description, jsonMap(schema, "schema"))
+    require("self" !in copy) {
+      "The schema of a Param cannot have the key 'self', which the server cannot pass on as a keyword argument " +
+        "when it builds the param, so the Dag would fail to load"
+    }
+    return Param(isRequired, default, description, copy)
   }
+
+  override fun toString(): String =
+    if (isRequired) {
+      "Param.required(description=$description, schema=$schema)"
+    } else {
+      "Param.of($default, description=$description, schema=$schema)"
+    }
 
   companion object {
     private val RESERVED_SCHEMA_KEYS = setOf("default", "description", "source")
@@ -101,18 +116,45 @@ private fun jsonValue(
 ): Any? =
   when (value) {
     null, is String, is Boolean -> value
-    is Number -> {
-      require((value !is Double && value !is Float) || value.toDouble().isFinite()) {
-        "The $what of a Param is $value, which JSON has no form for; pass it as a string"
-      }
-      value
-    }
+    is Number -> jsonNumber(value, what)
     is List<*> -> Collections.unmodifiableList(value.map { jsonValue(it, what) })
     is Map<*, *> -> jsonMap(value, what)
     else ->
       throw IllegalArgumentException(
         "The $what of a Param is a ${value.javaClass.name}, which is not a JSON value; use a string, number, " +
           "boolean, list, map with string keys, or null",
+      )
+  }
+
+/**
+ * [value] if the SDK can send it, as a `Long` for a `BigInteger` in the range of one. A `BigDecimal`, which
+ * Python's `json.dumps` rejects as a `Decimal`, and any other `Number`, such as an `AtomicInteger`, has no form
+ * the SDK can send, and neither has a `BigInteger` beyond a `Long`.
+ */
+private fun jsonNumber(
+  value: Number,
+  what: String,
+): Number =
+  when (value) {
+    is Byte, is Short, is Int, is Long -> value
+    is Double, is Float -> {
+      require(value.toDouble().isFinite()) {
+        "The $what of a Param is $value, which JSON has no form for; pass it as a string"
+      }
+      // A Float widened bit for bit would reach Airflow as 0.10000000149011612 for 0.1f, so it goes through
+      // its decimal form, which is the number the author wrote.
+      if (value is Float) value.toString().toDouble() else value
+    }
+    is BigInteger -> {
+      require(value.bitLength() <= 63) {
+        "The $what of a Param is the BigInteger $value, which is beyond the range of a Long; pass it as a " +
+          "Double or a String"
+      }
+      value.toLong()
+    }
+    else ->
+      throw IllegalArgumentException(
+        "The $what of a Param is a ${value.javaClass.name}, which the SDK cannot send; pass a Double or a String",
       )
   }
 

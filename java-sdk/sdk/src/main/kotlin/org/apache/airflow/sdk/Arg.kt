@@ -110,8 +110,7 @@ open class TaskRef<T> internal constructor(
     name: String,
     param: Param,
   ): TaskRef<T> {
-    requireParamName("task '${def.id}'", name)
-    require(def.params.putIfAbsent(name, param) == null) { "Task '${def.id}' already has a param named: $name" }
+    def.param(name, param)
     return this
   }
 }

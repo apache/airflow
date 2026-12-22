@@ -53,8 +53,8 @@ serialization writes empty params today, so a Dag definition gets no trigger for
 6. A Dag with a schedule cannot have a required param, as in Python: a scheduled run has no conf, so every run
    would fail validation. Serializing such a Dag fails, and the Dag shows as an import error. Python also
    rejects, when the Dag has a schedule, a default that does not match its schema. The SDK does not, because it
-   has no JSON Schema validator. Airflow checks the default when a run is created, so a scheduled Dag with such a
-   default fails every run.
+   has no JSON Schema validator. Airflow checks the params when it creates a run: the scheduler logs
+   "Failed creating DagRun" and creates none, and a manual trigger without a valid value is refused with a 400.
 
 ## Signature
 

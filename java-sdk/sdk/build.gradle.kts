@@ -777,7 +777,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |   * compiler reports an error on the method.
             |   *
             |   * @param task ID of the task whose own params the method returns, which override
-            |   *    the Dag's for that task. Empty means the Dag's params.
+            |   *    the Dag's for that task. A task inside a task group or a loop is named by its full
+            |   *    dotted ID, such as `extract.load`. Empty means the Dag's params.
             |   */
             |  @Target(AnnotationTarget.FUNCTION)
             |  @MustBeDocumented
