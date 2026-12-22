@@ -372,7 +372,7 @@ class RuntimeTaskInstance(TaskInstance):
         return True
 
     @detail_span("get_template_context")
-    def get_template_context(self) -> Context:
+    def get_template_context(self, *, validate_params: bool = True) -> Context:
         from airflow.sdk.plugins_manager import integrate_macros_plugins
 
         integrate_macros_plugins()
@@ -381,7 +381,9 @@ class RuntimeTaskInstance(TaskInstance):
         if from_server := self._ti_context_from_server:
             dag_run_conf = from_server.dag_run.conf or dag_run_conf
 
-        validated_params = process_params(self.task.dag, self.task, dag_run_conf, suppress_exception=False)
+        validated_params = process_params(
+            self.task.dag, self.task, dag_run_conf, suppress_exception=not validate_params
+        )
 
         # Cache the context object, which ensures that all calls to get_template_context
         # are operating on the same context object.

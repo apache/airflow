@@ -1565,14 +1565,14 @@ class TestExecuteDagCallbacks:
         assert "ts" not in context_received
 
     @pytest.mark.parametrize(
-        ("param", "has_full_context"),
+        "param",
         [
-            pytest.param(Param("a", type="string"), True, id="param-with-default"),
-            pytest.param(Param(type="string"), False, id="required-param-without-default"),
+            pytest.param(Param("a", type="string"), id="param-with-default"),
+            pytest.param(Param(type="string"), id="required-param-without-default"),
         ],
     )
     def test_execute_dag_callbacks_runs_with_unvalidated_params_when_conf_no_longer_validates(
-        self, spy_agency, caplog, param, has_full_context
+        self, spy_agency, caplog, param
     ):
         """A run's conf that no longer validates against the Dag's params must not drop the callback."""
         context_received = None
@@ -1632,9 +1632,10 @@ class TestExecuteDagCallbacks:
         assert context_received is not None
         assert context_received["params"] == {"n": 5, "other": 1}
         assert context_received["reason"] == "Test failure message"
-        assert ("ts" in context_received) is has_full_context
-        if has_full_context:
-            assert context_received["dag_run"].conf == {"n": 5}
+        assert "ts" in context_received
+        assert "ti" in context_received
+        assert "task_instance_key_str" in context_received
+        assert context_received["dag_run"].conf == {"n": 5}
         assert {
             "event": "The run's params do not validate against the Dag's params; running callback with them unvalidated",
             "log_level": "warning",

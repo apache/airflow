@@ -66,6 +66,7 @@ from airflow.sdk import (
     BaseOperatorLink,
     Connection,
     ExternalClearTarget,
+    Param,
     dag as dag_decorator,
     get_current_context,
     task as task_decorator,
@@ -121,6 +122,7 @@ from airflow.sdk.exceptions import (
     AirflowTaskTimeout,
     DownstreamTasksSkipped,
     ErrorType,
+    ParamValidationError,
     TaskAwaitingInput,
     TaskDeferred,
 )
@@ -9415,3 +9417,19 @@ def test_stats_tags_with_standalone_and_key_value_tags(create_runtime_ti):
         "task_id": "t",
         "run_type": "manual",
     }
+
+
+def test_get_template_context_validate_params_false(create_runtime_ti):
+    with DAG("param_dag", params={"required_param": Param(type="string"), "other": 1}):
+        task = BaseOperator(task_id="t")
+
+    ti = create_runtime_ti(task=task, conf={"required_param": 5})
+
+    with pytest.raises(ParamValidationError):
+        ti.get_template_context()
+
+    context = ti.get_template_context(validate_params=False)
+    assert context["ti"] is ti
+    assert "task_instance_key_str" in context
+    assert context["dag_run"].conf == {"required_param": 5}
+    assert context["params"] == {"required_param": None, "other": 1}

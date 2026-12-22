@@ -536,16 +536,14 @@ def _build_dag_callback_context(
     """
     from airflow.sdk.api.datamodels._generated import TIRunContext
 
-    def build_template_context(dag_run: DRDataModel | None) -> Context:
-        runtime_ti = RuntimeTaskInstance.model_construct(
-            **last_ti.model_dump(exclude_unset=True),
-            task=task,
-            _ti_context_from_server=TIRunContext.model_construct(dag_run=dag_run, max_tries=task.retries),
-        )
-        return runtime_ti.get_template_context()
+    runtime_ti = RuntimeTaskInstance.model_construct(
+        **last_ti.model_dump(exclude_unset=True),
+        task=task,
+        _ti_context_from_server=TIRunContext.model_construct(dag_run=dag_run, max_tries=task.retries),
+    )
 
     try:
-        return build_template_context(dag_run)
+        return runtime_ti.get_template_context()
     except ParamValidationError as error:
         if TYPE_CHECKING:
             # get_template_context reads the run's conf before it validates params.
@@ -556,15 +554,7 @@ def _build_dag_callback_context(
             run_id=request.run_id,
             error=str(error),
         )
-    context: Context
-    try:
-        # Building the context without the run's conf validates only the Dag's own params.
-        context = build_template_context(dag_run.model_copy(update={"conf": None}))
-    except ParamValidationError:
-        # A Dag without a schedule may declare a required param without a default.
-        context = {"dag": dag, "run_id": request.run_id}
-    else:
-        context["dag_run"] = dag_run  # type: ignore[typeddict-item]
+    context = runtime_ti.get_template_context(validate_params=False)
     context["params"] = _get_unvalidated_params(dag, task, dag_run.conf)
     return context
 
