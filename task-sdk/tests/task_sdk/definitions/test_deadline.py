@@ -153,47 +153,6 @@ class TestDeadlineAlert:
         assert len(alert_set) == 1
 
     @pytest.mark.parametrize(
-        ("max_runs", "min_runs", "multiplier"),
-        [
-            pytest.param(5, 3, 1.5, id="multiplier"),
-            pytest.param(6, 3, 0.5, id="max_runs"),
-            pytest.param(5, 2, 0.5, id="min_runs"),
-        ],
-    )
-    def test_average_runtime_alerts_in_set(self, max_runs, min_runs, multiplier):
-        def make_alert(max_runs, min_runs, multiplier):
-            return DeadlineAlert(
-                reference=DeadlineReference.AVERAGE_RUNTIME(
-                    max_runs=max_runs, min_runs=min_runs, multiplier=multiplier
-                ),
-                interval=timedelta(hours=1),
-                callback=TEST_DEADLINE_CALLBACK,
-            )
-
-        first = make_alert(5, 3, 0.5)
-        second = make_alert(max_runs, min_runs, multiplier)
-
-        assert first != second
-        assert len({first, second}) == 2
-
-    def test_changed_reference_settings_affect_equality_but_not_hash(self):
-        def make_alert():
-            return DeadlineAlert(
-                reference=DeadlineReference.AVERAGE_RUNTIME(max_runs=10),
-                interval=timedelta(hours=1),
-                callback=TEST_DEADLINE_CALLBACK,
-            )
-
-        alert, unchanged = make_alert(), make_alert()
-        alerts = {alert}
-
-        alert.reference.multiplier = 1.5
-
-        # The hash is stable, so the changed alert is still found in the set; the other one no longer is.
-        assert alert in alerts
-        assert unchanged not in alerts
-
-    @pytest.mark.parametrize(
         ("test_callback", "expected_name", "expected_pass"),
         [
             pytest.param(

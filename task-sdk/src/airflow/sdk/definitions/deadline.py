@@ -267,25 +267,16 @@ class DeadlineAlert:
         self.interval = interval
         self.name = name
 
-    def _get_reference_settings(self) -> tuple:
-        reference = self.reference
-        if isinstance(reference, AverageRuntimeDeadline):
-            return reference.max_runs, reference.min_runs, reference.multiplier
-        return ()
-
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, DeadlineAlert):
             return NotImplemented
         return (
             isinstance(self.reference, type(other.reference))
-            and self._get_reference_settings() == other._get_reference_settings()
             and self.interval == other.interval
             and self.callback == other.callback
         )
 
     def __hash__(self) -> int:
-        # Reference settings are compared in __eq__ but left out of the hash, because they can be
-        # changed after the alert is put in a set or used as a dict key.
         return hash(
             (
                 type(self.reference).__name__,
