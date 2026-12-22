@@ -1066,20 +1066,23 @@ class TestCheckoutLifetime:
         assert len(list(scratch.iterdir())) == 1
         await backend.write_bytes(f"{root}/note.md", b"still works\n")
 
-    async def test_a_copy_makes_a_checkout_of_its_own(self, backend, scratch):
-        await backend.working_dir()
+    # The next two tests make the checkout without run_blocking: its worker thread can hold the backend
+    # for a moment after the await returns, and gc.collect() would then not collect it.
+
+    def test_a_copy_makes_a_checkout_of_its_own(self, backend, scratch):
+        backend._ensure_checkout_sync()
         clone = pickle.loads(pickle.dumps(backend))
 
-        await clone.working_dir()
+        clone._ensure_checkout_sync()
         assert len(list(scratch.iterdir())) == 2
         del clone
         gc.collect()
 
         assert len(list(scratch.iterdir())) == 1
 
-    async def test_the_checkout_is_removed_when_the_backend_is_collected(self, remote_url, scratch):
+    def test_the_checkout_is_removed_when_the_backend_is_collected(self, remote_url, scratch):
         backend = GitWorkspaceBackend(remote_url)
-        await backend.working_dir()
+        backend._ensure_checkout_sync()
         assert len(list(scratch.iterdir())) == 1
 
         del backend
