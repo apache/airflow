@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import subprocess
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from airflow_google_provider_resource_cleanup.handlers import dataform
@@ -37,7 +37,7 @@ async def test_delete_dataform_resource():
         )
     }
 
-    with patch.object(dataform, "curl", AsyncMock()) as mock_curl:
+    with patch.object(dataform, "curl", autospec=True) as mock_curl:
         await _delete_dataform_resource(resource, "[1/1] ")
 
     mock_curl.assert_awaited_once_with(
@@ -53,7 +53,7 @@ async def test_delete_dataform_repository_with_child_resources():
         "name": "//dataform.googleapis.com/projects/test-project/locations/us-central1/repositories/repo"
     }
 
-    with patch.object(dataform, "curl", AsyncMock()) as mock_curl:
+    with patch.object(dataform, "curl", autospec=True) as mock_curl:
         await _delete_dataform_repository(resource, "[1/1] ")
 
     mock_curl.assert_awaited_once_with(
@@ -73,7 +73,8 @@ async def test_delete_dataform_resource_propagates_curl_failure():
         patch.object(
             dataform,
             "curl",
-            AsyncMock(side_effect=subprocess.CalledProcessError(92, "curl")),
+            autospec=True,
+            side_effect=subprocess.CalledProcessError(92, "curl"),
         ),
         pytest.raises(subprocess.CalledProcessError),
     ):

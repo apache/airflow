@@ -18,8 +18,9 @@
 from __future__ import annotations
 
 import subprocess
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
+import google.auth.credentials
 import pytest
 from airflow_google_provider_resource_cleanup import constants as c, helpers
 from airflow_google_provider_resource_cleanup.helpers import (
@@ -258,26 +259,31 @@ async def test_run_command_async():
 
 
 def test_get_access_token_refreshes_and_reuses_credentials(monkeypatch):
-    credentials = MagicMock(valid=False, token=None)
+    credentials = create_autospec(google.auth.credentials.Credentials, instance=True)
+    credentials.valid = False
+    credentials.token = None
 
     def refresh(_request):
         credentials.valid = True
         credentials.token = "test-token"
 
     credentials.refresh.side_effect = refresh
-    mock_default = MagicMock(return_value=(credentials, None))
     monkeypatch.setattr(helpers, "_google_credentials", None)
-    monkeypatch.setattr(helpers.google.auth, "default", mock_default)
 
-    assert helpers._get_access_token() == "test-token"
-    assert helpers._get_access_token() == "test-token"
+    with patch.object(
+        helpers.google.auth, "default", autospec=True, return_value=(credentials, None)
+    ) as mock_default:
+        assert helpers._get_access_token() == "test-token"
+        assert helpers._get_access_token() == "test-token"
 
     mock_default.assert_called_once_with(scopes=[helpers.GOOGLE_CLOUD_PLATFORM_SCOPE])
     credentials.refresh.assert_called_once()
 
 
 def test_get_access_token_requires_token(monkeypatch):
-    credentials = MagicMock(valid=True, token=None)
+    credentials = create_autospec(google.auth.credentials.Credentials, instance=True)
+    credentials.valid = True
+    credentials.token = None
     monkeypatch.setattr(helpers, "_google_credentials", credentials)
 
     with pytest.raises(RuntimeError, match="did not provide an access token"):
@@ -289,8 +295,10 @@ async def test_curl_uses_http1_and_retries():
     url = "https://dataform.googleapis.com/v1/projects/test-project/locations/us-central1/repositories/repo"
 
     with (
-        patch.object(helpers, "_get_access_token", return_value="test-token") as mock_get_token,
-        patch.object(helpers, "run_command_async", AsyncMock(return_value=0)) as mock_run,
+        patch.object(
+            helpers, "_get_access_token", autospec=True, return_value="test-token"
+        ) as mock_get_token,
+        patch.object(helpers, "run_command_async", autospec=True, return_value=0) as mock_run,
     ):
         await helpers.curl(url, log_prefix="[1/1] ")
 
@@ -308,8 +316,8 @@ async def test_curl_uses_http1_and_retries():
 @pytest.mark.anyio
 async def test_curl_raises_for_failed_request():
     with (
-        patch.object(helpers, "_get_access_token", return_value="test-token"),
-        patch.object(helpers, "run_command_async", AsyncMock(return_value=92)),
+        patch.object(helpers, "_get_access_token", autospec=True, return_value="test-token"),
+        patch.object(helpers, "run_command_async", autospec=True, return_value=92),
         pytest.raises(subprocess.CalledProcessError),
     ):
         await helpers.curl("https://dataform.googleapis.com/v1/test-resource")

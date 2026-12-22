@@ -60,6 +60,8 @@ async def run_command_async(cmd: str, log_prefix: str = "", env: dict[str, str] 
         print(f"{log_prefix}Stdout:\n{stdout.decode().strip()}")
     if stderr:
         print(f"{log_prefix}Stderr:\n{stderr.decode().strip()}")
+    if process.returncode is None:
+        raise RuntimeError(f'Command "{cmd}" finished without a return code.')
     return process.returncode
 
 
