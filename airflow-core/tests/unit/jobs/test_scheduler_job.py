@@ -1327,6 +1327,8 @@ class TestSchedulerJob:
         queued_callback = create_callback_in_state(CallbackState.QUEUED)
         reused_id = create_callback_in_state(CallbackState.PENDING)
         reused_id.data["kwargs"]["context"]["dag_run"]["dag_run_id"] = "another-run"
+        no_snapshot = create_callback_in_state(CallbackState.PENDING)
+        no_snapshot.data["kwargs"] = {}
         linked_callback = create_callback_in_state(CallbackState.PENDING)
         linked_callback.set_dag_run(dag_run)
         deleted_run = dag_maker.create_dagrun(
@@ -1336,7 +1338,6 @@ class TestSchedulerJob:
         orphan.set_dag_run(deleted_run)
         orphan.data["dag_run_id"] = deleted_run.id
         orphan.data[DEADLINE_CONTEXT_KEY] = {"run_id": deleted_run.run_id}
-        orphan.data["kwargs"]["context"]["dag_run"]["dag_run_id"] = deleted_run.run_id
         running_callback = create_callback_in_state(CallbackState.RUNNING)
         session.add_all(
             [
@@ -1345,6 +1346,7 @@ class TestSchedulerJob:
                 queued_callback,
                 running_callback,
                 reused_id,
+                no_snapshot,
                 linked_callback,
                 orphan,
             ]
@@ -1369,7 +1371,12 @@ class TestSchedulerJob:
         assert linked_callback.state == CallbackState.QUEUED
         # The snapshot names a run id the stored id does not belong to, e.g. after SQLite reused the id.
         assert reused_id.state == CallbackState.FAILED
-        assert reused_id.output == f"The original Dag run could not be found (Dag {dag_run.dag_id})"
+        assert (
+            reused_id.output
+            == f"The original Dag run could not be found (Dag {dag_run.dag_id}, run another-run)"
+        )
+        assert no_snapshot.state == CallbackState.FAILED
+        assert no_snapshot.output == f"The original Dag run could not be found (Dag {dag_run.dag_id})"
         # The run was deleted after the callback was linked to it.
         assert orphan.state == CallbackState.FAILED
         assert orphan.output == (

@@ -259,6 +259,10 @@ class Callback(Base, BaseWorkload):
         self.dag_run_id = dag_run.id
         self.has_dag_run_reference = True
 
+    def get_dag_run_snapshot(self) -> dict[str, Any]:
+        """Return the Dag run snapshot stored by deadline callbacks before Airflow 3.5."""
+        return ((self.data.get("kwargs") or {}).get("context") or {}).get("dag_run") or {}
+
     def get_dag_run(self, *, session: Session) -> DagRun | None:
         """Resolve the original run even if SQLite has reused its integer primary key."""
         from airflow.models.dagrun import DagRun
@@ -271,8 +275,7 @@ class Callback(Base, BaseWorkload):
             dag_run_id = int(self.data["dag_run_id"])
         except (KeyError, TypeError, ValueError):
             return None
-        # Deadline callbacks queued before Airflow 3.5 carry a snapshot of their Dag run.
-        run = ((self.data.get("kwargs") or {}).get("context") or {}).get("dag_run") or {}
+        run = self.get_dag_run_snapshot()
         dag_id, run_id = run.get("dag_id"), run.get("dag_run_id")
         if not dag_id or not run_id:
             # A deadline row still links a legacy callback to its run via foreign keys.
