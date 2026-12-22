@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Generator
 from datetime import timedelta
 from unittest import mock
@@ -59,8 +60,18 @@ from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import Team
 from airflow.models.trigger import Trigger
+from airflow.partition_mappers.allowed_key import AllowedKeyMapper as CoreAllowedKeyMapper
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import Asset, IdentityMapper, PartitionedAssetTimetable, task_group
+from airflow.sdk import (
+    AllowedKeyMapper,
+    Asset,
+    FanOutMapper,
+    IdentityMapper,
+    PartitionedAssetTimetable,
+    StartOfWeekMapper,
+    WeekWindow,
+    task_group,
+)
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.timetables.base import compute_rollup_fingerprint
 from airflow.timetables.simple import PartitionedAtRuntime
@@ -3106,11 +3117,13 @@ class TestPostAssetEventsForConsumer(TestAssets):
         clear_db_apdr()
 
     @staticmethod
-    def _sync_consumer(dag_maker, session, dag_id, condition):
+    def _sync_consumer(dag_maker, session, dag_id, condition, *, mapper=None):
         with dag_maker(
             dag_id=dag_id,
             schedule=PartitionedAssetTimetable(
-                assets=condition, default_partition_mapper=IdentityMapper(), batch_asset_events=True
+                assets=condition,
+                default_partition_mapper=mapper or IdentityMapper(),
+                batch_asset_events=True,
             ),
             is_paused_upon_creation=False,
             session=session,
@@ -3309,6 +3322,61 @@ class TestPostAssetEventsForConsumer(TestAssets):
         assert response.status_code == expected_status
         assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
         assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
+        assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
+
+    @conf_vars({("scheduler", "partition_mapper_max_downstream_keys"): "2"})
+    @pytest.mark.parametrize(
+        ("mapper", "partition_key", "maps_to_nothing", "detail"),
+        [
+            pytest.param(
+                AllowedKeyMapper(["ok-key"]),
+                "not-allowed",
+                False,
+                "The partition mapper of Dag `scoped-event-consumer` could not process partition key "
+                "`not-allowed`. See the API server log for details.",
+                id="mapper_error",
+            ),
+            pytest.param(
+                FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=WeekWindow()),
+                "2024-06-03T00:00:00",
+                False,
+                "Partition key `2024-06-03T00:00:00` maps to 7 partitions in Dag `scoped-event-consumer`, "
+                "exceeding [scheduler] partition_mapper_max_downstream_keys=2",
+                id="fan_out_exceeded",
+            ),
+            pytest.param(
+                AllowedKeyMapper(["ok-key"]),
+                "ok-key",
+                True,
+                "The partition mapper of Dag `scoped-event-consumer` produced no partitions for "
+                "partition key `ok-key`",
+                id="no_partitions",
+            ),
+        ],
+    )
+    def test_rejects_partition_key_the_mapper_cannot_route(
+        self, test_client, session, dag_maker, mapper, partition_key, maps_to_nothing, detail
+    ):
+        asset = Asset(name="scoped-event-a")
+        self._sync_consumer(dag_maker, session, self.TARGET, asset, mapper=mapper)
+        asset_id = session.scalar(select(AssetModel.id).where(AssetModel.name == asset.name))
+        patch_mapping = (
+            mock.patch.object(CoreAllowedKeyMapper, "to_downstream", autospec=True, return_value=[])
+            if maps_to_nothing
+            else contextlib.nullcontext()
+        )
+
+        with patch_mapping:
+            response = test_client.post(
+                "/assets/events",
+                json={"asset_id": asset_id, "partition_key": partition_key, "consumer_dag_id": self.TARGET},
+            )
+
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"] == detail
+        assert "not in allowed keys" not in response.text
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
         assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
 

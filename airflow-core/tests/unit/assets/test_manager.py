@@ -53,6 +53,7 @@ from airflow.models.log import Log
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import Team
 from airflow.models.trigger import Trigger
+from airflow.partition_mappers.allowed_key import AllowedKeyMapper
 from airflow.partition_mappers.identity import IdentityMapper
 from airflow.partition_mappers.temporal import FanOutMapper, StartOfWeekMapper
 from airflow.partition_mappers.window import WeekWindow
@@ -275,6 +276,115 @@ class TestAssetManager:
         assert callbacks == []
         assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
         assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+
+    @staticmethod
+    def _sync_routing_consumer(dag_maker, session, mapper) -> AssetModel:
+        asset = Asset(name="routing-asset")
+        with dag_maker(
+            dag_id="routing-consumer",
+            schedule=PartitionedAssetTimetable(assets=asset, default_partition_mapper=mapper),
+            is_paused_upon_creation=False,
+            session=session,
+        ):
+            EmptyOperator(task_id="consume")
+        session.commit()
+        return session.scalar(select(AssetModel).where(AssetModel.name == asset.name))
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
+    def test_unscoped_mapper_failure_keeps_event_and_writes_audit_log(self, session, dag_maker):
+        asset_model = self._sync_routing_consumer(dag_maker, session, AllowedKeyMapper(["ok-key"]))
+
+        event = AssetManager.register_asset_change(
+            asset=asset_model.to_serialized(), partition_key="not-allowed", session=session
+        )
+        session.flush()
+
+        assert session.scalars(select(AssetEvent.id)).all() == [event.id]
+        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
+        rows = session.execute(
+            select(Log.event, Log.extra).where(Log.event == "failed to map partition_key")
+        ).all()
+        assert [tuple(row) for row in rows] == [
+            (
+                "failed to map partition_key",
+                "Could not map partition_key 'not-allowed' for asset "
+                f"(name='routing-asset', uri='{asset_model.uri}') in target Dag "
+                "'routing-consumer'. This likely indicates that the partition "
+                "mapper in the target Dag is misconfigured or does not support this "
+                "partition key.\nValueError: Key 'not-allowed' not in allowed keys ['ok-key']",
+            )
+        ]
+
+    @conf_vars({("scheduler", "partition_mapper_max_downstream_keys"): "2"})
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    @pytest.mark.parametrize(
+        ("mapper", "partition_key", "maps_to_nothing", "message"),
+        [
+            pytest.param(
+                AllowedKeyMapper(["ok-key"]),
+                "not-allowed",
+                False,
+                "could not process partition key",
+                id="mapper_error",
+            ),
+            pytest.param(
+                FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=WeekWindow()),
+                "2024-06-03T00:00:00",
+                False,
+                "maps to 7 partitions",
+                id="fan_out_exceeded",
+            ),
+            pytest.param(
+                AllowedKeyMapper(["ok-key"]), "ok-key", True, "produced no partitions", id="no_partitions"
+            ),
+        ],
+    )
+    def test_register_asset_change_rejects_unroutable_partition_key(
+        self, session, dag_maker, mapper, partition_key, maps_to_nothing, message
+    ):
+        asset_model = self._sync_routing_consumer(dag_maker, session, mapper)
+        callbacks = []
+        patch_mapping = (
+            mock.patch.object(AllowedKeyMapper, "to_downstream", autospec=True, return_value=[])
+            if maps_to_nothing
+            else contextlib.nullcontext()
+        )
+
+        with patch_mapping, pytest.raises(AssetEventConsumerNotEligible, match=message):
+            AssetManager.register_asset_change(
+                asset=asset_model.to_serialized(),
+                consumer_dag_id="routing-consumer",
+                partition_key=partition_key,
+                callback_sink=callbacks,
+                session=session,
+            )
+
+        assert callbacks == []
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    def test_register_asset_change_maps_scoped_partition_key_once(self, session, dag_maker):
+        asset_model = self._sync_routing_consumer(dag_maker, session, IdentityMapper())
+
+        with mock.patch.object(
+            IdentityMapper, "to_downstream", autospec=True, side_effect=lambda mapper, key: key
+        ) as mock_to_downstream:
+            event = AssetManager.register_asset_change(
+                asset=asset_model.to_serialized(),
+                consumer_dag_id="routing-consumer",
+                partition_key="k",
+                session=session,
+            )
+            session.flush()
+
+        mock_to_downstream.assert_called_once_with(mock.ANY, "k")
+        apdr = session.scalars(select(AssetPartitionDagRun)).one()
+        assert (apdr.target_dag_id, apdr.partition_key) == ("routing-consumer", "k")
+        assert session.scalars(select(PartitionedAssetKeyLog.asset_event_id)).all() == [event.id]
 
     def test_register_asset_change_with_alias(
         self, session, dag_maker, mock_task_instance, testing_dag_bundle
