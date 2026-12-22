@@ -2353,6 +2353,100 @@ class TestWatchedSubprocessKill:
         # Validate that `_check_subprocess_exit` is called
         mock_process.wait.assert_called_once_with(timeout=0)
 
+    def test_service_subprocess_waits_on_process_when_no_sockets_registered(
+        self, watched_subprocess, mock_process
+    ):
+        """When all sockets are unregistered, wait on the process directly instead of selector.select()."""
+        watched_subprocess.selector.get_map.return_value = {}
+        mock_process.wait.return_value = 0
+
+        exit_code = watched_subprocess._service_subprocess(max_wait_time=5.0)
+
+        assert exit_code == 0
+        watched_subprocess.selector.select.assert_not_called()
+        mock_process.wait.assert_called_once_with(timeout=5.0)
+
+    def test_service_subprocess_min_wait_time_when_no_sockets_registered(
+        self, watched_subprocess, mock_process
+    ):
+        """max_wait_time=0 preserves the 10 ms minimum wait when waiting directly on the process."""
+        watched_subprocess.selector.get_map.return_value = {}
+        mock_process.wait.side_effect = psutil.TimeoutExpired(pid=12345, seconds=0.01)
+
+        exit_code = watched_subprocess._service_subprocess(max_wait_time=0)
+
+        assert exit_code is None
+        watched_subprocess.selector.select.assert_not_called()
+        mock_process.wait.assert_called_once_with(timeout=0.01)
+
+    def test_service_subprocess_no_busy_loop_when_exit_status_lost(self, watched_subprocess, mock_process):
+        """If wait() returns None (lost exit status), subsequent iterations fall back to selector.select()."""
+        watched_subprocess.selector.get_map.return_value = {}
+        mock_process.wait.return_value = None
+
+        assert watched_subprocess._service_subprocess(max_wait_time=5.0) is None
+        assert watched_subprocess._process_exit_monotonic is not None
+        watched_subprocess.selector.select.assert_not_called()
+        mock_process.wait.assert_called_once_with(timeout=5.0)
+
+        # Next iteration must not busy-loop on wait(timeout=5.0); it sleeps in selector.select()
+        assert watched_subprocess._service_subprocess(max_wait_time=5.0) is None
+        watched_subprocess.selector.select.assert_called_once_with(timeout=5.0)
+        assert mock_process.wait.call_args_list == [
+            mock.call(timeout=5.0),
+            mock.call(timeout=0),
+        ]
+
+    def test_monitor_subprocess_timeout_expired_heartbeats_and_respects_execution_timeout(
+        self, watched_subprocess, mock_process, monkeypatch
+    ):
+        """When wait() raises TimeoutExpired with no sockets, monitor still heartbeats and bounds wait."""
+        watched_subprocess.selector.get_map.return_value = {}
+        watched_subprocess._open_sockets = {}
+        watched_subprocess._last_heartbeat_attempt = time.monotonic() - 100
+        watched_subprocess._last_successful_heartbeat = time.monotonic()
+        watched_subprocess._execution_timeout_enforce_at = time.monotonic() + 1.5
+
+        mock_process.wait.side_effect = [
+            psutil.TimeoutExpired(pid=12345, seconds=1.5),
+            0,
+        ]
+
+        watched_subprocess._monitor_subprocess()
+
+        watched_subprocess.selector.select.assert_not_called()
+        assert mock_process.wait.call_count == 2
+        first_timeout = mock_process.wait.call_args_list[0].kwargs["timeout"]
+        assert 0.01 <= first_timeout <= 1.5
+        watched_subprocess.client.task_instances.heartbeat.assert_called_once_with(
+            watched_subprocess.id, pid=mock_process.pid
+        )
+        assert watched_subprocess._exit_code == 0
+
+    def test_monitor_subprocess_execution_timeout_sends_sigterm_with_expected_signal(
+        self, watched_subprocess, mock_process, mocker
+    ):
+        """When execution_timeout expires with no sockets, SIGTERM is sent and expected exit is not logged as error."""
+        watched_subprocess.selector.get_map.return_value = {}
+        watched_subprocess._open_sockets = {}
+        watched_subprocess._last_heartbeat_attempt = time.monotonic()
+        watched_subprocess._last_successful_heartbeat = time.monotonic()
+        watched_subprocess._execution_timeout_seconds = 1.0
+        watched_subprocess._execution_timeout_enforce_at = time.monotonic() - 1.0
+
+        mock_signal = mocker.patch.object(watched_subprocess, "_signal_subprocess")
+        mock_process.wait.side_effect = [
+            psutil.TimeoutExpired(pid=12345, seconds=0.01),
+            -signal.SIGTERM,
+        ]
+
+        watched_subprocess._monitor_subprocess()
+
+        mock_signal.assert_called_once_with(signal.SIGTERM)
+        watched_subprocess.selector.select.assert_not_called()
+        assert watched_subprocess._exit_code == -signal.SIGTERM
+        watched_subprocess.process_log.log.assert_not_called()
+
     def test_max_wait_time_prevents_cpu_spike(self, watched_subprocess, mock_process, monkeypatch):
         """Test that max_wait_time calculation prevents CPU spike when heartbeat timeout is reached."""
         # Mock the configuration to reproduce the CPU spike scenario

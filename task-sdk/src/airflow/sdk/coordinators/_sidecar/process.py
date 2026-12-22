@@ -293,12 +293,14 @@ class PythonSidecar(WatchedSubprocess):
         self._check_subprocess_exit()
 
     def _check_subprocess_exit(
-        self, raise_on_timeout: bool = False, expect_signal: None | int = None
+        self, raise_on_timeout: bool = False, expect_signal: None | int = None, *, timeout: float = 0
     ) -> int | None:
         # Not an out-of-memory kill worth logging, since the supervisor sent it.
         if expect_signal is None and self._killed:
             expect_signal = signal.SIGKILL
-        return super()._check_subprocess_exit(raise_on_timeout=raise_on_timeout, expect_signal=expect_signal)
+        return super()._check_subprocess_exit(
+            raise_on_timeout=raise_on_timeout, expect_signal=expect_signal, timeout=timeout
+        )
 
     def _send_exit_if_waiting(self) -> None:
         if (request_id := self._call_request_id) is not None:
