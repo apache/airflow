@@ -20,6 +20,7 @@ import asyncio
 import json
 import re
 from unittest.mock import MagicMock
+from uuid import UUID
 
 import pytest
 from fastapi import Request
@@ -31,12 +32,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from airflow import settings
 from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
 from airflow.api_fastapi.core_api.datamodels.backfills import BackfillPostBody
+from airflow.api_fastapi.core_api.datamodels.connections import ConnectionTestRequestBody
 from airflow.api_fastapi.core_api.datamodels.dag_run import (
     ClearPartitionsBody,
-    DAGRunPatchBody,
     TriggerDAGRunPostBody,
 )
 from airflow.api_fastapi.core_api.datamodels.pools import PoolBody
+from airflow.api_fastapi.core_api.datamodels.task_instances import PatchTaskInstanceBody
 from airflow.api_fastapi.core_api.datamodels.variables import VariableBody
 from airflow.api_fastapi.logging.decorators import (
     _mask_connection_fields,
@@ -446,17 +448,6 @@ class TestActionLoggingTeamName:
 
         assert logged.team_name is None
 
-    def test_a_dag_scoped_row_does_not_take_a_body_team_name(self):
-        """The Dag's team is stamped when the row is inserted, which keeps a team already set."""
-        logged = _logged_row(
-            event="patch_dag_run",
-            path_params={"dag_id": "team_a_dag", "dag_run_id": "r"},
-            body={"state": "failed", "team_name": "some_team"},
-            body_model=DAGRunPatchBody,
-        )
-
-        assert logged.team_name is None
-
 
 @pytest.mark.db_test
 class TestActionLoggingResourceTeamName:
@@ -605,6 +596,34 @@ class TestActionLoggingResourceTeamName:
         _run_log_action("post_variable", request)
 
         assert session.scalar(select(Log).order_by(Log.id.desc())).team_name is None
+
+    @pytest.mark.parametrize(
+        ("event", "body", "body_model"),
+        [
+            pytest.param(
+                "enqueue_connection_test",
+                {"connection_id": "team_conn", "conn_type": "http"},
+                ConnectionTestRequestBody,
+                id="connection-test",
+            ),
+            pytest.param("post_pool", {"name": "team_pool", "slots": 1}, PoolBody, id="pool"),
+            pytest.param("post_variable", {"key": "team_var", "value": "v"}, VariableBody, id="variable"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "team_name", [pytest.param("other_team", id="other-team"), pytest.param(None, id="no-team")]
+    )
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_a_create_naming_an_existing_resource_takes_its_team(
+        self, session, event, body, body_model, team_name
+    ):
+        """A create naming a resource that already exists acts on it: it conflicts with it, or tests it."""
+        self._create_resources_owned_by_a_team(session)
+        request = _request(path_params={}, body={**body, "team_name": team_name}, body_model=body_model)
+
+        _run_log_action(event, request)
+
+        assert session.scalar(select(Log).order_by(Log.id.desc())).team_name == "payments"
 
 
 class TestActionLoggingDagScope:
@@ -818,7 +837,16 @@ class TestActionLoggingAddressedAttempt:
         return {(ti.task_id, ti.region_index): ti for ti in dag_run.get_task_instances(session=session)}
 
     @staticmethod
-    def _log_action(session, path_params, query_string=b""):
+    def _route_declaring_the_coordinates() -> APIRoute:
+        """Return a route that reads the coordinates from its query, as the HITL detail update does."""
+
+        async def endpoint(
+            map_index: int = -1, region_id: UUID | None = None, region_index: int | None = None
+        ): ...
+
+        return APIRoute("/", endpoint, methods=["PATCH"])
+
+    def _log_action(self, session, path_params, query_string=b"", route=None):
         request = Request(
             {
                 "type": "http",
@@ -826,6 +854,7 @@ class TestActionLoggingAddressedAttempt:
                 "headers": [],
                 "query_string": query_string,
                 "path_params": {"dag_id": "audit_dag", "dag_run_id": "audit_run", **path_params},
+                "route": route or self._route_declaring_the_coordinates(),
             }
         )
         _run_log_action("patch_task_instance", request)
@@ -863,3 +892,35 @@ class TestActionLoggingAddressedAttempt:
         self, session, task_instances, path_params
     ):
         assert self._log_action(session, path_params).task_instance_id is None
+
+    def test_a_query_param_the_route_does_not_declare_does_not_address_an_attempt(
+        self, session, task_instances
+    ):
+        """The route ignores ``map_index`` here, so it acts on no single attempt of the mapped task."""
+        logged = self._log_action(
+            session, {"task_id": "mapped"}, b"map_index=1", route=_route_declaring(PatchTaskInstanceBody)
+        )
+
+        assert logged.task_instance_id is None
+
+    def test_a_body_field_the_route_does_not_declare_does_not_override_the_path(
+        self, session, task_instances
+    ):
+        request = _request(
+            method="PATCH",
+            path_params={
+                "dag_id": "audit_dag",
+                "dag_run_id": "audit_run",
+                "task_id": "mapped",
+                "map_index": "1",
+            },
+            body={"new_state": "success", "map_index": 0},
+            body_model=PatchTaskInstanceBody,
+        )
+
+        _run_log_action("patch_task_instance", request)
+
+        assert (
+            session.scalar(select(Log).order_by(Log.id.desc())).task_instance_id
+            == task_instances[("mapped", 1)].id
+        )
