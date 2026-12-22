@@ -58,7 +58,6 @@ from airflow.providers.amazon.aws.utils.mixins import aws_template_fields
 from airflow.providers.amazon.aws.utils.waiter import (
     WAITER_POLICY_NAME_MAPPING,
     WaitPolicy,
-    waiter,
 )
 from airflow.providers.amazon.aws.utils.waiter_with_logging import wait
 from airflow.providers.amazon.version_compat import NOTSET, ArgNotSet
@@ -1612,21 +1611,16 @@ class EmrServerlessStartJobOperator(AwsBaseOperator[EmrServerlessHook]):
                 "Polling EMR Serverless for query with id %s to reach final state",
                 self.job_id,
             )
-            # This should be replaced with a boto waiter when available.
-            waiter(
-                get_state_callable=self.hook.conn.get_job_run,
-                get_state_args={
-                    "applicationId": self.application_id,
-                    "jobRunId": self.job_id,
-                },
-                parse_response=["jobRun", "state"],
-                desired_state=EmrServerlessHook.JOB_TERMINAL_STATES,
-                failure_states=set(),
-                object_type="job",
-                action="cancelled",
-                countdown=self.waiter_delay * self.waiter_max_attempts,
-                check_interval_seconds=self.waiter_delay,
-            )
+            try:
+                self.hook.get_waiter("serverless_job_terminal").wait(
+                    applicationId=self.application_id,
+                    jobRunId=self.job_id,
+                    WaiterConfig={"Delay": self.waiter_delay, "MaxAttempts": self.waiter_max_attempts},
+                )
+            except WaiterError as e:
+                if "Error" in e.last_response:
+                    raise ClientError(e.last_response, "GetJobRun") from e
+                raise RuntimeError(f"Job still not cancelled after the allocated time limit. {e}") from e
 
     def is_monitoring_in_job_override(self, config_key: str, job_override: dict | None) -> bool:
         """

@@ -20,8 +20,9 @@ from typing import TYPE_CHECKING
 from unittest import mock
 from uuid import UUID
 
+import boto3
 import pytest
-from botocore.exceptions import WaiterError
+from botocore.exceptions import ClientError, WaiterError
 
 from airflow.providers.amazon.aws.hooks.emr import EmrServerlessHook
 from airflow.providers.amazon.aws.operators.emr import (
@@ -936,6 +937,60 @@ class TestEmrServerlessStartJobOperator:
             applicationId=application_id,
             jobRunId=id,
         )
+
+    @pytest.fixture
+    def killable_operator(self, monkeypatch):
+        client = boto3.client("emr-serverless", region_name="eu-west-3")
+        monkeypatch.setattr(EmrServerlessHook, "conn", client)
+        operator = EmrServerlessStartJobOperator(
+            task_id=task_id,
+            application_id=application_id,
+            execution_role_arn=execution_role_arn,
+            job_driver=job_driver,
+            waiter_delay=7,
+            waiter_max_attempts=3,
+        )
+        operator.job_id = job_run_id
+        with mock.patch.object(client, "cancel_job_run", autospec=True) as cancel_job_run:
+            cancel_job_run.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}}
+            yield operator
+
+    @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
+    def test_on_kill_waits_for_terminal_state(self, mock_get_waiter, killable_operator):
+        killable_operator.on_kill()
+
+        mock_get_waiter.assert_called_once_with(mock.ANY, "serverless_job_terminal")
+        mock_get_waiter.return_value.wait.assert_called_once_with(
+            applicationId=application_id,
+            jobRunId=job_run_id,
+            WaiterConfig={"Delay": 7, "MaxAttempts": 3},
+        )
+
+    @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
+    def test_on_kill_get_job_run_error(self, mock_get_waiter, killable_operator):
+        error_response = {"Error": {"Code": "ResourceNotFoundException", "Message": "nope"}}
+        mock_get_waiter.return_value.wait.side_effect = WaiterError(
+            name="serverless_job_terminal", reason="error", last_response=error_response
+        )
+
+        with pytest.raises(ClientError) as client_error:
+            killable_operator.on_kill()
+
+        assert client_error.value.response["Error"]["Code"] == "ResourceNotFoundException"
+        assert client_error.value.operation_name == "GetJobRun"
+
+    @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
+    def test_on_kill_timeout(self, mock_get_waiter, killable_operator):
+        mock_get_waiter.return_value.wait.side_effect = WaiterError(
+            name="serverless_job_terminal",
+            reason="Max attempts exceeded",
+            last_response={"jobRun": {"state": "CANCELLING"}},
+        )
+
+        with pytest.raises(
+            RuntimeError, match="Job still not cancelled after the allocated time limit. Waiter"
+        ):
+            killable_operator.on_kill()
 
     @pytest.mark.parametrize(
         ("waiter_delay", "waiter_max_attempts", "expected"),
