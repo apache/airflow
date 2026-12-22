@@ -43,7 +43,7 @@ import airflow.logging_config as alc
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import DagRun
 from airflow.providers.common.compat.module_loading import import_string
-from airflow.providers.common.compat.sdk import AirflowException, TaskInstanceState, conf
+from airflow.providers.common.compat.sdk import AirflowException, TaskInstanceState, conf, mask_secret
 from airflow.providers.opensearch.log.os_json_formatter import OpensearchJSONFormatter
 from airflow.providers.opensearch.log.os_response import Hit, OpensearchResponse
 from airflow.providers.opensearch.version_compat import (
@@ -234,11 +234,20 @@ def _create_opensearch_client(
     os_kwargs: dict[str, Any],
 ) -> OpenSearch:
     parsed_url = urlparse(_format_url(host))
+    # ``host`` is not a sensitive option, because masking a bare host name such as ``opensearch``
+    # would mask that word everywhere in the logs. Mask only a password embedded in the URL.
+    if parsed_url.password:
+        mask_secret(parsed_url.password)
     resolved_port = port if port is not None else (parsed_url.port or 9200)
     connection_kwargs: dict[str, Any] = {
         "hosts": [{"host": parsed_url.hostname, "port": resolved_port, "scheme": parsed_url.scheme}]
     }
     if username or password:
+        if "http_auth" in os_kwargs:
+            raise ValueError(
+                "Both [opensearch] username/password and [opensearch_configs] http_auth are set. "
+                "Set only one of them."
+            )
         connection_kwargs["http_auth"] = (username, password)
     return OpenSearch(
         **connection_kwargs,

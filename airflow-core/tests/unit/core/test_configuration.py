@@ -1961,7 +1961,6 @@ def test_sensitive_values():
         ("celery", "broker_url"),
         ("celery", "flower_basic_auth"),
         ("celery", "result_backend"),
-        ("opensearch", "host"),
         ("opensearch", "username"),
         ("opensearch", "password"),
         ("opensearch_configs", "http_auth"),

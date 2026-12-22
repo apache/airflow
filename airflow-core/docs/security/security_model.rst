@@ -852,9 +852,6 @@ model — Airflow does not enforce these natively.
       * - ``AIRFLOW__OPENSEARCH_CONFIGS__HTTP_AUTH``
         - opensearch
         - Http auth
-      * - ``AIRFLOW__OPENSEARCH__HOST``
-        - opensearch
-        - Host
       * - ``AIRFLOW__OPENSEARCH__PASSWORD``
         - opensearch
         - Password

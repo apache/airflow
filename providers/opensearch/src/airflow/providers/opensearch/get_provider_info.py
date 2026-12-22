@@ -74,7 +74,6 @@ def get_provider_info():
                         "description": "Opensearch host\n",
                         "version_added": "1.5.0",
                         "type": "string",
-                        "sensitive": True,
                         "example": None,
                         "default": "",
                     },
@@ -227,7 +226,7 @@ def get_provider_info():
                         "default": "",
                     },
                     "http_auth": {
-                        "description": "Username and password used by the OpenSearch client for HTTP basic authentication,\nwritten as ``user:password``. Use either this option or ``[opensearch] username`` and\n``password``, not both: with both set, the client gets ``http_auth`` twice and fails.\n",
+                        "description": "Username and password used by the OpenSearch client for HTTP basic authentication,\nwritten as ``user:password``. Use either this option or ``[opensearch] username`` and\n``password``, not both.\n",
                         "version_added": "1.15.1",
                         "type": "string",
                         "sensitive": True,

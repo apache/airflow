@@ -725,15 +725,29 @@ class TestTaskHandlerHelpers:
     def test_configured_ca_certs_is_forwarded_to_client(self):
         assert get_os_kwargs_from_config()["ca_certs"] == "/etc/ssl/certs/ca.pem"
 
+    def test_http_auth_is_sensitive(self):
+        assert ("opensearch_configs", "http_auth") in conf.sensitive_config_values
+
     @pytest.mark.parametrize(
-        ("section", "option"),
+        ("host", "expected_masked"),
         [
-            ("opensearch", "host"),
-            ("opensearch_configs", "http_auth"),
+            ("https://osuser:s3cretValue@search.internal", [call("s3cretValue")]),
+            ("opensearch", []),
         ],
     )
-    def test_connection_options_are_sensitive(self, section, option):
-        assert (section, option) in conf.sensitive_config_values
+    @patch("airflow.providers.opensearch.log.os_task_handler.mask_secret", autospec=True)
+    def test_only_password_in_host_is_masked(self, mock_mask_secret, host, expected_masked):
+        from airflow.providers.opensearch.log.os_task_handler import _create_opensearch_client
+
+        _create_opensearch_client(host, 9200, "", "", {})
+
+        assert mock_mask_secret.call_args_list == expected_masked
+
+    def test_http_auth_with_username_and_password_is_refused(self):
+        from airflow.providers.opensearch.log.os_task_handler import _create_opensearch_client
+
+        with pytest.raises(ValueError, match="Set only one of them"):
+            _create_opensearch_client("localhost", 9200, "admin", "admin", {"http_auth": "user:pass"})
 
     def test_unset_http_auth_is_not_forwarded_to_client(self):
         assert "http_auth" not in get_os_kwargs_from_config()

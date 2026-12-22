@@ -112,7 +112,6 @@ config:
           Opensearch host
         version_added: 1.5.0
         type: string
-        sensitive: true
         example: ~
         default: ""
       port:
@@ -261,7 +260,7 @@ config:
         description: |
           Username and password used by the OpenSearch client for HTTP basic authentication,
           written as ``user:password``. Use either this option or ``[opensearch] username`` and
-          ``password``, not both: with both set, the client gets ``http_auth`` twice and fails.
+          ``password``, not both.
         version_added: 1.15.1
         type: string
         sensitive: true
