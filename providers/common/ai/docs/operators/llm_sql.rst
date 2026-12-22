@@ -195,7 +195,7 @@ that references a table outside the list:
 
 Every table the query reaches is checked, including tables in subqueries and joins,
 while a CTE defined in the query is not mistaken for a table. Entries are ``table`` or
-``schema.table`` and match case-insensitively. The operator has no default schema, so
+``schema.table``, and matching ignores ASCII case. The operator has no default schema, so
 an unqualified entry only matches unqualified references: ``orders`` does not match
 ``sales.orders``. Catalog-qualified references never match.
 
@@ -203,7 +203,7 @@ SQL that cannot be checked against the list is refused as well. In practice that
 mostly means:
 
 - quoted identifiers, such as ``FROM "orders"``, because a quoted name is
-  case-sensitive on the database while the list is matched case-insensitively;
+  case-sensitive on the database while the list is matched ignoring ASCII case;
 - functions sqlglot does not recognize, such as Postgres' ``age`` or
   ``json_build_object``. List trusted ones in ``allowed_functions``;
 - table-valued functions such as ``dblink``, and ``x IN`` followed by a name or function

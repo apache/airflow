@@ -119,7 +119,7 @@ class LLMSQLQueryOperator(LLMOperator):
         ``SQLSafetyError``: this includes SQL comments, quoted identifiers, table-valued
         functions and functions sqlglot does not recognize. The model is told the allowed
         tables, and a refused answer is sent back to it as long as ``output_retries``
-        allows. Matching is case-insensitive; with no default schema, an unqualified entry
+        allows. Matching ignores ASCII case; with no default schema, an unqualified entry
         matches only unqualified references (``orders`` does not match ``sales.orders``)
         and catalog-qualified references never match. Not a template field, so the
         allow-list is fixed when the Dag is parsed rather than at run time. Requires
@@ -128,7 +128,7 @@ class LLMSQLQueryOperator(LLMOperator):
         is rejected like an empty list.
     :param allowed_functions: Names of functions sqlglot does not recognize that are
         safe to run while ``allowed_tables`` is set, e.g. ``["json_build_object"]`` or a
-        project UDF. Matching is case-insensitive. Only consulted when ``allowed_tables``
+        project UDF. Matching ignores ASCII case. Only consulted when ``allowed_tables``
         is set; ``None`` (default) rejects every unrecognized function.
     :param dialect: SQL dialect for parsing (``postgres``, ``mysql``, etc.).
         Auto-detected from the database hook if not set.
