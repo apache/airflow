@@ -42,7 +42,7 @@ _GLOB_CHARS = frozenset("*?[")
 _ADLFS_PROTOCOLS = frozenset({"abfs", "abfss", "az"})
 
 
-class ObjectStorageWorkspace:
+class ObjectStorageWorkspaceBackend:
     """
     Keep an agent's workspace files under one object-storage path.
 

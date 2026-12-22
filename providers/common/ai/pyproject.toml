@@ -135,7 +135,7 @@ dependencies = [
 "code-mode" = ["pydantic-ai-harness[codemode]>=0.35.0"]
 # Agent memory: the Memory capability and its stores, for AgentOperator(capabilities=[Memory(...)]).
 # 0.69.0 is the first release that exports FileMemoryStore (earlier ones only have the FileStore name,
-# which 0.69.0 and later keep as a deprecated alias) with `workspace=`, which ObjectStorageWorkspace
+# which 0.69.0 and later keep as a deprecated alias) with `workspace=`, which ObjectStorageWorkspaceBackend
 # needs. Since 0.55, pydantic-ai-harness pins pydantic-ai-slim to the exact same minor version (2.69.0
 # for 0.69.0), which satisfies this provider's slim floor. It is pre-1.0, so it stays an opt-in extra.
 "memory" = ["pydantic-ai-harness>=0.69.0"]

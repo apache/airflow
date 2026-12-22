@@ -41,9 +41,9 @@ except ImportError:
     Memory = None  # type: ignore[assignment,misc]
 
 try:
-    from airflow.providers.common.ai.workspaces import ObjectStorageWorkspace
+    from airflow.providers.common.ai.workspaces import ObjectStorageWorkspaceBackend
 except ImportError:
-    ObjectStorageWorkspace = None  # type: ignore[assignment,misc]
+    ObjectStorageWorkspaceBackend = None  # type: ignore[assignment,misc]
 
 try:
     import asyncpg
@@ -143,7 +143,7 @@ if Memory is not None and asyncpg is not None:
 
 
 # [START howto_agent_memory_object_storage]
-if Memory is not None and ObjectStorageWorkspace is not None:
+if Memory is not None and ObjectStorageWorkspaceBackend is not None:
 
     @dag(schedule="@daily", catchup=False, tags=["example"])
     def example_agent_memory_object_storage():
@@ -162,7 +162,7 @@ if Memory is not None and ObjectStorageWorkspace is not None:
                 Memory(
                     FileMemoryStore(
                         ".",
-                        workspace=ObjectStorageWorkspace(MEMORY_URL, conn_id=MEMORY_STORAGE_CONN_ID),
+                        workspace=ObjectStorageWorkspaceBackend(MEMORY_URL, conn_id=MEMORY_STORAGE_CONN_ID),
                     )
                 )
             ],

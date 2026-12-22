@@ -31,7 +31,7 @@ from pydantic_ai.workspaces.conformance import WorkspaceBackendSuite
 from pydantic_ai_harness.memory import FileMemoryStore, Memory
 
 from airflow.providers.common.ai.operators.agent import AgentOperator
-from airflow.providers.common.ai.workspaces import ObjectStorageWorkspace
+from airflow.providers.common.ai.workspaces import ObjectStorageWorkspaceBackend
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
@@ -155,8 +155,8 @@ def flat_backend(flat_fs):
     return _build_flat_backend(flat_fs)
 
 
-def _build_flat_backend(fs, prefix: str = "memory") -> ObjectStorageWorkspace:
-    return ObjectStorageWorkspace(f"memory://bucket-{fs.conn_id}/{prefix}", conn_id=fs.conn_id)
+def _build_flat_backend(fs, prefix: str = "memory") -> ObjectStorageWorkspaceBackend:
+    return ObjectStorageWorkspaceBackend(f"memory://bucket-{fs.conn_id}/{prefix}", conn_id=fs.conn_id)
 
 
 async def _run_operation(backend, operation, path):
@@ -168,10 +168,10 @@ async def _run_operation(backend, operation, path):
 
 @pytest.fixture
 def local_backend(tmp_path):
-    return ObjectStorageWorkspace(f"file://{tmp_path}/memory")
+    return ObjectStorageWorkspaceBackend(f"file://{tmp_path}/memory")
 
 
-class TestObjectStorageWorkspaceLocalConformance(WorkspaceBackendSuite):
+class TestObjectStorageWorkspaceBackendLocalConformance(WorkspaceBackendSuite):
     @pytest.fixture
     def backend(self, local_backend):
         return local_backend
@@ -181,7 +181,7 @@ class TestObjectStorageWorkspaceLocalConformance(WorkspaceBackendSuite):
         return False
 
 
-class TestObjectStorageWorkspaceFlatStoreConformance(WorkspaceBackendSuite):
+class TestObjectStorageWorkspaceBackendFlatStoreConformance(WorkspaceBackendSuite):
     @pytest.fixture
     def backend(self, flat_backend):
         return flat_backend
@@ -205,7 +205,7 @@ class TestFlatObjectStore:
 class TestConstruction:
     @mock.patch("airflow.providers.common.ai.workspaces.object_storage.ObjectStoragePath", autospec=True)
     def test_does_no_io(self, object_storage_path):
-        ObjectStorageWorkspace("s3://bucket/prefix", conn_id="aws_default")
+        ObjectStorageWorkspaceBackend("s3://bucket/prefix", conn_id="aws_default")
 
         object_storage_path.assert_not_called()
 
@@ -224,11 +224,11 @@ class TestConstruction:
     )
     def test_refuses_an_unusable_path(self, path, message):
         with pytest.raises(ValueError, match=message):
-            ObjectStorageWorkspace(path)
+            ObjectStorageWorkspaceBackend(path)
 
     @pytest.mark.anyio
     async def test_ref_and_working_dir(self):
-        backend = ObjectStorageWorkspace("s3://team-bucket/agent-memory/", conn_id="aws_default")
+        backend = ObjectStorageWorkspaceBackend("s3://team-bucket/agent-memory/", conn_id="aws_default")
 
         assert backend.ref == WorkspaceRef(
             provider="airflow-object-storage", id="s3://aws_default@team-bucket/agent-memory"
@@ -236,33 +236,33 @@ class TestConstruction:
         assert await backend.working_dir() == "/workspace"
 
     def test_ref_without_a_connection(self):
-        backend = ObjectStorageWorkspace("s3://team-bucket/agent-memory")
+        backend = ObjectStorageWorkspaceBackend("s3://team-bucket/agent-memory")
 
         assert backend.ref.id == "s3://team-bucket/agent-memory"
 
     def test_empty_conn_id_means_the_default_credentials(self):
-        backend = ObjectStorageWorkspace("s3://team-bucket/agent-memory", conn_id="")
+        backend = ObjectStorageWorkspaceBackend("s3://team-bucket/agent-memory", conn_id="")
 
         assert backend.ref.id == "s3://team-bucket/agent-memory"
-        assert repr(backend) == "ObjectStorageWorkspace('s3://team-bucket/agent-memory')"
+        assert repr(backend) == "ObjectStorageWorkspaceBackend('s3://team-bucket/agent-memory')"
         assert backend._conn_id is None
 
     def test_repr(self):
         assert (
-            repr(ObjectStorageWorkspace("s3://team-bucket/agent-memory/", conn_id="aws_default"))
-            == "ObjectStorageWorkspace('s3://team-bucket/agent-memory', conn_id='aws_default')"
+            repr(ObjectStorageWorkspaceBackend("s3://team-bucket/agent-memory/", conn_id="aws_default"))
+            == "ObjectStorageWorkspaceBackend('s3://team-bucket/agent-memory', conn_id='aws_default')"
         )
-        assert repr(ObjectStorageWorkspace("s3://b/p")) == "ObjectStorageWorkspace('s3://b/p')"
+        assert repr(ObjectStorageWorkspaceBackend("s3://b/p")) == "ObjectStorageWorkspaceBackend('s3://b/p')"
 
     def test_survives_copy_and_pickle(self):
-        backend = ObjectStorageWorkspace("s3://team-bucket/agent-memory", conn_id="aws_default")
+        backend = ObjectStorageWorkspaceBackend("s3://team-bucket/agent-memory", conn_id="aws_default")
 
         for clone in (copy.deepcopy(backend), pickle.loads(pickle.dumps(backend))):
             assert repr(clone) == repr(backend)
             assert clone.ref == backend.ref
 
     def test_agent_operator_with_memory_can_be_deep_copied(self):
-        backend = ObjectStorageWorkspace("s3://team-bucket/agent-memory", conn_id="aws_default")
+        backend = ObjectStorageWorkspaceBackend("s3://team-bucket/agent-memory", conn_id="aws_default")
         operator = AgentOperator(
             task_id="t",
             prompt="p",
@@ -340,7 +340,7 @@ def make_backend(request, flat_fs, tmp_path):
     """Build a backend at a named prefix of a flat store or of a local directory."""
     if request.param == "flat":
         return lambda prefix="memory": _build_flat_backend(flat_fs, prefix)
-    return lambda prefix="memory": ObjectStorageWorkspace(f"file://{tmp_path}/{prefix}")
+    return lambda prefix="memory": ObjectStorageWorkspaceBackend(f"file://{tmp_path}/{prefix}")
 
 
 @pytest.mark.anyio
@@ -359,7 +359,7 @@ class TestRemoveStaysInsideTheRoot:
         assert await other.exists("/workspace/d2/f")
 
     async def test_wildcard_in_a_flat_store_root_is_literal(self, flat_fs):
-        backend = ObjectStorageWorkspace(
+        backend = ObjectStorageWorkspaceBackend(
             f"memory://bucket-{flat_fs.conn_id}/data[1]", conn_id=flat_fs.conn_id
         )
         sibling = f"/bucket-{flat_fs.conn_id}/data1/d/x"
@@ -375,7 +375,7 @@ class TestRemoveStaysInsideTheRoot:
         sibling = tmp_path / "data1" / "d" / "x"
         sibling.parent.mkdir(parents=True)
         sibling.write_bytes(b"keep")
-        backend = ObjectStorageWorkspace(f"file://{tmp_path}/data[1]")
+        backend = ObjectStorageWorkspaceBackend(f"file://{tmp_path}/data[1]")
         await backend.write_bytes("/workspace/d/x", b"mine")
 
         await backend.remove("/workspace/d")

@@ -18,6 +18,6 @@
 
 from __future__ import annotations
 
-from airflow.providers.common.ai.workspaces.object_storage import ObjectStorageWorkspace
+from airflow.providers.common.ai.workspaces.object_storage import ObjectStorageWorkspaceBackend
 
-__all__ = ["ObjectStorageWorkspace"]
+__all__ = ["ObjectStorageWorkspaceBackend"]

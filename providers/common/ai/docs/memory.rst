@@ -77,7 +77,7 @@ the worker's local disk is not there for the next run:
         deployment. The file's directory must exist.
     * - ``PostgresMemoryStore(pool)``
       - Tasks run on several machines, or several tasks write the same memory at once.
-    * - ``FileMemoryStore(".", workspace=ObjectStorageWorkspace(url, conn_id=...))``
+    * - ``FileMemoryStore(".", workspace=ObjectStorageWorkspaceBackend(url, conn_id=...))``
       - Tasks run on several machines, one task at a time writes the memory, and you want
         the storage credentials to come from an Airflow connection. It can be built in the
         Dag file.
@@ -115,9 +115,9 @@ Keep memory in object storage
 
 .. note::
 
-    ``ObjectStorageWorkspace`` is experimental; see :doc:`stability`.
+    ``ObjectStorageWorkspaceBackend`` is experimental; see :doc:`stability`.
 
-:class:`~airflow.providers.common.ai.workspaces.object_storage.ObjectStorageWorkspace` stores the
+:class:`~airflow.providers.common.ai.workspaces.object_storage.ObjectStorageWorkspaceBackend` stores the
 agent's files under a path that Airflow's :class:`~airflow.sdk.ObjectStoragePath` can
 open, with the credentials from an Airflow connection. Pass it to ``FileMemoryStore`` as its
 ``workspace``. The store is created in the Dag file and passed to ``AgentOperator``;
@@ -148,9 +148,9 @@ the backend refuses any path with a part of that name.
   not resolve symlinks when it checks that a path stays inside. For local disk, use Pydantic
   AI's ``LocalWorkspaceBackend`` instead.
 
-``ObjectStorageWorkspace`` and :doc:`toolsets/object_storage` do different jobs.
+``ObjectStorageWorkspaceBackend`` and :doc:`toolsets/object_storage` do different jobs.
 ``ObjectStorageToolset`` gives the agent read-only tools for data you own, and the model
-sees those tools. ``ObjectStorageWorkspace`` holds the agent's own notes, and the model
+sees those tools. ``ObjectStorageWorkspaceBackend`` holds the agent's own notes, and the model
 reaches it only through the four ``Memory`` tools. They can use the same connection, but
 do not point them at the same prefix.
 
@@ -193,7 +193,7 @@ What to watch for
   namespaces, because the receipts for the whole directory are kept in one write-receipt
   file; a tool call that is sent again can then be applied twice. A note itself is lost only
   if two writers write the same file. For concurrent writers use ``PostgresMemoryStore``.
-- ``ObjectStorageWorkspace`` has no shell, so ``FileMemoryStore`` cannot stage a file and rename
+- ``ObjectStorageWorkspaceBackend`` has no shell, so ``FileMemoryStore`` cannot stage a file and rename
   it. It overwrites each file in place, as one upload of the whole file. On ``file://``, an
   interrupted write can leave a half-written file.
 - The stores have no expiry. What is injected is bounded: the guidance, ``MEMORY.md``
