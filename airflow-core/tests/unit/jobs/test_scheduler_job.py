@@ -8888,6 +8888,28 @@ class TestSchedulerJob:
         assert dag_model.next_dagrun == timezone.datetime(2024, 1, 2)
         assert dag_model.next_dagrun_create_after == timezone.datetime(2024, 1, 3)
 
+    def test_create_dag_runs_advances_past_slot_held_by_run_without_interval(self, dag_maker, session):
+        """A scheduled run stored without a data interval (before AIP-39) can hold the next slot."""
+        start = timezone.datetime(2024, 1, 1)
+        with dag_maker(
+            dag_id="test_run_without_interval_holds_scheduled_slot",
+            schedule=CronDataIntervalTimetable("0 0 * * *", timezone="UTC"),
+            start_date=start,
+            catchup=True,
+            session=session,
+        ):
+            EmptyOperator(task_id="dummy")
+        dag_model = dag_maker.dag_model
+        old_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, logical_date=start, run_after=start)
+        old_run.data_interval_start = old_run.data_interval_end = None
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        self.job_runner._create_dag_runs([dag_model], session)
+
+        assert dag_model.next_dagrun == timezone.datetime(2024, 1, 2)
+        assert dag_model.next_dagrun_create_after == timezone.datetime(2024, 1, 3)
+
     def test_create_dag_runs_uses_held_run_when_stored_slot_is_inconsistent(self, dag_maker, session):
         """If the stored slot cannot be read, the schedule advances from the run holding it, as before."""
         with dag_maker("once", schedule="@once", start_date=DEFAULT_DATE, session=session):

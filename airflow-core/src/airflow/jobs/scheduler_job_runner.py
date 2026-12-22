@@ -3945,7 +3945,15 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     (dm.dag_id, dm.next_dagrun) for dm in dag_models
                 )
             )
-            .options(load_only(DagRun.dag_id, DagRun.logical_date, DagRun.run_id, DagRun.run_type))
+            .options(
+                load_only(
+                    DagRun.dag_id,
+                    DagRun.logical_date,
+                    DagRun.run_id,
+                    DagRun.run_type,
+                    DagRun.data_interval_end,
+                )
+            )
         ).all()
         existing_dagruns = {(x.dag_id, x.logical_date): x for x in existing_dagrun_objects}
 
