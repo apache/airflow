@@ -1413,7 +1413,7 @@ class TestSFTPHookAsync:
         hook, sftp_client_mock = sftp_hook_mocked
 
         mtime = 1667302566  # This is a valid Unix timestamp
-        expected = datetime.datetime.fromtimestamp(mtime, tz=datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
+        expected = datetime.datetime.fromtimestamp(mtime, tz=datetime.UTC).strftime("%Y%m%d%H%M%S")
         sftp_client_mock.__aenter__.return_value.stat.return_value = Mock(spec=SFTPAttrs, mtime=mtime)
 
         mod_time = await hook.get_mod_time("/path/exists/file")
@@ -1447,9 +1447,9 @@ class TestSFTPHookAsync:
     @pytest.mark.parametrize(
         ("newer_than", "expected"),
         [
-            (datetime.datetime(2024, 1, 1, 10, tzinfo=datetime.timezone.utc), True),
-            (datetime.datetime(2024, 1, 1, 12, tzinfo=datetime.timezone.utc), True),
-            (datetime.datetime(2024, 1, 1, 14, tzinfo=datetime.timezone.utc), False),
+            (datetime.datetime(2024, 1, 1, 10, tzinfo=datetime.UTC), True),
+            (datetime.datetime(2024, 1, 1, 12, tzinfo=datetime.UTC), True),
+            (datetime.datetime(2024, 1, 1, 14, tzinfo=datetime.UTC), False),
         ],
     )
     async def test_sense_path_compares_mod_time_string_as_utc(self, newer_than, expected):
