@@ -285,23 +285,29 @@ class Callback(Base, BaseWorkload):
 
         if self.dag_run_id is not None:
             return session.get(DagRun, self.dag_run_id)
+        if self.has_dag_run_reference:
+            return None
 
         # Rows enqueued by an older scheduler have only the serialized run identity.
         try:
             dag_run_id = int(self.data["dag_run_id"])
         except (KeyError, TypeError, ValueError):
             return None
-        run = self.get_dag_run_snapshot()
-        dag_id, run_id = run.get("dag_id"), run.get("dag_run_id")
-        if not dag_id or not run_id:
-            # A deadline row still links a legacy callback to its run via foreign keys.
-            from airflow.models.deadline import Deadline
+        request = self.get_callback_request()
+        if request is None:
+            run = self.get_dag_run_snapshot()
+            dag_id, run_id = run.get("dag_id"), run.get("dag_run_id")
+            if not dag_id or not run_id:
+                # A deadline row still links a legacy callback to its run via foreign keys.
+                from airflow.models.deadline import Deadline
 
-            return session.scalar(
-                select(DagRun)
-                .join(Deadline, Deadline.dagrun_id == DagRun.id)
-                .where(Deadline.callback_id == self.id, DagRun.id == dag_run_id)
-            )
+                return session.scalar(
+                    select(DagRun)
+                    .join(Deadline, Deadline.dagrun_id == DagRun.id)
+                    .where(Deadline.callback_id == self.id, DagRun.id == dag_run_id)
+                )
+        else:
+            dag_id, run_id, _ = request.get_routing_info()
         return session.scalar(
             select(DagRun).where(DagRun.id == dag_run_id, DagRun.dag_id == dag_id, DagRun.run_id == run_id)
         )

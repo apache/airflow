@@ -23274,7 +23274,11 @@ class TestRouteDagProcessorCallbacks:
         [
             pytest.param("no_request", "It stores no callback request", id="no-request"),
             pytest.param("lang_sdk_dag", "Callbacks of Lang-SDK Dags are not supported", id="lang-sdk-dag"),
-            pytest.param("no_dag_run", "Dag run missing_run of routed_dag not found", id="no-dag-run"),
+            pytest.param(
+                "no_dag_run",
+                "The original Dag run could not be found (Dag routed_dag, run missing_run)",
+                id="no-dag-run",
+            ),
             pytest.param(
                 "no_serialized_dag",
                 "No serialized Dag found for Dag run test_run of routed_dag",
@@ -23433,7 +23437,10 @@ class TestRouteDagProcessorCallbacks:
         [
             pytest.param(False, CallbackState.QUEUED, None, id="queued"),
             pytest.param(
-                True, CallbackState.FAILED, "Dag run test_run of routed_dag not found", id="dag-run-deleted"
+                True,
+                CallbackState.FAILED,
+                "The original Dag run could not be found (Dag routed_dag, run test_run)",
+                id="dag-run-deleted",
             ),
         ],
     )

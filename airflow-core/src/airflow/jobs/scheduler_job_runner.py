@@ -2673,7 +2673,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     return target.executor
             self._waiting_callback_executors[callback.id] = target.executor
         except _UnroutableCallbackError as e:
-            self.log.warning("Failing callback %s, which no executor can run: %s", callback.id, e)
+            self.log.warning("Failing callback %s: %s", callback.id, e)
             callback.state = CallbackState.FAILED
             callback.output = str(e)
         except Exception as e:
@@ -2709,7 +2709,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         else:
             dag_run = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id))
         if dag_run is None:
-            raise _UnroutableCallbackError(f"Dag run {run_id} of {dag_id} not found")
+            raise _UnroutableCallbackError(
+                f"The original Dag run could not be found (Dag {dag_id}, run {run_id})"
+            )
         serialized_dag = self.scheduler_dag_bag.get_dag_for_run(dag_run, session=session)
         if serialized_dag is None or not serialized_dag.relative_fileloc:
             raise _UnroutableCallbackError(f"No serialized Dag found for Dag run {run_id} of {dag_id}")

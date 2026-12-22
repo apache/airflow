@@ -345,6 +345,49 @@ class TestCallbackDagRun:
     def test_get_dag_run_is_none_without_a_usable_reference(self, session, data):
         assert self.make_callback(**data).get_dag_run(session=session) is None
 
+    def test_get_dag_run_resolves_a_legacy_row_through_its_stored_request(self, session, dag_run):
+        request = DagCallbackRequest(
+            dag_id=dag_run.dag_id,
+            run_id=dag_run.run_id,
+            filepath="dag.py",
+            bundle_name="testing",
+            bundle_version=None,
+        )
+        callback = DagProcessorCallback(priority_weight=1, callback=request)
+        callback.data["dag_run_id"] = str(dag_run.id)
+
+        assert callback.get_dag_run(session=session) == dag_run
+
+    def test_get_dag_run_ignores_a_legacy_row_whose_run_id_was_reused(self, session, dag_run):
+        request = DagCallbackRequest(
+            dag_id=dag_run.dag_id,
+            run_id="another-run",
+            filepath="dag.py",
+            bundle_name="testing",
+            bundle_version=None,
+        )
+        callback = DagProcessorCallback(priority_weight=1, callback=request)
+        callback.data["dag_run_id"] = str(dag_run.id)
+
+        assert callback.get_dag_run(session=session) is None
+
+    def test_get_dag_run_is_none_for_a_routed_row_whose_run_was_deleted(self, session, dag_run):
+        """A run reusing the deleted run's id and run id must not be taken for the original."""
+        request = DagCallbackRequest(
+            dag_id=dag_run.dag_id,
+            run_id=dag_run.run_id,
+            filepath="dag.py",
+            bundle_name="testing",
+            bundle_version=None,
+        )
+        callback = DagAttributeExecutorCallback(request)
+        # What the scheduler stamps when it routes the callback; deleting the run then clears the link.
+        callback.data["dag_run_id"] = dag_run.id
+        callback.has_dag_run_reference = True
+
+        assert callback.dag_run_id is None
+        assert callback.get_dag_run(session=session) is None
+
     def test_get_dag_run_resolves_a_legacy_deadline_from_its_context_snapshot(self, session, dag_run):
         callback = self.make_callback(
             dag_run_id=str(dag_run.id),

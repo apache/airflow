@@ -39,7 +39,6 @@ import airflow.sdk.api.client as client_module
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.in_process import InProcessExecutionAPI
 from airflow.api_fastapi.execution_api.security import require_auth
-from airflow.executors.workloads.callback import HEARTBEAT_SUPPORTED_KEY
 from airflow.models.asset import AssetActive, AssetModel
 from airflow.models.asset_state_store import AssetStateStoreModel
 from airflow.models.callback import CallbackFetchMethod, CallbackState, ExecutorCallback
@@ -92,7 +91,7 @@ def callback_sdk_client():
 def test_deadline_callback_heartbeat_and_duplicate_delivery(callback_sdk_client, session, scheduler_enrolled):
     callback = ExecutorCallback(SyncCallback("builtins.print"), CallbackFetchMethod.IMPORT_PATH)
     if scheduler_enrolled:
-        callback.data[HEARTBEAT_SUPPORTED_KEY] = True
+        callback.heartbeat_supported = True
     callback.state = CallbackState.QUEUED
     session.add(callback)
     session.commit()
