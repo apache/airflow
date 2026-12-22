@@ -254,6 +254,19 @@ Retries and durable execution:
   ``@task`` function, starts again as a new run on a retry, and can write the same note a
   second time.
 
+When the clone fails, for example because the remote cannot be reached, what happens to the
+agent run depends on what needed the notes. This is what ``pydantic-ai-harness`` 0.78 does:
+
+- The notes that ``Memory`` puts in the prompt: the run goes on without them. Set
+  ``injection_errors="raise"`` on ``Memory`` to fail the run instead.
+- ``write_memory``: the tool call fails, the model is told only that the memory file could not
+  be updated, and the run goes on.
+- ``read_memory`` and ``search_memory``: the run fails with the error.
+- A wrong setting, such as a ``branch`` that does not exist: the notes in the prompt are left out
+  in the same way, but ``write_memory`` fails the run too.
+
+The reason is a warning in the task log in each of these cases.
+
 ``push_branch`` and review:
 
 - ``GitWorkspaceBackend(url, branch="main", push_branch="agent-memory-proposals")`` reads from
@@ -290,9 +303,10 @@ Requirements and limits:
   such as ``README.md`` and ``readme.md``, the clone is refused, whether or not their content is
   the same. The error names both possible causes (such names, or a checkout that was not clean
   right after cloning), because one of the two would never match what git tracks.
-- When a write or the first clone fails for a reason other than a git command, the error the
-  model sees names the type of the exception only. The detail, which can hold the full text of
-  an exception of a provider or library, is logged at debug level; do not enable debug logging
+- When a write or the first clone fails for a reason other than a git command, the error and
+  the warning in the task log name the type of the exception only. The warning about a git
+  command holds the output of git, with the secrets that Airflow knows masked. The full text of
+  an exception of a provider or library is logged at debug level; do not enable debug logging
   on a log that others can read.
 - Git does not keep empty directories, so a directory that only ``make_dir`` created is
   gone the next time the repository is cloned. The memory files are not affected.
