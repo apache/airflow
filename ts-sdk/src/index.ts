@@ -33,7 +33,6 @@ export type { DagRunState, TriggerDagRunSpec, TriggerDagRunTask } from "./sdk/tr
 export type {
   Branch,
   Condition,
-  ConditionElse,
   DagSpec,
   LoopOptions,
   LoopRef,
@@ -46,6 +45,8 @@ export type {
   TaskOptions,
   TaskRef,
   TaskSpec,
+  TeardownArgs,
+  TeardownOptions,
   TriggerRule,
   WeightRule,
 } from "./sdk/dag.js";

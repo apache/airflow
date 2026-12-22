@@ -74,6 +74,11 @@ runs. They need `curl` and `python3` on the host.
    CI image is older than the checkout ("Do you want to build the image"): the start goes on with
    the image that exists.
 
+   Save this run's Dag files in `files/verify/<run>/dags/`, which the script creates. Breeze mounts
+   `files/` at `/files`. The run's `airflow.env` selects the local `dags-folder` bundle, points it at
+   `/files/verify/<run>/dags` and disables example Dags. Both `airflow standalone` and the
+   [CLI commands](../../../airflow-core/src/airflow/cli/AGENTS.md#runtime-verification) use this file.
+
 3. **Wait until every component is healthy.** An open port is not enough.
 
    ```bash
@@ -118,7 +123,7 @@ runs. They need `curl` and `python3` on the host.
    It runs `breeze down --project-name verify-<run> --cleanup-build-cache`, which removes the
    containers, the network and the volumes of `verify-<run>`, the build cache volume included: no
    later run uses this project. The background command from step 2 then exits with code 143; that
-   is expected. Delete the Dag files this run added to `files/dags/`. The evidence stays.
+   is expected. The Dag files stay with the evidence in `files/verify/<run>/`.
 
 ## What counts as proof
 
@@ -128,7 +133,7 @@ runs. They need `curl` and `python3` on the host.
   later `GET`.
 - A second surface: a run triggered through the API is read back in the CLI or the UI.
 - For a before and after claim, two instances from two worktrees (the change and its merge base),
-  two run names, two sets of ports, the same Dag and the same commands.
+  two run names, two sets of ports, the same Dag file in each run's `dags/` folder and the same commands.
 - A step that could not be done is reported as skipped with the reason, never as verified another
   way.
 
@@ -156,7 +161,7 @@ runs. They need `curl` and `python3` on the host.
   curl -s -H "Authorization: Bearer <access_token>" http://localhost:<web>/api/v2/dags
   ```
 
-- `files/dags/` belongs to the checkout, so every instance started from it parses the same files.
-  Start each Dag file name and Dag id with `verify_`, so they are easy to find and to delete.
+- The Dag processor ignores Breeze's default `files/dags/` and the Dag folders of other verification
+  runs. Copy any Dag you want to verify into this run's folder.
 - Breeze also writes the task logs to `logs/` in the checkout. Git ignores that folder and
   `breeze down` does not empty it.

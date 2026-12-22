@@ -20,6 +20,7 @@ from __future__ import annotations
 import heapq
 import io
 import itertools
+import json
 import logging
 import os
 from http import HTTPStatus
@@ -1641,6 +1642,37 @@ def test_interleave_logs_correct_dedupe():
         )
     )
     assert sample_without_dupe == "\n".join(logs)
+
+
+def _json_lines(events: list[tuple[str, str]]) -> list[str]:
+    return [json.dumps({"timestamp": timestamp, "event": event}) for event, timestamp in events]
+
+
+def test_interleave_logs_drops_the_lines_of_a_copy_that_lacks_lines():
+    # Each burst logs within one millisecond; the copy keeps only the warnings, as a remote copy that keeps only
+    # some levels does, so its lines sort at other positions than the lines they copy.
+    full, copy = [], []
+    for burst in range(3):
+        stamp = f"2026-01-01T00:00:0{burst}.000"
+        full.append((f"info {burst}", f"{stamp}100Z"))
+        for i in range(3):
+            line = (f"warning {burst}.{i}", f"{stamp}{200 + i}Z")
+            full.append(line)
+            copy.append(line)
+
+    logs = extract_events(
+        _interleave_logs(convert_list_to_stream(_json_lines(full)), convert_list_to_stream(_json_lines(copy)))
+    )
+
+    assert sorted(logs) == sorted(event for event, _ in full)
+
+
+def test_interleave_logs_keeps_repeated_lines_of_one_stream():
+    events = [("a", "2026-01-01T00:00:00.000100Z"), ("b", "2026-01-01T00:00:00.000100Z")] * 2
+
+    logs = extract_events(_interleave_logs(convert_list_to_stream(_json_lines(events))))
+
+    assert logs == ["a", "b", "a", "b"]
 
 
 def test_permissions_for_new_directories(tmp_path):

@@ -13,14 +13,13 @@ Run a command in the running container of the instance:
 
 ```bash
 breeze exec --project-name verify-<run> -- \
-  -c "AIRFLOW__CORE__LOAD_EXAMPLES=False airflow dags list -o plain"; echo "exit_code=$?"
+  -c "source /files/verify/<run>/airflow.env && airflow dags list -o plain"; echo "exit_code=$?"
 ```
 
-`breeze exec` runs what follows `--` with `bash` in that container, with the Breeze environment and
-the Dags folder set up. Breeze and the setup scripts in the container print their messages to
-standard error. When the output is not a terminal, as in an agent's shell, standard output holds
-only the output of the command. The CLI process reads its own configuration, so repeat
-`AIRFLOW__CORE__LOAD_EXAMPLES=False` in every command.
+`breeze exec` runs what follows `--` in a new Bash shell. Source the run's `airflow.env` in that
+shell so the CLI uses the same Dag folder and bundle as `airflow standalone`, with examples off.
+Breeze and the setup scripts in the container print their messages to standard error. When the
+output is not a terminal, as in an agent's shell, standard output holds only the command's output.
 
 Prove a CLI change with the command a user types and its exit code. Read the state it changed back
 from the REST API, for example `GET http://localhost:<web>/api/v2/dags/<dag_id>` after
