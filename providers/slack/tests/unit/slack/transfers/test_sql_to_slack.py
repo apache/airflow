@@ -135,8 +135,11 @@ class TestSqlToSlackApiFileOperator:
             file=mock.ANY,
         )
 
-    @mock.patch("airflow.providers.slack.transfers.sql_to_slack.SlackHook")
-    @mock.patch("airflow.providers.slack.transfers.sql_to_slack.BaseSqlToSlackOperator._get_query_results")
+    @mock.patch("airflow.providers.slack.transfers.sql_to_slack.SlackHook", autospec=True)
+    @mock.patch(
+        "airflow.providers.slack.transfers.sql_to_slack.BaseSqlToSlackOperator._get_query_results",
+        autospec=True,
+    )
     @pytest.mark.parametrize(
         ("filename", "df_method"),
         [
@@ -158,7 +161,7 @@ class TestSqlToSlackApiFileOperator:
         op = SqlToSlackApiFileOperator(
             task_id="test_send_file", slack_filename=filename, **self.default_op_kwargs
         )
-        op.execute(mock.MagicMock())
+        op.execute({})
 
         assert gzip.decompress(sent[filename]).decode() == getattr(df, df_method)()
 
