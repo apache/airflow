@@ -22,6 +22,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from jsonschema.exceptions import SchemaError, ValidationError
+from referencing.exceptions import Unresolvable
 
 from airflow.sdk.api.datamodels._generated import TaskParam
 from airflow.sdk.definitions._internal.types import NOTSET, is_arg_set
@@ -59,8 +60,9 @@ class _NamedParam(Param):
             raise InvalidTaskParamError(self._name, problem) from None
         except SchemaError as e:
             raise InvalidTaskParamError(self._name, f"has an invalid schema: {e.message}") from None
+        except Unresolvable:
+            raise InvalidTaskParamError(self._name, "has a $ref that cannot be resolved") from None
         except Exception as e:
-            # Such as a $ref that cannot be resolved.
             raise InvalidTaskParamError(self._name, "could not be validated") from e
 
 

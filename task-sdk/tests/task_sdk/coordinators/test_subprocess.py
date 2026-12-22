@@ -1630,18 +1630,27 @@ class TestPopenActivitySubprocessParams:
         reason = proc._pending_terminal_state_msg.retry_reason
         assert reason == "Invalid params: param 'credential' failed 'minLength'"
 
+    @pytest.mark.parametrize(
+        "ref",
+        [
+            pytest.param("#/$defs/missing", id="missing-pointer"),
+            pytest.param("#missing", id="missing-anchor"),
+        ],
+    )
     @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
     @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
-    def test_a_param_whose_schema_cannot_be_resolved_fails_the_try(self, mock_kill, proc, make_ti_context):
+    def test_a_param_whose_schema_cannot_be_resolved_fails_the_try(
+        self, mock_kill, proc, make_ti_context, ref
+    ):
         ti_context = self._context(
-            make_ti_context, {"region": TaskParam(value="us", json_schema={"$ref": "#/$defs/missing"})}
+            make_ti_context, {"region": TaskParam(value="us", json_schema={"$ref": ref})}
         )
 
         assert proc._prepare_ti_context(_make_ti(), ti_context) is None
 
         mock_kill.assert_called_once_with(proc, signal.SIGKILL)
         reason = proc._pending_terminal_state_msg.retry_reason
-        assert reason == "Invalid params: param 'region' could not be validated"
+        assert reason == "Invalid params: param 'region' has a $ref that cannot be resolved"
 
     @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
     def test_a_stub_without_params_still_gets_the_conf(self, proc, make_ti_context):
