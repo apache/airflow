@@ -625,16 +625,6 @@ class TestRejectedPush:
 
 @pytest.mark.anyio
 class TestCredentials:
-    @pytest.fixture
-    def connection(self, monkeypatch):
-        extra = {
-            "conn_type": "git",
-            "login": "bot",
-            "password": SECRET,
-            "host": "https://example.invalid/memory.git",
-        }
-        monkeypatch.setenv(f"AIRFLOW_CONN_{CONN_ID.upper()}", json.dumps(extra))
-
     @requires_git_provider
     @mock.patch(
         "airflow.providers.git.hooks.git.GitHook",
