@@ -235,6 +235,36 @@ Tasks and groups share one id namespace, so a Dag cannot hold both a task and a 
 ``PrefixGroupID`` in an ``airflow.TaskGroupSpec`` to a pointer to ``false`` to keep the ids declared in a group
 as written. A group id is made of letters, digits, dashes and underscores, and is at most 200 characters.
 
+Setup and teardown
+~~~~~~~~~~~~~~~~~~
+
+``dag.Setup`` and ``dag.Teardown`` take what ``dag.Task`` takes, and a task group has both too. They are Python's
+``@setup`` and ``@teardown``, and the tasks run like any other. A teardown runs once its upstream tasks are done and
+at least one of its setups succeeded, and it is paired with the setups upstream of it. An edge that already exists
+draws the pairing, such as ``Inputs`` or ``After``, so there is no call for it:
+
+.. code-block:: go
+
+    created := dag.Setup(createCluster)
+    queried := dag.Task(runQuery, airflow.Inputs(created))
+    dag.Teardown(deleteCluster, airflow.Inputs(created), airflow.TaskSpec{OnFailureFailDagrun: true}).
+        After(queried)
+
+``OnFailureFailDagrun`` fails the Dag run when the teardown fails. Only a teardown may set it, as Python's setter has
+it, and a teardown may not set ``TriggerRule``, as Python's ``@teardown`` decorator has it. Both panic when the Dag is
+defined. So does a task directly downstream of a setup that is not a teardown and sets a ``TriggerRule`` other than
+``all_success``, which Python's ``validate_setup_teardown`` rejects too; the Go SDK checks it when the bundle
+registers the Dag. A group holds setups and teardowns, and is never one. An edge out of a group leaves from its last
+tasks that are not teardowns, so the group's teardown runs beside the tasks that follow the group. A group has none
+when each of its last tasks is a teardown that follows only setups, as when each setup leads only to its teardown. The
+edge then leaves from the tasks before the group; for a group inside another, it tries the last tasks of the group
+that holds it next, then the tasks before that group, and so on up. If it still finds none, registration panics,
+whatever the edge leads to. Python leaves from the last tasks of the whole Dag instead, which fails with a cycle error
+when the edge leads to one of them and otherwise draws edges from unrelated tasks, so the tasks after the group do not
+wait for the group either way. A loop body cannot hold a setup or a teardown, and ``Loop`` panics on one. A task from
+``airflow.TriggerDagRun`` can be a setup or a teardown; a condition from ``dag.If`` or a switch from ``dag.Switch``
+cannot.
+
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -403,7 +433,7 @@ A complete example
 ~~~~~~~~~~~~~~~~~~
 
 ``go-sdk/example/native`` uses all of the above: a task group, a fan-in, a condition, a multi-way branch,
-order-only dependencies and a triggered Dag run.
+order-only dependencies, a triggered Dag run, and setup and teardown tasks.
 
 .. _go-sdk/stub-tasks:
 
@@ -926,7 +956,7 @@ Limitations
 -----------
 
 * **A Dag declared in Go cannot express everything yet.** Assets, Dag params, custom timetables, dynamic task
-  mapping, setup and teardown tasks, and human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
+  mapping and human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
   and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
 * **Cluster policies do not apply to Dags declared in Go.** ``dag_policy`` and ``task_policy`` do not run when the
   Dag processor reads them.
