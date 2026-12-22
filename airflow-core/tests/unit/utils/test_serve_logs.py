@@ -440,3 +440,41 @@ class TestServeGrowingLogs:
 
         assert len(opened_files) == 1
         assert opened_files[0].wrapped.closed is True
+
+    @pytest.mark.asyncio
+    async def test_handle_simple_reuses_passed_async_file(self, tmp_path, monkeypatch):
+        import anyio
+
+        from airflow.utils.serve_logs.log_server import _BoundedFileResponse
+
+        initial_content = b"log line\n" * 10_000
+        appended_content = b"appended mid-transfer\n" * 100
+        log_file = tmp_path / "passed.log"
+        log_file.write_bytes(initial_content)
+
+        response = _BoundedFileResponse(log_file, stat_result=log_file.stat())
+        received_chunks: list[bytes] = []
+        appended = False
+
+        async def send(message):
+            nonlocal appended
+            if message["type"] == "http.response.body":
+                if not appended:
+                    with log_file.open("ab") as f:
+                        f.write(appended_content)
+                    appended = True
+                received_chunks.append(message.get("body", b""))
+
+        passed_file = await anyio.open_file(log_file, mode="rb")
+        try:
+
+            async def fail_open_file(*args, **kwargs):
+                raise AssertionError("_handle_simple should reuse the passed AsyncFile instead of reopening")
+
+            monkeypatch.setattr(anyio, "open_file", fail_open_file)
+            await response._handle_simple(send, False, passed_file)
+            assert passed_file.wrapped.closed is False
+        finally:
+            await passed_file.aclose()
+
+        assert b"".join(received_chunks) == initial_content

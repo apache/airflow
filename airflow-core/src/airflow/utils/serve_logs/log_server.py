@@ -60,7 +60,12 @@ class _BoundedFileResponse(FileResponse):
     Content-Length" if the file grows mid-transfer.
     """
 
-    async def _handle_simple(self, send: Send, send_header_only: bool, send_pathsend: bool) -> None:
+    async def _handle_simple(
+        self,
+        send: Send,
+        send_header_only: bool,
+        file_or_pathsend: anyio.AsyncFile[bytes] | bool | None,
+    ) -> None:
         await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
         if send_header_only:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
@@ -71,7 +76,15 @@ class _BoundedFileResponse(FileResponse):
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return
 
-        file = await anyio.open_file(self.path, mode="rb")
+        # Starlette >=1.11 opens the file in FileResponse.__call__ and passes an AsyncFile
+        # as the third argument (closing it via its own AsyncExitStack); older versions pass
+        # send_pathsend: bool and expect _handle_simple to open and close the file itself.
+        if isinstance(file_or_pathsend, anyio.AsyncFile):
+            file = file_or_pathsend
+            owns_file = False
+        else:
+            file = await anyio.open_file(self.path, mode="rb")
+            owns_file = True
         try:
             while remaining > 0:
                 chunk = await file.read(min(self.chunk_size, remaining))
@@ -81,8 +94,9 @@ class _BoundedFileResponse(FileResponse):
                 remaining -= len(chunk)
                 await send({"type": "http.response.body", "body": chunk, "more_body": remaining > 0})
         finally:
-            with anyio.CancelScope(shield=True):
-                await file.aclose()
+            if owns_file:
+                with anyio.CancelScope(shield=True):
+                    await file.aclose()
 
 
 class JWTAuthStaticFiles(StaticFiles):
