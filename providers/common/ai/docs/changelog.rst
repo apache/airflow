@@ -110,9 +110,6 @@ Changelog
   ``allowed_functions`` only permits calling it on values, never reading from it as a table.
   See :ref:`allowed-tables-enforcement`.
 
-1.3.0
-.....
-
 .. warning::
   **More tool errors raised inside CodeMode's** ``run_code`` **now fail the attempt**
 
@@ -134,6 +131,9 @@ Changelog
   of ``AgentOperator`` and ``@task.agent``. A pydantic-ai ``Agent`` you build with
   ``Agent(...)`` needs ``AttemptFailureCapability()`` in its ``capabilities`` to get the same
   behavior.
+
+1.3.0
+.....
 
 .. warning::
   **Durable execution is on by default for** ``AgentOperator`` **and** ``@task.agent``

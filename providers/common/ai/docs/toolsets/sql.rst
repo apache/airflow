@@ -454,8 +454,8 @@ boundary. For tables in two databases, give the agent two toolsets with differen
     Most hooks ignore a keyword argument they do not know, so a key the hook does not take
     (``dbname`` for ``database``) leaves the agent on the connection's default database without an
     error. A hook that does reject one fails the attempt with a
-    ``SQLToolsetConnectionError`` carrying the hook's own message (inside
-    :doc:`../code_mode` the model gets the error instead).
+    ``SQLToolsetConnectionError`` carrying the hook's own message, inside
+    :doc:`../code_mode` too.
 
 With ``hook_params`` set, the toolset's id ends in a digest of them
 (``sql-snowflake_default-4ed37b2e``). :doc:`../durable_execution` and
