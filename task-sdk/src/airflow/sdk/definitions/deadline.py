@@ -20,7 +20,7 @@ import logging
 import math
 import warnings
 from abc import ABC
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, overload
 
@@ -161,7 +161,8 @@ class AverageRuntimeDeadline(BaseDeadlineReference):
     DEFAULT_LIMIT = 10
     max_runs: int
     min_runs: int | None = None
-    multiplier: float = 1.0
+    # Keyword-only, so a field added by a subclass keeps its position.
+    multiplier: float = field(default=1.0, kw_only=True)
 
     def __post_init__(self):
         if self.min_runs is None:
@@ -190,7 +191,10 @@ class AverageRuntimeDeadline(BaseDeadlineReference):
         min_runs = reference_data.get("min_runs", max_runs)
         if min_runs < 1:
             raise ValueError("min_runs must be at least 1")
-        return cls(max_runs=max_runs, min_runs=min_runs, multiplier=reference_data.get("multiplier", 1.0))
+        reference = cls(max_runs=max_runs, min_runs=min_runs)
+        # Not passed to ``cls``, because a subclass can have its own ``__init__`` without ``multiplier``.
+        reference.multiplier = _validate_average_runtime_multiplier(reference_data.get("multiplier", 1.0))
+        return reference
 
 
 DeadlineReferenceType: TypeAlias = BaseDeadlineReference
@@ -373,7 +377,7 @@ class DeadlineReference:
             max_runs = AverageRuntimeDeadline.DEFAULT_LIMIT
         if min_runs is None:
             min_runs = max_runs
-        return AverageRuntimeDeadline(max_runs, min_runs, multiplier)
+        return AverageRuntimeDeadline(max_runs, min_runs, multiplier=multiplier)
 
     @classmethod
     def FIXED_DATETIME(cls, dt: datetime) -> DeadlineReferenceType:

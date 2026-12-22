@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -393,3 +394,27 @@ class TestAverageRuntimeMultiplier:
 
         with pytest.raises(error, match="multiplier must be"):
             reference.serialize_reference()
+
+    def test_invalid_stored_multiplier_is_rejected(self):
+        with pytest.raises(ValueError, match="multiplier must be a finite number greater than 0"):
+            AverageRuntimeDeadline.deserialize_reference({"max_runs": 5, "min_runs": 5, "multiplier": 0})
+
+    def test_subclass_with_own_init_still_deserializes(self):
+        """A subclass written before ``multiplier`` existed does not accept it in ``__init__``."""
+
+        class CustomInit(AverageRuntimeDeadline):
+            def __init__(self, max_runs, min_runs):
+                super().__init__(max_runs, min_runs)
+
+        restored = CustomInit.deserialize_reference(CustomInit(5, 3).serialize_reference())
+
+        assert (restored.max_runs, restored.min_runs, restored.multiplier) == (5, 3, 1.0)
+
+    def test_subclass_field_keeps_its_position(self):
+        @dataclass
+        class ExtraField(AverageRuntimeDeadline):
+            percentile: float = 0.5
+
+        reference = ExtraField(5, 3, 0.9)
+
+        assert (reference.percentile, reference.multiplier) == (0.9, 1.0)
