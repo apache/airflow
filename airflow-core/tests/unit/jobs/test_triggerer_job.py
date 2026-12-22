@@ -7568,6 +7568,204 @@ async def test_shutdown_cleans_up_triggers_independently_of_producer_close(mocke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["swallowed", "paused", "shutdown"])
+async def test_shutdown_retries_cancellation_while_other_triggers_finish(mocker, case):
+    runner = TriggerRunner()
+    mocker.patch.object(runner, "init_comms", autospec=True)
+    mocker.patch.object(runner, "sync_state_to_supervisor", autospec=True)
+    runner.comms_decoder = mocker.Mock(spec=TriggerCommsDecoder)
+    runner.comms_decoder._reader_task = asyncio.create_task(asyncio.Event().wait())
+    started = asyncio.Barrier(4)
+    blocked = asyncio.Event()
+    killing = asyncio.Event()
+    cleaning = asyncio.Event()
+    release = asyncio.Event()
+    cleaned = []
+
+    class Producer(SharedStreamProducer):
+        async def open_stream(self):
+            await release.wait()
+            yield {}, 1
+
+        async def advance(self, batch):
+            pytest.fail("Unexpected advance")
+
+        async def aclose(self):
+            blocked.set()
+            await release.wait()
+
+    class Watcher(BaseEventTrigger):
+        def __init__(self, role):
+            super().__init__()
+            self.role = role
+
+        def serialize(self):
+            return "watcher", {}
+
+        def shared_stream_key(self):
+            return "shared" if self.role == "paused" else None
+
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return Producer()
+
+        async def filter_shared_stream(self, shared_stream):
+            await started.wait()
+            async for item in shared_stream:
+                yield TriggerEvent(item)
+
+        async def run(self):
+            await started.wait()
+            if self.role == "cleanup":
+                return
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                if self.role == "kill":
+                    raise
+                blocked.set()
+                await release.wait()
+            yield TriggerEvent({})
+
+        async def on_kill(self):
+            killing.set()
+            await release.wait()
+            cleaned.append("killed")
+
+        async def cleanup(self):
+            if self.role == "cleanup":
+                cleaning.set()
+                await release.wait()
+            cleaned.append(self.role)
+            if self.role == case:
+                release.set()
+
+    for i, role in enumerate((case, "kill", "cleanup")):
+        runner.triggers[i] = {
+            "task": asyncio.create_task(runner.run_trigger(i, Watcher(role))),
+            "name": role,
+            "events": 0,
+            "is_watcher": True,
+        }
+    tasks = [details["task"] for details in runner.triggers.values()]
+    run = asyncio.create_task(runner.arun())
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        await asyncio.wait_for(cleaning.wait(), 5)
+        runner.to_cancel.append(1)
+        if case != "shutdown":
+            (runner.to_pause if case == "paused" else runner.to_cancel).append(0)
+        await runner.cancel_triggers()
+        await asyncio.wait_for(killing.wait(), 5)
+        if case != "shutdown":
+            await asyncio.wait_for(blocked.wait(), 5)
+        runner._handle_signal(signal.SIGINT, None)
+        runner._handle_signal(signal.SIGTERM, None)
+        # Accelerate the retry only, leaving the grace for the in-progress on_kill intact.
+        if case == "shutdown":
+            mocker.patch("airflow.jobs.triggerer_job_runner._SHUTDOWN_ESCALATION_DELAY", new=0)
+        await asyncio.wait_for(run, 5)
+        assert blocked.is_set()
+        assert sorted(cleaned) == sorted([case, "killed", "kill", "cleanup"])
+        assert all(task.done() for task in tasks)
+    finally:
+        release.set()
+        runner._handle_signal(signal.SIGTERM, None)
+        await asyncio.gather(run, *tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["normal", "delayed", "direct"])
+async def test_shutdown_escalation_interrupts_on_kill_but_not_cleanup(mocker, order):
+    runner = TriggerRunner()
+    mocker.patch.object(runner, "init_comms", autospec=True)
+    runner.comms_decoder = mocker.Mock(spec=TriggerCommsDecoder)
+    runner.comms_decoder._reader_task = None
+    killing = asyncio.Event()
+    cleaning = asyncio.Event()
+    finished = asyncio.Event()
+    release = asyncio.Event()
+    started = asyncio.Barrier(3)
+
+    class Trigger(BaseTrigger):
+        def serialize(self):
+            return "trigger", {}
+
+        async def run(self):
+            await started.wait()
+            await release.wait()
+            yield TriggerEvent({})
+
+        async def on_kill(self):
+            killing.set()
+            await release.wait()
+
+        async def cleanup(self):
+            if self.trigger_id == 1:
+                finished.set()
+            else:
+                cleaning.set()
+                await release.wait()
+
+    for i in (1, 2):
+        trigger = Trigger()
+        trigger.trigger_id = i
+        runner.triggers[i] = {
+            "task": asyncio.create_task(runner.run_trigger(i, trigger)),
+            "name": str(i),
+            "events": 0,
+            "is_watcher": False,
+        }
+    await asyncio.wait_for(started.wait(), 5)
+    runner.to_cancel.append(1)
+    await runner.cancel_triggers()
+    await asyncio.wait_for(killing.wait(), 5)
+    if order == "direct":
+        runner._handle_signal(signal.SIGTERM, None)
+    runner._handle_signal(signal.SIGINT, None)
+    if order == "delayed":
+        # The supervisor can escalate while the runner is still finishing its last iteration.
+        assert runner._shutdown_started is not None
+        runner._shutdown_started -= 11
+        runner._handle_signal(signal.SIGTERM, None)
+    run = asyncio.create_task(runner.arun())
+    try:
+        await asyncio.wait_for(cleaning.wait(), 5)
+        if order != "delayed":
+            assert not finished.is_set()
+            runner._handle_signal(signal.SIGTERM, None)
+        await asyncio.wait_for(finished.wait(), 5)
+        assert not runner.triggers[2]["task"].done()
+    finally:
+        release.set()
+        await asyncio.wait_for(run, 5)
+        await asyncio.gather(*(d["task"] for d in runner.triggers.values()), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_reports_trigger_failure_during_cancellation(mocker, cap_structlog):
+    runner = TriggerRunner()
+    runner.stop = True
+    mocker.patch.object(runner, "init_comms", autospec=True)
+    runner.comms_decoder = mocker.Mock(spec=TriggerCommsDecoder)
+    runner.comms_decoder._reader_task = None
+    started = asyncio.Event()
+
+    async def fail_on_cancel():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise ValueError("trigger failed during shutdown") from None
+
+    task = asyncio.create_task(fail_on_cancel())
+    runner.triggers[1] = {"task": task, "name": "test", "events": 0, "is_watcher": False}
+    await started.wait()
+    await runner.arun()
+    assert {"event": "Trigger failed during shutdown", "trigger_id": 1, "log_level": "error"} in cap_structlog
+
+
+@pytest.mark.asyncio
 async def test_shared_stream_group_tasks_do_not_inherit_the_subscribing_trigger_ti():
     ti = _make_ti_dto(map_index=3)
     seen: dict[str, TaskInstanceDTO | None] = {}

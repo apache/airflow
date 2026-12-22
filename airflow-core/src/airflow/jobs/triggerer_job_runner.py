@@ -214,6 +214,7 @@ _REASSIGNED_CANCEL_MSG = "__airflow_reassigned__"
 # run_trigger() drops it without invoking on_kill() and logs the pause distinctly
 _PAUSED_CANCEL_MSG = "__airflow_paused__"
 
+_SHUTDOWN_ESCALATION_DELAY = 10
 _ON_CANCEL_TIMEOUT: int = conf.getint("triggerer", "on_kill_timeout", fallback=30)
 # The margin past on_kill_timeout covers the log call before on_kill() and the trigger's cleanup()
 # after it, which a redelivered cancel would also abort.
@@ -378,7 +379,7 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
             # If the user interrupts/terms again, _graceful_exit will allow them
             # to force-kill here. trigger_runner may be None if start() raised.
             if self.trigger_runner is not None:
-                self.trigger_runner.kill(escalation_delay=10, force=True)
+                self.trigger_runner.kill(escalation_delay=_SHUTDOWN_ESCALATION_DELAY, force=True)
                 # kill() can return with log lines still unread, e.g. the "trigger completed" lines the
                 # runner writes as it cancels its triggers, so drain the sockets before uploading.
                 self.trigger_runner._shutdown_socket_reads()
@@ -2023,6 +2024,7 @@ class TriggerDetails(TypedDict):
     task: asyncio.Task
     is_watcher: bool
     is_asset_watcher: NotRequired[bool]
+    shutdown_hook: NotRequired[Literal["on_kill", "cleanup"] | None]
     name: str
     events: int
 
@@ -2163,6 +2165,10 @@ class TriggerRunner:
     # Should-we-stop flag
     stop: bool = False
     _stop_event: anyio.Event | None = None
+    _shutdown_started: float | None = None
+    _received_sigint = False
+    _interrupt_on_kill_at = math.inf
+    _shutdown_loop: asyncio.AbstractEventLoop | None = None
 
     # TODO: connect this to the parent process
     log: FilteringBoundLogger = structlog.get_logger()
@@ -2195,6 +2201,18 @@ class TriggerRunner:
 
     def _handle_signal(self, signum, frame) -> None:
         """Handle termination signals gracefully."""
+        if self._shutdown_started is None:
+            self._shutdown_started = time.monotonic()
+        if signum == signal.SIGINT:
+            self._received_sigint = True
+        elif signum == signal.SIGTERM and self._received_sigint:
+            self._received_sigint = False
+            # The supervisor escalated. on_kill_timeout can exceed the remaining time to SIGKILL.
+            if self._shutdown_loop is not None:
+                self._shutdown_loop.call_soon_threadsafe(self._interrupt_on_kill)
+            else:
+                # Both signals can arrive before the last iteration finishes.
+                self._interrupt_on_kill_at = self._shutdown_started + _SHUTDOWN_ESCALATION_DELAY
         self.stop = True
         if self._stop_event is not None:
             self._stop_event.set()
@@ -2269,16 +2287,45 @@ class TriggerRunner:
             # Don't yield between cancellation and stop_all(): it detaches every group
             # before its first await, so the last subscriber's unsubscribe() won't
             # wait for producer.aclose() before reaching trigger.cleanup().
-            tasks = [details["task"] for details in self.triggers.values()]
-            for task in tasks:
-                if not task.cancelling():
-                    task.cancel()
-            await self._shared_streams.stop_all()
-            # asyncio.run() would cancel unfinished cleanups again on loop teardown.
-            if tasks:
-                await asyncio.wait(tasks)
+            self._cancel_for_shutdown()
+            # Retry at the supervisor's SIGTERM stage, leaving the final interval for cleanup.
+            # A different producer can still be blocking stop_all() at that point.
+            started = self._shutdown_started if self._shutdown_started is not None else time.monotonic()
+            self._shutdown_loop = asyncio.get_running_loop()
+            retry = self._shutdown_loop.call_later(
+                started + _SHUTDOWN_ESCALATION_DELAY - time.monotonic(), self._cancel_for_shutdown
+            )
+            try:
+                await self._shared_streams.stop_all()
+                # asyncio.run() would cancel unfinished cleanups again on loop teardown.
+                if self.triggers:
+                    await asyncio.wait([details["task"] for details in self.triggers.values()])
+                    for trigger_id, details in self.triggers.items():
+                        task = details["task"]
+                        if not task.cancelled() and (error := task.exception()) is not None:
+                            self.log.error(
+                                "Trigger failed during shutdown", trigger_id=trigger_id, exc_info=error
+                            )
+            finally:
+                retry.cancel()
+                self._shutdown_loop = None
         # Wait for supporting tasks to complete
         await watchdog
+
+    def _interrupt_on_kill(self) -> None:
+        for details in self.triggers.values():
+            if details.get("shutdown_hook") == "on_kill":
+                details["task"].cancel()
+
+    def _cancel_for_shutdown(self) -> None:
+        if time.monotonic() >= self._interrupt_on_kill_at:
+            self._interrupt_on_kill_at = math.inf
+            self._interrupt_on_kill()
+        for details in self.triggers.values():
+            # A nonzero cancellation count can also mean a swallowed cancellation or
+            # a last subscriber waiting in unsubscribe(). Only protect the hooks.
+            if not details.get("shutdown_hook"):
+                details["task"].cancel()
 
     async def init_comms(self):
         """
@@ -2795,6 +2842,7 @@ class TriggerRunner:
                         "Trigger paused or unassigned, dropping it without on_kill", name=name
                     )
                 elif e.args and e.args[0] == _USER_ACTION_CANCEL_MSG:
+                    self.triggers[trigger_id]["shutdown_hook"] = "on_kill"
                     await self.log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
                     try:
                         await asyncio.wait_for(trigger.on_kill(), timeout=_ON_CANCEL_TIMEOUT)
@@ -2819,6 +2867,7 @@ class TriggerRunner:
                 # they exit cleanly. Exceptions from cleanup methods are logged
                 # as warnings and not re-raised.
                 if shared_key is not None:
+                    self.triggers[trigger_id]["shutdown_hook"] = None
                     try:
                         await self._shared_streams.unsubscribe(trigger_id, shared_key)
                     except Exception:
@@ -2830,6 +2879,7 @@ class TriggerRunner:
                             key=shared_key,
                         )
                 try:
+                    self.triggers[trigger_id]["shutdown_hook"] = "cleanup"
                     await trigger.cleanup()
                 except Exception as e:
                     await self.log.awarning("cleanup() raised an exception", name=name, exc_info=e)
