@@ -20,8 +20,6 @@ import jmespath
 import pytest
 from chart_utils.helm_template_generator import HelmFailedError, render_chart
 
-# The chart creates no user by default and refuses to run the job without a username and
-# password, so every test that renders the job opts in the way a deployment would.
 CREATE_USER_JOB = {"enabled": True, "defaultUser": {"username": "admin", "password": "admin"}}
 
 

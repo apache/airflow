@@ -51,8 +51,13 @@ Flower Dashboard:      kubectl port-forward svc/{{ include "airflow.fullname" . 
 {{- end }}
 
 {{- if .Values.createUserJob.enabled }}
+    {{- $userJobCommandLine := printf "%s\n%s" (toYaml .Values.createUserJob.command) (toYaml .Values.createUserJob.args) }}
+    {{- if contains "defaultUser.username" $userJobCommandLine }}
 User created by the create-user job (Airflow UI):
     username: {{ .Values.createUserJob.defaultUser.username }}
+    {{- else }}
+The create-user job is enabled with custom command or arguments.
+    {{- end }}
 {{- else }}
 No Airflow UI user has been created. See the chart's production guide for how to create one.
 {{- end }}
