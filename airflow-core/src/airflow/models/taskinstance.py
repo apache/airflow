@@ -145,6 +145,7 @@ from airflow.utils.sqlalchemy import (
     ExtendedJSON,
     UtcDateTime,
     compact_uuid_default,
+    get_dialect_name,
     with_row_locks,
 )
 from airflow.utils.state import DagRunState, State, TaskInstanceState
@@ -1656,7 +1657,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :param session: SQLAlchemy ORM Session
         :param lock_for_update: if True, indicates that the database should
             lock the TaskInstance (issuing a FOR UPDATE clause) until the
-            session is committed.
+            session is committed. SQLite has no row locks, so it takes the
+            database's write lock instead.
         :param keep_local_changes: Force all attributes to the values from the database if False (the default),
             or if True don't overwrite locally set attributes
         :return: False if the task instance no longer exists in the database, in which case none of its
@@ -1673,6 +1675,13 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
         if lock_for_update:
             query = query.with_for_update()
+            if get_dialect_name(session) == "sqlite":
+                # SQLite ignores FOR UPDATE. A write holds its write lock until the session commits, so no other
+                # connection can delete the row before the caller has saved its changes.
+                table = TaskInstance.__table__
+                session.execute(
+                    update(table).where(table.c.id == self.id).values(updated_at=table.c.updated_at)
+                )
 
         source = session.execute(query).mappings().one_or_none()
         if source:
