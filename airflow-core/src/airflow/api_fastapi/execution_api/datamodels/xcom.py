@@ -17,9 +17,10 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import RootModel
+from pydantic import Field, RootModel
 
 from airflow.api_fastapi.common.types import DecodedJsonValue
 from airflow.api_fastapi.core_api.base import BaseModel
@@ -75,3 +76,13 @@ class XComSequenceSliceResponse(RootModel):
     """XCom schema with minimal structure for slice-based access."""
 
     root: list[DecodedJsonValue]
+
+
+#: Most keys one request may name: bounds the query and the response the API server builds for it.
+MAX_XCOM_KEYS_PER_REQUEST = 1024
+
+
+class XComKeysRequest(BaseModel):
+    """Request body for fetching multiple XCom values by key list in a single query."""
+
+    keys: Annotated[list[str], Field(max_length=MAX_XCOM_KEYS_PER_REQUEST)]

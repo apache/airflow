@@ -33,22 +33,20 @@ from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions.asset import Asset, AssetAlias, AssetRef
 from airflow.sdk.definitions.dag import DAG
+from airflow.sdk.definitions.iterableoperator import IterableOperator, MappedIterableOperator
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.xcom_arg import XComArg
 from airflow.sdk.execution_time.comms import (
     AssetResult,
     AssetsByAliasResult,
-    ErrorResponse,
     GetAssetByName,
     GetAssetsByAlias,
     GetTICount,
     GetXCom,
-    GetXComSequenceItem,
     GetXComSequenceSlice,
     SetXCom,
     TICount,
     XComResult,
-    XComSequenceIndexResult,
     XComSequenceSliceResult,
 )
 from airflow.sdk.execution_time.context import AssetStateStoreAccessor, InletEventsAccessor
@@ -196,6 +194,8 @@ def test_map_unknown_arg_raises():
         pytest.param(lambda partial: partial.expand_kwargs(1), id="expand_kwargs"),
         pytest.param(lambda partial: partial.iterate(file=[1]), id="iterate"),
         pytest.param(lambda partial: partial.iterate_kwargs(1), id="iterate_kwargs"),
+        pytest.param(lambda partial: partial.spread(across=2).iterate(file=[1]), id="spread_iterate"),
+        pytest.param(lambda partial: partial.spread(across=2).iterate_kwargs(1), id="spread_iterate_kwargs"),
     ],
 )
 def test_partial_whose_mapping_is_rejected_does_not_warn_never_mapped(consume, recwarn):
@@ -207,6 +207,16 @@ def test_partial_whose_mapping_is_rejected_does_not_warn_never_mapped(consume, r
     gc.collect()
 
     assert not [w for w in recwarn.list if "was never mapped" in str(w.message)]
+
+
+def test_map_spread_across():
+    with DAG("test-dag", schedule=None):
+        iterated = MockOperator.partial(task_id="task_1").iterate(arg1=[1, 2, 3])
+        assert isinstance(iterated, IterableOperator)
+
+        spread = MockOperator.partial(task_id="task_2").spread(across=3).iterate(arg1=[1, 2, 3])
+        assert isinstance(spread, MappedIterableOperator)
+        assert spread.spread_across == 3
 
 
 def test_map_xcom_arg():
@@ -793,17 +803,10 @@ def test_operator_mapped_task_group_receives_value(create_runtime_ti, mock_super
                 value = [v for k, v in expected_values.items() if k[0] == msg.task_id]
                 return XComResult(key=BaseXCom.XCOM_RETURN_KEY, value=value)
         elif isinstance(msg, GetXComSequenceSlice):
-            # Handle sequence slicing for pulling all XCom values from mapped tasks
+            # The aggregated task-group value resolves lazily and is read in chunks: honour the bounds.
             task_id = msg.task_id
             values = [v for k, v in expected_values.items() if k[0] == task_id and k[1] is not None]
-            return XComSequenceSliceResult(root=values)
-        elif isinstance(msg, GetXComSequenceItem):
-            # The aggregated task-group value now resolves lazily, so iterating it fetches one item at a time.
-            task_id = msg.task_id
-            values = [v for k, v in expected_values.items() if k[0] == task_id and k[1] is not None]
-            if 0 <= msg.offset < len(values):
-                return XComSequenceIndexResult(root=values[msg.offset])
-            return ErrorResponse()
+            return XComSequenceSliceResult(root=values[msg.start : msg.stop : msg.step])
         elif isinstance(msg, GetTICount):
             # Handle TI count queries for upstream_map_indexes computation
             if msg.task_ids:
