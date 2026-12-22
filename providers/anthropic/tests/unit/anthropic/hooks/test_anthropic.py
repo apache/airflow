@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import mock
@@ -65,7 +66,8 @@ SESSION_ID = "sess_1"
 
 
 def _conn(password="sk-ant-test", host=None, extra=None):
-    conn = mock.MagicMock()
+    # No ``aextra_dejson``, as before Airflow 3.3.2.
+    conn = mock.MagicMock(spec=["password", "host", "extra_dejson"])
     conn.password = password
     conn.host = host
     conn.extra_dejson = extra or {}
@@ -1022,6 +1024,27 @@ WIF_EXTRA = {
 }
 
 
+class _LoopGuardedConnection:
+    """A connection whose ``extra_dejson`` fails on an event loop, like the supervisor call it makes."""
+
+    password = "sk-ant"
+    host = None
+    extra = {"model": "claude-from-conn"}
+
+    @property
+    def extra_dejson(self):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return self.extra
+        raise AssertionError("extra_dejson read on the event loop")
+
+
+class _LoopGuardedConnectionWithAsyncExtra(_LoopGuardedConnection):
+    async def aextra_dejson(self):
+        return self.extra
+
+
 @pytest.mark.asyncio
 @mock.patch.object(AnthropicHook, "get_connection", autospec=True)
 @mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True)
@@ -1133,6 +1156,33 @@ class TestAnthropicHookGetAsyncConn:
         # Later reads, such as the model default, use the same connection.
         assert hook.default_model == "claude-from-conn"
         mock_get_connection.assert_not_called()
+
+    @pytest.mark.parametrize("cached", [False, True], ids=["uncached", "cached-connection"])
+    @pytest.mark.parametrize("supplied", [False, True], ids=["owned", "supplied"])
+    @pytest.mark.parametrize(
+        "connection_class", [_LoopGuardedConnection, _LoopGuardedConnectionWithAsyncExtra]
+    )
+    @mock.patch(f"{HOOK_PATH}.AsyncAnthropic", autospec=True)
+    async def test_extra_is_not_read_on_the_event_loop(
+        self,
+        mock_async_client,
+        mock_get_async_connection,
+        mock_get_connection,
+        connection_class,
+        supplied,
+        cached,
+    ):
+        mock_get_async_connection.return_value = connection_class()
+        hook = AnthropicHook()
+        if cached:
+            hook.__dict__["_connection"] = connection_class()
+
+        if supplied:
+            await hook.aget_batch("batch_1", client=_build_async_batches_client())
+        else:
+            await hook.get_async_conn()
+
+        assert hook.default_model == "claude-from-conn"
 
     async def test_async_client_accepts_the_workload_identity_credential(
         self, mock_get_async_connection, mock_get_connection
