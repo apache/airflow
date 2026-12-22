@@ -45,11 +45,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, TypeVar, cast
 import attrs
 import psutil
 import structlog
-from jsonschema.exceptions import SchemaError
 
 from airflow.dag_processing.bundles.base import BundleVersionLock  # noqa: SDK002
 from airflow.sdk._shared.module_loading import import_string
-from airflow.sdk._shared.secrets_masker import redact
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstanceState
 from airflow.sdk.bases.xcom import (
@@ -62,7 +60,11 @@ from airflow.sdk.bases.xcom import (
 )
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
-from airflow.sdk.coordinators._params import resolve_task_params
+from airflow.sdk.coordinators._params import (
+    InvalidTaskParamError,
+    resolve_task_params,
+    runtime_receives_params,
+)
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
 from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.jobs.xcom import (
@@ -74,7 +76,7 @@ from airflow.sdk.coordinators._sidecar.jobs.xcom import (
 )
 from airflow.sdk.coordinators._sidecar.process import send_unless_exited
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
-from airflow.sdk.exceptions import AirflowConfigException, ErrorType, ParamValidationError
+from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.bundles import get_bundle_importer_registry, initialize_pinned_bundle
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
@@ -644,19 +646,18 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         Also fills in the worker's default ``execution_timeout`` when the task sets none, and resolves
         ``ti_context.params``: the Dag run conf goes on top when ``[core] dag_run_conf_overrides_params``
         is on for this worker, then each param is validated. An invalid param or schema fails this try
-        before anything is cleared or started.
+        before anything is cleared or started. A runtime on a schema older than ``params`` skips this.
         """
         # TODO: Split this into one private step per field, such as _prepare_task_params,
         #  _prepare_task_execution_timeout and _prepare_clear_xcom, each returning its update, and
         #  apply the collected updates once at the end.
         resolved_params = None
-        if ti_context.params is not None:
+        if ti_context.params is not None and runtime_receives_params(self._subprocess_schema_version):
             try:
                 resolved_params = resolve_task_params(ti_context.params, ti_context.dag_run.conf)
-            except (ParamValidationError, SchemaError) as e:
-                # The error can quote a conf value, such as a password-format one.
-                detail = f"invalid schema: {e.message}" if isinstance(e, SchemaError) else e
-                reason = str(redact(f"Invalid params: {detail}"))
+            except InvalidTaskParamError as e:
+                # The reason never holds the value, which can be a password-format one.
+                reason = f"Invalid params: {e}"
                 self.process_log.error("Invalid params; not running the task", error=reason)
                 self._fail_before_start(ti_context, reason)
                 return None

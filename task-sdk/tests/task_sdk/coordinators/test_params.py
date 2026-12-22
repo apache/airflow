@@ -22,8 +22,11 @@ from unittest import mock
 import pytest
 
 from airflow.sdk.api.datamodels._generated import TaskParam, TaskParamSource
-from airflow.sdk.coordinators._params import resolve_task_params
-from airflow.sdk.exceptions import ParamValidationError
+from airflow.sdk.coordinators._params import (
+    InvalidTaskParamError,
+    resolve_task_params,
+    runtime_receives_params,
+)
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -80,24 +83,24 @@ class TestResolveTaskParams:
 
     @conf_vars({_OVERRIDES: "False"})
     def test_required_param_stays_missing_when_conf_is_ignored(self):
-        with pytest.raises(ParamValidationError, match="owner"):
+        with pytest.raises(InvalidTaskParamError, match="^param 'owner' has no value$"):
             resolve_task_params(_params(), {"owner": "jason"})
 
     @conf_vars({_OVERRIDES: "True"})
     def test_required_param_without_a_value_raises(self):
-        with pytest.raises(ParamValidationError, match="owner"):
+        with pytest.raises(InvalidTaskParamError, match="^param 'owner' has no value$"):
             resolve_task_params(_params(), {})
 
     @conf_vars({_OVERRIDES: "True"})
     def test_conf_value_that_fails_the_schema_raises(self):
-        with pytest.raises(ParamValidationError, match="limit"):
+        with pytest.raises(InvalidTaskParamError, match="^param 'limit' failed 'type'$"):
             resolve_task_params(_params(), {"owner": "jason", "limit": "many"})
 
     @conf_vars({_OVERRIDES: "True"})
     def test_default_that_fails_the_schema_raises(self):
         params = {"days": TaskParam(value=0, json_schema={"type": "integer", "minimum": 1})}
 
-        with pytest.raises(ParamValidationError, match="days"):
+        with pytest.raises(InvalidTaskParamError, match="^param 'days' failed 'minimum'$"):
             resolve_task_params(params, None)
 
     @conf_vars({_OVERRIDES: "True"})
@@ -147,3 +150,17 @@ class TestResolveTaskParams:
         assert mock.call("conf-token") in mock_mask_secret.call_args_list
         assert mock.call("default-token") in mock_mask_secret.call_args_list
         assert mock.call("us") not in mock_mask_secret.call_args_list
+
+
+class TestRuntimeReceivesParams:
+    @pytest.mark.parametrize(
+        ("schema_version", "expected"),
+        [
+            pytest.param(None, True, id="head"),
+            pytest.param("2027-02-28", True, id="the-version-that-adds-params"),
+            pytest.param("2026-12-01", False, id="older"),
+            pytest.param("2026-10-30", False, id="released-1.0.0"),
+        ],
+    )
+    def test_only_a_runtime_on_a_schema_with_params_receives_them(self, schema_version, expected):
+        assert runtime_receives_params(schema_version) is expected

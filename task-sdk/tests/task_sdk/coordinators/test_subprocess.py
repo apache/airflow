@@ -1572,9 +1572,7 @@ class TestPopenActivitySubprocessParams:
         mock_delete_xcom.assert_not_called()
         mock_kill.assert_called_once_with(proc, signal.SIGKILL)
         assert isinstance(proc._pending_terminal_state_msg, report)
-        assert proc._pending_terminal_state_msg.retry_reason.startswith(
-            "Invalid params: Invalid input for param limit"
-        )
+        assert proc._pending_terminal_state_msg.retry_reason == "Invalid params: param 'limit' failed 'type'"
         if report is TaskState:
             assert proc._pending_terminal_state_msg.state == TaskInstanceState.FAILED
 
@@ -1602,29 +1600,70 @@ class TestPopenActivitySubprocessParams:
         assert prepared is None
         mock_kill.assert_called_once_with(proc, signal.SIGKILL)
         assert isinstance(proc._pending_terminal_state_msg, report)
-        assert proc._pending_terminal_state_msg.retry_reason.startswith("Invalid params: invalid schema: ")
+        assert proc._pending_terminal_state_msg.retry_reason.startswith(
+            "Invalid params: param 'count' has an invalid schema: "
+        )
         if report is TaskState:
             assert proc._pending_terminal_state_msg.state == TaskInstanceState.FAILED
 
-    @pytest.mark.enable_redact
+    @pytest.mark.parametrize(
+        ("param", "conf"),
+        [
+            pytest.param(
+                TaskParam(required=True), {"credential": "synthetic\\secret"}, id="conf-with-backslash"
+            ),
+            pytest.param(TaskParam(required=True), {"credential": "synthetic secret " * 10}, id="long-conf"),
+            pytest.param(TaskParam(value="synthetic\\secret"), None, id="invalid-default"),
+        ],
+    )
     @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
     @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
-    def test_the_failure_reason_masks_a_password_param(self, mock_kill, proc, make_ti_context):
+    def test_the_failure_reason_leaves_out_the_value(self, mock_kill, proc, make_ti_context, param, conf):
+        """The secrets masker cannot catch every form jsonschema quotes a value in, so it is left out."""
+        schema = {"type": "string", "format": "password", "minLength": 500}
         ti_context = self._context(
-            make_ti_context,
-            {
-                "credential": TaskParam(
-                    required=True, json_schema={"type": "string", "format": "password", "minLength": 100}
-                )
-            },
-            conf={"credential": "synthetic-secret-recheck"},
+            make_ti_context, {"credential": param.model_copy(update={"json_schema": schema})}, conf=conf
         )
 
         assert proc._prepare_ti_context(_make_ti(), ti_context) is None
 
         reason = proc._pending_terminal_state_msg.retry_reason
-        assert "synthetic-secret-recheck" not in reason
-        assert "***" in reason
+        assert reason == "Invalid params: param 'credential' failed 'minLength'"
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_a_param_whose_schema_cannot_be_resolved_fails_the_try(self, mock_kill, proc, make_ti_context):
+        ti_context = self._context(
+            make_ti_context, {"region": TaskParam(value="us", json_schema={"$ref": "#/$defs/missing"})}
+        )
+
+        assert proc._prepare_ti_context(_make_ti(), ti_context) is None
+
+        mock_kill.assert_called_once_with(proc, signal.SIGKILL)
+        reason = proc._pending_terminal_state_msg.retry_reason
+        assert reason == "Invalid params: param 'region' could not be validated"
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    def test_a_stub_without_params_still_gets_the_conf(self, proc, make_ti_context):
+        ti_context = self._context(make_ti_context, {}, conf={"region": "eu"})
+
+        prepared = proc._prepare_ti_context(_make_ti(), ti_context)
+
+        assert prepared is not None
+        assert {name: param.value for name, param in prepared.params.items()} == {"region": "eu"}
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_a_runtime_on_an_older_schema_skips_params(self, mock_kill, proc, make_ti_context):
+        """A runtime that never reads params runs as it did before they were sent."""
+        proc._subprocess_schema_version = "2026-10-30"
+        params = {"owner": TaskParam(required=True, json_schema={"type": "string"})}
+
+        prepared = proc._prepare_ti_context(_make_ti(), self._context(make_ti_context, params))
+
+        assert prepared is not None
+        assert prepared.params == params
+        mock_kill.assert_not_called()
 
 
 class _RefXCom(BaseXCom):

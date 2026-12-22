@@ -21,9 +21,64 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from jsonschema.exceptions import SchemaError, ValidationError
+
 from airflow.sdk.api.datamodels._generated import TaskParam
-from airflow.sdk.definitions._internal.types import NOTSET
+from airflow.sdk.definitions._internal.types import NOTSET, is_arg_set
 from airflow.sdk.definitions.param import Param, ParamsDict, merge_conf_and_validate_params
+from airflow.sdk.exceptions import ParamValidationError
+
+
+class InvalidTaskParamError(Exception):
+    """A param of a language SDK task does not resolve. The message names the param, never its value."""
+
+    def __init__(self, name: str, problem: str) -> None:
+        super().__init__(f"param {name!r} {problem}")
+        self.name = name
+        self.problem = problem
+
+
+class _NamedParam(Param):
+    """A :class:`Param` that raises :class:`InvalidTaskParamError`, so a failure carries its name."""
+
+    def __init__(self, name: str, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._name = name
+
+    def resolve(self, value: Any = NOTSET, suppress_exception: bool = False) -> Any:
+        try:
+            return super().resolve(value, suppress_exception)
+        except ParamValidationError as e:
+            cause = e.args[0] if e.args else None
+            if isinstance(cause, ValidationError):
+                problem = f"failed {cause.validator!r}"
+            elif not is_arg_set(self.value if value is NOTSET else value):
+                problem = "has no value"
+            else:
+                problem = "is not valid"
+            raise InvalidTaskParamError(self._name, problem) from None
+        except SchemaError as e:
+            raise InvalidTaskParamError(self._name, f"has an invalid schema: {e.message}") from None
+        except Exception as e:
+            # Such as a $ref that cannot be resolved.
+            raise InvalidTaskParamError(self._name, "could not be validated") from e
+
+
+def runtime_receives_params(schema_version: str | None) -> bool:
+    """
+    Whether a runtime on supervisor schema *schema_version* is sent ``params``.
+
+    ``None`` means the runtime is on the head schema. An older runtime never reads params, so its stub
+    tasks run as they did before params were sent.
+    """
+    if schema_version is None:
+        return True
+    from airflow.sdk.execution_time.schema.versions import get_bundle
+    from airflow.sdk.execution_time.schema.versions.v2027_02_28 import AddParamsToSupervisorTIRunContext
+
+    added_in = next(v.value for v in get_bundle().versions if AddParamsToSupervisorTIRunContext in v.changes)
+    # Versions are YYYY-MM-DD dates, so they order as strings.
+    return schema_version >= added_in
 
 
 def resolve_task_params(
@@ -35,12 +90,13 @@ def resolve_task_params(
     This does what ``process_params`` does for a Python task, so the conf only applies when this worker's
     ``[core] dag_run_conf_overrides_params`` is on. A key that only the conf has is kept, with no schema.
 
-    :raises airflow.sdk.exceptions.ParamValidationError: A required param has no value, or a value does
-        not match its schema.
+    :raises InvalidTaskParamError: A required param has no value, a value does not match its schema, or the
+        schema itself is not valid.
     """
     declared = ParamsDict(
         {
-            name: Param(
+            name: _NamedParam(
+                name,
                 NOTSET if param.required else param.value,
                 param.description,
                 source=param.source.value if param.source else None,
