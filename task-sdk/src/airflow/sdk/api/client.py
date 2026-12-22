@@ -1328,7 +1328,10 @@ class CallbackOperations:
         def before_sleep(retry_state) -> None:
             # Only an attempt that may have reached the server can have used the token.
             nonlocal reached_server
-            if not isinstance(retry_state.outcome.exception(), (httpx2.ConnectError, httpx2.ConnectTimeout)):
+            if not isinstance(
+                retry_state.outcome.exception(),
+                (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout),
+            ):
                 reached_server = True
             _log_and_trace_retry(retry_state)
 
