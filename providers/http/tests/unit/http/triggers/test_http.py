@@ -102,7 +102,7 @@ def client_response():
     client_response.history = ()
     client_response.get_encoding.return_value = "utf-8"
     client_response.reason = "reason"
-    client_response.cookies = SimpleCookie()
+    client_response.cookies = SimpleCookie("session=abc123; HttpOnly; Path=/")
     return client_response
 
 
@@ -194,7 +194,7 @@ class TestHttpTrigger:
         assert response.history == [HttpTrigger._convert_response(h) for h in client_response.history]
         assert response.encoding == client_response.get_encoding()
         assert response.reason == client_response.reason
-        assert dict(response.cookies) == dict(client_response.cookies)
+        assert dict(response.cookies) == {"session": "abc123"}
 
     @pytest.mark.asyncio
     @mock.patch("aiohttp.client.ClientSession.post")
@@ -382,7 +382,7 @@ class TestHttpEventTrigger:
         assert response.history == [HttpEventTrigger._convert_response(h) for h in client_response.history]
         assert response.encoding == client_response.get_encoding()
         assert response.reason == client_response.reason
-        assert dict(response.cookies) == dict(client_response.cookies)
+        assert dict(response.cookies) == {"session": "abc123"}
 
     @pytest.mark.db_test
     @pytest.mark.asyncio

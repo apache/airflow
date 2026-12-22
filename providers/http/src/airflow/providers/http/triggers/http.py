@@ -213,7 +213,7 @@ class HttpTrigger(BaseTrigger):
         response.reason = str(client_response.reason)
         cookies = RequestsCookieJar()
         for k, v in client_response.cookies.items():
-            cookies.set(k, str(v))  # Convert Morsel to string
+            cookies.set(k, v.value)
         response.cookies = cookies
         return response
 
