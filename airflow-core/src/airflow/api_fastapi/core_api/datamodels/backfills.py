@@ -19,12 +19,25 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
+from typing import Any
 
-from pydantic import AliasPath, Field, NonNegativeInt, field_validator
+from pydantic import (
+    AliasPath,
+    Field,
+    ModelWrapValidatorHandler,
+    NonNegativeInt,
+    PrivateAttr,
+    ValidationInfo,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
 from airflow.api_fastapi.core_api.datamodels.common import check_conf_reserved_keys
+from airflow.api_fastapi.core_api.datamodels.dag_run import mask_password_conf, password_conf_keys
 from airflow.models.backfill import ReprocessBehavior
+from airflow.typing_compat import Self
 from airflow.utils.state import DagRunState
 
 
@@ -75,6 +88,30 @@ class BackfillResponse(BaseModel):
     completed_at: datetime | None
     updated_at: datetime
     dag_display_name: str = Field(validation_alias=AliasPath("dag_model", "dag_display_name"))
+
+    _password_keys: frozenset[str] = PrivateAttr(default_factory=frozenset)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _attach_password_keys(
+        cls, data: Any, handler: ModelWrapValidatorHandler[Self], info: ValidationInfo
+    ) -> Self:
+        response = handler(data)
+        # no conf means nothing to redact, so the Dag isn't needed
+        if isinstance(data, cls) or (info.context or {}).get("unmasked") or not response.dag_run_conf:
+            return response
+        dag = data.get("dag") if isinstance(data, dict) else getattr(data, "dag", None)
+        if dag is None:
+            raise ValueError(
+                "BackfillResponse needs the Dag to redact password-format conf values; "
+                "set backfill.dag before building the response."
+            )
+        response._password_keys = password_conf_keys(dag)
+        return response
+
+    @field_serializer("dag_run_conf")
+    def _mask_password_conf(self, conf: dict | None) -> dict | None:
+        return mask_password_conf(conf, self._password_keys)
 
 
 class BackfillCollectionResponse(BaseModel):
