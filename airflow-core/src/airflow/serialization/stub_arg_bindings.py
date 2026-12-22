@@ -125,7 +125,6 @@ class KwargsBindingEntry(TypedDict):
     kind: Literal["kwargs"]
 
 
-# TODO(#71364): validate_schema also runs on read, so a core that predates a kind rejects the whole Dag.
 NamedArgBindingEntry = XComBindingEntry | SequenceBindingEntry | LiteralBindingEntry | ParamBindingEntry
 """An ``_arg_bindings`` entry that fills one named stub parameter."""
 

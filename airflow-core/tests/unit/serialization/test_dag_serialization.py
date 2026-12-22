@@ -5663,6 +5663,20 @@ class TestValidateSerializedDag:
         with pytest.raises(DeserializationError, match=f"^{re.escape(error)}"):
             DagSerialization.validate_serialized_dag(data)
 
+    def test_rejects_an_arg_binding_of_an_unknown_kind(self):
+        data = self._serialize()
+        data["dag"]["tasks"][1][Encoding.VAR]["_arg_bindings"] = [
+            {"name": "x", "kind": "xcom", "task_id": "extract"},
+            {"name": "y", "kind": "other"},
+        ]
+
+        error = (
+            "Dag 'checked_dag' does not match the schema at $.dag.tasks[1].__var._arg_bindings[1].kind: "
+            "'other' is not one of"
+        )
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}"):
+            DagSerialization.validate_serialized_dag(data)
+
     def test_rejects_a_dag_without_a_timetable(self):
         data = self._serialize()
         del data["dag"]["timetable"]

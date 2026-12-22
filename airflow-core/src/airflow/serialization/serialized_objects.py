@@ -112,7 +112,7 @@ from airflow.serialization.encoders import (
 )
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import TimetableNotRegistered, serialize_template_field
-from airflow.serialization.json_schema import load_dag_schema
+from airflow.serialization.json_schema import load_arg_bindings_schema, load_dag_schema
 from airflow.settings import DAGS_FOLDER, json
 from airflow.task.priority_strategy import (
     PriorityWeightStrategy,
@@ -1789,6 +1789,7 @@ class DagSerialization(BaseSerialization):
     del __get_constructor_defaults
 
     _json_schema: ClassVar[Validator] = lazy_object_proxy.Proxy(load_dag_schema)
+    _arg_bindings_schema: ClassVar[Validator] = lazy_object_proxy.Proxy(load_arg_bindings_schema)
 
     @classmethod
     def serialize_dag(cls, dag: DAG) -> dict:
@@ -2229,6 +2230,16 @@ class DagSerialization(BaseSerialization):
             raise DeserializationError(
                 dag_id, f"Dag {dag_id!r} does not match the schema at {_build_json_path(e)}: {e.message}"
             ) from e
+        for index, task in enumerate(serialized_obj["dag"]["tasks"]):
+            if (bindings := task[Encoding.VAR].get("_arg_bindings")) is None:
+                continue
+            try:
+                cls._arg_bindings_schema.validate(bindings)
+            except ValidationError as e:
+                path = f"$.dag.tasks[{index}].__var._arg_bindings{_build_json_path(e)[1:]}"
+                raise DeserializationError(
+                    dag_id, f"Dag {dag_id!r} does not match the schema at {path}: {e.message}"
+                ) from e
         task_ids = collections.Counter(
             task[Encoding.VAR]["task_id"] for task in serialized_obj["dag"]["tasks"]
         )
