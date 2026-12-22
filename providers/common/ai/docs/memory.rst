@@ -82,14 +82,15 @@ the worker's local disk is not there for the next run:
       - Every run of the task executes on the same machine, such as a single-machine
         deployment. The file's directory must exist.
     * - ``PostgresMemoryStore(pool)``
-      - Tasks run on several machines, or several tasks write the same memory at once.
+      - Tasks run on several machines, or several tasks often write the same memory at once.
     * - ``FileMemoryStore(".", workspace=ObjectStorageWorkspaceBackend(url, conn_id=...))``
       - Tasks run on several machines, one task at a time writes the memory, and you want
         the storage credentials to come from an Airflow connection. It can be built in the
         Dag file.
     * - ``FileMemoryStore(".", workspace=GitWorkspaceBackend(repo_url, branch=..., conn_id=...))``
       - You want every note to have history, a diff and an author, and to review or revert
-        what the agent wrote. It can be built in the Dag file.
+        what the agent wrote. It can be built in the Dag file. Several tasks can write at once
+        now and then.
     * - ``InMemoryMemoryStore()``
       - Tests. It is lost when the task's process exits.
 
@@ -205,20 +206,22 @@ What ends up in the repository, and when:
   committer are ``Airflow <airflow@localhost>`` unless you set ``author_name`` and
   ``author_email``.
 
-When the push is refused:
+When a push fails, the backend looks at where the branch is on the remote:
 
-- If someone else pushed to the branch first, the backend does not merge. It resets its
+- If someone else moved the branch, the backend does not merge. It resets its
   checkout to the remote, and ``Memory`` reads the file again and applies the edit again on
   top of what the other writer wrote, up to a fixed number of times (16 in
   ``pydantic-ai-harness`` 0.78). Text is never merged, so a repository never gets conflict
   markers.
-- If the remote refuses for any other reason, for example a ``pre-receive`` hook on the
-  server, or if the network fails, the write fails and the memory tool reports that it could
-  not update the file. The checkout goes back to the last state known to match the remote: it
+- If the commit is on the remote although the push was reported as failed, for example because
+  the connection broke before the answer arrived, the write succeeds.
+- If the branch did not move, the remote refused the write for another reason, for example a
+  ``pre-receive`` hook on the server. Then, or if the backend cannot read the remote, the write
+  fails and the memory tool reports that it could not update the file. The checkout goes back to the last state known to match the remote: it
   never keeps a commit that was not pushed. A write whose outcome was not confirmed, for
-  example a push that timed out, can already be on the remote; the next write is then
-  refused as not a fast-forward, the checkout is updated, and a write that has a receipt is
-  recognized as done. For a protected branch, push to another one with ``push_branch``.
+  example a push that timed out, can already be on the remote; the next write then finds that
+  the branch moved, the checkout is updated, and a write that has a receipt is recognized as
+  done. For a protected branch, push to another one with ``push_branch``.
 
 Retries and durable execution:
 
@@ -272,15 +275,17 @@ Requirements and limits:
   share the process makes its own clone.
 - The checkout is not refreshed while the task runs. A note that someone else pushed during
   the task is not read until a write of yours is refused and the checkout is updated.
-- Every push can take a second or two. High contention on one branch can use up the
-  retries, and the tool then asks the model to try again.
+- Every push can take a second or two. After a push that someone else got ahead of, the backend
+  waits for a random time of up to half a second before it updates its checkout, so that writers
+  that were refused together do not all push again at once. High contention on one branch can
+  still use up the retries, and the tool then asks the model to try again.
 - A command that talks to the remote is stopped after 300 seconds. Until then it holds the
   lock that serializes the blocking calls of this provider's toolsets, so the blocking calls
   of other toolsets in the same process wait for it. So do the reads of every ``GitWorkspaceBackend``:
   a read made while a write is being committed and pushed waits for the write to finish or to
   be rolled back, and sees the files from before it or after it, never part way. One write holds
-  the lock for up to about 600 seconds: a push, and, if the remote refuses it as not a
-  fast-forward, the fetch that follows. A read also waits behind any other write or blocking
+  the lock for up to about 900 seconds: a push, and, if it fails, the command that reads where
+  the branch is and the fetch that follows, each with a limit of 300 seconds. A read also waits behind any other write or blocking
   call that holds the lock first, so it can wait longer. The backend stops the command and its child
   processes itself, so the worker image needs neither ``ps`` nor ``pgrep``.
 - While a command that talks to the remote runs, the connection's token is in the
@@ -325,17 +330,19 @@ What to watch for
   write to the store.
 - Namespaces separate customers in the agent's tools. They are not access control on
   the database: anyone with the connection's credentials can read every namespace.
-- Write each ``FileMemoryStore`` directory from one place at a time. ``FileMemoryStore`` serializes its
-  own operations, so two stores, or two processes, writing one directory can drop updates.
-  With ``GitWorkspaceBackend``, two tasks that push to the same branch do not drop each other's
-  notes: the later push is refused and its edit is applied again on top of the other one,
-  up to the retry limit (see :ref:`howto/memory:git`). Within one process, ``GitWorkspaceBackend``
-  reads wait for a write in progress (see :ref:`howto/memory:git`).
-  With any other workspace, mapped tasks that write one directory can lose write receipts
-  even with different namespaces, because the receipts for the whole directory are kept in
-  one write-receipt file; a tool call that is sent again can then be applied twice. A note
-  itself is lost only if two writers write the same file. For concurrent writers use
-  ``PostgresMemoryStore``.
+- With any workspace other than ``GitWorkspaceBackend``, write each ``FileMemoryStore`` directory
+  from one place at a time. ``FileMemoryStore`` serializes its own operations, so two stores, or
+  two processes, writing one directory can drop updates. Mapped tasks that write one directory
+  can lose write receipts even with different namespaces, because the receipts for the whole
+  directory are kept in one write-receipt file; a tool call that is sent again can then be
+  applied twice. A note itself is lost only if two writers write the same file. For concurrent
+  writers use ``PostgresMemoryStore``.
+- With ``GitWorkspaceBackend``, several tasks can write to the same branch. The push that comes
+  second is refused, and its edit is applied again on top of the other one, up to a fixed number of
+  times (16 in ``pydantic-ai-harness`` 0.78); after that the tool asks the model to try again.
+  If many tasks write often, use ``PostgresMemoryStore``: each write to Git needs a push of its
+  own, and the retries run out under contention. Within one process, use one backend for one
+  ``FileMemoryStore`` (see :ref:`howto/memory:git`).
 - ``ObjectStorageWorkspaceBackend`` has no shell, so ``FileMemoryStore`` cannot stage a file and rename
   it. It overwrites each file in place, as one upload of the whole file. On ``file://``, an
   interrupted write can leave a half-written file.

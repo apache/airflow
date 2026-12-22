@@ -177,6 +177,45 @@ def _add_pre_receive_hook(remote: Path, body: str) -> Path:
     return hook
 
 
+@contextlib.contextmanager
+def _record_network_commands(backend: GitWorkspaceBackend, **replaced):
+    """
+    List the git commands with which ``backend`` talks to the remote, such as ``["push", "ls_remote"]``.
+
+    A function given for a command runs in its place, and gets the real command to call.
+    """
+    real = GitWorkspaceBackend._run_network_git
+    commands: list[str] = []
+
+    def run(self, *args, **kwargs):
+        def call():
+            return real(self, *args, **kwargs)
+
+        if self is not backend:
+            return call()
+        command = args[0].replace("-", "_")
+        commands.append(command)
+        return replaced[command](call) if command in replaced else call()
+
+    with mock.patch.object(GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=run):
+        yield commands
+
+
+def _fail_with(error: BaseException):
+    def fail(call):
+        raise error
+
+    return fail
+
+
+def _assert_settled(backend: GitWorkspaceBackend, root: str, *, tip: str, remote_tip: str | None) -> None:
+    """The checkout is kept, is at ``tip`` with nothing left over, and knows where the remote branch is."""
+    assert backend._root == root
+    assert _get_head(root) == tip
+    assert _call_git("status", "--porcelain", "-uall", cwd=Path(root)) == ""
+    assert (backend._tip, backend._remote_tip) == (tip, remote_tip)
+
+
 def _get_tip(remote: Path, ref: str = "main") -> str:
     return _call_git("--git-dir", remote, "rev-parse", ref)
 
@@ -189,6 +228,33 @@ def _list_files_in_head(remote: Path, ref: str = "main") -> set[str]:
     return set(
         _call_git("--git-dir", remote, "diff-tree", "--no-commit-id", "--name-only", "-r", ref).splitlines()
     )
+
+
+def _start_from_merged_and_deleted_branch(
+    remote: Path, remote_url: str, tmp_path: Path, *, squash: bool = False
+) -> tuple[GitWorkspaceBackend, str]:
+    """
+    Return a backend, and its root, whose existing ``proposals`` was merged and deleted after the clone.
+
+    ``proposals`` held ``MEMORY.md`` with "proposed"; the reviewer changed it to "reviewed" on ``main``.
+    """
+    first = GitWorkspaceBackend(remote_url, push_branch="proposals")
+    first._write_bytes_sync(f"{first._ensure_checkout_sync()}/MEMORY.md", b"proposed\n")
+    backend = GitWorkspaceBackend(remote_url, push_branch="proposals")
+    root = backend._ensure_checkout_sync()
+    assert backend._remote_tip == _get_tip(remote, "proposals")
+
+    seed = tmp_path / "seed"
+    identity = ("-c", "user.name=Reviewer", "-c", "user.email=reviewer@example.com")
+    _call_git("fetch", "--quiet", "origin", cwd=seed)
+    if squash:
+        _call_git(*identity, "merge", "--quiet", "--squash", "origin/proposals", cwd=seed)
+        _call_git(*identity, "commit", "--quiet", "-m", "squash", cwd=seed)
+    else:
+        _call_git(*identity, "merge", "--quiet", "--no-ff", "-m", "merge", "origin/proposals", cwd=seed)
+    _seed(remote, seed, {"MEMORY.md": "reviewed\n"})
+    _call_git("--git-dir", remote, "update-ref", "-d", "refs/heads/proposals")
+    return backend, root
 
 
 def _get_message(remote: Path, ref: str = "main") -> str:
@@ -1533,7 +1599,7 @@ class TestAPushThatLandedButWasReportedAsFailed:
         def push_then_time_out(self, *args, **kwargs):
             output = real(self, *args, **kwargs)
             if args[0] == "push":
-                raise git_module._GitFailure("timed out")
+                raise git_module._GitFailure("timed out", timed_out=True)
             return output
 
         with mock.patch.object(
@@ -1549,13 +1615,266 @@ class TestAPushThatLandedButWasReportedAsFailed:
         monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-01-02T00:00:00Z")
         monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-01-02T00:00:00Z")
         # The checkout is behind the remote, so this write is refused as a conflict and the checkout catches up.
-        with pytest.raises(MemoryConflictError):
-            await store.write("MEMORY.md", NOTE, expected_version=existing.version, operation=operation)
+        with _record_network_commands(backend) as commands:
+            with pytest.raises(MemoryConflictError):
+                await store.write("MEMORY.md", NOTE, expected_version=existing.version, operation=operation)
+        assert commands == ["push", "ls_remote", "fetch"]
         again = await store.write("MEMORY.md", NOTE, expected_version=existing.version, operation=operation)
 
         assert again.replayed
         assert _count_commits(remote) == 2
         assert _show(remote, "MEMORY.md").count(NOTE.strip()) == 1
+
+
+class TestCheckoutState:
+    """What a clone leaves behind, and what it knows about the branch that is pushed to."""
+
+    @pytest.mark.parametrize("push_branch", [None, "proposals"])
+    def test_a_checkout_that_starts_from_the_pushed_branch_knows_its_commit(
+        self, remote, remote_url, push_branch
+    ):
+        first = GitWorkspaceBackend(remote_url, push_branch=push_branch)
+        first._write_bytes_sync(f"{first._ensure_checkout_sync()}/note.md", b"a note\n")
+        backend = GitWorkspaceBackend(remote_url, push_branch=push_branch)
+
+        root = backend._ensure_checkout_sync()
+
+        tip = _get_tip(remote, push_branch or "main")
+        _assert_settled(backend, root, tip=tip, remote_tip=tip)
+
+    def test_a_checkout_for_a_missing_push_branch_starts_from_branch(self, remote, remote_url, tmp_path):
+        _seed(remote, tmp_path / "seed", {"other.md": "other\n"})
+        # git ls-remote compares the end of the names, so it lists this branch for "proposals" too.
+        _call_git("--git-dir", remote, "update-ref", "refs/heads/old/refs/heads/proposals", "main~1")
+        backend = GitWorkspaceBackend(remote_url, push_branch="proposals")
+
+        root = backend._ensure_checkout_sync()
+
+        _assert_settled(backend, root, tip=_get_tip(remote), remote_tip=None)
+
+    @pytest.mark.parametrize("command", ["ls_remote", "fetch"])
+    def test_a_clone_that_failed_is_dropped_and_made_again(self, backend, remote, scratch, command):
+        failure = _fail_with(git_module._GitFailure("could not resolve host"))
+        with _record_network_commands(backend, **{command: failure}) as commands:
+            with pytest.raises(WorkspaceError, match="Could not clone .*: could not resolve host"):
+                backend._ensure_checkout_sync()
+
+        assert commands[-1] == command
+        assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
+        assert list(scratch.iterdir()) == []
+        root = backend._ensure_checkout_sync()
+        _assert_settled(backend, root, tip=_get_tip(remote), remote_tip=_get_tip(remote))
+
+    def test_an_interrupted_clone_is_dropped_and_the_interrupt_is_raised_unchanged(self, backend, scratch):
+        interrupt = KeyboardInterrupt()
+        with _record_network_commands(backend, fetch=_fail_with(interrupt)) as commands:
+            with pytest.raises(KeyboardInterrupt) as caught:
+                backend._ensure_checkout_sync()
+
+        assert commands == ["ls_remote", "fetch"]
+        assert caught.value is interrupt
+        assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
+        assert list(scratch.iterdir()) == []
+
+
+class TestAfterAPush:
+    """What a write does after its push, depending on where the branch is on the remote."""
+
+    def test_a_push_that_succeeded_is_not_looked_up(self, backend, remote):
+        root = backend._ensure_checkout_sync()
+
+        with _record_network_commands(backend) as commands:
+            backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push"]
+        _assert_settled(backend, root, tip=_get_tip(remote), remote_tip=_get_tip(remote))
+
+    def test_a_push_that_landed_is_a_success_although_git_reported_a_failure(self, backend, remote):
+        root = backend._ensure_checkout_sync()
+        before = _count_commits(remote)
+
+        def push_and_lose_the_answer(call):
+            call()
+            raise git_module._GitFailure("the remote end hung up unexpectedly")
+
+        with _record_network_commands(backend, push=push_and_lose_the_answer) as commands:
+            backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push", "ls_remote"]
+        assert _count_commits(remote) == before + 1
+        assert _show(remote, "a.md") == "a"
+        _assert_settled(backend, root, tip=_get_tip(remote), remote_tip=_get_tip(remote))
+
+    @pytest.mark.parametrize("push_branch", [None, "proposals"])
+    def test_a_refused_push_to_a_branch_that_did_not_move_is_an_error(self, remote, remote_url, push_branch):
+        # With "proposals" the branch does not exist, neither before nor after the push.
+        hook = _add_pre_receive_hook(remote, "echo 'pushes are closed' >&2; exit 1")
+        backend = GitWorkspaceBackend(remote_url, push_branch=push_branch)
+        root = backend._ensure_checkout_sync()
+        tip = _get_tip(remote)
+
+        with mock.patch.object(git_module, "time", autospec=True) as fake_time:
+            with _record_network_commands(backend) as commands:
+                with pytest.raises(WorkspaceError, match="pushes are closed") as caught:
+                    backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert type(caught.value) is WorkspaceError
+        assert commands == ["push", "ls_remote"]
+        fake_time.sleep.assert_not_called()
+        _assert_settled(backend, root, tip=tip, remote_tip=None if push_branch else tip)
+        hook.unlink()
+        backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+        assert _show(remote, "a.md", push_branch or "main") == "a"
+
+    @pytest.mark.parametrize(
+        "lookup_error",
+        [
+            pytest.param(git_module._GitFailure("lookup failed"), id="failed"),
+            pytest.param(git_module._GitFailure("lookup failed", timed_out=True), id="timed-out"),
+            pytest.param(RuntimeError("lookup failed"), id="not-a-git-failure"),
+        ],
+    )
+    def test_a_remote_that_cannot_be_read_leaves_the_error_of_the_push(self, backend, remote, lookup_error):
+        _add_pre_receive_hook(remote, "echo 'pushes are closed' >&2; exit 1")
+        root = backend._ensure_checkout_sync()
+        tip = _get_tip(remote)
+
+        with _record_network_commands(backend, ls_remote=_fail_with(lookup_error)) as commands:
+            with pytest.raises(WorkspaceError, match="pushes are closed") as caught:
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push", "ls_remote"]
+        assert "lookup failed" not in str(caught.value)
+        assert caught.value.__context__ is None
+        _assert_settled(backend, root, tip=tip, remote_tip=tip)
+
+    def test_an_interrupt_while_reading_the_remote_rolls_back(self, backend, remote):
+        _add_pre_receive_hook(remote, "exit 1")
+        root = backend._ensure_checkout_sync()
+        tip = _get_tip(remote)
+        interrupt = KeyboardInterrupt()
+
+        with _record_network_commands(backend, ls_remote=_fail_with(interrupt)) as commands:
+            with pytest.raises(KeyboardInterrupt) as caught:
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push", "ls_remote"]
+        assert caught.value is interrupt
+        _assert_settled(backend, root, tip=tip, remote_tip=tip)
+
+    def test_the_remote_is_not_read_after_a_push_that_timed_out(self, backend, remote):
+        root = backend._ensure_checkout_sync()
+        tip = _get_tip(remote)
+        timeout = git_module._GitFailure("did not finish", timed_out=True)
+
+        with _record_network_commands(backend, push=_fail_with(timeout)) as commands:
+            with pytest.raises(WorkspaceError, match="did not finish"):
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push"]
+        _assert_settled(backend, root, tip=tip, remote_tip=tip)
+
+    def test_a_deleted_push_branch_is_not_created_again_from_the_old_checkout(
+        self, remote, remote_url, tmp_path
+    ):
+        backend, root = _start_from_merged_and_deleted_branch(remote, remote_url, tmp_path)
+        tip = backend._tip
+
+        with _record_network_commands(backend) as commands:
+            with pytest.raises(WorkspaceError, match="Could not push"):
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push", "ls_remote"]
+        assert "proposals" not in _call_git("--git-dir", remote, "for-each-ref")
+        _assert_settled(backend, root, tip=tip, remote_tip=tip)
+
+    @requires_harness
+    def test_two_pushes_that_overlap_on_the_server_both_end_up_there(self, remote, remote_url, tmp_path):
+        slow, fast = GitWorkspaceBackend(remote_url), GitWorkspaceBackend(remote_url)
+        root, fast_root = slow._ensure_checkout_sync(), fast._ensure_checkout_sync()
+        arrived, release = tmp_path / "arrived", tmp_path / "release"
+        # The first push waits in the hook, after the server told it where the branch is. The loop ends
+        # by itself, so a failing test does not hang.
+        _add_pre_receive_hook(
+            remote,
+            f"[ -e {arrived} ] && exit 0\ntouch {arrived}\n"
+            f"i=0; while [ ! -e {release} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done",
+        )
+        errors: list[BaseException] = []
+
+        def write_slowly():
+            try:
+                slow._write_bytes_sync(f"{root}/slow.md", b"slow\n")
+            except Exception as error:
+                errors.append(error)
+
+        refusals: list[str] = []
+
+        def push(call):
+            try:
+                return call()
+            except git_module._GitFailure as failure:
+                refusals.append(failure.stdout)
+                raise
+
+        with mock.patch.object(git_module, "time", autospec=True) as fake_time:
+            with _record_network_commands(slow, push=push) as commands:
+                writer = threading.Thread(target=write_slowly)
+                writer.start()
+                try:
+                    while not arrived.exists() and writer.is_alive():
+                        time.sleep(0.05)
+                    fast._write_bytes_sync(f"{fast_root}/fast.md", b"fast\n")
+                finally:
+                    release.touch()
+                    writer.join()
+
+        assert [type(error) for error in errors] == [MemoryConflictError]
+        assert "[remote rejected]" in refusals[0], "the pushes did not overlap"
+        assert commands == ["push", "ls_remote", "fetch"]
+        fake_time.sleep.assert_called_once()
+        assert 0 <= fake_time.sleep.call_args.args[0] <= 0.5
+        _assert_settled(slow, root, tip=_get_tip(remote), remote_tip=_get_tip(remote))
+        slow._write_bytes_sync(f"{root}/slow.md", b"slow\n")
+        assert (_show(remote, "fast.md"), _show(remote, "slow.md")) == ("fast", "slow")
+
+    @requires_harness
+    def test_a_branch_that_moves_again_before_the_fetch_is_followed_to_where_it_is(self, remote, remote_url):
+        backend, other = GitWorkspaceBackend(remote_url), GitWorkspaceBackend(remote_url)
+        root, other_root = backend._ensure_checkout_sync(), other._ensure_checkout_sync()
+        other._write_bytes_sync(f"{other_root}/first.md", b"first\n")
+
+        def fetch_after_another_push(call):
+            other._write_bytes_sync(f"{other_root}/second.md", b"second\n")
+            return call()
+
+        with _record_network_commands(backend, fetch=fetch_after_another_push) as commands:
+            with pytest.raises(MemoryConflictError):
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push", "ls_remote", "fetch"]
+        _assert_settled(backend, root, tip=_get_tip(remote), remote_tip=_get_tip(remote))
+        with _record_network_commands(backend) as commands:
+            backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+        assert commands == ["push"]
+
+    @requires_harness
+    def test_a_push_branch_that_someone_else_created_meanwhile_is_a_conflict(self, remote, remote_url):
+        first, second = (GitWorkspaceBackend(remote_url, push_branch="proposals") for _ in range(2))
+        first_root, root = first._ensure_checkout_sync(), second._ensure_checkout_sync()
+        assert second._remote_tip is None
+        first._write_bytes_sync(f"{first_root}/first.md", b"first\n")
+
+        with _record_network_commands(second) as commands:
+            with pytest.raises(MemoryConflictError):
+                second._write_bytes_sync(f"{root}/second.md", b"second\n")
+
+        assert commands == ["push", "ls_remote", "fetch"]
+        tip = _get_tip(remote, "proposals")
+        _assert_settled(second, root, tip=tip, remote_tip=tip)
+        second._write_bytes_sync(f"{root}/second.md", b"second\n")
+        assert _show(remote, "first.md", "proposals") == "first"
+        assert _show(remote, "second.md", "proposals") == "second"
 
 
 @pytest.mark.anyio

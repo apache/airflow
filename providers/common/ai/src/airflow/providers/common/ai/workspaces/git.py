@@ -23,11 +23,12 @@ import contextlib
 import logging
 import os
 import posixpath
-import re
+import random
 import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -58,6 +59,9 @@ _REF_PROVIDER = "airflow-git"
 _NETWORK_TIMEOUT = 300.0
 # How long to wait for the output of a killed git command, in case a process that was not found holds its pipes.
 _KILL_TIMEOUT = 10.0
+# The longest wait before a refused writer reads the remote again. The wait is random, so that writers
+# that were refused together do not all push again at the same moment.
+_MAX_RESYNC_WAIT = 0.5
 _DEFAULT_AUTHOR_NAME = "Airflow"
 _DEFAULT_AUTHOR_EMAIL = "airflow@localhost"
 # ``GIT_LITERAL_PATHSPECS`` makes ``git add`` and ``git rm`` take a file name literally, so a name
@@ -69,9 +73,6 @@ _GIT_ENV = {"GIT_LITERAL_PATHSPECS": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_TRACE
 # remote asks for, bytes are stored and read back exactly as written, and no filter driver that the
 # worker configured (git-lfs, for example) runs.
 _INFO_ATTRIBUTES = "* -text -filter -ident -working-tree-encoding -diff -merge\n"
-_REJECTED_NON_FAST_FORWARD = re.compile(
-    r"^!\t[^\t]*\t\[rejected\] \((?:non-fast-forward|fetch first)\)", re.M
-)
 # A missing extra is reported as ValueError, not AirflowOptionalProviderFeatureException:
 # _ensure_checkout_sync passes only a plain ValueError through, and reduces any other exception to its
 # type name, which would drop the hint about the extra.
@@ -122,14 +123,16 @@ class GitWorkspaceBackend:
     backend never creates it. The checkout is removed when this object is garbage collected or the
     interpreter exits. ``repo_url``, ``branch``, ``push_branch`` and ``conn_id`` are not templated.
 
-    A write that the remote rejects because someone else pushed first is not merged. The backend
-    resets its checkout to the remote and raises ``MemoryConflictError``, which the memory tools
-    answer by reading the file again and applying the edit again. Any other rejection, such as
-    branch protection, and any network failure, rolls the checkout back to the last state known to
-    match the remote and raises ``WorkspaceError``. After a failed or cancelled write or delete the
-    checkout holds no commit that was not pushed and no uncommitted change to a note. A read made
-    while a write is in progress waits for it to finish or to be rolled back. A write whose outcome
-    was not confirmed, such as a push that timed out, can already be on the remote.
+    After a push that failed, the backend looks at where the branch is on the remote. If someone else
+    moved it, nothing is merged: the backend resets its checkout to the remote and raises
+    ``MemoryConflictError``, which the memory tools answer by reading the file again and applying the
+    edit again. If the commit is on the remote, the write succeeded. If the branch did not move, as
+    with branch protection, or if the remote cannot be read, the checkout is rolled back to the last
+    state known to match the remote and ``WorkspaceError`` is raised. After a failed or cancelled
+    write or delete the checkout holds no commit that was not pushed and no uncommitted change to a
+    note. A read made while a write is in progress waits for it to finish or to be rolled back. A
+    write whose outcome was not confirmed, such as a push that timed out, can already be on the
+    remote.
 
     ``FileMemoryStore`` also keeps a ``.memory-operations.json`` file of write receipts, wherever its
     directory is in the repository; the backend commits it together with the next change to a
@@ -204,6 +207,8 @@ class GitWorkspaceBackend:
         self._hook: Any = None
         # The commit the checkout is known to share with the remote: where a failed push rolls back to.
         self._tip: str | None = None
+        # The commit of the target branch on the remote, as far as known; None if it has no such branch.
+        self._remote_tip: str | None = None
         self._finalizer: weakref.finalize | None = None
         # Where FileMemoryStore keeps its receipts: at its own directory, not next to each note.
         self._receipt_paths: set[str] = set()
@@ -603,6 +608,10 @@ class GitWorkspaceBackend:
                 heads[wanted[ref]] = commit
         return heads
 
+    def _get_remote_tip(self) -> str | None:
+        """Return the commit of the target branch on the remote now, or ``None`` if there is no such branch."""
+        return self._get_remote_heads("origin", self._target_branch).get(self._target_branch)
+
     def _run_with_time_limit(self, command: list[str], *, cwd: str, env: Mapping[str, str]) -> str:
         """Run ``command`` and return its output; stop it and its child processes after ``_NETWORK_TIMEOUT``."""
         try:
@@ -741,6 +750,7 @@ class GitWorkspaceBackend:
         self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{start}")
         self._run_git("checkout", "--quiet", "-B", self._target_branch, "FETCH_HEAD")
         self._tip = self._run_git("rev-parse", "HEAD").strip()
+        self._remote_tip = self._tip if start == self._target_branch else None
         real_root = os.path.realpath(checkout)
         porcelain = self._run_git("status", "--porcelain").strip()
         if porcelain:
@@ -777,7 +787,7 @@ class GitWorkspaceBackend:
             atexit.unregister(self._finalizer)
             self._finalizer()
         self._finalizer = None
-        self._root = self._repo = self._tip = None
+        self._root = self._repo = self._tip = self._remote_tip = None
         self._receipt_paths = set()
 
     def _rollback(self, relative: str | None = None) -> None:
@@ -904,20 +914,42 @@ class GitWorkspaceBackend:
             env=author,
         )
         commit = self._run_git("rev-parse", "HEAD").strip()
+        target = f"refs/heads/{self._target_branch}"
         try:
             self._run_network_git(
-                "push", "--porcelain", "--no-verify", "origin", f"HEAD:refs/heads/{self._target_branch}"
+                "push",
+                "--porcelain",
+                "--no-verify",
+                # Refused unless the branch is where this checkout last saw it, or still missing if it
+                # was. Without it, the push would create a branch again that was deleted meanwhile.
+                f"--force-with-lease={target}:{self._remote_tip or ''}",
+                "origin",
+                f"HEAD:{target}",
             )
         except _GitFailure as exc:
-            rejected = exc
+            failure = exc
         else:
-            self._tip = commit
-            self._receipt_paths = set()
+            self._record_pushed_commit(commit)
             return None
-        if _REJECTED_NON_FAST_FORWARD.search(rejected.stdout):
-            return self._resync_after_rejection(relative)
+        # git words a refusal differently from version to version, so the remote is asked instead. Not
+        # after a timeout: a remote that hangs would hold the lock for another _NETWORK_TIMEOUT.
+        if not failure.timed_out:
+            try:
+                remote_tip = self._get_remote_tip()
+            except Exception as exc:
+                log.debug("Reading %s after a failed push failed", target, exc_info=exc)
+            else:
+                if remote_tip == commit:
+                    self._record_pushed_commit(commit)
+                    return None
+                if remote_tip is not None and remote_tip != self._remote_tip:
+                    return self._resync_after_rejection(relative)
         self._rollback(relative)
-        return WorkspaceError(f"Could not push {relative!r}: {rejected}")
+        return WorkspaceError(f"Could not push {relative!r}: {failure}")
+
+    def _record_pushed_commit(self, commit: str) -> None:
+        self._tip = self._remote_tip = commit
+        self._receipt_paths = set()
 
     def _find_changes_besides_receipts(self) -> list[str]:
         """Tracked files that differ from ``HEAD``, other than the write receipts waiting to be committed."""
@@ -927,12 +959,14 @@ class GitWorkspaceBackend:
 
     def _resync_after_rejection(self, relative: str) -> Exception:
         """Take the remote's newer state; return the ``MemoryConflictError`` to raise, or a failure after a rollback."""
+        time.sleep(random.uniform(0, _MAX_RESYNC_WAIT))
         try:
             self._run_network_git(
                 "fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{self._target_branch}"
             )
             self._run_git("reset", "--quiet", "--hard", "FETCH_HEAD")
-            self._tip = self._run_git("rev-parse", "HEAD").strip()
+            # Not the commit that ls-remote showed: the branch can have moved again since.
+            self._tip = self._remote_tip = self._run_git("rev-parse", "HEAD").strip()
             self._receipt_paths = set()
         except _GitFailure as exc:
             failure = exc
