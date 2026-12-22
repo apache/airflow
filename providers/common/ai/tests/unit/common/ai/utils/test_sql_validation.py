@@ -577,6 +577,8 @@ class TestValidateSQLDialectFunctions:
             ("SELECT * FROM read_duckdb('x.duckdb')", "duckdb"),
             ("SELECT * FROM read_single_csv_file('x.csv')", "duckdb"),
             ("SELECT * FROM read_single_parquet_file('x.parquet')", "duckdb"),
+            ("SELECT * FROM read_single_json_file('x.json')", "duckdb"),
+            ("SELECT * FROM parquet_page_index('x.parquet')", "duckdb"),
             ("SELECT * FROM parquet_full_metadata('x.parquet')", "duckdb"),
             ("SELECT * FROM parquet_bloom_probe('x.parquet', 'c', 1)", "duckdb"),
             ("SELECT sleep_ms(1000)", "duckdb"),
