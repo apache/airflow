@@ -889,8 +889,8 @@ class WatchedSubprocess:
 
     A reply is downgraded for the request it answers, and handlers that return
     ``ResponseSent.ALREADY_SENT`` reply later from elsewhere, so ``send_msg`` looks the
-    request up by ID instead of every call site passing it. Every request gets exactly one
-    reply frame, which removes its entry.
+    request up by ID instead of every call site passing it. ``send_msg`` removes the entry
+    when it sends the reply.
     """
 
     _exit_code: int | None = attrs.field(default=None, init=False)
