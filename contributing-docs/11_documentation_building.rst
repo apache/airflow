@@ -221,12 +221,10 @@ Complete command has the following parameters:
 Building documentation in Breeze
 --------------------------------
 
-This used to be the default way of building documentation - but this method requires things to start
-and run in Docker containers and is a bit slower than using ``uv`` - especially when iterating with changes.
-and especially comparing it to sphinx-autobuild. However, the ``breeze`` CI container is guaranteed to have
-all the dependencies installed that should allow to build all documentation for all distributions we have
-and it is independent on the host / local environment including the OS you are using. You can always
-fall-back to this method if - for some reason - your local documentation building is failing.
+The Breeze CI image includes the dependencies for building documentation across all distributions.
+Starting a container is slower than using ``uv`` for repeated edits, but Breeze can help if your local
+environment lacks system dependencies. If a native dependency crashes with ``SIGILL``, see
+`Illegal instruction on older CPUs <../dev/breeze/doc/04_troubleshooting.rst#illegal-instruction-on-older-cpus>`__.
 
 Basic command is ``breeze build-docs`` which except ``--autobuild`` has very similar options
 as the ``uv run build-docs`` command. Spelling is checked as part of every build. You can also specify a

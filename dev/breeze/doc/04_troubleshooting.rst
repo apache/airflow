@@ -94,6 +94,42 @@ describe your problem.
     stated in `This comment <https://github.com/moby/moby/issues/43361#issuecomment-1227617516>`_ and allows to
     run Breeze with no problems.
 
+Illegal instruction on older CPUs
+---------------------------------
+
+If a test or docs build exits with ``Illegal instruction`` (``SIGILL``, often exit code 132), a native
+dependency may require CPU instructions that the machine running Docker lacks. A wheel can match
+your platform and still require extra instructions such as AVX2 or BMI2 on x86-64. A container
+running natively uses the CPU features available to the Docker host.
+
+Open ``breeze shell`` with the same Python version as the failing command. On x86-64, check the
+CPU flags inside the container. Then run only the probe for the suspected dependency. For
+example, if a docs build stalls while indexing pages, check Pagefind. If a worker dies while
+importing a provider, try the import shown in the build log.
+
+.. code-block:: bash
+
+    grep -m1 '^flags' /proc/cpuinfo
+    python -m pagefind --version
+    python -c "import duckdb"
+    python -c "import polars"
+
+If a probe fails with ``SIGILL``, compare the flags with the dependency's CPU requirements.
+For example, Polars can list missing features such as ``avx2`` and ``bmi2`` before it exits.
+A missing flag alone does not establish the cause. Try the same image on a machine that supports
+those instructions.
+
+* Look for a compatible build. For example, `Polars <https://docs.pola.rs/user-guide/installation/>`__
+  offers ``polars[rtcompat]`` for older CPUs.
+* For Pagefind, set ``PAGEFIND_BINARY_PATH`` inside the container to a compatible executable.
+  Run ``python -m pagefind --version`` again, then run ``build-docs`` in the same shell.
+* If no compatible binary is available, build the dependency from source for your CPU or
+  use software emulation such as `QEMU <https://www.qemu.org/docs/master/about/emulation.html>`__.
+  For a native Python extension, emulate the interpreter that imports it.
+
+Keep local workarounds separate from the project's dependency pins. If you change a version,
+verify the result with the original dependencies on compatible hardware or in CI.
+
 Cannot import name 'cache' or Python >=3.11 required
 ---------------------------------------------------
 
