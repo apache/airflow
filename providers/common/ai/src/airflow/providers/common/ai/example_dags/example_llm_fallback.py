@@ -31,7 +31,10 @@ Prerequisites:
     task instead of the connection
   - Connection ``llm_fallback`` with ``conn_type='pydanticai'``,
     ``password=<API key>``, ``extra='{"model": "anthropic:claude-haiku-4-5-20251001"}'``
-  - ``pip install apache-airflow-providers-common-ai[anthropic]``
+  - Connection ``decision_default`` with ``conn_type='pydanticai'``,
+    ``password=<TypeSafe API key>``, ``extra='{"model": "typesafe:jev-1.13.0"}'``, and
+    connection ``text_model`` set up like ``llm_fallback`` -- used by the low-confidence Dag
+  - ``pip install apache-airflow-providers-common-ai[anthropic,typesafe]``
 
 Run it as a drill: the task succeeds, and its log reports ``model=claude-haiku-...``
 rather than the primary's model. Point ``llm_primary_down`` at a working endpoint
@@ -41,7 +44,7 @@ chain is live, and it is the check to repeat whenever the topology changes.
 
 from __future__ import annotations
 
-from airflow.providers.common.ai.operators.llm import LLMOperator
+from airflow.providers.common.ai.operators.llm import DecisionPolicy, LLMOperator
 from airflow.providers.common.compat.sdk import dag, task
 
 # [START howto_llm_fallback_connection_driven]
@@ -99,3 +102,21 @@ def example_llm_fallback_explicit_chain():
 
 example_llm_fallback_explicit_chain()
 # [END howto_llm_fallback_hook_argument]
+
+
+# [START howto_llm_fallback_on_uncertain]
+@dag(catchup=False, tags=["example", "fallback", "llm"])
+def example_llm_fallback_on_uncertain():
+    """Ask a decision model first, and a text model only when the decision model is unsure."""
+    LLMOperator(
+        task_id="is_the_ticket_urgent",
+        prompt="Is this support ticket urgent? 'Checkout has returned errors for ten minutes.'",
+        llm_conn_id="decision_default",
+        fallback_conn_ids=["text_model"],
+        output_type=bool,
+        decision_policy=DecisionPolicy(min_confidence=0.7, on_uncertain="fallback"),
+    )
+
+
+example_llm_fallback_on_uncertain()
+# [END howto_llm_fallback_on_uncertain]

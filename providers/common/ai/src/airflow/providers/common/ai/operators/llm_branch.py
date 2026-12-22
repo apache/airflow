@@ -27,6 +27,7 @@ from airflow.providers.common.ai.operators.llm import LLMOperator
 from airflow.providers.common.ai.policies.decision import BranchOption, DecisionPolicy
 from airflow.providers.common.ai.utils.decision import (
     BARE_OUTPUT_FIELD,
+    Judgement,
     ModelConfidence,
     check_uncertain_action,
     decision_record,
@@ -34,7 +35,6 @@ from airflow.providers.common.ai.utils.decision import (
     described_choices,
     initial_decided_by,
     policy_record,
-    review_reason,
     threshold_for,
 )
 from airflow.providers.common.ai.utils.prompt import describe_prompt
@@ -44,6 +44,7 @@ from airflow.providers.standard.operators.branch import BranchMixIn
 
 if TYPE_CHECKING:
     from pydantic_ai import Agent
+    from pydantic_ai.agent import AgentRunResult
 
     from airflow.sdk import Context
 
@@ -114,8 +115,9 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
     :param decision_policy: Experimental. A
         :class:`~airflow.providers.common.ai.policies.decision.DecisionPolicy`:
         the confidence a pick needs for the operator to branch on it without a person
-        (``min_confidence``) and what happens under it (``on_uncertain``: ``"review"`` or
-        ``"fail"``). Confidence comes from models that report one, such as a decision model;
+        (``min_confidence``) and what happens under it (``on_uncertain``: ``"review"``,
+        ``"fail"``, or ``"fallback"`` to ask the next connection in ``fallback_conn_ids``).
+        Confidence comes from models that report one, such as a decision model;
         a text model reports none, which counts as uncertain, so swapping the connection does
         not silently switch off a control the author set.
         A branch's own ``min_confidence`` overrides the policy's for that pick; with
@@ -227,6 +229,25 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
         output_type: Any = list[choice_type] if self.allow_multiple_branches else choice_type  # type: ignore[valid-type]
         return self._create_agent(output_type=output_type, instructions=self.system_prompt)
 
+    def _judge(self, result: AgentRunResult[Any]) -> Judgement:
+        output = result.output
+        # The output type validated the pick, so it is a task ID, or a list of them.
+        branches: str | list[str] = (
+            [_get_task_id(item) for item in output] if isinstance(output, list) else _get_task_id(output)
+        )
+        picked = [branches] if isinstance(branches, str) else branches
+        # The pick is one field, ``response``; its confidence is what the bar is compared against.
+        model_confidence = ModelConfidence.from_result(result)
+        connection, accept_missing = self._answering_connection(result)
+        return Judgement(
+            model_confidence=model_confidence,
+            proposed=branches,
+            confidence=model_confidence.confidence.get(BARE_OUTPUT_FIELD),
+            threshold=threshold_for(self.decision_policy.min_confidence, self._branch_bars, picked),
+            connection=connection,
+            accept_missing=accept_missing,
+        )
+
     def execute(self, context: Context) -> str | Iterable[str] | None:
         if self._may_review:
             self.validate_approval_prompt()  # type: ignore[misc]
@@ -240,30 +261,25 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
 
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
+        self._check_fallback_chain()
 
+        policy = self.decision_policy
+        rejected: list[dict[str, Any]] | None = [] if policy.falls_back else None
         agent = self.build_agent()
-        result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
-        output = result.output
+        result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits, rejected=rejected)
 
-        # The output type validated the pick, so it is a task ID, or a list of them.
-        branches: str | list[str] = (
-            [_get_task_id(item) for item in output] if isinstance(output, list) else _get_task_id(output)
-        )
+        judgement = self._judge(result)
+        branches: str | list[str] = judgement.proposed
 
         if not branches:
             raise ValueError(
                 f"LLM selected no branches for {self.task_id!r}, which would skip every downstream task."
             )
 
-        # The pick is one field, ``response``; its confidence is what the bar is compared against.
-        model_confidence = ModelConfidence.from_result(result)
-        picked = [branches] if isinstance(branches, str) else branches
-        policy = self.decision_policy
-        threshold = threshold_for(policy.min_confidence, self._branch_bars, picked)
-        confidence = model_confidence.confidence.get(BARE_OUTPUT_FIELD)
-        review = review_reason(
-            require_approval=self.require_approval, threshold=threshold, confidence=confidence
-        )
+        model_confidence = judgement.model_confidence
+        threshold = judgement.threshold
+        confidence = judgement.confidence
+        review = judgement.review(require_approval=self.require_approval)
         record = {
             **decision_record(
                 model_confidence=model_confidence,
@@ -278,6 +294,8 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
             # changed, and a few hundred bytes per run is the price of it explaining itself.
             "descriptions": descriptions or None,
         }
+        if rejected is not None:
+            record |= {"connection": judgement.connection, "rejected": rejected}
         self._push_decision(context, record)
         check_uncertain_action(
             review,

@@ -25,7 +25,7 @@ import math
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, overload
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, cast, overload
 
 import pydantic_ai
 from pydantic_ai import Agent
@@ -535,6 +535,19 @@ class PydanticAIHook(BaseHook):
             else model
         )
         return self._model
+
+    def get_fallback_model(self, after_conn_id: str) -> Model | None:
+        """Return the part of the fallback chain after ``after_conn_id``, or ``None`` when nothing is left."""
+        chain = self.get_conn()
+        if not isinstance(chain, FallbackModel):
+            return None
+        members = cast("list[MemberStampingModel]", chain.models)
+        conn_ids = [member.conn_id for member in members]
+        if after_conn_id not in conn_ids:
+            raise ValueError(f"Connection {after_conn_id!r} is not in the fallback chain {conn_ids}.")
+        position = conn_ids.index(after_conn_id)
+        rest = members[position + 1 :]
+        return FallbackModel(*rest, fallback_on=(ModelAPIError,)) if rest else None
 
     def get_primary_model(self, model_id: str | None = None) -> Model:
         """

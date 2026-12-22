@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic_ai.usage import RunUsage
 
+from airflow.providers.common.ai.durable.member_stamp import get_member_conn_id
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
 from airflow.providers.common.ai.mixins.approval import (
     LLMApprovalMixin,
@@ -41,6 +42,7 @@ from airflow.providers.common.ai.observability import (
 from airflow.providers.common.ai.policies.decision import DecisionPolicy
 from airflow.providers.common.ai.utils.decision import (
     DECISION_XCOM_KEY,
+    Judgement,
     ModelConfidence,
     ReviewReason,
     check_uncertain_action,
@@ -50,7 +52,6 @@ from airflow.providers.common.ai.utils.decision import (
     finalize_record,
     initial_decided_by,
     policy_record,
-    review_reason,
     timed_out_record,
     validate_decision_policy,
 )
@@ -238,8 +239,9 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
     :param decision_policy: Experimental. A
         :class:`~airflow.providers.common.ai.policies.decision.DecisionPolicy`
         saying how confident the model has to be for the operator to return its answer by
-        itself (``min_confidence``) and what happens otherwise (``on_uncertain``: ``"review"``
-        or ``"fail"``). Confidence comes from models that report one per output field, such as
+        itself (``min_confidence``) and what happens otherwise (``on_uncertain``: ``"review"``,
+        ``"fail"``, or ``"fallback"`` to ask the next connection in ``fallback_conn_ids``).
+        Confidence comes from models that report one per output field, such as
         a decision model, in ``provider_details``. A structured output is judged by its least
         confident field among the fields that reported one; a field whose type reports none (a
         bounded float, where the probability is the answer) is not gated, and the record's
@@ -396,6 +398,8 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         with the same connection, model settings, instructions and output type. Each call
         builds a new agent. A subclass that builds its agent differently should override
         this and call it from ``execute``, so both return the same agent.
+        With ``on_uncertain="fallback"``, an override must use the hook's chain, because the
+        answering connection is read from it.
 
         Template fields are only rendered during a task run, so outside one every template
         field (``system_prompt``, ``llm_conn_id``, ``model_id``, ``model_settings`` and the
@@ -409,22 +413,22 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
 
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
+        self._check_fallback_chain()
 
+        policy = self.decision_policy
+        rejected: list[dict[str, Any]] | None = [] if policy.falls_back else None
         agent = self.build_agent()
-
-        result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
+        result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits, rejected=rejected)
         output = result.output
 
-        model_confidence = ModelConfidence.from_result(result)
+        judgement = self._judge(result)
+        model_confidence = judgement.model_confidence
         # Gated by the least confident of the fields that reported a confidence; a field whose type
         # reports none is not gated. A bare output type is the one field ``response``.
         fields = list(model_confidence.confidence) or ["response"]
-        policy = self.decision_policy
-        threshold = policy.min_confidence
-        confidence = model_confidence.lowest(fields)
-        review = review_reason(
-            require_approval=self.require_approval, threshold=threshold, confidence=confidence
-        )
+        threshold = judgement.threshold
+        confidence = judgement.confidence
+        review = judgement.review(require_approval=self.require_approval)
         record = decision_record(
             model_confidence=model_confidence,
             proposed=None,
@@ -434,6 +438,8 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
             decided_by=initial_decided_by(review, policy.on_uncertain),
             policy=policy_record(policy),
         )
+        if rejected is not None:
+            record |= {"connection": judgement.connection, "rejected": rejected}
         self._push_decision(context, record)
         check_uncertain_action(
             review,
@@ -458,6 +464,36 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
 
         self._clear_usage_budget(context)
         return output
+
+    def _check_fallback_chain(self) -> None:
+        # At run time, not construction: the chain can be templated or set in the connection's extra.
+        if self.decision_policy.falls_back and self.llm_hook.get_fallback_model(self.llm_conn_id) is None:
+            raise ValueError(
+                f"Task {self.task_id!r} sets on_uncertain='fallback' but connection {self.llm_conn_id!r} "
+                "has no other connection to fall back to. Set fallback_conn_ids on the operator or in the "
+                "connection's extra."
+            )
+
+    def _judge(self, result: AgentRunResult[Any]) -> Judgement:
+        """Hold a run's answer against the bar that applies to it."""
+        model_confidence = ModelConfidence.from_result(result)
+        connection, accept_missing = self._answering_connection(result)
+        return Judgement(
+            model_confidence=model_confidence,
+            proposed=None,
+            confidence=model_confidence.lowest(),
+            threshold=self.decision_policy.min_confidence,
+            connection=connection,
+            accept_missing=accept_missing,
+        )
+
+    def _answering_connection(self, result: AgentRunResult[Any]) -> tuple[str, bool]:
+        """Return the connection that answered, and whether it is a later one in the chain."""
+        # Only for "fallback": "review" and "fail" must not accept a missing confidence after an outage.
+        if not self.decision_policy.falls_back:
+            return self.llm_conn_id, False
+        connection = get_member_conn_id(result.response) or self.llm_conn_id
+        return connection, connection != self.llm_conn_id
 
     def execute_complete(
         self,
@@ -510,12 +546,16 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         user_prompt: Any,
         *,
         usage_limits: UsageLimits | None,
+        rejected: list[dict[str, Any]] | None = None,
     ) -> AgentRunResult[Any]:
         """
         Run the agent and publish the run's ``usage``, ``run_id`` and model name on XCom.
 
         Every ``execute`` of this operator and its subclasses runs the agent through here, so they
         all report the same run metadata.
+
+        Passing a ``rejected`` list turns on ``on_uncertain="fallback"``: an unsure answer is
+        appended to it and the prompt is run again on the connections after the one that answered.
         """
         # A template that cannot compile is a mistake in the Dag, so fail before paying for the model call.
         if self._may_review:
@@ -535,6 +575,25 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
             result = self._run_agent_within_budget(
                 context, agent, user_prompt, usage_limits=usage_limits, run_usage=attempt_usage, **run_kwargs
             )
+            while rejected is not None:
+                judgement = self._judge(result)
+                reason = judgement.review(require_approval=False)
+                if reason is None:
+                    break
+                model = self.llm_hook.get_fallback_model(judgement.connection)
+                if model is None:
+                    break
+                rejected.append(judgement.as_rejected(reason))
+                self._log_rejected(judgement)
+                result = self._run_agent_within_budget(
+                    context,
+                    agent,
+                    user_prompt,
+                    usage_limits=usage_limits,
+                    run_usage=attempt_usage,
+                    model=model,
+                    **run_kwargs,
+                )
         except BaseException:
             # A run that raises partway through (e.g. a cost_limit-triggered UsageLimitExceeded)
             # still reports what it spent: the capped run is the one cost tracking most needs.
@@ -597,6 +656,15 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         log_run_summary(self.log, result, usage=attempt_usage)
         self._log_cumulative_usage(cumulative_usage)
         return result
+
+    def _log_rejected(self, judgement: Judgement) -> None:
+        confidence = "none reported" if judgement.confidence is None else f"{judgement.confidence:.2f}"
+        self.log.info(
+            "Asking the next connection: the answer from %r is under min_confidence=%.2f (confidence %s).",
+            judgement.connection,
+            judgement.threshold,
+            confidence,
+        )
 
     def _log_review(self, review: ReviewReason, confidence: float | None, threshold: float | None) -> None:
         if review == "below_threshold":

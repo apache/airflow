@@ -31,8 +31,8 @@ from typing import Any, ClassVar, Literal
 
 __all__ = ["BranchOption", "DecisionPolicy", "UNCERTAIN_ACTIONS", "UncertainAction", "check_bar"]
 
-UncertainAction = Literal["review", "fail"]
-UNCERTAIN_ACTIONS: tuple[UncertainAction, ...] = ("review", "fail")
+UncertainAction = Literal["review", "fail", "fallback"]
+UNCERTAIN_ACTIONS: tuple[UncertainAction, ...] = ("review", "fail", "fallback")
 
 
 def check_bar(value: Any, label: str) -> float:
@@ -62,9 +62,12 @@ class DecisionPolicy:
     :param on_uncertain: What happens under the bar. ``"review"`` (default) sends the answer to
         human review through the same approval flow as ``require_approval``, which needs Airflow
         3.1+; ``"fail"`` fails the task with
-        :class:`~airflow.providers.common.ai.exceptions.LowConfidenceError`. Inert without
-        ``min_confidence``. ``require_approval=True`` on the operator always wins and asks a
-        person whatever the confidence.
+        :class:`~airflow.providers.common.ai.exceptions.LowConfidenceError`. Both are inert
+        without ``min_confidence``. ``"fallback"``, which needs ``min_confidence``, asks the next
+        connection in ``fallback_conn_ids``; a later answer without a confidence is accepted, and
+        the task fails with ``LowConfidenceError`` when the last one is still under the bar.
+        ``require_approval=True`` on the operator always wins and asks a person whatever the
+        confidence.
     """
 
     min_confidence: float | None = None
@@ -75,6 +78,10 @@ class DecisionPolicy:
             object.__setattr__(self, "min_confidence", check_bar(self.min_confidence, "min_confidence"))
         if self.on_uncertain not in UNCERTAIN_ACTIONS:
             raise ValueError(f"on_uncertain must be one of {UNCERTAIN_ACTIONS}, got {self.on_uncertain!r}.")
+        if self.on_uncertain == "fallback" and self.min_confidence is None:
+            raise ValueError(
+                "on_uncertain='fallback' needs min_confidence: without a bar no answer is uncertain."
+            )
 
     @property
     def gates(self) -> bool:
@@ -85,6 +92,11 @@ class DecisionPolicy:
     def reviews(self) -> bool:
         """Whether an uncertain answer opens a human review (as opposed to failing the task)."""
         return self.gates and self.on_uncertain == "review"
+
+    @property
+    def falls_back(self) -> bool:
+        """Whether an uncertain answer is asked again of the next connection in the fallback chain."""
+        return self.on_uncertain == "fallback"
 
 
 @dataclass
