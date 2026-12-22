@@ -42,6 +42,7 @@ from airflow.providers.common.ai.utils.toolset_base import (
     MaskingToolset,
     ensure_masked,
 )
+from airflow.providers.common.compat.sdk import AirflowFailException
 
 
 class _ScriptedToolset(AirflowToolset):
@@ -150,8 +151,9 @@ class TestMasking:
         assert str(caught.value) == "OpaqueError: handshake failed: ***"
         assert registered_secret not in "".join(traceback.format_exception(caught.value))
 
-    def test_a_replacement_keeps_an_attempt_failing_error_attempt_failing(self, registered_secret):
-        class OpaqueError(AttemptFailingError):
+    @pytest.mark.parametrize("base", [AttemptFailingError, AirflowFailException])
+    def test_a_replacement_keeps_an_attempt_failing_error_attempt_failing(self, base, registered_secret):
+        class OpaqueError(base):
             def __str__(self) -> str:
                 return f"handshake failed: {registered_secret}"
 

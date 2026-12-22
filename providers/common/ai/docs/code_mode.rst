@@ -99,19 +99,26 @@ Code mode turns off :doc:`tool_approval`. A tool that needs
 approval and is called from ``run_code`` does not run: the model gets an error back and may
 carry on without it, so the task can still succeed. To keep such a tool out of ``run_code``,
 list the other tools in ``CodeMode(tools=[...])``; called directly, it fails the task.
-Any other exception a tool raises from inside ``run_code`` goes back to the model as an
-error to work around. The exceptions that fail the task when a tool is called directly still
-do from ``run_code``, even when the snippet catches them: ``SQLToolsetConnectionError``
-(a ``SQLToolset`` that cannot reach its database), ``SandboxTerminalError`` (a
-``SandboxToolset`` whose sandbox is unusable), and any exception a ``HookToolset`` hook
-raises, since there infrastructure that is down is not something the model can fix. Airflow
-retries the attempt, and with durable execution the retry runs the failed call again.
-To make your own tool's exception do the same, subclass
-``airflow.providers.common.ai.exceptions.AttemptFailingError``. Tools the snippet calls after
-such an error do not run, though calls it already started, such as under ``asyncio.gather``, do
-finish. A call that ``speculate`` starts counts even if the snippet never uses its result. This
-applies to ``AgentOperator``, ``@task.agent`` and any agent built with
-``PydanticAIHook.create_agent``; an agent you build with ``Agent(...)`` needs
+
+These errors fail the task when a tool called from ``run_code`` raises them, even if the snippet
+catches them, as they do when the model calls the tool directly:
+
+- ``SQLToolsetConnectionError``: a ``SQLToolset`` cannot reach its database.
+- ``SandboxTerminalError``: the sandbox of a ``SandboxToolset`` is unusable.
+- Any exception a ``HookToolset`` hook raises, other than one that tells pydantic-ai what to do,
+  such as ``ModelRetry``.
+- ``AirflowFailException``, from any tool. The task fails without retrying.
+- An exception of your own that subclasses
+  ``airflow.providers.common.ai.exceptions.AttemptFailingError``.
+
+For all of these but ``AirflowFailException``, Airflow's ``retries`` apply, and with durable
+execution the retry runs the failed call again. Any other exception goes back to the model as an
+error to work around, so the task can still succeed.
+
+Tools the snippet calls after such an error do not run, though calls already under way, such as
+under ``asyncio.gather``, are not held back. A call that ``speculate`` starts counts even if the
+snippet never uses its result. All this applies to ``AgentOperator``, ``@task.agent`` and any
+agent built with ``PydanticAIHook.create_agent``; an agent you build with ``Agent(...)`` needs
 ``AttemptFailureCapability`` for it (see :doc:`frameworks/pydantic_ai`).
 
 Importing ``CodeMode`` in the Dag file loads pydantic-ai-harness and Monty each time the file is

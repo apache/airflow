@@ -34,7 +34,11 @@ from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai_harness.code_mode import CodeMode
 
-from airflow.providers.common.ai.exceptions import AttemptFailingError, SQLToolsetConnectionError
+from airflow.providers.common.ai.exceptions import (
+    AttemptFailingError,
+    SQLToolsetConnectionError,
+    UnsupportedToolDeferralError,
+)
 from airflow.providers.common.ai.sandbox.base import SandboxError, SandboxTerminalError
 from airflow.providers.common.ai.toolsets.hook import HookToolset
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
@@ -44,6 +48,7 @@ from airflow.providers.common.ai.utils.attempt_failure import (
     fails_attempt,
     mark_attempt_failing,
 )
+from airflow.providers.common.compat.sdk import AirflowFailException
 
 from unit.common.ai.sqlite_connection import create_orders_table, sqlite_connection, sqlite_connections
 from unit.common.ai.toolsets.test_sandbox import _RecordingBackend
@@ -520,6 +525,29 @@ class TestSandboxToolset:
 
         with pytest.raises(SandboxTerminalError, match="Could not provision.*image pull timed out"):
             await agent_with(SandboxToolset(backend), "read_file(path='notes.txt')").run("go")
+
+
+class TestAirflowFailException:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(AirflowFailException("give up"), id="itself"),
+            pytest.param(UnsupportedToolDeferralError("give up"), id="subclass"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            pytest.param("await fetch(name='a')", id="uncaught"),
+            pytest.param("try:\n    await fetch(name='a')\nexcept Exception:\n    'ignored'", id="caught"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_it_fails_the_run_with_its_own_type(self, snippet, error):
+        with pytest.raises(AirflowFailException, match="give up") as caught:
+            await agent_with(flaky_toolset({"a": error}), snippet).run("go")
+
+        assert type(caught.value) is type(error)
 
 
 class TestOtherToolErrors:

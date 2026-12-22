@@ -114,10 +114,10 @@ Changelog
 .....
 
 .. warning::
-  **A Common AI toolset error raised inside CodeMode's** ``run_code`` **now fails the attempt**
+  **More tool errors raised inside CodeMode's** ``run_code`` **now fail the attempt**
 
   With ``CodeMode``, an error from a tool called inside ``run_code`` used to reach the model as
-  a retry, so the task could succeed although a toolset could not do its job. These errors now
+  a retry, so the task could succeed although a tool could not do its job. These errors now
   fail the attempt, with their original type unless secret masking replaces the exception with a
   ``RuntimeError``, even when the snippet catches them:
 
@@ -126,6 +126,8 @@ Changelog
   * A ``HookToolset`` hook raises any exception other than a pydantic-ai control-flow
     exception. The model used to get these errors back and could work around them in
     code mode; they now fail the attempt, as they already did for a direct tool call.
+  * Any tool raises ``AirflowFailException`` or a subclass. The task then fails without
+    retrying, as it already did for a direct tool call.
 
   Tools the snippet calls after such an error do not run. ``PydanticAIHook.create_agent`` adds
   the ``AttemptFailureCapability`` that does this to every agent it builds, which includes those

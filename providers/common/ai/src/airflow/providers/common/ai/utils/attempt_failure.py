@@ -26,6 +26,7 @@ from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.messages import ModelResponse, ToolCallPart
 
 from airflow.providers.common.ai.exceptions import AttemptFailingError
+from airflow.providers.common.compat.sdk import AirflowFailException
 
 if TYPE_CHECKING:
     from pydantic_ai._run_context import RunContext
@@ -58,8 +59,15 @@ def mark_attempt_failing(error: Exception) -> Exception:
 
 
 def fails_attempt(error: BaseException) -> bool:
-    """Whether ``error`` is an :class:`AttemptFailingError` or was marked by :func:`mark_attempt_failing`."""
-    return isinstance(error, AttemptFailingError) or getattr(error, _MARK, False) is True
+    """
+    Whether ``error`` fails the attempt even from ``run_code``.
+
+    That is an :class:`AttemptFailingError`, an ``AirflowFailException``, or one marked by
+    :func:`mark_attempt_failing`.
+    """
+    return (
+        isinstance(error, (AttemptFailingError, AirflowFailException)) or getattr(error, _MARK, False) is True
+    )
 
 
 def _is_run_code(tool_def: ToolDefinition) -> bool:
