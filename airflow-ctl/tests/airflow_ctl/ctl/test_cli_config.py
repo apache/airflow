@@ -56,6 +56,7 @@ from airflowctl.ctl.cli_config import (
     ARG_AUTH_ENVIRONMENT,
     ARG_AUTH_TOKEN,
     ARG_OUTPUT,
+    COMMANDS_EXCLUDING_AUTH_ENVIRONMENT,
     ActionCommand,
     Arg,
     CommandFactory,
@@ -1123,7 +1124,10 @@ class TestCliConfigMethods:
             ),
         ]
 
-        command_list = add_auth_args_to_all_commands(command_list)
+        command_list = add_auth_args_to_all_commands(
+            command_list,
+            exclude_env_paths=frozenset({("command1", "subcommand1")}),
+        )
 
         merged_command_names = [command.name for command in command_list]
         assert "command1" in merged_command_names
@@ -1131,7 +1135,7 @@ class TestCliConfigMethods:
         assert len(command_list) == 2
 
         expected_auth_args = [ARG_AUTH_TOKEN, ARG_AUTH_ENVIRONMENT]
-        expected_subcommand_1_args = expected_auth_args
+        expected_subcommand_1_args = [ARG_AUTH_TOKEN]
         expected_subcommand_2_args = [ARG_1, ARG_AUTH_TOKEN, ARG_AUTH_ENVIRONMENT]
         expected_command_2_args = [ARG_1, ARG_2, *expected_auth_args]
 
@@ -1150,19 +1154,25 @@ class TestCliConfigMethods:
                 assert command.args == expected_command_2_args
 
     def test_all_commands_include_auth_environment_once(self):
-        """The assembled CLI exposes the shared environment option on every action command."""
+        """The assembled CLI exposes the shared environment option except on excluded commands."""
 
-        def action_commands(commands):
+        def action_commands(commands, prefix=()):
             for command in commands:
+                command_path = (*prefix, command.name)
                 if isinstance(command, ActionCommand):
-                    yield command
+                    yield command_path, command
                 elif isinstance(command, GroupCommand):
-                    yield from action_commands(command.subcommands)
+                    yield from action_commands(command.subcommands, prefix=command_path)
 
         commands = list(action_commands(core_commands))
         assert commands
-        for command in commands:
-            assert sum(arg is ARG_AUTH_ENVIRONMENT for arg in command.args) == 1
+        seen_excluded = set()
+        for command_path, command in commands:
+            expected_count = 0 if command_path in COMMANDS_EXCLUDING_AUTH_ENVIRONMENT else 1
+            if command_path in COMMANDS_EXCLUDING_AUTH_ENVIRONMENT:
+                seen_excluded.add(command_path)
+            assert sum(arg is ARG_AUTH_ENVIRONMENT for arg in command.args) == expected_count
+        assert seen_excluded == COMMANDS_EXCLUDING_AUTH_ENVIRONMENT
 
     def test_trigger_dag_run_defaults_logical_date_to_now(self):
         """Test that trigger command defaults logical_date to now when not provided."""

@@ -1191,22 +1191,43 @@ class CommandFactory:
         return self.group_commands_list
 
 
-def add_auth_args_to_all_commands(commands: Iterable[CLICommand]) -> list[CLICommand]:
-    """Add shared authentication arguments to all ActionCommands."""
-    new_commands: list[CLICommand] = []
-    for command in commands:
-        if isinstance(command, ActionCommand):
-            new_args = list(command.args)
-            for auth_arg in (ARG_AUTH_TOKEN, ARG_AUTH_ENVIRONMENT):
-                if auth_arg not in new_args:
-                    new_args.append(auth_arg)
-            new_commands.append(command._replace(args=new_args))
-        elif isinstance(command, GroupCommand):
-            new_subcommands = add_auth_args_to_all_commands(command.subcommands)
-            new_commands.append(command._replace(subcommands=new_subcommands))
-        else:
-            new_commands.append(command)
-    return new_commands
+COMMANDS_EXCLUDING_AUTH_ENVIRONMENT: frozenset[tuple[str, ...]] = frozenset(
+    {
+        # auth token always targets --api-url or get_default_api_url() instead of args.env.
+        ("auth", "token"),
+    }
+)
+
+
+def add_auth_args_to_all_commands(
+    commands: Iterable[CLICommand],
+    exclude_env_paths: frozenset[tuple[str, ...]] = frozenset(),
+) -> list[CLICommand]:
+    """Add shared authentication arguments to all ActionCommands, omitting --env for excluded paths."""
+
+    def add_args(items: Iterable[CLICommand], prefix: tuple[str, ...]) -> list[CLICommand]:
+        new_commands: list[CLICommand] = []
+        for command in items:
+            command_path = (*prefix, command.name)
+            if isinstance(command, ActionCommand):
+                new_args = list(command.args)
+                auth_args: tuple[Arg, ...] = (
+                    (ARG_AUTH_TOKEN,)
+                    if command_path in exclude_env_paths
+                    else (ARG_AUTH_TOKEN, ARG_AUTH_ENVIRONMENT)
+                )
+                for auth_arg in auth_args:
+                    if auth_arg not in new_args:
+                        new_args.append(auth_arg)
+                new_commands.append(command._replace(args=new_args))
+            elif isinstance(command, GroupCommand):
+                new_subcommands = add_args(command.subcommands, prefix=command_path)
+                new_commands.append(command._replace(subcommands=new_subcommands))
+            else:
+                new_commands.append(command)
+        return new_commands
+
+    return add_args(commands, prefix=())
 
 
 def merge_commands(
@@ -1598,4 +1619,7 @@ core_commands = merge_commands(
     base_commands=command_factory.group_commands, commands_will_be_merged=core_commands
 )
 # Add shared authentication arguments to all commands
-core_commands = add_auth_args_to_all_commands(core_commands)
+core_commands = add_auth_args_to_all_commands(
+    core_commands,
+    exclude_env_paths=COMMANDS_EXCLUDING_AUTH_ENVIRONMENT,
+)
