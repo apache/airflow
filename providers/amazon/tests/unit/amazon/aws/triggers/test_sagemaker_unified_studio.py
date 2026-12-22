@@ -27,7 +27,7 @@ from airflow.triggers.base import TriggerEvent
 
 
 @pytest.mark.asyncio
-@patch("airflow.providers.amazon.aws.triggers.sagemaker_unified_studio.SageMakerNotebookHook")
+@patch("airflow.providers.amazon.aws.triggers.sagemaker_unified_studio.SageMakerNotebookHook", autospec=True)
 async def test_trigger_success(mock_hook):
     mock_hook.return_value.get_notebook_execution = MagicMock(
         return_value={
@@ -50,7 +50,7 @@ async def test_trigger_success(mock_hook):
 
 
 @pytest.mark.asyncio
-@patch("airflow.providers.amazon.aws.triggers.sagemaker_unified_studio.SageMakerNotebookHook")
+@patch("airflow.providers.amazon.aws.triggers.sagemaker_unified_studio.SageMakerNotebookHook", autospec=True)
 async def test_trigger_failure(mock_hook):
     mock_hook.return_value.get_notebook_execution = MagicMock(
         return_value={
@@ -72,7 +72,7 @@ async def test_trigger_failure(mock_hook):
 
 
 @pytest.mark.asyncio
-@patch("airflow.providers.amazon.aws.triggers.sagemaker_unified_studio.SageMakerNotebookHook")
+@patch("airflow.providers.amazon.aws.triggers.sagemaker_unified_studio.SageMakerNotebookHook", autospec=True)
 async def test_trigger_running_then_timeout(mock_hook):
     mock_hook.return_value.get_notebook_execution = MagicMock(return_value={"status": "IN_PROGRESS"})
     trigger = SageMakerNotebookJobTrigger(

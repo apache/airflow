@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import base64
 from unittest import mock
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 
@@ -70,7 +70,7 @@ class TestLambdaCreateFunctionOperator:
         assert op.verify == "/spam/egg.pem"
         assert op.botocore_config == {"baz": "qux"}
 
-    @mock.patch.object(LambdaHook, "create_lambda")
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
     @mock.patch.object(LambdaHook, "conn")
     def test_create_lambda_without_wait_for_completion(self, mock_hook_conn, mock_hook_create_lambda):
         operator = LambdaCreateFunctionOperator(
@@ -86,7 +86,7 @@ class TestLambdaCreateFunctionOperator:
         mock_hook_create_lambda.assert_called_once()
         mock_hook_conn.get_waiter.assert_not_called()
 
-    @mock.patch.object(LambdaHook, "create_lambda")
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
     @mock.patch.object(LambdaHook, "conn")
     @pytest.mark.parametrize(
         "op_kwargs",
@@ -116,7 +116,7 @@ class TestLambdaCreateFunctionOperator:
         mock_hook_conn.get_waiter.assert_called_once_with("function_active_v2")
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(LambdaHook, "create_lambda")
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
     def test_create_lambda_deferrable(self, _, wait_for_completion):
         operator = LambdaCreateFunctionOperator(
             task_id="task_test",
@@ -134,7 +134,7 @@ class TestLambdaCreateFunctionOperator:
         ):
             operator.execute(None)
 
-    @mock.patch.object(LambdaHook, "create_lambda")
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
     @mock.patch.object(LambdaHook, "conn")
     @pytest.mark.parametrize(
         "config",
@@ -203,7 +203,7 @@ class TestLambdaInvokeFunctionOperator:
         assert lambda_operator.verify == "/spam/egg.pem"
         assert lambda_operator.botocore_config == {"baz": "qux"}
 
-    @mock.patch.object(LambdaHook, "invoke_lambda")
+    @mock.patch.object(LambdaHook, "invoke_lambda", autospec=True)
     @mock.patch.object(LambdaHook, "conn")
     @pytest.mark.parametrize(
         "keep_empty_log_lines", [pytest.param(True, id="keep"), pytest.param(False, id="truncate")]
@@ -254,6 +254,7 @@ class TestLambdaInvokeFunctionOperator:
 
         assert value == "data was read"
         mock_invoke.assert_called_once_with(
+            ANY,
             function_name="a",
             invocation_type="b",
             log_type="c",
