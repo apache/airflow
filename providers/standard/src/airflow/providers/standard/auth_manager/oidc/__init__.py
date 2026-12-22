@@ -23,3 +23,12 @@ from airflow.providers.standard.version_compat import AIRFLOW_V_3_0_PLUS
 
 if not AIRFLOW_V_3_0_PLUS:
     raise AirflowOptionalProviderFeatureException("The OpenID Connect auth manager needs Airflow 3.0+.")
+
+try:
+    import jwt  # noqa: F401
+    import requests  # noqa: F401
+except ImportError as e:
+    raise AirflowOptionalProviderFeatureException(
+        "The OpenID Connect auth manager needs the oidc extra of the standard provider: "
+        "pip install 'apache-airflow-providers-standard[oidc]'"
+    ) from e

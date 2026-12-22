@@ -56,8 +56,6 @@ PIP package                                 Version required
 ``apache-airflow``                          ``>=2.11.0``
 ``apache-airflow-providers-common-compat``  ``>=1.24.0``
 ``deprecated``                              ``>=1.2.13``
-``pyjwt[crypto]``                           ``>=2.11.0``
-``requests``                                ``>=2.32.0``
 ==========================================  ==================
 
 Optional cross provider package dependencies
@@ -82,11 +80,12 @@ Dependent package                                                               
 Optional dependencies
 ----------------------
 
-===============  ========================================
+===============  ===============================================
 Extra            Dependencies
-===============  ========================================
+===============  ===============================================
 ``openlineage``  ``apache-airflow-providers-openlineage``
-===============  ========================================
+``oidc``         ``pyjwt[crypto]>=2.11.0``, ``requests>=2.32.0``
+===============  ===============================================
 
 The changelog for the provider package can be found in the
 `changelog <https://airflow.apache.org/docs/apache-airflow-providers-standard/1.23.0/changelog.html>`_.

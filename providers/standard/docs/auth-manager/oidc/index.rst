@@ -42,6 +42,17 @@ built on it.
   below and in :doc:`permissions`.
 
 .. note::
+  The OpenID Connect auth manager needs the ``oidc`` extra of the standard provider, which installs
+  ``pyjwt[crypto]`` and ``requests``:
+
+  .. code-block:: bash
+
+      pip install 'apache-airflow-providers-standard[oidc]'
+
+  Without them, importing ``airflow.providers.standard.auth_manager.oidc`` raises
+  ``AirflowOptionalProviderFeatureException``.
+
+.. note::
   It follows OpenID Connect Core 1.0, Discovery 1.0 and RP-Initiated Logout 1.0 and is meant to work
   with any provider implementing them. It has been validated against Keycloak 26.2.5 (see
   :ref:`oidc-auth-manager-keycloak`) and, through the AD FS auth manager, against Microsoft AD FS.
