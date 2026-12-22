@@ -102,6 +102,12 @@ def _flatten_to_single_line(value: object) -> str:
     return str(value).replace("\r", " ").replace("\n", " ")
 
 
+def _remove_own_directory(path: str, owner_pid: int) -> None:
+    """Remove ``path``, unless this is a forked process that inherited the exit hook of the owner."""
+    if os.getpid() == owner_pid:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 class GitWorkspaceBackend:
     """
     Keep an agent's workspace files in a Git repository, one commit for each change.
@@ -678,7 +684,7 @@ class GitWorkspaceBackend:
         if self._root is not None:
             return self._root
         base_dir = tempfile.mkdtemp(prefix="airflow-agent-memory-")
-        self._finalizer = weakref.finalize(self, shutil.rmtree, base_dir, ignore_errors=True)
+        self._finalizer = weakref.finalize(self, _remove_own_directory, base_dir, os.getpid())
         # weakref registers its own exit hook once per process. A forked task process drops the hooks it
         # inherited, and weakref does not register again if the parent had used it.
         atexit.register(self._finalizer)

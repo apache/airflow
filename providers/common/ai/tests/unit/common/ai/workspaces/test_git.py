@@ -1261,6 +1261,25 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
         assert Path(report.read_text()).parent.parent == Path(os.path.realpath(scratch))
         assert list(scratch.iterdir()) == []
 
+    def test_the_checkout_stays_when_a_process_forked_from_its_owner_exits(self, remote_url, scratch):
+        script = f"""
+import os, sys, tempfile
+from airflow.providers.common.ai.workspaces.git import GitWorkspaceBackend
+
+tempfile.tempdir = {str(scratch)!r}
+backend = GitWorkspaceBackend({remote_url!r})
+root = backend._ensure_checkout_sync()
+pid = os.fork()
+if pid == 0:
+    sys.exit(0)
+assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+assert os.path.exists(root), "the forked process removed the checkout"
+"""
+
+        subprocess.run([sys.executable, "-c", script], check=True, timeout=120)
+
+        assert list(scratch.iterdir()) == []
+
     def test_a_dropped_checkout_leaves_no_exit_hook(self, backend, scratch):
         with mock.patch.object(git_module, "atexit", autospec=True) as exit_hooks:
             backend._ensure_checkout_sync()
