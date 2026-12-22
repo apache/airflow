@@ -290,6 +290,13 @@ class TestPinotDbApiHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
+    @pytest.mark.parametrize("method_name", ["get_records", "get_first"])
+    def test_query_parameters_are_passed_to_cursor(self, method_name):
+        statement = "SELECT * FROM airlines WHERE carrier = %(carrier)s"
+        parameters = {"carrier": "AA"}
+        getattr(self.db_hook(), method_name)(statement, parameters=parameters)
+        self.cur.execute.assert_called_once_with(statement, parameters)
+
     @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_run_hook_lineage(self, mock_send_lineage):
         statement = "SELECT 1"
