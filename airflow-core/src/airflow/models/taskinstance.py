@@ -3054,6 +3054,19 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             )
             return None
 
+        # Actual callbacks are handled by the DAG processor, not the scheduler
+        task = getattr(ti, "task", None)
+
+        # Since this function is called only when the TaskInstance state is running,
+        # try_number contains the current try_number (not the next). We
+        # only mark task instance as FAILED if the next task instance
+        # try_number exceeds the max_tries ... or if force_fail is truthy
+        will_retry = ti.is_eligible_to_retry()
+        if not will_retry and fail_fast and task and task.dag:
+            # Stopping a running task commits the session, which writes this task instance's pending changes
+            # too and fails if its row was deleted meanwhile. So stop the others before changing it.
+            _stop_remaining_tasks(task_instance=ti, dag=task.dag, session=session)
+
         ti.end_date = timezone.utcnow()
         ti.set_duration()
 
@@ -3071,20 +3084,9 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         # Set state correctly and figure out how to log it and decide whether
         # to email
 
-        # Since this function is called only when the TaskInstance state is running,
-        # try_number contains the current try_number (not the next). We
-        # only mark task instance as FAILED if the next task instance
-        # try_number exceeds the max_tries ... or if force_fail is truthy
-
-        # Actual callbacks are handled by the DAG processor, not the scheduler
-        task = getattr(ti, "task", None)
-
         allocate_next_try = False
-        if not ti.is_eligible_to_retry():
+        if not will_retry:
             ti.state = TaskInstanceState.FAILED
-
-            if fail_fast and task and task.dag:
-                _stop_remaining_tasks(task_instance=ti, dag=task.dag, session=session)
         else:
             allocate_next_try = ti.state != TaskInstanceState.UP_FOR_RETRY
             ti.state = State.UP_FOR_RETRY
