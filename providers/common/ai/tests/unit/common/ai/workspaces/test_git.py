@@ -306,7 +306,7 @@ class TestGitWorkspaceBackendConformance(WorkspaceBackendSuite):
 
 @requires_harness
 @pytest.mark.anyio
-class TestOneCommitPerWrite:
+class TestCommitsOfAWrite:
     async def test_a_write_is_one_commit_and_its_receipt_another(self, backend, remote):
         store = FileMemoryStore(".", workspace=backend)
         existing = await store.read("MEMORY.md", max_chars=1000)
@@ -468,7 +468,7 @@ class TestOneCommitPerWrite:
         assert _get_message(remote) == "Delete agent memory: MEMORY.md"
         assert _call_git("--git-dir", remote, "ls-tree", "--name-only", "main") == ""
 
-    async def test_a_delete_commits_its_receipt_with_the_removed_note(self, backend, remote):
+    async def test_a_delete_is_one_commit_and_its_receipt_another(self, backend, remote):
         store = FileMemoryStore(".", workspace=backend)
         written = await store.write(
             "main/MEMORY.md", NOTE, expected_version=None, operation=MemoryOperation("op-1", "fp-1")
@@ -483,9 +483,7 @@ class TestOneCommitPerWrite:
         _assert_last_commits(remote, "main/MEMORY.md", _OPERATIONS_FILE)
         assert [receipt["id"] for receipt in json.loads(_show(remote, _OPERATIONS_FILE))] == ["op-1", "op-2"]
 
-    async def test_two_deletes_in_a_row_each_commit_their_receipt_with_the_removed_note(
-        self, backend, remote
-    ):
+    async def test_two_deletes_in_a_row_each_commit_their_own_receipt(self, backend, remote):
         store = FileMemoryStore(".", workspace=backend)
         first = await store.write(
             "main/a.md", NOTE, expected_version=None, operation=MemoryOperation("op-1", "fp-1")

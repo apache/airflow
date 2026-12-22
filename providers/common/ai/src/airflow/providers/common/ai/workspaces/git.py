@@ -121,7 +121,7 @@ def _remove_own_directory(path: str, owner_pid: int) -> None:
 
 class GitWorkspaceBackend:
     """
-    Keep an agent's workspace files in a Git repository, one commit for each change.
+    Keep an agent's workspace files in a Git repository, with a commit for each change.
 
     .. note::
 
