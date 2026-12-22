@@ -1383,41 +1383,23 @@ class TestExecuteCallbacks:
         mock_lock.return_value.__exit__.assert_called_once()
         mock_execute.assert_called_once_with(dagbag, callbacks[0], log, team_name=None, before_execute=None)
 
-    def test_execute_callbacks_continues_after_failed_request(self, spy_agency):
-        """A request for a removed Dag must not abort the remaining requests in the batch."""
-        called = False
-
-        def on_failure(context):
-            nonlocal called
-            called = True
-
-        dag = DAG(dag_id="a", on_failure_callback=on_failure)
-
-        def fake_collect_dags(self, *args, **kwargs):
-            self.dags[dag.dag_id] = dag
-
-        spy_agency.spy_on(DagBag.collect_dags, call_fake=fake_collect_dags, owner=DagBag)
-        dagbag = DagBag()
-        dagbag.collect_dags()
-
-        def make_request(dag_id):
-            return DagCallbackRequest(
-                filepath="test.py",
-                dag_id=dag_id,
-                run_id="test_run",
-                bundle_name="testing",
-                bundle_version=None,
-                is_failure_callback=True,
-                msg="Message",
-            )
-
+    @pytest.mark.parametrize(("dag_id", "task_id"), [("removed_dag", None), ("a", "removed_task")])
+    def test_execute_callbacks_continues_after_failed_request(self, dag_id, task_id):
+        """The Dag processor logs missing targets and callback errors and continues the batch."""
+        fail = MagicMock(spec=lambda context: None, side_effect=ValueError("boom"))
+        finish = MagicMock(spec=lambda context: None)
+        dagbag = MagicMock(spec=DagBag, dags={"a": DAG("a", on_failure_callback=[fail, finish])})
+        requests = [_make_callback_request(dag_id, task_id), _make_callback_request("a", None)]
         log = MagicMock(spec=FilteringBoundLogger)
-        _execute_callbacks(dagbag, [make_request("removed_dag"), make_request("a")], log)
 
-        assert called is True
-        log.exception.assert_called_once()
-        assert log.exception.call_args.kwargs["dag_id"] == "removed_dag"
-        assert "context_from_server" not in log.exception.call_args.kwargs["request"]
+        assert _execute_callbacks(dagbag, requests, log) == []
+
+        fail.assert_called_once_with(ANY)
+        finish.assert_called_once_with(ANY)
+        missing, raised = log.exception.call_args_list
+        assert missing.kwargs["dag_id"] == dag_id
+        assert "context_from_server" not in missing.kwargs["request"]
+        assert raised.kwargs["dag_id"] == "a"
 
 
 class TestExecuteDagCallbacks:
@@ -2683,9 +2665,19 @@ class TestExecuteEmailCallbacks:
             call_kwargs = mock_dagbag_class.call_args.kwargs
             assert call_kwargs["bundle_name"] == "test_bundle"
 
-    def test_execute_email_callbacks_uses_custom_email_backend(self):
-        """The Dag-processor path honours a custom ``[email] email_backend``, like the worker path."""
-        backend = MagicMock(spec=_recording_email_backend)
+    @pytest.mark.parametrize("delivery_error", [None, OSError("Email service down")], ids=["sent", "failed"])
+    @conf_vars(
+        {
+            ("email", "email_backend"): f"{__name__}._recording_email_backend",
+            ("email", "email_conn_id"): "my_smtp",
+            ("email", "from_email"): "from@airflow",
+        }
+    )
+    @patch("airflow.providers.smtp.notifications.smtp.SmtpNotifier", autospec=True)
+    @patch(f"{__name__}._recording_email_backend", autospec=True)
+    def test_execute_email_callbacks_uses_custom_email_backend(self, backend, smtp, delivery_error):
+        """The Dag processor logs delivery errors without failing the request."""
+        backend.side_effect = delivery_error
         dagbag = MagicMock(spec=DagBag)
         with DAG(dag_id="test_dag") as dag:
             BaseOperator(task_id="test_task", email=["test@example.com"])
@@ -2728,19 +2720,13 @@ class TestExecuteEmailCallbacks:
             msg="Task failed",
         )
 
-        conf_overrides = {
-            ("email", "email_backend"): f"{__name__}._recording_email_backend",
-            ("email", "email_conn_id"): "my_smtp",
-            ("email", "from_email"): "from@airflow",
-        }
-        with conf_vars(conf_overrides):
-            with patch(f"{__name__}._recording_email_backend", backend):
-                with patch(
-                    "airflow.providers.smtp.notifications.smtp.SmtpNotifier", autospec=True
-                ) as mock_smtp_notifier:
-                    _execute_email_callbacks(dagbag, request, MagicMock(spec=FilteringBoundLogger))
-
-        mock_smtp_notifier.assert_not_called()
+        log = MagicMock(spec=FilteringBoundLogger)
+        assert _execute_callbacks(dagbag, [request], log) == []
+        if delivery_error:
+            log.exception.assert_called_once()
+        else:
+            log.exception.assert_not_called()
+        smtp.assert_not_called()
         backend.assert_called_once()
         args, kwargs = backend.call_args
         assert args[0] == ["test@example.com"]

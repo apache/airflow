@@ -463,10 +463,8 @@ def _execute_callbacks(
 
     :return: Positions of the requests that raised an error other than a missing target.
     """
-    # The worker builds the same callback context and selects callbacks in
-    # airflow.sdk.execution_time.dag_attribute_callbacks. Keep the two paths in sync. Only outcomes
-    # differ: a Dag processor callback has no state to record, while the worker reports a missing
-    # target, a raising callback or a failed email as a failed executor callback.
+    # Keep selection and context in sync with airflow.sdk.execution_time.dag_attribute_callbacks.
+    # Only the worker records missing targets, callback errors and email failures as FAILED.
     failed: list[int] = []
     for index, request in enumerate(callback_requests):
         start_request = None if before_execute is None else functools.partial(before_execute, index)
