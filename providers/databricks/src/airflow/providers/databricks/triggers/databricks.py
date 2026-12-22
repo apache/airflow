@@ -296,6 +296,7 @@ class DatabricksSQLStatementExecutionTrigger(BaseTrigger):
 
     async def run(self):
         async with self.hook:
+            statement_state = None
             while self.end_time > time.time():
                 statement_state = await self.hook.a_get_sql_statement_state(self.statement_id)
                 if not statement_state.is_terminal:
@@ -324,7 +325,12 @@ class DatabricksSQLStatementExecutionTrigger(BaseTrigger):
                 return
 
             # If we reach here, it means the statement should be timed out as per the end_time.
-            self.hook.cancel_sql_statement(self.statement_id)
+            from asgiref.sync import sync_to_async
+
+            await sync_to_async(self.hook.cancel_sql_statement)(self.statement_id)
+            # The deadline can already be past when the trigger starts, before any poll ran.
+            if statement_state is None:
+                statement_state = await self.hook.a_get_sql_statement_state(self.statement_id)
             yield TriggerEvent(
                 {
                     "statement_id": self.statement_id,
