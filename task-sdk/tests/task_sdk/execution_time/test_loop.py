@@ -30,6 +30,7 @@ from airflow.sdk.exceptions import AirflowFailException
 from airflow.sdk.execution_time import task_runner
 from airflow.sdk.execution_time.comms import (
     GetXCom,
+    GetXComByKeys,
     GetXComCount,
     GetXComSequenceItem,
     GetXComSequenceSlice,
@@ -345,6 +346,8 @@ async def test_iterated_terminal_keeps_iteration_across_item_reads(
 
     def respond(message):
         sent.append(message)
+        if isinstance(message, GetXComByKeys):
+            return XComSequenceSliceResult(root=list(message.keys))
         if message.key == "return_value":
             result = XComIterable(
                 task_id="body.terminal",
@@ -368,13 +371,20 @@ async def test_iterated_terminal_keeps_iteration_across_item_reads(
     assert isinstance(result, XComIterable)
     assert result[0] == "return_value_0"
     assert await result.aget(1) == "return_value_1"
+    whole, first_item, chunk = sent
     assert [
-        (message.key, message.previous_iteration, message.region_id, message.region_index) for message in sent
+        (message.key, message.previous_iteration, message.region_id, message.region_index)
+        for message in (whole, first_item)
     ] == [
         ("return_value", previous_iteration, None, None),
         ("return_value_0", False, region_id, pushed_in),
-        ("return_value_1", False, region_id, pushed_in),
     ]
+    assert (chunk.keys, chunk.previous_iteration, chunk.region_id, chunk.region_index) == (
+        ["return_value_0", "return_value_1"],
+        False,
+        region_id,
+        pushed_in,
+    )
 
 
 @pytest.mark.parametrize("previous_iteration", [False, True])
