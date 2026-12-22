@@ -853,8 +853,6 @@ class DecoratedMappedOperator(MappedOperator):
         # We only use op_kwargs_expand_input so this must always be empty.
         if self.expand_input is not EXPAND_INPUT_EMPTY:
             raise AssertionError(f"unexpected expand_input: {self.expand_input}")
-        # The resolved items come from op_kwargs_expand_input, so they are
-        # items of op_kwargs, not fields.
         op_kwargs, resolved_kwargs = super()._expand_mapped_kwargs(context)
         return {"op_kwargs": op_kwargs}, resolved_kwargs
 
@@ -880,19 +878,17 @@ class DecoratedMappedOperator(MappedOperator):
         context: Context,
         jinja_env: jinja2.Environment,
     ) -> None:
-        # Partial and mapped values share op_kwargs, and the resolved items are
-        # its items, so op_kwargs renders here key by key.
         task = cast("DecoratedOperator", unmapped_task)
-        task.op_kwargs = {
-            k: v if k in resolved_kwargs else task.render_template(v, context, jinja_env)
-            for k, v in task.op_kwargs.items()
-        }
+        op_kwargs = task.op_kwargs
+        task.op_kwargs = {k: v for k, v in op_kwargs.items() if k not in resolved_kwargs}
         super()._render_unmapped_template_fields(
             unmapped_task,
-            resolved_kwargs={"op_kwargs": task.op_kwargs},
+            resolved_kwargs={},
             context=context,
             jinja_env=jinja_env,
         )
+        rendered = task.op_kwargs
+        task.op_kwargs = {k: v if k in resolved_kwargs else rendered[k] for k, v in op_kwargs.items()}
 
 
 class Task(Protocol, Generic[FParams, FReturn]):

@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest import mock
 
+import jinja2
 import pendulum
 import pydantic
 import pytest
@@ -622,6 +623,39 @@ def test_mapped_upstream_object_does_not_stop_partial_op_kwarg_rendering(
     ti = create_runtime_ti(task=mapped.operator, map_index=0)
     ti.task.render_template_fields(context=ti.get_template_context())
     assert ti.task.op_kwargs == {"a": "{{ ds }}", "b": "2024-12-01"}
+
+
+def test_mapped_partial_op_kwarg_render_error_is_logged(create_runtime_ti, caplog):
+    with DAG("test_dag"):
+
+        @task_decorator
+        def show(a, b):
+            pass
+
+        mapped = show.partial(b="{{ undefined_fn() }}").expand(a=[1])
+
+    ti = create_runtime_ti(task=mapped.operator, map_index=0)
+    with pytest.raises(jinja2.UndefinedError):
+        ti.task.render_template_fields(context=ti.get_template_context())
+    assert (
+        "Exception rendering Jinja template for task 'show', field 'op_kwargs'. "
+        "Template: {'b': '{{ undefined_fn() }}', 'a': 1}"
+    ) in caplog
+
+
+def test_mapped_partial_op_kwargs_not_in_template_fields_are_not_rendered(create_runtime_ti):
+    with DAG("test_dag"):
+
+        @task_decorator
+        def show(a, b):
+            pass
+
+        mapped = show.partial(b="{{ ds }}").expand(a=[literal("{{ ds }}")])
+        mapped.operator.template_fields = ("op_args",)
+
+    ti = create_runtime_ti(task=mapped.operator, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.op_kwargs == {"a": "{{ ds }}", "b": "{{ ds }}"}
 
 
 class _RenamingOperator(BaseOperator):
