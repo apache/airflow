@@ -101,6 +101,7 @@ class TestS3ObjectStorageProvider:
                 conn_type="aws",
                 extra='{"endpoint": "http://localhost:4566"}',
             ),
+            autospec=True,
         ):
             store = provider.create_object_store("s3://bucket/path", connection_config=config)
 

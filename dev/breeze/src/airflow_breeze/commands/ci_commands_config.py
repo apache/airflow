@@ -129,6 +129,7 @@ CI_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--config",
                 "--output-file",
                 "--reported-file",
+                "--retained-runs-file",
                 "--draft-changes-file",
                 "--run-url",
                 "--pull-request",
