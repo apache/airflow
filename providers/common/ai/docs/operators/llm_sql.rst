@@ -181,12 +181,19 @@ By default, the operator validates generated SQL using an allowlist approach:
 You can disable validation with ``validate_sql=False`` or customize the allowed
 statement types with ``allowed_sql_types``.
 
-Restricting the tables a query may reference
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.. _howto/operator:llm_sql_table_scope:
 
-``table_names`` only selects the schemas shown to the LLM; it does not stop the
-generated SQL from reading other tables. Set ``allowed_tables`` to reject any query
-that references a table outside the list:
+Tables the SQL may reference
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+By default, the generated SQL may only reference the tables the task declares: ``table_names`` and the
+``table_name`` of ``datasource_config``. A query that reaches another table, also in a join
+or subquery, raises
+:class:`~airflow.providers.common.ai.utils.sql_validation.SQLSafetyError` naming that table.
+SQL edited by a reviewer is checked too. A task that sets neither parameter has no such limit,
+and ``validate_sql=False`` turns the check off together with the others.
+
+Set ``allowed_tables`` to override this limit independently of schema introspection.
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llm_sql.py
     :language: python
@@ -195,9 +202,9 @@ that references a table outside the list:
 
 Every table the query reaches is checked, including tables in subqueries and joins,
 while a CTE defined in the query is not mistaken for a table. Entries are ``table`` or
-``schema.table``, and matching ignores ASCII case. The operator has no default schema, so
+``schema.table``, and matching ignores ASCII case. Without ``default_schema`` there is no default schema, so
 an unqualified entry only matches unqualified references: ``orders`` does not match
-``sales.orders``. Catalog-qualified references never match.
+``sales.orders``. Set ``default_schema="sales"`` to match both forms. Catalog-qualified references never match.
 
 SQL that cannot be checked against the list is refused as well. In practice that
 mostly means:
@@ -218,13 +225,17 @@ by a reviewer during Human-in-the-Loop approval is checked too, and a refusal ra
 the same error.
 ``allowed_tables`` requires ``validate_sql=True`` and a SQL dialect, so the query is
 parsed the way the database reads it: set ``dialect``, or ``db_conn_id`` to detect it
-from the database hook. Omit ``allowed_tables`` for no restriction; an explicit
+from the database hook. An explicit
 ``None`` is rejected like an empty list, so a list read from a missing Variable cannot
 turn the check off. It is not a template field, so the list is fixed when the Dag is
 parsed.
 
-The check uses the same matching as ``SQLToolset(allowed_tables=...)``, except that
-``SQLToolset`` resolves unqualified entries through its ``schema`` argument. Like
+The check has to read the SQL the way the database does, so ``table_names`` needs a
+``dialect``, or a ``db_conn_id`` to detect it from. SQL for a ``datasource_config`` alone is
+read as DataFusion would read it. If the dialect is unknown, or ``table_names`` renders to
+nothing, the task raises ``ValueError`` before it calls the model.
+
+Like
 ``SQLToolset``'s allow-list, it fails closed but is only as exact as the SQL parser,
 so it is not a security boundary: pair it with least-privilege grants for the
 database user that runs the generated query.

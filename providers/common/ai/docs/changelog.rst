@@ -133,6 +133,23 @@ Changelog
   See :ref:`allowed-tables-enforcement`.
 
 .. warning::
+  **LLMSQLQueryOperator and @task.llm_sql now limit the generated SQL to the declared tables**
+
+  Unless ``allowed_tables`` is set, with ``validate_sql=True`` (the default), the SQL may only reference the tables in ``table_names``
+  and the ``table_name`` of ``datasource_config``. A Dag that sets neither behaves as before.
+
+  * SQL that reaches another table now fails with ``SQLSafetyError``. Add the table to
+    ``table_names``, or pass ``validate_sql=False`` to turn off all SQL checks.
+  * A quoted table name, a table-valued function or a function the parser does not recognize is
+    refused too. List trusted functions in the new ``allowed_functions``.
+  * ``orders`` does not match ``public.orders``; set the new ``default_schema`` if it should.
+  * ``table_names`` with ``schema_context`` but neither ``dialect`` nor ``db_conn_id``, or with a
+    hook whose dialect is unknown, now raises ``ValueError``; set ``dialect``. So does a
+    ``table_names`` that renders to nothing; omit it to set no limit.
+
+  See :ref:`howto/operator:llm_sql_table_scope`.
+
+.. warning::
   **More tool errors raised inside CodeMode's** ``run_code`` **now fail the attempt**
 
   With ``CodeMode``, an error from a tool called inside ``run_code`` used to reach the model as

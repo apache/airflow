@@ -265,6 +265,7 @@ class TestLLMSQLQueryOperator:
                 prompt="get users",
                 llm_conn_id="my_llm",
                 schema_context=schema_context,
+                dialect="postgres",
                 **({} if use_default_args else table_kwargs),
             )
         op.render_template_fields({"params": {"schema_context": schema}})
@@ -861,6 +862,226 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
         assert "users" in instructions
         assert "events" in instructions
         assert "event TEXT, ts TIMESTAMP" in instructions
+
+
+_OUTSIDE = "not in table_names or datasource_config: "
+_UNVERIFIABLE = "cannot be checked against table_names and datasource_config"
+
+
+def _datasource(table_name: str) -> DataSourceConfig:
+    return DataSourceConfig(
+        conn_id="aws_default", table_name=table_name, uri=f"s3://bucket/{table_name}/", format="parquet"
+    )
+
+
+def _make_scoped_operator(**overrides) -> LLMSQLQueryOperator:
+    kwargs = {
+        "task_id": "t",
+        "prompt": "p",
+        "llm_conn_id": "c",
+        "dialect": "postgres",
+        "schema_context": "Table: orders",
+        **overrides,
+    }
+    return LLMSQLQueryOperator(**kwargs)
+
+
+class TestLLMSQLQueryOperatorTableScope:
+    """The generated SQL may only reference table_names and datasource_config.table_name."""
+
+    @staticmethod
+    def _execute(mock_hook_cls, make_mock_run_result, sql, **kwargs):
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = _make_mock_agent(
+            sql, make_mock_run_result
+        )
+        return _make_scoped_operator(**kwargs).execute(context={})
+
+    @pytest.mark.parametrize(
+        ("sql", "match"),
+        [
+            pytest.param("SELECT * FROM salaries", f"{_OUTSIDE}salaries\\.", id="other-table"),
+            pytest.param(
+                "SELECT * FROM orders o JOIN salaries s ON o.id = s.id", f"{_OUTSIDE}salaries\\.", id="join"
+            ),
+            pytest.param(
+                "SELECT * FROM orders WHERE id IN (SELECT id FROM salaries)",
+                f"{_OUTSIDE}salaries\\.",
+                id="subquery",
+            ),
+            pytest.param(
+                "SELECT id FROM orders UNION SELECT id FROM salaries", f"{_OUTSIDE}salaries\\.", id="union"
+            ),
+            pytest.param("SELECT * FROM sales.orders", f"{_OUTSIDE}sales\\.orders\\.", id="other-schema"),
+            pytest.param(
+                "SELECT * FROM otherdb.public.orders", f"{_OUTSIDE}otherdb\\.public\\.orders\\.", id="catalog"
+            ),
+            pytest.param(
+                "SELECT table_name FROM information_schema.tables",
+                f"{_OUTSIDE}information_schema\\.tables\\.",
+                id="information-schema",
+            ),
+            pytest.param("SELECT * FROM pg_catalog.pg_tables", f"{_OUTSIDE}pg_catalog", id="pg-catalog"),
+            pytest.param("SELECT * FROM orders -- note", "SQL comments", id="comment"),
+            pytest.param('SELECT * FROM "orders"', _UNVERIFIABLE, id="quoted-table"),
+            pytest.param("SELECT * FROM dblink('h', 'SELECT 1') AS t(x int)", _UNVERIFIABLE, id="dblink"),
+            pytest.param("SELECT pg_read_file('/etc/passwd') FROM orders", _UNVERIFIABLE, id="pg-read-file"),
+            pytest.param(
+                "SELECT query_to_xml('SELECT * FROM salaries', true, false, '') FROM orders",
+                _UNVERIFIABLE,
+                id="query-to-xml",
+            ),
+            pytest.param("SELECT age(created_at) FROM orders", _UNVERIFIABLE, id="unrecognized-function"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_sql_outside_table_names_is_rejected(self, mock_hook_cls, make_mock_run_result, sql, match):
+        with pytest.raises(SQLSafetyError, match=match):
+            self._execute(mock_hook_cls, make_mock_run_result, sql, table_names=["orders"])
+
+    @pytest.mark.parametrize(
+        ("kwargs", "sql"),
+        [
+            pytest.param({}, "SELECT * FROM salaries", id="no-scope"),
+            pytest.param(
+                {"table_names": ["orders"], "validate_sql": False},
+                "SELECT * FROM salaries",
+                id="not-validated",
+            ),
+            pytest.param({"table_names": ["orders"]}, "SELECT * FROM ORDERS", id="case-insensitive"),
+            pytest.param({"table_names": ["ORDERS"]}, "SELECT * FROM orders", id="case-insensitive-entry"),
+            pytest.param(
+                {"table_names": ["sales.orders"]}, "SELECT * FROM sales.orders", id="schema-qualified"
+            ),
+            pytest.param({"table_names": ("orders",)}, "SELECT * FROM orders", id="tuple"),
+            pytest.param(
+                {"table_names": ["orders"]},
+                "WITH salaries AS (SELECT * FROM orders) SELECT * FROM salaries",
+                id="cte-named-like-another-table",
+            ),
+            pytest.param(
+                {"table_names": ["orders"], "allowed_functions": ["AGE"]},
+                "SELECT age(created_at) FROM orders",
+                id="allowed-function",
+            ),
+            pytest.param(
+                {"table_names": ["orders"], "default_schema": "public"},
+                "SELECT * FROM public.orders",
+                id="default-schema-qualified-reference",
+            ),
+            pytest.param(
+                {"table_names": ["public.orders"], "default_schema": "public"},
+                "SELECT * FROM orders",
+                id="default-schema-qualified-entry",
+            ),
+            pytest.param(
+                {"table_names": ["users"], "datasource_config": _datasource("events")},
+                "SELECT u.id FROM users u JOIN events e ON u.id = e.user_id",
+                id="both-sources",
+            ),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_sql_inside_or_without_a_scope_is_returned(
+        self, mock_hook_cls, make_mock_run_result, kwargs, sql
+    ):
+        assert self._execute(mock_hook_cls, make_mock_run_result, sql, **kwargs) == sql
+
+    @pytest.mark.parametrize("dialect", [None, "postgres"])
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_datasource_config_sets_the_scope(self, mock_hook_cls, make_mock_run_result, dialect):
+        kwargs = {"datasource_config": _datasource("survey"), "dialect": dialect}
+        sql = 'SELECT "How old are you?" FROM survey'
+
+        assert self._execute(mock_hook_cls, make_mock_run_result, sql, **kwargs) == sql
+        with pytest.raises(SQLSafetyError, match=f"{_OUTSIDE}secrets\\. Allowed tables: survey\\."):
+            self._execute(mock_hook_cls, make_mock_run_result, "SELECT * FROM secrets", **kwargs)
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_default_schema_does_not_permit_other_schemas(self, mock_hook_cls, make_mock_run_result):
+        with pytest.raises(SQLSafetyError, match=f"{_OUTSIDE}sales\\.orders\\."):
+            self._execute(
+                mock_hook_cls,
+                make_mock_run_result,
+                "SELECT * FROM sales.orders",
+                table_names=["orders"],
+                default_schema="public",
+            )
+
+    @pytest.mark.parametrize(
+        ("kwargs", "error", "match"),
+        [
+            pytest.param({"table_names": ""}, ValueError, "table_names is empty", id="empty-string"),
+            pytest.param({"table_names": "  "}, ValueError, "table_names is empty", id="whitespace"),
+            pytest.param({"table_names": []}, ValueError, "table_names is empty", id="empty-list"),
+            pytest.param({"table_names": "orders"}, TypeError, "must be a list", id="string"),
+            pytest.param({"table_names": ["db.sales.orders"]}, ValueError, "schema.table", id="three-parts"),
+            pytest.param({"table_names": [".orders"]}, ValueError, "schema.table", id="empty-schema"),
+            pytest.param(
+                {"table_names": ["orders"], "dialect": None}, ValueError, "dialect", id="no-dialect"
+            ),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_uncheckable_scope_fails_before_calling_the_model(self, mock_hook_cls, kwargs, error, match):
+        table_names = kwargs["table_names"]
+        # table_names is a template field, so the bad value only appears after rendering.
+        op = _make_scoped_operator(**{**kwargs, "table_names": "{{ var.value.tables }}"})
+        op.table_names = table_names
+
+        with pytest.raises(error, match=match):
+            op.execute(context={})
+
+        mock_hook_cls.get_hook.return_value.create_agent.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("kwargs", "error"),
+        [
+            pytest.param({"allowed_functions": "age"}, TypeError, id="functions-string"),
+            pytest.param({"default_schema": ""}, ValueError, id="empty-schema"),
+            pytest.param({"default_schema": "db.public"}, ValueError, id="dotted-schema"),
+        ],
+    )
+    def test_invalid_parameters_are_rejected_at_construction(self, kwargs, error):
+        with pytest.raises(error, match=next(iter(kwargs))):
+            _make_scoped_operator(**kwargs)
+
+    def test_explicit_allowed_tables_override_inferred_scope(self):
+        op = _make_scoped_operator(table_names=["items"], allowed_tables=["orders"], default_schema="sales")
+        assert "Only reference these tables: orders\n" in op._build_system_prompt("")
+        op._check_sql("SELECT * FROM sales.orders")
+        with pytest.raises(SQLSafetyError, match="not in allowed_tables: items"):
+            op._check_sql("SELECT * FROM items")
+
+    def test_prompt_lists_each_table_once(self):
+        op = _make_scoped_operator(
+            table_names=["orders", "ORDERS", "items"], datasource_config=_datasource("survey")
+        )
+
+        assert "- Only reference these tables: orders, items, survey\n" in op._build_system_prompt("")
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({}, id="no-scope"),
+            pytest.param({"table_names": ["orders"], "validate_sql": False}, id="off"),
+        ],
+    )
+    def test_prompt_without_a_scope_has_no_table_rule(self, kwargs):
+        assert "Only reference these tables" not in _make_scoped_operator(**kwargs)._build_system_prompt("")
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
+    )
+    def test_reviewer_modified_sql_is_checked(self):
+        op = _make_scoped_operator(allow_modifications=True, table_names=["orders"])
+        event = {
+            "chosen_options": ["Approve"],
+            "responded_by_user": {"id": "u1", "name": "john"},
+            "params_input": {"output": "SELECT * FROM salaries"},
+        }
+
+        with pytest.raises(SQLSafetyError, match=f"{_OUTSIDE}salaries\\."):
+            op.execute_complete({}, generated_output="SELECT * FROM orders", event=event)
 
 
 class TestLLMSQLQueryOperatorDialect:
