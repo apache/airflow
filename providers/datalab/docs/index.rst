@@ -65,6 +65,7 @@ credentials that happen to be set on the worker.
     :caption: System tests
 
     System Tests <_api/tests/system/datalab/index>
+    System Test Repository <https://github.com/apache-airflow-datalab/datalab-airflow-system-tests>
 
 .. THE REMAINDER OF THE FILE IS AUTOMATICALLY GENERATED. IT WILL BE OVERWRITTEN AT RELEASE TIME!
 
@@ -110,7 +111,7 @@ The minimum Apache Airflow version supported by this provider distribution is ``
 PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=2.11.0``
-``apache-airflow-providers-common-compat``  ``>=1.23.0``
+``apache-airflow-providers-common-compat``  ``>=1.24.0``
 ``datalab-python-sdk``                      ``>=0.17.0``
 ==========================================  ==================
 

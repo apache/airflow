@@ -73,9 +73,14 @@ Otherwise the document is sent with the request. A ``file_url`` is never uploade
 needs no upload.
 
 The task deletes the file it uploaded once the job has finished, whether the job succeeded or
-failed, and when the API refused to submit the job. In the cases below the task can't delete the
-file safely, or doesn't get the chance, so the file stays in Datalab storage until you delete it
-with the SDK's ``delete_file()``:
+failed, and when the API refused to submit the job. On Airflow 3.3 and later, with durable
+execution, the task also stores the file's ID next to the job's, so a retry that reconnects to the
+job deletes the file once the job has finished. A retry that submits the document again, because
+the stored job failed or Datalab no longer has it, first deletes the file the earlier job used.
+
+In the cases below the task can't delete the file safely, or doesn't get the chance. Unless a
+retry reconnects to the job, the file stays in Datalab storage until you delete it with the SDK's
+``delete_file()``:
 
 * The job may still be running: the wait timed out, or checking the job's status
   failed. The task logs a warning with the file's ID.
@@ -85,8 +90,9 @@ with the SDK's ``delete_file()``:
   (``wait_timeout`` plus one hour) fired, or the trigger itself failed. The task no longer knows
   about the file: its ID is in the task's earlier log line ``Uploaded <name> to Datalab storage as
   file <id>``.
-* The task was killed, or its worker crashed, before the job finished. A retry that reconnects
-  to the job doesn't know about the file. The file's ID is in the same earlier log line.
+* The task was killed, or its worker crashed, before the job finished. The file's ID is in the
+  same earlier log line. If the task stopped after submitting the job but before storing its ID,
+  a retry submits the document again and logs a warning with the earlier file's ID.
 * The upload itself failed partway and the SDK couldn't delete the unfinished file. The task logs
   a warning with the file's ID.
 
@@ -153,16 +159,17 @@ if it fires, the task fails the same way. ``deferrable`` defaults to the
 Retries and billing
 """""""""""""""""""
 
-Datalab bills each submitted document, so the operators never let the task's ``retries`` submit
-the same document again. Wherever another try would submit it again, the task fails without using
-its retries instead; to run it again, clear the task.
+Datalab bills each submitted document, so once a document is submitted, an error the operator
+raises never uses the task's ``retries`` when a retry would submit the document again: the task
+fails without using its retries instead. To run it again, clear the task.
 
 On Airflow 3.3 and later, the operator stores the request's check URL, or the pipeline's execution
 ID, in the task's state store before it waits. A retried task reconnects to that request: it waits
 for it if it is still running, or takes its result if it has finished, instead of submitting the
 document again. If the stored request failed, or Datalab no longer has it, the retry submits
-again. Below Airflow 3.3, which has no task state store, and with ``durable=False``, every
-try submits the document again.
+again. Below Airflow 3.3, which has no task state store, and with ``durable=False``, a retry
+can't reconnect, so these errors fail the task without retrying. A try that starts anyway, because
+the worker crashed or the task was killed, submits the document again.
 
 How each outcome fails the task:
 
@@ -178,6 +185,9 @@ How each outcome fails the task:
   timeout fires.
 * **The trigger itself fails,** for example on an unexpected error: Airflow's ``TaskDeferralError``,
   so the retries apply and the next try reconnects to the job. Without durable execution, the task
+  fails without using its retries instead.
+* **Writing the result fails,** to ``output_path`` or to the worker's disk on the way there: the
+  error as it is, so the retries apply and the next try takes the finished job's result again. Without durable execution, the task
   fails without using its retries instead.
 * **An error another try cannot fix,** such as an invalid API key or a rejected request: without
   using the retries.

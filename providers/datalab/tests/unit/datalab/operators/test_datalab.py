@@ -52,7 +52,6 @@ from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowFailException,
     ObjectStoragePath,
-    ResumableJobMixin,
     TaskDeferred,
 )
 from airflow.providers.datalab.exceptions import (
@@ -106,23 +105,21 @@ def memory_object_storage():
     _STORE_CACHE.update(cache)
 
 
-@pytest.fixture(params=["mixin", "task-state-store"])
-def resume_api(request):
-    """
-    Resume a deferred task through the mixin's own methods, or through the task state store.
+# A failure to write a finished job's result: only a retry that reconnects to the job may handle it.
+WRITE_FAILURE_OUTCOMES = [
+    pytest.param(True, PermissionError, id="retry-reconnects"),
+    pytest.param(False, AirflowFailException, id="retry-would-resubmit"),
+]
 
-    Airflow 3.3 and 3.4 have the store but not ``get_resume_decision`` and ``persist_job_id``.
-    """
-    if request.param == "mixin":
-        if not hasattr(ResumableJobMixin, "get_resume_decision"):
-            pytest.skip("this Airflow's ResumableJobMixin has no get_resume_decision")
-        yield
-        return
-    with (
-        mock.patch.object(DatalabConvertOperator, "get_resume_decision", None, create=True),
-        mock.patch.object(DatalabConvertOperator, "persist_job_id", None, create=True),
-    ):
-        yield
+
+def fail_writing_output(operator_class):
+    return mock.patch.object(
+        operator_class,
+        "_write_output",
+        new=staticmethod(
+            mock.create_autospec(operator_class._write_output, side_effect=PermissionError("denied"))
+        ),
+    )
 
 
 class FakeTaskStateStore:
@@ -134,6 +131,9 @@ class FakeTaskStateStore:
 
     def set(self, key, value):
         self.values[key] = value
+
+    def delete(self, key):
+        self.values.pop(key, None)
 
 
 def with_client(operator, *, direct_upload=False):
@@ -442,10 +442,13 @@ class TestOutput:
 
         assert isinstance(info.value, AirflowFailException)
 
-    def test_local_output_path_gets_its_directories(self, tmp_path):
+    @pytest.mark.parametrize(
+        "scheme", [pytest.param("file://", id="file-uri"), pytest.param("", id="bare-path")]
+    )
+    def test_local_output_path_gets_its_directories(self, tmp_path, scheme):
         operator, client = with_client(
             DatalabConvertOperator(
-                task_id="t", file_url="https://x", output_path=f"file://{tmp_path}/run-1/report.json"
+                task_id="t", file_url="https://x", output_path=f"{scheme}{tmp_path}/run-1/report.json"
             )
         )
 
@@ -657,14 +660,15 @@ class TestRunPipeline:
         client.get_pipeline_execution.assert_called_once_with("pex_1")
 
     @mock.patch("airflow.providers.datalab.operators.datalab.time", autospec=True)
-    def test_waits_for_a_pending_execution_and_checks_again_after_a_transient_error(self, mock_time):
+    def test_waits_through_unknown_statuses_and_transient_errors(self, mock_time):
         operator, client = with_client(
             DatalabRunPipelineOperator(
-                task_id="t", pipeline_id="pl_1", file_url="https://x", poll_interval=60, wait_timeout=60
+                task_id="t", pipeline_id="pl_1", file_url="https://x", poll_interval=60, wait_timeout=120
             )
         )
         client.run_pipeline.return_value = execution(status="pending")
         client.get_pipeline_execution.side_effect = [
+            execution(status="queued"),
             DatalabServerError("Service unavailable", 503),
             execution(),
         ]
@@ -672,7 +676,7 @@ class TestRunPipeline:
         output = operator.execute({})
 
         assert output["status"] == "completed"
-        mock_time.sleep.assert_called_once_with(60)
+        assert mock_time.sleep.call_args_list == [mock.call(60), mock.call(60)]
 
     @pytest.mark.parametrize(
         ("durable", "expected"),
@@ -713,6 +717,7 @@ class TestRunPipeline:
 
         assert isinstance(info.value, AirflowFailException)
 
+    @pytest.mark.parametrize("status", ["running", "queued"])
     @pytest.mark.parametrize(
         ("durable", "expected"),
         [
@@ -720,14 +725,32 @@ class TestRunPipeline:
             pytest.param(False, AirflowFailException, id="retry-would-resubmit"),
         ],
     )
-    def test_unfinished_execution_times_out(self, durable, expected):
+    def test_unfinished_execution_times_out(self, durable, expected, status):
         operator, _ = with_client(
             DatalabRunPipelineOperator(task_id="t", pipeline_id="pl_1", file_url="https://x")
         )
         operator.durable = durable
 
-        with pytest.raises(expected, match="still running"):
-            operator.finish(execution(status="running"))
+        with pytest.raises(expected, match=f"still {status}"):
+            operator.finish(execution(status=status))
+
+    @pytest.mark.parametrize(("durable", "expected"), WRITE_FAILURE_OUTCOMES)
+    @fail_writing_output(DatalabRunPipelineOperator)
+    def test_writing_the_last_step_result_fails(self, durable, expected):
+        operator, client = with_client(
+            DatalabRunPipelineOperator(
+                task_id="t", pipeline_id="pl_1", file_url="https://x", output_path="memory://out/r.json"
+            )
+        )
+        operator.durable = durable
+        client.run_pipeline.return_value = execution(status="pending")
+        client.get_pipeline_execution.return_value = execution(
+            steps=[PipelineExecutionStepResult(step_index=0, step_type="extract", status="completed")]
+        )
+        client.get_step_result.return_value = {"total": 12}
+
+        with pytest.raises(expected, match="denied"):
+            operator.execute({})
 
     def test_output_path_gets_the_last_step_result(self):
         destination = ObjectStoragePath("memory://results/pipeline.json")
@@ -753,6 +776,8 @@ class TestRunPipeline:
         [
             ("pending", True, False),
             ("running", True, False),
+            pytest.param("queued", True, False, id="unknown-status"),
+            ("not_found", False, False),
             ("completed", False, True),
             ("needs_review", False, True),
             ("completed_with_errors", False, False),
@@ -777,7 +802,6 @@ class TestRunPipeline:
 
 
 class TestDeferrable:
-    @pytest.mark.usefixtures("resume_api")
     @time_machine.travel(NOW, tick=False)
     def test_submits_stores_the_check_url_and_defers_without_downloading(self):
         operator, client = with_client(
@@ -806,22 +830,7 @@ class TestDeferrable:
         client.get_result.assert_not_called()
         client.check_status.assert_not_called()
 
-    @mock.patch.object(DatalabConvertOperator, "persist_job_id", None, create=True)
-    @mock.patch.object(DatalabConvertOperator, "get_resume_decision", None, create=True)
-    def test_submits_and_defers_without_resume_support(self):
-        """The ResumableJobMixin stand-in on Airflow < 3.3 has no resume decision and stores nothing."""
-        operator, client = with_client(
-            DatalabConvertOperator(task_id="t", file_url="https://x", deferrable=True)
-        )
-        client.submit_convert.return_value = SUBMITTED
-
-        with pytest.raises(TaskDeferred) as info:
-            operator.execute({})
-
-        assert info.value.trigger.check_url == CHECK_URL
-
     @requires_task_state_store
-    @pytest.mark.usefixtures("resume_api")
     def test_retry_defers_on_the_running_request_without_submitting(self):
         operator, client = with_client(
             DatalabConvertOperator(task_id="t", file_url="https://x", deferrable=True)
@@ -837,7 +846,6 @@ class TestDeferrable:
         client.submit_convert.assert_not_called()
 
     @requires_task_state_store
-    @pytest.mark.usefixtures("resume_api")
     def test_retry_takes_the_result_of_a_finished_request_without_deferring(self):
         operator, client = with_client(
             DatalabConvertOperator(task_id="t", file_url="https://x", deferrable=True)
@@ -1169,23 +1177,36 @@ class TestDirectUpload:
 
         client.delete_file.assert_called_once_with(42)
 
-    @mock.patch.object(
-        DatalabConvertOperator,
-        "_write_output",
-        new=staticmethod(
-            mock.create_autospec(DatalabConvertOperator._write_output, side_effect=PermissionError("denied"))
-        ),
-    )
-    def test_upload_is_deleted_when_writing_the_finished_result_fails(self):
+    @pytest.mark.parametrize(("durable", "expected"), WRITE_FAILURE_OUTCOMES)
+    @fail_writing_output(DatalabConvertOperator)
+    def test_writing_the_finished_result_fails_and_deletes_the_upload(self, durable, expected):
         operator, client = with_upload_client(
             DatalabConvertOperator(task_id="t", file_path="/data/a.pdf", output_path="memory://out/r.json"),
             direct_upload=True,
         )
+        operator.durable = durable
         client.submit_convert.return_value = SUBMITTED
         client.get_result.return_value = conversion()
 
-        with pytest.raises(PermissionError):
+        with pytest.raises(expected, match="denied"):
             operator.execute({})
+
+        client.delete_file.assert_called_once_with(42)
+
+    @pytest.mark.parametrize(("durable", "expected"), WRITE_FAILURE_OUTCOMES)
+    @fail_writing_output(DatalabConvertOperator)
+    def test_writing_the_result_after_deferring_fails_and_deletes_the_upload(self, durable, expected):
+        operator, client = with_client(
+            DatalabConvertOperator(
+                task_id="t", file_path="/data/a.pdf", output_path="memory://out/r.json", deferrable=True
+            )
+        )
+        operator.durable = durable
+        client.get_result.return_value = conversion()
+        event = {"status": "done", "external_id": CHECK_URL, "message": "done", "success": True}
+
+        with pytest.raises(expected, match="denied"):
+            operator.execute_complete({}, event, uploaded_file_id=42)
 
         client.delete_file.assert_called_once_with(42)
 
@@ -1237,13 +1258,23 @@ class TestDirectUpload:
 
         assert operator_log.warning.call_args.args[1:] == (42, "file is in a collection", 42)
 
-    def test_failed_delete_does_not_fail_the_task(self):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(DatalabServerError("unavailable", status_code=503), id="api-error"),
+            # The SDK reads an empty response body as None.
+            pytest.param(
+                AttributeError("'NoneType' object has no attribute 'get'"), id="unreadable-response"
+            ),
+        ],
+    )
+    def test_failed_delete_does_not_fail_the_task(self, error):
         operator, client = with_upload_client(
             DatalabConvertOperator(task_id="t", file_path="/data/a.pdf"), direct_upload=True
         )
         client.submit_convert.return_value = SUBMITTED
         client.get_result.return_value = conversion()
-        client.delete_file.side_effect = DatalabServerError("unavailable", status_code=503)
+        client.delete_file.side_effect = error
 
         assert operator.execute({})["content"] == "# Report"
 
@@ -1296,7 +1327,7 @@ class TestDirectUpload:
         assert client.run_pipeline.call_args.kwargs["processing_location"] is None
 
     @mock.patch.object(
-        DatalabConvertOperator, "_persist_job_id", autospec=True, side_effect=OSError("state store down")
+        DatalabConvertOperator, "persist_job_id", autospec=True, side_effect=OSError("state store down")
     )
     def test_upload_is_reported_when_storing_the_job_fails_before_deferring(self, _, operator_log):
         operator, client = with_upload_client(
@@ -1358,3 +1389,264 @@ class TestDirectUpload:
                 operator.execute_complete({}, event, uploaded_file_id=42)
 
         assert client.delete_file.called is deleted
+
+
+def durable_upload_operator(deferrable):
+    operator, client = with_upload_client(
+        DatalabConvertOperator(task_id="t", file_path="/data/a.pdf", deferrable=deferrable),
+        direct_upload=True,
+    )
+    operator.durable = True
+    client.submit_convert.return_value = SUBMITTED
+    return operator, client
+
+
+def stored_upload(file_id, external_id=CHECK_URL):
+    return {"external_id": external_id, "file_id": file_id}
+
+
+def request_status(status, success=None):
+    return RequestStatus(request_id="req-1", check_url=CHECK_URL, status=status, success=success)
+
+
+class TestUploadAcrossRetries:
+    def test_upload_is_stored_next_to_the_submitted_job(self):
+        operator, _ = durable_upload_operator(deferrable=True)
+        store = FakeTaskStateStore()
+
+        with pytest.raises(TaskDeferred):
+            operator.execute({"task_state_store": store})
+
+        assert (store.get("datalab_check_url"), store.get("datalab_upload")) == (
+            CHECK_URL,
+            stored_upload(42),
+        )
+
+    def test_upload_is_not_stored_when_a_retry_cannot_reconnect(self):
+        operator, client = durable_upload_operator(deferrable=True)
+        operator.durable = False
+        store = FakeTaskStateStore(datalab_upload=stored_upload(7))
+
+        with pytest.raises(TaskDeferred) as info:
+            operator.execute({"task_state_store": store})
+
+        assert info.value.kwargs == {"uploaded_file_id": 42}
+        assert (store.get("datalab_check_url"), store.get("datalab_upload")) == (
+            None,
+            stored_upload(7),
+        )
+        client.delete_file.assert_not_called()
+
+    @requires_task_state_store
+    def test_retry_that_reconnects_deletes_the_earlier_upload_once_the_job_finishes(self):
+        operator, client = durable_upload_operator(deferrable=False)
+        client.check_status.return_value = request_status("processing")
+        client.get_result.return_value = conversion()
+        store = FakeTaskStateStore(datalab_check_url=CHECK_URL, datalab_upload=stored_upload(42))
+
+        operator.execute({"task_state_store": store})
+
+        client.submit_convert.assert_not_called()
+        client.delete_file.assert_called_once_with(42)
+        assert "datalab_upload" not in store.values
+
+    @requires_task_state_store
+    def test_deferred_retry_that_reconnects_carries_the_earlier_upload(self):
+        operator, client = durable_upload_operator(deferrable=True)
+        client.check_status.return_value = request_status("processing")
+        store = FakeTaskStateStore(datalab_check_url=CHECK_URL, datalab_upload=stored_upload(42))
+
+        with pytest.raises(TaskDeferred) as info:
+            operator.execute({"task_state_store": store})
+
+        client.submit_convert.assert_not_called()
+        assert info.value.kwargs == {"uploaded_file_id": 42}
+        client.delete_file.assert_not_called()
+
+    def test_execute_complete_forgets_the_upload_it_deletes(self):
+        operator, client = durable_upload_operator(deferrable=True)
+        client.get_result.return_value = conversion()
+        store = FakeTaskStateStore(datalab_check_url=CHECK_URL, datalab_upload=stored_upload(42))
+        event = {"status": "done", "external_id": CHECK_URL, "message": "done", "success": True}
+
+        operator.execute_complete({"task_state_store": store}, event, uploaded_file_id=42)
+
+        client.delete_file.assert_called_once_with(42)
+        assert "datalab_upload" not in store.values
+
+    @requires_task_state_store
+    def test_deferred_retry_deletes_the_earlier_upload_of_a_finished_job(self):
+        operator, client = durable_upload_operator(deferrable=True)
+        client.check_status.return_value = request_status("complete", success=True)
+        client.get_result.return_value = conversion()
+        store = FakeTaskStateStore(datalab_check_url=CHECK_URL, datalab_upload=stored_upload(42))
+
+        output = operator.execute({"task_state_store": store})
+
+        assert output["content"] == "# Report"
+        client.delete_file.assert_called_once_with(42)
+        assert "datalab_upload" not in store.values
+
+    @requires_task_state_store
+    def test_resubmitting_deletes_the_upload_of_the_ended_job(self):
+        operator, client = durable_upload_operator(deferrable=True)
+        client.check_status.return_value = request_status("complete", success=False)
+        store = FakeTaskStateStore(datalab_check_url=CHECK_URL, datalab_upload=stored_upload(7))
+
+        with pytest.raises(TaskDeferred) as info:
+            operator.execute({"task_state_store": store})
+
+        client.delete_file.assert_called_once_with(7)
+        client.submit_convert.assert_called_once()
+        assert info.value.kwargs == {"uploaded_file_id": 42}
+        assert (store.get("datalab_check_url"), store.get("datalab_upload")) == (
+            CHECK_URL,
+            stored_upload(42),
+        )
+
+    @requires_task_state_store
+    @pytest.mark.parametrize(
+        "stored_job",
+        [
+            pytest.param({}, id="no-job-stored"),
+            # The earlier try submitted a job to replace the failed one, but stopped before storing it.
+            pytest.param({"datalab_check_url": CHECK_URL}, id="replaced-job-stored"),
+        ],
+    )
+    def test_resubmitting_keeps_an_upload_whose_job_was_never_stored(self, operator_log, stored_job):
+        operator, client = durable_upload_operator(deferrable=True)
+        client.check_status.return_value = request_status("complete", success=False)
+        store = FakeTaskStateStore(
+            datalab_upload=stored_upload(7, "https://www.datalab.to/api/v1/convert/req-2"),
+            **stored_job,
+        )
+
+        with pytest.raises(TaskDeferred):
+            operator.execute({"task_state_store": store})
+
+        client.delete_file.assert_not_called()
+        assert operator_log.warning.call_args_list[0].args[1:3] == (
+            7,
+            "an earlier try may have submitted a Datalab job that uses it",
+        )
+        assert (store.get("datalab_check_url"), store.get("datalab_upload")) == (
+            CHECK_URL,
+            stored_upload(42),
+        )
+
+    @mock.patch.object(FakeTaskStateStore, "delete", autospec=True, side_effect=OSError("store down"))
+    @fail_writing_output(DatalabConvertOperator)
+    def test_failing_to_forget_the_upload_still_deletes_it_and_keeps_the_error(self, _, operator_log):
+        operator, client = with_client(
+            DatalabConvertOperator(
+                task_id="t", file_path="/data/a.pdf", output_path="memory://out/r.json", deferrable=True
+            )
+        )
+        operator.durable = True
+        client.get_result.return_value = conversion()
+        store = FakeTaskStateStore(datalab_check_url=CHECK_URL, datalab_upload=stored_upload(42))
+        event = {"status": "done", "external_id": CHECK_URL, "message": "done", "success": True}
+
+        with pytest.raises(PermissionError, match="denied"):
+            operator.execute_complete({"task_state_store": store}, event, uploaded_file_id=42)
+
+        client.delete_file.assert_called_once_with(42)
+        assert "store down" in str(operator_log.warning.call_args.args[1])
+
+    def test_pipeline_stores_its_upload_next_to_the_execution(self):
+        operator, client = with_upload_client(
+            DatalabRunPipelineOperator(
+                task_id="t", pipeline_id="pl_1", file_path="/data/a.pdf", deferrable=True
+            ),
+            direct_upload=True,
+        )
+        operator.durable = True
+        client.run_pipeline.return_value = execution(status="pending")
+        store = FakeTaskStateStore()
+
+        with pytest.raises(TaskDeferred):
+            operator.execute({"task_state_store": store})
+
+        assert (store.get("datalab_pipeline_execution_id"), store.get("datalab_upload")) == (
+            "pex_1",
+            stored_upload(42, "pex_1"),
+        )
+
+
+DISK_FULL = OSError(28, "No space left on device")
+
+
+class TestStagingTheResult:
+    @pytest.mark.parametrize(
+        ("durable", "expected"),
+        [
+            pytest.param(True, OSError, id="retry-reconnects"),
+            pytest.param(False, AirflowFailException, id="retry-would-resubmit"),
+        ],
+    )
+    def test_document_result_that_cannot_be_streamed_to_disk(self, durable, expected):
+        operator, client = with_client(
+            DatalabConvertOperator(task_id="t", file_url="https://x", output_path="memory://out/r.json")
+        )
+        operator.durable = durable
+        client.submit_convert.return_value = SUBMITTED
+        client.get_result.side_effect = DISK_FULL
+
+        with pytest.raises(expected, match="No space left on device"):
+            operator.execute({})
+
+    @pytest.mark.parametrize(
+        ("durable", "expected"),
+        [
+            pytest.param(True, OSError, id="retry-reconnects"),
+            pytest.param(False, AirflowFailException, id="retry-would-resubmit"),
+        ],
+    )
+    @mock.patch("airflow.providers.datalab.operators.datalab.tempfile", autospec=True)
+    def test_pipeline_result_that_cannot_be_staged(self, mock_tempfile, durable, expected):
+        mock_tempfile.TemporaryDirectory.side_effect = DISK_FULL
+        operator, client = with_client(
+            DatalabRunPipelineOperator(
+                task_id="t", pipeline_id="pl_1", file_url="https://x", output_path="memory://out/r.json"
+            )
+        )
+        operator.durable = durable
+        client.run_pipeline.return_value = execution(status="pending")
+        client.get_pipeline_execution.return_value = execution(
+            steps=[PipelineExecutionStepResult(step_index=0, step_type="extract", status="completed")]
+        )
+        client.get_step_result.return_value = {"total": 12}
+
+        with pytest.raises(expected, match="No space left on device"):
+            operator.execute({})
+
+
+def fail_storing_the_upload(store, key, value, **kwargs):
+    if key == "datalab_upload":
+        raise OSError("store down")
+    store.values[key] = value
+
+
+class TestUploadEdgeCases:
+    @mock.patch.object(FakeTaskStateStore, "set", autospec=True, side_effect=fail_storing_the_upload)
+    def test_failing_to_store_the_upload_still_stores_the_job(self, _, operator_log):
+        operator, _ = durable_upload_operator(deferrable=True)
+        store = FakeTaskStateStore()
+
+        with pytest.raises(TaskDeferred):
+            operator.execute({"task_state_store": store})
+
+        assert store.get("datalab_check_url") == CHECK_URL
+        warning = operator_log.warning.call_args.args
+        assert (warning[1], str(warning[2])) == (42, "store down")
+
+    def test_deferred_retry_deletes_the_upload_of_a_job_that_failed_processing(self):
+        operator, client = durable_upload_operator(deferrable=True)
+        client.check_status.side_effect = DatalabProcessingError("Processing failed: bad page", 200)
+        store = FakeTaskStateStore(datalab_check_url=CHECK_URL, datalab_upload=stored_upload(42))
+
+        with pytest.raises((DatalabProcessingError, AirflowFailException), match="bad page"):
+            operator.execute({"task_state_store": store})
+
+        client.delete_file.assert_called_once_with(42)
+        client.submit_convert.assert_not_called()

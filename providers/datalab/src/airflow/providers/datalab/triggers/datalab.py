@@ -33,7 +33,9 @@ if TYPE_CHECKING:
     from datalab_sdk import AsyncDatalabClient
 
 DEFAULT_POLL_INTERVAL = 5
-RUNNING_PIPELINE_STATUSES = ("pending", "running")
+# The statuses a pipeline execution ends in, as the SDK lists them. Any other status, including one Datalab
+# adds later, means the execution is still going.
+TERMINAL_PIPELINE_STATUSES = ("completed", "completed_with_errors", "needs_review", "failed")
 
 
 class _DatalabStatusTrigger(BaseTrigger):
@@ -193,7 +195,7 @@ class DatalabPipelineTrigger(_DatalabStatusTrigger):
 
     async def check_done(self, client: AsyncDatalabClient) -> TriggerEvent | None:
         execution = await client.get_pipeline_execution(self.execution_id)
-        if execution.status in RUNNING_PIPELINE_STATUSES:
+        if execution.status not in TERMINAL_PIPELINE_STATUSES:
             self.log.info("Datalab pipeline execution %s is %s", self.execution_id, execution.status)
             return None
         # The worker reads the steps' errors and fails the task when the execution did not succeed.

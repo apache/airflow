@@ -57,7 +57,7 @@ Requirements
 PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=2.11.0``
-``apache-airflow-providers-common-compat``  ``>=1.23.0``
+``apache-airflow-providers-common-compat``  ``>=1.24.0``
 ``datalab-python-sdk``                      ``>=0.17.0``
 ==========================================  ==================
 

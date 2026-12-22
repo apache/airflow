@@ -186,10 +186,12 @@ class TestDatalabRequestTrigger:
 
 class TestDatalabPipelineTrigger:
     @pytest.mark.asyncio
-    async def test_fires_once_the_execution_leaves_the_running_states(self, client):
+    async def test_fires_once_the_execution_reaches_a_terminal_status(self, client):
         client.get_pipeline_execution.side_effect = [
             pipeline_execution("pending"),
             pipeline_execution("running"),
+            # A status this provider does not know yet.
+            pipeline_execution("queued"),
             pipeline_execution("needs_review"),
         ]
 
@@ -205,4 +207,4 @@ class TestDatalabPipelineTrigger:
                 }
             )
         ]
-        assert client.get_pipeline_execution.call_args_list == [mock.call("pex_1")] * 3
+        assert client.get_pipeline_execution.call_args_list == [mock.call("pex_1")] * 4

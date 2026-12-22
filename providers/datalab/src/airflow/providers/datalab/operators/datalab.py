@@ -64,7 +64,7 @@ from airflow.providers.datalab.exceptions import (
 )
 from airflow.providers.datalab.hooks.datalab import DatalabHook
 from airflow.providers.datalab.triggers.datalab import (
-    RUNNING_PIPELINE_STATUSES,
+    TERMINAL_PIPELINE_STATUSES,
     DatalabPipelineTrigger,
     DatalabRequestTrigger,
 )
@@ -82,6 +82,7 @@ DEFAULT_POLL_INTERVAL = 5
 DEFAULT_WAIT_TIMEOUT = 24 * 60 * 60
 
 _NOT_FOUND = "not_found"
+_UPLOAD_KEY = "datalab_upload"
 _DEFERRAL_TIMEOUT_MARGIN = timedelta(hours=1)
 # The error Airflow resumes a task with when its deferral timeout passes: "Trigger timeout" on Airflow 3,
 # "Trigger/execution timeout" on 2.11, which raises it as a plain TaskDeferralError.
@@ -154,6 +155,8 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
             raise ValueError("Pass exactly one of file_url and file_path.")
 
     _uploaded_file_id: int | None = None
+    # The task state store, when a retry can reconnect to the job: it also keeps the job's upload.
+    _state_store: Any = None
     _job_submitted: bool = False
     _job_finished: bool = False
 
@@ -209,13 +212,63 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
                     self._keep_upload("the Datalab API may have accepted the job that uses it")
                 raise
 
+    def _attach_state_store(self, context: Context) -> None:
+        self._state_store = context.get("task_state_store") if self.durable else None
+
+    def _restore_upload(self) -> None:
+        """Take over the file an earlier try uploaded for the job it stored."""
+        if self._state_store is None:
+            return
+        stored = self._state_store.get(_UPLOAD_KEY)
+        if not stored:
+            return
+        self._uploaded_file_id = stored["file_id"]
+        # The upload is stored before the job's ID, so an earlier try that stopped between the two
+        # leaves the upload of a job this try doesn't know, which may still be running.
+        if stored["external_id"] != self._state_store.get(self.external_id_key):
+            self._keep_upload("an earlier try may have submitted a Datalab job that uses it")
+
+    def _store_upload(self, external_id: str) -> None:
+        """Store the submitted job's upload, so a retry that reconnects to the job can delete it."""
+        if self._state_store is None or self._uploaded_file_id is None:
+            return
+        try:
+            self._state_store.set(
+                _UPLOAD_KEY, {"external_id": external_id, "file_id": self._uploaded_file_id}
+            )
+        except Exception as e:
+            # Failing here would skip storing the job's ID, and the next try would submit it again.
+            self.log.warning(
+                "Could not store file %s, which the task uploaded, in the task state store: %s. A retry "
+                "won't delete it; delete it with the SDK's delete_file(%s) once the job has finished.",
+                self._uploaded_file_id,
+                e,
+                self._uploaded_file_id,
+            )
+
+    def _forget_stored_upload(self) -> None:
+        if self._state_store is None:
+            return
+        try:
+            self._state_store.delete(_UPLOAD_KEY)
+        except Exception as e:
+            # A retry then tries to delete the file again, which only logs a warning.
+            self.log.warning("Could not remove the deleted file's ID from the task state store: %s", e)
+
     def _delete_upload(self) -> None:
         file_id, self._uploaded_file_id = self._uploaded_file_id, None
         if file_id is None:
             return
         try:
+            self._delete_file(file_id)
+        finally:
+            self._forget_stored_upload()
+
+    def _delete_file(self, file_id: int) -> None:
+        try:
             response = self.client.delete_file(file_id)
-        except DatalabError as e:
+        # Cleanup never fails the task, even on a response the SDK cannot read.
+        except Exception as e:
             reason: Any = e
         else:
             if response.get("success") is not False:
@@ -287,12 +340,31 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
         destination = (
             output_path if isinstance(output_path, ObjectStoragePath) else ObjectStoragePath(output_path)
         )
-        if destination.protocol in ("file", "local"):
+        # A bare path such as /tmp/out.json has an empty protocol.
+        if destination.protocol in ("", "file", "local"):
             # Object stores have no directories to create, and creating one in s3fs can create a bucket.
             destination.parent.mkdir(parents=True, exist_ok=True)
         with local.open("rb") as src, destination.open("wb") as dst:
             shutil.copyfileobj(src, dst)
         return str(destination)
+
+    @contextmanager
+    def _fail_fast_on_write_errors(
+        self, errors: type[Exception] | tuple[type[Exception], ...]
+    ) -> Iterator[None]:
+        """Fail without retrying when writing the job's result fails and a retry would submit it again."""
+        try:
+            yield
+        except errors as e:
+            # A retry that reconnects takes the finished job's result again.
+            if self.durable:
+                raise
+            raise AirflowFailException(f"Writing the Datalab result failed: {type(e).__name__}: {e}") from e
+
+    def _write_finished_result(self, local: Path, output_path: str | ObjectStoragePath) -> str:
+        # Object stores raise their own errors, not only OSError.
+        with self._fail_fast_on_write_errors(Exception):
+            return self._write_output(local, output_path)
 
     _output: dict[str, Any] | None
 
@@ -328,6 +400,8 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
 
     def execute(self, context: Context) -> dict[str, Any]:
         self._check_one_input()
+        self._attach_state_store(context)
+        self._restore_upload()
         if self.deferrable:
             with self._fail_fast_on_final_errors():
                 self.submit_and_defer(context)
@@ -337,48 +411,25 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
                 self.execute_resumable(context)
         return self.require_output()
 
-    def _get_task_state_store(self, context: Context) -> Any:
-        # The stand-in for ResumableJobMixin below Airflow 3.3 sets durable to False.
-        return context.get("task_state_store") if self.durable else None
-
-    def _get_resume_decision(self, context: Context) -> tuple[str, Any]:
-        """Return ``"reconnect"``, ``"already_succeeded"`` or ``"submit"``, and the stored job ID."""
-        get_resume_decision = getattr(self, "get_resume_decision", None)
-        if get_resume_decision is not None:
-            decision = get_resume_decision(context)
-            return decision.action, decision.external_id
-        # Airflow 3.3 and 3.4 have the task state store, but the mixin decides only inside
-        # execute_resumable, which waits on the worker.
-        store = self._get_task_state_store(context)
-        external_id = store.get(self.external_id_key) if store is not None else None
-        if not external_id:
-            return "submit", None
-        status = self.get_job_status(external_id, context)
-        if self.is_job_active(status):
-            return "reconnect", external_id
-        if self.is_job_succeeded(status):
-            return "already_succeeded", external_id
-        return "submit", external_id
-
-    def _persist_job_id(self, context: Context, external_id: Any) -> None:
-        persist_job_id = getattr(self, "persist_job_id", None)
-        if persist_job_id is not None:
-            persist_job_id(context, external_id)
-            return
-        store = self._get_task_state_store(context)
-        if store is not None:
-            store.set(self.external_id_key, external_id)
-
     def submit_and_defer(self, context: Context) -> None:
         """Reconnect to the job a previous try stored, or submit one, then defer until it finishes."""
-        action, external_id = self._get_resume_decision(context)
+        try:
+            decision = self.get_resume_decision(context)
+        except _FINISHED_JOB_ERRORS:
+            # The stored job has ended, so nothing uses its upload.
+            self._delete_upload()
+            raise
+        action = decision.action
+        # This operator's check URL or execution ID, typed by the mixin as any JSON value.
+        external_id: Any = decision.external_id
         if action == "already_succeeded":
-            self._output = self.complete(external_id)
+            with self._delete_upload_once_final():
+                self._output = self.complete(external_id)
             return
         if action != "reconnect":
             external_id = self.submit_job(context)
             try:
-                self._persist_job_id(context, external_id)
+                self.persist_job_id(context, external_id)
             except BaseException:
                 self._keep_upload("the Datalab job may still be running")
                 raise
@@ -396,6 +447,7 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
     ) -> dict[str, Any]:
         """Fetch the finished job's result on the worker, after the trigger fires."""
         self._uploaded_file_id = uploaded_file_id
+        self._attach_state_store(context)
         self._job_submitted = True
         try:
             return self._complete_from_event(event)
@@ -525,9 +577,12 @@ class _DatalabDocumentOperator(_DatalabJobOperator):
     # ResumableJobMixin
 
     def submit_job(self, context: Context) -> str:
+        # A try submits again only when the stored job has ended, so nothing uses its upload.
+        self._delete_upload()
         with self._prepare_submission_input() as (file_path, file_url):
             submitted = self.submit(self.client, file_path, file_url)
         self._job_submitted = True
+        self._store_upload(submitted.check_url)
         self.log.info(
             "Submitted Datalab %s request %s (check URL %s)",
             self.endpoint,
@@ -576,12 +631,13 @@ class _DatalabDocumentOperator(_DatalabJobOperator):
             self.raise_for_failure(result, check_url)
             data = self.summarize(result)
             return self.build_output(data, check_url, content=self.extract_content(data))
-        with tempfile.TemporaryDirectory(prefix="datalab-") as tmp:
+        # The SDK raises network errors as DatalabError, so an OSError is the worker's disk.
+        with self._fail_fast_on_write_errors(OSError), tempfile.TemporaryDirectory(prefix="datalab-") as tmp:
             local = Path(tmp) / "result.json"
             result = self.client.get_result(check_url, stream_response_to=local, **wait)
             self._job_finished = True
             self.raise_for_failure(result, check_url)
-            written = self._write_output(local, self.output_path)
+            written = self._write_finished_result(local, self.output_path)
         return self.build_output(self.summarize(result), check_url, content=None, output_path=written)
 
     def raise_for_failure(self, result: ConversionResult | FileResult, check_url: str) -> None:
@@ -832,6 +888,8 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
     # ResumableJobMixin
 
     def submit_job(self, context: Context) -> str:
+        # A try submits again only when the stored job has ended, so nothing uses its upload.
+        self._delete_upload()
         with self._prepare_submission_input() as (file_path, file_url):
             execution = self.client.run_pipeline(
                 self.pipeline_id,
@@ -845,6 +903,7 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
                 max_polls=1,
             )
         self._job_submitted = True
+        self._store_upload(execution.execution_id)
         self.log.info("Started Datalab pipeline %s execution %s", self.pipeline_id, execution.execution_id)
         return execution.execution_id
 
@@ -855,7 +914,7 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
             return _NOT_FOUND
 
     def is_job_active(self, status: str) -> bool:
-        return status in RUNNING_PIPELINE_STATUSES
+        return status not in TERMINAL_PIPELINE_STATUSES and status != _NOT_FOUND
 
     def is_job_succeeded(self, status: str) -> bool:
         return status in _SUCCEEDED_PIPELINE_STATUSES
@@ -873,7 +932,7 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
                     raise
                 self.log.warning("Checking %s failed, trying again: %s", external_id, e)
             else:
-                if execution.status not in RUNNING_PIPELINE_STATUSES or slept >= self.wait_timeout:
+                if execution.status in TERMINAL_PIPELINE_STATUSES or slept >= self.wait_timeout:
                     break
             delay = min(self.poll_interval, self.wait_timeout - slept)
             time.sleep(delay)
@@ -895,7 +954,7 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
 
     def finish(self, execution: PipelineExecution) -> dict[str, Any]:
         """Fail on an unfinished or failed execution; otherwise write the result and build the output."""
-        if execution.status in RUNNING_PIPELINE_STATUSES:
+        if execution.status not in TERMINAL_PIPELINE_STATUSES:
             raise self._build_wait_timeout_error(
                 f"Datalab pipeline execution {execution.execution_id} is still {execution.status} "
                 f"after wait_timeout ({self.wait_timeout} s)."
@@ -939,7 +998,7 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
             )
         last = max(execution.steps, key=lambda s: s.step_index)
         result = self.client.get_step_result(execution.execution_id, last.step_index)
-        with tempfile.TemporaryDirectory(prefix="datalab-") as tmp:
+        with self._fail_fast_on_write_errors(OSError), tempfile.TemporaryDirectory(prefix="datalab-") as tmp:
             local = Path(tmp) / "result.json"
             local.write_text(json.dumps(result))
-            return self._write_output(local, output_path)
+            return self._write_finished_result(local, output_path)
