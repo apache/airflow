@@ -2033,6 +2033,37 @@ class TestCheckoutState:
         backend._write_bytes_sync(f"{root}/a.md", b"a\n")
         assert _get_tip(remote, "proposals~1") == _get_tip(remote)
 
+    @requires_harness
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("command", ["ls_remote", "fetch"])
+    async def test_a_clone_that_timed_out_is_not_tried_again(self, backend, scratch, command):
+        store = FileMemoryStore(".", workspace=backend)
+        timeout = git_module._GitFailure("did not finish in 300 seconds", timed_out=True)
+        with _record_network_commands(backend, **{command: _fail_with(timeout)}):
+            with pytest.raises(WorkspaceError, match="Could not clone .* did not finish") as first:
+                await store.read("MEMORY.md", max_chars=1000)
+
+        with _record_network_commands(backend) as commands:
+            with pytest.raises(WorkspaceError) as second:
+                await store.write("a.md", NOTE, expected_version=None)
+            with pytest.raises(WorkspaceError) as third:
+                await store.read("MEMORY.md", max_chars=1000)
+
+        assert commands == []
+        assert str(first.value) == str(second.value) == str(third.value)
+        assert second.value is not first.value
+        assert list(scratch.iterdir()) == []
+
+    def test_a_copy_of_a_backend_whose_clone_timed_out_clones(self, backend):
+        timeout = git_module._GitFailure("did not finish in 300 seconds", timed_out=True)
+        with _record_network_commands(backend, ls_remote=_fail_with(timeout)):
+            with pytest.raises(WorkspaceError):
+                backend._ensure_checkout_sync()
+
+        twin = pickle.loads(pickle.dumps(backend))
+
+        assert twin._read_bytes_sync(f"{twin._ensure_checkout_sync()}/MEMORY.md") == INITIAL.encode()
+
     def test_an_interrupted_clone_is_dropped_and_the_interrupt_is_raised_unchanged(self, backend, scratch):
         interrupt = KeyboardInterrupt()
         with _record_network_commands(backend, fetch=_fail_with(interrupt)) as commands:

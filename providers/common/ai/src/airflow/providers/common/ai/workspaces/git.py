@@ -128,9 +128,11 @@ class GitWorkspaceBackend:
 
     Nothing is looked up when the object is built, so it can be created in a Dag file. On the first
     operation, in the task, the backend creates a shallow checkout in a temporary directory and
-    takes credentials from ``conn_id``. ``branch`` must already exist in the repository; the
-    backend never creates it. The checkout is removed when this object is garbage collected or the
-    interpreter exits. ``repo_url``, ``branch``, ``push_branch`` and ``conn_id`` are not templated.
+    takes credentials from ``conn_id``. ``branch`` must already exist in the repository; the backend
+    never creates it. A clone that times out is not tried again by the same object: every later
+    operation fails at once with the same error. The checkout is removed when this object is garbage
+    collected or the interpreter exits. ``repo_url``, ``branch``, ``push_branch`` and ``conn_id``
+    are not templated.
 
     After a push that failed, the backend looks at where the branch is on the remote. If someone
     else moved it, nothing is merged: the backend resets its checkout to the remote and raises
@@ -227,6 +229,8 @@ class GitWorkspaceBackend:
         # The commit of the target branch on the remote, as far as known; None if it has no such branch.
         self._remote_tip: str | None = None
         self._finalizer: weakref.finalize | None = None
+        # The error of a clone that timed out. It is raised again instead of waiting for the remote again.
+        self._clone_timeout: str | None = None
         # Where FileMemoryStore keeps its receipts: at its own directory, not next to each note.
         self._receipt_paths: set[str] = set()
 
@@ -715,6 +719,8 @@ class GitWorkspaceBackend:
     def _ensure_checkout_sync(self) -> str:
         if self._root is not None:
             return self._root
+        if self._clone_timeout is not None:
+            raise WorkspaceError(self._clone_timeout)
         self._base_dir = base_dir = self._make_base_dir()
         self._finalizer = weakref.finalize(self, _remove_own_directory, base_dir, os.getpid())
         # weakref registers its own exit hook once per process. A forked task process drops the hooks it
@@ -726,6 +732,8 @@ class GitWorkspaceBackend:
             self._discard_checkout()
             if isinstance(exc, _GitFailure):
                 failure = f"Could not clone {self._repo_url}: {exc}"
+                if exc.timed_out:
+                    self._clone_timeout = failure
             elif isinstance(exc, Exception) and type(exc) is not ValueError:
                 # Its text may come from a provider or a library and may hold anything, so the
                 # model gets the type only. A plain ValueError is how our own and the git provider's
