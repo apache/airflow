@@ -53,12 +53,13 @@ from airflow.models.base import ID_LEN
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.log import Log
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import Team
 from airflow.models.trigger import Trigger
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import Asset, task_group
+from airflow.sdk import Asset, PartitionedAssetTimetable, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.timetables.simple import PartitionedAtRuntime
 from airflow.timetables.trigger import CronPartitionTimetable
@@ -2984,6 +2985,26 @@ class TestPostAssetEvents(TestAssets):
         event_payload = {"asset_id": asset.id, "partition_key": partition_key}
         response = test_client.post("/assets/events", json=event_payload)
         assert response.status_code == expected_status_code
+
+    @pytest.mark.need_serialized_dag
+    def test_missing_partition_key_audit_names_the_event(self, test_client, dag_maker, session):
+        """A partition-aware consumer gets an audit row naming the REST API event that has no partition key."""
+        asset = Asset(name="partitioned", uri="s3://bucket/partitioned")
+        with dag_maker(dag_id="partitioned-consumer", schedule=PartitionedAssetTimetable(assets=asset)):
+            EmptyOperator(task_id="t")
+        session.commit()
+        asset_id = session.scalar(select(AssetModel.id).where(AssetModel.name == asset.name))
+
+        response = test_client.post("/assets/events", json={"asset_id": asset_id})
+
+        assert response.status_code == 200
+        assert session.scalars(select(Log.extra).where(Log.event == "missing partition key")).one() == (
+            "Listening Dags are partition-aware but the REST API asset event has no partition key "
+            f"(listening_dags=['partitioned-consumer'], asset_id={asset_id}, "
+            f"asset_event_id={response.json()['id']})"
+        )
+        # The audit row of the API call itself names who created the event.
+        assert session.scalars(select(Log.owner).where(Log.event == "create_asset_event")).one() == "test"
 
     def test_partition_key_preserves_surrounding_whitespace(self, test_client, session):
         (asset,) = self.create_assets(num=1, session=session)

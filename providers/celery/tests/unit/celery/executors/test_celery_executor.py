@@ -58,6 +58,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
     AIRFLOW_V_3_4_PLUS,
+    AIRFLOW_V_3_5_PLUS,
 )
 
 if hasattr(BaseExecutor, "get_task_key"):
@@ -78,6 +79,10 @@ if AIRFLOW_V_3_0_PLUS:
     from airflow.models.dag_version import DagVersion
 if AIRFLOW_V_3_2_PLUS:
     from airflow.executors.base_executor import ExecutorConf
+if AIRFLOW_V_3_4_PLUS:
+    from airflow.executors.workloads import WorkloadType
+if AIRFLOW_V_3_5_PLUS:
+    from airflow.models.callback import ExecutorCallback
 from airflow.providers.common.compat.sdk import timezone
 
 if AIRFLOW_V_3_1_PLUS:
@@ -1387,6 +1392,42 @@ def test_celery_revoke_removes_only_target_attempt(
     assert executor.running == {other_key}
     assert set(executor.workloads) == {other_key}
     assert not executor.queued_tasks
+    revoke.assert_called_once_with("celery-a")
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="Revoking callbacks requires Airflow 3.5+")
+@pytest.mark.parametrize("revoke_side_effect", [None, ConnectionError])
+def test_celery_revoke_callback_removes_only_target_callback(identity_executor, revoke_side_effect, mocker):
+    executor = identity_executor
+    callbacks = {
+        name: workloads.ExecuteCallback(
+            callback={
+                "id": str(uuid4()),
+                "fetch_method": "import_path",
+                "data": {"path": "tests.callbacks.callback"},
+            },
+            dag_rel_path="dag.py",
+            bundle_info=workloads.BundleInfo(name="bundle"),
+            token="",
+            log_path=None,
+        )
+        for name in ("a", "b")
+    }
+    for name, workload in callbacks.items():
+        executor.queue_workload(workload, session=None)
+        executor.running.add(workload.callback.key)
+        executor.workloads[workload.callback.key] = executor.celery_app.AsyncResult(f"celery-{name}")
+    revoke = mocker.patch.object(
+        executor.celery_app.control, "revoke", autospec=True, side_effect=revoke_side_effect
+    )
+    target = mock.create_autospec(ExecutorCallback, instance=True, key=callbacks["a"].callback.key)
+
+    executor.revoke_callback(callback=target)
+
+    other_key = callbacks["b"].callback.key
+    assert executor.running == {other_key}
+    assert set(executor.workloads) == {other_key}
+    assert set(executor.executor_queues[WorkloadType.EXECUTE_CALLBACK]) == {other_key}
     revoke.assert_called_once_with("celery-a")
 
 
