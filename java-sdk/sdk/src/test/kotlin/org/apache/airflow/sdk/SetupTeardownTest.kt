@@ -22,12 +22,14 @@ package org.apache.airflow.sdk
 import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
 import org.apache.airflow.sdk.execution.parseDags
 import org.apache.airflow.sdk.execution.serializeDag
+import org.junit.jupiter.api.Assertions.assertAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.function.Executable
 
 internal class SetupTeardownTest {
   @Suppress("UNCHECKED_CAST")
@@ -260,8 +262,8 @@ internal class SetupTeardownTest {
 
     assertEquals(
       "The edge from task group 'job' to task 'report' leaves from no task: each last task of the group is a " +
-        "teardown that follows only setups, and no task is upstream of the group. Add a task after the setups " +
-        "that is not a teardown, or an upstream to the group, in Dag 'd'",
+        "teardown that follows only setups, and no task is found upstream of the group or in a group that " +
+        "holds it. Add a task after the setups that is not a teardown, or an upstream to the group, in Dag 'd'",
       error.message,
     )
   }
@@ -283,26 +285,52 @@ internal class SetupTeardownTest {
   }
 
   @Test
-  @DisplayName("Should draw nothing from a group of only a setup and its teardown to teardowns")
-  fun shouldDrawNothingFromGroupOfOnlySetupAndTeardownToTeardowns() {
-    // Python accepts both Dags: a teardown is never a leaf of its root group, so no task comes to depend
-    // on itself.
-    val toTask = DagDef("d")
-    val job = toTask.taskGroup("job")
-    job.teardown<Unit>("delete", NoopTask::class.java).after(job.setup<Unit>("create", NoopTask::class.java))
-    val cleanup = toTask.teardown<Unit>("cleanup", NoopTask::class.java)
-    job.before(cleanup)
-    Bundle().register(toTask)
-    assertEquals(emptySet<String>(), expansion(toTask).upstreamsOf(cleanup.def))
+  @DisplayName("Should reject an edge out of a group of only a setup and its teardown whatever it leads to")
+  fun shouldRejectEdgeOutOfGroupOfOnlySetupAndTeardownWhateverItLeadsTo() {
+    // Python accepts these Dags, but leaves from the last tasks of the whole Dag, so nothing after the
+    // group waits for it.
+    val targets: Map<String, (DagDef) -> Deps.Flow> =
+      mapOf(
+        "a teardown" to { dag -> dag.teardown<Unit>("cleanup", NoopTask::class.java) },
+        "a group of a teardown" to { dag ->
+          dag.taskGroup("after").also { it.teardown<Unit>("cleanup", NoopTask::class.java) }
+        },
+        "a setup with its own teardown" to { dag ->
+          val create = dag.setup<Unit>("create", NoopTask::class.java)
+          dag.teardown<Unit>("cleanup", NoopTask::class.java).after(create)
+          create
+        },
+        "an empty group" to { dag -> dag.taskGroup("after") },
+      )
+    assertAll(
+      targets.map { (name, target) ->
+        Executable {
+          val dag = DagDef("d")
+          val job = dag.taskGroup("job")
+          job.teardown<Unit>("delete", NoopTask::class.java).after(job.setup<Unit>("create", NoopTask::class.java))
+          job.before(target(dag))
+          val error = assertThrows(IllegalArgumentException::class.java, { Bundle().register(dag) }, name)
+          assertTrue(error.message!!.contains("The edge from task group 'job' to "), "$name: ${error.message}")
+          assertTrue(error.message!!.contains("leaves from no task"), "$name: ${error.message}")
+        }
+      },
+    )
+  }
 
-    val toGroup = DagDef("e")
-    val first = toGroup.taskGroup("job")
-    first.teardown<Unit>("delete", NoopTask::class.java).after(first.setup<Unit>("create", NoopTask::class.java))
-    val after = toGroup.taskGroup("after")
-    val cleanupInGroup = after.teardown<Unit>("cleanup", NoopTask::class.java)
-    first.before(after)
-    Bundle().register(toGroup)
-    assertEquals(emptySet<String>(), expansion(toGroup).upstreamsOf(cleanupInGroup.def))
+  @Test
+  @DisplayName("Should reject an edge out of a nested group that finds no task after stepping up to its parent")
+  fun shouldRejectEdgeOutOfNestedGroupThatFindsNoTaskAfterClimbing() {
+    val dag = DagDef("d")
+    val inner = dag.taskGroup("outer").taskGroup("inner")
+    inner.teardown<Unit>("delete", NoopTask::class.java).after(inner.setup<Unit>("create", NoopTask::class.java))
+    inner.before(dag.task<Unit>("report", NoopTask::class.java))
+
+    // Neither group has a last task, and nothing runs before either of them.
+    val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
+    assertTrue(
+      error.message!!.contains("The edge from task group 'outer.inner' to task 'report' leaves from no task"),
+      error.message,
+    )
   }
 
   @Test

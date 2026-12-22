@@ -52,8 +52,9 @@ defines setup and teardown for every SDK. This ADR records the Java spelling, on
    throws `IllegalArgumentException` when a task right after a setup, other than a teardown, has a trigger rule other
    than `all_success`, naming the rule `'all_success'` as a Java author sets it. Serialization repeats the check
    and reports it as an import error. Registration also throws for an edge out of a group whose last tasks are all
-   teardowns that follow only setups, with no task upstream of the group, when it leads to a task that is not a
-   teardown, where Python fails with a cycle error, and for a setup or a teardown in a loop body. The Dag processor
+   teardowns that follow only setups, with no task upstream of the group, or of a group that holds it, whatever
+   the edge leads to: Python leaves from the last tasks of the whole Dag there, which fails with a cycle error or
+   draws edges from unrelated tasks. It throws, too, for a setup or a teardown in a loop body. The Dag processor
    does not make the checks
    [ADR-0023](../../airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md) gives it, and this
    change leaves core as it is.

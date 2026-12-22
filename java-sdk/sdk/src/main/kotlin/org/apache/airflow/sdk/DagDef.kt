@@ -551,21 +551,22 @@ class DagDef(
       val from = leavesOf(upstream).map { it.id }
       val roots = rootsOf(downstream)
       // A group whose last tasks are all teardowns that follow only setups has no task to leave from.
-      // With none upstream of it either, Python makes the task after the group depend on itself and
-      // fails the Dag with a cycle error. A teardown is never a leaf of Python's root group, so an
-      // edge that leads only to teardowns draws nothing, and Python accepts it too. A group that holds
-      // no task, or no setup or teardown, is left as it was: with tasks and no last task, it holds a
-      // cycle, which checkNoCycle reports.
+      // With none upstream of it, or of a group that holds it, either, Python leaves from the last
+      // tasks of the whole Dag as they stand when the edge is declared: that fails with a cycle error
+      // when the edge leads to one of them, and otherwise draws edges from unrelated tasks, or none.
+      // Either way the tasks after the group do not wait for it, so the edge is rejected whatever it
+      // leads to. A group that holds no task, or no setup or teardown, is left as it was: with tasks
+      // and no last task, it holds a cycle, which checkNoCycle reports.
       require(
         upstream !is TaskGroupRef ||
           from.isNotEmpty() ||
-          upstream.nodes().none { it.isSetup || it.isTeardown } ||
-          roots.all { it.isTeardown },
+          upstream.nodes().none { it.isSetup || it.isTeardown },
       ) {
         val target = if (downstream is TaskGroupRef) "task group '${downstream.id}'" else "task '${(downstream as TaskDef).id}'"
         "The edge from task group '${(upstream as TaskGroupRef).id}' to $target leaves from no task: each last " +
-          "task of the group is a teardown that follows only setups, and no task is upstream of the group. Add a " +
-          "task after the setups that is not a teardown, or an upstream to the group, in Dag '$id'"
+          "task of the group is a teardown that follows only setups, and no task is found upstream of the group " +
+          "or in a group that holds it. Add a task after the setups that is not a teardown, or an upstream to " +
+          "the group, in Dag '$id'"
       }
       roots.forEach { task -> upstreams.getOrPut(task.id) { linkedSetOf() } += from }
       // Python's `extract >> Label("x") >> group` also writes the label on

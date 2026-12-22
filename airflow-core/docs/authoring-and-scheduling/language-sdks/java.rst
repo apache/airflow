@@ -420,18 +420,19 @@ throws ``IllegalArgumentException``. ``onFailureFailDagrun`` fails the Dag run w
 With the interface, ``config("on_failure_fail_dagrun", true)`` on a task that is not a teardown throws
 ``IllegalArgumentException``, and ``false`` is accepted and ignored, as in Python.
 
-As in Python, every task right after a setup, a teardown aside, must keep the ``all_success`` trigger rule. A
-Dag that breaks this fails when it is registered, and when it is serialized it becomes an import error. A group
-holds setups and teardowns, and is never one. An edge out of a group leaves from its last tasks that are not
-teardowns, so the group's teardown runs beside the tasks that follow the group. A group has none when each of its
-last tasks is a teardown that follows only setups, as when each setup leads only to its teardown; the edge then
-leaves from the tasks before the group, or before a group that holds it. With none there either, registration
-throws if the edge leads to a task that is not a teardown, where Python fails with a cycle error; an edge that leads
-only to teardowns draws nothing, and Python accepts it too. A loop body cannot hold a setup or a teardown, and
-registration throws on one. A setup or teardown can trigger a Dag run, as in Python: give ``setup`` or ``teardown`` a
-``TriggerDagRun``, or return one from an ``@Airflow.Setup`` or ``@Airflow.Teardown`` method. A condition or a
-switch cannot be a setup or a teardown. Mapped setup and teardown tasks are not supported. The SDK checks these
-rules; the Dag processor does not.
+As in Python, every task right after a setup, a teardown aside, must keep the ``all_success`` trigger rule. A Dag
+that breaks this fails when it is registered, and when it is serialized it becomes an import error. A group holds
+setups and teardowns, and is never one. An edge out of a group leaves from its last tasks that are not teardowns, so
+the group's teardown runs beside the tasks that follow the group. A group has none when each of its last tasks is a
+teardown that follows only setups, as when each setup leads only to its teardown. The edge then leaves from the tasks
+before the group; for a group inside another, it tries the last tasks of the group that holds it next, then the tasks
+before that group, and so on up. If it still finds none, registration throws, whatever the edge leads to. Python
+leaves from the last tasks of the whole Dag instead, which fails with a cycle error when the edge leads to one of
+them and otherwise draws edges from unrelated tasks, so the tasks after the group do not wait for the group either
+way. A loop body cannot hold a setup or a teardown, and registration throws on one. A setup or teardown can trigger a
+Dag run, as in Python: give ``setup`` or ``teardown`` a ``TriggerDagRun``, or return one from an ``@Airflow.Setup``
+or ``@Airflow.Teardown`` method. A condition or a switch cannot be a setup or a teardown. Mapped setup and teardown
+tasks are not supported. The SDK checks these rules; the Dag processor does not.
 
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
