@@ -265,7 +265,9 @@ Requirements and limits:
 - Use an ``https://`` URL with a token, or an SSH URL with a key, on the connection; the URL
   must not carry credentials, so an ``https://`` URL with a user name, such as
   ``https://user@host/repo.git``, is refused too. SSH and GitHub App connections use the Git
-  provider's own handling and have no end-to-end test here.
+  provider's own handling and have no end-to-end test here. GitHub can refuse the token of a
+  GitHub App for a few seconds after it was created, so a command that fails with a new token is
+  tried again for about 30 seconds.
 - A path with a part that starts with ``.git``, in any letter case, such as ``.git``,
   ``.gitignore`` or ``.gitattributes``, is refused and not listed. A path that leads outside
   the checkout, through a symbolic link as well, is refused. Hooks in the repository are
@@ -306,9 +308,10 @@ Requirements and limits:
   up to about 1200 seconds: the same two commands, and both once more if ``push_branch`` is
   deleted in between. If a command of the clone times out, the task does not clone again: every
   later operation of that backend fails at once with the same error, so the task waits for a
-  remote that hangs only once. A read also waits behind any other write or blocking call that
-  holds the lock first, so it can wait longer. The backend stops the command and its child
-  processes itself, so the worker image needs neither ``ps`` nor ``pgrep``.
+  remote that hangs only once. The attempts with a new GitHub App token can add a little more
+  than a minute. A read also waits behind any other write or blocking call that holds the lock
+  first, so it can wait longer. The backend stops the command and its child processes itself,
+  so the worker image needs neither ``ps`` nor ``pgrep``.
 - While a command that talks to the remote runs, the connection's token is in the
   environment variables of the worker process, because the Git provider puts it there. A
   process that another thread of the same worker starts in that time, such as an MCP server

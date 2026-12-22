@@ -876,6 +876,8 @@ class TestCredentials:
             auth_token=SECRET,
             env={"AIRFLOW_GIT_TOKEN": SECRET},
             configure_hook_env=configure_hook_env,
+            uses_github_app_auth=False,
+            github_app_token_exp=None,
         )
 
         with mock.patch.object(git_module, "mask_secret", autospec=True) as mask_secret:
@@ -895,6 +897,8 @@ class TestCredentials:
             auth_token=SECRET,
             env={"AIRFLOW_GIT_TOKEN": SECRET},
             configure_hook_env=contextlib.nullcontext,
+            uses_github_app_auth=False,
+            github_app_token_exp=None,
         )
         root = await backend.working_dir()
         hook = remote / "hooks" / "pre-receive"
@@ -3053,6 +3057,121 @@ esac
         lines = [line.split() for line in seen.read_text().splitlines() if not line.startswith("init ")]
         assert {"ls-remote", "fetch", "push", "add"} <= {command for command, *_ in lines}
         assert {tuple(environment) for _, *environment in lines} == {("1", "C", "C")}
+
+
+class _AppHook:
+    """A git provider hook that creates a token on first use, as it does for a GitHub App."""
+
+    auth_token = SECRET
+    env: dict[str, str] = {}
+
+    def __init__(self, repo_url: str, *, uses_github_app_auth: bool = True) -> None:
+        self.repo_url = repo_url
+        self.uses_github_app_auth = uses_github_app_auth
+        self.github_app_token_exp: str | None = None
+        self.is_entered = False
+
+    @contextlib.contextmanager
+    def configure_hook_env(self):
+        self.github_app_token_exp = "2026-01-01T01:00:00Z"
+        self.is_entered = True
+        try:
+            yield
+        finally:
+            self.is_entered = False
+
+
+class TestNewGitHubAppToken:
+    @pytest.fixture
+    def fake_time(self):
+        """A clock that moves only while the backend sleeps."""
+        with mock.patch.object(git_module, "time", autospec=True) as fake:
+            fake.monotonic.return_value = 1000.0
+
+            def sleep(seconds):
+                fake.monotonic.return_value += seconds
+
+            fake.sleep.side_effect = sleep
+            yield fake
+
+    @staticmethod
+    def _build_backend(remote_url: str, **kwargs) -> GitWorkspaceBackend:
+        backend = GitWorkspaceBackend(remote_url, conn_id=CONN_ID)
+        backend._hook = _AppHook(remote_url, **kwargs)
+        return backend
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _replace_runs(*outcomes):
+        """Give ``outcomes`` one after another as the results of the git commands that talk to the remote."""
+        with mock.patch.object(
+            GitWorkspaceBackend, "_run_with_time_limit", autospec=True, side_effect=outcomes
+        ) as run:
+            yield run
+
+    def test_a_command_that_fails_with_a_new_token_is_tried_again(self, remote_url, tmp_path, fake_time):
+        backend = self._build_backend(remote_url)
+        was_in_environment = []
+        sleep = fake_time.sleep.side_effect
+
+        def sleep_and_look(seconds):
+            was_in_environment.append(backend._hook.is_entered)
+            sleep(seconds)
+
+        fake_time.sleep.side_effect = sleep_and_look
+
+        with self._replace_runs(git_module._GitFailure("Repository not found"), "the output") as run:
+            assert backend._run_network_git("fetch", cwd=str(tmp_path)) == "the output"
+
+        assert run.call_count == 2
+        assert fake_time.sleep.call_args_list == [mock.call(2.0)]
+        assert was_in_environment == [False]
+
+    @pytest.mark.parametrize(
+        ("uses_github_app_auth", "age", "failure"),
+        [
+            pytest.param(False, 0, git_module._GitFailure("Repository not found"), id="not-an-app"),
+            pytest.param(True, 61, git_module._GitFailure("Repository not found"), id="older-token"),
+            pytest.param(True, 0, git_module._GitFailure("timed out", timed_out=True), id="timed-out"),
+            pytest.param(
+                True,
+                0,
+                git_module._GitFailure("refused", "To x\n!\tHEAD:refs/heads/main\t[rejected]\nDone"),
+                id="refused-by-the-remote",
+            ),
+        ],
+    )
+    def test_any_other_failure_is_not_tried_again(
+        self, remote_url, tmp_path, fake_time, uses_github_app_auth, age, failure
+    ):
+        backend = self._build_backend(remote_url, uses_github_app_auth=uses_github_app_auth)
+        with self._replace_runs("the output"):
+            backend._run_network_git("ls-remote", cwd=str(tmp_path))
+        fake_time.monotonic.return_value += age
+
+        with self._replace_runs(failure) as run:
+            with pytest.raises(git_module._GitFailure) as caught:
+                backend._run_network_git("push", cwd=str(tmp_path))
+
+        assert caught.value is failure
+        assert run.call_count == 1
+        fake_time.sleep.assert_not_called()
+
+    def test_after_five_failures_the_next_command_does_not_wait(self, remote_url, tmp_path, fake_time):
+        backend = self._build_backend(remote_url)
+        failures = [git_module._GitFailure(f"failure {number}") for number in range(6)]
+
+        with self._replace_runs(*failures) as run:
+            with pytest.raises(git_module._GitFailure, match="failure 4"):
+                backend._run_network_git("ls-remote", cwd=str(tmp_path))
+            assert run.call_count == 5
+            assert fake_time.sleep.call_args_list == [mock.call(wait) for wait in (2.0, 4.0, 8.0, 15.0)]
+
+            with pytest.raises(git_module._GitFailure, match="failure 5"):
+                backend._run_network_git("ls-remote", cwd=str(tmp_path))
+
+        assert run.call_count == 6
+        assert fake_time.sleep.call_count == 4
 
 
 @pytest.mark.anyio

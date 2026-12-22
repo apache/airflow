@@ -65,6 +65,11 @@ _KILL_TIMEOUT = 10.0
 # The longest wait before a refused writer reads the remote again. The wait is random, so that writers
 # that were refused together do not all push again at the same moment.
 _MAX_RESYNC_WAIT = 0.5
+# GitHub answers "Repository not found" for a few seconds to an App installation token that was just
+# created. The waits between the attempts, in seconds, are those of the bundle of the git provider.
+_NEW_APP_TOKEN_WAITS = (2.0, 4.0, 8.0, 15.0)
+# A refusal after this time is not explained by the age of the token.
+_NEW_APP_TOKEN_AGE = 60.0
 _DEFAULT_AUTHOR_NAME = "Airflow"
 _DEFAULT_AUTHOR_EMAIL = "airflow@localhost"
 # ``GIT_LITERAL_PATHSPECS`` makes ``git add`` and ``git rm`` take a file name literally, so a name
@@ -224,6 +229,8 @@ class GitWorkspaceBackend:
         self._base_dir: str | None = None
         self._repo: Repo | None = None
         self._hook: Any = None
+        # When the hook created its GitHub App token, or None if that is not known or no longer matters.
+        self._app_token_created_at: float | None = None
         # The commit the checkout is known to share with the remote: where a failed push rolls back to.
         self._tip: str | None = None
         # The commit of the target branch on the remote, as far as known; None if it has no such branch.
@@ -593,8 +600,11 @@ class GitWorkspaceBackend:
         # network command runs (up to _NETWORK_TIMEOUT). A subprocess that another thread of this
         # process starts in that time, such as an MCP server or a tool of your own, inherits it.
         # run_blocking's lock only keeps this class's own calls and other toolsets from overlapping.
+        expiry = self._hook.github_app_token_exp
         with self._hook.configure_hook_env():
             # A GitHub App installation token is minted here, so the connection did not register it.
+            if self._hook.github_app_token_exp != expiry:
+                self._app_token_created_at = time.monotonic()
             if self._hook.auth_token:
                 mask_secret(self._hook.auth_token)
             yield dict(self._hook.env)
@@ -614,12 +624,36 @@ class GitWorkspaceBackend:
             if self._repo is None:
                 raise RuntimeError("The checkout does not exist yet.")
             cwd = str(self._repo.working_dir)
-        with self._get_network_env() as env:
-            return self._run_with_time_limit(
-                [Git.GIT_PYTHON_GIT_EXECUTABLE or "git", *args],
-                cwd=cwd,
-                env={**os.environ, "LC_ALL": "C", "LANGUAGE": "C", **_GIT_ENV, **env},
-            )
+        waits = iter(_NEW_APP_TOKEN_WAITS)
+        while True:
+            try:
+                with self._get_network_env() as env:
+                    return self._run_with_time_limit(
+                        [Git.GIT_PYTHON_GIT_EXECUTABLE or "git", *args],
+                        cwd=cwd,
+                        env={**os.environ, "LC_ALL": "C", "LANGUAGE": "C", **_GIT_ENV, **env},
+                    )
+            except _GitFailure as exc:
+                if not self._can_be_too_new_a_token(exc):
+                    raise
+                wait = next(waits, None)
+                if wait is None:
+                    # The next command does not go through all the waits again.
+                    self._app_token_created_at = None
+                    raise
+            # Outside the environment of the hook, so the token is not in os.environ for longer.
+            time.sleep(wait)
+
+    def _can_be_too_new_a_token(self, failure: _GitFailure) -> bool:
+        """Whether a command can have failed because GitHub does not know the token of its App yet."""
+        return (
+            self._app_token_created_at is not None
+            and self._hook.uses_github_app_auth
+            and not failure.timed_out
+            and time.monotonic() - self._app_token_created_at <= _NEW_APP_TOKEN_AGE
+            # git push --porcelain marks a ref that the remote refused: the token was good enough to ask.
+            and not any(line.startswith("!") for line in failure.stdout.splitlines())
+        )
 
     def _get_remote_heads(self, remote: str, *branches: str, cwd: str | None = None) -> dict[str, str]:
         """Return the commit of each of ``branches`` that exists in ``remote``."""
