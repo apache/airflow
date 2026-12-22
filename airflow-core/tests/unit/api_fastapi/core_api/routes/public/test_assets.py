@@ -3299,11 +3299,30 @@ class TestPostAssetEventsForConsumer(TestAssets):
         assert set(session.scalars(select(AssetDagRunQueue.asset_event_id))) == {response.json()["id"]}
 
     @pytest.mark.parametrize(
-        ("target_state", "expected_status"),
-        [("unknown", 404), ("not_consuming", 400), ("paused", 400), ("draining", 400)],
+        ("target_state", "expected_status", "detail"),
+        [
+            ("unknown", 404, "Dag with ID: `scoped-event-consumer` was not found"),
+            (
+                "not_consuming",
+                400,
+                "Dag `scoped-event-consumer` is not an eligible consumer of this asset event",
+            ),
+            ("paused", 400, "Dag `scoped-event-consumer` is paused, so it cannot receive this asset event"),
+            (
+                "draining",
+                400,
+                "Dag `scoped-event-consumer` is draining, so it cannot receive this asset event",
+            ),
+            (
+                "stale",
+                422,
+                "Dag `scoped-event-consumer` is stale. Wait until it has been parsed again, "
+                "then send the event again.",
+            ),
+        ],
     )
     def test_rejects_invalid_target_without_publishing(
-        self, test_client, session, target_state, expected_status
+        self, test_client, session, target_state, expected_status, detail
     ):
         (asset,) = self.create_assets(num=1, session=session)
         if target_state != "unknown":
@@ -3311,6 +3330,7 @@ class TestPostAssetEventsForConsumer(TestAssets):
             target = session.get(DagModel, self.TARGET)
             target.is_paused = target_state == "paused"
             target.is_draining = target_state == "draining"
+            target.is_stale = target_state == "stale"
             if target_state != "not_consuming":
                 asset.scheduled_dags = [DagScheduleAssetReference(dag_id=self.TARGET)]
             session.commit()
@@ -3319,7 +3339,8 @@ class TestPostAssetEventsForConsumer(TestAssets):
             "/assets/events", json={"asset_id": asset.id, "consumer_dag_id": self.TARGET}
         )
 
-        assert response.status_code == expected_status
+        assert response.status_code == expected_status, response.text
+        assert response.json()["detail"] == detail
         assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
         assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
@@ -3391,14 +3412,25 @@ class TestPostAssetEventsForConsumer(TestAssets):
         assert response.status_code == 422
         assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
 
-    @pytest.mark.parametrize(("partitioned", "partition_key"), [(True, None), (False, "partition-key")])
+    @pytest.mark.parametrize(
+        ("partitioned", "partition_key", "detail"),
+        [
+            (True, None, "Partitioned Dag `scoped-event-consumer` requires a partition key"),
+            (
+                False,
+                "partition-key",
+                "Non-partitioned Dag `scoped-event-consumer` does not accept a partition key",
+            ),
+        ],
+    )
     def test_consumer_scope_rejects_partition_mode_mismatch(
-        self, test_client, session, partitioned, partition_key
+        self, test_client, session, partitioned, partition_key, detail
     ):
         (asset,) = self.create_assets(num=1, session=session)
         _ensure_dags(session, self.TARGET)
         target = session.get(DagModel, self.TARGET)
         target.is_paused = False
+        target.is_stale = False
         target.timetable_partitioned = partitioned
         asset.scheduled_dags = [DagScheduleAssetReference(dag_id=self.TARGET)]
         session.commit()
@@ -3409,6 +3441,7 @@ class TestPostAssetEventsForConsumer(TestAssets):
         )
 
         assert response.status_code == 400
+        assert response.json()["detail"] == detail
         assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
         assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0

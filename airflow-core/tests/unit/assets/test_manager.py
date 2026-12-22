@@ -33,7 +33,11 @@ from sqlalchemy.orm import Session, joinedload
 from airflow import settings
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow._shared.timezones import timezone
-from airflow.assets.manager import AssetEventConsumerNotEligible, AssetManager
+from airflow.assets.manager import (
+    AssetEventConsumerNotEligible,
+    AssetEventConsumerStale,
+    AssetManager,
+)
 from airflow.models.asset import (
     AssetAliasModel,
     AssetDagRunQueue,
@@ -185,15 +189,25 @@ class TestAssetManager:
         assert session.scalars(select(AssetEvent.id)).all() == [event.id]
 
     @pytest.mark.usefixtures("testing_dag_bundle")
-    @pytest.mark.parametrize("ineligible_reason", ["not_consuming", "paused", "draining"])
-    def test_register_asset_change_rejects_ineligible_consumer(self, session, ineligible_reason):
+    @pytest.mark.parametrize(
+        ("ineligible_reason", "error", "message"),
+        [
+            ("not_consuming", AssetEventConsumerNotEligible, "is not an eligible consumer"),
+            ("paused", AssetEventConsumerNotEligible, "is paused"),
+            ("draining", AssetEventConsumerNotEligible, "is draining"),
+            ("stale", AssetEventConsumerStale, "is stale"),
+        ],
+    )
+    def test_register_asset_change_rejects_ineligible_consumer(
+        self, session, ineligible_reason, error, message
+    ):
         asset = AssetModel(uri="test://scoped-event", name="scoped-event", group="asset")
         consumer = DagModel(
             dag_id="ineligible_consumer",
             bundle_name="testing",
             is_paused=ineligible_reason == "paused",
             is_draining=ineligible_reason == "draining",
-            is_stale=False,
+            is_stale=ineligible_reason == "stale",
         )
         session.add_all([asset, consumer])
         if ineligible_reason != "not_consuming":
@@ -201,7 +215,7 @@ class TestAssetManager:
         session.flush()
         callbacks = []
 
-        with pytest.raises(AssetEventConsumerNotEligible):
+        with pytest.raises(error, match=message):
             AssetManager.register_asset_change(
                 asset=asset,
                 consumer_dag_id=consumer.dag_id,
@@ -232,7 +246,7 @@ class TestAssetManager:
         session.flush()
         assert DagModel.get_team_name(consumer.dag_id, session=session) == consumer_team.name
 
-        with pytest.raises(AssetEventConsumerNotEligible):
+        with pytest.raises(AssetEventConsumerNotEligible, match="is not an eligible consumer"):
             AssetManager.register_asset_change(
                 asset=asset,
                 consumer_dag_id=consumer.dag_id,
@@ -246,17 +260,22 @@ class TestAssetManager:
 
     @pytest.mark.usefixtures("testing_dag_bundle")
     @pytest.mark.parametrize(
-        ("partitioned", "partition_key"),
-        [(True, None), (True, ""), (False, "partition-key")],
+        ("partitioned", "partition_key", "message"),
+        [
+            (True, None, "requires a partition key"),
+            (True, "", "requires a partition key"),
+            (False, "partition-key", "does not accept a partition key"),
+        ],
     )
     def test_register_asset_change_rejects_target_partition_mode_mismatch(
-        self, session, partitioned, partition_key
+        self, session, partitioned, partition_key, message
     ):
         asset = AssetModel(uri="test://scoped-event", name="scoped-event", group="asset")
         consumer = DagModel(
             dag_id="mode_mismatch_consumer",
             bundle_name="testing",
             is_paused=False,
+            is_stale=False,
             timetable_partitioned=partitioned,
         )
         asset.scheduled_dags = [DagScheduleAssetReference(dag_id=consumer.dag_id)]
@@ -264,7 +283,7 @@ class TestAssetManager:
         session.flush()
         callbacks = []
 
-        with pytest.raises(AssetEventConsumerNotEligible):
+        with pytest.raises(AssetEventConsumerNotEligible, match=message):
             AssetManager.register_asset_change(
                 asset=asset,
                 consumer_dag_id=consumer.dag_id,
