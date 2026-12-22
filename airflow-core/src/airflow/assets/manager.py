@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import structlog
 from sqlalchemy import exc, insert, or_, select
@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from airflow.models.asset import AssetWatcherModel
     from airflow.models.dag import DagModel
     from airflow.models.taskinstance import TaskInstance
+    from airflow.partition_mappers.base import PartitionMapper
     from airflow.serialization.definitions.assets import (
         SerializedAsset,
         SerializedAssetAlias,
@@ -72,6 +73,25 @@ _ALIAS_ASSOCIATION_ATTEMPTS = 2
 
 class AssetEventConsumerNotEligible(ValueError):
     """The selected Dag cannot consume this asset event."""
+
+
+class _PartitionTarget(NamedTuple):
+    """Where a source partition key lands in one partitioned consumer Dag."""
+
+    timetable: PartitionedAssetTimetable
+    fingerprint: dict
+    asset_model: AssetModel
+    mapper: PartitionMapper
+    target_keys: list[str]
+
+
+class _PartitionTargetError(Exception):
+    """A consumer Dag's partition mapper cannot route a source partition key."""
+
+    def __init__(self, message: str, *, log_event: str, log_extra: str) -> None:
+        super().__init__(message)
+        self.log_event = log_event
+        self.log_extra = log_extra
 
 
 class AssetManager(LoggingMixin):
@@ -404,21 +424,16 @@ class AssetManager(LoggingMixin):
                 allow_global_consumers=resolved_global_consumers,
             )
 
+        resolved_target = None
         if consumer_dag_id is not None:
-            dags_to_queue = {dag for dag in dags_to_queue if dag.dag_id == consumer_dag_id}
-            if not dags_to_queue:
-                raise AssetEventConsumerNotEligible(
-                    f"Dag `{consumer_dag_id}` is not an eligible consumer of this asset event"
-                )
-            consumer_dag = next(iter(dags_to_queue))
-            if consumer_dag.timetable_partitioned is True and not partition_key:
-                raise AssetEventConsumerNotEligible(
-                    f"Partitioned Dag `{consumer_dag_id}` requires a partition key"
-                )
-            if consumer_dag.timetable_partitioned is not True and partition_key is not None:
-                raise AssetEventConsumerNotEligible(
-                    f"Non-partitioned Dag `{consumer_dag_id}` does not accept a partition key"
-                )
+            consumer_dag, resolved_target = cls._select_scoped_consumer(
+                dags_to_queue=dags_to_queue,
+                consumer_dag_id=consumer_dag_id,
+                asset_id=asset_model.id,
+                partition_key=partition_key,
+                session=session,
+            )
+            dags_to_queue = {consumer_dag}
 
         asset_event = AssetEvent(**event_kwargs)
         session.add(asset_event)
@@ -467,9 +482,59 @@ class AssetManager(LoggingMixin):
             task_instance=task_instance,
             source_asset_watcher=source_asset_watcher,
             source_is_api=source_is_api,
+            resolved_target=resolved_target,
             session=session,
         )
         return asset_event
+
+    @classmethod
+    def _select_scoped_consumer(
+        cls,
+        *,
+        dags_to_queue: set[DagModel],
+        consumer_dag_id: str,
+        asset_id: int,
+        partition_key: str | None,
+        session: Session,
+    ) -> tuple[DagModel, _PartitionTarget | None]:
+        """
+        Pick the one consumer a scoped event is for, before the event is written.
+
+        Raise ``AssetEventConsumerNotEligible`` if the event could not queue anything for that
+        Dag. For a partitioned consumer, also return the resolved partition target so the
+        partition mapper runs only once.
+        """
+        consumer_dag = next((dag for dag in dags_to_queue if dag.dag_id == consumer_dag_id), None)
+        if consumer_dag is None:
+            raise AssetEventConsumerNotEligible(
+                f"Dag `{consumer_dag_id}` is not an eligible consumer of this asset event"
+            )
+        if consumer_dag.timetable_partitioned is not True:
+            if partition_key is not None:
+                raise AssetEventConsumerNotEligible(
+                    f"Non-partitioned Dag `{consumer_dag_id}` does not accept a partition key"
+                )
+            return consumer_dag, None
+        if not partition_key:
+            raise AssetEventConsumerNotEligible(
+                f"Partitioned Dag `{consumer_dag_id}` requires a partition key"
+            )
+        try:
+            target = cls._resolve_partition_target(
+                asset_id=asset_id,
+                target_dag=consumer_dag,
+                partition_key=partition_key,
+                global_cap=conf.getint("scheduler", "partition_mapper_max_downstream_keys"),
+                session=session,
+            )
+        except _PartitionTargetError as err:
+            raise AssetEventConsumerNotEligible(str(err)) from err
+        if not target.target_keys:
+            raise AssetEventConsumerNotEligible(
+                f"The partition mapper of Dag `{consumer_dag_id}` produced no partitions for "
+                f"partition key `{partition_key}`"
+            )
+        return consumer_dag, target
 
     @staticmethod
     def notify_asset_created(asset: SerializedAsset):
@@ -515,6 +580,7 @@ class AssetManager(LoggingMixin):
         task_instance: TaskInstance | None,
         source_asset_watcher: AssetWatcherModel | None = None,
         source_is_api: bool = False,
+        resolved_target: _PartitionTarget | None = None,
         session: Session,
     ) -> None:
         log.debug("Dags to queue", dags_to_queue=dags_to_queue)
@@ -536,6 +602,7 @@ class AssetManager(LoggingMixin):
             task_instance=task_instance,
             source_asset_watcher=source_asset_watcher,
             source_is_api=source_is_api,
+            resolved_target=resolved_target,
             session=session,
         )
 
@@ -557,8 +624,15 @@ class AssetManager(LoggingMixin):
         task_instance: TaskInstance | None,
         source_asset_watcher: AssetWatcherModel | None = None,
         source_is_api: bool = False,
+        resolved_target: _PartitionTarget | None = None,
         session: Session,
     ) -> None:
+        """
+        Queue the partition keys an event maps to in each partitioned consumer Dag.
+
+        ``resolved_target`` is only given when ``partition_dags`` holds the single consumer it
+        was resolved for.
+        """
         if partition_dags and not partition_key:
             source: dict[str, str | int | None]
             if source_asset_watcher is not None:
@@ -597,88 +671,18 @@ class AssetManager(LoggingMixin):
         for target_dag in partition_dags:
             if TYPE_CHECKING:
                 assert partition_key is not None
-            from airflow.models.serialized_dag import SerializedDagModel
-
-            if not (serdag := SerializedDagModel.get(dag_id=target_dag.dag_id, session=session)):
-                raise RuntimeError(f"Could not find serialized dag for dag_id={target_dag.dag_id}")
-
-            timetable = serdag.dag.timetable
-            if TYPE_CHECKING:
-                assert isinstance(timetable, PartitionedAssetTimetable)
-
-            fingerprint = compute_rollup_fingerprint(timetable)
-
-            if (asset_model := session.scalar(select(AssetModel).where(AssetModel.id == asset_id))) is None:
-                raise RuntimeError(f"Could not find asset for asset_id={asset_id}")
-
-            mapper = timetable.get_partition_mapper(name=asset_model.name, uri=asset_model.uri)
             try:
-                # We'll need to catch every possible exception happen when mapping partition_key.
-                target_key = mapper.to_downstream(partition_key)
-            except Exception as err:
-                log.exception(
-                    "Could not map partition key for asset in target Dag. "
-                    "This likely indicates the target Dag's partition mapper "
-                    "is misconfigured, or does not support this partition key.",
-                    partition_key=partition_key,
-                    asset=asset_model,
-                    target_dag=target_dag,
-                )
-                log_extra = (
-                    f"Could not map partition_key '{partition_key}' for asset "
-                    f"(name='{asset_model.name}', uri='{asset_model.uri}') in target Dag "
-                    f"'{target_dag.dag_id}'. This likely indicates that the partition "
-                    f"mapper in the target Dag is misconfigured or does not support this "
-                    f"partition key.\n{type(err).__name__}: {err}"
-                )
-                session.add(
-                    Log(
-                        event="failed to map partition_key",
-                        extra=log_extra,
-                        task_instance=task_instance,
-                    )
-                )
-                continue
-
-            if is_container(target_key):
-                target_keys: list[str] = list(target_key)
-            else:
-                target_keys = [target_key]
-            del target_key
-
-            mapper_cap = mapper.max_downstream_keys
-            if mapper_cap is not None:
-                max_downstream_keys = mapper_cap
-                cap_source = f"max_downstream_keys={mapper_cap}"
-            else:
-                max_downstream_keys = global_cap
-                cap_source = f"[scheduler] partition_mapper_max_downstream_keys={global_cap}"
-
-            if len(target_keys) > max_downstream_keys:
-                log.error(
-                    "Partition mapper produced more downstream keys than allowed; skipping queue.",
+                target = resolved_target or cls._resolve_partition_target(
                     asset_id=asset_id,
-                    source_partition_key=partition_key,
-                    target_dag=target_dag.dag_id,
-                    produced_keys=len(target_keys),
-                    max_downstream_keys=max_downstream_keys,
-                    cap_source=cap_source,
+                    target_dag=target_dag,
+                    partition_key=partition_key,
+                    global_cap=global_cap,
+                    session=session,
                 )
-                session.add(
-                    Log(
-                        event="partition fan-out exceeded",
-                        extra=(
-                            f"Partition mapper for asset (name='{asset_model.name}', "
-                            f"uri='{asset_model.uri}') in target Dag '{target_dag.dag_id}' "
-                            f"produced {len(target_keys)} downstream keys from "
-                            f"partition_key='{partition_key}', exceeding "
-                            f"{cap_source}. "
-                            f"No Dag runs were queued for this event."
-                        ),
-                        task_instance=task_instance,
-                    )
-                )
+            except _PartitionTargetError as err:
+                session.add(Log(event=err.log_event, extra=err.log_extra, task_instance=task_instance))
                 continue
+            timetable, fingerprint, asset_model, mapper, target_keys = target
 
             # The producer's partition_date (threaded in from its DagRun via
             # register_asset_change) is carried onto the APDR only by mappers that
@@ -721,6 +725,102 @@ class AssetManager(LoggingMixin):
                     target_partition_key=target_key,
                 )
                 session.add(log_record)
+
+    @classmethod
+    def _resolve_partition_target(
+        cls,
+        *,
+        asset_id: int,
+        target_dag: DagModel,
+        partition_key: str,
+        global_cap: int,
+        session: Session,
+    ) -> _PartitionTarget:
+        """
+        Map a source partition key into a consumer Dag's partition keys, without writing anything.
+
+        Raise ``_PartitionTargetError`` if the mapper fails or exceeds its fan-out cap.
+        """
+        from airflow.models.serialized_dag import SerializedDagModel
+
+        if not (serdag := SerializedDagModel.get(dag_id=target_dag.dag_id, session=session)):
+            raise RuntimeError(f"Could not find serialized dag for dag_id={target_dag.dag_id}")
+
+        timetable = serdag.dag.timetable
+        if TYPE_CHECKING:
+            assert isinstance(timetable, PartitionedAssetTimetable)
+
+        fingerprint = compute_rollup_fingerprint(timetable)
+
+        if (asset_model := session.scalar(select(AssetModel).where(AssetModel.id == asset_id))) is None:
+            raise RuntimeError(f"Could not find asset for asset_id={asset_id}")
+
+        mapper = timetable.get_partition_mapper(name=asset_model.name, uri=asset_model.uri)
+        try:
+            # We'll need to catch every possible exception happen when mapping partition_key.
+            target_key = mapper.to_downstream(partition_key)
+        except Exception as err:
+            log.exception(
+                "Could not map partition key for asset in target Dag. "
+                "This likely indicates the target Dag's partition mapper "
+                "is misconfigured, or does not support this partition key.",
+                partition_key=partition_key,
+                asset=asset_model,
+                target_dag=target_dag,
+            )
+            log_extra = (
+                f"Could not map partition_key '{partition_key}' for asset "
+                f"(name='{asset_model.name}', uri='{asset_model.uri}') in target Dag "
+                f"'{target_dag.dag_id}'. This likely indicates that the partition "
+                f"mapper in the target Dag is misconfigured or does not support this "
+                f"partition key.\n{type(err).__name__}: {err}"
+            )
+            raise _PartitionTargetError(
+                f"The partition mapper of Dag `{target_dag.dag_id}` could not process partition key "
+                f"`{partition_key}`. See the API server log for details.",
+                log_event="failed to map partition_key",
+                log_extra=log_extra,
+            ) from err
+
+        if is_container(target_key):
+            target_keys: list[str] = list(target_key)
+        else:
+            target_keys = [target_key]
+        del target_key
+
+        mapper_cap = mapper.max_downstream_keys
+        if mapper_cap is not None:
+            max_downstream_keys = mapper_cap
+            cap_source = f"max_downstream_keys={mapper_cap}"
+        else:
+            max_downstream_keys = global_cap
+            cap_source = f"[scheduler] partition_mapper_max_downstream_keys={global_cap}"
+
+        if len(target_keys) > max_downstream_keys:
+            log.error(
+                "Partition mapper produced more downstream keys than allowed; skipping queue.",
+                asset_id=asset_id,
+                source_partition_key=partition_key,
+                target_dag=target_dag.dag_id,
+                produced_keys=len(target_keys),
+                max_downstream_keys=max_downstream_keys,
+                cap_source=cap_source,
+            )
+            raise _PartitionTargetError(
+                f"Partition key `{partition_key}` maps to {len(target_keys)} partitions in Dag "
+                f"`{target_dag.dag_id}`, exceeding {cap_source}",
+                log_event="partition fan-out exceeded",
+                log_extra=(
+                    f"Partition mapper for asset (name='{asset_model.name}', "
+                    f"uri='{asset_model.uri}') in target Dag '{target_dag.dag_id}' "
+                    f"produced {len(target_keys)} downstream keys from "
+                    f"partition_key='{partition_key}', exceeding "
+                    f"{cap_source}. "
+                    f"No Dag runs were queued for this event."
+                ),
+            )
+
+        return _PartitionTarget(timetable, fingerprint, asset_model, mapper, target_keys)
 
     @classmethod
     def _get_or_create_apdr(
