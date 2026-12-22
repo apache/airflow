@@ -17,14 +17,13 @@
  * under the License.
  */
 import {
+  useEffectEvent,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
-  type Dispatch,
   type MouseEvent,
   type RefObject,
-  type SetStateAction,
 } from "react";
 
 import { useHotkeys } from "react-hotkeys-hook";
@@ -62,7 +61,7 @@ type ZoomTimelineParams = {
   readonly lastPointerRef: RefObject<{ x: number; y: number } | null>;
   readonly nextScale: TimeScale;
   readonly pendingZoomAnchorRef: RefObject<ZoomAnchor | null>;
-  readonly setTimeScale: Dispatch<SetStateAction<TimeScale>>;
+  readonly setTimeScale: (value: TimeScale) => void;
   readonly timeScaleRef: RefObject<TimeScale>;
   readonly viewMode: ViewMode;
 };
@@ -110,8 +109,13 @@ const zoomTimeline = ({
   setTimeScale(nextScale);
 };
 
-export const useTimelineZoom = (viewMode: ViewMode) => {
-  const [timeScale, setTimeScale] = useState<TimeScale>(60);
+export const useTimelineZoom = (
+  viewMode: ViewMode,
+  scale: number,
+  setTimeScale: (value: TimeScale) => void,
+) => {
+  const timeScale = FINE_ZOOM_STEPS.find((value) => value === scale) ?? 60;
+  const setWheelScale = useEffectEvent(setTimeScale);
   const [timeLabelStep, setTimeLabelStep] = useState(1);
   const chartBodyRef = useRef<HTMLDivElement | null>(null);
   const chartRootRef = useRef<HTMLDivElement | null>(null);
@@ -121,6 +125,10 @@ export const useTimelineZoom = (viewMode: ViewMode) => {
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const pendingZoomAnchorRef = useRef<ZoomAnchor | null>(null);
   const timeScaleRef = useRef<TimeScale>(timeScale);
+
+  useLayoutEffect(() => {
+    timeScaleRef.current = timeScale;
+  }, [timeScale]);
   const timeMarkers = buildTimeMarkers(timeScale);
   const chartWidth = Math.max(MIN_CHART_WIDTH, (DAY_MINUTES / timeScale) * TIME_SLOT_SIZE_PX);
 
@@ -245,7 +253,7 @@ export const useTimelineZoom = (viewMode: ViewMode) => {
         event.target instanceof Node && Boolean(chartRootRef.current?.contains(event.target)),
       preventDefault: true,
     },
-    [viewMode],
+    [viewMode, setTimeScale],
   );
 
   // Zoom around the pointer on Ctrl/Meta-wheel and preserve the Day view's vertical scroll position.
@@ -283,7 +291,7 @@ export const useTimelineZoom = (viewMode: ViewMode) => {
           lastPointerRef,
           nextScale: getNextScale(timeScaleRef.current, direction, FINE_ZOOM_STEPS),
           pendingZoomAnchorRef,
-          setTimeScale,
+          setTimeScale: setWheelScale,
           timeScaleRef,
           viewMode,
         });

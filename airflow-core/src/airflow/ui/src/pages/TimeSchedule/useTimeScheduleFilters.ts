@@ -17,31 +17,24 @@
  * under the License.
  */
 import { useSearchParams } from "react-router-dom";
-import { useDebounce } from "use-debounce";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { useConfig } from "src/queries/useConfig";
 import { useFiltersHandler, type FilterableSearchParamsKeys } from "src/utils";
 
-import type { AggregationMode, DagRunLimit, TimeScale, ViewMode } from "./types";
+import { DAG_RUN_LIMITS } from "./types";
 
-type UseTimeScheduleFiltersProps = {
-  readonly aggregationMode: AggregationMode;
-  readonly dagRunLimit: DagRunLimit;
-  readonly selectedTimezone: string;
-  readonly timeScale: TimeScale;
-  readonly viewMode: ViewMode;
-};
+export const useTimeScheduleFilters = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedLimit = Number(searchParams.get(SearchParamsKeys.LIMIT));
+  const dagRunLimit = DAG_RUN_LIMITS.find((limit) => limit === requestedLimit) ?? DAG_RUN_LIMITS[0];
+  const aggregation = searchParams.get("aggregation");
+  const setOption = (key: string, value: number | string) => {
+    const params = new URLSearchParams(searchParams);
 
-export const useTimeScheduleFilters = ({
-  aggregationMode,
-  dagRunLimit,
-  selectedTimezone,
-  timeScale,
-  viewMode,
-}: UseTimeScheduleFiltersProps) => {
-  const [searchParams] = useSearchParams({ [SearchParamsKeys.SHOW_SCHEDULED_ONLY]: "true" });
-  const [streamTimeScale] = useDebounce(timeScale, 200);
+    params.set(key, String(value));
+    setSearchParams(params, { replace: true });
+  };
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
   const searchParamKeys: Array<FilterableSearchParamsKeys> = [
     SearchParamsKeys.DAG_ID_PATTERN,
@@ -54,63 +47,51 @@ export const useTimeScheduleFilters = ({
     SearchParamsKeys.TAGS,
     SearchParamsKeys.TIMETABLE_TYPE,
     SearchParamsKeys.PAUSED,
-    SearchParamsKeys.SHOW_SCHEDULED_ONLY,
   ];
 
   if (multiTeamEnabled) {
     searchParamKeys.push(SearchParamsKeys.TEAMS);
   }
   const { filterConfigs, handleFiltersChange, initialValues } = useFiltersHandler(searchParamKeys);
-  const buildStreamQuery = () => {
-    const query = new URLSearchParams();
-    const forwardedKeys = [
-      SearchParamsKeys.DAG_ID_PATTERN,
-      SearchParamsKeys.STATE,
-      SearchParamsKeys.RUN_TYPE,
-      SearchParamsKeys.RUN_AFTER_GTE,
-      SearchParamsKeys.RUN_AFTER_LTE,
-      SearchParamsKeys.START_DATE_GTE,
-      SearchParamsKeys.START_DATE_LTE,
-      SearchParamsKeys.DURATION_GTE,
-      SearchParamsKeys.DURATION_LTE,
-      SearchParamsKeys.TAGS,
-      SearchParamsKeys.TAGS_MATCH_MODE,
-      SearchParamsKeys.TIMETABLE_TYPE,
-      SearchParamsKeys.PAUSED,
-      ...(multiTeamEnabled ? [SearchParamsKeys.TEAMS] : []),
-    ];
 
-    forwardedKeys.forEach((key) =>
-      searchParams.getAll(key).forEach((value) => {
-        if (value !== "") {
-          query.append(key, value);
-        }
-      }),
-    );
-    query.set("aggregation_mode", aggregationMode);
-    query.set("limit", String(dagRunLimit));
-    query.set(
-      "show_scheduled_only",
-      String(searchParams.get(SearchParamsKeys.SHOW_SCHEDULED_ONLY) === "true"),
-    );
-    query.set("time_scale", String(streamTimeScale));
-    query.set("timezone", selectedTimezone);
-    query.set("view_mode", viewMode);
+  const query = new URLSearchParams();
+  const forwardedKeys = [
+    SearchParamsKeys.DAG_ID_PATTERN,
+    SearchParamsKeys.STATE,
+    SearchParamsKeys.RUN_TYPE,
+    SearchParamsKeys.RUN_AFTER_GTE,
+    SearchParamsKeys.RUN_AFTER_LTE,
+    SearchParamsKeys.START_DATE_GTE,
+    SearchParamsKeys.START_DATE_LTE,
+    SearchParamsKeys.DURATION_GTE,
+    SearchParamsKeys.DURATION_LTE,
+    SearchParamsKeys.TAGS,
+    SearchParamsKeys.TAGS_MATCH_MODE,
+    SearchParamsKeys.TIMETABLE_TYPE,
+    SearchParamsKeys.PAUSED,
+    ...(multiTeamEnabled ? [SearchParamsKeys.TEAMS] : []),
+  ];
 
-    return query.toString();
-  };
-  const streamQuery = buildStreamQuery();
+  for (const key of forwardedKeys) {
+    for (const value of searchParams.getAll(key)) {
+      if (value !== "") {
+        query.append(key, value);
+      }
+    }
+  }
+  query.set(SearchParamsKeys.LIMIT, String(dagRunLimit));
 
   return {
+    aggregationMode: aggregation === "min" || aggregation === "max" ? aggregation : "mean",
     controls: {
       filterConfigs,
-      initialValues: {
-        ...initialValues,
-        [SearchParamsKeys.SHOW_SCHEDULED_ONLY]:
-          searchParams.get(SearchParamsKeys.SHOW_SCHEDULED_ONLY) === "true" ? "true" : undefined,
-      },
+      initialValues,
       onFiltersChange: handleFiltersChange,
     },
-    streamQuery,
-  };
+    dagRunLimit,
+    setOption,
+    streamQuery: query.toString(),
+    timeScale: Number(searchParams.get("time_scale")),
+    viewMode: searchParams.get("view") === "week" ? "week" : "day",
+  } as const;
 };

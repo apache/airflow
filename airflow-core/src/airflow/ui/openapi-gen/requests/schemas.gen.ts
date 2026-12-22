@@ -15816,22 +15816,29 @@ export const $ThemeColors = {
 
 export const $TimeScheduleBatch = {
     properties: {
-        dag_run_count: {
-            type: 'integer',
-            title: 'Dag Run Count'
+        type: {
+            type: 'string',
+            enum: ['batch', 'complete', 'error'],
+            title: 'Type'
         },
         items: {
             items: {
                 '$ref': '#/components/schemas/TimeScheduleItem'
             },
             type: 'array',
-            title: 'Items'
+            title: 'Items',
+            default: []
+        },
+        is_truncated: {
+            type: 'boolean',
+            title: 'Is Truncated',
+            default: false
         }
     },
     type: 'object',
-    required: ['dag_run_count', 'items'],
+    required: ['type'],
     title: 'TimeScheduleBatch',
-    description: 'A progressively streamed batch of Time Schedule bars.'
+    description: 'The final line distinguishes a complete response from a disconnected stream.'
 } as const;
 
 export const $TimeScheduleItem = {
@@ -15860,81 +15867,23 @@ export const $TimeScheduleItem = {
             ],
             title: 'End Date'
         },
-        is_time_scheduled: {
-            type: 'boolean',
-            title: 'Is Time Scheduled'
-        },
         dag_display_name: {
             type: 'string',
             title: 'Dag Display Name'
         },
-        run_count: {
-            type: 'integer',
-            title: 'Run Count'
-        },
-        run_after_min: {
-            type: 'string',
-            format: 'date-time',
-            title: 'Run After Min'
-        },
-        run_after_max: {
-            type: 'string',
-            format: 'date-time',
-            title: 'Run After Max'
-        },
         start_date: {
-            anyOf: [
-                {
-                    type: 'string',
-                    format: 'date-time'
-                },
-                {
-                    type: 'null'
-                }
-            ],
+            type: 'string',
+            format: 'date-time',
             title: 'Start Date'
         },
         state: {
             '$ref': '#/components/schemas/DagRunState'
-        },
-        start_time_gte: {
-            anyOf: [
-                {
-                    type: 'string'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Start Time Gte'
-        },
-        start_time_lt: {
-            anyOf: [
-                {
-                    type: 'string'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Start Time Lt'
-        },
-        start_weekday: {
-            anyOf: [
-                {
-                    type: 'integer'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Start Weekday'
         }
     },
     type: 'object',
-    required: ['dag_id', 'dag_run_id', 'duration_ms', 'end_date', 'is_time_scheduled', 'dag_display_name', 'run_count', 'run_after_min', 'run_after_max', 'start_date', 'state'],
+    required: ['dag_id', 'dag_run_id', 'duration_ms', 'end_date', 'dag_display_name', 'start_date', 'state'],
     title: 'TimeScheduleItem',
-    description: 'An aggregated bar in the Time Schedule UI.'
+    description: 'One run before grouping by local time.'
 } as const;
 
 export const $TokenType = {

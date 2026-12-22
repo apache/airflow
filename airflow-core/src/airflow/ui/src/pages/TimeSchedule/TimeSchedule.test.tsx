@@ -20,54 +20,22 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as Queries from "openapi/queries";
+import type { TimeScheduleItem as StreamItem, TimeScheduleBatch } from "openapi/requests/types.gen";
 
-import {
-  TIMEZONE_KEY,
-  TIME_SCHEDULE_AGGREGATION_MODE_KEY,
-  TIME_SCHEDULE_DAG_RUN_LIMIT_KEY,
-  TIME_SCHEDULE_VIEW_MODE_KEY,
-} from "src/constants/localStorage";
+import { TIMEZONE_KEY } from "src/constants/localStorage";
 import { AppWrapper } from "src/utils/AppWrapper";
+import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
 import common from "../../../public/i18n/locales/en/common.json";
 import dag from "../../../public/i18n/locales/en/dag.json";
-
-type StreamItem = {
-  readonly dag_display_name: string;
-  readonly dag_id: string;
-  readonly dag_run_id: string;
-  readonly duration_ms: number;
-  readonly end_date: string | null;
-  readonly is_time_scheduled: boolean;
-  readonly run_after_max: string;
-  readonly run_after_min: string;
-  readonly run_count: number;
-  readonly start_date: string | null;
-  readonly start_time_gte?: string;
-  readonly start_time_lt?: string;
-  readonly start_weekday?: number;
-  readonly state: "failed" | "success";
-};
-
-type StreamBatch = {
-  readonly dag_run_count: number;
-  readonly items: Array<StreamItem>;
-};
 
 const { configResponse, fetchTimeSchedule } = vi.hoisted(() => ({
   configResponse: { current: { multi_team: false } },
   fetchTimeSchedule: vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(),
 }));
-
-const TIME_SCHEDULE_STORAGE_KEYS = [
-  TIMEZONE_KEY,
-  TIME_SCHEDULE_VIEW_MODE_KEY,
-  TIME_SCHEDULE_AGGREGATION_MODE_KEY,
-  TIME_SCHEDULE_DAG_RUN_LIMIT_KEY,
-];
 
 const createStreamItem = (overrides: Partial<StreamItem> = {}): StreamItem => ({
   dag_display_name: "example_dag",
@@ -75,19 +43,14 @@ const createStreamItem = (overrides: Partial<StreamItem> = {}): StreamItem => ({
   dag_run_id: "run-1",
   duration_ms: 60_000,
   end_date: "2024-01-01T00:01:00Z",
-  is_time_scheduled: true,
-  run_after_max: "2024-01-01T00:00:00Z",
-  run_after_min: "2024-01-01T00:00:00Z",
-  run_count: 1,
   start_date: "2024-01-01T00:00:00Z",
   state: "success",
   ...overrides,
 });
 
-const defaultBatches: Array<StreamBatch> = [
-  { dag_run_count: 1, items: [createStreamItem()] },
+const defaultBatches: Array<TimeScheduleBatch> = [
+  { items: [createStreamItem()], type: "batch" },
   {
-    dag_run_count: 1,
     items: [
       createStreamItem({
         dag_display_name: "another_dag",
@@ -99,14 +62,18 @@ const defaultBatches: Array<StreamBatch> = [
         state: "failed",
       }),
     ],
+    type: "batch",
   },
 ];
 
-const createStreamResponse = (batches: Array<StreamBatch> = defaultBatches) =>
-  new Response(`${batches.map((batch) => JSON.stringify(batch)).join("\n")}\n`, {
-    headers: { "Content-Type": "application/x-ndjson" },
-    status: 200,
-  });
+const createStreamResponse = (batches: Array<TimeScheduleBatch> = defaultBatches, truncated = false) =>
+  new Response(
+    `${batches.map((batch) => JSON.stringify(batch)).join("\n")}\n${JSON.stringify({ is_truncated: truncated, type: "complete" })}\n`,
+    {
+      headers: { "Content-Type": "application/x-ndjson" },
+      status: 200,
+    },
+  );
 
 const render = (initialEntry = "/time-schedule") =>
   baseRender(<AppWrapper initialEntries={[initialEntry]} />);
@@ -136,6 +103,7 @@ if (!i18n.isInitialized) {
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof Queries>()),
   useConfigServiceGetConfigs: () => ({ data: configResponse.current }),
+  useDagRunServiceGetDagRuns: () => ({ data: { total_entries: 0 } }),
   useTeamsServiceListTeams: () => ({ data: { teams: [] } }),
 }));
 
@@ -167,12 +135,14 @@ vi.mock("src/queries/useDagTimetableTypesInfinite", () => ({
 }));
 
 describe("TimeSchedule page", () => {
+  beforeAll(() => preloadAppRoutes(["/time-schedule"]));
+
   beforeEach(() => {
     // happy-dom has no layout; provide a viewport for the real row virtualizer.
-    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(480);
-    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(480);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
     configResponse.current.multi_team = false;
-    TIME_SCHEDULE_STORAGE_KEYS.forEach((key) => globalThis.localStorage.removeItem(key));
+    globalThis.localStorage.removeItem(TIMEZONE_KEY);
     globalThis.localStorage.setItem(TIMEZONE_KEY, JSON.stringify("UTC"));
     fetchTimeSchedule.mockReset();
     fetchTimeSchedule.mockResolvedValue(createStreamResponse());
@@ -180,7 +150,7 @@ describe("TimeSchedule page", () => {
   });
 
   afterEach(() => {
-    TIME_SCHEDULE_STORAGE_KEYS.forEach((key) => globalThis.localStorage.removeItem(key));
+    globalThis.localStorage.removeItem(TIMEZONE_KEY);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -204,12 +174,12 @@ describe("TimeSchedule page", () => {
     fetchTimeSchedule.mockResolvedValue(
       createStreamResponse([
         {
-          dag_run_count: 200,
           items: Array.from({ length: 200 }, (_, index) => {
             const dagId = `dag_${String(index).padStart(3, "0")}`;
 
             return createStreamItem({ dag_display_name: dagId, dag_id: dagId, dag_run_id: dagId });
           }),
+          type: "batch",
         },
       ]),
     );
@@ -231,7 +201,6 @@ describe("TimeSchedule page", () => {
     fetchTimeSchedule.mockResolvedValue(
       createStreamResponse([
         {
-          dag_run_count: 3,
           items: [
             createStreamItem(),
             createStreamItem({
@@ -242,6 +211,7 @@ describe("TimeSchedule page", () => {
             }),
             createStreamItem({ dag_display_name: "next_dag", dag_id: "next_dag", dag_run_id: "next-run" }),
           ],
+          type: "batch",
         },
       ]),
     );
@@ -266,12 +236,11 @@ describe("TimeSchedule page", () => {
     const request = getLatestRequest();
 
     expect(request.pathname).toBe("/ui/time-schedule");
-    expect(request.searchParams.get("aggregation_mode")).toBe("mean");
+    expect(request.searchParams.has("aggregation_mode")).toBe(false);
     expect(request.searchParams.get("limit")).toBe("200");
-    expect(request.searchParams.get("show_scheduled_only")).toBe("true");
-    expect(request.searchParams.get("time_scale")).toBe("60");
-    expect(request.searchParams.get("timezone")).toBe("UTC");
-    expect(request.searchParams.get("view_mode")).toBe("day");
+    expect(request.searchParams.has("time_scale")).toBe(false);
+    expect(request.searchParams.has("timezone")).toBe(false);
+    expect(request.searchParams.has("view_mode")).toBe(false);
   });
 
   it("forwards Dag run and Dag metadata filters to the server", async () => {
@@ -293,7 +262,7 @@ describe("TimeSchedule page", () => {
     expect(request.searchParams.get("paused")).toBe("true");
   });
 
-  it("requests only Week data when the view changes", async () => {
+  it("switches to Week without fetching again", async () => {
     render();
     await waitFor(() => expect(screen.getByText("2 Dag Runs")).toBeInTheDocument());
 
@@ -301,18 +270,22 @@ describe("TimeSchedule page", () => {
 
     fireEvent.click(weekTab);
 
-    await waitFor(() => expect(getLatestRequest().searchParams.get("view_mode")).toBe("week"));
+    expect(fetchTimeSchedule).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("time-schedule-week-grid")).toBeInTheDocument();
     expect(screen.queryByTestId("time-schedule-day-grid")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(await screen.findByText("30m")).toBeInTheDocument();
+    expect(screen.getByTestId("time-schedule-week-grid")).toBeInTheDocument();
+    expect(fetchTimeSchedule).toHaveBeenCalledTimes(1);
   });
 
-  it("requests the selected aggregation without calculating the unused view", async () => {
+  it("changes aggregation without fetching again", async () => {
     render();
     await waitFor(() => expect(fetchTimeSchedule).toHaveBeenCalled());
 
     await selectOption("time-schedule-aggregation", "Full time range");
 
-    await waitFor(() => expect(getLatestRequest().searchParams.get("aggregation_mode")).toBe("max"));
+    expect(fetchTimeSchedule).toHaveBeenCalledTimes(1);
   });
 
   it("limits Dag runs to bounded choices and never offers All Dag runs", async () => {
@@ -329,63 +302,48 @@ describe("TimeSchedule page", () => {
     await waitFor(() => expect(getLatestRequest().searchParams.get("limit")).toBe("600"));
   });
 
-  it("moves Scheduled Dags only filtering to the server request", async () => {
-    render();
-    await waitFor(() => expect(fetchTimeSchedule).toHaveBeenCalled());
-
-    fireEvent.click(screen.getByRole("button", { name: "Remove Scheduled Dags only filter" }));
-
-    await waitFor(() => expect(getLatestRequest().searchParams.get("show_scheduled_only")).toBe("false"));
-  });
-
-  it("links aggregated items to the runs table filtered by state, run period, and local start bucket", async () => {
+  it("groups runs across batches, shows truncation and links only to group members", async () => {
     fetchTimeSchedule.mockResolvedValue(
-      createStreamResponse([
-        {
-          dag_run_count: 2,
-          items: [
-            createStreamItem({
-              end_date: "2024-01-01T00:23:00Z",
-              run_after_max: "2024-01-02T00:00:00Z",
-              run_count: 2,
-              start_date: "2024-01-01T00:22:00Z",
-              start_time_gte: "00:00",
-              start_time_lt: "01:00",
-              start_weekday: 1,
-            }),
-          ],
-        },
-      ]),
+      createStreamResponse(
+        [
+          { items: [createStreamItem()], type: "batch" },
+          {
+            items: [
+              createStreamItem({
+                dag_run_id: "run-2",
+                end_date: "2024-01-02T00:23:00Z",
+                start_date: "2024-01-02T00:22:00Z",
+              }),
+            ],
+            type: "batch",
+          },
+        ],
+        true,
+      ),
     );
-
     render();
+    fireEvent.click(await screen.findByRole("button", { name: "example_dag: Success, 2 Dag Runs" }));
+    const dialog = within(await screen.findByRole("dialog"));
 
-    expect(await screen.findByRole("link", { name: "example_dag: Success, 2 Dag Runs" })).toHaveAttribute(
+    expect(dialog.getByRole("link", { name: "run-1" })).toHaveAttribute(
       "href",
-      "/dags/example_dag/runs?run_after_gte=2024-01-01T00%3A00%3A00Z&run_after_lte=2024-01-02T00%3A00%3A00Z&state=success&start_time_gte=00%3A00%3A00.000Z&start_time_lt=01%3A00%3A00.000Z&start_weekday=1",
+      "/dags/example_dag/runs/run-1",
     );
+    expect(dialog.getByRole("link", { name: "run-2" })).toHaveAttribute(
+      "href",
+      "/dags/example_dag/runs/run-2",
+    );
+    expect(screen.getByText(/Some runs are hidden by the total limit/u)).toBeInTheDocument();
   });
 
-  it("keeps existing zoom behavior while requesting the matching server bucket size", async () => {
+  it("zooms without a new stream", async () => {
     render();
     await waitFor(() => expect(fetchTimeSchedule).toHaveBeenCalled());
-
-    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-
-    await waitFor(() => expect(getLatestRequest().searchParams.get("time_scale")).toBe("30"));
-    expect(screen.getByText("30m")).toBeInTheDocument();
-  });
-
-  it("keeps rendered bars visible while zoom aggregation is debounced", async () => {
-    render();
-    expect(await screen.findByRole("link", { name: "example_dag: Success, 1 Dag Run" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
 
     expect(fetchTimeSchedule).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("link", { name: "example_dag: Success, 1 Dag Run" })).toBeInTheDocument();
-
-    await waitFor(() => expect(fetchTimeSchedule).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("30m")).toBeInTheDocument();
   });
 
   it("uses modifier-arrow shortcuts only inside the timeline", async () => {
@@ -401,11 +359,11 @@ describe("TimeSchedule page", () => {
       key: "ArrowUp",
     });
 
-    await waitFor(() => expect(getLatestRequest().searchParams.get("time_scale")).toBe("50"));
+    expect(fetchTimeSchedule).toHaveBeenCalledTimes(1);
     expect(screen.getByText("50m")).toBeInTheDocument();
   });
 
-  it("requests only the final server aggregation while zooming repeatedly", async () => {
+  it("reuses the same stream while zooming repeatedly", async () => {
     render();
     await waitFor(() => expect(fetchTimeSchedule).toHaveBeenCalledTimes(1));
 
@@ -416,24 +374,19 @@ describe("TimeSchedule page", () => {
     fireEvent.click(zoomIn);
 
     expect(fetchTimeSchedule).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(fetchTimeSchedule).toHaveBeenCalledTimes(2));
-    expect(getLatestRequest().searchParams.get("time_scale")).toBe("10");
+    expect(await screen.findByText("10m")).toBeInTheDocument();
   });
 
-  it("restores bounded view settings after remounting", async () => {
-    globalThis.localStorage.setItem(TIME_SCHEDULE_VIEW_MODE_KEY, JSON.stringify("week"));
-    globalThis.localStorage.setItem(TIME_SCHEDULE_AGGREGATION_MODE_KEY, JSON.stringify("min"));
-    globalThis.localStorage.setItem(TIME_SCHEDULE_DAG_RUN_LIMIT_KEY, JSON.stringify(1000));
-
-    render("/time-schedule?show_scheduled_only=false");
-
-    await waitFor(() => expect(fetchTimeSchedule).toHaveBeenCalled());
+  it("restores bounded view settings from a shared URL", async () => {
+    render("/time-schedule?view=week&aggregation=min&limit=1000&time_scale=15");
+    expect(await screen.findByTestId("time-schedule-week-grid")).toBeInTheDocument();
+    expect(screen.getByText("15m")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("time-schedule-aggregation")).getByText("Shortest run"),
+    ).toBeInTheDocument();
     const request = getLatestRequest();
 
-    expect(request.searchParams.get("view_mode")).toBe("week");
-    expect(request.searchParams.get("aggregation_mode")).toBe("min");
     expect(request.searchParams.get("limit")).toBe("1000");
-    expect(request.searchParams.get("show_scheduled_only")).toBe("false");
   });
 
   it("shows a stream error without keeping the chart in its loading state", async () => {

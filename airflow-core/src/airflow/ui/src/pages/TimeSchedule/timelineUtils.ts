@@ -22,7 +22,6 @@ import utc from "dayjs/plugin/utc";
 
 import type { TimeScheduleItem } from "openapi/requests/types.gen";
 
-import { SearchParamsKeys } from "src/constants/searchParams";
 import { renderDuration } from "src/utils/datetimeUtils";
 
 import {
@@ -32,17 +31,20 @@ import {
   DAY_LANE_HEIGHT_PX,
   DAY_ROW_PADDING_PX,
 } from "./constants";
-import type { DayRowLayout, RowSortMode, TimeMarker, TimeScale, TimelineRow, WeekItemLayout } from "./types";
+import type {
+  AggregationMode,
+  DayRowLayout,
+  RowSortMode,
+  TimelineItem,
+  TimelineRow,
+  TimeMarker,
+  TimeScale,
+  ViewMode,
+  WeekItemLayout,
+} from "./types";
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
-
-const getTimeFilterValue = (time: string, runAfter: string, selectedTimezone: string) => {
-  const date = dayjs(runAfter).tz(selectedTimezone).format("YYYY-MM-DD");
-  const dateTime = dayjs.tz(`${date}T${time}:00`, selectedTimezone);
-
-  return dateTime.utc().format("HH:mm:ss.SSS[Z]");
-};
 
 const getLocalStartTimeSortValue = (startDate: string | null, selectedTimezone: string) => {
   if (startDate === null) {
@@ -60,7 +62,7 @@ const getLocalStartTimeSortValue = (startDate: string | null, selectedTimezone: 
 };
 
 type BuildTimelineRowsParams = {
-  readonly items: Array<TimeScheduleItem>;
+  readonly items: Array<TimelineItem>;
   readonly rowSortMode: RowSortMode;
   readonly selectedTimezone: string;
 };
@@ -70,7 +72,7 @@ export const buildTimelineRows = ({
   rowSortMode,
   selectedTimezone,
 }: BuildTimelineRowsParams): Array<TimelineRow> => {
-  const rowsByDagId = new Map<string, Array<TimeScheduleItem>>();
+  const rowsByDagId = new Map<string, Array<TimelineItem>>();
 
   items.forEach((item) => {
     const rowItems = rowsByDagId.get(item.dag_id);
@@ -85,7 +87,6 @@ export const buildTimelineRows = ({
   return Array.from(rowsByDagId, ([dagId, rowItems]) => ({
     dag_display_name: rowItems[0]?.dag_display_name ?? dagId,
     dag_id: dagId,
-    is_time_scheduled: rowItems.some((item) => item.is_time_scheduled),
     items: rowItems.sort(
       (left, right) =>
         getLocalStartTimeSortValue(left.start_date, selectedTimezone) -
@@ -97,9 +98,6 @@ export const buildTimelineRows = ({
     }
     if (rowSortMode === "dagIdDescending") {
       return right.dag_id.localeCompare(left.dag_id);
-    }
-    if (left.is_time_scheduled !== right.is_time_scheduled) {
-      return Number(right.is_time_scheduled) - Number(left.is_time_scheduled);
     }
     const difference =
       getLocalStartTimeSortValue(left.items[0]?.start_date ?? null, selectedTimezone) -
@@ -144,8 +142,7 @@ export const buildDayRowLayouts = ({
 }: BuildDayRowLayoutsParams): Array<DayRowLayout> =>
   rows.map((row) => {
     const laneEnds: Array<number> = [];
-    const items = row.items
-      .filter((item) => item.start_date !== null)
+    const items = [...row.items]
       .sort(
         (left, right) =>
           getLocalStartTimeSortValue(left.start_date, selectedTimezone) -
@@ -176,7 +173,7 @@ export const buildDayRowLayouts = ({
 
 type BuildWeekItemLayoutsParams = {
   readonly contentHeight: number;
-  readonly items: Array<TimeScheduleItem>;
+  readonly items: Array<TimelineItem>;
   readonly selectedTimezone: string;
 };
 
@@ -186,7 +183,6 @@ export const buildWeekItemLayouts = ({
   selectedTimezone,
 }: BuildWeekItemLayoutsParams): Array<WeekItemLayout> => {
   const positionedItems = items
-    .filter((item) => item.start_date !== null)
     .map((item) => {
       const start = dayjs(item.start_date).tz(selectedTimezone);
       const height = Math.min(
@@ -261,34 +257,69 @@ export const buildHourMarkers = () =>
     position: (index * 60 * 100) / DAY_MINUTES,
   }));
 
-export const getTimelineItemDestination = (item: TimeScheduleItem, selectedTimezone: string) => {
-  const runsPath = `/dags/${encodeURIComponent(item.dag_id)}/runs`;
+type AggregationOptions = {
+  readonly aggregationMode: AggregationMode;
+  readonly selectedTimezone: string;
+  readonly timeScale: TimeScale;
+  readonly viewMode: ViewMode;
+};
 
-  if (item.run_count === 1) {
-    return `${runsPath}/${encodeURIComponent(item.dag_run_id)}`;
+const calculateAverage = (values: Array<number>) =>
+  values.reduce((sum, value) => sum + value, 0) / values.length;
+
+export const aggregateTimeScheduleItems = (
+  runs: ReadonlyArray<TimeScheduleItem>,
+  { aggregationMode, selectedTimezone, timeScale, viewMode }: AggregationOptions,
+): Array<TimelineItem> => {
+  const groups = new Map<string, [TimeScheduleItem, ...Array<TimeScheduleItem>]>();
+
+  for (const run of runs) {
+    const start = dayjs(run.start_date).tz(selectedTimezone);
+    const bucket = Math.floor((start.hour() * 60 + start.minute()) / timeScale);
+    const weekday = viewMode === "week" ? start.day() : "";
+    const key = `${run.dag_id}:${run.state}:${weekday}:${bucket}`;
+    const group = groups.get(key);
+
+    if (group) {
+      group.push(run);
+    } else {
+      groups.set(key, [run]);
+    }
   }
 
-  const searchParams = new URLSearchParams({
-    [SearchParamsKeys.RUN_AFTER_GTE]: item.run_after_min,
-    [SearchParamsKeys.RUN_AFTER_LTE]: item.run_after_max,
-    [SearchParamsKeys.STATE]: item.state,
+  return Array.from(groups.values(), (group) => {
+    const [first] = group;
+    const runIds = group.map((run) => run.dag_run_id);
+
+    if (group.length === 1 || aggregationMode === "min") {
+      const shortest = group.reduce((best, run) => (run.duration_ms < best.duration_ms ? run : best));
+
+      return { ...shortest, runIds };
+    }
+
+    // Align dates at local midnight, retaining elapsed time for runs crossing midnight.
+    const starts: Array<number> = [];
+    const ends: Array<number> = [];
+
+    for (const run of group) {
+      const localStart = dayjs(run.start_date).tz(selectedTimezone);
+      const dayStart = localStart.startOf("day");
+
+      starts.push(localStart.diff(dayStart));
+      ends.push(dayjs(run.end_date ?? run.start_date).diff(dayStart));
+    }
+
+    const midnight = dayjs(first.start_date).tz(selectedTimezone).startOf("day");
+    // The full span can start and end on different runs.
+    const start = aggregationMode === "max" ? Math.min(...starts) : calculateAverage(starts);
+    const end = aggregationMode === "max" ? Math.max(...ends) : calculateAverage(ends);
+
+    return {
+      ...first,
+      duration_ms: end - start,
+      end_date: midnight.add(end, "millisecond").toISOString(),
+      runIds,
+      start_date: midnight.add(start, "millisecond").toISOString(),
+    };
   });
-
-  if (item.start_time_gte !== null && item.start_time_gte !== undefined) {
-    searchParams.set(
-      SearchParamsKeys.START_TIME_GTE,
-      getTimeFilterValue(item.start_time_gte, item.run_after_min, selectedTimezone),
-    );
-  }
-  if (item.start_time_lt !== null && item.start_time_lt !== undefined) {
-    searchParams.set(
-      SearchParamsKeys.START_TIME_LT,
-      getTimeFilterValue(item.start_time_lt, item.run_after_min, selectedTimezone),
-    );
-  }
-  if (item.start_weekday !== null && item.start_weekday !== undefined && item.start_date !== null) {
-    searchParams.set(SearchParamsKeys.START_WEEKDAY, String(dayjs(item.start_date).utc().day()));
-  }
-
-  return `${runsPath}?${searchParams.toString()}`;
 };

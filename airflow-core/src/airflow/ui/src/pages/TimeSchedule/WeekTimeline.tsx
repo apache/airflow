@@ -22,8 +22,6 @@ import { Box, Text } from "@chakra-ui/react";
 import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 
-import type { TimeScheduleItem } from "openapi/requests/types.gen";
-
 import { TimelineBar } from "./TimelineBar";
 import {
   WEEK_LABEL_LINE_HEIGHT_PX,
@@ -35,7 +33,7 @@ import {
   TIME_SLOT_SIZE_PX,
 } from "./constants";
 import { buildTimeMarkers, buildWeekItemLayouts } from "./timelineUtils";
-import type { TimeMarker, TimeScale } from "./types";
+import type { TimelineItem, TimeMarker, TimeScale } from "./types";
 
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
@@ -44,10 +42,10 @@ type WeekTimelineProps = {
   readonly chartRootRef: RefObject<HTMLDivElement | null>;
   readonly chartViewportHeight: string;
   readonly hourMarkers: Array<Pick<TimeMarker, "minute" | "position">>;
-  readonly items: Array<TimeScheduleItem>;
+  readonly items: Array<TimelineItem>;
   readonly onMouseLeave: () => void;
   readonly onMouseMove: (event: ReactMouseEvent<HTMLDivElement>) => void;
-  readonly renderTooltip: (item: TimeScheduleItem) => ReactNode;
+  readonly renderTooltip: (item: TimelineItem) => ReactNode;
   readonly selectedTimezone: string;
   readonly timeScale: TimeScale;
   readonly weekHeaderRef: RefObject<HTMLDivElement | null>;
@@ -148,7 +146,7 @@ export const WeekTimeline = ({
           </Box>
           {WEEKDAYS.map((_, day) => {
             const dayItems = items.filter(
-              (item) => item.start_date !== null && dayjs(item.start_date).tz(selectedTimezone).day() === day,
+              (item) => dayjs(item.start_date).tz(selectedTimezone).day() === day,
             );
             const layouts = buildWeekItemLayouts({ contentHeight, items: dayItems, selectedTimezone });
 
@@ -180,7 +178,6 @@ export const WeekTimeline = ({
                     labelLineClamp={Math.max(1, Math.floor(height / WEEK_LABEL_LINE_HEIGHT_PX))}
                     left={`calc(${(column / columnCount) * 100}% + 2px)`}
                     renderTooltip={renderTooltip}
-                    selectedTimezone={selectedTimezone}
                     showDagLabel
                     testId={`time-schedule-week-bar-${item.dag_run_id}`}
                     top={`${top}px`}

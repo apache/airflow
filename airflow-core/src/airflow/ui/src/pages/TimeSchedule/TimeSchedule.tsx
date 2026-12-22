@@ -20,15 +20,10 @@ import { useState } from "react";
 
 import { Box, Flex, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
-import { useLocalStorage } from "usehooks-ts";
 
 import { ErrorAlert } from "src/components/ErrorAlert";
 
-import {
-  TIME_SCHEDULE_AGGREGATION_MODE_KEY,
-  TIME_SCHEDULE_DAG_RUN_LIMIT_KEY,
-  TIME_SCHEDULE_VIEW_MODE_KEY,
-} from "src/constants/localStorage";
+import { SearchParamsKeys } from "src/constants/searchParams";
 import { useTimezone } from "src/context/timezone";
 import { useTimeScheduleData } from "src/queries/useTimeScheduleData";
 import { useDocumentTitle } from "src/utils";
@@ -45,8 +40,8 @@ import {
   DAY_GRID_BOTTOM_PADDING_PX,
   DAY_HEADER_HEIGHT_PX,
 } from "./constants";
-import { buildDayRowLayouts, buildTimelineRows } from "./timelineUtils";
-import type { AggregationMode, DagRunLimit, RowSortMode, ViewMode } from "./types";
+import { aggregateTimeScheduleItems, buildDayRowLayouts, buildTimelineRows } from "./timelineUtils";
+import type { RowSortMode } from "./types";
 import { useTimeScheduleFilters } from "./useTimeScheduleFilters";
 import { useTimelineZoom } from "./useTimelineZoom";
 
@@ -55,25 +50,21 @@ const CHART_VIEWPORT_HEIGHT = "calc(100dvh - 160px)";
 export const TimeSchedule = () => {
   const { i18n, t: translate } = useTranslation();
   const { selectedTimezone } = useTimezone();
-  const [viewMode, setViewMode] = useLocalStorage<ViewMode>(TIME_SCHEDULE_VIEW_MODE_KEY, "day");
-  const [aggregationMode, setAggregationMode] = useLocalStorage<AggregationMode>(
-    TIME_SCHEDULE_AGGREGATION_MODE_KEY,
-    "mean",
-  );
-  const [dagRunLimit, setDagRunLimit] = useLocalStorage<DagRunLimit>(TIME_SCHEDULE_DAG_RUN_LIMIT_KEY, 200);
+  const { aggregationMode, controls, dagRunLimit, setOption, streamQuery, timeScale, viewMode } =
+    useTimeScheduleFilters();
   const [rowSortMode, setRowSortMode] = useState<RowSortMode>("dagIdAscending");
-  const zoom = useTimelineZoom(viewMode);
+  const zoom = useTimelineZoom(viewMode, timeScale, (value) => setOption("time_scale", value));
 
   useDocumentTitle(translate("timeSchedule.title"));
 
-  const { controls, streamQuery } = useTimeScheduleFilters({
+  const { error, isLoading, isTruncated, runs } = useTimeScheduleData(streamQuery);
+  const dagRunCount = runs.length;
+  const timelineItems = aggregateTimeScheduleItems(runs, {
     aggregationMode,
-    dagRunLimit,
     selectedTimezone,
     timeScale: zoom.timeScale,
     viewMode,
   });
-  const { dagRunCount, error, isLoading, timelineItems } = useTimeScheduleData(streamQuery);
   const dayRows =
     viewMode === "day" ? buildTimelineRows({ items: timelineItems, rowSortMode, selectedTimezone }) : [];
   const dayRowLayouts = buildDayRowLayouts({
@@ -105,7 +96,11 @@ export const TimeSchedule = () => {
 
   return (
     <VStack align="stretch" gap={4}>
-      <TimeScheduleControls {...controls} onViewModeChange={setViewMode} viewMode={viewMode} />
+      <TimeScheduleControls
+        {...controls}
+        onViewModeChange={(value) => setOption("view", value)}
+        viewMode={viewMode}
+      />
 
       <Box
         bg="bg.panel"
@@ -124,12 +119,13 @@ export const TimeSchedule = () => {
           <Flex align="center" gap={4} justify="space-between" wrap="wrap">
             <Text color="fg.muted" fontSize="sm">
               {isLoading ? null : `${dagRunCount} ${translate("dagRun", { count: dagRunCount })}`}
+              {isTruncated ? ` · ${translate("timeSchedule.truncated")}` : null}
             </Text>
             <TimeScheduleViewControls
               aggregationMode={aggregationMode}
               dagRunLimit={dagRunLimit}
-              onAggregationModeChange={setAggregationMode}
-              onDagRunLimitChange={setDagRunLimit}
+              onAggregationModeChange={(value) => setOption("aggregation", value)}
+              onDagRunLimitChange={(value) => setOption(SearchParamsKeys.LIMIT, value)}
               onZoomIn={zoom.zoomIn}
               onZoomOut={zoom.zoomOut}
               timeScale={zoom.timeScale}

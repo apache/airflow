@@ -3265,23 +3265,13 @@ paths:
       tags:
       - Time Schedule
       summary: Get Time Schedule Stream
-      description: Stream filtered and aggregated Time Schedule data in Dag batches.
+      description: Stream matching runs in rounds, starting with the latest run from
+        each Dag.
       operationId: get_time_schedule_stream
       security:
       - OAuth2PasswordBearer: []
       - HTTPBearer: []
       parameters:
-      - name: aggregation_mode
-        in: query
-        required: false
-        schema:
-          enum:
-          - max
-          - mean
-          - min
-          type: string
-          default: mean
-          title: Aggregation Mode
       - name: limit
         in: query
         required: false
@@ -3291,49 +3281,6 @@ paths:
           minimum: 1
           default: 200
           title: Limit
-      - name: show_scheduled_only
-        in: query
-        required: false
-        schema:
-          type: boolean
-          default: true
-          title: Show Scheduled Only
-      - name: time_scale
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 60
-          minimum: 1
-          enum:
-          - 1
-          - 5
-          - 10
-          - 15
-          - 20
-          - 30
-          - 40
-          - 50
-          - 60
-          default: 60
-          title: Time Scale
-      - name: timezone
-        in: query
-        required: false
-        schema:
-          type: string
-          default: UTC
-          title: Timezone
-      - name: view_mode
-        in: query
-        required: false
-        schema:
-          enum:
-          - day
-          - week
-          type: string
-          default: day
-          title: View Mode
       - name: tags
         in: query
         required: false
@@ -3513,7 +3460,7 @@ paths:
           title: Timetable Type
       responses:
         '200':
-          description: NDJSON stream of aggregated Time Schedule batches
+          description: NDJSON stream of Time Schedule runs
           content:
             application/x-ndjson:
               schema:
@@ -7261,20 +7208,29 @@ components:
         one must be provided.
     TimeScheduleBatch:
       properties:
-        dag_run_count:
-          type: integer
-          title: Dag Run Count
+        type:
+          type: string
+          enum:
+          - batch
+          - complete
+          - error
+          title: Type
         items:
           items:
             $ref: '#/components/schemas/TimeScheduleItem'
           type: array
           title: Items
+          default: []
+        is_truncated:
+          type: boolean
+          title: Is Truncated
+          default: false
       type: object
       required:
-      - dag_run_count
-      - items
+      - type
       title: TimeScheduleBatch
-      description: A progressively streamed batch of Time Schedule bars.
+      description: The final line distinguishes a complete response from a disconnected
+        stream.
     TimeScheduleItem:
       properties:
         dag_id:
@@ -7292,61 +7248,26 @@ components:
             format: date-time
           - type: 'null'
           title: End Date
-        is_time_scheduled:
-          type: boolean
-          title: Is Time Scheduled
         dag_display_name:
           type: string
           title: Dag Display Name
-        run_count:
-          type: integer
-          title: Run Count
-        run_after_min:
-          type: string
-          format: date-time
-          title: Run After Min
-        run_after_max:
-          type: string
-          format: date-time
-          title: Run After Max
         start_date:
-          anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+          type: string
+          format: date-time
           title: Start Date
         state:
           $ref: '#/components/schemas/DagRunState'
-        start_time_gte:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Start Time Gte
-        start_time_lt:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Start Time Lt
-        start_weekday:
-          anyOf:
-          - type: integer
-          - type: 'null'
-          title: Start Weekday
       type: object
       required:
       - dag_id
       - dag_run_id
       - duration_ms
       - end_date
-      - is_time_scheduled
       - dag_display_name
-      - run_count
-      - run_after_min
-      - run_after_max
       - start_date
       - state
       title: TimeScheduleItem
-      description: An aggregated bar in the Time Schedule UI.
+      description: One run before grouping by local time.
     TokenType:
       type: string
       enum:

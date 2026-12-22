@@ -25,8 +25,6 @@ import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { FiArrowDown, FiArrowUp } from "react-icons/fi";
 
-import type { TimeScheduleItem } from "openapi/requests/types.gen";
-
 import { RouterLink } from "src/system-components";
 
 import { TimelineBar } from "./TimelineBar";
@@ -38,7 +36,7 @@ import {
   DAY_LANE_HEIGHT_PX,
 } from "./constants";
 import { getPosition, getTimelineBarLeft, getVisualDurationWidth } from "./timelineUtils";
-import type { DayRowLayout, RowSortMode, TimeMarker } from "./types";
+import type { TimelineItem, DayRowLayout, RowSortMode, TimeMarker } from "./types";
 
 type DayTimelineProps = {
   readonly chartBodyRef: RefObject<HTMLDivElement | null>;
@@ -52,7 +50,7 @@ type DayTimelineProps = {
   readonly onCycleSort: () => void;
   readonly onMouseLeave: () => void;
   readonly onMouseMove: (event: ReactMouseEvent<HTMLDivElement>) => void;
-  readonly renderTooltip: (item: TimeScheduleItem) => ReactNode;
+  readonly renderTooltip: (item: TimelineItem) => ReactNode;
   readonly rowSortMode: RowSortMode;
   readonly scrollRegionRef: RefObject<HTMLDivElement | null>;
   readonly selectedTimezone: string;
@@ -249,12 +247,11 @@ export const DayTimeline = ({
                 ))}
                 {virtualRows.flatMap(({ index, start: top }) =>
                   (layouts[index]?.items ?? []).map(({ item, lane }) => {
-                    const start =
-                      item.start_date === null ? null : dayjs(item.start_date).tz(selectedTimezone);
+                    const start = dayjs(item.start_date).tz(selectedTimezone);
                     const end = item.end_date === null ? start : dayjs(item.end_date).tz(selectedTimezone);
-                    const dayStart = start?.startOf("day");
-                    const startPosition = start && dayStart ? getPosition(start, dayStart) : 0;
-                    const endPosition = end && dayStart ? getPosition(end, dayStart) : startPosition;
+                    const dayStart = start.startOf("day");
+                    const startPosition = getPosition(start, dayStart);
+                    const endPosition = getPosition(end, dayStart);
                     const barWidth = getVisualDurationWidth(item.duration_ms, i18n.language);
 
                     return (
@@ -270,7 +267,6 @@ export const DayTimeline = ({
                           item={item}
                           left={getTimelineBarLeft(Math.min(startPosition, endPosition), barWidth)}
                           renderTooltip={renderTooltip}
-                          selectedTimezone={selectedTimezone}
                           testId={`time-schedule-run-bar-${item.dag_run_id}`}
                           width={barWidth}
                         />

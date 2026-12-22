@@ -40,7 +40,6 @@ vi.mock("openapi/queries", () => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { dir: () => "ltr", language: "en" },
-    i18n: { language: "en" },
     // The collapse toggle's accessible name is asserted below. The two keys that carry it render
     // here as wording no English literal in the component could produce, so a pass means the name
     // came out of a key rather than out of the literal these tests used to expect.

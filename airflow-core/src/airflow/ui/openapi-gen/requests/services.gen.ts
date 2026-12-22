@@ -1313,9 +1313,6 @@ export class DagRunService {
      * @param data.endDateGt
      * @param data.endDateLte
      * @param data.endDateLt
-     * @param data.startTimeGte
-     * @param data.startTimeLt
-     * @param data.startWeekday Match any selected weekday. Sunday=0, Saturday=6.
      * @param data.durationGte
      * @param data.durationGt
      * @param data.durationLte
@@ -1374,9 +1371,6 @@ export class DagRunService {
                 end_date_gt: data.endDateGt,
                 end_date_lte: data.endDateLte,
                 end_date_lt: data.endDateLt,
-                start_time_gte: data.startTimeGte,
-                start_time_lt: data.startTimeLt,
-                start_weekday: data.startWeekday,
                 duration_gte: data.durationGte,
                 duration_gt: data.durationGt,
                 duration_lte: data.durationLte,
@@ -6387,14 +6381,9 @@ export class TeamsService {
 export class TimeScheduleService {
     /**
      * Get Time Schedule Stream
-     * Stream filtered and aggregated Time Schedule data in Dag batches.
+     * Stream matching runs in rounds, starting with the latest run from each Dag.
      * @param data The data for the request.
-     * @param data.aggregationMode
      * @param data.limit
-     * @param data.showScheduledOnly
-     * @param data.timeScale
-     * @param data.timezone
-     * @param data.viewMode
      * @param data.tags
      * @param data.tagsMatchMode
      * @param data.teams
@@ -6415,7 +6404,7 @@ export class TimeScheduleService {
      * @param data.durationLte
      * @param data.durationLt
      * @param data.timetableType
-     * @returns string NDJSON stream of aggregated Time Schedule batches
+     * @returns string NDJSON stream of Time Schedule runs
      * @throws ApiError
      */
     public static getTimeScheduleStream(data: GetTimeScheduleStreamData = {}): CancelablePromise<GetTimeScheduleStreamResponse> {
@@ -6423,12 +6412,7 @@ export class TimeScheduleService {
             method: 'GET',
             url: '/ui/time-schedule',
             query: {
-                aggregation_mode: data.aggregationMode,
                 limit: data.limit,
-                show_scheduled_only: data.showScheduledOnly,
-                time_scale: data.timeScale,
-                timezone: data.timezone,
-                view_mode: data.viewMode,
                 tags: data.tags,
                 tags_match_mode: data.tagsMatchMode,
                 teams: data.teams,

@@ -23,9 +23,8 @@ import dayjs from "dayjs";
 import utc from "dayjs/plugin/utc";
 import { describe, expect, it, vi } from "vitest";
 
-import type { TimeScheduleItem } from "openapi/requests/types.gen";
-
 import { TimelineTooltip } from "./TimelineTooltip";
+import type { TimelineItem } from "./types";
 
 dayjs.extend(utc);
 
@@ -44,16 +43,13 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ ...Object.fromEntries([["t", translate]]), i18n: { language: "en" } }),
 }));
 
-const item: TimeScheduleItem = {
+const item: TimelineItem = {
   dag_display_name: "example_dag",
   dag_id: "example_dag",
   dag_run_id: "run-1",
   duration_ms: 60_000,
   end_date: "2024-01-01T00:01:00Z",
-  is_time_scheduled: true,
-  run_after_max: "2024-01-01T00:00:00Z",
-  run_after_min: "2024-01-01T00:00:00Z",
-  run_count: 1,
+  runIds: ["run-1"],
   start_date: "2024-01-01T00:00:00Z",
   state: "success",
 };

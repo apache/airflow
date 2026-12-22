@@ -24,16 +24,28 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useTimeScheduleData } from "./useTimeScheduleData";
 
-vi.mock("src/utils", () => ({ useAutoRefresh: () => 100 }));
+const useAutoRefresh = vi.hoisted(() => vi.fn<() => number | false>(() => 100));
+
+vi.mock("src/utils", () => ({ useAutoRefresh }));
 const createResponse = (count: number) =>
   new Response(
     `${JSON.stringify({
-      dag_run_count: count,
-      items: [{ dag_id: "example", dag_run_id: "run-1", run_count: count }],
-    })}\n`,
+      items: Array.from({ length: count }, (_, index) => ({ dag_run_id: String(index) })),
+      type: "batch",
+    })}\n{"type":"complete"}\n`,
   );
 
+const renderTimeSchedule = () => {
+  const queryClient = new QueryClient();
+  const wrapper = ({ children }: PropsWithChildren) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+
+  return { queryClient, ...renderHook(() => useTimeScheduleData("limit=200"), { wrapper }) };
+};
+
 afterEach(() => {
+  useAutoRefresh.mockReset();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -41,7 +53,7 @@ afterEach(() => {
 describe("useTimeScheduleData", () => {
   it("reads split UTF-8 batches and a final line without a newline", async () => {
     const bytes = new TextEncoder().encode(
-      `${JSON.stringify({ dag_run_count: 1, items: [{ dag_id: "한글" }] })}\n\n${JSON.stringify({ dag_run_count: 2, items: [{ dag_id: "last" }] })}`,
+      `${JSON.stringify({ items: [{ dag_id: "한글" }], type: "batch" })}\n\n${JSON.stringify({ items: [{ dag_id: "last" }], type: "batch" })}\n{"type":"complete"}`,
     );
     const split = bytes.indexOf(0xed) + 1;
     const response = new Response(
@@ -55,14 +67,10 @@ describe("useTimeScheduleData", () => {
     );
 
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
-    const queryClient = new QueryClient();
-    const wrapper = ({ children }: PropsWithChildren) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    );
-    const { result, unmount } = renderHook(() => useTimeScheduleData("time_scale=60"), { wrapper });
+    const { queryClient, result, unmount } = renderTimeSchedule();
 
-    await waitFor(() => expect(result.current.dagRunCount).toBe(3));
-    expect(result.current.timelineItems.map((item) => item.dag_id)).toEqual(["한글", "last"]);
+    await waitFor(() => expect(result.current.runs.length).toBe(2));
+    expect(result.current.runs.map((item) => item.dag_id)).toEqual(["한글", "last"]);
     await waitFor(() => expect(response.body?.locked).toBe(false));
     unmount();
     queryClient.clear();
@@ -73,11 +81,7 @@ describe("useTimeScheduleData", () => {
     const response = new Response(new ReadableStream({ cancel }));
 
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
-    const queryClient = new QueryClient();
-    const wrapper = ({ children }: PropsWithChildren) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    );
-    const { unmount } = renderHook(() => useTimeScheduleData("time_scale=60"), { wrapper });
+    const { queryClient, unmount } = renderTimeSchedule();
 
     await waitFor(() => expect(response.body?.locked).toBe(true));
     unmount();
@@ -86,43 +90,68 @@ describe("useTimeScheduleData", () => {
     queryClient.clear();
   });
 
-  it("reports invalid JSON and releases the reader", async () => {
-    const response = new Response("invalid\n");
+  it.each([
+    ["invalid\n", SyntaxError],
+    ['{"type":"error"}', Error],
+    ['{"type":"batch","items":[{}]}', Error],
+  ] as const)("reports a failed stream %s and releases the reader", async (body, exception) => {
+    const response = new Response(body);
 
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
-    const queryClient = new QueryClient();
-    const wrapper = ({ children }: PropsWithChildren) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    );
-    const { result, unmount } = renderHook(() => useTimeScheduleData("time_scale=60"), { wrapper });
+    const { queryClient, result, unmount } = renderTimeSchedule();
 
-    await waitFor(() => expect(result.current.error).toBeInstanceOf(SyntaxError));
+    await waitFor(() => expect(result.current.error).toBeInstanceOf(exception));
     expect(response.body?.locked).toBe(false);
-    expect(result.current.timelineItems).toEqual([]);
+    expect(result.current.runs).toEqual([]);
+    unmount();
+    queryClient.clear();
+  });
+
+  it("refreshes once when the last pending run finishes", async () => {
+    const fetchStream = vi
+      .fn()
+      .mockResolvedValueOnce(createResponse(1))
+      .mockResolvedValueOnce(createResponse(2));
+
+    vi.stubGlobal("fetch", fetchStream);
+    const { queryClient, rerender, result, unmount } = renderTimeSchedule();
+
+    await waitFor(() => expect(result.current.runs).toHaveLength(1));
+    expect(useAutoRefresh).toHaveBeenCalledWith({ checkPendingRuns: true });
+    useAutoRefresh.mockReturnValue(false);
+    rerender();
+    await waitFor(() => expect(result.current.runs).toHaveLength(2));
+    expect(fetchStream).toHaveBeenCalledTimes(2);
     unmount();
     queryClient.clear();
   });
 
   it("replaces the streamed snapshot on auto-refresh instead of appending duplicate bars", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { readable, writable } = new TransformStream<Uint8Array>();
+    const writer = writable.getWriter();
+    const encoder = new TextEncoder();
     const fetchStream = vi
       .fn()
       .mockResolvedValueOnce(createResponse(1))
-      .mockImplementation(() => Promise.resolve(createResponse(2)));
+      .mockResolvedValueOnce(new Response(readable));
 
     vi.stubGlobal("fetch", fetchStream);
-    const queryClient = new QueryClient();
-    const wrapper = ({ children }: PropsWithChildren) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    );
-    const { result, unmount } = renderHook(() => useTimeScheduleData("time_scale=60"), { wrapper });
+    const { queryClient, result, unmount } = renderTimeSchedule();
 
-    await waitFor(() => expect(result.current.dagRunCount).toBe(1));
+    await waitFor(() => expect(result.current.runs.length).toBe(1));
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fetchStream).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await writer.write(encoder.encode('{"type":"batch","items":[{},{}]}\n'));
     });
-    await waitFor(() => expect(result.current.dagRunCount).toBe(2));
-    expect(result.current.timelineItems).toHaveLength(1);
+    expect(result.current.runs).toHaveLength(1);
+    await act(async () => {
+      await writer.write(encoder.encode('{"type":"complete"}\n'));
+    });
+    await waitFor(() => expect(result.current.runs.length).toBe(2));
+
     expect(fetchStream.mock.calls.length).toBeGreaterThan(1);
     unmount();
     queryClient.clear();

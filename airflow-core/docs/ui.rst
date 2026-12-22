@@ -845,8 +845,9 @@ Available interactions:
 - Hover over a bar to see its Dag ID, state, timing, and aggregated Dag run count. The tooltip separates the Dag ID
   from the run details and remains readable in light and dark themes.
 - Select a bar representing one Dag run to open that run.
-- Select an aggregated bar to open the Dag's **Runs** tab with **State**, **Run After**, and **Start Time** filters.
-  The **Week** view also applies **Start Weekday**. Matching runs outside the selected limit can also appear.
+- Select an aggregated bar to see the runs it contains, then select a run to open its details.
+
+The URL preserves filters, limit, view, aggregation, and zoom.
 
 Zoom controls
 '''''''''''''
@@ -856,18 +857,16 @@ keys while holding Ctrl on Windows and Linux, or Command on macOS.
 
 The Day view zooms the horizontal time axis. The Week view zooms the vertical time axis.
 
-The browser remembers the view, aggregation, and Dag run limit. Filters, including **Scheduled Dags only**, are stored
-in the page URL. The zoom level is not saved.
-
 Dag run limit
 '''''''''''''
 
-- **Limit 200** streams the 200 most recent matching Dag runs by default.
+The timeline selects recent matching runs across Dags in rounds. It prioritizes the most recent **Run After** in each
+round. A notice appears when the limit hides matching runs. If fewer runs match, all are shown.
+
+- **Limit 200** shows up to 200 matching Dag runs by default.
 - **Limit 600**, **Limit 1000**, **Limit 2000**, and **Limit 5000** increase the bounded number of runs
   selected before aggregation.
 - The count above the timeline shows how many matching runs were rendered.
-- **Scheduled Dags only** is enabled by default and shows Dags with periodic timetables. Clear it to include other
-  Dags that have matching Dag runs.
 
 Duration aggregation
 ''''''''''''''''''''

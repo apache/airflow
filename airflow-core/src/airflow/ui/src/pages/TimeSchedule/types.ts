@@ -18,6 +18,8 @@
  */
 import type { TimeScheduleItem } from "openapi/requests/types.gen";
 
+export type TimelineItem = { readonly runIds: Array<string> } & TimeScheduleItem;
+
 export type AggregationMode = "max" | "mean" | "min";
 export const DAG_RUN_LIMITS = [200, 600, 1000, 2000, 5000] as const;
 export type DagRunLimit = (typeof DAG_RUN_LIMITS)[number];
@@ -29,13 +31,12 @@ export type ViewMode = "day" | "week";
 export type TimelineRow = {
   readonly dag_display_name: string;
   readonly dag_id: string;
-  readonly is_time_scheduled: boolean;
-  readonly items: Array<TimeScheduleItem>;
+  readonly items: Array<TimelineItem>;
 };
 
 export type DayRowLayout = {
   readonly height: number;
-  readonly items: Array<{ readonly item: TimeScheduleItem; readonly lane: number }>;
+  readonly items: Array<{ readonly item: TimelineItem; readonly lane: number }>;
   readonly row: TimelineRow;
 };
 
@@ -43,7 +44,7 @@ export type WeekItemLayout = {
   readonly column: number;
   readonly columnCount: number;
   readonly height: number;
-  readonly item: TimeScheduleItem;
+  readonly item: TimelineItem;
   readonly top: number;
 };
 

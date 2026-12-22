@@ -3987,31 +3987,27 @@ export type ThemeColors = {
 };
 
 /**
- * A progressively streamed batch of Time Schedule bars.
+ * The final line distinguishes a complete response from a disconnected stream.
  */
 export type TimeScheduleBatch = {
-    dag_run_count: number;
-    items: Array<TimeScheduleItem>;
+    type: 'batch' | 'complete' | 'error';
+    items?: Array<TimeScheduleItem>;
+    is_truncated?: boolean;
 };
 
+export type type2 = 'batch' | 'complete' | 'error';
+
 /**
- * An aggregated bar in the Time Schedule UI.
+ * One run before grouping by local time.
  */
 export type TimeScheduleItem = {
     dag_id: string;
     dag_run_id: string;
     duration_ms: number;
     end_date: string | null;
-    is_time_scheduled: boolean;
     dag_display_name: string;
-    run_count: number;
-    run_after_min: string;
-    run_after_max: string;
-    start_date: string | null;
+    start_date: string;
     state: DagRunState;
-    start_time_gte?: string | null;
-    start_time_lt?: string | null;
-    start_weekday?: number | null;
 };
 
 /**
@@ -4594,12 +4590,6 @@ export type GetDagRunsData = {
     startDateGte?: string | null;
     startDateLt?: string | null;
     startDateLte?: string | null;
-    startTimeGte?: string | null;
-    startTimeLt?: string | null;
-    /**
-     * Match any selected weekday. Sunday=0, Saturday=6.
-     */
-    startWeekday?: Array<(number)> | null;
     state?: Array<(string)>;
     tags?: Array<(string)>;
     tagsMatchMode?: 'any' | 'all' | null;
@@ -6449,7 +6439,6 @@ export type ListTeamsData = {
 export type ListTeamsResponse = TeamCollectionResponse;
 
 export type GetTimeScheduleStreamData = {
-    aggregationMode?: 'max' | 'mean' | 'min';
     /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
      */
@@ -6465,7 +6454,6 @@ export type GetTimeScheduleStreamData = {
     runAfterLt?: string | null;
     runAfterLte?: string | null;
     runType?: Array<(string)>;
-    showScheduledOnly?: boolean;
     startDateGt?: string | null;
     startDateGte?: string | null;
     startDateLt?: string | null;
@@ -6474,10 +6462,7 @@ export type GetTimeScheduleStreamData = {
     tags?: Array<(string)>;
     tagsMatchMode?: 'any' | 'all' | null;
     teams?: Array<(string)>;
-    timeScale?: 1 | 5 | 10 | 15 | 20 | 30 | 40 | 50 | 60;
     timetableType?: Array<(string)>;
-    timezone?: string;
-    viewMode?: 'day' | 'week';
 };
 
 export type GetTimeScheduleStreamResponse = string;
@@ -11118,7 +11103,7 @@ export type $OpenApiTs = {
             req: GetTimeScheduleStreamData;
             res: {
                 /**
-                 * NDJSON stream of aggregated Time Schedule batches
+                 * NDJSON stream of Time Schedule runs
                  */
                 200: string;
                 /**

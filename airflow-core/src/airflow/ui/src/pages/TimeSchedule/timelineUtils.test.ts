@@ -18,13 +18,17 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { buildDayRowLayouts, getTimelineBarMinimumWidth, getVisualDurationWidth } from "./timelineUtils";
+import {
+  aggregateTimeScheduleItems,
+  buildDayRowLayouts,
+  getTimelineBarMinimumWidth,
+  getVisualDurationWidth,
+} from "./timelineUtils";
 import type { TimelineRow } from "./types";
 
-const row: TimelineRow = {
+const row = {
   dag_display_name: "example_dag",
   dag_id: "example_dag",
-  is_time_scheduled: true,
   items: [
     {
       dag_display_name: "example_dag",
@@ -32,10 +36,7 @@ const row: TimelineRow = {
       dag_run_id: "run-1",
       duration_ms: 60_000,
       end_date: "2024-01-01T00:01:00Z",
-      is_time_scheduled: true,
-      run_after_max: "2024-01-01T00:00:00Z",
-      run_after_min: "2024-01-01T00:00:00Z",
-      run_count: 1,
+      runIds: ["run-1"],
       start_date: "2024-01-01T00:00:00Z",
       state: "success",
     },
@@ -45,15 +46,12 @@ const row: TimelineRow = {
       dag_run_id: "run-2",
       duration_ms: 60_000,
       end_date: "2024-01-01T00:02:00Z",
-      is_time_scheduled: true,
-      run_after_max: "2024-01-01T00:00:00Z",
-      run_after_min: "2024-01-01T00:00:00Z",
-      run_count: 1,
+      runIds: ["run-2"],
       start_date: "2024-01-01T00:01:00Z",
       state: "success",
     },
-  ],
-};
+  ] as const,
+} satisfies TimelineRow;
 
 describe("Time Schedule timeline layout", () => {
   it("keeps consecutive minute-long bars in the same lane when their time ranges do not overlap", () => {
@@ -100,5 +98,44 @@ describe("Time Schedule timeline layout", () => {
     });
 
     expect(layout?.items.map(({ lane }) => lane)).toEqual([0, 1]);
+  });
+});
+
+describe("Time Schedule aggregation", () => {
+  const runs = [
+    {
+      ...row.items[0],
+      duration_ms: 600_000,
+      end_date: "2024-01-02T00:05:00Z",
+      start_date: "2024-01-01T23:55:00Z",
+    },
+    {
+      ...row.items[1],
+      duration_ms: 120_000,
+      end_date: "2024-01-02T23:47:00Z",
+      start_date: "2024-01-02T23:45:00Z",
+    },
+  ] as const;
+  const options = {
+    aggregationMode: "mean",
+    selectedTimezone: "UTC",
+    timeScale: 60,
+    viewMode: "day",
+  } as const;
+
+  it.each([
+    ["mean", "2024-01-01T23:50:00.000Z", 360_000],
+    ["max", "2024-01-01T23:45:00.000Z", 1_200_000],
+    ["min", "2024-01-02T23:45:00Z", 120_000],
+  ] as const)("aggregates %s across midnight", (aggregationMode, startDate, duration) => {
+    expect(aggregateTimeScheduleItems(runs, { ...options, aggregationMode })).toMatchObject([
+      { duration_ms: duration, runIds: ["run-1", "run-2"], start_date: startDate },
+    ]);
+  });
+
+  it("splits by local weekday, zoom and state", () => {
+    expect(aggregateTimeScheduleItems(runs, { ...options, viewMode: "week" })).toHaveLength(2);
+    expect(aggregateTimeScheduleItems(runs, { ...options, timeScale: 10 })).toHaveLength(2);
+    expect(aggregateTimeScheduleItems([...runs, { ...runs[0], state: "failed" }], options)).toHaveLength(2);
   });
 });

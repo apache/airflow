@@ -253,7 +253,7 @@ export const UseDagRunServiceGetDagRunKeyFn = ({ dagId, dagRunId }: {
 export type DagRunServiceGetDagRunsDefaultResponse = Awaited<ReturnType<typeof DagRunService.getDagRuns>>;
 export type DagRunServiceGetDagRunsQueryResult<TData = DagRunServiceGetDagRunsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useDagRunServiceGetDagRunsKey = "DagRunServiceGetDagRuns";
-export const UseDagRunServiceGetDagRunsKeyFn = ({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, startTimeGte, startTimeLt, startWeekday, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }: {
+export const UseDagRunServiceGetDagRunsKeyFn = ({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }: {
   bundleVersion?: string | null | undefined;
   confContains?: string | undefined;
   consumingAssetPattern?: string | null | undefined;
@@ -292,9 +292,6 @@ export const UseDagRunServiceGetDagRunsKeyFn = ({ bundleVersion, confContains, c
   startDateGte?: string | null | undefined;
   startDateLt?: string | null | undefined;
   startDateLte?: string | null | undefined;
-  startTimeGte?: string | null | undefined;
-  startTimeLt?: string | null | undefined;
-  startWeekday?: number[] | null | undefined;
   state?: string[] | undefined;
   tags?: string[] | undefined;
   tagsMatchMode?: "any" | "all" | null | undefined;
@@ -305,7 +302,7 @@ export const UseDagRunServiceGetDagRunsKeyFn = ({ bundleVersion, confContains, c
   updatedAtGte?: string | null | undefined;
   updatedAtLt?: string | null | undefined;
   updatedAtLte?: string | null | undefined;
-}, queryKey?: Array<unknown>) => [useDagRunServiceGetDagRunsKey, ...(queryKey ?? [{ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, startTimeGte, startTimeLt, startWeekday, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }])];
+}, queryKey?: Array<unknown>) => [useDagRunServiceGetDagRunsKey, ...(queryKey ?? [{ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }])];
 export type DagRunServiceGetUpstreamAssetEventsDefaultResponse = Awaited<ReturnType<typeof DagRunService.getUpstreamAssetEvents>>;
 export type DagRunServiceGetUpstreamAssetEventsQueryResult<TData = DagRunServiceGetUpstreamAssetEventsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useDagRunServiceGetUpstreamAssetEventsKey = "DagRunServiceGetUpstreamAssetEvents";
@@ -1416,34 +1413,29 @@ export const UseTeamsServiceListTeamsKeyFn = ({ limit, offset, orderBy }: {
 export type TimeScheduleServiceGetTimeScheduleStreamDefaultResponse = Awaited<ReturnType<typeof TimeScheduleService.getTimeScheduleStream>>;
 export type TimeScheduleServiceGetTimeScheduleStreamQueryResult<TData = TimeScheduleServiceGetTimeScheduleStreamDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useTimeScheduleServiceGetTimeScheduleStreamKey = "TimeScheduleServiceGetTimeScheduleStream";
-export const UseTimeScheduleServiceGetTimeScheduleStreamKeyFn = ({ aggregationMode, dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, showScheduledOnly, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timeScale, timetableType, timezone, viewMode }: {
-  aggregationMode?: "max" | "mean" | "min";
-  dagIdPattern?: string;
-  durationGt?: number;
-  durationGte?: number;
-  durationLt?: number;
-  durationLte?: number;
-  limit?: number;
-  paused?: boolean;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runType?: string[];
-  showScheduledOnly?: boolean;
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
-  state?: string[];
-  tags?: string[];
-  tagsMatchMode?: "any" | "all";
-  teams?: string[];
-  timeScale?: 1 | 5 | 10 | 15 | 20 | 30 | 40 | 50 | 60;
-  timetableType?: string[];
-  timezone?: string;
-  viewMode?: "day" | "week";
-} = {}, queryKey?: Array<unknown>) => [useTimeScheduleServiceGetTimeScheduleStreamKey, ...(queryKey ?? [{ aggregationMode, dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, showScheduledOnly, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timeScale, timetableType, timezone, viewMode }])];
+export const UseTimeScheduleServiceGetTimeScheduleStreamKeyFn = ({ dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timetableType }: {
+  dagIdPattern?: string | null | undefined;
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  limit?: number | undefined;
+  paused?: boolean | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runType?: string[] | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+  state?: string[] | undefined;
+  tags?: string[] | undefined;
+  tagsMatchMode?: "any" | "all" | null | undefined;
+  teams?: string[] | undefined;
+  timetableType?: string[] | undefined;
+} = {}, queryKey?: Array<unknown>) => [useTimeScheduleServiceGetTimeScheduleStreamKey, ...(queryKey ?? [{ dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timetableType }])];
 export type AssetServiceCreateAssetEventMutationResult = Awaited<ReturnType<typeof AssetService.createAssetEvent>>;
 export type AssetServiceMaterializeAssetMutationResult = Awaited<ReturnType<typeof AssetService.materializeAsset>>;
 export type BackfillServiceCreateBackfillMutationResult = Awaited<ReturnType<typeof BackfillService.createBackfill>>;

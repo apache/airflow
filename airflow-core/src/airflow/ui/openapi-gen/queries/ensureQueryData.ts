@@ -513,9 +513,6 @@ export const ensureUseDagRunServiceGetDagRunData = (queryClient: QueryClient, { 
 * @param data.endDateGt
 * @param data.endDateLte
 * @param data.endDateLt
-* @param data.startTimeGte
-* @param data.startTimeLt
-* @param data.startWeekday Match any selected weekday. Sunday=0, Saturday=6.
 * @param data.durationGte
 * @param data.durationGt
 * @param data.durationLte
@@ -545,7 +542,7 @@ export const ensureUseDagRunServiceGetDagRunData = (queryClient: QueryClient, { 
 * @returns DAGRunCollectionResponse Successful Response
 * @throws ApiError
 */
-export const ensureUseDagRunServiceGetDagRunsData = (queryClient: QueryClient, { bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, startTimeGte, startTimeLt, startWeekday, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }: {
+export const ensureUseDagRunServiceGetDagRunsData = (queryClient: QueryClient, { bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }: {
   bundleVersion?: string | null | undefined;
   confContains?: string | undefined;
   consumingAssetPattern?: string | null | undefined;
@@ -584,9 +581,6 @@ export const ensureUseDagRunServiceGetDagRunsData = (queryClient: QueryClient, {
   startDateGte?: string | null | undefined;
   startDateLt?: string | null | undefined;
   startDateLte?: string | null | undefined;
-  startTimeGte?: string | null | undefined;
-  startTimeLt?: string | null | undefined;
-  startWeekday?: number[] | null | undefined;
   state?: string[] | undefined;
   tags?: string[] | undefined;
   tagsMatchMode?: "any" | "all" | null | undefined;
@@ -597,7 +591,7 @@ export const ensureUseDagRunServiceGetDagRunsData = (queryClient: QueryClient, {
   updatedAtGte?: string | null | undefined;
   updatedAtLt?: string | null | undefined;
   updatedAtLte?: string | null | undefined;
-}) => queryClient.ensureQueryData({ queryKey: Common.UseDagRunServiceGetDagRunsKeyFn({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, startTimeGte, startTimeLt, startWeekday, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }), queryFn: () => DagRunService.getDagRuns({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, startTimeGte, startTimeLt, startWeekday, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }) });
+}) => queryClient.ensureQueryData({ queryKey: Common.UseDagRunServiceGetDagRunsKeyFn({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }), queryFn: () => DagRunService.getDagRuns({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }) });
 /**
 * Get Upstream Asset Events
 * If dag run is asset-triggered, return the asset events that triggered it.
@@ -2839,14 +2833,9 @@ export const ensureUseTeamsServiceListTeamsData = (queryClient: QueryClient, { l
 } = {}) => queryClient.ensureQueryData({ queryKey: Common.UseTeamsServiceListTeamsKeyFn({ limit, offset, orderBy }), queryFn: () => TeamsService.listTeams({ limit, offset, orderBy }) });
 /**
 * Get Time Schedule Stream
-* Stream filtered and aggregated Time Schedule data in Dag batches.
+* Stream matching runs in rounds, starting with the latest run from each Dag.
 * @param data The data for the request.
-* @param data.aggregationMode
 * @param data.limit
-* @param data.showScheduledOnly
-* @param data.timeScale
-* @param data.timezone
-* @param data.viewMode
 * @param data.tags
 * @param data.tagsMatchMode
 * @param data.teams
@@ -2867,34 +2856,29 @@ export const ensureUseTeamsServiceListTeamsData = (queryClient: QueryClient, { l
 * @param data.durationLte
 * @param data.durationLt
 * @param data.timetableType
-* @returns string NDJSON stream of aggregated Time Schedule batches
+* @returns string NDJSON stream of Time Schedule runs
 * @throws ApiError
 */
-export const ensureUseTimeScheduleServiceGetTimeScheduleStreamData = (queryClient: QueryClient, { aggregationMode, dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, showScheduledOnly, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timeScale, timetableType, timezone, viewMode }: {
-  aggregationMode?: "max" | "mean" | "min";
-  dagIdPattern?: string;
-  durationGt?: number;
-  durationGte?: number;
-  durationLt?: number;
-  durationLte?: number;
-  limit?: number;
-  paused?: boolean;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runType?: string[];
-  showScheduledOnly?: boolean;
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
-  state?: string[];
-  tags?: string[];
-  tagsMatchMode?: "any" | "all";
-  teams?: string[];
-  timeScale?: 1 | 5 | 10 | 15 | 20 | 30 | 40 | 50 | 60;
-  timetableType?: string[];
-  timezone?: string;
-  viewMode?: "day" | "week";
-} = {}) => queryClient.ensureQueryData({ queryKey: Common.UseTimeScheduleServiceGetTimeScheduleStreamKeyFn({ aggregationMode, dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, showScheduledOnly, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timeScale, timetableType, timezone, viewMode }), queryFn: () => TimeScheduleService.getTimeScheduleStream({ aggregationMode, dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, showScheduledOnly, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timeScale, timetableType, timezone, viewMode }) });
+export const ensureUseTimeScheduleServiceGetTimeScheduleStreamData = (queryClient: QueryClient, { dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timetableType }: {
+  dagIdPattern?: string | null | undefined;
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  limit?: number | undefined;
+  paused?: boolean | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runType?: string[] | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+  state?: string[] | undefined;
+  tags?: string[] | undefined;
+  tagsMatchMode?: "any" | "all" | null | undefined;
+  teams?: string[] | undefined;
+  timetableType?: string[] | undefined;
+} = {}) => queryClient.ensureQueryData({ queryKey: Common.UseTimeScheduleServiceGetTimeScheduleStreamKeyFn({ dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timetableType }), queryFn: () => TimeScheduleService.getTimeScheduleStream({ dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timetableType }) });

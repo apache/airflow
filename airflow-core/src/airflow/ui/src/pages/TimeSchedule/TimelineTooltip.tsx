@@ -19,15 +19,15 @@
 import { HStack, Separator, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { TimeScheduleItem } from "openapi/requests/types.gen";
-
 import { StateIcon } from "src/components/StateIcon";
 
 import { useDurationFormat } from "src/utils";
 import { formatDate } from "src/utils/datetimeUtils";
 
+import type { TimelineItem } from "./types";
+
 type TimelineTooltipProps = {
-  readonly item: TimeScheduleItem;
+  readonly item: TimelineItem;
   readonly selectedTimezone: string;
 };
 
@@ -61,7 +61,7 @@ export const TimelineTooltip = ({ item, selectedTimezone }: TimelineTooltipProps
         {startTime} – {formatTime(item.end_date, selectedTimezone)}
       </Text>
       <Text fontSize="xs">
-        {item.run_count} {translate("dagRun", { count: item.run_count })}
+        {item.runIds.length} {translate("dagRun", { count: item.runIds.length })}
       </Text>
       {item.duration_ms > 0 ? <Text fontSize="xs">{renderDuration(item.duration_ms / 1000)}</Text> : null}
     </VStack>
