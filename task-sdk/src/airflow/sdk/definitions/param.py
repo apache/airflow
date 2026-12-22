@@ -399,6 +399,8 @@ def process_params(
         params.update(dag.params)
     if task.params:
         params.update(task.params)
+    # Run configuration must not change Param objects owned by the task or Dag.
+    params = copy.deepcopy(params)
 
     if dagrun_conf:
         # Mask dagrun_conf's password-format values unconditionally, regardless of
