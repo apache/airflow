@@ -75,6 +75,10 @@ class AssetEventConsumerNotEligible(ValueError):
     """The selected Dag cannot consume this asset event."""
 
 
+class AssetEventConsumerStale(AssetEventConsumerNotEligible):
+    """The selected Dag is stale, so it has to be parsed again before it is sent events."""
+
+
 class _PartitionTarget(NamedTuple):
     """Where a source partition key lands in one partitioned consumer Dag."""
 
@@ -504,10 +508,27 @@ class AssetManager(LoggingMixin):
         Dag. For a partitioned consumer, also return the resolved partition target so the
         partition mapper runs only once.
         """
+        from airflow.models.dag import DagModel
+
         consumer_dag = next((dag for dag in dags_to_queue if dag.dag_id == consumer_dag_id), None)
         if consumer_dag is None:
+            # Paused and draining Dags never make it into ``dags_to_queue``; name those reasons.
+            # The rest share one message so that team restrictions are not disclosed.
+            excluded_dag = session.get(DagModel, consumer_dag_id)
+            for state in ("paused", "draining"):
+                if excluded_dag is not None and getattr(excluded_dag, f"is_{state}"):
+                    raise AssetEventConsumerNotEligible(
+                        f"Dag `{consumer_dag_id}` is {state}, so it cannot receive this asset event"
+                    )
             raise AssetEventConsumerNotEligible(
                 f"Dag `{consumer_dag_id}` is not an eligible consumer of this asset event"
+            )
+        # A stale Dag still receives ordinary fan-out, but a scoped event is a manual repair that
+        # must not be accepted for a definition the scheduler is not currently processing.
+        if consumer_dag.is_stale:
+            raise AssetEventConsumerStale(
+                f"Dag `{consumer_dag_id}` is stale. Wait until it has been parsed again, "
+                "then send the event again."
             )
         if consumer_dag.timetable_partitioned is not True:
             if partition_key is not None:
