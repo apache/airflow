@@ -74,7 +74,7 @@ SQL_WAREHOUSES_ENDPOINT = "2.0/sql/warehouses"
 # ``2.2/jobs/runs/get`` returns at most 100 entries of these nested arrays per page and hands back a
 # ``next_page_token`` for the rest, while repeating every other field on each page. The order of the
 # entries is not the order they were declared in, so a truncated response drops an arbitrary subset.
-PAGINATED_RUN_FIELDS = ("tasks", "job_clusters")
+PAGINATED_RUN_FIELDS = ("tasks", "job_clusters", "job_parameters", "repair_history")
 
 
 def _merge_run_page(run: dict[str, Any], page: dict[str, Any]) -> None:
@@ -776,6 +776,10 @@ class DatabricksHook(BaseDatabricksHook):
         json = {"run_id": run_id, "include_history": "true"}
         response = self._do_api_call(GET_RUN_ENDPOINT, json)
         repair_history = response["repair_history"]
+        # The newest repair is last, so it is on the last page of a long history.
+        while page_token := response.get("next_page_token"):
+            response = self._do_api_call(GET_RUN_ENDPOINT, {**json, "page_token": page_token})
+            repair_history.extend(response.get("repair_history", []))
         if len(repair_history) == 1:
             return None
         return repair_history[-1]["id"]
