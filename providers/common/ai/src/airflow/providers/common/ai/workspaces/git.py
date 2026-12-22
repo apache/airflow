@@ -26,7 +26,6 @@ import re
 import shutil
 import stat
 import tempfile
-import threading
 import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -188,8 +187,6 @@ class GitWorkspaceBackend:
         self._init_runtime_state()
 
     def _init_runtime_state(self) -> None:
-        self._lock = threading.Lock()
-        self._base_dir: str | None = None
         self._root: str | None = None
         self._repo: Repo | None = None
         self._hook: Any = None
@@ -561,29 +558,27 @@ class GitWorkspaceBackend:
             return self._run_git(*args, env=env, timeout=_NETWORK_TIMEOUT)
 
     def _ensure_checkout_sync(self) -> str:
-        with self._lock:
-            if self._root is not None:
-                return self._root
-            base_dir = tempfile.mkdtemp(prefix="airflow-agent-memory-")
-            self._finalizer = weakref.finalize(self, shutil.rmtree, base_dir, ignore_errors=True)
-            self._base_dir = base_dir
-            try:
-                self._root = self._create_checkout(base_dir)
-            except BaseException as exc:
-                self._discard_checkout()
-                if isinstance(exc, _GitFailure):
-                    failure = f"Could not clone {self._repo_url}: {exc}"
-                elif isinstance(exc, Exception) and type(exc) is not ValueError:
-                    # Its text may come from a provider or a library and may hold anything, so the
-                    # model gets the type only. A plain ValueError is how our own and the git provider's
-                    # misconfiguration is reported; a subclass (a validation error, an invalid url) may
-                    # carry the data that was rejected.
-                    log.debug("Cloning %s failed", self._repo_url, exc_info=exc)
-                    failure = f"Could not clone {self._repo_url}: {type(exc).__name__}"
-                else:
-                    raise
+        if self._root is not None:
+            return self._root
+        base_dir = tempfile.mkdtemp(prefix="airflow-agent-memory-")
+        self._finalizer = weakref.finalize(self, shutil.rmtree, base_dir, ignore_errors=True)
+        try:
+            self._root = self._create_checkout(base_dir)
+        except BaseException as exc:
+            self._discard_checkout()
+            if isinstance(exc, _GitFailure):
+                failure = f"Could not clone {self._repo_url}: {exc}"
+            elif isinstance(exc, Exception) and type(exc) is not ValueError:
+                # Its text may come from a provider or a library and may hold anything, so the
+                # model gets the type only. A plain ValueError is how our own and the git provider's
+                # misconfiguration is reported; a subclass (a validation error, an invalid url) may
+                # carry the data that was rejected.
+                log.debug("Cloning %s failed", self._repo_url, exc_info=exc)
+                failure = f"Could not clone {self._repo_url}: {type(exc).__name__}"
             else:
-                return self._root
+                raise
+        else:
+            return self._root
         # Raised here, not in the handler above, so it carries no chained exception.
         raise WorkspaceError(failure)
 
@@ -662,7 +657,7 @@ class GitWorkspaceBackend:
         if self._finalizer is not None:
             self._finalizer()
         self._finalizer = None
-        self._base_dir = self._root = self._repo = self._tip = None
+        self._root = self._repo = self._tip = None
         self._receipt_paths = set()
 
     def _rollback(self, relative: str | None = None) -> None:
@@ -678,8 +673,7 @@ class GitWorkspaceBackend:
             if relative is not None:
                 self._remove_if_untracked(relative)
         except _GitFailure:
-            with self._lock:
-                self._discard_checkout()
+            self._discard_checkout()
 
     def _remove_if_untracked(self, relative: str) -> None:
         root = self._root
