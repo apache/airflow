@@ -38,14 +38,10 @@ import type { XComSequence } from "./xcom-sequence.js";
 import { getCurrentModuleSource } from "./module-source.js";
 import { isOperator, isOwnOperator, type Operator } from "./operator.js";
 import { checkParams, type Params } from "./param.js";
+import { isPlainRecord } from "./plain-record.js";
 import { getClient, type TaskFunction } from "./task.js";
 
-/** Internal: whether `value` is an object literal, not an array or a class instance. */
-export function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
+export { isPlainRecord };
 
 /**
  * A copy of `spec` that nothing can change afterwards.
@@ -68,7 +64,16 @@ function deepFreeze(value: unknown, describe: () => string, seen: WeakSet<object
   if (seen.has(value)) {
     throw new Error(`${describe()} refers back to itself, so it cannot be recorded`);
   }
+  // `seen` holds the containers above this one, so a value shared in two places is copied at each.
   seen.add(value);
+  try {
+    return freezeContainer(value, describe, seen);
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function freezeContainer(value: object, describe: () => string, seen: WeakSet<object>): unknown {
   if (Array.isArray(value)) {
     return Object.freeze(value.map((element) => deepFreeze(element, describe, seen)));
   }
@@ -140,8 +145,9 @@ export interface DagSpec extends GeneratedDagFields {
    * A Dag with a `schedule`, `"@once"` and `"@continuous"` included, cannot have a param with no
    * default (`required: true`), as in Python: the `Dag` throws. Only a Dag with no schedule can. The
    * defaults are not checked against their schemas here, as Python does for a scheduled Dag, because
-   * the SDK has no JSON Schema validator. Airflow rejects a default that does not match its schema
-   * when a run is created, so on a scheduled Dag every run would fail.
+   * the SDK has no JSON Schema validator. Airflow validates the params when it creates a run, so for
+   * a default that does not match its schema the scheduler logs "Failed creating DagRun" and creates
+   * no run, and a manual trigger that does not give a valid value is refused with a 400.
    */
   readonly params?: Params;
 }
@@ -2161,10 +2167,14 @@ function validateDagSpec(dagId: string, spec: DagSpec): void {
   // As Python's DAG does, but only for a missing default: the defaults are not checked against
   // their schemas here. A null schedule is the only one that never runs, so only it is exempt.
   const scheduled = value["schedule"] !== undefined && value["schedule"] !== null;
-  if (scheduled && Object.values(params).some((param) => "required" in param)) {
+  const required = Object.entries(params)
+    .filter(([, param]) => "required" in param)
+    .map(([name]) => `"${name}"`);
+  if (scheduled && required.length > 0) {
     throw new Error(
-      `Dag "${dagId}" is not allowed to define a Schedule, as there are required params without ` +
-        "default values",
+      `Dag "${dagId}" is not allowed to set a schedule, as ${required.join(", ")} ` +
+        `${required.length === 1 ? "is a required param" : "are required params"} without a ` +
+        `default value; give ${required.length === 1 ? "it" : "each"} a "value", or leave out the schedule`,
     );
   }
 }

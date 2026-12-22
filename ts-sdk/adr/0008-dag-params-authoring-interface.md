@@ -38,13 +38,20 @@ serialization writes `params: []` today, so a Dag definition gets no trigger for
    a param with neither or both.
 2. A task reads the resolved values from `getContext().ti.params`. `getParams<T>()` returns the same
    object typed as `T`, the way `getLoop()` returns the loop context. Both work in a stub
-   TaskHandler too.
+   TaskHandler too. The SDK does not implement this decision: a task cannot read its params, because
+   that needs the coordinator support described in `airflow-core/adr/lang-sdk/0018`. The Signature
+   and Example below show the interface decided here, not what the SDK provides today.
 3. A Dag with a schedule cannot have a param with no default, as in Python, so `new Dag` throws;
    only a Dag with no schedule can. The SDK does not check a default against its schema, since it
-   has no JSON Schema validator: Airflow rejects such a default when a run is created, so on a
-   scheduled Dag every run would fail. A param name cannot be empty, which Python allows.
+   has no JSON Schema validator: Airflow validates the params when it creates a run, so for such a
+   default the scheduler logs "Failed creating DagRun" and creates no run, and a manual trigger
+   that does not give a valid value is refused with a 400. A param name cannot be empty, which
+   Python allows.
 
 ## Signature
+
+The `TaskInstance.params` and `getParams` declarations are the decided interface; this change does
+not provide them.
 
 ```ts
 /** One Dag or task param, as Python's `Param` holds it. */
@@ -73,6 +80,9 @@ export declare function getParams<TParams extends object = Readonly<Record<strin
 ```
 
 ## Example
+
+The task below reads its params with `getParams`, the interface decided above. This change does not
+provide `getParams`, so the example does not run against the SDK as it is.
 
 ```ts
 import { Dag, getParams } from "@apache-airflow/ts-sdk";

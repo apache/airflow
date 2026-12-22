@@ -281,16 +281,17 @@ on top of the Dag's, and a task's param replaces a Dag param of the same name fo
 
 A param is a ``value`` or ``required: true``, never both and never neither, and the ``value`` and the
 ``schema`` have to be JSON. A ``schema`` cannot have a ``default``, ``description`` or ``source`` key, which
-Airflow reads as the param's own. A param name cannot be empty, which Python allows. A task cannot read its
-params.
+Airflow reads as the param's own, or a ``self`` key, which makes the Dag fail to load. A param name cannot be
+empty, which Python allows.
 
 A Dag with a ``schedule`` cannot have a param with no default, as in Python: ``new Dag`` throws. That covers
 ``"@once"``, ``"@continuous"`` and a cron expression. Only a Dag with no schedule can have a
 ``required: true`` param, because every run of a scheduled Dag is created without a ``conf``.
 
 The SDK does not check a default against its schema when the Dag is defined, because it has no JSON Schema
-validator. Airflow rejects a default that does not match its schema when it creates a run, so on a scheduled
-Dag every run would fail. Check the defaults against their schemas yourself.
+validator. Airflow validates the params when it creates a run. For a default that does not match its schema,
+the scheduler logs "Failed creating DagRun" and creates no run, and a manual trigger that does not give a
+valid value is refused with a 400. Check the defaults against their schemas yourself.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -1010,6 +1011,8 @@ Limitations
 * **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables, dynamic task
   mapping and setup and teardown tasks have no TypeScript form. Declare such a Dag in Python, and implement
   its tasks in TypeScript with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A task cannot read its params.** A Dag declared in TypeScript can declare params, but a task has no way to
+  read the resolved values. Read what the task needs from ``conf`` instead.
 * **Cluster policies do not apply to Dags declared in TypeScript.** ``dag_policy`` and ``task_policy`` do not
   run when the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in TypeScript.** ``airflow dags test``, ``tasks test`` and

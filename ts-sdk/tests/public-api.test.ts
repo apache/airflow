@@ -527,7 +527,8 @@ describe("public API", () => {
     const both: Param = { value: "us", required: true };
     // @ts-expect-error required is only ever true
     const notRequired: Param = { required: false };
-    expect([neither, both, notRequired]).toHaveLength(3);
+    // The variables exist only for the @ts-expect-error lines above; nothing reads them.
+    void [neither, both, notRequired];
   });
 
   it("uses idiomatic TypeScript names for public client types", () => {

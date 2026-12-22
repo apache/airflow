@@ -330,7 +330,7 @@ function serializeTaskParams(
   for (const [name, param] of Object.entries(taskParams ?? {})) {
     merged.set(name, serializeParam(param, "task"));
   }
-  return [...merged].map(([name, param]) => [name, param]);
+  return [...merged];
 }
 
 /**
@@ -657,7 +657,13 @@ export function serializeValue(value: unknown): SerializedValue {
 function serializeEntries(entries: Iterable<[unknown, unknown]>): Record<string, SerializedValue> {
   const encoded: Record<string, SerializedValue> = {};
   for (const [key, item] of entries) {
-    encoded[String(key)] = serializeValue(item);
+    // defineProperty, not assignment: `encoded["__proto__"] = x` sets the prototype and drops the key.
+    Object.defineProperty(encoded, String(key), {
+      value: serializeValue(item),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return encoded;
 }

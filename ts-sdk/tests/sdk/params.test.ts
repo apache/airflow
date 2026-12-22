@@ -20,6 +20,7 @@
 import { describe, expect, it } from "vitest";
 
 import { serializeDag } from "../../src/coordinator/serde.js";
+import type { JsonValue } from "../../src/sdk/client-types.js";
 import { Dag, finalizeDag, type DagSpec } from "../../src/sdk/dag.js";
 import { triggerDagRun } from "../../src/sdk/trigger-dag-run.js";
 import type { Params } from "../../src/sdk/param.js";
@@ -185,6 +186,62 @@ describe("Dag params", () => {
   });
 });
 
+describe("one object used for several params", () => {
+  it("is accepted as the schema of two Dag params and copied for each", () => {
+    const schema = { type: "string" };
+    const dag = new Dag("d", {
+      params: { a: { value: "x", schema }, b: { value: "y", schema } },
+    });
+
+    const params = serialize(dag)["params"] as [string, Json][];
+
+    expect(params.map(([, p]) => p["schema"])).toEqual([
+      { __type: "dict", __var: { type: "string" } },
+      { __type: "dict", __var: { type: "string" } },
+    ]);
+    expect(dag.spec.params?.["a"]?.schema).not.toBe(dag.spec.params?.["b"]?.schema);
+  });
+
+  it("is accepted as the value of two task params", () => {
+    const value = [1, 2];
+    const dag = new Dag("d");
+    dag.task("t", () => {}, undefined, { params: { a: { value }, b: { value } } });
+
+    expect(taskParams(serialize(dag), "t")).toEqual([
+      ["a", expect.objectContaining({ default: [1, 2] })],
+      ["b", expect.objectContaining({ default: [1, 2] })],
+    ]);
+  });
+
+  it("is accepted when it sits inside another value twice", () => {
+    const shared = { a: 1 };
+    const dag = new Dag("d", { params: { p: { value: { x: shared, y: [shared, shared] } } } });
+
+    expect(serialize(dag)["params"]).toHaveLength(1);
+  });
+
+  it("still rejects a value that contains itself", () => {
+    const value: Record<string, JsonValue> = {};
+    value["me"] = value;
+
+    expect(() => new Dag("d", { params: { p: { value } } })).toThrow("refers back to itself");
+  });
+});
+
+describe("a task's params", () => {
+  it("do not change when the author changes the object they passed", () => {
+    const params: Record<string, { value: string }> = { dryRun: { value: "yes" } };
+    const dag = new Dag("report");
+    dag.task("report", () => {}, undefined, { params });
+    params["dryRun"]!.value = "no";
+    params["extra"] = { value: "x" };
+
+    expect(taskParams(serialize(dag), "report")).toEqual([
+      ["dryRun", expect.objectContaining({ default: "yes", source: "task" })],
+    ]);
+  });
+});
+
 describe("params on every kind of task", () => {
   const param = (value: unknown, source: string) => ({
     __class: "airflow.sdk.definitions.param.Param",
@@ -236,6 +293,40 @@ describe("a falsy default", () => {
   });
 });
 
+describe("a __proto__ key inside a param", () => {
+  it("is kept in the value and the schema, at any depth", () => {
+    const parse = () => JSON.parse('{"__proto__":{"a":1},"b":2}') as Record<string, JsonValue>;
+    const dag = new Dag("report", {
+      params: {
+        filter: {
+          value: { nested: [parse()] },
+          schema: { properties: parse() },
+        },
+      },
+    });
+
+    const [, param] = (serialize(dag)["params"] as [string, Json][])[0]!;
+    const own = (record: unknown, key: string) =>
+      Object.getOwnPropertyDescriptor(record, key)?.value as unknown;
+    const written = (record: unknown) => ({
+      keys: Object.keys(record as object),
+      proto: own(record, "__proto__"),
+    });
+
+    const value = (param["default"] as Json)["__var"] as Json;
+    const encoded = ((value["nested"] as Json[])[0] as Json)["__var"];
+    expect(written(encoded)).toEqual({
+      keys: ["__proto__", "b"],
+      proto: { __type: "dict", __var: { a: 1 } },
+    });
+    const schema = ((param["schema"] as Json)["__var"] as Json)["properties"] as Json;
+    expect(written(schema["__var"])).toEqual({
+      keys: ["__proto__", "b"],
+      proto: { __type: "dict", __var: { a: 1 } },
+    });
+  });
+});
+
 describe("a param named __proto__", () => {
   it("is kept, in declaration order, like any other", () => {
     const params = {
@@ -275,8 +366,19 @@ describe("a required param on a Dag", () => {
     ["@continuous", "@continuous"],
   ])("is rejected with %s, as Python does", (_label, schedule) => {
     expect(build({ schedule })).toThrow(
-      'Dag "report" is not allowed to define a Schedule, as there are required params without default values',
+      'Dag "report" is not allowed to set a schedule, as "owner" is a required param without a default value; ' +
+        'give it a "value", or leave out the schedule',
     );
+  });
+
+  it("names every required param in the message", () => {
+    const dag = () =>
+      new Dag("report", {
+        schedule: "@daily",
+        params: { owner: { required: true }, region: { value: "us" }, team: { required: true } },
+      });
+
+    expect(dag).toThrow('as "owner", "team" are required params without a default value');
   });
 
   it("is accepted with no schedule", () => {
@@ -363,6 +465,26 @@ describe("a param that is not valid", () => {
     );
   });
 
+  it("rejects a schema key that would break the server's constructor call", () => {
+    expect(build({ region: { value: "us", schema: { self: "x" } } })).toThrow(
+      'cannot have "self": Airflow builds the param with an argument of that name',
+    );
+  });
+
+  it("rejects a value or schema that refers back to itself", () => {
+    const loop: Record<string, unknown> = { a: 1 };
+    loop["me"] = loop;
+    const list: unknown[] = [];
+    list.push({ list });
+
+    expect(build({ region: { value: loop } })).toThrow(
+      'param "region" in the spec for Dag "report" key "value" refers back to itself at me, so it cannot be recorded',
+    );
+    expect(build({ region: { value: 1, schema: { enum: list } } })).toThrow(
+      'key "schema" refers back to itself at enum[0].list',
+    );
+  });
+
   it("needs a value JSON can carry", () => {
     expect(build({ since: { value: new Date() } })).toThrow('key "value" holds a Date');
     expect(build({ n: { value: Number.NaN } })).toThrow("which JSON cannot carry");
@@ -371,6 +493,19 @@ describe("a param that is not valid", () => {
 
   it("needs a name", () => {
     expect(build({ "": { value: 1 } })).toThrow("must have a non-empty name");
+  });
+
+  it("rejects an unknown key or a bad schema on a task param", () => {
+    const task = (params: unknown) => () =>
+      new Dag("report").task("report", () => {}, undefined, { params: params as Params });
+
+    expect(task({ days: { value: 1, default: 2 } })).toThrow(
+      'param "days" in the spec for Dag "report" task "report" has an unknown key "default"',
+    );
+    expect(task({ days: { value: 1, schema: "integer" } })).toThrow(
+      'task "report" key "schema" must be a JSON Schema object',
+    );
+    expect(task({ days: { value: 1, schema: { self: 1 } } })).toThrow('cannot have "self"');
   });
 
   it("names the task when a task's params are not valid", () => {

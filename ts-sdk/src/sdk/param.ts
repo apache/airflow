@@ -21,8 +21,8 @@
 // See ts-sdk/adr/0008-dag-params-authoring-interface.md.
 
 import type { JsonValue } from "./client-types.js";
-import { isPlainRecord } from "./dag.js";
 import { toPlainJson } from "./plain-json.js";
+import { isPlainRecord } from "./plain-record.js";
 
 /**
  * One Dag or task param, as Python's `Param` holds it.
@@ -32,9 +32,10 @@ import { toPlainJson } from "./plain-json.js";
  * `schema` allows null.
  *
  * The `value` is not checked against the `schema` when the Dag is defined, because the SDK has no
- * JSON Schema validator. Airflow rejects a default that does not match its schema when a run is
- * created, so on a scheduled Dag every run would fail. A Dag with a schedule cannot have a param
- * with `required: true`; only a Dag with no schedule can.
+ * JSON Schema validator. Airflow validates the params when it creates a run, so for a default that
+ * does not match its schema the scheduler logs "Failed creating DagRun" and creates no run, and a
+ * manual trigger that does not give a valid value is refused with a 400. A Dag with a schedule
+ * cannot have a param with `required: true`; only a Dag with no schedule can.
  */
 export type Param = {
   readonly description?: string;
@@ -57,8 +58,14 @@ export type Params = Readonly<Record<string, Param>>;
 const PARAM_KEYS: ReadonlySet<string> = new Set(["value", "description", "schema", "required"]);
 
 // The server builds a param as `SerializedParam(default=..., description=..., source=..., **schema)`,
-// so a schema key with one of these names makes the Dag fail to load.
-const RESERVED_SCHEMA_KEYS: ReadonlySet<string> = new Set(["default", "description", "source"]);
+// so a schema key with one of these names makes the Dag fail to load. `self` is the first argument
+// of that constructor, so it fails the same way.
+const RESERVED_SCHEMA_KEYS: ReadonlySet<string> = new Set([
+  "default",
+  "description",
+  "source",
+  "self",
+]);
 
 /**
  * Check a `params` option and return a frozen copy of it. Throws when it is not an object of
@@ -115,8 +122,12 @@ function checkParam(name: string, param: unknown, owner: string): Param {
   const reserved = Object.keys(schema ?? {}).find((key) => RESERVED_SCHEMA_KEYS.has(key));
   if (reserved !== undefined) {
     throw new Error(
-      `${label} key "schema" cannot have "${reserved}": Airflow reads it as the param's own ` +
-        `${reserved === "default" ? 'default (set "value")' : `"${reserved}"`}`,
+      `${label} key "schema" cannot have "${reserved}": ` +
+        (reserved === "self"
+          ? "Airflow builds the param with an argument of that name, so the Dag would fail to load"
+          : `Airflow reads it as the param's own ${
+              reserved === "default" ? 'default (set "value")' : `"${reserved}"`
+            }`),
     );
   }
   return Object.freeze({
