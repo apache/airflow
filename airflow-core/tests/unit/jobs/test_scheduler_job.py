@@ -128,7 +128,7 @@ from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import TaskCoordinateResolver
 from airflow.models.taskinstance import TaskInstance, clear_task_instances
 from airflow.models.team import Team
-from airflow.models.trigger import Trigger,TriggerCancelReason, handle_event_submit
+from airflow.models.trigger import Trigger, TriggerCancelReason, handle_event_submit
 from airflow.partition_mappers.base import (
     PartitionMapper as CorePartitionMapper,
     RollupMapper as CoreRollupMapper,
@@ -12242,13 +12242,13 @@ class TestSchedulerJob:
         ti1.trigger_timeout = timezone.utcnow() - datetime.timedelta(seconds=60)
         ti2.state = State.DEFERRED
         ti2.trigger_timeout = timezone.utcnow() + datetime.timedelta(seconds=60)
-        session.flush()
+        session.commit()
 
         # Boot up the scheduler and make it check timeouts
         scheduler_job = Job()
         self.job_runner = SchedulerJobRunner(job=scheduler_job)
 
-        self.job_runner.check_trigger_timeouts(session=session)
+        self.job_runner.check_trigger_timeouts()
 
         # Make sure that TI1 is now scheduled to fail, and 2 wasn't touched
         session.refresh(ti1)
@@ -12282,18 +12282,28 @@ class TestSchedulerJob:
         ti.state = State.DEFERRED
         ti.trigger_id = trigger.id
         ti.trigger_timeout = timezone.utcnow() - datetime.timedelta(seconds=60)
-        session.flush()
+        session.commit()
 
         self.job_runner = SchedulerJobRunner(job=Job())
-        self.job_runner.check_trigger_timeouts(session=session)
+        self.job_runner.check_trigger_timeouts()
 
-        session.refresh(ti)
-        session.refresh(trigger)
+        ti_id = ti.id
+        trigger_id = trigger.id
+
+        session.expire_all()
+        ti = session.get(TaskInstance, ti_id)
+        trigger = session.get(Trigger, trigger_id)
+
+        assert ti is not None
+        assert trigger is not None
 
         assert ti.state == State.SCHEDULED
         assert ti.next_method == "__fail__"
         assert ti.trigger_id is None
-        assert trigger.cancel_reason == TriggerCancelReason.EXECUTION_TIMEOUT
+        assert trigger.cancel_reason == TriggerCancelReason.TRIGGER_TIMEOUT
+        assert ti.next_kwargs == {"error": "Trigger timeout"}
+        assert trigger.finished_at is None
+        assert session.get(Trigger, trigger.id) is not None
 
     def test_timeout_triggers_preserves_shared_trigger(self, dag_maker, session):
         """A trigger still referenced by another deferred task is not cancelled."""
@@ -12329,10 +12339,10 @@ class TestSchedulerJob:
         ti2.trigger_id = trigger.id
         ti2.trigger_timeout = timezone.utcnow() + datetime.timedelta(seconds=60)
 
-        session.flush()
+        session.commit()
 
         self.job_runner = SchedulerJobRunner(job=Job())
-        self.job_runner.check_trigger_timeouts(session=session)
+        self.job_runner.check_trigger_timeouts()
 
         session.refresh(ti1)
         session.refresh(ti2)
@@ -12346,6 +12356,73 @@ class TestSchedulerJob:
         assert ti2.trigger_id == trigger.id
 
         assert trigger.cancel_reason is None
+
+        assert ti1.next_kwargs == {"error": "Trigger timeout"}
+        assert ti2.next_method != "__fail__"
+        assert trigger.finished_at is None
+
+    def test_timeout_triggers_processes_multiple_batches(self, dag_maker, session):
+        """Expired deferred tasks across multiple batches are marked for cleanup."""
+
+        with dag_maker(
+            dag_id="test_timeout_triggers_multiple_batches",
+            start_date=DEFAULT_DATE,
+            schedule="@once",
+            session=session,
+        ):
+            for index in range(105):
+                EmptyOperator(task_id=f"task_{index}")
+
+        dr = dag_maker.create_dagrun()
+        expired_at = timezone.utcnow() - datetime.timedelta(seconds=60)
+
+        triggers = [
+            Trigger(
+                classpath="airflow.triggers.testing.SuccessTrigger",
+                kwargs={},
+            )
+            for _ in range(105)
+        ]
+        session.add_all(triggers)
+        session.flush()
+
+        trigger_ids = [trigger.id for trigger in triggers]
+        task_instances = {ti.task_id: ti for ti in dr.task_instances}
+
+        for index, trigger in enumerate(triggers):
+            ti = task_instances[f"task_{index}"]
+            ti.state = State.DEFERRED
+            ti.trigger_id = trigger.id
+            ti.trigger_timeout = expired_at
+
+        session.flush()
+
+        runner = SchedulerJobRunner(job=Job())
+        session.commit()
+
+        runner.check_trigger_timeouts()
+
+        session.expire_all()
+
+        with create_session() as db_session:
+            for index, trigger_id in enumerate(trigger_ids):
+                ti = db_session.scalar(
+                    select(TaskInstance).where(
+                        TaskInstance.dag_id == dr.dag_id,
+                        TaskInstance.run_id == dr.run_id,
+                        TaskInstance.task_id == f"task_{index}",
+                    )
+                )
+                assert ti is not None
+
+                assert ti.state == State.SCHEDULED
+                assert ti.next_method == "__fail__"
+                assert ti.next_kwargs == {"error": "Trigger timeout"}
+                assert ti.trigger_id is None
+
+                trigger = db_session.get(Trigger, trigger_id)
+                assert trigger is not None
+                assert trigger.cancel_reason == TriggerCancelReason.TRIGGER_TIMEOUT
 
     def test_awaiting_input_timeout_with_defaults_resumes(self, dag_maker):
         """
@@ -12509,22 +12586,17 @@ class TestSchedulerJob:
             EmptyOperator(task_id="dummy1")
 
         # Mock the db failure within retry times
-        might_fail_session = MagicMock(wraps=session)
+        original = SchedulerJobRunner._check_trigger_timeouts_batch
 
         def check_if_trigger_timeout(max_retries: int):
-            def make_side_effect():
-                call_count = 0
+            call_count = 0
 
-                def side_effect(*args, **kwargs):
-                    nonlocal call_count
-                    if call_count < retry_times - 1:
-                        call_count += 1
-                        raise OperationalError("any_statement", "any_params", "any_orig")
-                    return session.scalars(*args, **kwargs)
-
-                return side_effect
-
-            might_fail_session.scalars.side_effect = make_side_effect()
+            def side_effect(runner, *, session):
+                nonlocal call_count
+                if call_count < retry_times - 1:
+                    call_count += 1
+                    raise OperationalError("any_statement", {}, Exception("DB error"))
+                return original(runner, session=session)
 
             try:
                 # Create a Task Instance for the task that is allegedly deferred
@@ -12541,13 +12613,14 @@ class TestSchedulerJob:
                 ti1.trigger_timeout = timezone.utcnow() - datetime.timedelta(seconds=60)
                 ti2.state = State.DEFERRED
                 ti2.trigger_timeout = timezone.utcnow() + datetime.timedelta(seconds=60)
-                session.flush()
+                session.commit()
 
                 # Boot up the scheduler and make it check timeouts
                 scheduler_job = Job()
                 self.job_runner = SchedulerJobRunner(job=scheduler_job)
 
-                self.job_runner.check_trigger_timeouts(max_retries=max_retries, session=might_fail_session)
+                with patch.object(SchedulerJobRunner, "_check_trigger_timeouts_batch", side_effect):
+                    self.job_runner.check_trigger_timeouts(max_retries=max_retries)
 
                 # Make sure that TI1 is now scheduled to fail, and 2 wasn't touched
                 session.refresh(ti1)
@@ -12556,6 +12629,7 @@ class TestSchedulerJob:
                 assert ti1.next_method == "__fail__"
                 assert ti2.state == State.DEFERRED
             finally:
+                session.rollback()
                 _clean_db()
 
         # Positive case, will retry until success before reach max retry times
