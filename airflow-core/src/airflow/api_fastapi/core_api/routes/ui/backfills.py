@@ -23,6 +23,7 @@ from pydantic import NonNegativeInt
 from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
+from airflow.api_fastapi.common.dagbag import DagBagDep, get_latest_version_of_dag
 from airflow.api_fastapi.common.db.common import SessionDep, paginated_select
 from airflow.api_fastapi.common.parameters import (
     FilterOptionEnum,
@@ -79,6 +80,7 @@ def list_backfills_ui(
     ],
     readable_backfills_filter: ReadableBackfillsFilterDep,
     session: SessionDep,
+    dag_bag: DagBagDep,
     dag_id: Annotated[FilterParam[str | None], Depends(filter_param_factory(Backfill.dag_id, str | None))],
     active: Annotated[
         FilterParam[bool | None],
@@ -104,10 +106,12 @@ def list_backfills_ui(
         limit=limit,
         session=session,
     )
-    backfills = [
-        BackfillResponse(**row._mapping) if not isinstance(row, Backfill) else row
-        for row in session.scalars(select_stmt)
-    ]
+    backfills = []
+    for row in session.scalars(select_stmt):
+        backfill = row if isinstance(row, Backfill) else BackfillResponse(**row._mapping)
+        if isinstance(backfill, Backfill) and backfill.dag_run_conf:
+            backfill.dag = get_latest_version_of_dag(dag_bag, backfill.dag_id, session)
+        backfills.append(backfill)
     return BackfillCollectionResponse(
         backfills=backfills,
         total_entries=total_entries,

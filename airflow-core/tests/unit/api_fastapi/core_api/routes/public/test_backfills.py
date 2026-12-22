@@ -1975,3 +1975,45 @@ class TestBackfillAuthorizationOffEventLoop(TestBackfillEndpoint):
 
         assert response.status_code == 200
         assert [query.site for query in event_loop_queries] == []
+
+
+class TestBackfillPasswordParamMasking(TestBackfillEndpoint):
+    def test_backfill_response_masks_password_format_param(self, session, dag_maker, test_client):
+        from airflow.sdk import Param
+
+        with dag_maker(
+            session=session,
+            dag_id="TEST_DAG_PASSWORD",
+            schedule="0 * * * *",
+            params={
+                "one_time_code": Param("default", type="string", format="password"),
+                "visible": Param("default", type="string"),
+            },
+        ):
+            EmptyOperator(task_id="mytask")
+        session.commit()
+
+        response = test_client.post(
+            url="/backfills",
+            json={
+                "dag_id": "TEST_DAG_PASSWORD",
+                "from_date": to_iso(pendulum.parse("2024-01-01")),
+                "to_date": to_iso(pendulum.parse("2024-01-03")),
+                "dag_run_conf": {"one_time_code": "s3cr3t", "visible": "not-a-secret"},
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["dag_run_conf"] == {"one_time_code": "***", "visible": "not-a-secret"}
+
+        backfill_id = response.json()["id"]
+
+        response = test_client.get(url="/backfills", params={"dag_id": "TEST_DAG_PASSWORD"})
+        assert response.status_code == 200
+        assert response.json()["backfills"][0]["dag_run_conf"] == {
+            "one_time_code": "***",
+            "visible": "not-a-secret",
+        }
+
+        response = test_client.get(url=f"/backfills/{backfill_id}")
+        assert response.status_code == 200
+        assert response.json()["dag_run_conf"] == {"one_time_code": "***", "visible": "not-a-secret"}
