@@ -216,10 +216,14 @@ When a push fails, the backend looks at where the branch is on the remote:
   the next operation clones the repository again.
 - If the commit is on the remote although the push was reported as failed, for example because
   the connection broke before the answer arrived, the write succeeds.
-- If the branch did not move, the remote refused the write for another reason, for example a
-  ``pre-receive`` hook on the server. Then, or if the backend cannot read the remote, the write
-  fails and the memory tool reports that it could not update the file. The checkout goes back to the last state known to match the remote: it
-  never keeps a commit that was not pushed. A write whose outcome was not confirmed, for
+- If the branch did not move, the backend waits a moment and looks once more, because the push
+  of another writer can be about to finish. If the branch still did not move, or if the backend
+  cannot read the remote, the write fails and the memory tool reports that it could not update
+  the file. The remote can have refused the push, for example with a ``pre-receive`` hook, or the
+  connection can have broken for a short time. The checkout goes back to the last state known to
+  match the remote: it never keeps a commit that was not pushed. While ``push_branch`` does not
+  exist yet, the checkout is dropped instead, and the next operation clones the repository again,
+  because ``branch`` can have been rewritten. A write whose outcome was not confirmed, for
   example a push that timed out, can already be on the remote; the next write then finds that
   the branch moved, the checkout is updated, and a write that has a receipt is recognized as
   done. For a protected branch, push to another one with ``push_branch``.
@@ -278,17 +282,17 @@ Requirements and limits:
   share the process makes its own clone.
 - The checkout is not refreshed while the task runs. A note that someone else pushed during
   the task is not read until a write of yours is refused and the checkout is updated.
-- Every push can take a second or two. After a push that someone else got ahead of, the backend
-  waits for a random time of up to half a second before it updates its checkout, so that writers
-  that were refused together do not all push again at once. High contention on one branch can
+- Every push can take a second or two. After a push that failed, the backend waits for a random
+  time of up to half a second before it updates its checkout or looks at the branch once more, so
+  that writers that were refused together do not all push again at once. High contention on one branch can
   still use up the retries, and the tool then asks the model to try again.
 - A command that talks to the remote is stopped after 300 seconds. Until then it holds the
   lock that serializes the blocking calls of this provider's toolsets, so the blocking calls
   of other toolsets in the same process wait for it. So do the reads of every ``GitWorkspaceBackend``:
   a read made while a write is being committed and pushed waits for the write to finish or to
   be rolled back, and sees the files from before it or after it, never part way. One write holds
-  the lock for up to about 900 seconds: a push, and, if it fails, the command that reads where
-  the branch is and the fetch that follows, each with a limit of 300 seconds. A read also waits behind any other write or blocking
+  the lock for up to about 1200 seconds: a push, and, if it fails, the command that reads where
+  the branch is, up to two times, and the fetch that follows, each with a limit of 300 seconds. A read also waits behind any other write or blocking
   call that holds the lock first, so it can wait longer. The backend stops the command and its child
   processes itself, so the worker image needs neither ``ps`` nor ``pgrep``.
 - While a command that talks to the remote runs, the connection's token is in the

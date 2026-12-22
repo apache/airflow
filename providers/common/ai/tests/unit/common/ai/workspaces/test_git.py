@@ -1731,12 +1731,50 @@ class TestAfterAPush:
                     backend._write_bytes_sync(f"{root}/a.md", b"a\n")
 
         assert type(caught.value) is WorkspaceError
-        assert commands == ["push", "ls_remote"]
-        fake_time.sleep.assert_not_called()
-        _assert_settled(backend, root, tip=tip, remote_tip=None if push_branch else tip)
+        assert commands == ["push", "ls_remote", "ls_remote"]
+        fake_time.sleep.assert_called_once()
+        if push_branch is None:
+            _assert_settled(backend, root, tip=tip, remote_tip=tip)
+        else:
+            assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
         hook.unlink()
-        backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+        backend._write_bytes_sync(f"{backend._ensure_checkout_sync()}/a.md", b"a\n")
         assert _show(remote, "a.md", push_branch or "main") == "a"
+
+    @requires_harness
+    def test_a_branch_that_moves_shortly_after_the_refusal_is_a_conflict(self, backend, remote, remote_url):
+        # Another push holds the lock of the branch: this one is refused before the branch moves.
+        root = backend._ensure_checkout_sync()
+        refusal = git_module._GitFailure("cannot lock ref 'refs/heads/main'")
+
+        with mock.patch.object(git_module, "time", autospec=True) as fake_time:
+            fake_time.sleep.side_effect = lambda _: _push_from_elsewhere(remote_url, "other.md")
+            with _record_network_commands(backend, push=_fail_with(refusal)) as commands:
+                with pytest.raises(MemoryConflictError, match="pushed to by someone else first"):
+                    backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push", "ls_remote", "ls_remote", "fetch"]
+        fake_time.sleep.assert_called_once()
+        _assert_settled(backend, root, tip=_get_tip(remote), remote_tip=_get_tip(remote))
+        assert (Path(root) / "other.md").exists()
+
+    def test_a_branch_that_was_rewritten_before_push_branch_exists_is_cloned_again(
+        self, remote, remote_url, tmp_path
+    ):
+        backend = GitWorkspaceBackend(remote_url, push_branch="proposals")
+        root = backend._ensure_checkout_sync()
+        seed = tmp_path / "seed"
+        identity = ("-c", "user.name=Reviewer", "-c", "user.email=reviewer@example.com")
+        _call_git(*identity, "commit", "--quiet", "--amend", "-m", "rewritten", cwd=seed)
+        _call_git("push", "--quiet", "--force", "origin", "HEAD:main", cwd=seed)
+
+        with _record_network_commands(backend) as commands:
+            with pytest.raises(WorkspaceError, match="Could not push"):
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push", "ls_remote", "ls_remote"]
+        backend._write_bytes_sync(f"{backend._ensure_checkout_sync()}/a.md", b"a\n")
+        assert _get_tip(remote, "proposals~1") == _get_tip(remote)
 
     @pytest.mark.parametrize(
         "lookup_error",
@@ -1938,7 +1976,7 @@ class TestAfterAPush:
                 with pytest.raises(WorkspaceError, match="pushes are closed"):
                     backend._write_bytes_sync(f"{root}/a.md", b"a\n")
 
-        assert commands == ["push", "ls_remote"]
+        assert commands == ["push", "ls_remote", "ls_remote"]
         assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
         assert not Path(root).exists()
 

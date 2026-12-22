@@ -129,8 +129,9 @@ class GitWorkspaceBackend:
     edit again. If ``push_branch`` was deleted, the same happens with the state of ``branch``. If the
     checkout cannot be updated, it is dropped, ``WorkspaceError`` is raised, and the next operation
     clones again. If the commit is on the remote, the write succeeded. If the branch did not move, as
-    with branch protection, or if the remote cannot be read, the checkout is rolled back to the last
-    state known to match the remote and ``WorkspaceError`` is raised. After a failed or cancelled write or delete
+    with branch protection or a connection that broke, or if the remote cannot be read, the checkout
+    is rolled back to the last state known to match the remote, or dropped if ``push_branch`` does not
+    exist yet, and ``WorkspaceError`` is raised. After a failed or cancelled write or delete
     the checkout holds no commit that was not pushed and no uncommitted change to a note. A read made
     while a write is in progress waits for it to finish or to be rolled back. A write whose outcome
     was not confirmed, such as a push that timed out, can already be on the remote.
@@ -800,7 +801,7 @@ class GitWorkspaceBackend:
         ``reset --hard`` leaves it behind, and it is removed here.
         """
         if self._repo is None:
-            # Already dropped, by a failed update from the remote.
+            # Already dropped, after a failed update from the remote or a push that cannot succeed from it.
             return
         self._receipt_paths = set()
         try:
@@ -945,6 +946,11 @@ class GitWorkspaceBackend:
         if not failure.timed_out:
             try:
                 remote_tip = self._get_remote_tip()
+                if remote_tip != commit:
+                    time.sleep(random.uniform(0, _MAX_RESYNC_WAIT))
+                    if remote_tip == self._remote_tip:
+                        # A push can be refused because another one holds the branch and is about to move it.
+                        remote_tip = self._get_remote_tip()
             except Exception as exc:
                 log.debug("Reading %s after a failed push failed", target, exc_info=exc)
             else:
@@ -955,6 +961,10 @@ class GitWorkspaceBackend:
                     # A push_branch that is gone was merged or given up, so its commits are not used again.
                     source = self._branch if remote_tip is None else self._target_branch
                     return self._resync_after_rejection(relative, source)
+                if remote_tip is None:
+                    # push_branch does not exist yet, so nothing tells whether branch was rewritten since
+                    # the clone. Then every push from this shallow checkout is refused.
+                    self._discard_checkout()
         self._rollback(relative)
         return WorkspaceError(f"Could not push {relative!r}: {failure}")
 
@@ -975,7 +985,6 @@ class GitWorkspaceBackend:
         Return the ``MemoryConflictError`` to raise, or a failure after the checkout was dropped.
         """
         try:
-            time.sleep(random.uniform(0, _MAX_RESYNC_WAIT))
             self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{source}")
             self._run_git("reset", "--quiet", "--hard", "FETCH_HEAD")
             # Not the commit that ls-remote showed: the branch can have moved again since.
