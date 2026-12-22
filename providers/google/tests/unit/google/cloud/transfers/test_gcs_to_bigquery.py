@@ -108,6 +108,7 @@ class TestGCSToBigQueryOperator:
         ]
         hook.return_value.generate_job_id.return_value = REAL_JOB_ID
         hook.return_value.split_tablename.return_value = (PROJECT_ID, DATASET, TABLE)
+        hook.return_value.get_client.return_value.get_table.return_value.require_partition_filter = False
         hook.return_value.get_job.return_value.result.return_value = ("1",)
         operator = GCSToBigQueryOperator(
             task_id=TASK_ID,
@@ -242,6 +243,7 @@ class TestGCSToBigQueryOperator:
         ]
         hook.return_value.generate_job_id.return_value = REAL_JOB_ID
         hook.return_value.split_tablename.return_value = (PROJECT_ID, DATASET, table_id)
+        hook.return_value.get_client.return_value.get_table.return_value.require_partition_filter = False
         hook.return_value.get_job.return_value.result.return_value = ("1",)
 
         operator = GCSToBigQueryOperator(
@@ -369,6 +371,68 @@ class TestGCSToBigQueryOperator:
         }
         assert partitioning == expected_partitioning
 
+    @pytest.mark.parametrize(
+        ("table_properties", "expected_filter"),
+        [
+            pytest.param(
+                {"requirePartitionFilter": True, "timePartitioning": {"type": "DAY", "field": "created"}},
+                " WHERE `created` IS NULL OR `created` IS NOT NULL",
+                id="time-unit-column",
+            ),
+            pytest.param(
+                {"requirePartitionFilter": True, "timePartitioning": {"type": "DAY"}},
+                " WHERE `_PARTITIONTIME` IS NULL OR `_PARTITIONTIME` IS NOT NULL",
+                id="ingestion-time",
+            ),
+            pytest.param(
+                {
+                    "requirePartitionFilter": True,
+                    "rangePartitioning": {
+                        "field": "customer_id",
+                        "range": {"start": "0", "end": "100", "interval": "10"},
+                    },
+                },
+                " WHERE `customer_id` IS NULL OR `customer_id` IS NOT NULL",
+                id="integer-range",
+            ),
+            pytest.param(
+                {"timePartitioning": {"type": "DAY", "field": "created"}},
+                "",
+                id="filter-not-required",
+            ),
+        ],
+    )
+    @mock.patch(GCS_TO_BQ_PATH.format("BigQueryHook"), autospec=True)
+    def test_max_value_covers_all_partitions_when_partition_filter_is_required(
+        self, hook, table_properties, expected_filter
+    ):
+        hook.return_value.split_tablename.return_value = (PROJECT_ID, DATASET, f"{TABLE}$20240101")
+        hook.return_value.get_job.return_value.result.return_value = ("1",)
+        get_table = hook.return_value.get_client.return_value.get_table
+        get_table.return_value = Table.from_api_repr(
+            {
+                "tableReference": {"projectId": PROJECT_ID, "datasetId": DATASET, "tableId": TABLE},
+                **table_properties,
+            }
+        )
+        operator = GCSToBigQueryOperator(
+            task_id=TASK_ID,
+            bucket=TEST_BUCKET,
+            source_objects=TEST_SOURCE_OBJECTS,
+            destination_project_dataset_table=f"{TEST_EXPLICIT_DEST}$20240101",
+            max_id_key=MAX_ID_KEY,
+            deferrable=True,
+        )
+
+        result = operator.execute_complete(
+            context={}, event={"status": "success", "message": "done", "job_id": REAL_JOB_ID}
+        )
+
+        assert result == "1"
+        get_table.assert_called_once_with(TEST_EXPLICIT_DEST)
+        query = hook.return_value.insert_job.call_args.kwargs["configuration"]["query"]["query"]
+        assert query == f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM `{TEST_EXPLICIT_DEST}`{expected_filter}"
+
     @mock.patch(GCS_TO_BQ_PATH.format("BigQueryHook"))
     def test_max_value_should_throw_ex_when_query_returns_no_rows(self, hook):
         hook.return_value.insert_job.side_effect = [
@@ -377,6 +441,7 @@ class TestGCSToBigQueryOperator:
         ]
         hook.return_value.generate_job_id.return_value = REAL_JOB_ID
         hook.return_value.split_tablename.return_value = (PROJECT_ID, DATASET, TABLE)
+        hook.return_value.get_client.return_value.get_table.return_value.require_partition_filter = False
         operator = GCSToBigQueryOperator(
             task_id=TASK_ID,
             bucket=TEST_BUCKET,
@@ -1192,6 +1257,7 @@ class TestGCSToBigQueryOperator:
         ]
         bq_hook.return_value.generate_job_id.return_value = REAL_JOB_ID
         bq_hook.return_value.split_tablename.return_value = (PROJECT_ID, DATASET, TABLE)
+        bq_hook.return_value.get_client.return_value.get_table.return_value.require_partition_filter = False
         bq_hook.return_value.get_job.return_value.result.return_value = ("1",)
         gcs_hook.return_value.download.return_value = b"id,name\r\n1,Anna"
 
@@ -1263,6 +1329,7 @@ class TestGCSToBigQueryOperator:
         ]
         bq_hook.return_value.generate_job_id.return_value = REAL_JOB_ID
         bq_hook.return_value.split_tablename.return_value = (PROJECT_ID, DATASET, TABLE)
+        bq_hook.return_value.get_client.return_value.get_table.return_value.require_partition_filter = False
         bq_hook.return_value.get_job.return_value.result.return_value = ("1",)
         gcs_hook.return_value.download.return_value = b"id,name\r\n1,Anna"
 

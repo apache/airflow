@@ -527,6 +527,15 @@ class GCSToBigQueryOperator(BaseOperator):
         self.job_id = event.get("job_id")
         return self._find_max_value_in_column()
 
+    @staticmethod
+    def _get_partition_column(table: Table) -> str | None:
+        if table.range_partitioning:
+            return table.range_partitioning.field
+        if table.time_partitioning:
+            # Tables partitioned by ingestion time have no partitioning field.
+            return table.time_partitioning.field or "_PARTITIONTIME"
+        return None
+
     def _find_max_value_in_column(self):
         hook = BigQueryHook(
             gcp_conn_id=self.gcp_conn_id,
@@ -544,6 +553,14 @@ class GCSToBigQueryOperator(BaseOperator):
             select_command = (
                 f"SELECT MAX({self.max_id_key}) AS max_value FROM `{project_id}.{dataset_id}.{table_id}`"
             )
+            table = hook.get_client(project_id=project_id).get_table(f"{project_id}.{dataset_id}.{table_id}")
+            if table.require_partition_filter:
+                partition_column = self._get_partition_column(table)
+                if partition_column:
+                    # Match every partition, so that the MAX still covers the whole table.
+                    select_command += (
+                        f" WHERE `{partition_column}` IS NULL OR `{partition_column}` IS NOT NULL"
+                    )
             self.configuration = {
                 "query": {
                     "query": select_command,
