@@ -3091,7 +3091,7 @@ class TestTaskInstance:
     def test_handle_failure_skips_a_task_instance_deleted_while_its_siblings_are_stopped(
         self, dag_maker, session
     ):
-        """Stopping a fail_fast Dag's running sibling must not commit and release the failing row's lock."""
+        """The commit that stops a running sibling releases the claim, so a delete after it is skipped."""
         dag_id = "test_handle_failure_fail_fast_deleted"
         with dag_maker(dag_id=dag_id, fail_fast=True):
             EmptyOperator(task_id="failing")
@@ -3122,11 +3122,39 @@ class TestTaskInstance:
         remaining = session.execute(select(TI.task_id, TI.state).where(TI.dag_id == dag_id)).all()
         assert remaining == [("sibling", State.FAILED)]
 
+    def test_handle_failure_writes_the_failure_with_the_commit_that_stops_a_sibling(self, dag_maker, session):
+        """That commit releases the failing row's lock, so it must also write the failure."""
+        dag_id = "test_handle_failure_fail_fast_written"
+        with dag_maker(dag_id=dag_id, fail_fast=True):
+            EmptyOperator(task_id="failing")
+            EmptyOperator(task_id="sibling")
+        dr = dag_maker.create_dagrun(session=session)
+        tis = {ti.task_id: ti for ti in dr.task_instances}
+        for ti in tis.values():
+            ti.state = State.RUNNING
+        session.commit()
+        failing = tis["failing"]
+        committed_states = []
+
+        def read_committed_states(_session):
+            with create_session(scoped=False) as other:
+                committed_states.append(
+                    dict(other.execute(select(TI.task_id, TI.state).where(TI.dag_id == dag_id)).all())
+                )
+
+        event.listen(session, "after_commit", read_committed_states)
+        try:
+            failing.handle_failure("boom", session=session)
+        finally:
+            event.remove(session, "after_commit", read_committed_states)
+
+        assert committed_states[0] == {"failing": State.FAILED, "sibling": State.FAILED}
+
     @pytest.mark.backend("sqlite")
-    def test_handle_failure_skips_a_task_instance_deleted_before_its_siblings_are_stopped(
+    def test_handle_failure_leaves_the_siblings_of_a_task_instance_deleted_before_they_are_stopped(
         self, dag_maker, session, mocker
     ):
-        """Stopping a fail_fast Dag's running sibling commits, which must not write a failing row that is gone."""
+        """A failing row deleted after its reload is found by the claim, before a sibling is stopped."""
         dag_id = "test_handle_failure_fail_fast_deleted_before_stop"
         with dag_maker(dag_id=dag_id, fail_fast=True):
             EmptyOperator(task_id="failing")
@@ -3158,7 +3186,7 @@ class TestTaskInstance:
         assert deleted_meanwhile == [True]
         session.expire_all()
         remaining = session.execute(select(TI.task_id, TI.state).where(TI.dag_id == dag_id)).all()
-        assert remaining == [("sibling", State.FAILED)]
+        assert remaining == [("sibling", State.RUNNING)]
 
     @mock.patch("airflow.models.taskinstance._log_state", autospec=True)
     def test_handle_failure_logs_the_attempt_that_continues(self, mock_log_state, dag_maker, session):

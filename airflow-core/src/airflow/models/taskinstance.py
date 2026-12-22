@@ -3057,19 +3057,6 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             )
             return None
 
-        # Actual callbacks are handled by the DAG processor, not the scheduler
-        task = getattr(ti, "task", None)
-
-        # Since this function is called only when the TaskInstance state is running,
-        # try_number contains the current try_number (not the next). We
-        # only mark task instance as FAILED if the next task instance
-        # try_number exceeds the max_tries ... or if force_fail is truthy
-        will_retry = ti.is_eligible_to_retry()
-        if not will_retry and fail_fast and task and task.dag:
-            # Stopping a running task commits the session, which writes this task instance's pending changes
-            # too and fails if its row was deleted meanwhile. So stop the others before changing it.
-            _stop_remaining_tasks(task_instance=ti, dag=task.dag, session=session)
-
         ti.end_date = timezone.utcnow()
         ti.set_duration()
 
@@ -3087,8 +3074,16 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         # Set state correctly and figure out how to log it and decide whether
         # to email
 
+        # Since this function is called only when the TaskInstance state is running,
+        # try_number contains the current try_number (not the next). We
+        # only mark task instance as FAILED if the next task instance
+        # try_number exceeds the max_tries ... or if force_fail is truthy
+
+        # Actual callbacks are handled by the DAG processor, not the scheduler
+        task = getattr(ti, "task", None)
+
         allocate_next_try = False
-        if not will_retry:
+        if not ti.is_eligible_to_retry():
             ti.state = TaskInstanceState.FAILED
         else:
             allocate_next_try = ti.state != TaskInstanceState.UP_FOR_RETRY
@@ -3098,15 +3093,27 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         # Claimed after the listeners, which can take a while, so the lock is held only while the failure
         # is written.
         if not test_mode and not ti._claim_row(session=session):
-            ti._discard_changes_of_deleted_row()
-            cls.logger().warning(
-                "Task instance no longer exists, skipping its failure handling", task_instance_key=ti.key
-            )
+            cls._skip_deleted_task_instance(ti)
             return None
+        if ti.state == TaskInstanceState.FAILED and fail_fast and task and task.dag:
+            # Stopping a running task commits the session. That writes this task instance too, under the
+            # claim, and then releases the claim, so it is claimed again before the rest is written.
+            _stop_remaining_tasks(task_instance=ti, dag=task.dag, session=session)
+            if not test_mode and not ti._claim_row(session=session):
+                cls._skip_deleted_task_instance(ti)
+                return None
         if allocate_next_try and not test_mode:
             ti = ti.prepare_db_for_next_try(session)
 
         return ti
+
+    @classmethod
+    def _skip_deleted_task_instance(cls, ti: TaskInstance) -> None:
+        """Drop the pending changes of a task instance whose row is gone and log that its failure is skipped."""
+        ti._discard_changes_of_deleted_row()
+        cls.logger().warning(
+            "Task instance no longer exists, skipping its failure handling", task_instance_key=ti.key
+        )
 
     def notify_failure(self, error: str | None) -> None:
         """Notify listeners before replacing this try's UUID and try number."""
