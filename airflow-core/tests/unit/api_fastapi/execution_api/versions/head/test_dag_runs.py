@@ -30,6 +30,7 @@ from airflow.api_fastapi.execution_api.datamodels.token import TIClaims, TIToken
 from airflow.api_fastapi.execution_api.security import require_auth
 from airflow.models import DagModel
 from airflow.models.asset import AssetActive, AssetEvent, AssetModel
+from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.serialization.definitions.dag import SerializedDAG
@@ -37,6 +38,7 @@ from airflow.timetables.trigger import CronPartitionTimetable
 from airflow.utils.state import DagRunState, State
 from airflow.utils.types import DagRunType
 
+from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_assets, clear_db_runs
 
 pytestmark = pytest.mark.db_test
@@ -793,6 +795,53 @@ class TestGetPreviousDagRun:
 
         assert response.status_code == 200
         assert response.json() is None
+
+    @pytest.mark.parametrize(
+        ("multi_team", "expected_team"),
+        [pytest.param("False", None, id="single_team"), pytest.param("True", "testing", id="multi_team")],
+    )
+    def test_get_previous_dag_run_team_name(
+        self, client, session, dag_maker, testing_team, multi_team, expected_team
+    ):
+        dag_id = "test_get_previous_team"
+        with dag_maker(dag_id=dag_id, session=session, serialized=True):
+            EmptyOperator(task_id="test_task")
+        dag_maker.create_dagrun(
+            run_id="run1", logical_date=timezone.datetime(2025, 1, 1), state=DagRunState.SUCCESS
+        )
+        bundle = session.get(DagBundleModel, dag_maker.dag_model.bundle_name)
+        bundle.teams.append(session.merge(testing_team))
+        session.commit()
+
+        try:
+            with conf_vars({("core", "multi_team"): multi_team}):
+                response = client.get(
+                    "/execution/dag-runs/previous",
+                    params={"dag_id": dag_id, "logical_date": "2025-01-02T00:00:00Z"},
+                )
+        finally:
+            bundle.teams.clear()
+            session.commit()
+
+        assert response.status_code == 200
+        assert response.json()["team_name"] == expected_team
+
+    def test_get_previous_dag_run_picks_latest_logical_date(self, client, session, dag_maker):
+        dag_id = "test_get_previous_order"
+        with dag_maker(dag_id=dag_id, session=session, serialized=True):
+            EmptyOperator(task_id="test_task")
+        # Created newest first, so only ORDER BY logical_date can return the right run.
+        for run_id, day in (("newer", 5), ("older", 1)):
+            dag_maker.create_dagrun(run_id=run_id, logical_date=timezone.datetime(2025, 1, day))
+        session.commit()
+
+        response = client.get(
+            "/execution/dag-runs/previous",
+            params={"dag_id": dag_id, "logical_date": "2025-01-10T00:00:00Z"},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["run_id"] == "newer"
 
     def test_get_previous_dag_run_invalid_state_parameter(self, client, session, dag_maker):
         """Test that invalid state parameter returns 422 validation error."""
