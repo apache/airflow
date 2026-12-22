@@ -113,3 +113,30 @@ Things to know:
   client answering through the REST API gets the same protection only if it sends the request's
   ``created_at`` (from the GET) as ``request_created_at``; without it, the answer is applied to
   whatever request is waiting.
+
+.. _howto/operator:hitl_conditional_branch:
+
+Asking a person only when a condition is met
+--------------------------------------------
+
+Sometimes a branch can be picked by a rule most of the time, and only some cases need a person. For
+example, a small price change is applied right away, and a large one waits for approval. Call
+``request_input()`` inside a ``@task.branch`` callable, after the check:
+
+.. exampleinclude:: /../../standard/src/airflow/providers/standard/example_dags/example_hitl_conditional_branch.py
+    :language: python
+    :start-after: [START howto_hitl_conditional_branch]
+    :end-before: [END howto_hitl_conditional_branch]
+
+When the change is under 5%, the task returns ``apply_change`` and never pauses. Otherwise it waits
+on the Required Actions page, and the reviewer's answer picks the branch. Without an answer in three
+days, ``defaults`` applies ``Reject``.
+
+Compute the value the check uses in an upstream task, as ``compute_change`` does here, and pass it
+in. The branch callable runs again from the top after the answer arrives, so anything it computes
+itself is computed twice, and may come out different the second time.
+
+On Airflow versions before 3.4, which don't have ``request_input()``, split the step into two tasks:
+a ``@task.branch`` that returns the automatic branch or the ID of a
+:class:`~airflow.providers.standard.operators.hitl.HITLBranchOperator` task, and that
+``HITLBranchOperator``.

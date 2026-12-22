@@ -40,7 +40,6 @@ export const ReactPlugin = ({ reactApp }: { readonly reactApp: ReactAppResponse 
   const coordinates = useTaskInstanceCoordinates();
   // A `lazy()` call in render is a new component type each render unless the compiler memoizes it;
   // holding it in state keeps it to one per mount without depending on that. Callers key by plugin.
-  // oxlint-disable-next-line react/hook-use-state -- the lazy component is never replaced
   const [LazyPlugin] = useState(() => lazy(() => loadPlugin(reactApp)));
 
   // Context objects are not part of the route, so resolve them from the query cache. Each query

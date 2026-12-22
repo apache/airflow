@@ -69,7 +69,8 @@ describe("withArgNames", () => {
     // Typed, so plain JavaScript is what these catch.
     const handler = async () => undefined;
     for (const bad of [null, undefined, "run_label", ["run_label"], new Map()]) {
-      expect(() => withArgNames(bad as never, handler)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => withArgNames(bad, handler)).toThrowError(
         /takes a plain object mapping argument names to wire names/,
       );
     }
@@ -79,14 +80,16 @@ describe("withArgNames", () => {
     const handler = async ({ label }: ReportArgs) => label;
     for (const bad of [1, "", null, {}]) {
       expect(() =>
-        withArgNames({ label: bad } as unknown as ArgNameMap<ReportArgs>, handler),
+        // @ts-expect-error exercising the runtime guard against an untyped caller.
+        withArgNames({ label: bad }, handler),
       ).toThrowError(/a wire name must be a non-empty string/);
     }
   });
 
   it("rejects a second argument that is not a function", () => {
     expect(() =>
-      withArgNames({ label: "run_label" }, "not a handler" as unknown as TaskFunction<ReportArgs>),
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      withArgNames({ label: "run_label" }, "not a handler"),
     ).toThrowError(/takes the handler function as its second argument/);
   });
 

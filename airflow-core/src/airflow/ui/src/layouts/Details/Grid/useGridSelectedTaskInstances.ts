@@ -71,7 +71,9 @@ export const useGridSelectedTaskInstances = (
         done = page.task_instances.length === 0 || taskInstances.length >= (page.total_entries ?? Infinity);
       }
 
-      return taskInstances.filter((ti) => selectedKeys.has(getCellKey(ti.dag_run_id, ti.task_id)));
+      return taskInstances.filter((taskInstance) =>
+        selectedKeys.has(getCellKey(taskInstance.dag_run_id, taskInstance.task_id)),
+      );
     },
     // Under the task instances key so the bulk actions' invalidation refreshes the selection too.
     queryKey: [useTaskInstanceServiceGetTaskInstancesKey, "gridSelection", dagId, [...selectedKeys].sort()],

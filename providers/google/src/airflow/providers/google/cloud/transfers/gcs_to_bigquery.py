@@ -137,7 +137,8 @@ class GCSToBigQueryOperator(BaseOperator):
         BigQuery after the load occurs. The results will be returned by the
         execute() command, which in turn gets stored in XCom for future
         operators to use. This can be helpful with incremental loads--during
-        future executions, you can pick up from the max ID.
+        future executions, you can pick up from the max ID. The MAX is taken over
+        the whole table, even when the destination has a partition decorator.
     :param schema_update_options: Allows the schema of the destination
         table to be updated as a side effect of the load job.
     :param src_fmt_configs: (Deprecated) configure optional fields specific to the source format.
@@ -154,11 +155,12 @@ class GCSToBigQueryOperator(BaseOperator):
         operator params. Nested dicts are replaced entirely, not deep-merged.
     :param external_table: Flag to specify if the destination table should be
         a BigQuery external table. Default Value is False.
-    :param time_partitioning: configure optional time partitioning fields i.e.
-        partition by field, type and  expiration as per API specifications.
-        Note that 'field' is not available in concurrency with
-        dataset.table$partition.
-        Ignored if 'range_partitioning' is set.
+    :param time_partitioning: Optional time partitioning for a time-unit column or
+        ingestion-time partitioned table, e.g. ``type``, ``field`` and ``expirationMs``
+        as per API specifications. Only needed when the job creates the destination table.
+        When writing to a partition decorator such as ``dataset.table$20240101``, leave it
+        unset to use the destination table's partitioning, or make it match that partitioning.
+        Cannot be combined with ``range_partitioning``.
     :param range_partitioning: configure optional range partitioning fields i.e.
         partition by field and integer interval as per API specifications.
     :param cluster_fields: Request that the result of this load be stored sorted
@@ -316,6 +318,7 @@ class GCSToBigQueryOperator(BaseOperator):
         self.description = description
 
         self.job_id = job_id
+        self._job: BigQueryJob | UnknownJob | None = None
         self.deferrable = deferrable
         self.result_retry = result_retry
         self.result_timeout = result_timeout
@@ -486,6 +489,7 @@ class GCSToBigQueryOperator(BaseOperator):
                                 BigQueryTableLink.persist(**persist_kwargs)
 
             self.job_id = job.job_id
+            self._job = job
             context["ti"].xcom_push(key="job_id", value=self.job_id)
             if self.deferrable:
                 self.defer(
@@ -494,7 +498,7 @@ class GCSToBigQueryOperator(BaseOperator):
                         conn_id=self.gcp_conn_id,
                         job_id=self.job_id,
                         project_id=self.project_id or self.hook.project_id,
-                        location=self.location or self.hook.location,
+                        location=job.location or self.location or self.hook.location,
                         impersonation_chain=self.impersonation_chain,
                         cancel_on_kill=self.cancel_on_kill,
                     ),
@@ -532,8 +536,13 @@ class GCSToBigQueryOperator(BaseOperator):
         )
         if self.max_id_key:
             self.log.info("Selecting the MAX value from BigQuery column %r...", self.max_id_key)
+            project_id, dataset_id, table_id = hook.split_tablename(
+                table_input=self.destination_project_dataset_table,
+                default_project_id=self.project_id or hook.project_id,
+            )
+            table_id = table_id.split("$", 1)[0]
             select_command = (
-                f"SELECT MAX({self.max_id_key}) AS max_value FROM {self.destination_project_dataset_table}"
+                f"SELECT MAX({self.max_id_key}) AS max_value FROM `{project_id}.{dataset_id}.{table_id}`"
             )
             self.configuration = {
                 "query": {
@@ -683,9 +692,6 @@ class GCSToBigQueryOperator(BaseOperator):
                 "ignoreUnknownValues": self.ignore_unknown_values,
             },
         }
-        self.time_partitioning = self._cleanse_time_partitioning(
-            self.destination_project_dataset_table, self.time_partitioning
-        )
         if self.time_partitioning:
             self.configuration["load"].update({"timePartitioning": self.time_partitioning})
         if self.range_partitioning:
@@ -859,21 +865,10 @@ class GCSToBigQueryOperator(BaseOperator):
 
         return valid_src_fmt_configs
 
-    def _cleanse_time_partitioning(
-        self, destination_dataset_table: str | None, time_partitioning_in: dict | None
-    ) -> dict:  # if it is a partitioned table ($ is in the table name) add partition load option
-        if time_partitioning_in is None:
-            time_partitioning_in = {}
-
-        time_partitioning_out = {}
-        if destination_dataset_table and "$" in destination_dataset_table:
-            time_partitioning_out["type"] = "DAY"
-        time_partitioning_out.update(time_partitioning_in)
-        return time_partitioning_out
-
     def on_kill(self) -> None:
-        if self.job_id and self.cancel_on_kill:
-            self.hook.cancel_job(job_id=self.job_id, location=self.location)  # type: ignore[union-attr]
+        if self.hook and self.job_id and self.cancel_on_kill:
+            location = (self._job.location if self._job else None) or self.location
+            self.hook.cancel_job(job_id=self.job_id, project_id=self.project_id, location=location)
         else:
             self.log.info("Skipping to cancel job: %s.%s", self.location, self.job_id)
 
