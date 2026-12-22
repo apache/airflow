@@ -268,17 +268,17 @@ config:
       api_key:
         description: |
           API key used by the Elasticsearch client to authenticate.
-        version_added: 6.10.1
+        version_added: 6.11.0
         type: string
         sensitive: true
         example: ~
         default: ~
       basic_auth:
         description: |
-          Credentials used by the Elasticsearch client for HTTP basic authentication: the
-          base64-encoded ``user:password``. The client sends the value as written in the
-          ``Authorization: Basic`` header, so a plain ``user:password`` fails to authenticate.
-        version_added: 6.10.1
+          Username and password used by the Elasticsearch client for HTTP basic authentication,
+          written as ``user:password``. A value without a colon is sent as an already
+          base64-encoded ``user:password``.
+        version_added: 6.11.0
         type: string
         sensitive: true
         example: ~
@@ -286,16 +286,16 @@ config:
       bearer_auth:
         description: |
           Bearer token used by the Elasticsearch client to authenticate.
-        version_added: 6.10.1
+        version_added: 6.11.0
         type: string
         sensitive: true
         example: ~
         default: ~
       http_auth:
         description: |
-          Deprecated alias of ``basic_auth`` in the Elasticsearch client. Like ``basic_auth``, it
-          takes the base64-encoded ``user:password``.
-        version_added: 6.10.1
+          Deprecated alias of ``basic_auth`` in the Elasticsearch client. It takes the same
+          values as ``basic_auth``.
+        version_added: 6.11.0
         type: string
         sensitive: true
         example: ~

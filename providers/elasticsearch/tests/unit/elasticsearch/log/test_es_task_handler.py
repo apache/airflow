@@ -762,8 +762,22 @@ class TestTaskHandlerHelpers:
     @conf_vars({("elasticsearch_configs", "basic_auth_cmd"): "printf user:pass"})
     def test_basic_auth_cmd_config_option_is_resolved(self):
         kwargs = get_es_kwargs_from_config()
-        assert kwargs["basic_auth"] == "user:pass"
+        assert kwargs["basic_auth"] == ("user", "pass")
         assert "basic_auth_cmd" not in kwargs
+
+    @pytest.mark.parametrize("option", ["basic_auth", "http_auth"])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param("user:pa:ss", id="plain"),
+            pytest.param("dXNlcjpwYTpzcw==", id="base64-encoded"),
+        ],
+    )
+    def test_basic_auth_sends_encoded_credentials(self, option, value):
+        with conf_vars({("elasticsearch_configs", option): value}):
+            client = elasticsearch.Elasticsearch("http://localhost:9200", **get_es_kwargs_from_config())
+
+        assert client._headers["authorization"] == "Basic dXNlcjpwYTpzcw=="
 
 
 class TestElasticsearchRemoteLogIO:
