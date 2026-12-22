@@ -213,7 +213,8 @@ class HttpTrigger(BaseTrigger):
         response.reason = str(client_response.reason)
         cookies = RequestsCookieJar()
         for k, v in client_response.cookies.items():
-            cookies.set(k, v.value)
+            # coded_value is the value as the server sent it, which is what requests returns.
+            cookies.set(k, v.coded_value)
         response.cookies = cookies
         return response
 

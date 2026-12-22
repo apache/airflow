@@ -50,6 +50,8 @@ TEST_DATA = {"key": "value"}
 TEST_EXTRA_OPTIONS: dict[str, Any] = {}
 TEST_RESPONSE_CHECK_PATH = "mock.path"
 TEST_POLL_INTERVAL = 5
+# Values as requests returns them for the same Set-Cookie headers: quotes are kept.
+TEST_COOKIES = {"session": "abc123", "token": '"a b"'}
 
 
 @pytest.fixture
@@ -102,7 +104,9 @@ def client_response():
     client_response.history = ()
     client_response.get_encoding.return_value = "utf-8"
     client_response.reason = "reason"
-    client_response.cookies = SimpleCookie("session=abc123; HttpOnly; Path=/")
+    client_response.cookies = SimpleCookie()
+    client_response.cookies.load("session=abc123; HttpOnly; Path=/")
+    client_response.cookies.load('token="a b"; Path=/')
     return client_response
 
 
@@ -194,7 +198,7 @@ class TestHttpTrigger:
         assert response.history == [HttpTrigger._convert_response(h) for h in client_response.history]
         assert response.encoding == client_response.get_encoding()
         assert response.reason == client_response.reason
-        assert dict(response.cookies) == {"session": "abc123"}
+        assert dict(response.cookies) == TEST_COOKIES
 
     @pytest.mark.asyncio
     @mock.patch("aiohttp.client.ClientSession.post")
@@ -382,7 +386,7 @@ class TestHttpEventTrigger:
         assert response.history == [HttpEventTrigger._convert_response(h) for h in client_response.history]
         assert response.encoding == client_response.get_encoding()
         assert response.reason == client_response.reason
-        assert dict(response.cookies) == {"session": "abc123"}
+        assert dict(response.cookies) == TEST_COOKIES
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
