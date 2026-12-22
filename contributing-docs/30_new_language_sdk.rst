@@ -535,6 +535,31 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     A task group can be repeated at runtime, the equivalent of Python's ``@task_group``
     with ``.loop()``, bounded by ``max_iterations`` and an optional ``until`` condition.
 
+``setup-teardown`` (MAY †)
+    A Dag definition can declare setup and teardown tasks, the equivalent of Python's ``@setup`` and
+    ``@teardown``. A setup writes ``is_setup``. A teardown writes ``is_teardown`` and the
+    ``all_done_setup_success`` trigger rule, and may set ``on_failure_fail_dagrun``. A task group can
+    hold them, and an edge out of the group leaves from its last tasks that are not teardowns. A
+    task that triggers a Dag run can be a setup or a teardown, as Python's ``as_setup`` and
+    ``as_teardown`` allow.
+
+    ADR-0023 assigns these checks to the Dag processor, but the Dag processor does not make them, so
+    an SDK must reject these when the Dag is defined:
+
+    - a trigger rule set on a teardown, which Python's ``@teardown`` decorator rejects;
+    - ``on_failure_fail_dagrun`` set to true on a task that is not a teardown, which Python's setter
+      rejects;
+    - a task directly downstream of a setup that is not a teardown and has a trigger rule other than
+      ``all_success``, as Python's ``DAG.validate_setup_teardown`` does, naming the rule as the SDK
+      spells it;
+    - an edge out of a task group whose last tasks are all teardowns that follow only setups, and that
+      finds no task to leave from instead, upstream of the group or in a group that holds it, whatever
+      the edge leads to, where Python leaves from the last tasks of the whole Dag and fails with a
+      cycle error or draws edges from unrelated tasks;
+    - in an SDK with ``task-loops``, a setup or teardown task inside a loop body.
+
+    See `ADR-0023 <https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md>`__.
+
 ``if-else-branching`` (SHOULD †)
     A task can decide between two downstream paths and skip the one not taken.
 
