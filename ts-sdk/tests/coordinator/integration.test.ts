@@ -1833,6 +1833,47 @@ describe("coordinator runtime integration", () => {
       });
     });
 
+    it.each([false, true])(
+      "on Reject with ignoreDownstreamTriggerRules %s skips no teardown, as Python does",
+      async (ignoreDownstreamTriggerRules) => {
+        const created = testDag.setup("create", async () => {});
+        const decide = testDag.task(
+          "decide",
+          approval({ subject: "Go?", ignoreDownstreamTriggerRules }),
+        );
+        const work = testDag.task("work", async () => {});
+        created.before(decide);
+        decide.before(work);
+        const cleanup = testDag.teardown("cleanup", async () => {});
+        cleanup.after(created, decide, work);
+        cleanup.before(testDag.task("report", async () => {}));
+
+        const result = await resumedWith("decide", answer(["Reject"]));
+
+        const skipped = ignoreDownstreamTriggerRules ? ["report", "work"] : ["work"];
+        expect(requestsOf(result, "SetXCom")[0]).toMatchObject({
+          key: "skipmixin_key",
+          value: { skipped },
+        });
+        expect(requestsOf(result, "SkipDownstreamTasks")[0]).toMatchObject({ tasks: skipped });
+      },
+    );
+
+    it("on Reject skips no teardown in a task group", async () => {
+      const decide = testDag.task("decide", approval({ subject: "Go?" }));
+      const tidy = testDag.taskGroup("tidy");
+      const created = tidy.setup("create", async () => {});
+      const work = tidy.task("work", async () => {});
+      const cleanup = tidy.teardown("cleanup", async () => {});
+      created.before(work);
+      cleanup.after(created, work);
+      decide.before(work, cleanup);
+
+      const result = await resumedWith("decide", answer(["Reject"]));
+
+      expect(requestsOf(result, "SkipDownstreamTasks")[0]).toMatchObject({ tasks: ["tidy.work"] });
+    });
+
     it("on Reject with nothing downstream pushes the response", async () => {
       testDag.task("decide", approval({ subject: "Go?" }));
 
