@@ -222,6 +222,9 @@ labelPRBasedOnFilePath:
   provider:microsoft-azure:
     - providers/microsoft/azure/**
 
+  provider:microsoft-identity:
+    - providers/microsoft/identity/**
+
   provider:microsoft-mssql:
     - providers/microsoft/mssql/**
 
