@@ -31,7 +31,7 @@ from airflow_breeze.utils.fork_ci_gate import LABEL_USE_FORK_CI, LABEL_USE_PROJE
 from airflow_breeze.utils.fork_ci_messages import (
     CI_PASSED_CONTEXT,
     CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
-    is_fork_ci_passed_description,
+    should_withhold_for_project_ci,
 )
 
 if TYPE_CHECKING:
@@ -53,43 +53,48 @@ def find_ci_passed_status(client: GitHubClient, sha: str) -> dict[str, Any] | No
     return next((status for status in statuses if status["context"] == CI_PASSED_CONTEXT), None)
 
 
+def withhold_ci_passed(client: GitHubClient, pr_number: int, head_sha: str) -> list[str]:
+    """Set `CI passed` to `pending` where the monitor would, and return what was done."""
+    status = find_ci_passed_status(client, head_sha)
+    if status is None or not should_withhold_for_project_ci(status["state"], status.get("description")):
+        return []
+    client.set_status(
+        pr_number,
+        head_sha,
+        "pending",
+        f"https://github.com/{client.repo}/pull/{pr_number}/checks",
+        CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
+        context=CI_PASSED_CONTEXT,
+    )
+    return [f"set `{CI_PASSED_CONTEXT}` from {status['state']} to pending on {head_sha[:10]}"]
+
+
 def move_to_project_ci(client: GitHubClient, pr_number: int, *, restart: bool = True) -> list[str]:
     """
     Withhold a fork `CI passed` success, label the pull request `use project ci` and restart it.
 
-    The success is withheld before the label is added, so there is no moment at which the pull
-    request carries the label and can still merge on the fork result. The status and its description
-    are those the monitor writes when it releases the pull request, so its next run changes nothing.
-    A success that project CI earned is kept. Closing and reopening starts project CI, which the label
-    does not, and the monitor deleted the gated runs there would be to re-run.
+    The success is withheld before the label is added, and again after it if a monitor run that had not
+    seen the label posted it back in between. Such a run can still post it after that second check; the
+    monitor's next run then withholds it. The status and its description are those the monitor writes
+    when it releases the pull request. A success that project CI earned is kept. Closing and reopening
+    starts project CI, which the label does not, and the monitor deleted the gated runs there would be
+    to re-run.
 
     :return: what was done, for the maintainer.
     """
     pr = read_open_pull_request(client, pr_number)
     head_sha = pr["head"]["sha"]
     labels = {label["name"] for label in pr.get("labels") or []}
-    done = []
-    status = find_ci_passed_status(client, head_sha)
-    if (
-        status is not None
-        and status["state"] == "success"
-        and is_fork_ci_passed_description(status.get("description"))
-    ):
-        client.set_status(
-            pr_number,
-            head_sha,
-            "pending",
-            f"https://github.com/{client.repo}/pull/{pr_number}/checks",
-            CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
-            context=CI_PASSED_CONTEXT,
-        )
-        done.append(f"withheld the fork CI `{CI_PASSED_CONTEXT}` success on {head_sha[:10]}")
+    done = withhold_ci_passed(client, pr_number, head_sha)
     if LABEL_USE_FORK_CI in labels:
         client.remove_label(pr_number, LABEL_USE_FORK_CI)
         done.append(f"removed `{LABEL_USE_FORK_CI}`")
     if LABEL_USE_PROJECT_CI not in labels:
         client.add_labels(pr_number, [LABEL_USE_PROJECT_CI])
         done.append(f"added `{LABEL_USE_PROJECT_CI}`")
+        # A dry run wrote nothing, so it would find the same status again.
+        if not client.dry_run:
+            done += withhold_ci_passed(client, pr_number, head_sha)
     if restart:
         client.close(pr_number)
         client.reopen(pr_number)

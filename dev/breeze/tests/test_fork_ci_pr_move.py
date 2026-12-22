@@ -19,11 +19,13 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
+from click import unstyle
 from click.testing import CliRunner
 
 from airflow_breeze.commands.ci_commands import use_fork_ci, use_project_ci
 from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
 from airflow_breeze.utils.fork_ci_messages import (
+    CI_PASSED_CHANGES_CI_DESCRIPTION,
     CI_PASSED_PROJECT_DESCRIPTION,
     CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
 )
@@ -35,11 +37,21 @@ FORK_SUCCESS = {
     "state": "success",
     "description": "Fork CI passed; base main@bbbbbbbbbb was 3 commits behind, no overlap",
 }
+WITHHOLD = mock.call.set_status(
+    42,
+    HEAD,
+    "pending",
+    "https://github.com/apache/airflow/pull/42/checks",
+    CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
+    context="CI passed",
+)
 
 
-def _client(labels=(), statuses=(), state="open"):
+def _client(labels=(), statuses=(), state="open", dry_run=False):
     client = mock.create_autospec(GitHubClient, instance=True)
     client.repo = "apache/airflow"
+    client.dry_run = dry_run
+    statuses = list(statuses)
     pr = {"state": state, "head": {"sha": HEAD}, "labels": [{"name": label} for label in labels]}
 
     def rest_get(path, paginate=False, items_key=None):
@@ -49,8 +61,17 @@ def _client(labels=(), statuses=(), state="open"):
             return [{"context": "Fork CI / Tests (AMD)", "state": "success"}, *statuses]
         raise AssertionError(path)
 
+    def set_status(pr_number, sha, state, target_url, description, *, context):
+        if not dry_run:
+            statuses[:] = [{"context": context, "state": state, "description": description}]
+
     client.rest_get.side_effect = rest_get
+    client.set_status.side_effect = set_status
     return client
+
+
+def _writes(client):
+    return [call for call in client.mock_calls if call[0] != "rest_get"]
 
 
 def test_move_to_project_ci_withholds_the_fork_success_before_labelling():
@@ -58,23 +79,60 @@ def test_move_to_project_ci_withholds_the_fork_success_before_labelling():
 
     done = move_to_project_ci(client, 42)
 
-    assert client.mock_calls[2:] == [
-        mock.call.set_status(
-            42,
-            HEAD,
-            "pending",
-            "https://github.com/apache/airflow/pull/42/checks",
-            CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
-            context="CI passed",
-        ),
+    assert _writes(client) == [
+        WITHHOLD,
         mock.call.add_labels(42, ["use project ci"]),
         mock.call.close(42),
         mock.call.reopen(42),
     ]
     assert done == [
-        "withheld the fork CI `CI passed` success on aaaaaaaaaa",
+        "set `CI passed` from success to pending on aaaaaaaaaa",
         "added `use project ci`",
         "closed and reopened it to start project CI",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("state", "description"),
+    [
+        pytest.param("success", "Some text not known here", id="unknown-success"),
+        pytest.param("failure", CI_PASSED_CHANGES_CI_DESCRIPTION, id="failure-asking-for-the-label"),
+    ],
+)
+def test_move_to_project_ci_withholds_what_the_monitor_would(state, description):
+    client = _client(statuses=[{"context": "CI passed", "state": state, "description": description}])
+
+    done = move_to_project_ci(client, 42, restart=False)
+
+    assert _writes(client) == [WITHHOLD, mock.call.add_labels(42, ["use project ci"])]
+    assert done[0] == f"set `CI passed` from {state} to pending on aaaaaaaaaa"
+
+
+def test_move_to_project_ci_withholds_a_success_posted_back_before_the_label():
+    client = _client(statuses=[FORK_SUCCESS])
+    post_back = client.set_status.side_effect
+    # A monitor run that read the pull request before the label posts the success as the label is added.
+    client.add_labels.side_effect = lambda *_: post_back(
+        42, HEAD, "success", "", FORK_SUCCESS["description"], context="CI passed"
+    )
+
+    move_to_project_ci(client, 42)
+
+    assert _writes(client) == [
+        WITHHOLD,
+        mock.call.add_labels(42, ["use project ci"]),
+        WITHHOLD,
+        mock.call.close(42),
+        mock.call.reopen(42),
+    ]
+
+
+def test_move_to_project_ci_dry_run_reports_withholding_once():
+    client = _client(statuses=[FORK_SUCCESS], dry_run=True)
+
+    assert move_to_project_ci(client, 42, restart=False) == [
+        "set `CI passed` from success to pending on aaaaaaaaaa",
+        "added `use project ci`",
     ]
 
 
@@ -166,6 +224,25 @@ def test_commands_move_the_pull_request(command, args, target, kwargs):
     assert result.exit_code == 0, result.output
     assert move.call_args.args[1] == 42
     assert move.call_args.kwargs == kwargs
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "done", "expected"),
+    [
+        pytest.param(False, ["added a label"], "#42: added a label", id="run"),
+        pytest.param(True, ["added a label"], "#42: would have added a label", id="dry-run"),
+        pytest.param(True, [], "#42: nothing to change", id="dry-run-nothing-to-change"),
+    ],
+)
+@mock.patch("airflow_breeze.utils.shared_options.get_dry_run", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_pr_move.move_to_fork_ci", autospec=True)
+def test_commands_report_what_was_done(move, get_dry_run, dry_run, done, expected):
+    move.return_value = done
+    get_dry_run.return_value = dry_run
+
+    result = CliRunner().invoke(use_fork_ci, ["42"])
+
+    assert expected in unstyle(result.output)
 
 
 @pytest.mark.parametrize("error", [GitHubError("gh api failed: HTTP 404"), ValueError("not open")])

@@ -227,7 +227,10 @@ request merge until then, and the label alone does not start project CI. ``use-p
 in order, with your own ``gh`` credentials: it sets a fork ``CI passed`` success on the head commit
 to ``pending`` first, then adds ``use project ci`` (removing ``use fork ci``), and closes and reopens
 the pull request to start project CI (``--no-restart`` leaves that to the author's next push). A
-``CI passed`` success that project CI earned is kept.
+``CI passed`` failure that asks for ``use project ci`` is set to ``pending`` too, and a success that
+project CI earned is kept. If a monitor run that had not seen the label posts the fork success back,
+the command withholds it again right after adding the label; one posted later is withheld by the
+monitor's next run.
 
 .. code-block:: bash
 

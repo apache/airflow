@@ -1804,13 +1804,16 @@ def _move_pull_request(move, pr_number: int, github_repository: str) -> None:
     from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
     from airflow_breeze.utils.shared_options import get_dry_run
 
+    dry_run = get_dry_run()
     try:
-        done = move(GitHubClient(github_repository, dry_run=get_dry_run()), pr_number)
+        done = move(GitHubClient(github_repository, dry_run=dry_run), pr_number)
     except (GitHubError, ValueError) as e:
         console_print(f"[error]#{pr_number}: {e}[/]")
         sys.exit(1)
-    for action in done or ["nothing to change"]:
-        console_print(f"[info]#{pr_number}: {action}[/]")
+    if not done:
+        console_print(f"[info]#{pr_number}: nothing to change[/]")
+    for action in done:
+        console_print(f"[info]#{pr_number}: {'would have ' if dry_run else ''}{action}[/]")
 
 
 @ci_group.command(

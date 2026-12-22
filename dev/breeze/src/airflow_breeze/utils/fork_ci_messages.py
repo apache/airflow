@@ -591,6 +591,18 @@ def is_fork_ci_passed_description(description: str | None) -> bool:
     )
 
 
+def should_withhold_for_project_ci(state: str | None, description: str | None) -> bool:
+    """
+    Whether a `CI passed` status must become `pending` on a pull request moved to project CI.
+
+    Any success but the one project CI earned is withheld, so a text not known here cannot let the pull
+    request merge. The failure that asked a maintainer for `use project ci` is replaced too.
+    """
+    return (state == "success" and description != CI_PASSED_PROJECT_DESCRIPTION) or (
+        state == "failure" and description in CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS
+    )
+
+
 def is_project_ci_passed_description(description: str | None) -> bool:
     """
     Whether a `CI passed` status description is one the monitor writes for project CI.
