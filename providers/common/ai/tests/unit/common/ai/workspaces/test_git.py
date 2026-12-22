@@ -1984,9 +1984,9 @@ class TestTimeout:
         backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
         # The timer counts from the start of git, so it must be long enough for the hook to have started.
-        # The hook starts within a fraction of a second; 20 s is far above that, and still well below
+        # The hook starts within a fraction of a second; 5 s is far above that, and still well below
         # the 90 s the hook would sleep if nothing killed it.
-        monkeypatch.setattr(git_module, "_NETWORK_TIMEOUT", 20.0)
+        monkeypatch.setattr(git_module, "_NETWORK_TIMEOUT", 5.0)
         pid = None
         try:
             with pytest.raises(WorkspaceError) as caught:
