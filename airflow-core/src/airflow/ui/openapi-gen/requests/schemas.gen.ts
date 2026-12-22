@@ -15835,6 +15835,78 @@ export const $ThemeColors = {
     description: 'Color tokens for the UI theme. All fields are optional; at least one must be provided.'
 } as const;
 
+export const $TimeScheduleBatch = {
+    properties: {
+        type: {
+            type: 'string',
+            enum: ['batch', 'complete', 'error'],
+            title: 'Type'
+        },
+        items: {
+            items: {
+                '$ref': '#/components/schemas/TimeScheduleItem'
+            },
+            type: 'array',
+            title: 'Items',
+            default: []
+        },
+        is_truncated: {
+            type: 'boolean',
+            title: 'Is Truncated',
+            default: false
+        }
+    },
+    type: 'object',
+    required: ['type'],
+    title: 'TimeScheduleBatch',
+    description: 'The final line distinguishes a complete response from a disconnected stream.'
+} as const;
+
+export const $TimeScheduleItem = {
+    properties: {
+        dag_id: {
+            type: 'string',
+            title: 'Dag Id'
+        },
+        dag_run_id: {
+            type: 'string',
+            title: 'Dag Run Id'
+        },
+        duration_ms: {
+            type: 'number',
+            title: 'Duration Ms'
+        },
+        end_date: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'End Date'
+        },
+        dag_display_name: {
+            type: 'string',
+            title: 'Dag Display Name'
+        },
+        start_date: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Start Date'
+        },
+        state: {
+            '$ref': '#/components/schemas/DagRunState'
+        }
+    },
+    type: 'object',
+    required: ['dag_id', 'dag_run_id', 'duration_ms', 'end_date', 'dag_display_name', 'start_date', 'state'],
+    title: 'TimeScheduleItem',
+    description: 'One run before grouping by local time.'
+} as const;
+
 export const $TokenType = {
     type: 'string',
     enum: ['api', 'cli'],

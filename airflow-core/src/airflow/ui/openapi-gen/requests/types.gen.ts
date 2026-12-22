@@ -3996,6 +3996,30 @@ export type ThemeColors = {
 };
 
 /**
+ * The final line distinguishes a complete response from a disconnected stream.
+ */
+export type TimeScheduleBatch = {
+    type: 'batch' | 'complete' | 'error';
+    items?: Array<TimeScheduleItem>;
+    is_truncated?: boolean;
+};
+
+export type type2 = 'batch' | 'complete' | 'error';
+
+/**
+ * One run before grouping by local time.
+ */
+export type TimeScheduleItem = {
+    dag_id: string;
+    dag_run_id: string;
+    duration_ms: number;
+    end_date: string | null;
+    dag_display_name: string;
+    start_date: string;
+    state: DagRunState;
+};
+
+/**
  * Type of token to generate.
  */
 export type TokenType = 'api' | 'cli';
@@ -6430,6 +6454,35 @@ export type ListTeamsData = {
 };
 
 export type ListTeamsResponse = TeamCollectionResponse;
+
+export type GetTimeScheduleStreamData = {
+    /**
+     * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     */
+    dagIdPattern?: string | null;
+    durationGt?: number | null;
+    durationGte?: number | null;
+    durationLt?: number | null;
+    durationLte?: number | null;
+    limit?: number;
+    paused?: boolean | null;
+    runAfterGt?: string | null;
+    runAfterGte?: string | null;
+    runAfterLt?: string | null;
+    runAfterLte?: string | null;
+    runType?: Array<(string)>;
+    startDateGt?: string | null;
+    startDateGte?: string | null;
+    startDateLt?: string | null;
+    startDateLte?: string | null;
+    state?: Array<(string)>;
+    tags?: Array<(string)>;
+    tagsMatchMode?: 'any' | 'all' | null;
+    teams?: Array<(string)>;
+    timetableType?: Array<(string)>;
+};
+
+export type GetTimeScheduleStreamResponse = string;
 
 export type $OpenApiTs = {
     '/api/v2/assets': {
@@ -11082,6 +11135,21 @@ export type $OpenApiTs = {
                  * Forbidden
                  */
                 403: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/time-schedule': {
+        get: {
+            req: GetTimeScheduleStreamData;
+            res: {
+                /**
+                 * NDJSON stream of Time Schedule runs
+                 */
+                200: string;
                 /**
                  * Validation Error
                  */

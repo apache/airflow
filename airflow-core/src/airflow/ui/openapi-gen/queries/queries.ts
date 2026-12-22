@@ -1,7 +1,7 @@
 // generated with @7nohe/openapi-react-query-codegen@1.6.2 
 
 import { UseMutationOptions, UseQueryOptions, useMutation, useQuery } from "@tanstack/react-query";
-import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagParsingService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, DurableExecutionService, EventLogService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
+import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagParsingService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, DurableExecutionService, EventLogService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TimeScheduleService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
 import { AssetStateStoreBody, AssetWatcherPatchBody, BackfillPostBody, BulkBody_BulkDAGBody_, BulkBody_BulkDAGRunBody_, BulkBody_BulkTaskInstanceBody_, BulkBody_ConnectionBody_, BulkBody_PoolBody_, BulkBody_VariableBody_, BulkDAGRunClearBody, ClearPartitionsBody, ClearTaskInstancesBody, ConnectionBody, ConnectionTestBody, ConnectionTestRequestBody, CreateAssetEventsBody, DAGPatchBody, DAGRunClearBody, DAGRunPatchBody, DAGRunsBatchBody, DagRunState, DagSchedulingState, GenerateTokenBody, MaterializeAssetBody, PatchTaskInstanceBody, PoolBody, PoolPatchBody, ReprocessBehavior, TaskInstancesBatchBody, TaskStateStoreBody, TaskStateStorePatchBody, TriggerDAGRunPostBody, TriggerKind, TriggerStatus, UpdateHITLDetailPayload, VariableBody, XComCreateBody, XComUpdateBody } from "../requests/types.gen";
 import * as Common from "./common";
 /**
@@ -2831,6 +2831,57 @@ export const useTeamsServiceListTeams = <TData = Common.TeamsServiceListTeamsDef
   offset?: number | undefined;
   orderBy?: string[] | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseTeamsServiceListTeamsKeyFn({ limit, offset, orderBy }, queryKey), queryFn: () => TeamsService.listTeams({ limit, offset, orderBy }) as TData, ...options });
+/**
+* Get Time Schedule Stream
+* Stream matching runs in rounds, starting with the latest run from each Dag.
+* @param data The data for the request.
+* @param data.limit
+* @param data.tags
+* @param data.tagsMatchMode
+* @param data.teams
+* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.runType
+* @param data.state
+* @param data.paused
+* @param data.runAfterGte
+* @param data.runAfterGt
+* @param data.runAfterLte
+* @param data.runAfterLt
+* @param data.startDateGte
+* @param data.startDateGt
+* @param data.startDateLte
+* @param data.startDateLt
+* @param data.durationGte
+* @param data.durationGt
+* @param data.durationLte
+* @param data.durationLt
+* @param data.timetableType
+* @returns string NDJSON stream of Time Schedule runs
+* @throws ApiError
+*/
+export const useTimeScheduleServiceGetTimeScheduleStream = <TData = Common.TimeScheduleServiceGetTimeScheduleStreamDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timetableType }: {
+  dagIdPattern?: string | null | undefined;
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  limit?: number | undefined;
+  paused?: boolean | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runType?: string[] | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+  state?: string[] | undefined;
+  tags?: string[] | undefined;
+  tagsMatchMode?: "any" | "all" | null | undefined;
+  teams?: string[] | undefined;
+  timetableType?: string[] | undefined;
+} = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseTimeScheduleServiceGetTimeScheduleStreamKeyFn({ dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timetableType }, queryKey), queryFn: () => TimeScheduleService.getTimeScheduleStream({ dagIdPattern, durationGt, durationGte, durationLt, durationLte, limit, paused, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, timetableType }) as TData, ...options });
 /**
 * Create Asset Event
 * Create asset events.

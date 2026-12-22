@@ -780,3 +780,101 @@ Key pages include:
 ------------
 
 .. image:: img/ui-dark/admin_connections_add.png
+
+.. _ui-time-schedule:
+
+Time Schedule Views
+-------------------
+
+From the **Home** page, select the **Time Schedule** card beside the Stats section to view typical Dag start times and durations
+across the environment. Dag runs are grouped by time of day, making schedule patterns and congested periods easier to
+identify.
+
+.. image:: img/ui-dark/home_card.png
+  :alt: Airflow Home Page showing link to Time Schedule (dark mode)
+
+|
+
+.. image:: img/ui-light/home_card.png
+  :alt: Airflow Home Page showing link to Time Schedule (light mode)
+
+Day View
+''''''''
+
+The Day view places Dag IDs in rows and time of day on the horizontal axis. Overlapping bars use additional lanes.
+
+Use the **Dag ID** heading to sort by ascending ID, descending ID, or start time. Select a Dag ID to open the Dag.
+
+.. image:: img/ui-dark/time_schedule_day.png
+  :alt: Time Schedule Day view showing Dag runs by time of day (dark mode)
+
+|
+
+.. image:: img/ui-light/time_schedule_day.png
+  :alt: Time Schedule Day view showing Dag runs by time of day (light mode)
+
+Week View
+'''''''''
+
+The Week view places weekdays in columns and time of day on the vertical axis. It shows weekday patterns rather than a
+specific calendar week. Overlapping bars share the width of their weekday column.
+
+.. image:: img/ui-dark/time_schedule_week.png
+  :alt: Time Schedule Week view showing Dag runs by weekday and time of day (dark mode)
+
+|
+
+.. image:: img/ui-light/time_schedule_week.png
+  :alt: Time Schedule Week view showing Dag runs by weekday and time of day (light mode)
+
+Timeline Bars
+'''''''''''''
+
+Each bar represents one or more matching Dag runs at a similar time.
+
+Times use the selected UI timezone and each run's start time, falling back to **Run After** for runs that have not started.
+
+Bar colors and state icons indicate state:
+
+- Successful runs are green.
+- Failed runs are red.
+- Running runs are cyan.
+
+Available interactions:
+
+- Hover over a bar to see its Dag ID, state, timing, and aggregated Dag run count. The tooltip separates the Dag ID
+  from the run details and remains readable in light and dark themes.
+- Select a bar representing one Dag run to open that run.
+- Select an aggregated bar to see the runs it contains, then select a run to open its details.
+
+The URL preserves filters, limit, view, aggregation, and zoom.
+
+Zoom controls
+'''''''''''''
+
+Use the **+** and **−** buttons to change the time scale. You can also use the mouse wheel or the Up and Down arrow
+keys while holding Ctrl on Windows and Linux, or Command on macOS.
+
+The Day view zooms the horizontal time axis. The Week view zooms the vertical time axis.
+
+Dag run limit
+'''''''''''''
+
+The timeline selects recent matching runs across Dags in rounds. It prioritizes the most recent **Run After** in each
+round. A notice appears when the limit hides matching runs. If fewer runs match, all are shown.
+
+- **Limit 200** shows up to 200 matching Dag runs by default.
+- **Limit 600**, **Limit 1000**, **Limit 2000**, and **Limit 5000** increase the bounded number of runs
+  selected before aggregation.
+- The count above the timeline shows how many matching runs were rendered.
+
+Duration aggregation
+''''''''''''''''''''
+
+Runs are grouped by Dag ID, state, and time of day. The Week view also groups runs by weekday.
+
+The timeline marker interval sets the aggregation window. Zoom in to use a more precise window.
+
+- **Average duration**: average start and end times (default)
+- **Full time range**: earliest start and latest end times
+- **Shortest run**: start and end times of the shortest Dag run
