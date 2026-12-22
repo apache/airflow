@@ -1348,12 +1348,20 @@ class CallbackOperations:
                 timeout=httpx2.Timeout(API_TIMEOUT, read=API_CALLBACK_RUN_READ_TIMEOUT),
             )
         except httpx2.HTTPStatusError as e:
-            if e.response.status_code == HTTPStatus.CONFLICT and reached_server:
-                log.error(
-                    "Callback token already used, possibly by an earlier attempt of this exchange",
-                    callback_id=callback_id,
-                    attempts=retrying.statistics["attempt_number"],
-                )
+            if e.response.status_code == HTTPStatus.CONFLICT:
+                if reached_server:
+                    log.error(
+                        "Callback token already used, possibly by an earlier attempt of this exchange",
+                        callback_id=callback_id,
+                        attempts=retrying.statistics["attempt_number"],
+                    )
+                elif (
+                    isinstance(e, ServerResponseError)
+                    and isinstance(e.detail, dict)
+                    and e.detail.get("reason") == "invalid_state"
+                    and e.detail.get("previous_state") == "running"
+                ):
+                    raise TaskAlreadyRunningError(f"Callback {callback_id} is already running") from e
             raise
 
     def finish(self, callback_id: uuid.UUID, state: CallbackTerminalState, output: str | None = None) -> None:

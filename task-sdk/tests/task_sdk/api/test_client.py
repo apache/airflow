@@ -2997,7 +2997,7 @@ class TestCallbackOperations:
         assert state["attempts"] == 2
         assert self.TOKEN_ALREADY_USED not in cap_structlog
 
-    def test_run_raises_on_conflict(self, cap_structlog):
+    def test_run_raises_already_running_on_conflict(self, cap_structlog):
         callback_id = uuid7()
 
         def handle_request(request: httpx2.Request) -> httpx2.Response:
@@ -3007,9 +3007,74 @@ class TestCallbackOperations:
             )
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
+        with pytest.raises(TaskAlreadyRunningError, match="already running"):
+            client.callbacks.run(callback_id)
+        assert self.TOKEN_ALREADY_USED not in cap_structlog
+
+    @pytest.mark.parametrize("previous_state", ["failed", "success", "scheduled", "pending"])
+    def test_run_raises_on_other_invalid_states(self, cap_structlog, previous_state):
+        callback_id = uuid7()
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                status_code=409,
+                json={"detail": {"reason": "invalid_state", "previous_state": previous_state}},
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
         with pytest.raises(ServerResponseError) as err:
             client.callbacks.run(callback_id)
         assert err.value.response.status_code == 409
+        assert self.TOKEN_ALREADY_USED not in cap_structlog
+
+    @mock.patch("tenacity.nap.time.sleep")
+    def test_run_does_not_treat_conflict_as_already_running_after_reached_server(self, _sleep, cap_structlog):
+        """A timed-out first attempt may have moved the callback to running, so keep the conflict error."""
+        callback_id = uuid7()
+        attempts = 0
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise httpx2.ReadTimeout("timed out")
+            return httpx2.Response(
+                status_code=409,
+                json={"detail": {"reason": "invalid_state", "previous_state": "running"}},
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        with pytest.raises(ServerResponseError) as err:
+            client.callbacks.run(callback_id)
+        assert err.value.response.status_code == 409
+        assert attempts == 2
+        assert {
+            "event": self.TOKEN_ALREADY_USED,
+            "log_level": "error",
+            "callback_id": callback_id,
+            "attempts": 2,
+        } in cap_structlog
+
+    @mock.patch("tenacity.nap.time.sleep")
+    def test_run_raises_already_running_after_connect_error(self, _sleep, cap_structlog):
+        """A connect error never reached the server, so a running conflict means another worker holds it."""
+        callback_id = uuid7()
+        attempts = 0
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise httpx2.ConnectError("Connection refused")
+            return httpx2.Response(
+                status_code=409,
+                json={"detail": {"reason": "invalid_state", "previous_state": "running"}},
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        with pytest.raises(TaskAlreadyRunningError, match="already running"):
+            client.callbacks.run(callback_id)
+        assert attempts == 2
         assert self.TOKEN_ALREADY_USED not in cap_structlog
 
     @pytest.mark.parametrize(
