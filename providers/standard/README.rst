@@ -56,6 +56,8 @@ PIP package                                 Version required
 ``apache-airflow``                          ``>=2.11.0``
 ``apache-airflow-providers-common-compat``  ``>=1.24.0``
 ``deprecated``                              ``>=1.2.13``
+``pyjwt[crypto]``                           ``>=2.11.0``
+``requests``                                ``>=2.32.0``
 ==========================================  ==================
 
 Optional cross provider package dependencies
