@@ -1,3 +1,5 @@
 Cron schedules that never match a date are now rejected
 
-A cron expression that no calendar date can match, such as ``0 0 31 2 *`` (February 31), now makes the Dag file fail to import, with an error that names the expression. Before, such a Dag was stored and listed but never scheduled. If you used an expression like this to turn off scheduling, use ``schedule=None`` instead; the Dag can then still be triggered manually.
+A cron expression that no calendar date can match, such as ``0 0 31 2 *`` (February 31), is now an import error that names the expression. Before, such a Dag was stored and listed but never scheduled. As with any import error, the other Dags defined in the same file are also marked stale and cannot be scheduled or triggered until the file is fixed, so look for such expressions before upgrading. If you used an expression like this to turn off scheduling, use ``schedule=None`` instead; the Dag can then still be triggered manually.
+
+The check also covers expressions that the cron library cannot run, such as ``0 0 15 * 1#1`` (the 15th or the first Monday of the month). Expressions with a random (``R``) day of month, month, day of week or year are not checked.

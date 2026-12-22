@@ -176,6 +176,11 @@ class CronMixin:
             )
         except (CroniterBadCronError, CroniterBadDateError) as e:
             raise AirflowTimetableInvalid(str(e))
+        # An R field is drawn again every time the expression is read, so one draw cannot show that
+        # no date ever matches. Skip the search when the day, month, weekday or year field is random.
+        fields = self._expression.split()
+        if any(field.startswith(("R", "r")) for field in fields[2:5] + fields[6:]):
+            return
         try:
             cron.get_next(datetime.datetime)
         except CroniterBadDateError:

@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 
 from airflow.sdk import DAG
@@ -73,6 +75,8 @@ def test_cron_data_interval_timetable_quarterly_preset():
         pytest.param("0 0 31 4 *", id="apr-31"),
         pytest.param("0 0 31 4,6,9,11 *", id="31st-of-30-day-months"),
         pytest.param("0 0 29 2 * 0 2025", id="feb-29-in-a-non-leap-year"),
+        pytest.param("R R 31 2 *", id="random-time-of-day"),
+        pytest.param("0 0 31 2 * R", id="random-second"),
     ],
 )
 def test_cron_expression_that_never_fires_raises(expression):
@@ -92,6 +96,22 @@ def test_cron_expression_that_never_fires_raises(expression):
 )
 def test_cron_expression_that_rarely_fires_does_not_raise(expression):
     CronMixin(expression=expression, timezone=SAMPLE_TZ).validate()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("0 0 R(28-31) 2 *", id="random-day-of-month"),
+        pytest.param("0 0 r(28-31)/4 2 *", id="random-day-of-month-step"),
+        pytest.param("0 0 31 R(1-2) *", id="random-month"),
+        pytest.param("0 0 31 2 R", id="random-day-of-week"),
+        pytest.param("0 0 29 2 * 0 R(2024-2025)", id="random-year"),
+    ],
+)
+def test_cron_expression_with_a_random_date_field_survives_a_bad_draw(expression):
+    # Every R field draws the top of its range, which for most of these matches no date.
+    with mock.patch("random.randint", autospec=True, return_value=0xFFFFFFFF):
+        CronMixin(expression=expression, timezone=SAMPLE_TZ).validate()
 
 
 def test_dag_with_cron_schedule_that_never_fires_fails_validation():
