@@ -139,6 +139,7 @@ class TestForeignExpand:
             pytest.param({"x": Concat((A, Zip((A, B))))}, id="zip-in-concat"),
             pytest.param({"x": Zip((A, B), fillvalue=Value(None))}, id="json-fillvalue"),
             pytest.param({"x": MAPPED, "y": Value([1, 2])}, id="mapped-upstream-and-literal"),
+            pytest.param({"x": Value((1, 2))}, id="literal-tuple"),
             pytest.param(Map(A), id="expand-kwargs-input"),
             pytest.param([A, {"x": Value(1)}], id="expand-kwargs-items"),
         ],

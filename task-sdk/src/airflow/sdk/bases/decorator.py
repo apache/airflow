@@ -40,7 +40,11 @@ import attr
 import typing_extensions
 
 from airflow.sdk import TriggerRule, timezone
-from airflow.sdk._shared.dagnode.mapping.rules import check_expand_trigger_rule, prevent_duplicates
+from airflow.sdk._shared.dagnode.mapping.rules import (
+    check_expand_trigger_rule,
+    is_task_generated_mapping_refused,
+    prevent_duplicates,
+)
 from airflow.sdk.bases.operator import (
     BASEOPERATOR_ARGS_EXPECTED_TYPES,
     DEFAULT_POOL_NAME,
@@ -638,12 +642,7 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
         ``name`` is the method the user called and ``noun`` what it does to the task ("mapping",
         "iterating"), both for the error messages. A teardown task's trigger rule is set here too.
         """
-        check_expand_trigger_rule(
-            self.kwargs.get("trigger_rule"),
-            build_expand_node(map_kwargs),
-            where=f"a task using {name!r}",
-            noun=noun,
-        )
+        self._check_expand_trigger_rule(name, noun, map_kwargs)
         if not map_kwargs:
             raise TypeError(f"no arguments to {name} against")
         self._validate_arg_names(name, map_kwargs)
@@ -666,12 +665,15 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
                     raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
         elif not isinstance(kwargs, XComArg):
             raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
-        check_expand_trigger_rule(
-            self.kwargs.get("trigger_rule"),
-            build_expand_node(kwargs),
-            where=f"a task using {name!r}",
-            noun=noun,
-        )
+        self._check_expand_trigger_rule(name, noun, kwargs)
+
+    def _check_expand_trigger_rule(self, name: str, noun: str, value: Any) -> None:
+        trigger_rule = self.kwargs.get("trigger_rule")
+        # Building the node walks the whole input, so skip it for the rules the check never refuses.
+        if is_task_generated_mapping_refused(trigger_rule):
+            check_expand_trigger_rule(
+                trigger_rule, build_expand_node(value), where=f"a task using {name!r}", noun=noun
+            )
 
     def _expand(
         self,

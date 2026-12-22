@@ -66,9 +66,8 @@ def get_arg_bindings(task: SerializedOperator) -> list | None:
     """
     Return the TaskFlow arg spec of *task* if it is a stub task.
 
-    A spec holding a kind the wire models do not carry yet, such as the ``param`` entries of a mapped
-    stub, resolves to ``None`` and keeps the legacy ignored-args behavior; per-map-index delivery
-    lands in a follow-up.
+    A spec holding a kind that is held back until #79317, such as the ``param`` entries of a mapped
+    stub, resolves to ``None`` and keeps the legacy ignored-args behavior.
     """
     if not task.is_stub:
         return None

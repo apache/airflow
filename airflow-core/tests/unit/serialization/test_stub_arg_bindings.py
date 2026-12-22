@@ -428,9 +428,12 @@ class TestMappedStubArgBindings:
         with pytest.raises(ValueError, match=r"Task 'fn' parameter 'y' default is an upstream output"):
             self.get_hook_fields(result.operator)
 
-    def test_literal_dict_expand_value_is_bound_as_param(self):
+    @pytest.mark.parametrize(
+        "extracted", [pytest.param({"b": {}, "a": {}}, id="dict"), pytest.param(({}, {}), id="tuple")]
+    )
+    def test_literal_expand_value_is_bound_as_param(self, extracted):
         with DAG(dag_id="d"):
-            result = stub(fn_transform).partial(country="uk").expand(extracted={"b": {}, "a": {}})
+            result = stub(fn_transform).partial(country="uk").expand(extracted=extracted)
 
         params = self.get_hook_fields(result.operator)["_arg_bindings"]
         assert [p["name"] for p in params] == ["country", "extracted", "retries_num"]
@@ -532,6 +535,19 @@ class TestMappedStubArgBindings:
             group.expand_kwargs([{"country": stub(fn_extract)()}])
 
         with pytest.raises(ValueError, match="literal dict cannot hold one"):
+            build_arg_bindings(captured["op"].operator)
+
+    def test_group_expand_kwargs_dict_missing_the_read_key_rejected(self):
+        captured = {}
+
+        @task_group
+        def group(country):
+            captured["op"] = stub(fn_transform)(country, {})
+
+        with DAG(dag_id="d"):
+            group.expand_kwargs([{"country": "uk"}, {}])
+
+        with pytest.raises(ValueError, match="dict gives no value for 'country'"):
             build_arg_bindings(captured["op"].operator)
 
     def test_mapped_stub_inside_mapped_task_group_unconstructible(self):

@@ -92,9 +92,14 @@ def prevent_duplicates(kwargs1: Collection[str], kwargs2: Collection[str], *, fa
     raise TypeError(f"{fail_reason} arguments: {', '.join(sorted(duplicated_keys))}")
 
 
+def is_task_generated_mapping_refused(trigger_rule: str | None) -> bool:
+    """Whether a task with *trigger_rule* cannot take its mapping or iteration from an upstream output."""
+    return trigger_rule == "always"
+
+
 def check_trigger_rule(trigger_rule: str | None, *, where: str, noun: str = "mapping") -> None:
     """Raise ``ValueError`` if a task with *trigger_rule* takes its *noun* from an upstream output in *where*."""
-    if trigger_rule == "always":
+    if is_task_generated_mapping_refused(trigger_rule):
         raise ValueError(f"Task-generated {noun} within {where} is not allowed with trigger rule 'always'.")
 
 
@@ -176,7 +181,7 @@ def check_foreign_expand(value: ExpandValue, label: str, group_ids: tuple[str | 
     if isinstance(value, Mapping):
         for name, node in value.items():
             item_label = f"{label} expand argument {name!r}"
-            if isinstance(node, Value) and not isinstance(node.value, (list, dict)):
+            if isinstance(node, Value) and not isinstance(node.value, (list, tuple, dict)):
                 raise ValueError(
                     f"{item_label} is a literal of type {type(node.value).__name__}; expand() takes a "
                     "list, a dict, or an upstream output"

@@ -342,13 +342,17 @@ def _build_group_arg_binding(value: MappedArgument, op: DecoratedOperator, name:
     elif isinstance(expand_input.value, XComArg):
         expand = cast("Ref", _build_node(expand_input.value))
     else:
-        expand = [
-            cast("Ref", _build_node(mapping))
-            if isinstance(mapping, XComArg)
-            else {key: _build_node(mapping[key])}
-            for mapping in expand_input.value
-            if isinstance(mapping, XComArg) or key in mapping
-        ]
+        expand = []
+        for mapping in expand_input.value:
+            if isinstance(mapping, XComArg):
+                expand.append(cast("Ref", _build_node(mapping)))
+            elif key in mapping:
+                expand.append({key: _build_node(mapping[key])})
+            else:
+                raise ValueError(
+                    f"Mapped task group {group_id!r} expand_kwargs() dict gives no value for {key!r}, "
+                    f"which {_label(op)} parameter {name!r} reads"
+                )
     check_foreign_expand(expand, f"Mapped task group {group_id!r}", _get_group_ids(op))
     return {"name": name, "kind": "param", "group_arg": {"group_id": group_id, "key": key}}
 

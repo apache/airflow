@@ -1268,7 +1268,7 @@ class TestTIRunState:
         assert "arg_bindings" not in response.json()
 
     def test_ti_run_returns_no_arg_bindings_for_a_group_argument_param(self, client, dag_maker):
-        """A spec with a ``param`` entry for a group argument is not sent until the wire models carry it."""
+        """A spec with a ``param`` entry for a group argument is not sent until #79317."""
         with dag_maker("test_group_arg_stub_ignored_args", serialized=True):
 
             @task.stub
@@ -1290,7 +1290,7 @@ class TestTIRunState:
         assert "arg_bindings" not in response.json()
 
     def test_ti_run_returns_no_arg_bindings_for_a_mapped_upstream_sequence(self, client, dag_maker):
-        """A spec with a ``sequence`` entry is not sent until the wire models carry that kind."""
+        """A spec with a ``sequence`` entry is not sent until #79317."""
         with dag_maker("test_sequence_stub_ignored_args", serialized=True):
 
             @task.stub
