@@ -21,6 +21,7 @@ from unittest import mock
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError, WaiterError
 from moto import mock_aws
 
 from airflow.providers.amazon.aws.hooks.datasync import DataSyncHook
@@ -399,7 +400,33 @@ class TestDataSyncHookMocked:
         task_execution_arn = self.hook.start_task_execution(self.task_arn)
         result = self.hook.wait_for_task_execution(task_execution_arn, max_iterations=20)
 
-        assert result is not None
+        assert result is True
+
+    @mock.patch.object(DataSyncHook, "get_waiter", autospec=True)
+    def test_wait_for_task_execution_error(self, mock_get_waiter, mock_get_conn):
+        task_execution_arn = f"{self.task_arn}/execution/exec-1"
+        mock_wait = mock_get_waiter.return_value.wait
+        mock_wait.side_effect = WaiterError(
+            name="task_execution_complete",
+            reason="Waiter encountered a terminal failure state",
+            last_response={"Status": "ERROR"},
+        )
+
+        result = self.hook.wait_for_task_execution(task_execution_arn, max_iterations=20)
+
+        assert result is False
+        mock_wait.assert_called_once_with(
+            TaskExecutionArn=task_execution_arn, WaiterConfig={"Delay": 0, "MaxAttempts": 20}
+        )
+
+    def test_wait_for_task_execution_not_found(self, mock_get_conn):
+        mock_get_conn.return_value = self.client
+        missing_arn = f"{self.task_arn}/execution/exec-missing"
+
+        with pytest.raises(ClientError) as client_error:
+            self.hook.wait_for_task_execution(missing_arn, max_iterations=20)
+
+        assert client_error.value.response["Error"]["Code"] == "InvalidRequestException"
 
     def test_wait_for_task_execution_timeout(self, mock_get_conn):
         # ### Configure mock:
@@ -409,5 +436,6 @@ class TestDataSyncHookMocked:
         task_execution_arn = self.hook.start_task_execution(self.task_arn)
         with pytest.raises(AirflowTaskTimeout) as timeout_exc:
             self.hook.wait_for_task_execution(task_execution_arn, max_iterations=1)
-        # assert result is None
-        assert str(timeout_exc.value) == "Max iterations exceeded!"
+        assert str(timeout_exc.value).startswith(
+            "Max iterations exceeded! Waiter task_execution_complete failed: Max attempts exceeded"
+        )

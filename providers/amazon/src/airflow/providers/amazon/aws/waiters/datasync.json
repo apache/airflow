@@ -1,0 +1,60 @@
+{
+    "version": 2,
+    "waiters": {
+        "task_execution_complete": {
+            "operation": "DescribeTaskExecution",
+            "delay": 30,
+            "maxAttempts": 60,
+            "acceptors": [
+                {
+                    "matcher": "path",
+                    "argument": "Status",
+                    "expected": "QUEUED",
+                    "state": "retry"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Status",
+                    "expected": "LAUNCHING",
+                    "state": "retry"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Status",
+                    "expected": "PREPARING",
+                    "state": "retry"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Status",
+                    "expected": "TRANSFERRING",
+                    "state": "retry"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Status",
+                    "expected": "VERIFYING",
+                    "state": "retry"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Status",
+                    "expected": "CANCELLING",
+                    "state": "retry"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Status",
+                    "expected": "SUCCESS",
+                    "state": "success"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Status",
+                    "expected": "ERROR",
+                    "state": "failure"
+                }
+            ]
+        }
+    }
+}

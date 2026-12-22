@@ -18,8 +18,9 @@
 
 from __future__ import annotations
 
-import time
 from urllib.parse import urlsplit
+
+from botocore.exceptions import ClientError, WaiterError
 
 from airflow.exceptions import AirflowBadRequest
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
@@ -307,17 +308,16 @@ class DataSyncHook(AwsBaseHook):
         if not task_execution_arn:
             raise AirflowBadRequest("task_execution_arn not specified")
 
-        for _ in range(max_iterations):
-            task_execution = self.get_conn().describe_task_execution(TaskExecutionArn=task_execution_arn)
-            status = task_execution["Status"]
-            self.log.info("status=%s", status)
-            if status in self.TASK_EXECUTION_SUCCESS_STATES:
-                return True
-            if status in self.TASK_EXECUTION_FAILURE_STATES:
+        waiter = self.get_waiter("task_execution_complete", client=self.get_conn())
+        try:
+            waiter.wait(
+                TaskExecutionArn=task_execution_arn,
+                WaiterConfig={"Delay": self.wait_interval_seconds, "MaxAttempts": max_iterations},
+            )
+        except WaiterError as e:
+            if "Error" in e.last_response:
+                raise ClientError(e.last_response, "DescribeTaskExecution") from e
+            if e.last_response.get("Status") in self.TASK_EXECUTION_FAILURE_STATES:
                 return False
-            if status is None or status in self.TASK_EXECUTION_INTERMEDIATE_STATES:
-                time.sleep(self.wait_interval_seconds)
-            else:
-                raise AirflowException(f"Unknown status: {status}")  # Should never happen
-            time.sleep(self.wait_interval_seconds)
-        raise AirflowTaskTimeout("Max iterations exceeded!")
+            raise AirflowTaskTimeout(f"Max iterations exceeded! {e}") from e
+        return True

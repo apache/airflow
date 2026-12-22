@@ -49,7 +49,7 @@ providers/amazon/src/airflow/providers/amazon/aws/hooks/batch_client.py::7
 providers/amazon/src/airflow/providers/amazon/aws/hooks/batch_waiters.py::1
 providers/amazon/src/airflow/providers/amazon/aws/hooks/chime.py::5
 providers/amazon/src/airflow/providers/amazon/aws/hooks/comprehend.py::1
-providers/amazon/src/airflow/providers/amazon/aws/hooks/datasync.py::2
+providers/amazon/src/airflow/providers/amazon/aws/hooks/datasync.py::1
 providers/amazon/src/airflow/providers/amazon/aws/hooks/dynamodb.py::2
 providers/amazon/src/airflow/providers/amazon/aws/hooks/ec2.py::2
 providers/amazon/src/airflow/providers/amazon/aws/hooks/elasticache_replication_group.py::1
