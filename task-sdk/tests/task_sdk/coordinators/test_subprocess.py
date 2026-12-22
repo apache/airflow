@@ -1578,6 +1578,54 @@ class TestPopenActivitySubprocessParams:
         if report is TaskState:
             assert proc._pending_terminal_state_msg.state == TaskInstanceState.FAILED
 
+    @pytest.mark.parametrize(
+        ("should_retry", "report"),
+        [
+            pytest.param(True, RetryTask, id="retry"),
+            pytest.param(False, TaskState, id="failed"),
+        ],
+    )
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_an_invalid_param_schema_fails_the_try(
+        self, mock_kill, proc, make_ti_context, should_retry, report
+    ):
+        ti_context = self._context(
+            make_ti_context,
+            {"count": TaskParam(required=True, json_schema={"type": "int"})},
+            conf={"count": 1},
+            should_retry=should_retry,
+        )
+
+        prepared = proc._prepare_ti_context(_make_ti(), ti_context)
+
+        assert prepared is None
+        mock_kill.assert_called_once_with(proc, signal.SIGKILL)
+        assert isinstance(proc._pending_terminal_state_msg, report)
+        assert proc._pending_terminal_state_msg.retry_reason.startswith("Invalid params: invalid schema: ")
+        if report is TaskState:
+            assert proc._pending_terminal_state_msg.state == TaskInstanceState.FAILED
+
+    @pytest.mark.enable_redact
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_the_failure_reason_masks_a_password_param(self, mock_kill, proc, make_ti_context):
+        ti_context = self._context(
+            make_ti_context,
+            {
+                "credential": TaskParam(
+                    required=True, json_schema={"type": "string", "format": "password", "minLength": 100}
+                )
+            },
+            conf={"credential": "synthetic-secret-recheck"},
+        )
+
+        assert proc._prepare_ti_context(_make_ti(), ti_context) is None
+
+        reason = proc._pending_terminal_state_msg.retry_reason
+        assert "synthetic-secret-recheck" not in reason
+        assert "***" in reason
+
 
 class _RefXCom(BaseXCom):
     """Keeps values in ``stored``, and a reference to each in the XCom row."""

@@ -45,9 +45,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, TypeVar, cast
 import attrs
 import psutil
 import structlog
+from jsonschema.exceptions import SchemaError
 
 from airflow.dag_processing.bundles.base import BundleVersionLock  # noqa: SDK002
 from airflow.sdk._shared.module_loading import import_string
+from airflow.sdk._shared.secrets_masker import redact
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstanceState
 from airflow.sdk.bases.xcom import (
@@ -641,8 +643,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
 
         Also fills in the worker's default ``execution_timeout`` when the task sets none, and resolves
         ``ti_context.params``: the Dag run conf goes on top when ``[core] dag_run_conf_overrides_params``
-        is on for this worker, then each param is validated. An invalid param fails this try before
-        anything is cleared or started.
+        is on for this worker, then each param is validated. An invalid param or schema fails this try
+        before anything is cleared or started.
         """
         # TODO: Split this into one private step per field, such as _prepare_task_params,
         #  _prepare_task_execution_timeout and _prepare_clear_xcom, each returning its update, and
@@ -651,9 +653,12 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         if ti_context.params is not None:
             try:
                 resolved_params = resolve_task_params(ti_context.params, ti_context.dag_run.conf)
-            except ParamValidationError as e:
-                self.process_log.error("Invalid params; not running the task", error=str(e))
-                self._fail_before_start(ti_context, f"Invalid params: {e}")
+            except (ParamValidationError, SchemaError) as e:
+                # The error can quote a conf value, such as a password-format one.
+                detail = f"invalid schema: {e.message}" if isinstance(e, SchemaError) else e
+                reason = str(redact(f"Invalid params: {detail}"))
+                self.process_log.error("Invalid params; not running the task", error=reason)
+                self._fail_before_start(ti_context, reason)
                 return None
         # ti_context.execution_timeout is what the API server read from the serialized Dag. A task that
         # sets none gets the worker's default, as a Python task does when the worker parses its Dag.
