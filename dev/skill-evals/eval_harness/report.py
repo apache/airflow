@@ -309,7 +309,7 @@ def build_graded_section(
         rows.append((str(case.number), case.test.get("description") or "", cells))
 
     def get_column_tallies(column: str) -> list[Tally]:
-        return [tally for (_, name), tally in tallies.items() if name == column]
+        return [tallies.get((case.number, column), Tally()) for case in cases]
 
     for k in sorted({1, repeat}):
         rows.append(

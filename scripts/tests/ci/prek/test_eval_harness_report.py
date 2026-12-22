@@ -427,6 +427,29 @@ def test_format_report_renders_every_section(make_suite, tmp_path):
     )
 
 
+def test_format_report_gives_no_average_when_a_case_has_no_results(make_suite, tmp_path):
+    versions = [guidance.Version("main", {})]
+    cases = [suites.Case({"description": "Answered"}, 1), suites.Case({"description": "Lost"}, 2, ("x",))]
+    outcomes = [
+        RunOutcome(
+            suites.Run(versions, cases[:1], ()),
+            0,
+            read_results(tmp_path, [make_result("main", 1), make_result("main", 1)], []),
+        ),
+        RunOutcome(suites.Run(versions, cases[1:], ("x",)), 1, []),
+    ]
+
+    text = format_report(outcomes, make_suite(cases=cases), [], 2)
+
+    assert [line.split() for line in text.splitlines()[1:6]] == [
+        ["1", "Answered", "2/2"],
+        ["2", "Lost", "-"],
+        ["pass^1", "-"],
+        ["pass^2", "-"],
+        ["pass@2", "-"],
+    ]
+
+
 @pytest.mark.parametrize(
     ("results", "has_skills_section"),
     [
