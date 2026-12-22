@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import json
 import math
@@ -8398,6 +8399,38 @@ def test_stale_base_finder_says_when_main_cannot_be_read(client):
     with pytest.raises(MainUnreadableError):
         finder.find_reason("m500")
     client.rest_get.assert_called_once()
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.JobStatusReporter", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+@pytest.mark.parametrize(
+    ("page", "noted"),
+    [
+        pytest.param([{"sha": "m000"}], False, id="read"),
+        pytest.param([{"oid": "m000"}], True, id="unexpected-response"),
+    ],
+)
+def test_run_reconcile_notes_once_that_main_cannot_be_read(
+    mock_classify, mock_reporter, client, tmp_path, page, noted
+):
+    def judge_twice(*_args, find_stale_base, **_kwargs):
+        client.rest_get.side_effect = lambda *_: page
+        client.graphql.side_effect = lambda *_: _search_result()
+        for _ in range(2):
+            with contextlib.suppress(MainUnreadableError):
+                find_stale_base("m000")
+        return Plan(state=ForkState.RUNNING)
+
+    mock_classify.side_effect = judge_twice
+    mock_reporter.return_value.report.return_value = None
+    mock_reporter.return_value.deferred = []
+    mock_reporter.return_value.delayed = []
+
+    _reconcile_with_reporter(client, tmp_path)
+
+    output = tmp_path / "s.json"
+    text = output.read_text() if output.exists() else ""
+    assert text.count("checking that fork CI tested a recent main failed: KeyError") == noted
 
 
 @pytest.mark.parametrize(

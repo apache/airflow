@@ -1903,12 +1903,14 @@ class StaleBaseFinder:
     The fork run's base is compared with ``main`` once, when the run turns green, so without this a
     green fork result kept `CI passed` however far ``main`` moved on, and past a rebase floor. Main is
     linear, so a commit fewer than ``MAX_BEHIND_COMMITS`` behind its tip is one of its newest
-    ``MAX_BEHIND_COMMITS`` commits. Read on first use, once per reconciler run.
+    ``MAX_BEHIND_COMMITS`` commits. Read on first use, once per reconciler run; ``error`` is set when
+    that failed.
     """
 
     def __init__(self, client: GitHubClient, repo: str) -> None:
         self.client = client
         self.repo = repo
+        self.error: Exception | None = None
 
     @functools.cached_property
     def _window(self) -> tuple[list[str], tuple[int, int] | None] | None:
@@ -1931,7 +1933,8 @@ class StaleBaseFinder:
                 if node.get("mergedAt") and (node.get("mergeCommit") or {}).get("oid")
             ]
         except (GitHubError, KeyError, TypeError) as e:
-            console_print(f"[warning]Could not read main to check the bases fork CI tested: {e}[/]")
+            console_print(f"[error]Could not read main to check the bases fork CI tested: {e}[/]")
+            self.error = e
             return None
         newest = max(floors, key=lambda node: _parse_time(node["mergedAt"]), default=None)
         # A floor older than the window is covered by it.
@@ -4593,6 +4596,10 @@ def run_reconcile(
             unknown.append((listed.number, f"{type(e).__name__}: {e}"))
 
     notes = [bypass_finder.incomplete] if bypass_finder.incomplete else []
+    if stale_base_finder.error is not None:
+        notes.append(
+            f"checking that fork CI tested a recent main failed: {describe_error(stale_base_finder.error)}"
+        )
     if scheduled is not None:
         scheduled.report_project_ci_results(client, repo=repo, attention=attention)
         notes.extend(scheduled.notes)
