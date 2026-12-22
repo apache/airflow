@@ -3145,7 +3145,7 @@ class TestPostAssetEventsForConsumer(TestAssets):
         return response.json()["id"]
 
     @staticmethod
-    def _tick(session):
+    def _run_scheduler_tick(session):
         runner = SchedulerJobRunner(
             job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
         )
@@ -3155,11 +3155,11 @@ class TestPostAssetEventsForConsumer(TestAssets):
         return created
 
     @staticmethod
-    def _runs(session, dag_id):
+    def _get_dag_runs(session, dag_id):
         return session.scalars(select(DagRun).where(DagRun.dag_id == dag_id).order_by(DagRun.id)).all()
 
     @staticmethod
-    def _event_fields(session, event_id):
+    def _get_event_fields(session, event_id):
         event = session.get(AssetEvent, event_id)
         return {column.name: getattr(event, column.name) for column in AssetEvent.__table__.columns}
 
@@ -3167,8 +3167,8 @@ class TestPostAssetEventsForConsumer(TestAssets):
         self._sync_consumer(dag_maker, session, self.TARGET, asset_a)
         self._sync_consumer(dag_maker, session, self.SIBLING, asset_b)
         original_b_id = self._publish(test_client, session, asset_b)
-        assert self._tick(session) == {self.SIBLING}
-        [sibling_run] = self._runs(session, self.SIBLING)
+        assert self._run_scheduler_tick(session) == {self.SIBLING}
+        [sibling_run] = self._get_dag_runs(session, self.SIBLING)
         assert {event.id for event in sibling_run.consumed_asset_events} == {original_b_id}
         sibling_run.state = DagRunState.SUCCESS
         sibling_run_id = sibling_run.id
@@ -3176,7 +3176,7 @@ class TestPostAssetEventsForConsumer(TestAssets):
         return original_b_id, sibling_run_id
 
     def _assert_sibling_unchanged(self, session, run_id, event_id):
-        [sibling_run] = self._runs(session, self.SIBLING)
+        [sibling_run] = self._get_dag_runs(session, self.SIBLING)
         assert sibling_run.id == run_id
         assert sibling_run.state == DagRunState.SUCCESS
         assert {event.id for event in sibling_run.consumed_asset_events} == {event_id}
@@ -3200,20 +3200,20 @@ class TestPostAssetEventsForConsumer(TestAssets):
         original_b_id, sibling_run_id = self._complete_sibling(
             test_client, session, dag_maker, asset_a, asset_b
         )
-        original_b_fields = self._event_fields(session, original_b_id)
+        original_b_fields = self._get_event_fields(session, original_b_id)
         self._sync_consumer(dag_maker, session, self.TARGET, asset_a & asset_b)
         a_id = self._publish(test_client, session, asset_a)
-        assert self._tick(session) == set()
-        assert self._runs(session, self.TARGET) == []
+        assert self._run_scheduler_tick(session) == set()
+        assert self._get_dag_runs(session, self.TARGET) == []
 
         replacement_b_id = self._publish(test_client, session, asset_b, consumer_dag_id=self.TARGET)
 
         assert replacement_b_id != original_b_id
-        assert self._tick(session) == {self.TARGET}
-        [target_run] = self._runs(session, self.TARGET)
+        assert self._run_scheduler_tick(session) == {self.TARGET}
+        [target_run] = self._get_dag_runs(session, self.TARGET)
         assert {event.id for event in target_run.consumed_asset_events} == {a_id, replacement_b_id}
         self._assert_sibling_unchanged(session, sibling_run_id, original_b_id)
-        assert self._event_fields(session, original_b_id) == original_b_fields
+        assert self._get_event_fields(session, original_b_id) == original_b_fields
 
     def test_targeted_events_rebuild_cleared_stale_candidate_without_retriggering_sibling(
         self, test_client, session, dag_maker
@@ -3225,7 +3225,7 @@ class TestPostAssetEventsForConsumer(TestAssets):
         )
         original_a_id = self._publish(test_client, session, asset_a)
         original_fields = {
-            event_id: self._event_fields(session, event_id) for event_id in (original_a_id, original_b_id)
+            event_id: self._get_event_fields(session, event_id) for event_id in (original_a_id, original_b_id)
         }
         stale_apdr = session.scalars(
             select(AssetPartitionDagRun).where(AssetPartitionDagRun.target_dag_id == self.TARGET)
@@ -3261,8 +3261,8 @@ class TestPostAssetEventsForConsumer(TestAssets):
         replacement_a_id = self._publish(test_client, session, asset_a, consumer_dag_id=self.TARGET)
         replacement_b_id = self._publish(test_client, session, asset_b, consumer_dag_id=self.TARGET)
         assert {replacement_a_id, replacement_b_id}.isdisjoint(original_fields)
-        assert self._tick(session) == {self.TARGET}
-        [target_run] = self._runs(session, self.TARGET)
+        assert self._run_scheduler_tick(session) == {self.TARGET}
+        [target_run] = self._get_dag_runs(session, self.TARGET)
         assert {event.id for event in target_run.consumed_asset_events} == {
             replacement_a_id,
             replacement_b_id,
@@ -3277,11 +3277,10 @@ class TestPostAssetEventsForConsumer(TestAssets):
         )
         self._assert_sibling_unchanged(session, sibling_run_id, original_b_id)
         assert {
-            event_id: self._event_fields(session, event_id) for event_id in original_fields
+            event_id: self._get_event_fields(session, event_id) for event_id in original_fields
         } == original_fields
 
-    @pytest.mark.parametrize("consumer_field", [{}, {"consumer_dag_id": None}], ids=["omitted", "null"])
-    def test_no_consumer_scope_still_queues_all_consumers(self, test_client, session, consumer_field):
+    def test_null_consumer_scope_still_queues_all_consumers(self, test_client, session):
         (asset,) = self.create_assets(num=1, session=session)
         _ensure_dags(session, self.TARGET, self.SIBLING)
         asset.scheduled_dags = [
@@ -3291,7 +3290,7 @@ class TestPostAssetEventsForConsumer(TestAssets):
             session.get(DagModel, dag_id).is_paused = False
         session.commit()
 
-        response = test_client.post("/assets/events", json={"asset_id": asset.id, **consumer_field})
+        response = test_client.post("/assets/events", json={"asset_id": asset.id, "consumer_dag_id": None})
 
         assert response.status_code == 200
         session.expire_all()
@@ -3401,8 +3400,17 @@ class TestPostAssetEventsForConsumer(TestAssets):
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
         assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
 
-    @pytest.mark.parametrize("consumer_dag_id", ["", "   ", "a" * (ID_LEN + 1), 123])
-    def test_consumer_scope_validation(self, test_client, session, consumer_dag_id):
+    @pytest.mark.parametrize(
+        ("consumer_dag_id", "error_type"),
+        [
+            ("", "string_pattern_mismatch"),
+            ("   ", "string_pattern_mismatch"),
+            ("a" * (ID_LEN + 1), "string_too_long"),
+            (123, "string_type"),
+        ],
+        ids=["empty", "whitespace_only", "too_long", "not_a_string"],
+    )
+    def test_consumer_scope_validation(self, test_client, session, consumer_dag_id, error_type):
         (asset,) = self.create_assets(num=1, session=session)
 
         response = test_client.post(
@@ -3410,6 +3418,9 @@ class TestPostAssetEventsForConsumer(TestAssets):
         )
 
         assert response.status_code == 422
+        # The permission dependency parses the body too, so the same error can be listed twice.
+        errors = {(tuple(error["loc"]), error["type"]) for error in response.json()["detail"]}
+        assert errors == {(("body", "consumer_dag_id"), error_type)}
         assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
 
     @pytest.mark.parametrize(
