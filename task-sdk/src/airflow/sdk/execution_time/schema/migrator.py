@@ -48,7 +48,11 @@ if TYPE_CHECKING:
 
 @attrs.define
 class _BodyInfo:
-    """Stand-in for Cadwyn's ``ResponseInfo``."""
+    """
+    Stand-in for Cadwyn's ``ResponseInfo``.
+
+    It has only ``body``, so a converter run through an envelope can't read ``status_code`` or ``headers``.
+    """
 
     body: Any
 

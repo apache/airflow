@@ -138,8 +138,10 @@ class ReadMissingXComAsNull(VersionChange):
   keyed by `ErrorResponse`) run first, then the envelope's.
 - An envelope converter may turn the body into another member by setting
   `body["type"]`; older changes then run that member's converters.
-- The converter gets only the reply. Put anything it needs from the request
-  into the reply, as the `detail` of an error.
+- Converters run for an enveloped reply, the members' included, get only
+  `response.body`: reading `response.status_code` or `response.headers`
+  raises `AttributeError`. Put anything they need from the request into the
+  reply, as the `detail` of an error.
 - Error frames (`send_msg(None, error=...)`) are never migrated as an
   envelope, only as `ErrorResponse`.
 - Prefer a converter keyed by the reply's own model when the conversion does
