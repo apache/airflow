@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import gc
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -500,6 +500,28 @@ def test_unmap_carries_template_settings():
     unmapped = mapped.unmap({"arg1": "x"})
     assert unmapped.template_fields == ("arg1",)
     assert unmapped.template_ext == (".sql",)
+
+
+class _ExtOperator(BaseOperator):
+    """An operator that sets its template_ext when constructed, as PythonOperator does."""
+
+    template_fields = ("arg",)
+
+    def __init__(self, *, arg: str, exts: Sequence[str], **kwargs):
+        super().__init__(**kwargs)
+        self.arg = arg
+        self.template_ext = exts
+
+    def execute(self, context):
+        pass
+
+
+def test_unmap_keeps_template_ext_set_when_constructed():
+    with DAG("test_dag"):
+        mapped = _ExtOperator.partial(task_id="a", exts=[".sql"]).expand(arg=["x"])
+
+    unmapped = mapped.unmap({"arg": "x"})
+    assert unmapped.template_ext == [".sql"]
 
 
 class _StrOperator(BaseOperator):

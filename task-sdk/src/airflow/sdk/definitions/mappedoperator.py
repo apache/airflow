@@ -926,8 +926,11 @@ class MappedOperator(AbstractOperator):
         op.is_teardown = is_teardown
         op.on_failure_fail_dagrun = on_failure_fail_dagrun
         op.returns_dag_result = self.returns_dag_result
-        op.template_ext = self.template_ext
-        op.template_fields = self.template_fields
+        # Only when changed on the mapped operator: __init__ may set its own.
+        if self.template_ext != self.operator_class.template_ext:
+            op.template_ext = self.template_ext
+        if self.template_fields != self.operator_class.template_fields:
+            op.template_fields = self.template_fields
         op.downstream_task_ids = self.downstream_task_ids
         op.upstream_task_ids = self.upstream_task_ids
         return op
