@@ -595,6 +595,7 @@ jobs:
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       docker-cache: ${{ needs.build-info.outputs.docker-cache }}
       disable-airflow-repo-cache: ${{ needs.build-info.outputs.disable-airflow-repo-cache }}
+      merge-with: ${{ needs.build-info.outputs.merge-with }}
     if: >-
       github.event_name == 'pull_request' &&
       github.repository == 'apache/airflow' &&

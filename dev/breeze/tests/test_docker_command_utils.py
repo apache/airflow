@@ -1638,9 +1638,15 @@ def _cache_to_refs(command: list[str]) -> list[str]:
     [pytest.param(False, True, id="shared-and-keyed"), pytest.param(True, False, id="keyed-only")],
 )
 @mock.patch(
-    "airflow_breeze.params.build_ci_params.calculate_ci_image_cache_key", return_value=KEYED_CACHE_KEY
+    "airflow_breeze.params.build_ci_params.calculate_ci_image_cache_key",
+    return_value=KEYED_CACHE_KEY,
+    autospec=True,
 )
-@mock.patch("airflow_breeze.utils.docker_command_utils.get_and_use_docker_context", return_value="default")
+@mock.patch(
+    "airflow_breeze.utils.docker_command_utils.get_and_use_docker_context",
+    return_value="default",
+    autospec=True,
+)
 def test_prepare_docker_build_cache_command_pushes_keyed_cache(
     _mock_context, _mock_key, keyed_cache_only: bool, expect_shared_cache: bool
 ):
@@ -1653,7 +1659,11 @@ def test_prepare_docker_build_cache_command_pushes_keyed_cache(
     assert _cache_to_refs(prepare_docker_build_cache_command(params)) == expected
 
 
-@mock.patch("airflow_breeze.utils.docker_command_utils.get_and_use_docker_context", return_value="default")
+@mock.patch(
+    "airflow_breeze.utils.docker_command_utils.get_and_use_docker_context",
+    return_value="default",
+    autospec=True,
+)
 def test_prepare_docker_build_cache_command_prod_image_pushes_only_shared_cache(_mock_context):
     params = BuildProdParams(platform="linux/amd64")
 
@@ -1667,10 +1677,16 @@ def test_prepare_docker_build_cache_command_prod_image_pushes_only_shared_cache(
     [pytest.param(True, False, id="already-pushed"), pytest.param(False, True, id="missing")],
 )
 @mock.patch(
-    "airflow_breeze.params.build_ci_params.calculate_ci_image_cache_key", return_value=KEYED_CACHE_KEY
+    "airflow_breeze.params.build_ci_params.calculate_ci_image_cache_key",
+    return_value=KEYED_CACHE_KEY,
+    autospec=True,
 )
-@mock.patch("airflow_breeze.utils.docker_command_utils.get_and_use_docker_context", return_value="default")
-@mock.patch("airflow_breeze.utils.docker_command_utils.run_command")
+@mock.patch(
+    "airflow_breeze.utils.docker_command_utils.get_and_use_docker_context",
+    return_value="default",
+    autospec=True,
+)
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
 def test_build_cache_keyed_only_skips_cache_already_in_registry(
     mock_run_command, _mock_context, _mock_key, cache_present: bool, expect_build: bool
 ):
@@ -1690,8 +1706,10 @@ def test_build_cache_keyed_only_skips_cache_already_in_registry(
     assert any(command[:3] == ["docker", "buildx", "build"] for command in commands) is expect_build
 
 
-@mock.patch("airflow_breeze.params.build_ci_params.calculate_ci_image_cache_key", return_value=None)
-@mock.patch("airflow_breeze.utils.docker_command_utils.run_command")
+@mock.patch(
+    "airflow_breeze.params.build_ci_params.calculate_ci_image_cache_key", return_value=None, autospec=True
+)
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
 def test_build_cache_keyed_only_fails_without_cache_key(mock_run_command, _mock_key):
     params = BuildCiParams(platform="linux/amd64", keyed_cache_only=True)
 
@@ -1716,7 +1734,7 @@ def test_build_cache_keyed_only_fails_without_cache_key(mock_run_command, _mock_
         pytest.param(1, "", False, id="buildx-missing"),
     ],
 )
-@mock.patch("airflow_breeze.utils.docker_command_utils.run_command")
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
 def test_check_buildx_version(mock_run_command, returncode: int, stdout: str, passes: bool):
     mock_run_command.return_value = subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout)
 

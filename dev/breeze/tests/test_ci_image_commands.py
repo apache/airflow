@@ -188,7 +188,7 @@ def test_build_ci_image_if_needed_reuses_image_built_in_another_checkout(
     mock_run_build_ci_image.assert_not_called()
 
 
-@mock.patch("airflow_breeze.commands.ci_image_commands.check_buildx_version")
+@mock.patch("airflow_breeze.commands.ci_image_commands.check_buildx_version", autospec=True)
 @mock.patch("airflow_breeze.commands.ci_image_commands.check_if_image_building_is_needed")
 @mock.patch("airflow_breeze.commands.ci_image_commands.run_build_ci_image")
 @mock.patch("airflow_breeze.commands.ci_image_commands.is_ci_image_built_from_current_sources")
@@ -210,7 +210,7 @@ def test_build_ci_image_if_needed_forces_build_when_image_does_not_match_sources
     mock_check_buildx_version.assert_called_once_with(quiet=True)
 
 
-@mock.patch("airflow_breeze.commands.ci_image_commands.check_buildx_version")
+@mock.patch("airflow_breeze.commands.ci_image_commands.check_buildx_version", autospec=True)
 @mock.patch("airflow_breeze.commands.ci_image_commands.check_if_image_building_is_needed")
 @mock.patch("airflow_breeze.commands.ci_image_commands.run_build_ci_image")
 @mock.patch("airflow_breeze.commands.ci_image_commands.is_ci_image_built_from_current_sources")

@@ -61,7 +61,9 @@ def test_no_cache_from_image_flag_when_unset():
 
 
 @mock.patch(
-    "airflow_breeze.params.build_ci_params.calculate_ci_image_cache_key", return_value="0123456789abcdef"
+    "airflow_breeze.params.build_ci_params.calculate_ci_image_cache_key",
+    return_value="0123456789abcdef",
+    autospec=True,
 )
 def test_keyed_registry_cache_is_tried_before_shared_cache(_mock_key):
     params = BuildCiParams(docker_cache="registry")
@@ -72,7 +74,9 @@ def test_keyed_registry_cache_is_tried_before_shared_cache(_mock_key):
     assert cache_from == [f"--cache-from={shared_cache}-0123456789abcdef", f"--cache-from={shared_cache}"]
 
 
-@mock.patch("airflow_breeze.params.build_ci_params.calculate_ci_image_cache_key", return_value=None)
+@mock.patch(
+    "airflow_breeze.params.build_ci_params.calculate_ci_image_cache_key", return_value=None, autospec=True
+)
 def test_only_shared_cache_without_cache_key(_mock_key):
     params = BuildCiParams(docker_cache="registry")
 
