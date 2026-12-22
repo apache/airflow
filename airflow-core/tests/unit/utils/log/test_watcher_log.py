@@ -38,6 +38,7 @@ from airflow.utils.log.trigger_log import get_trigger_log_dir, get_trigger_log_r
 from airflow.utils.log.watcher_log import (
     CappedBytesLogger,
     WatcherLogs,
+    _first_rotation_lead,
     get_watcher_log_max_open_files,
     handler_keeps_no_copy,
     upload_watcher_log_file,
@@ -48,6 +49,11 @@ from tests_common.test_utils.config import conf_vars
 
 class WatcherLogFileHelpers:
     """Shared with the watcher log tests that need a triggerer supervisor, in ``unit/jobs/test_triggerer_job.py``."""
+
+    @pytest.fixture(autouse=True)
+    def _whole_first_interval(self, mocker):
+        """Give the first rotation by time a whole interval, as the tests time it, instead of a random part."""
+        mocker.patch("airflow.utils.log.watcher_log._first_rotation_lead", return_value=0)
 
     @staticmethod
     def _write(tmp_path, path, text="line\n", mtime=None):
@@ -521,6 +527,32 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
             factory.close()
 
         assert (self._numbers(rotated), live.read_text(), on_rotate.call_count) == ([2], "", 2)
+
+    def test_the_first_rotation_by_time_comes_at_a_random_point_of_the_interval(self, tmp_path, mocker):
+        # Else the files of watchers loaded together rotate in the same loop, every interval.
+        lead = mocker.patch("airflow.utils.log.watcher_log._first_rotation_lead", return_value=25)
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            factory = self._factory()
+            capped = factory(self._processors()).bound_logger._logger
+            factory.log(logging.INFO, "line", n=0)
+            self._age(factory, 34)
+            assert not capped.rotate_if_due(60)
+            self._age(factory, 2)
+            assert capped.rotate_if_due(60)
+
+            factory.log(logging.INFO, "line", n=1)
+            self._age(factory, 59)
+            assert not capped.rotate_if_due(60)  # the intervals after the first are whole
+            self._age(factory, 2)
+            assert capped.rotate_if_due(60)
+            factory.close()
+
+        lead.assert_called_once_with(60)
+
+    def test_the_first_rotation_lead_is_a_random_part_of_the_interval(self):
+        leads = {_first_rotation_lead(60) for _ in range(20)}
+        assert all(0 <= lead <= 60 for lead in leads)
+        assert len(leads) > 1
 
     def test_a_rotation_by_size_starts_a_new_interval(self, tmp_path):
         with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):

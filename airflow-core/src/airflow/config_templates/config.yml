@@ -3271,12 +3271,14 @@ triggerer:
         new lines stay in the local file. Only used with a remote log handler that stores files, such as
         S3, GCS or Azure Blob Storage, where each rotation is stored as its own object: each watcher that
         keeps logging then stores one more object per interval, never merged, so about 290 a day at 300
-        seconds. CloudWatch doesn't use it, as its handler sends a watcher's lines in batches, about once a
-        minute. Set to 0 to disable.
+        seconds. Reading a watcher's log goes through all of these objects, and Azure Blob Storage downloads
+        each of them, so a watcher's log takes longer to read the longer it keeps logging. CloudWatch doesn't
+        use it, as its handler sends a watcher's lines in batches, about once a minute. 0, the default,
+        disables it.
       version_added: 3.5.0
       type: integer
       example: ~
-      default: "300"
+      default: "0"
     queues_enabled:
       description: |
         When set to True, deferred tasks will register triggers with the task queue they originated from,

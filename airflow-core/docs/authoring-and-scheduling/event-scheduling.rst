@@ -506,11 +506,12 @@ restart of the watcher, and each line keeps the watcher's ``trigger_id``. With `
 on, the remote log handler that uploads task and callback logs also uploads the file when the trigger leaves
 the triggerer (as its next rotated file, since it can come back) or the triggerer stops, and a triggerer that
 starts uploads the files left on its disk by triggerers that died. So that a triggerer killed together with its
-local disk, as with a pod's local volume, loses at most a few minutes of lines,
-``[triggerer] watcher_log_upload_interval`` (300 seconds by default) also rotates and uploads the file at that
-interval while the trigger stays on the triggerer, if lines were written to it since its last rotation. With a
-handler that stores files, such as S3, each of these uploads is its own object, so a watcher that keeps logging
-stores about 290 a day at 300 seconds; set it to 0 to turn it off.
+local disk, as with a pod's local volume, can lose at most a few minutes of lines,
+``[triggerer] watcher_log_upload_interval`` (off by default) can be set to also rotate and upload the file at
+that interval while the trigger stays on the triggerer, if lines were written to it since its last rotation.
+With a handler that stores files, such as S3, each of these uploads is its own object, so a watcher that keeps
+logging stores about 290 a day at 300 seconds, and reading its log goes through all of them (Azure Blob Storage
+downloads each one).
 
 ``[triggerer] watcher_log_max_bytes`` sets a target size for the file, with one rotated file in a ``rotated``
 directory next to it (with remote logging on, each rotated file is uploaded, as its own

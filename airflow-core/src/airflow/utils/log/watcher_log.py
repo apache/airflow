@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import functools
 import os
+import random
 import shutil
 import tempfile
 import threading
@@ -80,6 +81,7 @@ class CappedBytesLogger(structlog.BytesLogger):
         "_may_rotate",
         "_on_rotate",
         "_path",
+        "_phase_set",
         "_rotated_at",
         "_size",
         "_torn_at",
@@ -101,6 +103,8 @@ class CappedBytesLogger(structlog.BytesLogger):
         self._torn_at: tuple[int, int] | None = None
         # When the file was last rotated, or opened if it never was (``time.monotonic``).
         self._rotated_at = time.monotonic()
+        # Whether ``rotate_if_due`` has moved the first rotation by time to a random point of the interval.
+        self._phase_set = False
 
     @property
     def rotated_path(self) -> Path:
@@ -155,12 +159,18 @@ class CappedBytesLogger(structlog.BytesLogger):
         """
         Rotate the file if it has lines and was last rotated ``interval`` seconds ago or more.
 
-        This gets a watcher's newest lines uploaded while it stays on one triggerer. ``may_rotate``, if given,
-        is asked instead of the one a size rotation asks. A closed file is rotated without being opened again,
-        so it does not count against ``watcher_log_max_open_files``. Return whether the file was rotated.
+        This gets a watcher's newest lines uploaded while it stays on one triggerer. The first rotation comes at
+        a random point of the first interval, so that the files of watchers loaded together are rotated, and
+        uploaded, in different loops. ``may_rotate``, if given, is asked instead of the one a size rotation asks.
+        A closed file is rotated without being opened again, so it does not count against
+        ``watcher_log_max_open_files``. Return whether the file was rotated.
         """
         may_rotate = may_rotate or self._may_rotate
         with self._lock:
+            if not self._phase_set:
+                # Else the files of watchers loaded together rotate in the same loop, every interval.
+                self._rotated_at -= _first_rotation_lead(interval)
+                self._phase_set = True
             if time.monotonic() - self._rotated_at < interval or self._torn_at is not None:
                 return False  # The next line cuts a torn one first, and the following check rotates.
             if not self._size or not _has_lines(self._path):
@@ -214,6 +224,11 @@ def get_log_permissions() -> tuple[int, int]:
         int(conf.get("logging", "file_task_handler_new_folder_permissions", fallback="0o775"), 8),
         int(conf.get("logging", "file_task_handler_new_file_permissions", fallback="0o664"), 8),
     )
+
+
+def _first_rotation_lead(interval: float) -> float:
+    """Return how much less than ``interval`` a file waits for its first rotation by time, at random."""
+    return random.uniform(0, interval)
 
 
 def _has_lines(path: Path) -> bool:
