@@ -1321,16 +1321,6 @@ def get_readable_assets_filter(load_readable_asset_ids: ReadableAssetIdsLoaderDe
     return PermittedAssetFilter(load_readable_asset_ids())
 
 
-def is_authorized_to_read_assets(user: BaseUser, auth_manager: BaseAuthManager) -> bool:
-    """
-    Check that the user may read assets at all, before ``get_authorized_assets`` is trusted for them.
-
-    ``get_authorized_assets`` may assume this check has passed, as GET /assets checks it first: the FAB auth
-    manager, which has no per-asset permissions, returns every asset there.
-    """
-    return auth_manager.is_authorized_asset(method="GET", details=AssetDetails(id=None), user=user)
-
-
 ReadableAssetsFilterDep = Annotated[PermittedAssetFilter, Depends(get_readable_assets_filter)]
 ReadableAssetEventsByAssetFilterDep = Annotated[
     PermittedAssetEventByAssetFilter,
@@ -1412,7 +1402,9 @@ def readable_triggers_filter(
         method="GET", access_entity=DagAccessEntity.TASK_INSTANCE, user=user
     )
     can_read_runs = auth_manager.is_authorized_dag(method="GET", access_entity=DagAccessEntity.RUN, user=user)
-    can_read_assets = is_authorized_to_read_assets(user, auth_manager)
+    # get_authorized_assets may assume this check has passed, as GET /assets checks it first: the FAB auth
+    # manager, which has no per-asset permissions, returns every asset there.
+    can_read_assets = auth_manager.is_authorized_asset(method="GET", details=AssetDetails(id=None), user=user)
     dag_ids = (
         auth_manager.get_authorized_dag_ids(user=user, method="GET")
         if can_read_task_instances or can_read_runs

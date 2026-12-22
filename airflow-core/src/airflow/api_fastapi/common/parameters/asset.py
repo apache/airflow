@@ -45,13 +45,7 @@ from airflow.api_fastapi.common.parameters.search import (
     regex_param_factory,
     search_param_factory,
 )
-from airflow.api_fastapi.core_api.security import (
-    AuthManagerDep,
-    GetUserDep,
-    ReadableAssetIdsLoaderDep,
-    ReadableDagsFilterDep,
-    is_authorized_to_read_assets,
-)
+from airflow.api_fastapi.core_api.security import ReadableAssetIdsLoaderDep, ReadableDagsFilterDep
 from airflow.models.asset import (
     AssetAliasModel,
     AssetEvent,
@@ -150,13 +144,10 @@ class _HasEventsFilter(BaseParam[bool]):
 
 
 def _get_readable_asset_ids_if_matching(
-    pattern: str | None,
-    user: GetUserDep,
-    auth_manager: AuthManagerDep,
-    load_readable_asset_ids: ReadableAssetIdsLoaderDep,
+    pattern: str | None, load_readable_asset_ids: ReadableAssetIdsLoaderDep
 ) -> set[int]:
     """Look up the assets the caller can read, only when an asset name or URI pattern is to be matched."""
-    if pattern is None or not is_authorized_to_read_assets(user, auth_manager):
+    if pattern is None:
         return set()
     return load_readable_asset_ids()
 
@@ -191,8 +182,6 @@ class _AssetDependencyFilter(BaseParam[str]):
     @classmethod
     def depends(
         cls,
-        user: GetUserDep,
-        auth_manager: AuthManagerDep,
         load_readable_asset_ids: ReadableAssetIdsLoaderDep,
         asset_dependency: str | None = Query(
             None,
@@ -201,9 +190,7 @@ class _AssetDependencyFilter(BaseParam[str]):
             ),
         ),
     ) -> _AssetDependencyFilter:
-        readable_asset_ids = _get_readable_asset_ids_if_matching(
-            asset_dependency, user, auth_manager, load_readable_asset_ids
-        )
+        readable_asset_ids = _get_readable_asset_ids_if_matching(asset_dependency, load_readable_asset_ids)
         return cls(readable_asset_ids).set_value(asset_dependency)
 
 
@@ -249,8 +236,6 @@ class _ConsumingAssetFilter(BaseParam[str | None]):
     @classmethod
     def depends(
         cls,
-        user: GetUserDep,
-        auth_manager: AuthManagerDep,
         load_readable_asset_ids: ReadableAssetIdsLoaderDep,
         consuming_asset_pattern: str | None = Query(
             None,
@@ -263,7 +248,7 @@ class _ConsumingAssetFilter(BaseParam[str | None]):
         ),
     ) -> _ConsumingAssetFilter:
         readable_asset_ids = _get_readable_asset_ids_if_matching(
-            consuming_asset_pattern, user, auth_manager, load_readable_asset_ids
+            consuming_asset_pattern or None, load_readable_asset_ids
         )
         return cls(readable_asset_ids).set_value(consuming_asset_pattern)
 
