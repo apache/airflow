@@ -1548,6 +1548,19 @@ class TestDataflowJob:
         )
         assert (job["id"] if job else None) == expected_job_id
 
+    @mock.patch(DATAFLOW_STRING.format("_DataflowJobsController._fetch_all_jobs"), autospec=True)
+    def test_fetch_latest_job_by_name_raises_for_empty_name(self, mock_fetch_all_jobs):
+        jobs_controller = _DataflowJobsController(
+            dataflow=self.mock_dataflow,
+            project_number=TEST_PROJECT,
+            location=TEST_LOCATION,
+        )
+
+        with pytest.raises(ValueError, match="job_name must be a non-empty string"):
+            jobs_controller.fetch_latest_job_by_name("")
+
+        mock_fetch_all_jobs.assert_not_called()
+
     def test_fetch_job_id_without_job_name_returns_existing_job_id(self):
         jobs_controller = _DataflowJobsController(
             dataflow=self.mock_dataflow,
@@ -1976,6 +1989,14 @@ class TestAsyncDataflowHook:
             hook, project_id=TEST_PROJECT_ID, location=TEST_LOCATION, name="test-job"
         )
         assert (job.id if job else None) == expected_job_id
+
+    @pytest.mark.asyncio
+    @mock.patch(DATAFLOW_STRING.format("AsyncDataflowHook.list_jobs"), autospec=True)
+    async def test_get_latest_job_by_name_raises_for_empty_name(self, mock_list_jobs, hook):
+        with pytest.raises(ValueError, match="job_name must be a non-empty string"):
+            await hook.get_latest_job_by_name(job_name="", project_id=TEST_PROJECT_ID, location=TEST_LOCATION)
+
+        mock_list_jobs.assert_not_called()
 
     @pytest.mark.asyncio
     @mock.patch(DATAFLOW_STRING.format("AsyncDataflowHook.initialize_client"))

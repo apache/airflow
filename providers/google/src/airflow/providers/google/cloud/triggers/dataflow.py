@@ -253,6 +253,8 @@ class DataflowJobStatusTrigger(BaseTrigger):
         job_name: str | None = None,
     ):
         super().__init__()
+        if (job_id is None) == (job_name is None) or job_name == "":
+            raise ValueError("Exactly one of job_id or job_name should be provided.")
         self.job_id = job_id
         self.job_name = job_name
         self.expected_statuses = expected_statuses

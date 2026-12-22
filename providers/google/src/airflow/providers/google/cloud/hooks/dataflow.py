@@ -472,6 +472,8 @@ class _DataflowJobsController(DataflowJobTerminalStateHelper):
             are always lowercase.
         :return: The job, or None if no job has this name.
         """
+        if not job_name:
+            raise ValueError("job_name must be a non-empty string.")
         job_name = job_name.lower()
         return max(
             self._fetch_all_jobs(name=job_name),
@@ -1609,6 +1611,8 @@ class AsyncDataflowHook(GoogleBaseAsyncHook, DataflowJobTerminalStateHelper):
         :param location: Optional. The location of the Dataflow job (for example europe-west1).
         :return: The job, or None if no job has this name.
         """
+        if not job_name:
+            raise ValueError("job_name must be a non-empty string.")
         job_name = job_name.lower()
         jobs = await self.list_jobs(project_id=project_id, location=location, name=job_name)
         # create_time is typed as protobuf Timestamp, but proto-plus returns it as a datetime.

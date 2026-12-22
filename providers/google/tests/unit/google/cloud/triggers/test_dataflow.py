@@ -843,6 +843,20 @@ class TestDataflowJobStatusTrigger:
         assert actual_data == expected_data
 
     @pytest.mark.parametrize(
+        ("job_id", "job_name"),
+        [(None, None), (JOB_ID, "test-job-name"), (None, "")],
+        ids=["neither", "both", "empty_job_name"],
+    )
+    def test_init_requires_exactly_one_of_job_id_and_job_name(self, job_id, job_name):
+        with pytest.raises(ValueError, match="Exactly one of job_id or job_name should be provided"):
+            DataflowJobStatusTrigger(
+                job_id=job_id,
+                job_name=job_name,
+                expected_statuses={JobState.JOB_STATE_DONE.name},
+                project_id=PROJECT_ID,
+            )
+
+    @pytest.mark.parametrize(
         ("attr", "expected"),
         [
             ("gcp_conn_id", GCP_CONN_ID),

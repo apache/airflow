@@ -179,6 +179,18 @@ class TestDataflowJobStatusSensor:
                 **job_kwargs,
             )
 
+    def test_poke_raises_for_empty_job_name(self):
+        task = DataflowJobStatusSensor(
+            task_id=TEST_TASK_ID,
+            job_name="",
+            expected_statuses=DataflowJobStatus.JOB_STATE_DONE,
+            location=TEST_LOCATION,
+            project_id=TEST_PROJECT_ID,
+        )
+
+        with pytest.raises(ValueError, match="job_name must be a non-empty string"):
+            task.poke(mock.MagicMock())
+
     @mock.patch("airflow.providers.google.cloud.sensors.dataflow.DataflowJobStatusSensor.poke", autospec=True)
     def test_execute_with_job_name_passes_it_to_trigger(self, mock_poke):
         mock_poke.return_value = False
