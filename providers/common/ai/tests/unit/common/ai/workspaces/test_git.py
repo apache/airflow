@@ -257,6 +257,12 @@ def _start_from_merged_and_deleted_branch(
     return backend, root
 
 
+def _push_from_elsewhere(remote_url: str, name: str) -> None:
+    """Add a file to ``main`` through a checkout of its own."""
+    other = GitWorkspaceBackend(remote_url)
+    other._write_bytes_sync(f"{other._ensure_checkout_sync()}/{name}", b"from elsewhere\n")
+
+
 def _get_message(remote: Path, ref: str = "main") -> str:
     return _call_git("--git-dir", remote, "log", "-1", "--format=%B", ref)
 
@@ -1826,6 +1832,107 @@ class TestAfterAPush:
         assert type(caught.value) is WorkspaceError
         assert commands == ["push", "ls_remote", "fetch"]
         assert _call_git("--git-dir", remote, "for-each-ref") == ""
+        # Every later operation reports what is wrong with the configuration.
+        with pytest.raises(ValueError, match="Branch 'main' does not exist"):
+            backend._ensure_checkout_sync()
+
+    @requires_harness
+    @pytest.mark.parametrize("timed_out", [False, True], ids=["failed", "timed-out"])
+    def test_a_checkout_that_could_not_be_updated_is_dropped_and_made_again(
+        self, backend, remote, remote_url, scratch, timed_out
+    ):
+        root = backend._ensure_checkout_sync()
+        _push_from_elsewhere(remote_url, "other.md")
+
+        def leave_a_lock_and_fail(call):
+            # What git leaves behind when it is killed while it fetches into a shallow repository.
+            (Path(root) / ".git" / "shallow.lock").touch()
+            raise git_module._GitFailure("the fetch failed", timed_out=timed_out)
+
+        with _record_network_commands(backend, fetch=leave_a_lock_and_fail) as commands:
+            with pytest.raises(WorkspaceError, match="Could not update .*: the fetch failed") as caught:
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert type(caught.value) is WorkspaceError
+        assert commands == ["push", "ls_remote", "fetch"]
+        assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
+        assert not Path(root).exists()
+        new_root = backend._ensure_checkout_sync()
+        _assert_settled(backend, new_root, tip=_get_tip(remote), remote_tip=_get_tip(remote))
+        # A later conflict fetches again, where the lock file would be in the way.
+        _push_from_elsewhere(remote_url, "another.md")
+        with pytest.raises(MemoryConflictError):
+            backend._write_bytes_sync(f"{new_root}/a.md", b"a\n")
+        backend._write_bytes_sync(f"{new_root}/a.md", b"a\n")
+        assert _show(remote, "a.md") == "a"
+
+    @pytest.mark.parametrize("command", [("reset", "--quiet", "--hard", "FETCH_HEAD"), ("rev-parse", "HEAD")])
+    def test_a_checkout_that_did_not_reach_the_fetched_commit_is_dropped(self, backend, remote_url, command):
+        root = backend._ensure_checkout_sync()
+        _push_from_elsewhere(remote_url, "other.md")
+        real = GitWorkspaceBackend._run_git
+
+        with _record_network_commands(backend) as commands:
+
+            def fail_after_the_fetch(self, *args, **kwargs):
+                if commands[-1:] == ["fetch"] and args == command:
+                    raise git_module._GitFailure("index.lock exists")
+                return real(self, *args, **kwargs)
+
+            with mock.patch.object(
+                GitWorkspaceBackend, "_run_git", autospec=True, side_effect=fail_after_the_fetch
+            ):
+                with pytest.raises(WorkspaceError, match="Could not update .*: index.lock exists"):
+                    backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push", "ls_remote", "fetch"]
+        assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
+
+    @pytest.mark.parametrize(
+        ("error", "raised", "message"),
+        [
+            pytest.param(KeyboardInterrupt("stop"), KeyboardInterrupt, "^stop$", id="interrupt"),
+            pytest.param(
+                RuntimeError(f"401 for {SECRET}"),
+                WorkspaceError,
+                "^Could not write 'a.md': RuntimeError$",
+                id="not-a-git-failure",
+            ),
+        ],
+    )
+    def test_another_error_while_updating_drops_the_checkout_too(
+        self, backend, remote_url, error, raised, message
+    ):
+        root = backend._ensure_checkout_sync()
+        _push_from_elsewhere(remote_url, "other.md")
+
+        with _record_network_commands(backend, fetch=_fail_with(error)) as commands:
+            with pytest.raises(raised, match=message) as caught:
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push", "ls_remote", "fetch"]
+        assert raised is WorkspaceError or caught.value is error
+        assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
+        assert not Path(root).exists()
+
+    def test_a_checkout_that_cannot_be_rolled_back_is_dropped(self, backend, remote):
+        _add_pre_receive_hook(remote, "echo 'pushes are closed' >&2; exit 1")
+        root = backend._ensure_checkout_sync()
+        real = GitWorkspaceBackend._run_git
+
+        def fail_to_reset(self, *args, **kwargs):
+            if args[:3] == ("reset", "--quiet", "--hard"):
+                raise git_module._GitFailure("index.lock exists")
+            return real(self, *args, **kwargs)
+
+        with _record_network_commands(backend) as commands:
+            with mock.patch.object(GitWorkspaceBackend, "_run_git", autospec=True, side_effect=fail_to_reset):
+                with pytest.raises(WorkspaceError, match="pushes are closed"):
+                    backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push", "ls_remote"]
+        assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
+        assert not Path(root).exists()
 
     @requires_harness
     def test_two_pushes_that_overlap_on_the_server_both_end_up_there(self, remote, remote_url, tmp_path):

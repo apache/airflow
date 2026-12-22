@@ -212,7 +212,8 @@ When a push fails, the backend looks at where the branch is on the remote:
   checkout to the remote, and ``Memory`` reads the file again and applies the edit again on
   top of what the other writer wrote, up to a fixed number of times (16 in
   ``pydantic-ai-harness`` 0.78). Text is never merged, so a repository never gets conflict
-  markers.
+  markers. If the checkout cannot be updated either, the write fails and the checkout is dropped;
+  the next operation clones the repository again.
 - If the commit is on the remote although the push was reported as failed, for example because
   the connection broke before the answer arrived, the write succeeds.
 - If the branch did not move, the remote refused the write for another reason, for example a

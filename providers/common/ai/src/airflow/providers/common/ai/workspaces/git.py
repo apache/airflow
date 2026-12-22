@@ -127,9 +127,10 @@ class GitWorkspaceBackend:
     moved it, nothing is merged: the backend resets its checkout to the remote and raises
     ``MemoryConflictError``, which the memory tools answer by reading the file again and applying the
     edit again. If ``push_branch`` was deleted, the same happens with the state of ``branch``. If the
-    commit is on the remote, the write succeeded. If the branch did not move, as with branch
-    protection, or if the remote cannot be read, the checkout is rolled back to the last state known
-    to match the remote and ``WorkspaceError`` is raised. After a failed or cancelled write or delete
+    checkout cannot be updated, it is dropped, ``WorkspaceError`` is raised, and the next operation
+    clones again. If the commit is on the remote, the write succeeded. If the branch did not move, as
+    with branch protection, or if the remote cannot be read, the checkout is rolled back to the last
+    state known to match the remote and ``WorkspaceError`` is raised. After a failed or cancelled write or delete
     the checkout holds no commit that was not pushed and no uncommitted change to a note. A read made
     while a write is in progress waits for it to finish or to be rolled back. A write whose outcome
     was not confirmed, such as a push that timed out, can already be on the remote.
@@ -798,6 +799,9 @@ class GitWorkspaceBackend:
         ``relative`` is the path being written: a file git would not stage is not tracked, so
         ``reset --hard`` leaves it behind, and it is removed here.
         """
+        if self._repo is None:
+            # Already dropped, by a failed update from the remote.
+            return
         self._receipt_paths = set()
         try:
             self._run_git("reset", "--quiet", "--hard", str(self._tip))
@@ -964,17 +968,22 @@ class GitWorkspaceBackend:
         """
         Take the state of the branch ``source`` from the remote.
 
-        Return the ``MemoryConflictError`` to raise, or a failure after a rollback.
+        Return the ``MemoryConflictError`` to raise, or a failure after the checkout was dropped.
         """
-        time.sleep(random.uniform(0, _MAX_RESYNC_WAIT))
         try:
+            time.sleep(random.uniform(0, _MAX_RESYNC_WAIT))
             self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{source}")
             self._run_git("reset", "--quiet", "--hard", "FETCH_HEAD")
             # Not the commit that ls-remote showed: the branch can have moved again since.
             self._tip = self._run_git("rev-parse", "HEAD").strip()
             self._remote_tip = self._tip if source == self._target_branch else None
             self._receipt_paths = set()
-        except _GitFailure as exc:
+        except BaseException as exc:
+            # Not rolled back: a fetch that was killed leaves a lock file behind, such as shallow.lock,
+            # and every later fetch in this checkout would fail on it.
+            self._discard_checkout()
+            if not isinstance(exc, _GitFailure):
+                raise
             failure = exc
         else:
             if source == self._target_branch:
@@ -992,5 +1001,4 @@ class GitWorkspaceBackend:
                 # Without the harness nothing retries the write: report it as a failed write.
                 return WorkspaceError(message)
             return MemoryConflictError(message)
-        self._rollback(relative)
         return WorkspaceError(f"Could not update from the remote after a rejected push: {failure}")
