@@ -4948,7 +4948,7 @@ requires-dist = [
     { name = "dataclasses-json", marker = "extra == 'llamaindex'", specifier = ">=0.6.7" },
     { name = "fastavro", marker = "python_full_version >= '3.14' and extra == 'avro'", specifier = ">=1.12.1" },
     { name = "fastavro", marker = "python_full_version < '3.14' and extra == 'avro'", specifier = ">=1.10.0" },
-    { name = "gitpython", marker = "extra == 'memory-git'", specifier = ">=3.2.1" },
+    { name = "gitpython", marker = "extra == 'memory-git'", specifier = ">=3.1.44" },
     { name = "google-genai", marker = "extra == 'google'", specifier = ">=2.30.0" },
     { name = "grpcio", marker = "extra == 'openshell'", specifier = ">=1.78.0" },
     { name = "httpx2", specifier = ">=2.7" },

@@ -146,12 +146,13 @@ dependencies = [
 # through a credential helper instead of putting it in the repository url, so the token never
 # reaches .git/config or an error message. That helper needs git 2.31 or newer on the worker.
 # 1.0.1 closes the ssh askpass helper before ssh runs it, which ssh key connections need.
-# GitPython 3.2.1 stops a stalled remote command, such as a hung push, when its timeout expires.
+# The GitPython floor is the one of the git provider: GitPython only runs local commands here, and the
+# backend applies the time limit of the commands that talk to the remote itself.
 # psutil finds and stops the child processes of a git command that hangs; 5.8.0 is the floor of
 # apache-airflow-core. The harness floor is the one of the `memory` extra.
 "memory-git" = [
     "apache-airflow-providers-git>=1.0.1",
-    "GitPython>=3.2.1",
+    "GitPython>=3.1.44",
     "psutil>=5.8.0",
     "pydantic-ai-harness>=0.69.0",
 ]
