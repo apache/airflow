@@ -2635,8 +2635,8 @@ def cap_structlog(monkeypatch, request):
     >>> def test_something(cap_structlog):
     ...     log.info("some event", field1=False, field2=[1, 2])
     ...     log.info("some event", field1=True)
-    ...     assert "some_event" in cap_structlog  # a string searches on `event` field
-    ...     assert {"event": "some_event", "field1": True} in cap_structlog  # Searches only on passed fields
+    ...     assert "some event" in cap_structlog  # a string searches on `event` field
+    ...     assert {"event": "some event", "field1": True} in cap_structlog  # Searches only on passed fields
     ...     assert {"field2": [1, 2]} in cap_structlog
     ...
     ...     assert "not logged" not in cap_structlog  # not in works too
