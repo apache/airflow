@@ -377,7 +377,8 @@ class _ModelRetryPolicy(RetryPolicy):
 
         return agent.run_sync(
             self._prompt(exception, try_number, max_tries),
-            model_settings=ModelSettings(timeout=self.timeout),
+            # ``timeout`` applies to each attempt the provider's SDK makes; ``request_timeout`` to all of them.
+            model_settings=ModelSettings(timeout=self.timeout, request_timeout=self.timeout),
         )
 
     def _rules_decision(
@@ -430,10 +431,11 @@ class LLMRetryPolicy(_ModelRetryPolicy):
     :param fallback_rules: Optional list of
         :class:`~airflow.sdk.definitions.retry_policy.RetryRule` applied when the
         LLM call fails. Provides a deterministic safety net.
-    :param timeout: Maximum seconds to wait for the LLM response before
-        falling back.  Defaults to 30s.  The LLM provider's own timeout
-        (e.g. 600s for Anthropic) is much longer; this keeps the retry
-        decision path fast even when the provider is degraded.
+    :param timeout: Maximum seconds to wait for the LLM response, including the
+        provider SDK's own retries, before falling back.  Defaults to 30s.  The
+        LLM provider's own timeout (e.g. 600s for Anthropic) is much longer;
+        this keeps the retry decision path fast even when the provider is
+        degraded.  Each connection of a fallback chain gets this long.
     """
 
     __doc__ = (__doc__ or "") + _REDACTION_PARAMS_DOC  # ``or ""`` keeps the import working under python -OO
@@ -518,8 +520,9 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
         :class:`~airflow.sdk.definitions.retry_policy.RetryRule` applied when the model
         call fails or the answer is under its confidence bar and ``fallback_policy`` decided
         nothing. Provides a deterministic safety net.
-    :param timeout: Maximum seconds to wait for the model response before
-        falling back.  Defaults to 30s.
+    :param timeout: Maximum seconds to wait for the model response, including the
+        provider SDK's own retries, before falling back.  Defaults to 30s.  Each
+        connection of a fallback chain gets this long.
     :param categories: The failure kinds the model chooses between, each with its
         description, action, delay and bar. Defaults to :data:`DEFAULT_CATEGORIES`. Passing
         this **replaces** the default mapping rather than merging into it; at least two

@@ -764,7 +764,7 @@ resolve the key to a ``datetime``, that value is also available as
 ``dag_run.partition_date``, so templates can use
 ``{{ partition_date | ds }}``. This covers the ``StartOf*Mapper`` family
 (which decode the key directly), ``IdentityMapper`` (which carries the
-producer's ``partition_date`` through), and composite mappers —
+producer's ``partition_date`` through; an asset watcher event has none), and composite mappers —
 ``RollupMapper``, ``ChainMapper`` and ``FanOutMapper`` — whose effective
 child mapper is temporal (they delegate the anchor to that child).
 Mappers whose key carries no temporal meaning (``ProductMapper``,
