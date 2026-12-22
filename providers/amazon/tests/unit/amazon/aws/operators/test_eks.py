@@ -21,6 +21,7 @@ import runpy
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any, TypedDict
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from botocore.exceptions import ClientError
@@ -180,8 +181,8 @@ class TestEksCreateClusterOperator:
             pytest.param(CREATE_CLUSTER_KWARGS, id="with cluster kwargs"),
         ],
     )
-    @mock.patch.object(EksHook, "create_cluster")
-    @mock.patch.object(EksHook, "create_nodegroup")
+    @mock.patch.object(EksHook, "create_cluster", autospec=True)
+    @mock.patch.object(EksHook, "create_nodegroup", autospec=True)
     def test_execute_create_cluster(self, mock_create_nodegroup, mock_create_cluster, create_cluster_kwargs):
         op_kwargs = {**self.create_cluster_params, "compute": None}
         if create_cluster_kwargs:
@@ -193,7 +194,7 @@ class TestEksCreateClusterOperator:
 
         operator = EksCreateClusterOperator(task_id=TASK_ID, **op_kwargs)
         operator.execute({})
-        mock_create_cluster.assert_called_with(**convert_keys(parameters))
+        mock_create_cluster.assert_called_with(ANY, **convert_keys(parameters))
         mock_create_nodegroup.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -203,9 +204,9 @@ class TestEksCreateClusterOperator:
             pytest.param(CREATE_CLUSTER_KWARGS, id="with cluster kwargs"),
         ],
     )
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "create_cluster")
-    @mock.patch.object(EksHook, "create_nodegroup")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "create_cluster", autospec=True)
+    @mock.patch.object(EksHook, "create_nodegroup", autospec=True)
     def test_execute_create_cluster_with_wait(
         self, mock_create_nodegroup, mock_create_cluster, mock_waiter, create_cluster_kwargs
     ):
@@ -219,19 +220,19 @@ class TestEksCreateClusterOperator:
 
         operator = EksCreateClusterOperator(task_id=TASK_ID, **op_kwargs, wait_for_completion=True)
         operator.execute({})
-        mock_create_cluster.assert_called_with(**convert_keys(parameters))
+        mock_create_cluster.assert_called_with(ANY, **convert_keys(parameters))
         mock_create_nodegroup.assert_not_called()
         mock_waiter.assert_called_once_with(
-            mock.ANY,
+            ANY,
             name=CLUSTER_NAME,
             WaiterConfig={"Delay": mock.ANY, "MaxAttempts": mock.ANY},
         )
         assert_expected_waiter_type(mock_waiter, "ClusterActive")
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "get_cluster_state")
-    @mock.patch.object(EksHook, "create_cluster")
-    @mock.patch.object(EksHook, "create_nodegroup")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "get_cluster_state", autospec=True)
+    @mock.patch.object(EksHook, "create_cluster", autospec=True)
+    @mock.patch.object(EksHook, "create_nodegroup", autospec=True)
     def test_execute_when_called_with_nodegroup_creates_both(
         self, mock_create_nodegroup, mock_create_cluster, mock_cluster_state, mock_waiter
     ):
@@ -239,19 +240,19 @@ class TestEksCreateClusterOperator:
 
         self.create_cluster_operator_with_nodegroup.execute({})
 
-        mock_create_cluster.assert_called_once_with(**convert_keys(self.create_cluster_params))
-        mock_create_nodegroup.assert_called_once_with(**convert_keys(self.create_nodegroup_params))
+        mock_create_cluster.assert_called_once_with(ANY, **convert_keys(self.create_cluster_params))
+        mock_create_nodegroup.assert_called_once_with(ANY, **convert_keys(self.create_nodegroup_params))
         mock_waiter.assert_called_once_with(
-            mock.ANY,
+            ANY,
             name=CLUSTER_NAME,
             WaiterConfig={"Delay": mock.ANY, "MaxAttempts": mock.ANY},
         )
         assert_expected_waiter_type(mock_waiter, "ClusterActive")
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "get_cluster_state")
-    @mock.patch.object(EksHook, "create_cluster")
-    @mock.patch.object(EksHook, "create_nodegroup")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "get_cluster_state", autospec=True)
+    @mock.patch.object(EksHook, "create_cluster", autospec=True)
+    @mock.patch.object(EksHook, "create_nodegroup", autospec=True)
     def test_execute_with_wait_when_called_with_nodegroup_creates_both(
         self, mock_create_nodegroup, mock_create_cluster, mock_cluster_state, mock_waiter
     ):
@@ -260,22 +261,22 @@ class TestEksCreateClusterOperator:
 
         self.create_cluster_operator_with_nodegroup.execute({})
 
-        mock_create_cluster.assert_called_once_with(**convert_keys(self.create_cluster_params))
-        mock_create_nodegroup.assert_called_once_with(**convert_keys(self.create_nodegroup_params))
+        mock_create_cluster.assert_called_once_with(ANY, **convert_keys(self.create_cluster_params))
+        mock_create_nodegroup.assert_called_once_with(ANY, **convert_keys(self.create_nodegroup_params))
         # Calls waiter once for the cluster and once for the nodegroup.
         assert mock_waiter.call_count == 2
         mock_waiter.assert_called_with(
-            mock.ANY,
+            ANY,
             clusterName=CLUSTER_NAME,
             nodegroupName=NODEGROUP_NAME,
             WaiterConfig={"MaxAttempts": mock.ANY},
         )
         assert_expected_waiter_type(mock_waiter, "NodegroupActive")
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "get_cluster_state")
-    @mock.patch.object(EksHook, "create_cluster")
-    @mock.patch.object(EksHook, "create_fargate_profile")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "get_cluster_state", autospec=True)
+    @mock.patch.object(EksHook, "create_cluster", autospec=True)
+    @mock.patch.object(EksHook, "create_fargate_profile", autospec=True)
     def test_execute_when_called_with_fargate_creates_both(
         self, mock_create_fargate_profile, mock_create_cluster, mock_cluster_state, mock_waiter
     ):
@@ -283,21 +284,21 @@ class TestEksCreateClusterOperator:
 
         self.create_cluster_operator_with_fargate_profile.execute({})
 
-        mock_create_cluster.assert_called_once_with(**convert_keys(self.create_cluster_params))
+        mock_create_cluster.assert_called_once_with(ANY, **convert_keys(self.create_cluster_params))
         mock_create_fargate_profile.assert_called_once_with(
-            **convert_keys(self.create_fargate_profile_params)
+            ANY, **convert_keys(self.create_fargate_profile_params)
         )
         mock_waiter.assert_called_once_with(
-            mock.ANY,
+            ANY,
             name=CLUSTER_NAME,
             WaiterConfig={"Delay": mock.ANY, "MaxAttempts": mock.ANY},
         )
         assert_expected_waiter_type(mock_waiter, "ClusterActive")
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "get_cluster_state")
-    @mock.patch.object(EksHook, "create_cluster")
-    @mock.patch.object(EksHook, "create_fargate_profile")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "get_cluster_state", autospec=True)
+    @mock.patch.object(EksHook, "create_cluster", autospec=True)
+    @mock.patch.object(EksHook, "create_fargate_profile", autospec=True)
     def test_execute_with_wait_when_called_with_fargate_creates_both(
         self, mock_create_fargate_profile, mock_create_cluster, mock_cluster_state, mock_waiter
     ):
@@ -306,14 +307,14 @@ class TestEksCreateClusterOperator:
 
         self.create_cluster_operator_with_fargate_profile.execute({})
 
-        mock_create_cluster.assert_called_once_with(**convert_keys(self.create_cluster_params))
+        mock_create_cluster.assert_called_once_with(ANY, **convert_keys(self.create_cluster_params))
         mock_create_fargate_profile.assert_called_once_with(
-            **convert_keys(self.create_fargate_profile_params)
+            ANY, **convert_keys(self.create_fargate_profile_params)
         )
         # Calls waiter once for the cluster and once for the nodegroup.
         assert mock_waiter.call_count == 2
         mock_waiter.assert_called_with(
-            mock.ANY,
+            ANY,
             clusterName=CLUSTER_NAME,
             fargateProfileName=FARGATE_PROFILE_NAME,
             WaiterConfig={"MaxAttempts": mock.ANY},
@@ -366,7 +367,7 @@ class TestEksCreateClusterOperator:
             )
         assert m.operator.region_name == "us-east-2"
 
-    @mock.patch.object(EksHook, "create_cluster")
+    @mock.patch.object(EksHook, "create_cluster", autospec=True)
     def test_eks_create_cluster_short_circuit_early(self, mock_create_cluster, caplog):
         mock_create_cluster.return_value = None
         eks_create_cluster_operator = EksCreateClusterOperator(
@@ -380,7 +381,7 @@ class TestEksCreateClusterOperator:
         assert len(caplog.records) == 0
 
     @pytest.mark.parametrize("wait_for_completion", [True, False], ids=["wait", "no_wait"])
-    @mock.patch.object(EksHook, "create_cluster")
+    @mock.patch.object(EksHook, "create_cluster", autospec=True)
     def test_eks_create_cluster_with_deferrable(self, mock_create_cluster, caplog, wait_for_completion):
         mock_create_cluster.return_value = None
 
@@ -450,8 +451,8 @@ class TestEksCreateFargateProfileOperator:
             pytest.param(CREATE_FARGATE_PROFILE_KWARGS, id="with fargate profile kwargs"),
         ],
     )
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "create_fargate_profile")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "create_fargate_profile", autospec=True)
     def test_execute_when_fargate_profile_does_not_already_exist(
         self, mock_create_fargate_profile, mock_waiter, create_fargate_profile_kwargs
     ):
@@ -465,7 +466,7 @@ class TestEksCreateFargateProfileOperator:
 
         operator = EksCreateFargateProfileOperator(task_id=TASK_ID, **op_kwargs)
         operator.execute({})
-        mock_create_fargate_profile.assert_called_with(**convert_keys(parameters))
+        mock_create_fargate_profile.assert_called_with(ANY, **convert_keys(parameters))
         mock_waiter.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -475,8 +476,8 @@ class TestEksCreateFargateProfileOperator:
             pytest.param(CREATE_FARGATE_PROFILE_KWARGS, id="with fargate profile kwargs"),
         ],
     )
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "create_fargate_profile")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "create_fargate_profile", autospec=True)
     def test_execute_with_wait_when_fargate_profile_does_not_already_exist(
         self, mock_create_fargate_profile, mock_waiter, create_fargate_profile_kwargs
     ):
@@ -490,9 +491,9 @@ class TestEksCreateFargateProfileOperator:
 
         operator = EksCreateFargateProfileOperator(task_id=TASK_ID, **op_kwargs, wait_for_completion=True)
         operator.execute({})
-        mock_create_fargate_profile.assert_called_with(**convert_keys(parameters))
+        mock_create_fargate_profile.assert_called_with(ANY, **convert_keys(parameters))
         mock_waiter.assert_called_with(
-            mock.ANY,
+            ANY,
             clusterName=CLUSTER_NAME,
             fargateProfileName=FARGATE_PROFILE_NAME,
             WaiterConfig={"MaxAttempts": mock.ANY},
@@ -500,8 +501,8 @@ class TestEksCreateFargateProfileOperator:
         assert_expected_waiter_type(mock_waiter, "FargateProfileActive")
 
     @pytest.mark.parametrize("wait_for_completion", [True, False], ids=["wait", "no_wait"])
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "create_fargate_profile")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "create_fargate_profile", autospec=True)
     def test_create_fargate_profile_deferrable(self, _, mock_waiter, wait_for_completion):
         op_kwargs = {**self.create_fargate_profile_params}
         operator = EksCreateFargateProfileOperator(
@@ -520,8 +521,8 @@ class TestEksCreateFargateProfileOperator:
             "Trigger is not a EksCreateFargateProfileTrigger"
         )
 
-    @mock.patch("time.sleep", return_value=None)
-    @mock.patch.object(EksHook, "create_fargate_profile")
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(EksHook, "create_fargate_profile", autospec=True)
     def test_create_fargate_profile_retries_only_on_cluster_update_in_progress(
         self, mock_create_fargate_profile, mock_sleep
     ):
@@ -542,7 +543,9 @@ class TestEksCreateFargateProfileOperator:
 
         assert exc_info.value is already_exists
         assert mock_create_fargate_profile.call_count == 2
-        mock_create_fargate_profile.assert_called_with(**convert_keys(self.create_fargate_profile_params))
+        mock_create_fargate_profile.assert_called_with(
+            ANY, **convert_keys(self.create_fargate_profile_params)
+        )
 
     def test_template_fields(self):
         op = EksCreateFargateProfileOperator(task_id=TASK_ID, **self.create_fargate_profile_params)
@@ -575,8 +578,8 @@ class TestEksCreateNodegroupOperator:
             pytest.param(CREATE_NODEGROUP_KWARGS, id="with nodegroup kwargs"),
         ],
     )
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "create_nodegroup")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "create_nodegroup", autospec=True)
     def test_execute_when_nodegroup_does_not_already_exist(
         self, mock_create_nodegroup, mock_waiter, create_nodegroup_kwargs
     ):
@@ -590,7 +593,7 @@ class TestEksCreateNodegroupOperator:
 
         operator = EksCreateNodegroupOperator(task_id=TASK_ID, **op_kwargs)
         operator.execute({})
-        mock_create_nodegroup.assert_called_with(**convert_keys(parameters))
+        mock_create_nodegroup.assert_called_with(ANY, **convert_keys(parameters))
         mock_waiter.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -600,8 +603,8 @@ class TestEksCreateNodegroupOperator:
             pytest.param(CREATE_NODEGROUP_KWARGS, id="with nodegroup kwargs"),
         ],
     )
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "create_nodegroup")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "create_nodegroup", autospec=True)
     def test_execute_with_wait_when_nodegroup_does_not_already_exist(
         self, mock_create_nodegroup, mock_waiter, create_nodegroup_kwargs
     ):
@@ -615,9 +618,9 @@ class TestEksCreateNodegroupOperator:
 
         operator = EksCreateNodegroupOperator(task_id=TASK_ID, **op_kwargs, wait_for_completion=True)
         operator.execute({})
-        mock_create_nodegroup.assert_called_with(**convert_keys(parameters))
+        mock_create_nodegroup.assert_called_with(ANY, **convert_keys(parameters))
         mock_waiter.assert_called_with(
-            mock.ANY,
+            ANY,
             clusterName=CLUSTER_NAME,
             nodegroupName=NODEGROUP_NAME,
             WaiterConfig={"MaxAttempts": mock.ANY},
@@ -625,8 +628,8 @@ class TestEksCreateNodegroupOperator:
         assert_expected_waiter_type(mock_waiter, "NodegroupActive")
 
     @pytest.mark.parametrize("wait_for_completion", [True, False], ids=["wait", "no_wait"])
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "create_nodegroup")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "create_nodegroup", autospec=True)
     def test_create_nodegroup_deferrable(self, mock_create_nodegroup, mock_waiter, wait_for_completion):
         mock_create_nodegroup.return_value = True
         op_kwargs = {**self.create_nodegroup_params}
@@ -662,9 +665,9 @@ class TestEksCreateNodegroupOperator:
             )
         assert m.operator.region_name == "us-east-2"
 
-    @mock.patch.object(EksHook, "delete_nodegroup")
-    @mock.patch("airflow.providers.amazon.aws.operators.eks.wait")
-    @mock.patch.object(EksHook, "create_nodegroup")
+    @mock.patch.object(EksHook, "delete_nodegroup", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.operators.eks.wait", autospec=True)
+    @mock.patch.object(EksHook, "create_nodegroup", autospec=True)
     def test_nodegroup_cleanup_on_waiter_auth_failure(
         self,
         mock_create_nodegroup,
@@ -693,14 +696,15 @@ class TestEksCreateNodegroupOperator:
 
         # Cleanup attempted.
         mock_delete_nodegroup.assert_called_once_with(
+            ANY,
             clusterName=CLUSTER_NAME,
             nodegroupName=NODEGROUP_NAME,
         )
 
-    @mock.patch("time.sleep", return_value=None)
-    @mock.patch.object(EksHook, "delete_nodegroup")
-    @mock.patch("airflow.providers.amazon.aws.operators.eks.wait")
-    @mock.patch.object(EksHook, "create_nodegroup")
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(EksHook, "delete_nodegroup", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.operators.eks.wait", autospec=True)
+    @mock.patch.object(EksHook, "create_nodegroup", autospec=True)
     def test_nodegroup_cleanup_retries_on_resource_in_use(
         self,
         mock_create_nodegroup,
@@ -728,11 +732,11 @@ class TestEksCreateNodegroupOperator:
             operator.execute({})
 
         assert mock_delete_nodegroup.call_count == 3
-        mock_delete_nodegroup.assert_called_with(clusterName=CLUSTER_NAME, nodegroupName=NODEGROUP_NAME)
+        mock_delete_nodegroup.assert_called_with(ANY, clusterName=CLUSTER_NAME, nodegroupName=NODEGROUP_NAME)
 
-    @mock.patch.object(EksHook, "delete_nodegroup")
-    @mock.patch("airflow.providers.amazon.aws.operators.eks.wait")
-    @mock.patch.object(EksHook, "create_nodegroup")
+    @mock.patch.object(EksHook, "delete_nodegroup", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.operators.eks.wait", autospec=True)
+    @mock.patch.object(EksHook, "create_nodegroup", autospec=True)
     def test_nodegroup_cleanup_failure_does_not_mask_original_error(
         self,
         mock_create_nodegroup,
@@ -777,6 +781,7 @@ class TestEksCreateNodegroupOperator:
 
         # Cleanup attempted.
         mock_delete_nodegroup.assert_called_once_with(
+            ANY,
             clusterName=CLUSTER_NAME,
             nodegroupName=NODEGROUP_NAME,
         )
@@ -790,18 +795,18 @@ class TestEksDeleteClusterOperator:
             task_id=TASK_ID, cluster_name=self.cluster_name
         )
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "list_nodegroups")
-    @mock.patch.object(EksHook, "delete_cluster")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "list_nodegroups", autospec=True)
+    @mock.patch.object(EksHook, "delete_cluster", autospec=True)
     def test_existing_cluster_not_in_use(self, mock_delete_cluster, mock_list_nodegroups, mock_waiter):
         mock_list_nodegroups.return_value = []
         self.delete_cluster_operator.execute({})
-        mock_delete_cluster.assert_called_once_with(name=self.cluster_name)
+        mock_delete_cluster.assert_called_once_with(ANY, name=self.cluster_name)
         mock_waiter.assert_not_called()
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "list_nodegroups")
-    @mock.patch.object(EksHook, "delete_cluster")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "list_nodegroups", autospec=True)
+    @mock.patch.object(EksHook, "delete_cluster", autospec=True)
     def test_existing_cluster_not_in_use_with_wait(
         self, mock_delete_cluster, mock_list_nodegroups, mock_waiter
     ):
@@ -811,9 +816,9 @@ class TestEksDeleteClusterOperator:
         self.delete_cluster_operator.execute({})
 
         mock_list_nodegroups.assert_not_called()
-        mock_delete_cluster.assert_called_once_with(name=self.cluster_name)
+        mock_delete_cluster.assert_called_once_with(ANY, name=self.cluster_name)
         mock_waiter.assert_called_with(
-            mock.ANY,
+            ANY,
             name=CLUSTER_NAME,
             WaiterConfig={"Delay": 30, "MaxAttempts": 40},
         )
@@ -836,10 +841,10 @@ class TestEksDeleteClusterOperator:
         self.delete_cluster_operator.execute_complete(context={}, event={"status": status})
         assert "Cluster deleted successfully." in caplog.messages
 
-    @mock.patch("time.sleep", return_value=None)
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "list_nodegroups")
-    @mock.patch.object(EksHook, "delete_cluster")
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "list_nodegroups", autospec=True)
+    @mock.patch.object(EksHook, "delete_cluster", autospec=True)
     def test_delete_cluster_retries_on_resource_in_use(
         self, mock_delete_cluster, mock_list_nodegroups, mock_waiter, mock_sleep
     ):
@@ -849,10 +854,10 @@ class TestEksDeleteClusterOperator:
         self.delete_cluster_operator.execute({})
 
         assert mock_delete_cluster.call_count == 3
-        mock_delete_cluster.assert_called_with(name=self.cluster_name)
+        mock_delete_cluster.assert_called_with(ANY, name=self.cluster_name)
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "delete_cluster")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "delete_cluster", autospec=True)
     def test_delete_cluster_with_waiter_config(self, mock_delete_cluster, mock_waiter):
         op = EksDeleteClusterOperator(
             task_id=TASK_ID,
@@ -862,21 +867,21 @@ class TestEksDeleteClusterOperator:
             waiter_max_attempts=10,
         )
         op.execute({})
-        mock_delete_cluster.assert_called_once_with(name=CLUSTER_NAME)
+        mock_delete_cluster.assert_called_once_with(ANY, name=CLUSTER_NAME)
         mock_waiter.assert_called_with(
-            mock.ANY,
+            ANY,
             name=CLUSTER_NAME,
             WaiterConfig={"Delay": 15, "MaxAttempts": 10},
         )
         assert_expected_waiter_type(mock_waiter, "ClusterDeleted")
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "get_waiter")
-    @mock.patch.object(EksHook, "list_fargate_profiles")
-    @mock.patch.object(EksHook, "list_nodegroups")
-    @mock.patch.object(EksHook, "delete_fargate_profile")
-    @mock.patch.object(EksHook, "delete_nodegroup")
-    @mock.patch.object(EksHook, "delete_cluster")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "get_waiter", autospec=True)
+    @mock.patch.object(EksHook, "list_fargate_profiles", autospec=True)
+    @mock.patch.object(EksHook, "list_nodegroups", autospec=True)
+    @mock.patch.object(EksHook, "delete_fargate_profile", autospec=True)
+    @mock.patch.object(EksHook, "delete_nodegroup", autospec=True)
+    @mock.patch.object(EksHook, "delete_cluster", autospec=True)
     def test_force_delete_compute_with_waiter_config(
         self,
         mock_delete_cluster,
@@ -902,7 +907,7 @@ class TestEksDeleteClusterOperator:
 
         op.execute({})
 
-        mock_get_waiter.assert_called_once_with("all_nodegroups_deleted")
+        mock_get_waiter.assert_called_once_with(ANY, "all_nodegroups_deleted")
         mock_get_waiter.return_value.wait.assert_called_once_with(
             clusterName=CLUSTER_NAME,
             WaiterConfig=expected_config,
@@ -917,10 +922,10 @@ class TestEksDeleteClusterOperator:
             mock.call(mock.ANY, name=CLUSTER_NAME, WaiterConfig=expected_config),
         ]
 
-    @mock.patch("time.sleep", return_value=None)
-    @mock.patch.object(EksHook, "get_waiter")
-    @mock.patch.object(EksHook, "list_nodegroups")
-    @mock.patch.object(EksHook, "delete_nodegroup")
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(EksHook, "get_waiter", autospec=True)
+    @mock.patch.object(EksHook, "list_nodegroups", autospec=True)
+    @mock.patch.object(EksHook, "delete_nodegroup", autospec=True)
     def test_delete_any_nodegroups_retries_on_resource_in_use(
         self, mock_delete_nodegroup, mock_list_nodegroups, mock_get_waiter, mock_sleep
     ):
@@ -930,12 +935,12 @@ class TestEksDeleteClusterOperator:
         self.delete_cluster_operator.delete_any_nodegroups()
 
         assert mock_delete_nodegroup.call_count == 3
-        mock_delete_nodegroup.assert_called_with(clusterName=self.cluster_name, nodegroupName="ng1")
+        mock_delete_nodegroup.assert_called_with(ANY, clusterName=self.cluster_name, nodegroupName="ng1")
 
-    @mock.patch("time.sleep", return_value=None)
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "list_fargate_profiles")
-    @mock.patch.object(EksHook, "delete_fargate_profile")
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "list_fargate_profiles", autospec=True)
+    @mock.patch.object(EksHook, "delete_fargate_profile", autospec=True)
     def test_delete_any_fargate_profiles_retries_on_resource_in_use(
         self, mock_delete_fargate_profile, mock_list_fargate_profiles, mock_waiter, mock_sleep
     ):
@@ -946,7 +951,7 @@ class TestEksDeleteClusterOperator:
 
         assert mock_delete_fargate_profile.call_count == 3
         mock_delete_fargate_profile.assert_called_with(
-            clusterName=self.cluster_name, fargateProfileName="fp1"
+            ANY, clusterName=self.cluster_name, fargateProfileName="fp1"
         )
 
     def test_template_fields(self):
@@ -969,37 +974,37 @@ class TestEksDeleteNodegroupOperator:
             task_id=TASK_ID, cluster_name=self.cluster_name, nodegroup_name=self.nodegroup_name
         )
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "delete_nodegroup")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "delete_nodegroup", autospec=True)
     def test_existing_nodegroup(self, mock_delete_nodegroup, mock_waiter):
         self.delete_nodegroup_operator.execute({})
 
         mock_delete_nodegroup.assert_called_once_with(
-            clusterName=self.cluster_name, nodegroupName=self.nodegroup_name
+            ANY, clusterName=self.cluster_name, nodegroupName=self.nodegroup_name
         )
         mock_waiter.assert_not_called()
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "delete_nodegroup")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "delete_nodegroup", autospec=True)
     def test_existing_nodegroup_with_wait(self, mock_delete_nodegroup, mock_waiter):
         self.delete_nodegroup_operator.wait_for_completion = True
 
         self.delete_nodegroup_operator.execute({})
 
         mock_delete_nodegroup.assert_called_once_with(
-            clusterName=self.cluster_name, nodegroupName=self.nodegroup_name
+            ANY, clusterName=self.cluster_name, nodegroupName=self.nodegroup_name
         )
         mock_waiter.assert_called_with(
-            mock.ANY,
+            ANY,
             clusterName=CLUSTER_NAME,
             nodegroupName=NODEGROUP_NAME,
             WaiterConfig={"Delay": 30, "MaxAttempts": 40},
         )
         assert_expected_waiter_type(mock_waiter, "NodegroupDeleted")
 
-    @mock.patch("time.sleep", return_value=None)
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "delete_nodegroup")
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "delete_nodegroup", autospec=True)
     def test_delete_nodegroup_retries_on_resource_in_use(
         self, mock_delete_nodegroup, mock_waiter, mock_sleep
     ):
@@ -1009,11 +1014,11 @@ class TestEksDeleteNodegroupOperator:
 
         assert mock_delete_nodegroup.call_count == 3
         mock_delete_nodegroup.assert_called_with(
-            clusterName=self.cluster_name, nodegroupName=self.nodegroup_name
+            ANY, clusterName=self.cluster_name, nodegroupName=self.nodegroup_name
         )
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "delete_nodegroup")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "delete_nodegroup", autospec=True)
     def test_delete_nodegroup_with_waiter_config(self, mock_delete_nodegroup, mock_waiter):
         op = EksDeleteNodegroupOperator(
             task_id=TASK_ID,
@@ -1025,11 +1030,12 @@ class TestEksDeleteNodegroupOperator:
         )
         op.execute({})
         mock_delete_nodegroup.assert_called_once_with(
+            ANY,
             clusterName=CLUSTER_NAME,
             nodegroupName=NODEGROUP_NAME,
         )
         mock_waiter.assert_called_with(
-            mock.ANY,
+            ANY,
             clusterName=CLUSTER_NAME,
             nodegroupName=NODEGROUP_NAME,
             WaiterConfig={"Delay": 15, "MaxAttempts": 10},
@@ -1037,7 +1043,7 @@ class TestEksDeleteNodegroupOperator:
         assert_expected_waiter_type(mock_waiter, "NodegroupDeleted")
 
     @pytest.mark.parametrize("wait_for_completion", [True, False], ids=["wait", "no_wait"])
-    @mock.patch.object(EksHook, "delete_nodegroup")
+    @mock.patch.object(EksHook, "delete_nodegroup", autospec=True)
     def test_delete_nodegroup_deferrable(self, _, wait_for_completion):
         self.delete_nodegroup_operator.deferrable = True
         self.delete_nodegroup_operator.wait_for_completion = wait_for_completion
@@ -1072,28 +1078,28 @@ class TestEksDeleteFargateProfileOperator:
             task_id=TASK_ID, cluster_name=self.cluster_name, fargate_profile_name=self.fargate_profile_name
         )
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "delete_fargate_profile")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "delete_fargate_profile", autospec=True)
     def test_existing_fargate_profile(self, mock_delete_fargate_profile, mock_waiter):
         self.delete_fargate_profile_operator.execute({})
 
         mock_delete_fargate_profile.assert_called_once_with(
-            clusterName=self.cluster_name, fargateProfileName=self.fargate_profile_name
+            ANY, clusterName=self.cluster_name, fargateProfileName=self.fargate_profile_name
         )
         mock_waiter.assert_not_called()
 
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "delete_fargate_profile")
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "delete_fargate_profile", autospec=True)
     def test_existing_fargate_profile_with_wait(self, mock_delete_fargate_profile, mock_waiter):
         self.delete_fargate_profile_operator.wait_for_completion = True
 
         self.delete_fargate_profile_operator.execute({})
 
         mock_delete_fargate_profile.assert_called_once_with(
-            clusterName=self.cluster_name, fargateProfileName=self.fargate_profile_name
+            ANY, clusterName=self.cluster_name, fargateProfileName=self.fargate_profile_name
         )
         mock_waiter.assert_called_with(
-            mock.ANY,
+            ANY,
             clusterName=CLUSTER_NAME,
             fargateProfileName=FARGATE_PROFILE_NAME,
             WaiterConfig={"Delay": 30, "MaxAttempts": 60},
@@ -1101,7 +1107,7 @@ class TestEksDeleteFargateProfileOperator:
         assert_expected_waiter_type(mock_waiter, "FargateProfileDeleted")
 
     @pytest.mark.parametrize("wait_for_completion", [True, False], ids=["wait", "no_wait"])
-    @mock.patch.object(EksHook, "delete_fargate_profile")
+    @mock.patch.object(EksHook, "delete_fargate_profile", autospec=True)
     def test_delete_fargate_profile_deferrable(self, _, wait_for_completion):
         self.delete_fargate_profile_operator.deferrable = True
         self.delete_fargate_profile_operator.wait_for_completion = wait_for_completion
@@ -1115,9 +1121,9 @@ class TestEksDeleteFargateProfileOperator:
             "Trigger is not a EksDeleteFargateProfileTrigger"
         )
 
-    @mock.patch("time.sleep", return_value=None)
-    @mock.patch.object(Waiter, "wait")
-    @mock.patch.object(EksHook, "delete_fargate_profile")
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(Waiter, "wait", autospec=True)
+    @mock.patch.object(EksHook, "delete_fargate_profile", autospec=True)
     def test_delete_fargate_profile_retries_on_resource_in_use(
         self, mock_delete_fargate_profile, mock_waiter, mock_sleep
     ):
@@ -1127,7 +1133,7 @@ class TestEksDeleteFargateProfileOperator:
 
         assert mock_delete_fargate_profile.call_count == 3
         mock_delete_fargate_profile.assert_called_with(
-            clusterName=self.cluster_name, fargateProfileName=self.fargate_profile_name
+            ANY, clusterName=self.cluster_name, fargateProfileName=self.fargate_profile_name
         )
 
     def test_template_fields(self):
@@ -1208,11 +1214,13 @@ class TestEksPodOperator:
         reentry.assert_called_once_with(operator, {}, event)
         config_context.__exit__.assert_called_once()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.execute")
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.generate_config_file")
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook._secure_credential_context")
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.execute", autospec=True
+    )
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.generate_config_file", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook._secure_credential_context", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None, autospec=True)
     def test_existing_nodegroup(
         self,
         mock_eks_hook,
@@ -1257,16 +1265,19 @@ class TestEksPodOperator:
         op_return_value = op.execute(ti_context)
 
         # Verify all the expected calls were made
-        mock_k8s_pod_operator_execute.assert_called_once_with(ti_context)
-        mock_eks_hook.assert_called_once_with(aws_conn_id="aws_default", region_name=None)
+        mock_k8s_pod_operator_execute.assert_called_once_with(ANY, ti_context)
+        mock_eks_hook.assert_called_once_with(ANY, aws_conn_id="aws_default", region_name=None)
         mock_get_session.assert_called_once()
         mock_session.get_credentials.assert_called_once()
         mock_credentials.get_frozen_credentials.assert_called_once()
         mock_secure_credential_context.assert_called_once_with(
-            "test_access_key", "test_secret_key", "test_token"
+            ANY, "test_access_key", "test_secret_key", "test_token"
         )
         mock_generate_config_file.assert_called_once_with(
-            eks_cluster_name=CLUSTER_NAME, pod_namespace="default", credentials_file=mock_credentials_file
+            ANY,
+            eks_cluster_name=CLUSTER_NAME,
+            pod_namespace="default",
+            credentials_file=mock_credentials_file,
         )
 
         assert mock_k8s_pod_operator_execute.return_value == op_return_value
@@ -1297,7 +1308,7 @@ class TestEksPodOperator:
     def test_on_finish_action_handler(self, compatible_kpo, kwargs, expected_attributes):
         kpo_init_args_mock = mock.MagicMock(**{"parameters": ["on_finish_action"] if compatible_kpo else []})
 
-        with mock.patch("inspect.signature", return_value=kpo_init_args_mock):
+        with mock.patch("inspect.signature", return_value=kpo_init_args_mock, autospec=True):
             op = EksPodOperator(
                 task_id="run_pod",
                 pod_name="run_pod",
@@ -1325,11 +1336,13 @@ class TestEksPodOperator:
 
         validate_template_fields(op)
 
-    @mock.patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.trigger_reentry")
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.generate_config_file")
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook._secure_credential_context")
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.trigger_reentry", autospec=True
+    )
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.generate_config_file", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook._secure_credential_context", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None, autospec=True)
     def test_trigger_reentry(
         self,
         mock_eks_hook,
@@ -1375,24 +1388,26 @@ class TestEksPodOperator:
         op.trigger_reentry(ti_context, event)
 
         # Verify all the expected calls were made
-        mock_k8s_pod_operator_trigger_reentry.assert_called_once_with(ti_context, event)
+        mock_k8s_pod_operator_trigger_reentry.assert_called_once_with(ANY, ti_context, event)
         mock_get_session.assert_called_once()
         mock_session.get_credentials.assert_called_once()
         mock_credentials.get_frozen_credentials.assert_called_once()
         mock_secure_credential_context.assert_called_once_with(
-            "test_access_key", "test_secret_key", "test_token"
+            ANY, "test_access_key", "test_secret_key", "test_token"
         )
         mock_generate_config_file.assert_called_once_with(
+            ANY,
             eks_cluster_name="eks_cluster_name",
             pod_namespace="namespace",
             credentials_file=mock_credentials_file,
         )
         assert op.config_file == mock_config_file
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None)
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None, autospec=True)
     @mock.patch(
-        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator._refresh_cached_properties"
+        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator._refresh_cached_properties",
+        autospec=True,
     )
     def test_refresh_cached_properties_refreshes_credentials(
         self,
@@ -1448,10 +1463,11 @@ class TestEksPodOperator:
         # Verify super()._refresh_cached_properties() was called
         mock_super_refresh.assert_called_once()
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None)
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None, autospec=True)
     @mock.patch(
-        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator._refresh_cached_properties"
+        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator._refresh_cached_properties",
+        autospec=True,
     )
     def test_refresh_cached_properties_raises_when_no_credentials(
         self,
@@ -1489,10 +1505,12 @@ class TestEksPodOperator:
         # Verify super()._refresh_cached_properties() was NOT called since we raised
         mock_super_refresh.assert_not_called()
 
+    @pytest.mark.parametrize("log_events_on_startup", [True, False])
     @mock.patch(
-        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.convert_config_file_to_dict"
+        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.convert_config_file_to_dict",
+        autospec=True,
     )
-    def test_invoke_defer_method_uses_eks_trigger(self, mock_convert_config):
+    def test_invoke_defer_method_uses_eks_trigger(self, mock_convert_config, log_events_on_startup):
         """invoke_defer_method should create an EksPodTrigger and call defer."""
         op = EksPodOperator(
             task_id="run_pod",
@@ -1503,6 +1521,7 @@ class TestEksPodOperator:
             labels={"demo": "hello_world"},
             get_logs=True,
             on_finish_action="delete_pod",
+            log_events_on_startup=log_events_on_startup,
         )
 
         # Set up pod metadata as it would be after execute creates the pod
@@ -1523,9 +1542,13 @@ class TestEksPodOperator:
         assert trigger._aws_conn_id == "aws_default"
         assert trigger.pod_name == "test-pod-abc123"
         assert trigger.pod_namespace == "default"
+        assert trigger.log_events_on_startup is log_events_on_startup
+        if not log_events_on_startup:
+            assert trigger.serialize()[1]["log_events_on_startup"] is False
 
     @mock.patch(
-        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.convert_config_file_to_dict"
+        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.convert_config_file_to_dict",
+        autospec=True,
     )
     def test_invoke_defer_method_raises_when_pod_is_none(self, mock_convert_config):
         """invoke_defer_method should raise RuntimeError when pod is None."""

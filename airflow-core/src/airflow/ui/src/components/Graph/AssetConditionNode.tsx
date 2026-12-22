@@ -31,7 +31,7 @@ export const AssetConditionNode = ({ data }: NodeProps<NodeType<CustomNodeProps,
     <NodeWrapper>
       <Box
         bg="bg"
-        borderRadius={4}
+        borderRadius="sm"
         borderWidth={1}
         height={`${data.height}px`}
         title={data.assetCondition === "and-gate" ? translate("expression.all") : translate("expression.any")}

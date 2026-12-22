@@ -29,8 +29,10 @@ from click.testing import CliRunner
 from airflow_breeze import global_constants
 from airflow_breeze.commands import release_management_commands
 from airflow_breeze.commands.release_management_commands import (
+    KEEP_EXPLICIT_NONE_FIELDS,
     _build_local_build_image,
     _ensure_default_python_for_reproducible_client,
+    _insert_after_model_dump,
     _is_initial_provider_release,
     _should_include_provider_in_issue,
     find_linked_issue_numbers,
@@ -304,6 +306,83 @@ def test_ensure_default_python_for_reproducible_client_exits_on_mismatch(monkeyp
     with pytest.raises(SystemExit) as exc_info:
         _ensure_default_python_for_reproducible_client()
     assert exc_info.value.code == 1
+
+
+GENERATED_MODEL_SOURCE = """
+from types import SimpleNamespace
+
+
+class Body:
+    model_fields = {
+        "connection_id": SimpleNamespace(alias=None),
+        "host": SimpleNamespace(alias=None),
+        "port": SimpleNamespace(alias=None),
+        "var_schema": SimpleNamespace(alias="schema"),
+        "logical_date": SimpleNamespace(alias=None),
+    }
+
+    excluded = set()
+
+    def __init__(self, **kwargs):
+        self.values = kwargs
+        self.model_fields_set = set(kwargs)
+
+    def __getattr__(self, name):
+        return self.values.get(name)
+
+    def model_dump(self, by_alias, exclude, exclude_none):
+        return {
+            self.model_fields[name].alias or name: value
+            for name, value in self.values.items()
+            if value is not None and name not in exclude
+        }
+
+    def to_dict(self):
+        excluded_fields = set(self.excluded)
+        _dict = self.model_dump(by_alias=True, exclude=excluded_fields, exclude_none=True)
+        return _dict
+"""
+
+
+def _patched_model(statements: str):
+    namespace: dict = {}
+    exec(_insert_after_model_dump(GENERATED_MODEL_SOURCE, statements), namespace)
+    return namespace["Body"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"connection_id": "c"}, {"connection_id": "c"}),
+        (
+            {"connection_id": "c", "host": None, "port": None, "var_schema": None},
+            {"connection_id": "c", "host": None, "port": None, "schema": None},
+        ),
+        (
+            {"connection_id": "c", "host": "h", "var_schema": None},
+            {"connection_id": "c", "host": "h", "schema": None},
+        ),
+    ],
+)
+def test_keep_explicit_none_fields_sends_only_fields_that_were_set(fields, expected):
+    body = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)(**fields)
+    assert body.to_dict() == expected
+
+
+def test_keep_explicit_none_fields_keeps_field_order():
+    body = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)(var_schema=None, connection_id="c", port=None)
+    assert list(body.to_dict()) == ["connection_id", "port", "schema"]
+
+
+def test_keep_explicit_none_fields_leaves_excluded_values_out():
+    model = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)
+    model.excluded = {"host"}
+    assert model(connection_id="c", host="h", port=None).to_dict() == {"connection_id": "c", "port": None}
+
+
+def test_insert_after_model_dump_adds_logical_date():
+    model = _patched_model('if "logical_date" not in _dict:\n    _dict["logical_date"] = None')
+    assert model(connection_id="c").to_dict() == {"connection_id": "c", "logical_date": None}
 
 
 # A short provider id must not be matched as a prefix of a longer one. The classic trap is
@@ -752,3 +831,150 @@ def test_alias_images_point_plain_and_latest_tags_to_the_line_default_python(
     assert ("apache/airflow:3.4.1", "apache/airflow:latest") in aliases
     assert ("apache/airflow:3.4.1-python3.14", "apache/airflow:3.4.1") not in aliases
     mock_default_python.assert_called_once_with("3.4.1")
+
+
+STAGED_DIGEST = "sha256:" + "a" * 64
+STAGING_REPO = "ghcr.io/apache/airflow/release-staging"
+
+
+@mock.patch.object(release_management_commands, "alias_images", autospec=True)
+@mock.patch.object(release_management_commands, "get_index_annotations_from_labels", autospec=True)
+@mock.patch.object(release_management_commands, "check_regctl_installed", autospec=True)
+@mock.patch.object(release_management_commands, "check_docker_buildx_plugin", autospec=True)
+@mock.patch.object(release_management_commands, "perform_environment_checks", autospec=True)
+@mock.patch.object(release_management_commands, "check_remote_ghcr_io_commands", autospec=True)
+@mock.patch.object(release_management_commands, "run_command", autospec=True)
+def test_merge_prod_images_staged_records_digests_and_skips_aliases(
+    mock_run_command,
+    mock_ghcr,
+    mock_environment,
+    mock_buildx,
+    mock_regctl,
+    mock_annotations,
+    mock_alias_images,
+    tmp_path,
+):
+    mock_annotations.return_value = []
+    mock_run_command.return_value = subprocess.CompletedProcess([], 0, stdout=f"{STAGED_DIGEST}\n")
+    metadata_folder = tmp_path / "dist"
+    metadata_folder.mkdir()
+    (metadata_folder / "metadata-3.4.1-slim-linux_amd64-3.13.json").write_text(
+        '{"containerimage.digest": "sha256:1"}'
+    )
+    staged_folder = tmp_path / "staged"
+
+    result = CliRunner().invoke(
+        release_management_commands.merge_prod_images,
+        [
+            "--airflow-version",
+            "3.4.1",
+            "--python",
+            "3.13",
+            "--slim-images",
+            "--dockerhub-repo",
+            STAGING_REPO,
+            "--metadata-folder",
+            str(metadata_folder),
+            "--staged-digests-folder",
+            str(staged_folder),
+            "--staging-tag-suffix",
+            "run-7-1",
+        ],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0
+    staged_image = f"{STAGING_REPO}:slim-3.4.1-python3.13-run-7-1"
+    assert mock_run_command.call_args_list[0].args[0][-2:] == ["-t", staged_image]
+    mock_run_command.assert_called_with(
+        ["regctl", "image", "digest", staged_image], capture_output=True, text=True
+    )
+    assert (
+        release_management_commands.read_staged_digest(staged_folder, "slim-3.4.1-python3.13")
+        == STAGED_DIGEST
+    )
+    mock_alias_images.assert_not_called()
+
+
+@mock.patch.object(release_management_commands, "run_command", autospec=True)
+def test_merge_prod_images_staged_needs_a_staging_tag_suffix(mock_run_command, tmp_path):
+    result = CliRunner().invoke(
+        release_management_commands.merge_prod_images,
+        [
+            "--airflow-version",
+            "3.4.1",
+            "--metadata-folder",
+            str(tmp_path),
+            "--staged-digests-folder",
+            str(tmp_path / "staged"),
+        ],
+    )
+
+    assert result.exit_code == 1
+    mock_run_command.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("files", "expected_error"),
+    [
+        pytest.param({}, "found 0", id="missing"),
+        pytest.param(
+            {
+                "a/staged-3.4.1-python3.13.json": STAGED_DIGEST,
+                "b/staged-3.4.1-python3.13.json": STAGED_DIGEST,
+            },
+            "found 2",
+            id="ambiguous",
+        ),
+        pytest.param({"a/staged-3.4.1-python3.13.json": "3.4.1"}, "is not valid", id="not-a-digest"),
+    ],
+)
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+def test_read_staged_digest_fails_without_exactly_one_valid_digest(
+    mock_console_print, files, expected_error, tmp_path
+):
+    for name, digest in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(f'{{"tag": "3.4.1-python3.13", "digest": "{digest}"}}')
+
+    with pytest.raises(SystemExit):
+        release_management_commands.read_staged_digest(tmp_path, "3.4.1-python3.13")
+    assert expected_error in mock_console_print.call_args.args[0]
+
+
+@mock.patch.object(release_management_commands, "alias_images", autospec=True)
+@mock.patch.object(release_management_commands, "alias_image", autospec=True)
+@mock.patch.object(release_management_commands, "check_docker_buildx_plugin", autospec=True)
+@mock.patch.object(release_management_commands, "check_regctl_installed", autospec=True)
+@mock.patch.object(release_management_commands, "perform_environment_checks", autospec=True)
+def test_publish_prod_images_copies_the_staged_digests_to_dockerhub(
+    mock_environment, mock_regctl, mock_buildx, mock_alias_image, mock_alias_images, tmp_path
+):
+    (tmp_path / "staged-digests-3.13").mkdir()
+    (tmp_path / "staged-digests-3.13" / "staged-slim-3.4.1-python3.13.json").write_text(
+        f'{{"tag": "slim-3.4.1-python3.13", "digest": "{STAGED_DIGEST}"}}'
+    )
+
+    result = CliRunner().invoke(
+        release_management_commands.publish_prod_images,
+        [
+            "--airflow-version",
+            "3.4.1",
+            "--python",
+            "3.13",
+            "--slim-images",
+            "--staging-repo",
+            STAGING_REPO,
+            "--staged-digests-folder",
+            str(tmp_path),
+        ],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0
+    mock_alias_image.assert_called_once_with(
+        f"{STAGING_REPO}@{STAGED_DIGEST}", "apache/airflow:slim-3.4.1-python3.13"
+    )
+    mock_alias_images.assert_called_once_with(
+        "3.4.1", "apache/airflow", ["3.13"], image_prefix="slim-", skip_latest=False
+    )

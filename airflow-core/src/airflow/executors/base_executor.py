@@ -41,6 +41,8 @@ from airflow.executors.workloads.connection_test import TestConnection
 from airflow.executors.workloads.task import ExecuteTask, TaskInstanceDTO
 from airflow.executors.workloads.types import TaskInstanceUuid, state_class_for_key
 from airflow.models import Log
+from airflow.models.callback import ExecutorCallback
+from airflow.models.taskinstance import TaskInstance
 from airflow.models.taskinstancekey import TaskInstanceKey
 from airflow.observability.metrics import stats_utils
 from airflow.utils.helpers import prune_dict
@@ -83,9 +85,8 @@ if TYPE_CHECKING:
     from airflow.configuration import AirflowConfigParser
     from airflow.executors.executor_utils import ExecutorName
     from airflow.executors.workloads import ExecutorWorkload
-    from airflow.executors.workloads.types import WorkloadKey, WorkloadState
+    from airflow.executors.workloads.types import SchedulerWorkload, WorkloadKey, WorkloadState
     from airflow.models.connection_test import ConnectionTestKey
-    from airflow.models.taskinstance import TaskInstance
 
     # Event_buffer dict value type
     # Tuple of: state, info
@@ -903,11 +904,42 @@ class BaseExecutor(LoggingMixin):
         It should *not* change the state of the task in airflow, or add any events
         to the event buffer.
 
-        It should not raise any error.
+        Overrides should not raise any error.
 
         :param ti: Task instance to remove
         """
         raise NotImplementedError
+
+    def revoke_callback(self, *, callback: ExecutorCallback):
+        """
+        Attempt to remove an executor callback from this executor.
+
+        It should attempt to ensure that the callback is no longer running, and ensure that it is
+        cleared out from internal data structures.
+
+        It should *not* change the state of the callback in airflow, or add any events to the event
+        buffer.
+
+        Overrides should not raise any error.
+
+        :param callback: Executor callback to remove
+        """
+        raise NotImplementedError
+
+    def revoke_workload(self, workload: SchedulerWorkload):
+        """
+        Remove a task instance or executor callback from this executor.
+
+        Raises ``NotImplementedError`` if this executor cannot revoke that workload, which callers use to skip it.
+
+        :param workload: Task instance or executor callback to remove
+        """
+        if isinstance(workload, TaskInstance):
+            self.revoke_task(ti=workload)
+        elif isinstance(workload, ExecutorCallback):
+            self.revoke_callback(callback=workload)
+        else:
+            raise NotImplementedError(f"Revoking {type(workload).__name__} workloads is not supported")
 
     def try_adopt_task_instances(self, tis: Sequence[TaskInstance]) -> Sequence[TaskInstance]:
         """

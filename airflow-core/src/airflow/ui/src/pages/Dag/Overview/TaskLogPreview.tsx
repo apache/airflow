@@ -64,7 +64,7 @@ export const TaskLogPreview = ({
   );
 
   return (
-    <Box borderRadius={4} borderStyle="solid" borderWidth={1} key={taskInstance.id} width="100%">
+    <Box borderRadius="sm" borderStyle="solid" borderWidth={1} key={taskInstance.id} width="100%">
       <Flex alignItems="center" justifyContent="space-between" px={2} py={2}>
         <Box>
           <StateBadge mr={1} state={taskInstance.state} />

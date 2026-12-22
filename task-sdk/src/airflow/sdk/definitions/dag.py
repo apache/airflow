@@ -1607,6 +1607,7 @@ def _run_task(
                 region_id=ti.region_id,
                 region_index=ti.region_index,
                 dag_version_id=UUID(str(ti.dag_version_id)),
+                queue=ti.queue,
             )
 
             taskrun_result = run_task_in_process(ti=task_sdk_ti, task=task)

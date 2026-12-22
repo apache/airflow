@@ -102,7 +102,7 @@ def test_is_resource_in_use_error(exception, expected):
     assert is_resource_in_use_error(exception) is expected
 
 
-@mock.patch("time.sleep", return_value=None)
+@mock.patch("time.sleep", return_value=None, autospec=True)
 def test_build_resource_in_use_retry_args_retries_then_succeeds(mock_sleep):
     in_use = ClientError({"Error": {"Code": "ResourceInUseException"}}, "DeleteCluster")
     call = mock.Mock(side_effect=[in_use, in_use, "ok"])
@@ -111,7 +111,7 @@ def test_build_resource_in_use_retry_args_retries_then_succeeds(mock_sleep):
     assert call.call_count == 3
 
 
-@mock.patch("time.sleep", return_value=None)
+@mock.patch("time.sleep", return_value=None, autospec=True)
 def test_build_resource_in_use_retry_args_reraises_when_stop_reached(mock_sleep):
     in_use = ClientError({"Error": {"Code": "ResourceInUseException"}}, "DeleteCluster")
     call = mock.Mock(side_effect=in_use)
@@ -124,7 +124,7 @@ def test_build_resource_in_use_retry_args_reraises_when_stop_reached(mock_sleep)
     assert call.call_count == 3
 
 
-@mock.patch("time.sleep", return_value=None)
+@mock.patch("time.sleep", return_value=None, autospec=True)
 def test_build_resource_in_use_retry_args_does_not_retry_other_errors(mock_sleep):
     other = ClientError({"Error": {"Code": "ResourceNotFoundException"}}, "DeleteCluster")
     call = mock.Mock(side_effect=other)
