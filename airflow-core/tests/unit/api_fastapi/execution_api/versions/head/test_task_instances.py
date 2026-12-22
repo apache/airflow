@@ -1404,6 +1404,29 @@ class TestTIRunState:
             },
         }
 
+    def test_ti_run_sends_the_dag_params_to_a_stub_attached_after_it_was_created(self, client, dag_maker):
+        """A stub created outside its Dag gets the Dag's params, as ``process_params`` gives a Python task."""
+
+        @task.stub(params={"limit": Param(5)})
+        def report(): ...
+
+        stub = report()
+        with dag_maker("test_attached_stub_params", serialized=True, params={"region": Param("us")}):
+            EmptyOperator(task_id="start") >> stub
+
+        ti = next(t for t in dag_maker.create_dagrun().get_task_instances() if t.task_id == "report")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        params = response.json()["params"]
+        assert list(params) == ["region", "limit"]
+        assert params["region"]["value"] == "us"
+        assert params["region"]["source"] == "dag"
+        assert params["limit"]["source"] == "task"
+
     def test_ti_run_sends_empty_params_for_a_stub_task_without_any(self, client, dag_maker):
         """The worker still applies the Dag run conf, as it does for a Python task."""
         with dag_maker("test_stub_without_params", serialized=True):
@@ -1472,6 +1495,7 @@ class TestTIRunState:
             is_stub=True,
             arg_bindings=None,
             execution_timeout=None,
+            dag=None,
             params=SerializedParamsDict({"when": SerializedParam(object())}),
         )
 
