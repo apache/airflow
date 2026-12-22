@@ -50,9 +50,9 @@ contributor can only choose between two bad options:
 * **Keep one image.** A change of `uv.lock` alone does not rebuild the image, so a worktree can run with
   the package versions of another one. When something else does trigger a rebuild, the new image
   replaces the one that the other worktrees were using.
-* **Keep an image for each set of versions.** On the machine measured for this decision, 34 worktrees
-  pinned 12 different sets of packages. Twelve images would take about 105 GB (calculated), although
-  most of these sets differ in only a few packages.
+* **Keep an image for each set of versions.** On the machine measured for this decision, 32 worktrees had
+  11 different `uv.lock` files. The images they need would take about 98 GB (calculated), although most of
+  them differ in only a few packages.
 
 The CI image used to install the dependencies from the tip of the branch first, so that later builds
 could reuse that layer. [#45266](https://github.com/apache/airflow/pull/45266) removed it, because `uv`
@@ -107,6 +107,9 @@ would otherwise change it for every worktree.
 
 Breeze runs `uv sync` when a worktree starts for the first time, and again when its `uv.lock` or its base
 changes. Other starts only mount what is already there.
+
+When the difference changes, Breeze also empties the writable layer, because old files in it could hide the
+new versions. Packages that were installed by hand have to be installed again.
 
 ### Permissions
 
