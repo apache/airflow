@@ -16,7 +16,7 @@ defines the placeholders used below.
 
 ### Write the Dag
 
-Save it in `files/dags/`, for example as `files/dags/verify_probe.py`. Use the changed behaviour in
+Save it as `files/verify/<run>/dags/verify_probe.py`. Use the changed behaviour in
 the smallest realistic way and print the value the change affects, with a marker word that is easy
 to find in the log:
 
@@ -77,7 +77,7 @@ and a trigger body without `logical_date` is rejected with `422`.
 
   ```bash
   breeze exec --project-name verify-<run> -- \
-    -c "AIRFLOW__CORE__LOAD_EXAMPLES=False airflow dags list-runs <dag_id> -o plain"
+    -c "source /files/verify/<run>/airflow.env && airflow dags list-runs <dag_id> -o plain"
   ```
 
 ### Variables, Connections and retries
@@ -126,7 +126,7 @@ the next one. Without `retry_delay` the retry waits 5 minutes.
 
 ```bash
 breeze exec --project-name verify-<run> -- \
-  -c "AIRFLOW__CORE__LOAD_EXAMPLES=False airflow dags test <dag_id>"; echo "exit_code=$?"
+  -c "source /files/verify/<run>/airflow.env && airflow dags test <dag_id>"; echo "exit_code=$?"
 ```
 
 The exit code is `0` when the Dag run succeeds and `1` when it fails. What a task prints appears as

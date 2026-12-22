@@ -20,16 +20,17 @@ import json
 from copy import deepcopy
 from datetime import timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, MagicMock, create_autospec, patch
 
 import aiohttp
 import pytest
+from aiohttp.client_reqrep import ConnectionKey
 from requests import exceptions as requests_exceptions
 from requests.models import Response
 from tenacity import wait_none
 
 from airflow.models.connection import Connection
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, BaseHook
 from airflow.providers.dbt.cloud.hooks.dbt import (
     DBT_CAUSE_MAX_LENGTH,
     DbtCloudHook,
@@ -101,6 +102,39 @@ def request_exception_with_status(status_code: int) -> requests_exceptions.HTTPE
     response = Response()
     response.status_code = status_code
     return requests_exceptions.HTTPError(response=response)
+
+
+REQUEST_INFO = create_autospec(aiohttp.RequestInfo, instance=True)
+CONNECTION_KEY = create_autospec(ConnectionKey, instance=True)
+
+
+class FakeResponse:
+    """Minimal stand-in for an ``aiohttp.ClientResponse`` that returns a JSON payload."""
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    async def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+class FakeRequestContext:
+    """Async context manager returned by ``ClientSession.get``; raises ``error`` on entry if given."""
+
+    def __init__(self, response: FakeResponse | None = None, error: BaseException | None = None) -> None:
+        self._response = response
+        self._error = error
+
+    async def __aenter__(self) -> FakeResponse | None:
+        if self._error is not None:
+            raise self._error
+        return self._response
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        return None
 
 
 class TestDbtCloudJobRunStatus:
@@ -281,14 +315,14 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_list_accounts(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.list_accounts()
 
         assert hook.method == "GET"
-        hook.run.assert_called_once_with(endpoint=None, data=None, extra_options=None)
+        hook.run.assert_called_once_with(ANY, endpoint=None, data=None, extra_options=None)
         hook._paginate.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -296,8 +330,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_get_account(self, mock_paginate, mock_http_run, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.get_account(account_id=account_id)
@@ -306,14 +340,14 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
-            endpoint=f"api/v2/accounts/{_account_id}/", data=None, extra_options=None
+            ANY, endpoint=f"api/v2/accounts/{_account_id}/", data=None, extra_options=None
         )
         hook._paginate.assert_not_called()
 
     def test_resolve_account_id_cached_sync(self):
         hook = DbtCloudHook(ACCOUNT_ID_CONN)
 
-        with patch.object(DbtCloudHook, "get_connection") as mock_get_connection:
+        with patch.object(BaseHook, "get_connection", autospec=True) as mock_get_connection:
             mock_get_connection.return_value = Connection(
                 conn_id=ACCOUNT_ID_CONN,
                 conn_type=DbtCloudHook.conn_type,
@@ -334,13 +368,12 @@ class TestDbtCloudHook:
 
         with patch(
             "airflow.providers.dbt.cloud.hooks.dbt.get_async_connection",
-            new=AsyncMock(
-                return_value=Connection(
-                    conn_id=ACCOUNT_ID_CONN,
-                    conn_type=DbtCloudHook.conn_type,
-                    login=str(DEFAULT_ACCOUNT_ID),
-                    password=TOKEN,
-                )
+            autospec=True,
+            return_value=Connection(
+                conn_id=ACCOUNT_ID_CONN,
+                conn_type=DbtCloudHook.conn_type,
+                login=str(DEFAULT_ACCOUNT_ID),
+                password=TOKEN,
             ),
         ) as mock_get_async_connection:
             first_call = await hook._resolve_account_id_async()
@@ -356,7 +389,7 @@ class TestDbtCloudHook:
 
         with (
             patch.object(
-                DbtCloudHook,
+                BaseHook,
                 "get_connection",
                 return_value=Connection(
                     conn_id=ACCOUNT_ID_CONN,
@@ -364,16 +397,16 @@ class TestDbtCloudHook:
                     login=str(DEFAULT_ACCOUNT_ID),
                     password=TOKEN,
                 ),
+                autospec=True,
             ) as mock_get_connection,
             patch(
                 "airflow.providers.dbt.cloud.hooks.dbt.get_async_connection",
-                new=AsyncMock(
-                    return_value=Connection(
-                        conn_id=ACCOUNT_ID_CONN,
-                        conn_type=DbtCloudHook.conn_type,
-                        login=str(DEFAULT_ACCOUNT_ID),
-                        password=TOKEN,
-                    )
+                autospec=True,
+                return_value=Connection(
+                    conn_id=ACCOUNT_ID_CONN,
+                    conn_type=DbtCloudHook.conn_type,
+                    login=str(DEFAULT_ACCOUNT_ID),
+                    password=TOKEN,
                 ),
             ) as mock_get_async_connection,
         ):
@@ -392,17 +425,16 @@ class TestDbtCloudHook:
         hook = DbtCloudHook(ACCOUNT_ID_CONN)
 
         with (
-            patch.object(DbtCloudHook, "get_connection") as mock_get_connection,
+            patch.object(BaseHook, "get_connection", autospec=True) as mock_get_connection,
             patch(
                 "airflow.providers.dbt.cloud.hooks.dbt.get_async_connection",
-                new=AsyncMock(
-                    return_value=Connection(
-                        conn_id=ACCOUNT_ID_CONN,
-                        conn_type=DbtCloudHook.conn_type,
-                        login=str(DEFAULT_ACCOUNT_ID),
-                        password=TOKEN,
-                        host=SINGLE_TENANT_DOMAIN,
-                    )
+                autospec=True,
+                return_value=Connection(
+                    conn_id=ACCOUNT_ID_CONN,
+                    conn_type=DbtCloudHook.conn_type,
+                    login=str(DEFAULT_ACCOUNT_ID),
+                    password=TOKEN,
+                    host=SINGLE_TENANT_DOMAIN,
                 ),
             ) as mock_get_async_connection,
         ):
@@ -419,13 +451,12 @@ class TestDbtCloudHook:
 
         with patch(
             "airflow.providers.dbt.cloud.hooks.dbt.get_async_connection",
-            new=AsyncMock(
-                return_value=Connection(
-                    conn_id=ACCOUNT_ID_CONN,
-                    conn_type=DbtCloudHook.conn_type,
-                    login=str(DEFAULT_ACCOUNT_ID),
-                    password=TOKEN,
-                )
+            autospec=True,
+            return_value=Connection(
+                conn_id=ACCOUNT_ID_CONN,
+                conn_type=DbtCloudHook.conn_type,
+                login=str(DEFAULT_ACCOUNT_ID),
+                password=TOKEN,
             ),
         ) as mock_get_async_connection:
             first_call = await hook._resolve_connection_async()
@@ -441,7 +472,7 @@ class TestDbtCloudHook:
 
         with (
             patch.object(
-                DbtCloudHook,
+                BaseHook,
                 "get_connection",
                 return_value=Connection(
                     conn_id=ACCOUNT_ID_CONN,
@@ -449,16 +480,16 @@ class TestDbtCloudHook:
                     login=str(DEFAULT_ACCOUNT_ID),
                     password=TOKEN,
                 ),
+                autospec=True,
             ) as mock_get_connection,
             patch(
                 "airflow.providers.dbt.cloud.hooks.dbt.get_async_connection",
-                new=AsyncMock(
-                    return_value=Connection(
-                        conn_id=ACCOUNT_ID_CONN,
-                        conn_type=DbtCloudHook.conn_type,
-                        login=str(DEFAULT_ACCOUNT_ID),
-                        password=TOKEN,
-                    )
+                autospec=True,
+                return_value=Connection(
+                    conn_id=ACCOUNT_ID_CONN,
+                    conn_type=DbtCloudHook.conn_type,
+                    login=str(DEFAULT_ACCOUNT_ID),
+                    password=TOKEN,
                 ),
             ) as mock_get_async_connection,
         ):
@@ -477,12 +508,11 @@ class TestDbtCloudHook:
 
         with patch(
             "airflow.providers.dbt.cloud.hooks.dbt.get_async_connection",
-            new=AsyncMock(
-                return_value=Connection(
-                    conn_id=ACCOUNT_ID_CONN,
-                    conn_type=DbtCloudHook.conn_type,
-                    login=str(DEFAULT_ACCOUNT_ID),
-                )
+            autospec=True,
+            return_value=Connection(
+                conn_id=ACCOUNT_ID_CONN,
+                conn_type=DbtCloudHook.conn_type,
+                login=str(DEFAULT_ACCOUNT_ID),
             ),
         ):
             with pytest.raises(AirflowException, match="An API token is required"):
@@ -493,8 +523,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_list_projects(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.list_projects(account_id=account_id)
@@ -504,6 +534,7 @@ class TestDbtCloudHook:
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_not_called()
         hook._paginate.assert_called_once_with(
+            ANY,
             endpoint=f"api/v3/accounts/{_account_id}/projects/",
             payload=None,
             proxies=None,
@@ -514,8 +545,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID, PROJECT_NAME)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_list_projects_with_payload(
         self, mock_http_run, mock_paginate, conn_id, account_id, name_contains
     ):
@@ -527,6 +558,7 @@ class TestDbtCloudHook:
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_not_called()
         hook._paginate.assert_called_once_with(
+            ANY,
             endpoint=f"api/v3/accounts/{_account_id}/projects/",
             payload={"name__icontains": name_contains} if name_contains else None,
             proxies=None,
@@ -537,8 +569,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_get_project(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.get_project(project_id=PROJECT_ID, account_id=account_id)
@@ -547,7 +579,10 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
-            endpoint=f"api/v3/accounts/{_account_id}/projects/{PROJECT_ID}/", data=None, extra_options=None
+            ANY,
+            endpoint=f"api/v3/accounts/{_account_id}/projects/{PROJECT_ID}/",
+            data=None,
+            extra_options=None,
         )
         hook._paginate.assert_not_called()
 
@@ -556,8 +591,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_list_environments(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.list_environments(project_id=PROJECT_ID, account_id=account_id)
@@ -567,6 +602,7 @@ class TestDbtCloudHook:
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_not_called()
         hook._paginate.assert_called_once_with(
+            ANY,
             endpoint=f"api/v3/accounts/{_account_id}/projects/{PROJECT_ID}/environments/",
             payload=None,
             proxies=None,
@@ -577,8 +613,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID, ENVIRONMENT_NAME)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_list_environments_with_payload(
         self, mock_http_run, mock_paginate, conn_id, account_id, name_contains
     ):
@@ -590,6 +626,7 @@ class TestDbtCloudHook:
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_not_called()
         hook._paginate.assert_called_once_with(
+            ANY,
             endpoint=f"api/v3/accounts/{_account_id}/projects/{PROJECT_ID}/environments/",
             payload={"name__icontains": name_contains} if name_contains else None,
             proxies=None,
@@ -600,8 +637,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_get_environment(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.get_environment(project_id=PROJECT_ID, environment_id=ENVIRONMENT_ID, account_id=account_id)
@@ -610,6 +647,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v3/accounts/{_account_id}/projects/{PROJECT_ID}/environments/{ENVIRONMENT_ID}/",
             data=None,
             extra_options=None,
@@ -621,8 +659,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_list_jobs(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.list_jobs(account_id=account_id)
@@ -631,6 +669,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook._paginate.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/jobs/",
             payload={"order_by": None, "project_id": None},
             proxies=None,
@@ -642,8 +681,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_list_jobs_with_payload(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.list_jobs(
@@ -658,6 +697,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook._paginate.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/jobs/",
             payload={
                 "order_by": "-id",
@@ -674,8 +714,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_get_job(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.get_job(job_id=JOB_ID, account_id=account_id)
@@ -684,18 +724,27 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
-            endpoint=f"api/v2/accounts/{_account_id}/jobs/{JOB_ID}", data=None, extra_options=None
+            ANY, endpoint=f"api/v2/accounts/{_account_id}/jobs/{JOB_ID}", data=None, extra_options=None
         )
         hook._paginate.assert_not_called()
 
-    @patch.object(DbtCloudHook, "list_jobs", return_value=[mock_response_json(DEFAULT_LIST_JOBS_RESPONSE)])
+    @patch.object(
+        DbtCloudHook,
+        "list_jobs",
+        return_value=[mock_response_json(DEFAULT_LIST_JOBS_RESPONSE)],
+        autospec=True,
+    )
     @patch.object(
         DbtCloudHook,
         "list_environments",
         return_value=[mock_response_json(DEFAULT_LIST_ENVIRONMENTS_RESPONSE)],
+        autospec=True,
     )
     @patch.object(
-        DbtCloudHook, "list_projects", return_value=[mock_response_json(DEFAULT_LIST_PROJECTS_RESPONSE)]
+        DbtCloudHook,
+        "list_projects",
+        return_value=[mock_response_json(DEFAULT_LIST_PROJECTS_RESPONSE)],
+        autospec=True,
     )
     def test_get_job_by_name_returns_response(
         self, mock_list_projects, mock_list_environments, mock_list_jobs
@@ -721,14 +770,23 @@ class TestDbtCloudHook:
             ("", "", ""),
         ],
     )
-    @patch.object(DbtCloudHook, "list_jobs", return_value=[mock_response_json(DEFAULT_LIST_JOBS_RESPONSE)])
+    @patch.object(
+        DbtCloudHook,
+        "list_jobs",
+        return_value=[mock_response_json(DEFAULT_LIST_JOBS_RESPONSE)],
+        autospec=True,
+    )
     @patch.object(
         DbtCloudHook,
         "list_environments",
         return_value=[mock_response_json(DEFAULT_LIST_ENVIRONMENTS_RESPONSE)],
+        autospec=True,
     )
     @patch.object(
-        DbtCloudHook, "list_projects", return_value=[mock_response_json(DEFAULT_LIST_PROJECTS_RESPONSE)]
+        DbtCloudHook,
+        "list_projects",
+        return_value=[mock_response_json(DEFAULT_LIST_PROJECTS_RESPONSE)],
+        autospec=True,
     )
     def test_get_job_by_incorrect_name_raises_exception(
         self,
@@ -779,17 +837,22 @@ class TestDbtCloudHook:
 
         with (
             patch.object(
-                DbtCloudHook, "list_jobs", return_value=[mock_response_json(mock_list_jobs_response)]
+                DbtCloudHook,
+                "list_jobs",
+                return_value=[mock_response_json(mock_list_jobs_response)],
+                autospec=True,
             ),
             patch.object(
                 DbtCloudHook,
                 "list_environments",
                 return_value=[mock_response_json(mock_list_environments_response)],
+                autospec=True,
             ),
             patch.object(
                 DbtCloudHook,
                 "list_projects",
                 return_value=[mock_response_json(mock_list_projects_response)],
+                autospec=True,
             ),
         ):
             with pytest.raises(DbtCloudResourceLookupError, match=f"Found 2 {duplicated}"):
@@ -805,8 +868,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_trigger_job_run(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         cause = ""
@@ -816,6 +879,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/jobs/{JOB_ID}/run/",
             data=json.dumps({"cause": cause, "steps_override": None, "schema_override": None}),
             extra_options=None,
@@ -827,8 +891,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_trigger_job_run_with_overrides(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         cause = ""
@@ -846,6 +910,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/jobs/{JOB_ID}/run/",
             data=json.dumps(
                 {"cause": cause, "steps_override": steps_override, "schema_override": schema_override}
@@ -859,8 +924,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_trigger_job_run_with_additional_run_configs(
         self, mock_http_run, mock_paginate, conn_id, account_id
     ):
@@ -875,6 +940,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/jobs/{JOB_ID}/run/",
             data=json.dumps(
                 {
@@ -894,8 +960,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_trigger_job_run_with_longer_cause(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         cause = "Some cause that is longer than limit. " * 15
@@ -913,6 +979,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/jobs/{JOB_ID}/run/",
             data=json.dumps({"cause": expected_cause, "steps_override": None, "schema_override": None}),
             extra_options=None,
@@ -936,8 +1003,8 @@ class TestDbtCloudHook:
             ([{"status": DbtCloudJobRunStatus.CANCELLED.value}], False),
         ],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_trigger_job_run_with_retry_from_failure(
         self,
         mock_http_run,
@@ -951,7 +1018,7 @@ class TestDbtCloudHook:
         cause = ""
         retry_from_failure = True
 
-        with patch.object(DbtCloudHook, "get_job_runs") as mock_get_job_run_status:
+        with patch.object(DbtCloudHook, "get_job_runs", autospec=True) as mock_get_job_run_status:
             mock_get_job_run_status.return_value.json.return_value = {"data": get_job_runs_data}
             hook.trigger_job_run(
                 job_id=JOB_ID, cause=cause, account_id=account_id, retry_from_failure=retry_from_failure
@@ -961,12 +1028,14 @@ class TestDbtCloudHook:
             hook._paginate.assert_not_called()
             if should_use_rerun:
                 hook.run.assert_called_once_with(
+                    ANY,
                     endpoint=f"api/v2/accounts/{_account_id}/jobs/{JOB_ID}/rerun/",
                     data=None,
                     extra_options=None,
                 )
             else:
                 hook.run.assert_called_once_with(
+                    ANY,
                     endpoint=f"api/v2/accounts/{_account_id}/jobs/{JOB_ID}/run/",
                     data=json.dumps(
                         {
@@ -983,8 +1052,8 @@ class TestDbtCloudHook:
         argvalues=[(PROXY_CONN, ACCOUNT_ID)],
         ids=["proxy_connection"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_trigger_job_run_with_proxy(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         cause = ""
@@ -994,6 +1063,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/jobs/{JOB_ID}/run/",
             data=json.dumps({"cause": cause, "steps_override": None, "schema_override": None}),
             extra_options={"proxies": {"https": "http://myproxy:1234"}},
@@ -1005,8 +1075,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_list_job_runs(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.list_job_runs(account_id=account_id)
@@ -1016,6 +1086,7 @@ class TestDbtCloudHook:
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_not_called()
         hook._paginate.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/runs/",
             payload={
                 "include_related": None,
@@ -1030,8 +1101,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_list_job_runs_with_payload(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.list_job_runs(
@@ -1043,6 +1114,7 @@ class TestDbtCloudHook:
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_not_called()
         hook._paginate.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/runs/",
             payload={
                 "include_related": ["job"],
@@ -1057,7 +1129,7 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
+    @patch.object(DbtCloudHook, "run", autospec=True)
     def test_get_job_runs(self, mock_http_run, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.get_job_runs(account_id=account_id)
@@ -1066,7 +1138,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
-            endpoint=f"api/v2/accounts/{_account_id}/runs/", data=None, extra_options=None
+            ANY, endpoint=f"api/v2/accounts/{_account_id}/runs/", data=None, extra_options=None
         )
 
     @pytest.mark.parametrize(
@@ -1074,8 +1146,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_get_job_run(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.get_job_run(run_id=RUN_ID, account_id=account_id)
@@ -1084,6 +1156,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/runs/{RUN_ID}/",
             data={"include_related": None},
             extra_options=None,
@@ -1095,8 +1168,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_get_job_run_with_payload(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.get_job_run(run_id=RUN_ID, account_id=account_id, include_related=["triggers"])
@@ -1105,6 +1178,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/runs/{RUN_ID}/",
             data={"include_related": ["triggers"]},
             extra_options=None,
@@ -1146,7 +1220,7 @@ class TestDbtCloudHook:
             ],
         }
 
-        with patch.object(hook.log, "error") as mock_log_error:
+        with patch.object(hook.log, "error", autospec=True) as mock_log_error:
             hook.log_job_run_failure_details(run_id=RUN_ID, account_id=account_id, job_run=job_run)
 
         mock_log_error.assert_any_call("dbt Cloud job run %s ended with status %s.", RUN_ID, "ERROR")
@@ -1161,7 +1235,7 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "get_job_run")
+    @patch.object(DbtCloudHook, "get_job_run", autospec=True)
     def test_log_job_run_failure_details_fetches_run_steps(self, mock_get_job_run, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         job_run = {
@@ -1177,10 +1251,11 @@ class TestDbtCloudHook:
         }
         mock_get_job_run.return_value.json.return_value = {"data": job_run}
 
-        with patch.object(hook.log, "error"):
+        with patch.object(hook.log, "error", autospec=True):
             hook.log_job_run_failure_details(run_id=RUN_ID, account_id=account_id)
 
         mock_get_job_run.assert_called_once_with(
+            ANY,
             run_id=RUN_ID,
             account_id=account_id,
             include_related=["run_steps"],
@@ -1222,9 +1297,11 @@ class TestDbtCloudHook:
             time_machine.shift(timedelta(seconds=seconds))
 
         with (
-            patch.object(DbtCloudHook, "get_job_run_status") as mock_job_run_status,
-            patch.object(DbtCloudHook, "log_job_run_failure_details") as mock_log_failure_details,
-            patch("airflow.providers.dbt.cloud.hooks.dbt.time.sleep", side_effect=fake_sleep),
+            patch.object(DbtCloudHook, "get_job_run_status", autospec=True) as mock_job_run_status,
+            patch.object(
+                DbtCloudHook, "log_job_run_failure_details", autospec=True
+            ) as mock_log_failure_details,
+            patch("airflow.providers.dbt.cloud.hooks.dbt.time.sleep", side_effect=fake_sleep, autospec=True),
         ):
             mock_job_run_status.return_value = job_run_status
 
@@ -1235,7 +1312,7 @@ class TestDbtCloudHook:
                 with pytest.raises(DbtCloudJobRunException):
                     hook.wait_for_job_run_status(**config)
                 if expected_output == "exception":
-                    mock_log_failure_details.assert_called_once_with(run_id=RUN_ID, account_id=None)
+                    mock_log_failure_details.assert_called_once_with(ANY, run_id=RUN_ID, account_id=None)
                 else:
                     mock_log_failure_details.assert_not_called()
 
@@ -1244,8 +1321,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_cancel_job_run(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.cancel_job_run(run_id=RUN_ID, account_id=account_id)
@@ -1254,7 +1331,10 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
-            endpoint=f"api/v2/accounts/{_account_id}/runs/{RUN_ID}/cancel/", data=None, extra_options=None
+            ANY,
+            endpoint=f"api/v2/accounts/{_account_id}/runs/{RUN_ID}/cancel/",
+            data=None,
+            extra_options=None,
         )
         hook._paginate.assert_not_called()
 
@@ -1263,8 +1343,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_list_job_run_artifacts(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.list_job_run_artifacts(run_id=RUN_ID, account_id=account_id)
@@ -1273,6 +1353,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/runs/{RUN_ID}/artifacts/",
             data={"step": None},
             extra_options=None,
@@ -1284,8 +1365,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_list_job_run_artifacts_with_payload(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         hook.list_job_run_artifacts(run_id=RUN_ID, account_id=account_id, step=2)
@@ -1294,6 +1375,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/runs/{RUN_ID}/artifacts/",
             data={"step": 2},
             extra_options=None,
@@ -1305,8 +1387,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_get_job_run_artifact(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         path = "manifest.json"
@@ -1316,6 +1398,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/runs/{RUN_ID}/artifacts/{path}",
             data={"step": None},
             extra_options=None,
@@ -1327,8 +1410,8 @@ class TestDbtCloudHook:
         argvalues=[(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
         ids=["default_account", "explicit_account"],
     )
-    @patch.object(DbtCloudHook, "run")
-    @patch.object(DbtCloudHook, "_paginate")
+    @patch.object(DbtCloudHook, "run", autospec=True)
+    @patch.object(DbtCloudHook, "_paginate", autospec=True)
     def test_get_job_run_artifact_with_payload(self, mock_http_run, mock_paginate, conn_id, account_id):
         hook = DbtCloudHook(conn_id)
         path = "manifest.json"
@@ -1338,6 +1421,7 @@ class TestDbtCloudHook:
 
         _account_id = account_id or DEFAULT_ACCOUNT_ID
         hook.run.assert_called_once_with(
+            ANY,
             endpoint=f"api/v2/accounts/{_account_id}/runs/{RUN_ID}/artifacts/{path}",
             data={"step": 2},
             extra_options=None,
@@ -1373,7 +1457,7 @@ class TestDbtCloudHook:
         argvalues=[60, 180, 300],
         ids=["60s", "180s", "300s"],
     )
-    @patch.object(DbtCloudHook, "run_with_advanced_retry")
+    @patch.object(DbtCloudHook, "run_with_advanced_retry", autospec=True)
     def test_timeout_passed_to_run_and_get_response(self, mock_run_with_retry, timeout_seconds):
         """Test that timeout is passed to extra_options in _run_and_get_response."""
         hook = DbtCloudHook(ACCOUNT_ID_CONN, timeout_seconds=timeout_seconds)
@@ -1392,7 +1476,7 @@ class TestDbtCloudHook:
         argvalues=[60, 180, 300],
         ids=["60s", "180s", "300s"],
     )
-    @patch.object(DbtCloudHook, "run_with_advanced_retry")
+    @patch.object(DbtCloudHook, "run_with_advanced_retry", autospec=True)
     def test_timeout_passed_to_paginate(self, mock_run_with_retry, timeout_seconds):
         """Test that timeout is passed to extra_options in _paginate."""
         hook = DbtCloudHook(ACCOUNT_ID_CONN, timeout_seconds=timeout_seconds)
@@ -1417,7 +1501,7 @@ class TestDbtCloudHook:
         argvalues=[60, 180, 300],
         ids=["60s", "180s", "300s"],
     )
-    @patch.object(DbtCloudHook, "run_with_advanced_retry")
+    @patch.object(DbtCloudHook, "run_with_advanced_retry", autospec=True)
     def test_timeout_with_proxies(self, mock_run_with_retry, timeout_seconds):
         """Test that both timeout and proxies are passed to extra_options."""
         hook = DbtCloudHook(PROXY_CONN, timeout_seconds=timeout_seconds)
@@ -1454,10 +1538,10 @@ class TestDbtCloudHook:
             (request_exception_with_status(503), True),
             (request_exception_with_status(429), True),
             (request_exception_with_status(404), False),
-            (aiohttp.ClientResponseError(MagicMock(), (), status=500, message=""), True),
-            (aiohttp.ClientResponseError(MagicMock(), (), status=429, message=""), True),
-            (aiohttp.ClientResponseError(MagicMock(), (), status=400, message=""), False),
-            (aiohttp.ClientConnectorError(MagicMock(), OSError()), True),
+            (aiohttp.ClientResponseError(REQUEST_INFO, (), status=500, message=""), True),
+            (aiohttp.ClientResponseError(REQUEST_INFO, (), status=429, message=""), True),
+            (aiohttp.ClientResponseError(REQUEST_INFO, (), status=400, message=""), False),
+            (aiohttp.ClientConnectorError(CONNECTION_KEY, OSError()), True),
             (TimeoutError(), True),
             (ValueError(), False),
         ],
@@ -1484,24 +1568,24 @@ class TestDbtCloudHook:
         [
             (
                 lambda: aiohttp.ClientResponseError(
-                    request_info=AsyncMock(), history=(), status=500, message=""
+                    request_info=REQUEST_INFO, history=(), status=500, message=""
                 ),
                 3,
                 0.1,
             ),
             (
                 lambda: aiohttp.ClientResponseError(
-                    request_info=AsyncMock(), history=(), status=429, message=""
+                    request_info=REQUEST_INFO, history=(), status=429, message=""
                 ),
                 5,
                 0.1,
             ),
-            (lambda: aiohttp.ClientConnectorError(AsyncMock(), OSError("boom")), 2, 0.1),
+            (lambda: aiohttp.ClientConnectorError(CONNECTION_KEY, OSError("boom")), 2, 0.1),
             (lambda: TimeoutError(), 2, 0.1),
         ],
         ids=["aiohttp_500", "aiohttp_429", "connector_error", "timeout"],
     )
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.aiohttp.ClientSession.get")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.aiohttp.ClientSession.get", autospec=True)
     async def test_get_job_details_retry_with_retryable_errors(
         self, get_mock, error_factory, retry_qty, retry_delay
     ):
@@ -1510,16 +1594,9 @@ class TestDbtCloudHook:
         hook.retry_args["wait"] = wait_none()
 
         def fail_cm():
-            cm = AsyncMock()
-            cm.__aenter__.side_effect = error_factory()
-            return cm
+            return FakeRequestContext(error=error_factory())
 
-        ok_resp = AsyncMock()
-        ok_resp.raise_for_status = MagicMock(return_value=None)
-        ok_resp.json = AsyncMock(return_value={"data": "Success"})
-        ok_cm = AsyncMock()
-        ok_cm.__aenter__.return_value = ok_resp
-        ok_cm.__aexit__.return_value = AsyncMock()
+        ok_cm = FakeRequestContext(response=FakeResponse({"data": "Success"}))
 
         all_resp = [fail_cm() for _ in range(retry_qty - 1)]
         all_resp.append(ok_cm)
@@ -1536,13 +1613,13 @@ class TestDbtCloudHook:
         [
             (
                 lambda: aiohttp.ClientResponseError(
-                    request_info=AsyncMock(), history=(), status=404, message="Not Found"
+                    request_info=REQUEST_INFO, history=(), status=404, message="Not Found"
                 ),
                 aiohttp.ClientResponseError,
             ),
             (
                 lambda: aiohttp.ClientResponseError(
-                    request_info=AsyncMock(), history=(), status=400, message="Bad Request"
+                    request_info=REQUEST_INFO, history=(), status=400, message="Bad Request"
                 ),
                 aiohttp.ClientResponseError,
             ),
@@ -1550,16 +1627,14 @@ class TestDbtCloudHook:
         ],
         ids=["aiohttp_404", "aiohttp_400", "value_error"],
     )
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.aiohttp.ClientSession.get")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.aiohttp.ClientSession.get", autospec=True)
     async def test_get_job_details_retry_with_non_retryable_errors(
         self, get_mock, error_factory, expected_exception
     ):
         hook = DbtCloudHook(ACCOUNT_ID_CONN, retry_limit=3, retry_delay=0.1)
 
         def fail_cm():
-            cm = AsyncMock()
-            cm.__aenter__.side_effect = error_factory()
-            return cm
+            return FakeRequestContext(error=error_factory())
 
         get_mock.return_value = fail_cm()
 
@@ -1574,18 +1649,18 @@ class TestDbtCloudHook:
         argvalues=[
             (
                 lambda: aiohttp.ClientResponseError(
-                    request_info=AsyncMock(), history=(), status=503, message="Service Unavailable"
+                    request_info=REQUEST_INFO, history=(), status=503, message="Service Unavailable"
                 ),
                 aiohttp.ClientResponseError,
             ),
             (
                 lambda: aiohttp.ClientResponseError(
-                    request_info=AsyncMock(), history=(), status=500, message="Internal Server Error"
+                    request_info=REQUEST_INFO, history=(), status=500, message="Internal Server Error"
                 ),
                 aiohttp.ClientResponseError,
             ),
             (
-                lambda: aiohttp.ClientConnectorError(AsyncMock(), OSError("Connection refused")),
+                lambda: aiohttp.ClientConnectorError(CONNECTION_KEY, OSError("Connection refused")),
                 aiohttp.ClientConnectorError,
             ),
             (lambda: TimeoutError("Request timeout"), TimeoutError),
@@ -1597,16 +1672,14 @@ class TestDbtCloudHook:
             "timeout_exhausted",
         ],
     )
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.aiohttp.ClientSession.get")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.aiohttp.ClientSession.get", autospec=True)
     async def test_get_job_details_retry_with_exhausted_retries(
         self, get_mock, error_factory, expected_exception
     ):
         hook = DbtCloudHook(ACCOUNT_ID_CONN, retry_limit=2, retry_delay=0.1)
 
         def fail_cm():
-            cm = AsyncMock()
-            cm.__aenter__.side_effect = error_factory()
-            return cm
+            return FakeRequestContext(error=error_factory())
 
         get_mock.side_effect = [fail_cm() for _ in range(2)]
 
