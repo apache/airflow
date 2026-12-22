@@ -303,7 +303,7 @@ export type NeedsMappedLength = boolean | null;
  * The execution_timeout in seconds set on a task a language SDK runs, from its serialized Dag. Unset when the task sets none. Zero means no timeout and a negative value has already elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, and gets no value here.
  */
 export type ExecutionTimeout = number | null;
-export type Params1 = {
+export type TaskParams = {
   [k: string]: TaskParam;
 } | null;
 export type JsonValue2 = {} | unknown[] | string | number | boolean | null;
@@ -577,7 +577,7 @@ export type Subject1 = string;
 export type Body1 = string | null;
 export type Defaults1 = string[] | null;
 export type Multiple1 = boolean | null;
-export type Params2 = {
+export type Params1 = {
   [k: string]: unknown;
 } | null;
 export type AssignedUsers1 = HITLUser[] | null;
@@ -1223,7 +1223,7 @@ export interface TIRunContext {
   arg_bindings?: ArgBindings;
   needs_mapped_length?: NeedsMappedLength;
   execution_timeout?: ExecutionTimeout;
-  params?: Params1;
+  params?: TaskParams;
   multi_team?: MultiTeam;
 }
 /**
@@ -1829,7 +1829,7 @@ export interface HITLDetailRequestResult {
   body?: Body1;
   defaults?: Defaults1;
   multiple?: Multiple1;
-  params?: Params2;
+  params?: Params1;
   assigned_users?: AssignedUsers1;
   type?: Type58;
 }

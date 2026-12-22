@@ -594,7 +594,8 @@ class TIRunContext(BaseModel):
         ),
     )
 
-    params: dict[str, TaskParam] | None = None
+    # The title keeps the generated Go model from reusing another field's untyped ``Params`` type.
+    params: Annotated[dict[str, TaskParam] | None, Field(title="TaskParams")] = None
     """
     The params of a stub (foreign-runtime) task, in order: the Dag's params with the task's own on top.
 

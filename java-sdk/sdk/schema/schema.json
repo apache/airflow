@@ -5994,7 +5994,7 @@
             }
           ],
           "default": null,
-          "title": "Params"
+          "title": "TaskParams"
         },
         "multi_team": {
           "default": false,

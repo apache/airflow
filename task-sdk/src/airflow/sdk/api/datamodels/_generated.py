@@ -1331,7 +1331,7 @@ class TIRunContext(BaseModel):
             title="Execution Timeout",
         ),
     ] = None
-    params: Annotated[dict[str, TaskParam] | None, Field(title="Params")] = None
+    params: Annotated[dict[str, TaskParam] | None, Field(title="TaskParams")] = None
     multi_team: Annotated[bool | None, Field(title="Multi Team")] = False
 
 
