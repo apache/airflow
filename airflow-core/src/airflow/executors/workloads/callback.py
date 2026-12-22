@@ -58,8 +58,6 @@ DEADLINE_CONTEXT_KEY = "deadline_context"
 CALLBACK_REQUEST_DATA_KEY = "req_data"
 # Identifies the worker allowed to repeat its token exchange after losing the API response.
 STARTED_BY_KEY = "started_by"
-# Only schedulers that reap lost callback workers set this on the callbacks they enqueue.
-HEARTBEAT_SUPPORTED_KEY = "heartbeat_supported"
 
 
 class CallbackLaunchUnconfirmed(Exception):

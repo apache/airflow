@@ -29,7 +29,6 @@ from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.tokens import JWTValidator
 from airflow.api_fastapi.execution_api.app import lifespan
 from airflow.api_fastapi.execution_api.security import require_auth
-from airflow.executors.workloads.callback import HEARTBEAT_SUPPORTED_KEY
 from airflow.models.callback import Callback, CallbackFetchMethod, CallbackState, ExecutorCallback
 from airflow.sdk.definitions.callback import SyncCallback
 from airflow.utils.session import create_session
@@ -83,7 +82,8 @@ def queued_callback(session):
         callback_def=SyncCallback(sync_callback, kwargs={}),
         fetch_method=CallbackFetchMethod.IMPORT_PATH,
     )
-    callback.data |= {"dag_id": "test_dag", HEARTBEAT_SUPPORTED_KEY: True}
+    callback.data |= {"dag_id": "test_dag"}
+    callback.heartbeat_supported = True
     callback.state = CallbackState.QUEUED
     session.add(callback)
     session.commit()
@@ -197,12 +197,15 @@ class TestRunCallbackHeartbeat:
         session.expire_all()
         assert session.get_one(Callback, queued_callback.id).state_deadline is None
 
-    @pytest.mark.parametrize("supported", [True, False])
+    @pytest.mark.parametrize(
+        "supported", [True, False, None], ids=["supported", "unsupported", "queued-before-the-column"]
+    )
     def test_heartbeat_uses_the_recorded_scheduler_capability(
         self, client, session, queued_callback, supported
     ):
         queued_callback.heartbeat_supported = supported
-        queued_callback.data = {**queued_callback.data, HEARTBEAT_SUPPORTED_KEY: not supported}
+        # The capability lived in ``data`` before the column; it must no longer grant a lease.
+        queued_callback.data = {**queued_callback.data, "heartbeat_supported": True}
         session.commit()
 
         response = client.patch(
@@ -212,7 +215,7 @@ class TestRunCallbackHeartbeat:
         )
 
         assert response.status_code == 204
-        assert ("Airflow-Callback-Heartbeat-Timeout" in response.headers) is supported
+        assert ("Airflow-Callback-Heartbeat-Timeout" in response.headers) is (supported is True)
 
     def test_the_same_worker_can_repeat_its_exchange(self, client, session, queued_callback):
         """A worker can retry a lost exchange response without moving the callback's original start."""

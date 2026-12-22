@@ -298,6 +298,22 @@ def _parse_callback_dag(
     return dag
 
 
+def _is_callback_gone(error: Exception) -> bool:
+    """Return whether a failed heartbeat means the callback was settled or is no longer this worker's."""
+    if not isinstance(error, ServerResponseError):
+        return False
+    status_code = error.response.status_code
+    if status_code == HTTPStatus.NOT_FOUND:
+        # An API server older than the heartbeat route answers with a bare 404 during a rolling upgrade.
+        return isinstance(error.detail, dict) and error.detail.get("reason") == "not_found"
+    return status_code in (
+        HTTPStatus.UNAUTHORIZED,
+        HTTPStatus.FORBIDDEN,
+        HTTPStatus.CONFLICT,
+        HTTPStatus.GONE,
+    )
+
+
 @attrs.define
 class _CallbackHeartbeat:
     """Keep a running callback's worker lease alive, so the scheduler can tell a lost worker apart."""
@@ -319,14 +335,7 @@ class _CallbackHeartbeat:
         try:
             client.callbacks.heartbeat(callback_id, timeout=timeout)
         except Exception as e:
-            # The callback was settled or is no longer this worker's to run: retrying cannot help.
-            if isinstance(e, ServerResponseError) and e.response.status_code in (
-                HTTPStatus.UNAUTHORIZED,
-                HTTPStatus.FORBIDDEN,
-                HTTPStatus.NOT_FOUND,
-                HTTPStatus.CONFLICT,
-                HTTPStatus.GONE,
-            ):
+            if _is_callback_gone(e):
                 raise
             if time.monotonic() - self.last_success >= self.timeout:
                 raise TimeoutError("Lost the callback worker heartbeat") from e

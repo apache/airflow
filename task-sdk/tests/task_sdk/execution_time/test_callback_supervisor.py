@@ -672,6 +672,32 @@ class TestCallbackHeartbeat:
         assert exc.value is error
         kill.assert_called_once_with(proc, signal.SIGTERM, escalation_delay=5.0, force=True)
 
+    @pytest.mark.parametrize(
+        ("status_code", "body", "gone"),
+        [
+            pytest.param(409, {"detail": {"reason": "invalid_state"}}, True, id="settled"),
+            pytest.param(404, {"detail": {"reason": "not_found"}}, True, id="callback-not-found"),
+            # An API server older than the heartbeat route, reached during a rolling upgrade.
+            pytest.param(404, {"detail": "Not Found"}, False, id="route-not-found"),
+        ],
+    )
+    @patch("airflow.sdk.execution_time.callback_supervisor.time.monotonic", autospec=True, return_value=3)
+    def test_only_a_gone_callback_stops_renewal(self, _clock, callback_client, status_code, body, gone):
+        heartbeat = _CallbackHeartbeat(timeout=9, last_attempt=0, last_success=0)
+        response = httpx2.Response(
+            status_code, json=body, request=httpx2.Request("PUT", "http://test/heartbeat")
+        )
+        error = ServerResponseError.from_response(response)
+        callback_client.callbacks.heartbeat.side_effect = error
+
+        with pytest.raises(ServerResponseError) if gone else contextlib.nullcontext():
+            heartbeat.renew_if_due(callback_client, uuid.UUID(int=1))
+
+        if not gone:
+            # Kept for the next attempt, until the lease runs out.
+            assert heartbeat.last_success == 0
+            assert heartbeat.last_attempt == 3
+
     @patch.object(CallbackSubprocess, "kill", autospec=True)
     @patch.object(CallbackSubprocess, "_service_subprocess", autospec=True)
     def test_heartbeat_continues_while_draining_a_successful_child(self, service, kill, callback_subprocess):
