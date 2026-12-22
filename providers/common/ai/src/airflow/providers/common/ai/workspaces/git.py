@@ -38,6 +38,7 @@ from urllib.parse import urlsplit
 
 from pydantic_ai.workspaces import FileEntry, WorkspaceError, WorkspaceRef
 
+from airflow.providers.common.ai.utils.masking import mask_secrets
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
 from airflow.providers.common.compat.sdk import AirflowNotFoundException, get_current_context, mask_secret
 
@@ -536,6 +537,7 @@ class GitWorkspaceBackend:
         else:
             self._commit_and_push_sync(relative, version=None)
             return
+        self._log_failure(str(error))
         # Raised here, not in the handler above, so it carries no chained exception.
         raise error
 
@@ -553,6 +555,10 @@ class GitWorkspaceBackend:
             if hook.auth_token:
                 text = text.replace(hook.auth_token, "***")
         return text
+
+    def _log_failure(self, message: str) -> None:
+        """Warn in the task log, because ``Memory`` can go on without a word about the reason."""
+        log.warning("%s", mask_secrets(self._scrub(message)))
 
     def _run_git(self, *args: str, env: Mapping[str, str] | None = None, cwd: str | None = None) -> str:
         """Run a local git command, in the checkout unless ``cwd`` is given."""
@@ -754,6 +760,7 @@ class GitWorkspaceBackend:
         if self._root is not None:
             return self._root
         if self._clone_timeout is not None:
+            log.debug("Not cloning %s again after a clone that timed out", self._repo_url)
             raise WorkspaceError(self._clone_timeout)
         self._base_dir = base_dir = self._make_base_dir()
         self._finalizer = weakref.finalize(self, _remove_own_directory, base_dir, os.getpid())
@@ -776,9 +783,12 @@ class GitWorkspaceBackend:
                 log.debug("Cloning %s failed", self._repo_url, exc_info=exc)
                 failure = f"Could not clone {self._repo_url}: {type(exc).__name__}"
             else:
+                if isinstance(exc, Exception):
+                    self._log_failure(f"Could not clone {self._repo_url}: {exc}")
                 raise
         else:
             return self._root
+        self._log_failure(failure)
         # Raised here, not in the handler above, so it carries no chained exception.
         raise WorkspaceError(failure)
 
@@ -965,6 +975,9 @@ class GitWorkspaceBackend:
                 detail = type(exc).__name__
             error = WorkspaceError(f"Could not write {relative!r}: {detail}")
         if error is not None:
+            # Not for a MemoryConflictError: Memory applies the change again.
+            if type(error) is WorkspaceError:
+                self._log_failure(str(error))
             # Raised here, not in the handler above, so it carries no chained exception.
             raise error
 
@@ -1037,6 +1050,7 @@ class GitWorkspaceBackend:
                 log.debug("Reading %s after a failed push failed", target, exc_info=exc)
             else:
                 if remote_tip == commit:
+                    log.info("The push of %r was reported as failed, but it is on the remote", relative)
                     self._record_pushed_commit(commit)
                     return None
                 if remote_tip != self._remote_tip:
@@ -1135,11 +1149,13 @@ class GitWorkspaceBackend:
                 message = (
                     f"{relative!r} was pushed to by someone else first; the checkout now follows the remote."
                 )
+                log.debug("%s", message)
             else:
                 message = (
                     f"{relative!r} was not pushed: the branch {self._target_branch!r} is gone from the "
                     f"remote; the checkout now starts again from {source!r}."
                 )
+                log.info("%s", message)
             try:
                 from pydantic_ai_harness.memory import MemoryConflictError
             except ImportError:

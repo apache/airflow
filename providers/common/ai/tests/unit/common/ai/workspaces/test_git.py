@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import pickle
+import re
 import shutil
 import stat
 import subprocess
@@ -3057,6 +3058,172 @@ esac
         lines = [line.split() for line in seen.read_text().splitlines() if not line.startswith("init ")]
         assert {"ls-remote", "fetch", "push", "add"} <= {command for command, *_ in lines}
         assert {tuple(environment) for _, *environment in lines} == {("1", "C", "C")}
+
+
+def _get_warnings(log: mock.Mock) -> list[str]:
+    """The text of the warnings, with their parameters filled in."""
+    return [call.args[0] % call.args[1:] for call in log.warning.call_args_list]
+
+
+class TestWarnings:
+    """The task log says why an operation failed, once, and is quiet when nothing went wrong."""
+
+    @staticmethod
+    def _fail_to_clone(backend, remote, remote_url):
+        with _record_network_commands(backend, ls_remote=_fail_with(git_module._GitFailure("no route"))):
+            backend._ensure_checkout_sync()
+
+    @staticmethod
+    def _fail_to_find_the_branch(backend, remote, remote_url):
+        _call_git("--git-dir", remote, "update-ref", "-d", "refs/heads/main")
+        backend._ensure_checkout_sync()
+
+    @staticmethod
+    def _fail_to_push(backend, remote, remote_url):
+        root = backend._ensure_checkout_sync()
+        _add_pre_receive_hook(remote, "echo 'pushes are closed' >&2; exit 1")
+        backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+    @staticmethod
+    def _fail_to_push_without_a_git_failure(backend, remote, remote_url):
+        root = backend._ensure_checkout_sync()
+        with _record_network_commands(backend, push=_fail_with(RuntimeError(f"401 for {SECRET}"))):
+            backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+    @staticmethod
+    def _fail_to_follow_the_remote(backend, remote, remote_url):
+        root = backend._ensure_checkout_sync()
+        _push_from_elsewhere(remote_url, "other.md")
+        with _record_network_commands(backend, fetch=_fail_with(git_module._GitFailure("fetch failed"))):
+            backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+    @staticmethod
+    def _fail_to_remove(backend, remote, remote_url):
+        root = backend._ensure_checkout_sync()
+
+        def refuse(path):
+            raise PermissionError(f"denied for {SECRET}")
+
+        with _patch_os_of_the_backend(unlink=refuse):
+            backend._remove_sync(f"{root}/MEMORY.md")
+
+    @pytest.mark.parametrize(
+        ("fail", "error", "message"),
+        [
+            pytest.param(_fail_to_clone, WorkspaceError, "Could not clone .*: no route", id="clone"),
+            pytest.param(
+                _fail_to_find_the_branch, ValueError, "Branch 'main' does not exist", id="missing-branch"
+            ),
+            pytest.param(
+                _fail_to_push, WorkspaceError, "(?s)Could not push 'a.md'.*pushes are closed", id="push"
+            ),
+            pytest.param(
+                _fail_to_push_without_a_git_failure,
+                WorkspaceError,
+                "^Could not write 'a.md': RuntimeError$",
+                id="not-a-git-failure",
+            ),
+            pytest.param(
+                _fail_to_follow_the_remote,
+                WorkspaceError,
+                "Could not update from the remote .*: fetch failed",
+                id="resync",
+            ),
+            pytest.param(
+                _fail_to_remove,
+                WorkspaceError,
+                "^Could not remove 'MEMORY.md': PermissionError$",
+                id="remove",
+            ),
+        ],
+    )
+    def test_a_failed_operation_is_one_warning(self, backend, remote, remote_url, fail, error, message):
+        with mock.patch.object(git_module, "log", autospec=True) as log:
+            with pytest.raises(error, match=message):
+                fail(backend, remote, remote_url)
+
+        warnings = _get_warnings(log)
+        assert len(warnings) == 1
+        assert re.search(message, warnings[0])
+
+    def test_an_interrupt_is_no_warning(self, backend):
+        with mock.patch.object(git_module, "log", autospec=True) as log:
+            with _record_network_commands(backend, ls_remote=_fail_with(KeyboardInterrupt())):
+                with pytest.raises(KeyboardInterrupt):
+                    backend._ensure_checkout_sync()
+
+        log.warning.assert_not_called()
+
+    @requires_harness
+    @pytest.mark.anyio
+    async def test_a_conflict_after_which_the_write_succeeds_is_no_warning(self, backend, remote, remote_url):
+        store = FileMemoryStore(".", workspace=backend)
+        await backend.working_dir()
+        await anyio.to_thread.run_sync(_push_from_elsewhere, remote_url, "other.md")
+
+        with mock.patch.object(git_module, "log", autospec=True) as log:
+            with pytest.raises(MemoryConflictError):
+                await store.write("a.md", NOTE, expected_version=None)
+            await store.write("a.md", NOTE, expected_version=None)
+
+        assert _show(remote, "a.md") == NOTE.strip()
+        log.warning.assert_not_called()
+        log.info.assert_not_called()
+
+    def test_a_push_that_landed_although_it_was_reported_as_failed_is_only_an_info(self, backend):
+        root = backend._ensure_checkout_sync()
+
+        def push_and_lose_the_answer(call):
+            call()
+            raise git_module._GitFailure("the remote end hung up unexpectedly")
+
+        with mock.patch.object(git_module, "log", autospec=True) as log:
+            with _record_network_commands(backend, push=push_and_lose_the_answer):
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        log.info.assert_called_once()
+        log.warning.assert_not_called()
+
+    @requires_harness
+    def test_a_start_from_branch_is_only_an_info(self, remote, remote_url, tmp_path):
+        backend, root = _start_from_merged_and_deleted_branch(remote, remote_url, tmp_path)
+
+        with mock.patch.object(git_module, "log", autospec=True) as log:
+            with pytest.raises(MemoryConflictError):
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        log.info.assert_called_once()
+        log.warning.assert_not_called()
+
+    def test_a_clone_that_timed_out_is_warned_about_once(self, backend):
+        timeout = git_module._GitFailure("did not finish in 300 seconds", timed_out=True)
+        with mock.patch.object(git_module, "log", autospec=True) as log:
+            with _record_network_commands(backend, ls_remote=_fail_with(timeout)):
+                for _ in range(3):
+                    with pytest.raises(WorkspaceError):
+                        backend._ensure_checkout_sync()
+
+        assert len(_get_warnings(log)) == 1
+
+    @pytest.mark.enable_redact
+    @pytest.mark.parametrize("is_registered", [True, False], ids=["registered", "only-in-the-hook"])
+    def test_a_secret_is_not_in_the_warning(self, remote_url, registered_secret, is_registered):
+        backend = GitWorkspaceBackend(remote_url)
+        secret = registered_secret
+        if not is_registered:
+            secret = "tok-of-the-hook-77ab"
+            backend._hook = SimpleNamespace(repo_url=remote_url, auth_token=secret)
+        # Not through _GitFailure, which is built from text that was already scrubbed.
+        failure = ValueError(f"The helper refused {secret}.")
+
+        with mock.patch.object(git_module, "log", autospec=True) as log:
+            with mock.patch.object(
+                GitWorkspaceBackend, "_create_checkout", autospec=True, side_effect=failure
+            ):
+                with pytest.raises(ValueError, match="The helper refused"):
+                    backend._ensure_checkout_sync()
+
+        assert "The helper refused ***." in _get_warnings(log)[0]
 
 
 class _AppHook:
