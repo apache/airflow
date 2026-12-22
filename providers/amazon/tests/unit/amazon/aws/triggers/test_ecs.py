@@ -118,8 +118,8 @@ class TestTaskDoneTrigger:
         assert kwargs["region_name"] == "ap-northeast-1"
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.AwsLogsHook")
-    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook")
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.AwsLogsHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook", autospec=True)
     async def test_run_builds_hooks_with_generic_params(self, ecs_hook_cls, logs_hook_cls):
         ecs_client = mock.MagicMock()
         ecs_client.get_waiter().wait = AsyncMock()
@@ -155,8 +155,8 @@ class TestTaskDoneTrigger:
             pytest.param("us-east-1", "us-east-1", id="uses-explicit-log-region"),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.AwsLogsHook")
-    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook")
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.AwsLogsHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook", autospec=True)
     async def test_run_reads_logs_from_log_region(
         self, ecs_hook_cls, logs_hook_cls, log_region_name, expected_logs_hook_region
     ):
@@ -254,9 +254,9 @@ class TestTaskDoneTrigger:
         ecs_hook_cls.assert_not_called()
 
     @pytest.mark.asyncio
-    @mock.patch.object(EcsHook, "get_async_conn")
+    @mock.patch.object(EcsHook, "get_async_conn", autospec=True)
     # this mock is only necessary to avoid a "No module named 'aiobotocore'" error in the LatestBoto CI step
-    @mock.patch.object(AwsLogsHook, "get_async_conn")
+    @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
     async def test_run_until_error(self, _, client_mock):
         a_mock = mock.MagicMock()
         client_mock.return_value.__aenter__.return_value = a_mock
@@ -275,9 +275,9 @@ class TestTaskDoneTrigger:
         assert wait_mock.call_count == 3
 
     @pytest.mark.asyncio
-    @mock.patch.object(EcsHook, "get_async_conn")
+    @mock.patch.object(EcsHook, "get_async_conn", autospec=True)
     # this mock is only necessary to avoid a "No module named 'aiobotocore'" error in the LatestBoto CI step
-    @mock.patch.object(AwsLogsHook, "get_async_conn")
+    @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
     async def test_run_until_timeout(self, _, client_mock):
         a_mock = mock.MagicMock()
         client_mock.return_value.__aenter__.return_value = a_mock
@@ -294,9 +294,9 @@ class TestTaskDoneTrigger:
         assert "max attempts" in str(err.value)
 
     @pytest.mark.asyncio
-    @mock.patch.object(EcsHook, "get_async_conn")
+    @mock.patch.object(EcsHook, "get_async_conn", autospec=True)
     # this mock is only necessary to avoid a "No module named 'aiobotocore'" error in the LatestBoto CI step
-    @mock.patch.object(AwsLogsHook, "get_async_conn")
+    @mock.patch.object(AwsLogsHook, "get_async_conn", autospec=True)
     async def test_run_success(self, _, client_mock):
         a_mock = mock.MagicMock()
         client_mock.return_value.__aenter__.return_value = a_mock

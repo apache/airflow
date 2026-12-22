@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime
 import json
 from unittest import mock
+from unittest.mock import ANY
 
 import pandas as pd
 import polars as pl
@@ -55,6 +56,7 @@ class TestHiveToDynamoDBOperator:
     @mock.patch(
         "airflow.providers.apache.hive.hooks.hive.HiveServer2Hook.get_df",
         return_value=pd.DataFrame(data=[("1", "sid")], columns=["id", "name"]),
+        autospec=True,
     )
     @mock_aws
     def test_get_records_with_schema(self, mock_get_df):
@@ -85,6 +87,7 @@ class TestHiveToDynamoDBOperator:
     @mock.patch(
         "airflow.providers.apache.hive.hooks.hive.HiveServer2Hook.get_df",
         return_value=pd.DataFrame(data=[("1", "sid"), ("1", "gupta")], columns=["id", "name"]),
+        autospec=True,
     )
     @mock_aws
     def test_pre_process_records_with_schema(self, mock_get_df):
@@ -127,6 +130,7 @@ class TestHiveToDynamoDBOperator:
         with mock.patch(
             "airflow.providers.apache.hive.hooks.hive.HiveServer2Hook.get_df",
             return_value=test_df,
+            autospec=True,
         ) as mock_get_df:
             self.hook.get_conn().create_table(
                 TableName="test_airflow",
@@ -147,7 +151,7 @@ class TestHiveToDynamoDBOperator:
             )
 
             operator.execute(None)
-            mock_get_df.assert_called_once_with(self.sql, schema="default", df_type=df_type)
+            mock_get_df.assert_called_once_with(ANY, self.sql, schema="default", df_type=df_type)
 
             table = self.hook.get_conn().Table("test_airflow")
             table.meta.client.get_waiter("table_exists").wait(TableName="test_airflow")

@@ -1722,3 +1722,21 @@ class TestPodTemplateFile:
         )
 
         assert jmespath.search("spec.serviceAccountName", docs[0]) == "airflow"
+
+    def test_kerberos_keytab_checksum_ignores_object_labels(self):
+        values = {
+            "kerberos": {"enabled": True, "keytabBase64Content": "dGVzdGtleXRhYg=="},
+            "workers": {"kubernetes": {"kerberosSidecar": {"enabled": True}}},
+        }
+
+        def get_keytab_checksum(chart_values):
+            docs = render_chart(
+                values=chart_values,
+                show_only=["templates/pod-template-file.yaml"],
+                chart_dir=self.temp_chart_dir,
+            )
+            return jmespath.search('metadata.annotations."checksum/kerberos-keytab"', docs[0])
+
+        checksum = get_keytab_checksum(values)
+        assert checksum is not None
+        assert checksum == get_keytab_checksum({**values, "labels": {"probe": "xyz"}})
