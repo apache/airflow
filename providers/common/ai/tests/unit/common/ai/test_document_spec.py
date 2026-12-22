@@ -39,7 +39,7 @@ APPLE = {
     "accession_number": "0000320193-25-000079",
 }
 APPLE_2025 = {**APPLE, "fiscal_period_end": "2025-09-27", "fiscal_year": 2025}
-APPLE_2025_ID = "US Financials/10-K/0000320193/10-K/2025-09-27"
+APPLE_2025_ID = "US Financials/10-K/0000320193/2025-09-27"
 # What the check adds to each document of Apple's fiscal 2025 10-K that passes.
 APPLE_2025_LABELS = {
     "spec_domain": "US Financials",
@@ -78,13 +78,17 @@ def _document(text: str = _FILING, file_name: str = "a.htm", **metadata) -> dict
 
 
 def _spec(**spec) -> DocumentSpec:
-    """Return a small spec, for testing one rule at a time."""
-    return DocumentSpec.model_validate({"document_type": "Note", "version": "1", **spec})
+    """Return a small spec, for testing one rule at a time. A field without a datatype is a String."""
+    fields = {name: {"datatype": "String", **field} for name, field in spec.pop("fields", {}).items()}
+    return DocumentSpec.model_validate(
+        {"domain": "Notes", "document_type": "Note", "version": "1", "fields": fields, **spec}
+    )
 
 
 def test_the_10k_spec_loads():
     assert SPEC.label == "US Financials 10-K 0.3"
-    assert SPEC.primary_key == ["cik", "form_type", "fiscal_period_end"]
+    assert SPEC.primary_key == ["cik", "fiscal_period_end"]
+    assert SPEC.source_ids == ["accession_number"]
     assert [SPEC.section_key(section) for section in SPEC.sections] == ["1", "1A", "7", "7A", "8"]
     assert SPEC.fields["cik"].count == "1"
 
@@ -411,6 +415,60 @@ def test_a_document_left_without_an_id_is_held_back():
     assert [(p.kind, p.holds_back) for p in problems] == [("document_id", True)]
 
 
+def test_a_document_without_any_of_the_specs_sections_is_held_back():
+    # Kept, it would pass with nothing to embed, and its company would keep last year's chunks
+    # without a word. Item 7A is optional and kept when missing, so only this problem holds it back.
+    spec = SPEC.model_copy(
+        update={"sections": [section.model_copy(update={"if_missing": None}) for section in SPEC.sections]}
+    )
+
+    [result] = spec.check([_document("A cover page and nothing else.")], by_section=True).results
+
+    assert not result.passed
+    assert [(p.about, p.message) for p in result.problems if p.holds_back] == [
+        ("sections", "none of the spec's sections was found")
+    ]
+
+
+def test_a_slash_in_a_key_value_cannot_make_two_documents_share_an_id():
+    # Indian case numbers are often written with a slash, such as "1234/2024".
+    spec = _spec(
+        domain="Indian Law",
+        document_type="judgement",
+        fields={"court": {}, "case_number": {}},
+        primary_key=["court", "case_number"],
+    )
+
+    ids = [
+        spec.check([{"text": "x", "metadata": metadata}]).results[0].document_id
+        for metadata in (
+            {"court": "Delhi High Court/Civil", "case_number": "1234"},
+            {"court": "Delhi High Court", "case_number": "Civil/1234"},
+            {"court": "Delhi High Court", "case_number": "50% share"},
+        )
+    ]
+
+    assert ids == [
+        "Indian Law/judgement/Delhi High Court%2FCivil/1234",
+        "Indian Law/judgement/Delhi High Court/Civil%2F1234",
+        "Indian Law/judgement/Delhi High Court/50%25 share",
+    ]
+
+
+def test_a_field_needs_a_datatype():
+    # Without one, a field written for numbers would be checked as text and fail on every document.
+    with pytest.raises(ValidationError, match="datatype"):
+        DocumentSpec.model_validate(
+            {"domain": "Notes", "document_type": "Note", "version": "1", "fields": {"year": {"count": "1"}}}
+        )
+
+
+def test_a_spec_needs_a_domain():
+    # The domain starts every ID, so two specs without one, of the same type, would share IDs.
+    with pytest.raises(ValidationError, match="domain"):
+        DocumentSpec.model_validate({"document_type": "judgement", "version": "1"})
+
+
 def _load(tmp_path, name, text=_FILING, **metadata):
     """Load one filing through the loader, with the loader adding the filing's metadata."""
     path = tmp_path / name
@@ -437,7 +495,7 @@ class TestAcceptance:
         assert check.spec == "US Financials 10-K 0.3"
         assert check.summary == {"documents": 2, "passed": 2, "held_back": 0}
         assert [(r.document_id, r.language, r.passed, r.problems) for r in check.results] == [
-            ("US Financials/10-K/0000320193/10-K/2024-09-28", "en", True, []),
+            ("US Financials/10-K/0000320193/2024-09-28", "en", True, []),
             (APPLE_2025_ID, "en", True, []),
         ]
         assert [doc["text"] for doc in check.passed] == [_FILING, _FILING]
@@ -521,7 +579,7 @@ def test_a_missing_field_keeps_the_document_and_takes_its_default():
 
     [result] = check.results
     assert result.passed
-    assert result.document_id == "Note/7"
+    assert result.document_id == "Notes/Note/7"
     # A missing required field is still a problem, so the task can report it, but it doesn't
     # hold the document back. An optional field takes its default without a problem, and a field
     # whose "when" doesn't hold doesn't apply, so it gets none.
@@ -605,7 +663,9 @@ def test_a_count_says_how_many_values_a_field_takes():
 
 def test_count_1_in_yaml_reads_as_the_count_one(tmp_path):
     path = tmp_path / "note.spec.yaml"
-    path.write_text("document_type: Note\nversion: '1'\nfields:\n  title: {count: 1}\n")
+    path.write_text(
+        "domain: Notes\ndocument_type: Note\nversion: '1'\nfields:\n  title: {datatype: String, count: 1}\n"
+    )
 
     assert DocumentSpec.load(path).fields["title"].count == "1"
 
@@ -630,7 +690,7 @@ def test_a_repeated_key_is_refused(tmp_path, text):
 def test_a_yaml_merge_key_works_and_a_key_beside_it_overrides(tmp_path):
     path = tmp_path / "note.spec.yaml"
     path.write_text(
-        "document_type: Note\nversion: '1'\nfields:\n"
+        "domain: Notes\ndocument_type: Note\nversion: '1'\nfields:\n"
         "  created: &date {datatype: Date, count: '0-1'}\n"
         "  updated: {<<: *date, count: '1'}\n"
         "  reviewed: {<<: [*date], description: Last review}\n"
@@ -649,7 +709,7 @@ def test_a_yaml_merge_key_works_and_a_key_beside_it_overrides(tmp_path):
 def test_a_key_repeated_beside_a_merge_key_is_still_refused(tmp_path):
     path = tmp_path / "note.spec.yaml"
     path.write_text(
-        "document_type: Note\nversion: '1'\nfields:\n"
+        "domain: Notes\ndocument_type: Note\nversion: '1'\nfields:\n"
         "  created: &date {datatype: Date}\n"
         "  updated: {<<: *date, count: '1', count: '0+'}\n"
     )
@@ -670,7 +730,14 @@ def test_a_json_spec_may_name_its_json_schema(tmp_path):
     # Editors find a JSON file's schema through a top-level "$schema" key.
     path = tmp_path / "filings_10k.spec.json"
     path.write_text(
-        json.dumps({"$schema": "./document_spec.schema.json", "document_type": "10-K", "version": "1"})
+        json.dumps(
+            {
+                "$schema": "./document_spec.schema.json",
+                "domain": "US Financials",
+                "document_type": "10-K",
+                "version": "1",
+            }
+        )
     )
 
     assert DocumentSpec.load(path).json_schema == "./document_spec.schema.json"
@@ -692,10 +759,11 @@ def test_the_10k_spec_meets_the_json_schema():
 @pytest.mark.parametrize(
     "spec",
     [
-        pytest.param({"fields": {"a": {"count": 1}}}, id="count-as-a-number"),
-        pytest.param({"fields": {"a": {"count": "0-1"}}}, id="count-as-a-range"),
-        pytest.param({"fields": {"a": {"count": "one"}}}, id="count-in-words"),
-        pytest.param({"fields": {"a": {"count": -1}}}, id="negative-count"),
+        pytest.param({"fields": {"a": {"datatype": "String", "count": 1}}}, id="count-as-a-number"),
+        pytest.param({"fields": {"a": {"datatype": "String", "count": "0-1"}}}, id="count-as-a-range"),
+        pytest.param({"fields": {"a": {"datatype": "String", "count": "one"}}}, id="count-in-words"),
+        pytest.param({"fields": {"a": {"datatype": "String", "count": -1}}}, id="negative-count"),
+        pytest.param({"fields": {"a": {"count": "1"}}}, id="no-datatype"),
         pytest.param({"languages": ["de-CH"]}, id="language-tag"),
         pytest.param({"languages": ["english"]}, id="language-name"),
     ],
@@ -703,7 +771,7 @@ def test_the_10k_spec_meets_the_json_schema():
 def test_the_json_schema_and_the_loader_agree(spec):
     # The docs suggest checking specs against the JSON Schema in CI, so it must accept what the
     # loader accepts and refuse what it refuses.
-    spec = {"document_type": "Note", "version": "1", **spec}
+    spec = {"domain": "Notes", "document_type": "Note", "version": "1", **spec}
     try:
         DocumentSpec.model_validate(spec)
         loads = True
@@ -720,6 +788,7 @@ def test_the_json_schema_and_the_loader_agree(spec):
 
 
 AIP = {
+    "domain": "Apache Airflow",
     "document_type": "AIP",
     "fields": {
         "aip_number": {"datatype": "Integer"},
@@ -727,9 +796,7 @@ AIP = {
         "vote_thread": {"datatype": "Url", "when": {"state": ["Accepted", "Completed"]}},
     },
     "primary_key": ["aip_number"],
-    "sections": [{"title": "Motivation"}, {"title": "Considerations", "count": "1+"}],
 }
-AIP_TEXT = "Motivation\nWhy we need it.\nConsiderations\nWho it affects.\n2. Considerations\nWhat it costs."
 
 
 @pytest.mark.parametrize(
@@ -742,59 +809,11 @@ AIP_TEXT = "Motivation\nWhy we need it.\nConsiderations\nWho it affects.\n2. Con
 def test_when_applies_a_count_only_in_some_states(state, problems):
     spec = _spec(**AIP)
 
-    [result] = spec.check([{"text": AIP_TEXT, "metadata": {"aip_number": 76, "state": state}}]).results
+    [result] = spec.check([{"text": "x", "metadata": {"aip_number": 76, "state": state}}]).results
 
     assert [(p.kind, p.about) for p in result.problems] == problems
     assert result.passed
-
-
-def test_sections_without_items_are_found_by_title_and_counted():
-    metadata = {"aip_number": 85, "state": "Completed", "vote_thread": "https://lists.apache.org/x"}
-
-    check = _spec(**AIP).check([{"text": AIP_TEXT, "metadata": metadata}], by_section=True)
-
-    [result] = check.results
-    assert result.sections == {"Motivation": [26], "Considerations": [32, 30]}
-    assert [(doc["metadata"]["section"], doc["text"]) for doc in check.passed] == [
-        ("Motivation", "Motivation\nWhy we need it."),
-        ("Considerations", "2. Considerations\nWhat it costs."),
-        ("Considerations", "Considerations\nWho it affects."),
-    ]
-    # Without a domain, the ID starts with the document type.
-    assert check.passed[0]["metadata"]["document_id"] == "AIP/85"
-
-
-@pytest.mark.parametrize(
-    ("line", "found"),
-    [
-        pytest.param("Considerations", True, id="the-title-alone"),
-        pytest.param("3. Considerations", True, id="numbered"),
-        pytest.param("Chapter 3: Considerations", True, id="chapter-and-colon"),
-        pytest.param("Security Considerations", False, id="another-heading-that-ends-with-it"),
-        pytest.param("We list the Considerations", False, id="a-sentence"),
-        pytest.param("Considerations and costs", False, id="more-after-the-title"),
-    ],
-)
-def test_a_title_ends_a_short_heading_line(line, found):
-    spec = _spec(sections=[{"title": "Considerations"}])
-
-    assert bool(spec.find_sections(f"Intro\n{line}\nText.")["Considerations"]) is found
-
-
-def test_a_section_without_an_item_ends_at_the_next_heading_the_spec_names():
-    # As in Lyft's 10-K, whose note on forward-looking statements comes just before Item 1. The
-    # numbered list inside it doesn't end it, though the spec's "next" would match "1." on its own.
-    spec = _spec(
-        section_headings={"start": "Item {item}", "next": "(?:Item )?\\d{1,2}[A-C]?"},
-        sections=[{"title": "Note About Forward-Looking Statements"}, {"item": "1", "title": "Business"}],
-    )
-    note = "NOTE ABOUT FORWARD-LOOKING STATEMENTS\nWe expect:\n1. more riders;\n2. lower costs."
-    text = f"{note}\nItem 1. Business\nWe run a rideshare network.\nItem 1A. Risk Factors\nDemand can fall."
-
-    sections = spec.find_sections(text)
-
-    assert sections["Note About Forward-Looking Statements"] == [note]
-    assert sections["1"] == ["Item 1. Business\nWe run a rideshare network."]
+    assert result.document_id == "Apache Airflow/AIP/76"
 
 
 @pytest.mark.parametrize(
@@ -811,7 +830,9 @@ def test_a_section_without_an_item_ends_at_the_next_heading_the_spec_names():
     ],
 )
 def test_a_numbered_section_is_named_by_the_specs_headings(headings, name):
-    spec = _spec(section_headings=headings, sections=[{"item": "5", "title": "Final provisions"}])
+    spec = _spec(
+        section_headings=headings, sections=[{"item": "5", "title": "Final provisions"}], min_section_chars=1
+    )
     text = (
         "Article 5. Final provisions\nThis act comes into force.\nArticle 6. Repeal\nThe old act is repealed."
     )
@@ -824,28 +845,25 @@ def test_a_numbered_section_is_named_by_the_specs_headings(headings, name):
 SWISS_ACT = {
     "domain": "Swiss Federal Law",
     "document_type": "Federal act",
+    "version": "0.1",
     "languages": ["de", "fr", "it"],
     "fields": {
-        "sr_number": {"pattern": r"^\d{3}(\.\d+)*$"},
+        "sr_number": {"datatype": "String", "pattern": r"^\d{3}(\.\d+)*$"},
         "consolidation_date": {"datatype": "Date"},
     },
     "primary_key": ["sr_number", "consolidation_date", "language"],
-    "sections": [
-        {
-            "title": "Final provisions",
-            "other_titles": ["Schlussbestimmungen", "Dispositions finales", "Disposizioni finali"],
-            "count": "1",
-        }
-    ],
+    "sections": [{"item": "1", "title": "Purpose", "other_titles": ["Zweck", "But", "Scopo"]}],
+    "section_headings": {"start": "Art. {item}", "next": "Art. \\d+[a-z]?"},
+    "min_section_chars": 20,
 }
 
 
 def test_each_translation_is_a_document_of_its_own():
-    # Headings are numbered each language's own way; the loader records each file's language.
+    # The loader records each file's language, and each language titles the article its own way.
     texts = {
-        "de": "1. Kapitel: Allgemeines\nText.\n6. Kapitel: Schlussbestimmungen\nDieses Gesetz tritt in Kraft.",
-        "fr": "Chapitre 1 Dispositions\nTexte.\nTitre 6 Dispositions finales\nLa présente loi entre en vigueur.",
-        "it": "Capitolo 1 Disposizioni\nTesto.\nTitolo sesto: Disposizioni finali\nLa presente legge entra.",
+        "de": "Art. 1 Zweck\nDieses Gesetz regelt den Schutz der Umwelt.",
+        "fr": "Art. 1 But\nLa présente loi règle la protection de l'environnement.",
+        "it": "Art. 1 Scopo\nLa presente legge disciplina la protezione dell'ambiente.",
     }
     metadata = {"sr_number": "700", "consolidation_date": "2026-07-01"}
     documents = [
@@ -853,7 +871,7 @@ def test_each_translation_is_a_document_of_its_own():
         for tag, text in texts.items()
     ]
 
-    check = DocumentSpec.model_validate({"version": "0.1", **SWISS_ACT}).check(documents, by_section=True)
+    check = DocumentSpec.model_validate(SWISS_ACT).check(documents, by_section=True)
 
     assert [(r.document_id, r.language, r.passed) for r in check.results] == [
         ("Swiss Federal Law/Federal act/700/2026-07-01/de", "de", True),
@@ -861,31 +879,32 @@ def test_each_translation_is_a_document_of_its_own():
         ("Swiss Federal Law/Federal act/700/2026-07-01/it", "it", True),
     ]
     # Each translation's section has one name, so a search by section finds every language.
-    assert [doc["metadata"]["section"] for doc in check.passed] == ["Final provisions"] * 3
+    assert [doc["metadata"]["section"] for doc in check.passed] == ["Art. 1. Purpose"] * 3
     assert [doc["text"].split("\n")[0] for doc in check.passed] == [
-        "6. Kapitel: Schlussbestimmungen",
-        "Titre 6 Dispositions finales",
-        "Titolo sesto: Disposizioni finali",
+        "Art. 1 Zweck",
+        "Art. 1 But",
+        "Art. 1 Scopo",
     ]
     assert {doc["metadata"]["spec_domain"] for doc in check.passed} == {"Swiss Federal Law"}
 
 
-def test_a_language_the_spec_does_not_list_is_reported_and_the_document_kept():
-    spec = _spec(languages=["en"], sections=[{"title": "Summary", "count": "0-1"}])
+def test_a_document_in_a_language_the_spec_does_not_list_is_held_back():
+    # A German page would go into an English index its readers search in English.
+    spec = _spec(languages=["en"])
 
-    [result] = spec.check([{"text": "Summary\nx", "metadata": {"language": "de", "file_name": "a"}}]).results
+    [result] = spec.check([{"text": "x", "metadata": {"language": "de", "file_name": "a"}}]).results
 
-    assert result.passed
+    assert not result.passed
     assert result.language == "de"
-    assert [(p.kind, p.message) for p in result.problems] == [
-        ("language", "language 'de' is not one of ['en']")
+    assert [(p.kind, p.message, p.holds_back) for p in result.problems] == [
+        ("language", "language 'de' is not one of ['en']", True)
     ]
 
 
 @pytest.mark.parametrize("language", [None, ""], ids=["none", "empty"])
 def test_a_translation_without_a_language_is_held_back(language):
     # The spec lists several languages and puts language in the key, so without one there is no ID.
-    spec = DocumentSpec.model_validate({"version": "0.1", **SWISS_ACT})
+    spec = DocumentSpec.model_validate(SWISS_ACT)
     metadata = {"sr_number": "700", "consolidation_date": "2026-07-01", "file_name": "700.html"}
     if language is not None:
         metadata["language"] = language
@@ -893,7 +912,12 @@ def test_a_translation_without_a_language_is_held_back(language):
     [result] = spec.check([{"text": "No headings here.", "metadata": metadata}]).results
 
     assert result.document_id is None
-    assert [(p.kind, p.holds_back) for p in result.problems] == [("language", True), ("count", False)]
+    # No section was found either, so there would be nothing to embed.
+    assert [(p.kind, p.about, p.holds_back) for p in result.problems] == [
+        ("language", "language", True),
+        ("count", "Art. 1. Purpose", False),
+        ("count", "sections", True),
+    ]
     assert not result.passed
 
 
@@ -929,9 +953,46 @@ def test_a_translation_without_a_language_is_held_back(language):
             id="held-back-field-with-a-default",
         ),
         pytest.param(
-            {"sections": [{"item": "1", "title": "Business"}]},
-            "section 1 has an item, so the spec needs section_headings",
-            id="item-without-headings",
+            {"sections": [{"item": "1", "title": "Business"}], "min_section_chars": 1},
+            "a spec with sections needs section_headings",
+            id="sections-without-headings",
+        ),
+        pytest.param(
+            {
+                "sections": [{"item": "1", "title": "Business"}],
+                "section_headings": {"start": "Item {item}", "next": "Item"},
+            },
+            "a spec with sections needs min_section_chars",
+            id="sections-without-a-minimum",
+        ),
+        pytest.param(
+            {
+                "sections": [
+                    {"item": "2", "title": "Properties"},
+                    {"item": "2", "title": "Unregistered Sales"},
+                ],
+                "section_headings": {"start": "Item {item}", "next": "Item"},
+                "min_section_chars": 1,
+            },
+            "more than one section has item 2",
+            id="repeated-item",
+        ),
+        pytest.param({"fields": {"a": {"count": "2-1"}}}, "has a minimum above its maximum", id="count-2-1"),
+        pytest.param(
+            {"fields": {"a": {"count": "0-1", "allowed": ["A", "B"], "default": "Zzz"}}},
+            "'a' has a default that breaks its own rules: a='Zzz' is not one of ['A', 'B']",
+            id="default-outside-allowed",
+        ),
+        pytest.param(
+            {"domain": "US/Financials"}, "domain 'US/Financials' can't hold a '/'", id="slash-in-domain"
+        ),
+        pytest.param(
+            {"document_type": "10-K/A"}, "document_type '10-K/A' can't hold a '/'", id="slash-in-type"
+        ),
+        pytest.param(
+            {"source_ids": ["accession"]},
+            "source_ids names 'accession', which is not a field",
+            id="source-id",
         ),
         pytest.param({"languages": ["english"]}, "'english' is not a language tag", id="language-tag"),
         pytest.param({"fields": {"a": {"count": "one"}}}, "String should match pattern", id="count"),

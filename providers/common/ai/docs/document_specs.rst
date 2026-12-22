@@ -47,9 +47,10 @@ The 10-K example's spec:
     :language: yaml
     :start-after: under the License.
 
-At the top: the ``document_type``, the spec's own ``version``, and optionally a ``domain``
-that groups related types, such as ``US Financials`` for the 10-K and 10-Q, and a ``description``.
-Every document that passes carries ``spec_document_type``, ``spec_version`` and ``spec_domain``
+At the top: the ``domain``, the family of document types, such as ``US Financials`` for the
+10-K and 10-Q; the ``document_type``; the spec's own ``version``; and optionally a
+``description``. The domain and the document type start every document's ID (see below), so
+neither can hold a ``/``. Every document that passes carries ``spec_document_type``, ``spec_version`` and ``spec_domain``
 in its metadata, so every chunk records the rules that passed it; the ``spec_`` prefix keeps them
 apart from any key of the document's own. Raise ``version`` when the rules change. Leave these
 keys, and ``language``, out of the text an embedding step embeds, as the LlamaIndex 10-K example
@@ -67,12 +68,13 @@ Fields
    * - Key
      - Meaning
    * - ``datatype``
-     - ``String`` (the default), ``Integer``, ``Decimal``, ``Date`` or ``Url``. These are
-       Apache Ossie's names, with ``Url`` added.
+     - Required: ``String``, ``Integer``, ``Decimal``, ``Date`` or ``Url``. These are Apache
+       Ossie's names, with ``Url`` added. NaN and infinity are not numbers.
    * - ``count``
      - How many values the field takes: ``"1"`` (the default), ``"0-1"`` (optional), ``"1+"``
-       (one or more) or ``"0+"``, and in general ``"N"``, ``"N+"`` or ``"N-M"``. A list in the
-       metadata is several values, and an empty string is no value.
+       (one or more) or ``"0+"``, and in general ``"N"``, ``"N+"`` or ``"N-M"``, with the
+       minimum no larger than the maximum. A list in the metadata is several values, and an
+       empty string is no value.
    * - ``allowed``, ``pattern``, ``range``
      - The values allowed; a regular expression the value must match, such as ``'^\d{10}$'``
        for a CIK; the smallest and largest value, as ``{min: 1, max: 999}``. A value that
@@ -82,8 +84,9 @@ Fields
        ``{state: [Accepted, Completed]}``; otherwise it is optional and gets no default.
    * - ``default``, ``default_from``
      - The value a document without the field gets, whatever the field's count, as given, or
-       from another metadata key. A field that holds a document back when missing, in the
-       primary key or with ``if_missing: hold_back``, can't have one.
+       from another metadata key. A ``default`` must meet the field's own rules. A field that
+       holds a document back when missing, in the primary key or with ``if_missing: hold_back``,
+       can't have one.
    * - ``if_missing``
      - ``keep`` or ``hold_back``; see below.
    * - ``description``
@@ -95,16 +98,20 @@ Identifying a document
 ``primary_key`` names the fields that identify a document. Every document needs one value of
 each, so each has a count of ``"1"`` and no ``when``. A document's ID is the spec's ``domain``
 and ``document_type``, then the primary key's values, joined with ``/``, such as
-``US Financials/10-K/0000320193/10-K/2025-09-27``. Every passed document and chunk carries the
-ID, and :doc:`operators/llamaindex_embedding` replaces a document's chunks by it, so loading a
+``US Financials/10-K/0000320193/2025-09-27``. A ``/`` or ``%`` in a value is percent-encoded
+(``%2F``, ``%25``), so a court ``Delhi High Court/Civil`` with case ``1234`` and a court ``Delhi
+High Court`` with case ``Civil/1234`` get different IDs. Every passed document and chunk carries
+the ID, and :doc:`operators/llamaindex_embedding` replaces a document's chunks by it, so loading a
 document again replaces its chunks instead of adding a second copy. Since the ID starts with the
 domain and document type, documents of several domains and types can share a store; renaming
 either changes every ID, so the store needs indexing again. A document whose ID can't be built
 is held back.
 
-``unique_keys`` names other fields, or groups of fields, that each identify a document too, such
-as a filing's accession number. Repeats aren't caught yet: the check sees only the documents
-passed to it, not what a store already holds.
+``source_ids`` names the fields that identify the document's record in the system it came from,
+such as a filing's SEC accession number, or the number a court gives a ruling when it
+publishes it. Several documents may share one, such as the translations of a ruling or a
+filing's exhibits, so a source ID isn't a key of the document. The Dag matches data from the
+source on it, as the 10-K examples match each filing's reported numbers.
 
 The check groups pages into documents by their primary key, so the pages of one PDF, or the
 files of one filing, are checked and passed together. Pages whose key can't be read yet are
@@ -113,30 +120,22 @@ grouped by the file they came from.
 Sections
 --------
 
-``sections`` lists the sections a document contains, in order. Each has a ``title`` and
-optionally ``other_titles``, the other titles writers give it; a ``count``; a ``min_chars``;
-``if_missing``; and ``when``. A section counts only where its text is at least ``min_chars``
-long, or the spec's ``min_section_chars``, so a table of contents line or a one-line pointer
-doesn't count. Where a section can appear only once (a count of ``"1"`` or ``"0-1"``) and its
+``sections`` lists the numbered sections a document contains, in order. Each has an ``item``,
+its number, such as ``"1A"``; a ``title`` and optionally ``other_titles``, the other titles
+writers give it; a ``count``; a ``min_chars``; ``if_missing``; and ``when``. A section counts only
+where its text is at least ``min_chars`` long, or the spec's ``min_section_chars``, which a spec
+with sections must set, so a table of contents line or a one-line pointer doesn't count. Where a section can appear only once (a count of ``"1"`` or ``"0-1"``) and its
 heading appears more than once, as in a table of contents, the longest text is taken. With a
 larger count, every match long enough to count is kept.
 
-A section is found by its heading, at the start of a line or of a table row, in any case and
-spacing, with either kind of apostrophe:
-
-* **Numbered sections**, such as a 10-K's items, have an ``item``, and the spec's
-  ``section_headings`` says how their headings start: ``start`` is a regular expression with
-  ``{item}`` where the item goes, and ``next`` matches any numbered heading, which ends the
-  section before it. A section with an ``item`` needs ``section_headings``. Its name in results
-  and on its chunks starts with ``label``, such as ``"Article {item}"``; when ``start`` is plain
-  text, as the 10-K's ``"Item {item}"`` is, ``start`` is the label, so Item 1A is named
-  "Item 1A. Risk Factors".
-* **Sections without numbers** are found by title. The title must end a short heading line,
-  after at most three words, one of them with a digit or ending in a colon, such as
-  ``1. Kapitel:``, ``Chapitre 6`` or ``Titolo sesto:``. Each language numbers its headings its own
-  way, so the rule names no words. Such a section runs to the next heading of any section the
-  spec names, numbered or not, so a numbered list inside it doesn't end it. Sections nested
-  inside others, such as a chapter that contains articles, aren't supported yet.
+A section is found by its number and title, at the start of a line or of a table row, in any
+case and spacing, with either kind of apostrophe. The spec's ``section_headings`` says how the
+headings start: ``start`` is a regular expression with ``{item}`` where the number goes, and
+``next`` matches any numbered heading, which ends the section before it. A section's name in
+results and on its chunks starts with ``label``, such as ``"Article {item}"``; when ``start`` is
+plain text, as the 10-K's ``"Item {item}"`` is, ``start`` is the label, so Item 1A is named
+"Item 1A. Risk Factors". A document in which none of the spec's sections is found is held back:
+it would pass with nothing to embed.
 
 With ``by_section=True``, a document that passes becomes one document per section found, with
 the metadata its pages share and the section's heading as ``section``.
@@ -146,8 +145,8 @@ Languages
 
 ``languages`` lists the languages documents may be written in, as BCP 47 tags such as ``en``
 or ``de-CH``. Each document's language goes in its metadata: the language the loader or the Dag
-recorded, else the spec's only language. A language the spec doesn't list is a problem, and the
-document is kept.
+recorded, else the spec's only language. A document in a language the spec doesn't list is
+held back, so a German page doesn't go into an English index.
 
 A type whose documents come in several languages puts ``language`` in its primary key, so a
 translation is a document of its own and doesn't replace the original's chunks; a document whose
@@ -158,12 +157,15 @@ language isn't recorded is then held back. Its sections list each language's tit
 
     languages: [de, fr, it]
     fields:
-      sr_number: {pattern: '^\d{3}(\.\d+)*$'}
+      sr_number: {datatype: String, pattern: '^\d{3}(\.\d+)*$'}
       consolidation_date: {datatype: Date}
     primary_key: [sr_number, consolidation_date, language]
     sections:
-      - title: Final provisions
-        other_titles: [Schlussbestimmungen, Dispositions finales, Disposizioni finali]
+      - item: "1"
+        title: Purpose
+        other_titles: [Zweck, But, Scopo]
+    section_headings: {start: "Art. {item}", next: "Art. \\d+[a-z]?"}
+    min_section_chars: 100
 
 When something is missing
 -------------------------
@@ -183,6 +185,10 @@ document and records the problem:
      - Kept, with the field's ``default`` if the spec gives one.
    * - A section
      - Kept, without that section.
+   * - Every section
+     - Held back: there is nothing to embed.
+   * - A language the spec lists (the document is in another)
+     - Held back.
 
 ``if_missing: hold_back`` or ``if_missing: keep`` changes that for one field or section. The
 10-K spec holds a filing back without one of its four required items: every 10-K has them, so
@@ -205,6 +211,11 @@ Checking documents
         result = []
         for documents in loaded:
             check = SPEC.check(documents, by_section=True)
+            log.info("Checked against %s: %s", check.spec, check.summary)
+            for document in check.results:
+                kept = [p.message for p in document.problems if not p.holds_back]
+                if kept:
+                    log.warning("Noted in %s: %s", document.file_name, kept)
             for held_back in check.held_back:
                 log.warning("Held back %s: %s", held_back.file_name, [p.message for p in held_back.problems])
             if check.passed:
@@ -214,8 +225,9 @@ Checking documents
 ``check()`` logs nothing. It returns a
 :class:`~airflow.providers.common.ai.document_spec.SpecCheck`:
 
-* ``passed``: the documents to embed, with the spec's metadata added: ``spec_document_type``,
-  ``spec_version``, ``document_id``, ``spec_domain`` and ``language`` where the spec has them,
+* ``passed``: the documents to embed, with the spec's metadata added: ``spec_domain``,
+  ``spec_document_type``, ``spec_version``, and ``document_id`` and ``language`` where the spec
+  has them,
   and any field it defaults. They carry the text, so at scale embed them in the same task, or
   write them to object storage, rather than return them through XCom.
 * ``results``: one per document, with its ``document_id``, ``file_name``, ``language``,
@@ -255,6 +267,7 @@ Not yet
   relates to, such as a 10-K's 10-Qs, are planned for the spec format.
 * Sections are found in text. When parsers report headings, a section will be matched against
   them first.
+* Sections without numbers, found by their title alone, such as an AIP's Motivation.
 * Sections nested inside others, such as a chapter that contains articles.
-* Catching a repeated ``unique_keys`` value, which needs a look at the store the documents are
-  written to.
+* Checking a source ID against the store: a store that already holds it under another
+  ``document_id`` points to a document loaded under two specs, or one whose key changed.

@@ -268,7 +268,7 @@ def example_langchain_10k_index():
 
     @task
     def check_filings(loaded: list[list[dict]], ti) -> list[dict]:
-        result, held_back = [], []
+        result, held_back, noted = [], [], []
         for documents in loaded:
             # A company whose filing was skipped or breaks the spec is left out, so it keeps its
             # last good index.
@@ -278,16 +278,26 @@ def example_langchain_10k_index():
             # document_id, which the spec builds from its primary key.
             check = SPEC.check(documents, by_section=True)
             ticker = documents[0]["metadata"].get("ticker")
+            whose = f"{ticker}'s" if ticker else "a"
+            log.info("Checked %s 10-K against the %s spec: %s", whose, check.spec, check.summary)
+            for filing in check.results:
+                # A problem that doesn't hold a filing back, such as an item that appears twice, is
+                # still worth reading.
+                kept = [problem.message for problem in filing.problems if not problem.holds_back]
+                if kept:
+                    log.warning("Noted in %s 10-K (%s): %s", whose, filing.file_name, "; ".join(kept))
+                    noted.append({"ticker": ticker, "file_name": filing.file_name, "problems": kept})
             for filing in check.held_back:
                 # Any of these may be what is missing, which is a reason to hold the filing back.
                 reasons = [problem.message for problem in filing.problems if problem.holds_back]
-                whose = f"{ticker}'s" if ticker else "a"
                 log.warning("Held back %s 10-K (%s): %s", whose, filing.file_name, "; ".join(reasons))
                 held_back.append({"ticker": ticker, "file_name": filing.file_name, "reasons": reasons})
             if check.passed:
                 result.append({"ticker": ticker, "documents": check.passed})
-        # Why each filing was held back, to read without opening the task log.
+        # Why each filing was held back, and what was noted in the ones that weren't, to read
+        # without opening the task log.
         ti.xcom_push(key="held_back", value=held_back)
+        ti.xcom_push(key="noted", value=noted)
         return result
 
     # [START 10k_langchain_index_dtm]

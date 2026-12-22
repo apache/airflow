@@ -196,6 +196,11 @@ def test_a_filing_is_saved_once_under_its_cik_and_accession_number(example, tmp_
 ITEM_SECTIONS = [section for section in SPEC.sections if section.item in ITEMS]
 
 
+def _pushed(ti) -> dict:
+    """The XComs a task pushed, by key."""
+    return {call.kwargs["key"]: call.kwargs["value"] for call in ti.xcom_push.call_args_list}
+
+
 def _check_filings(
     example, loaded: list[list[dict]], name: str = EXAMPLES[0]
 ) -> tuple[list[dict], list[dict]]:
@@ -203,8 +208,7 @@ def _check_filings(
     _, dag = _index_dag(name)
     ti = MagicMock(spec=["xcom_push"])
     result = dag.get_task("check_filings").python_callable(loaded=loaded, ti=ti)
-    [held_back] = [call.kwargs["value"] for call in ti.xcom_push.call_args_list]
-    return result, held_back
+    return result, _pushed(ti)["held_back"]
 
 
 def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(example, tmp_path):
@@ -227,7 +231,7 @@ def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(exam
         "spec_document_type": "10-K",
         "spec_version": "0.3",
         "language": "en",
-        "document_id": "US Financials/10-K/0000320193/10-K/2025-09-27",
+        "document_id": "US Financials/10-K/0000320193/2025-09-27",
     }
     assert check.passed == [
         {"text": _as_text(item), "metadata": {**metadata, "section": section.heading(SPEC.section_headings)}}
@@ -295,7 +299,7 @@ def test_a_10kt_is_not_a_10k(example, tmp_path):
     the_10kt = SPEC.check(_load(example, tmp_path / "10-KT", _filing_html(), annual_reports))
 
     assert [result.document_id for result in latest_10k.results] == [
-        "US Financials/10-K/0000320193/10-K/2024-09-28"
+        "US Financials/10-K/0000320193/2024-09-28"
     ]
     assert [problem.message for problem in the_10kt.held_back[0].problems] == [
         "form_type='10-KT' is not one of ['10-K']"
@@ -338,11 +342,12 @@ def test_another_source_and_spec_fetch_and_check_other_forms(example, tmp_path):
     quarterly_source = EdgarSource(forms=["10-Q"], metadata={"form_type": "form", "period_end": "reportDate"})
     quarterly = DocumentSpec.model_validate(
         {
+            "domain": "US Financials",
             "document_type": "10-Q",
             "version": "0.1",
             "fields": {
-                "cik": {"pattern": r"^\d{10}$"},
-                "form_type": {"allowed": ["10-Q"]},
+                "cik": {"datatype": "String", "pattern": r"^\d{10}$"},
+                "form_type": {"datatype": "String", "allowed": ["10-Q"]},
                 "period_end": {"datatype": "Date"},
             },
             "sections": [{"item": "1A", "title": "Risk Factors"}],
@@ -366,6 +371,7 @@ def test_another_source_and_spec_fetch_and_check_other_forms(example, tmp_path):
                 "company": "Apple Inc.",
                 "form_type": "10-Q",
                 "period_end": "2025-12-27",
+                "spec_domain": "US Financials",
                 "spec_document_type": "10-Q",
                 "spec_version": "0.1",
                 "section": "Item 1A. Risk Factors",
@@ -593,9 +599,9 @@ def test_each_of_a_companys_filings_is_indexed_under_its_own_id_and_year(example
         {(doc["metadata"]["document_id"], doc["metadata"]["fiscal_year"]) for doc in kwargs["documents"]}
         for kwargs in result
     ] == [
-        {("US Financials/10-K/0000320193/10-K/2025-09-27", 2025)},
-        {("US Financials/10-K/0000320193/10-K/2024-09-28", 2024)},
-        {("US Financials/10-K/0000320193/10-K/2023-09-30", 2023)},
+        {("US Financials/10-K/0000320193/2025-09-27", 2025)},
+        {("US Financials/10-K/0000320193/2024-09-28", 2024)},
+        {("US Financials/10-K/0000320193/2023-09-30", 2023)},
     ]
 
 
@@ -663,27 +669,54 @@ def test_check_filings_leaves_out_skipped_and_held_back_filings(name, example, t
     assert [doc["metadata"]["section"] for doc in result[0]["documents"]] == [
         section.heading(SPEC.section_headings) for section in ITEM_SECTIONS
     ]
-    ti.xcom_push.assert_called_once_with(
-        key="held_back",
-        value=[
+    assert _pushed(ti) == {
+        "held_back": [
             {
                 "ticker": "AAPL",
                 "file_name": "aapl-20250927.htm",
                 "reasons": ["Item 1A. Risk Factors has 31 characters, fewer than 2000"],
             }
         ],
-    )
+        "noted": [],
+    }
 
 
 @pytest.mark.parametrize("name", EXAMPLES)
-def test_held_back_is_pushed_empty_when_every_filing_passes(name, example, tmp_path):
-    # So a reader of the XCom can tell "nothing held back" from "the task never got that far".
+def test_held_back_and_noted_are_pushed_empty_when_every_filing_passes_cleanly(name, example, tmp_path):
+    # So a reader of the XComs can tell "nothing held back" from "the task never got that far".
     _, dag = _index_dag(name)
     ti = MagicMock(spec=["xcom_push"])
 
     dag.get_task("check_filings").python_callable(loaded=[_load(example, tmp_path, _filing_html())], ti=ti)
 
-    ti.xcom_push.assert_called_once_with(key="held_back", value=[])
+    assert _pushed(ti) == {"held_back": [], "noted": []}
+
+
+@pytest.mark.parametrize("name", EXAMPLES)
+def test_a_problem_that_keeps_a_filing_is_logged_and_pushed(name, example, tmp_path, caplog):
+    # Kept and recorded must not mean ignored: an item that appears twice keeps the filing, and
+    # the task says so.
+    _, dag = _index_dag(name)
+    twice = _filing_html().replace(
+        "</body>",
+        "<p><b>Item&#160;1A.&#160;&#160;Risk Factors</b></p>" + "<p>More risks.</p>" * 200 + "</body>",
+    )
+    loaded = _load(example, tmp_path, twice, name=name)
+    ti = MagicMock(spec=["xcom_push"])
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO):
+        result = dag.get_task("check_filings").python_callable(loaded=[loaded], ti=ti)
+
+    assert len(result) == 1
+    message = "Item 1A. Risk Factors appears 2 times, expected 1"
+    assert _pushed(ti)["noted"] == [
+        {"ticker": "AAPL", "file_name": "aapl-20250927.htm", "problems": [message]}
+    ]
+    assert f"Noted in AAPL's 10-K (aapl-20250927.htm): {message}" in caplog.messages
+    assert any(
+        m.startswith("Checked AAPL's 10-K against the US Financials 10-K 0.3 spec") for m in caplog.messages
+    )
 
 
 def _checked_filing(example, folder) -> dict:
@@ -702,7 +735,7 @@ def test_each_item_of_a_filing_carries_the_filings_id_and_fiscal_year(example, t
     assert list(kwargs) == ["documents"]
     assert [
         (doc["metadata"]["document_id"], doc["metadata"]["fiscal_year"]) for doc in kwargs["documents"]
-    ] == [("US Financials/10-K/0000320193/10-K/2025-09-27", 2025)] * len(ITEM_SECTIONS)
+    ] == [("US Financials/10-K/0000320193/2025-09-27", 2025)] * len(ITEM_SECTIONS)
 
 
 def test_indexing_a_filing_again_replaces_its_chunks(example, tmp_path):
@@ -724,7 +757,7 @@ def test_indexing_a_filing_again_replaces_its_chunks(example, tmp_path):
     assert set(second).isdisjoint(first)
     # Each chunk sits under the filing's ID, and keeps the item it came from.
     assert {row["metadata"]["ref_doc_id"] for row in store.rows} == {
-        "US Financials/10-K/0000320193/10-K/2025-09-27"
+        "US Financials/10-K/0000320193/2025-09-27"
     }
     assert {row["metadata"]["section"] for row in store.rows} == {
         section.heading(SPEC.section_headings) for section in ITEM_SECTIONS
@@ -791,7 +824,7 @@ def test_a_sub_question_about_one_year_finds_only_that_years_filing(example, tmp
     fiscal_2024 = copy.deepcopy(fiscal_2025)
     for document in fiscal_2024["documents"]:
         document["metadata"].update(fiscal_period_end="2024-09-28", fiscal_year=2024)
-        document["metadata"]["document_id"] = "US Financials/10-K/0000320193/10-K/2024-09-28"
+        document["metadata"]["document_id"] = "US Financials/10-K/0000320193/2024-09-28"
     store = MemoryVectorStore()
     for kwargs in (fiscal_2024, fiscal_2025):
         LlamaIndexEmbeddingOperator(
@@ -815,7 +848,7 @@ def test_a_sub_question_about_one_year_finds_only_that_years_filing(example, tmp
 
     assert result["chunks"]
     assert {chunk["metadata"]["document_id"] for chunk in result["chunks"]} == {
-        "US Financials/10-K/0000320193/10-K/2024-09-28"
+        "US Financials/10-K/0000320193/2024-09-28"
     }
 
 
