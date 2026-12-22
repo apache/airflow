@@ -144,9 +144,6 @@ sees that file: it is not listed, and the backend refuses any path with a part o
   directories, and ``remove`` can leave empty directories behind.
 - ``path`` and ``conn_id`` are not rendered as templates, because ``Memory`` is not a
   toolset. Write them literally.
-- A symlink inside a ``file://`` root can lead outside the root, because this backend does
-  not resolve symlinks when it checks that a path stays inside. For local disk, use Pydantic
-  AI's ``LocalWorkspaceBackend`` instead.
 
 ``ObjectStorageWorkspaceBackend`` and :doc:`toolsets/object_storage` do different jobs.
 ``ObjectStorageToolset`` gives the agent read-only tools for data you own, and the model

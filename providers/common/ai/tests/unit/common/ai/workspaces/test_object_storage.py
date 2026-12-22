@@ -356,6 +356,47 @@ class TestPathRules:
             await _run_operation(local_backend, operation, path)
 
 
+@pytest.fixture
+def linked_dir(tmp_path):
+    """A directory outside the root of ``local_backend``, with links into it and one that stays inside."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret").write_bytes(b"keep")
+    root = tmp_path / "memory"
+    root.mkdir()
+    (root / "note").write_bytes(b"x")
+    (root / "inward-link").symlink_to(root / "note")
+    (root / "file-link").symlink_to(outside / "secret")
+    (root / "dir-link").symlink_to(outside)
+    return outside
+
+
+@pytest.mark.anyio
+class TestLocalSymlinks:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            pytest.param("/workspace/file-link", id="link-to-a-file"),
+            pytest.param("/workspace/dir-link", id="link-to-a-directory"),
+            pytest.param("/workspace/dir-link/secret", id="through-a-linked-directory"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "operation", ["read_bytes", "write_bytes", "stat", "list_dir", "make_dir", "remove", "exists"]
+    )
+    async def test_link_out_of_the_root_is_refused(self, local_backend, linked_dir, operation, path):
+        with pytest.raises(ValueError, match="resolves outside /workspace"):
+            await _run_operation(local_backend, operation, path)
+
+        assert [entry.name for entry in linked_dir.iterdir()] == ["secret"]
+        assert (linked_dir / "secret").read_bytes() == b"keep"
+
+    async def test_list_dir_leaves_out_links_that_lead_outside(self, local_backend, linked_dir):
+        entries = await local_backend.list_dir("/workspace")
+
+        assert [entry.name for entry in entries] == ["inward-link", "note"]
+
+
 @pytest.mark.anyio
 class TestWorkingDirectoryRoot:
     async def test_unwritten_root_is_an_empty_directory(self, flat_backend):

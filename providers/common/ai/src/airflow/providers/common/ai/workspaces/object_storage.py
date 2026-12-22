@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 from fsspec.implementations.local import LocalFileSystem
 from pydantic_ai.workspaces import FileEntry, WorkspaceRef
 
+from airflow.providers.common.ai.utils.local_paths import is_inside_local_root
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
 from airflow.providers.common.compat.sdk import ObjectStoragePath
 
@@ -64,8 +65,7 @@ class ObjectStorageWorkspaceBackend:
     the same in a directory it would otherwise make disappear, so that directories behave as on
     local disk. The backend lists that file in no directory and refuses any path with a part of
     that name. A path part containing ``*``,
-    ``?`` or ``[`` is refused too. The backend does not resolve symlinks, so a symlink under a
-    ``file://`` root can point outside it.
+    ``?`` or ``[`` is refused too.
 
     Nothing is looked up when the object is built, so it can be created in a Dag file. The
     connection is used on the first operation, in the task. ``path`` and ``conn_id`` are not
@@ -134,7 +134,7 @@ class ObjectStorageWorkspaceBackend:
         return fs, fs._strip_protocol(root.path).rstrip("/")
 
     @staticmethod
-    def _to_fs_path(path: str, base: str) -> str:
+    def _to_fs_path(fs: AbstractFileSystem, path: str, base: str) -> str:
         """Map a workspace path to the storage path under ``base``, or refuse it."""
         if not posixpath.isabs(path):
             raise ValueError(f"{path!r} is not an absolute path.")
@@ -148,7 +148,10 @@ class ObjectStorageWorkspaceBackend:
             raise ValueError(f"{_DIR_MARKER!r} is reserved by the workspace.")
         if _GLOB_CHARS.intersection(relative):
             raise ValueError(f"{path!r} contains a wildcard character (* ? [), which is not allowed.")
-        return f"{base}/{relative}"
+        fs_path = f"{base}/{relative}"
+        if not is_inside_local_root(fs, base, fs_path):
+            raise ValueError(f"{path!r} resolves outside {_WORKING_DIR}.")
+        return fs_path
 
     @staticmethod
     def _get_kind(fs: AbstractFileSystem, fs_path: str, base: str) -> Literal["file", "directory"] | None:
@@ -219,7 +222,7 @@ class ObjectStorageWorkspaceBackend:
 
     def _read_bytes_sync(self, path: str) -> bytes:
         fs, base = self._open()
-        fs_path = self._to_fs_path(path, base)
+        fs_path = self._to_fs_path(fs, path, base)
         kind = self._get_kind(fs, fs_path, base)
         if kind is None:
             raise FileNotFoundError(path)
@@ -229,7 +232,7 @@ class ObjectStorageWorkspaceBackend:
 
     def _write_bytes_sync(self, path: str, data: bytes) -> None:
         fs, base = self._open()
-        fs_path = self._to_fs_path(path, base)
+        fs_path = self._to_fs_path(fs, path, base)
         if self._get_kind(fs, fs_path, base) == "directory":
             raise IsADirectoryError(path)
         self._check_ancestors(fs, fs_path, base)
@@ -242,7 +245,7 @@ class ObjectStorageWorkspaceBackend:
 
     def _stat_sync(self, path: str) -> FileEntry:
         fs, base = self._open()
-        fs_path = self._to_fs_path(path, base)
+        fs_path = self._to_fs_path(fs, path, base)
         if fs_path == base:
             return FileEntry(name=posixpath.basename(_WORKING_DIR), path=_WORKING_DIR, is_dir=True, size=None)
         try:
@@ -253,7 +256,7 @@ class ObjectStorageWorkspaceBackend:
 
     def _list_dir_sync(self, path: str) -> list[FileEntry]:
         fs, base = self._open()
-        fs_path = self._to_fs_path(path, base)
+        fs_path = self._to_fs_path(fs, path, base)
         kind = self._get_kind(fs, fs_path, base)
         if kind is None:
             raise FileNotFoundError(path)
@@ -265,18 +268,20 @@ class ObjectStorageWorkspaceBackend:
             if fs_path != base:
                 raise
             return []
-        # Some stores list a directory's own placeholder object; skip it, and the hidden marker.
+        # Some stores list a directory's own placeholder object; skip it, the hidden marker, and a
+        # symlink that leads outside the root.
         entries = [
             self._build_file_entry(fs, info, base)
             for info in infos
             if fs._strip_protocol(info["name"]).rstrip("/") != fs_path
             and posixpath.basename(info["name"].rstrip("/")) != _DIR_MARKER
+            and is_inside_local_root(fs, base, info["name"])
         ]
         return sorted(entries, key=lambda entry: entry.name)
 
     def _make_dir_sync(self, path: str) -> None:
         fs, base = self._open()
-        fs_path = self._to_fs_path(path, base)
+        fs_path = self._to_fs_path(fs, path, base)
         if self._get_kind(fs, fs_path, base) == "file":
             raise FileExistsError(path)
         self._check_ancestors(fs, fs_path, base)
@@ -289,7 +294,7 @@ class ObjectStorageWorkspaceBackend:
 
     def _remove_sync(self, path: str) -> None:
         fs, base = self._open()
-        fs_path = self._to_fs_path(path, base)
+        fs_path = self._to_fs_path(fs, path, base)
         if fs_path == base:
             raise ValueError(f"{path!r} is the working directory and cannot be removed.")
         kind = self._get_kind(fs, fs_path, base)
@@ -316,4 +321,4 @@ class ObjectStorageWorkspaceBackend:
 
     def _exists_sync(self, path: str) -> bool:
         fs, base = self._open()
-        return self._get_kind(fs, self._to_fs_path(path, base), base) is not None
+        return self._get_kind(fs, self._to_fs_path(fs, path, base), base) is not None
