@@ -830,8 +830,8 @@ class TestGetPreviousDagRun:
         dag_id = "test_get_previous_order"
         with dag_maker(dag_id=dag_id, session=session, serialized=True):
             EmptyOperator(task_id="test_task")
-        # Created newest first, so only ORDER BY logical_date can return the right run.
-        for run_id, day in (("newer", 5), ("older", 1)):
+        # Newest is created in the middle, so neither insertion order nor its reverse can return it.
+        for run_id, day in (("older", 1), ("newest", 5), ("middle", 3)):
             dag_maker.create_dagrun(run_id=run_id, logical_date=timezone.datetime(2025, 1, day))
         session.commit()
 
@@ -841,7 +841,7 @@ class TestGetPreviousDagRun:
         )
 
         assert response.status_code == 200
-        assert response.json()["run_id"] == "newer"
+        assert response.json()["run_id"] == "newest"
 
     def test_get_previous_dag_run_invalid_state_parameter(self, client, session, dag_maker):
         """Test that invalid state parameter returns 422 validation error."""
