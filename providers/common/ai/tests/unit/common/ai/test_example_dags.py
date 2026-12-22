@@ -66,3 +66,11 @@ def test_sandbox_example_dag_file_loads():
         "example_sandbox_spec_callable_credential",
     }
     assert always_defined <= set(dagbag.dag_ids)
+
+
+def test_http_toolset_example_dag_file_loads():
+    with conf_vars({("core", "load_examples"): "False"}):
+        dagbag = DagBag(dag_folder=str(EXAMPLE_DAGS_DIR / "example_http_toolset.py"))
+
+    assert dagbag.import_errors == {}
+    assert sorted(dagbag.dag_ids) == ["example_http_toolset"]

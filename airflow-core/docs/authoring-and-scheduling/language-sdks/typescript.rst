@@ -439,6 +439,39 @@ the loop reads a body task's output through the loop's ``all()``, which gives ev
 `XComSequence <https://airflow.apache.org/docs/ts-sdk/stable/module/authoring/xcomsequence/>`__ lists the rules
 a loop follows.
 
+Setup and teardown tasks
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``setup`` and ``teardown`` sit beside ``task`` on a Dag and on a task group, and take the same arguments. A
+setup prepares what the tasks after it use. A teardown cleans up, and runs once the tasks between it and its
+setups are done, even when they fail, as long as its setup succeeded. A teardown is paired with the setups
+upstream of it, so draw the edge from the setup by passing its result or with ``after``.
+
+.. code-block:: typescript
+
+    const clusterId = dag.setup("create_cluster", async (): Promise<string> => startCluster());
+    const queried = dag.task("run_query", runQuery, { clusterId });
+    dag.teardown("delete_cluster", stopCluster, { clusterId }, { onFailureFailDagrun: true }).after(queried);
+
+A teardown takes the options of a task without ``triggerRule``, which is always ``all_done_setup_success``,
+and ``onFailureFailDagrun``, which fails the Dag run when the teardown fails. A ``triggerRule`` on a teardown
+throws, as it does for Python's ``@teardown`` decorator, and so does ``onFailureFailDagrun: true`` on a task
+that is not a teardown, as Python's ``on_failure_fail_dagrun`` setter does. As in Python, a task after a setup
+must keep the ``all_success`` trigger rule unless it is a teardown; serializing the Dag throws otherwise. A loop
+body cannot hold a setup or a teardown, as ADR-0023 decides; finishing the Dag's definition throws otherwise,
+before it is serialized. The Dag processor does not check these rules.
+
+In a task group, an edge out of the group leaves from its last tasks that are not teardowns, so a group's teardown
+runs beside what follows the group. A group has none when each of its last tasks is a teardown that follows only
+setups, as when each setup leads only to its teardown. The edge then leaves from the tasks before the group; for a
+group inside another, it tries the last tasks of the group that holds it next, then the tasks before that group, and
+so on up. If it still finds none, the Dag throws when it is finished, whatever the edge leads to. Python leaves from
+the last tasks of the whole Dag instead, which fails with a cycle error when the edge leads to one of them and
+otherwise draws edges from unrelated tasks, so the tasks after the group do not wait for the group either way. An
+operator such as ``triggerDagRun(...)`` can be a setup or a teardown, as in Python; a condition from ``if`` or a
+switch from ``switch`` cannot. Mapped setup and teardown tasks are not supported.
+``ts-sdk/example/src/setup-teardown.ts`` has a Dag of each shape.
+
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
 
@@ -836,7 +869,8 @@ The task waits in ``awaiting_input`` without holding a worker slot, and resumes 
 
 On ``"Reject"``, ``approval`` succeeds and skips the tasks directly downstream, as ``ApprovalOperator`` does.
 Set ``failOnReject: true`` to fail instead, or ``ignoreDownstreamTriggerRules: true`` to skip everything
-downstream. ``hitl`` takes any ``options``, with ``multiple`` for several, and never skips or fails on the answer.
+downstream. A rejection never skips a teardown, so the teardown still cleans up. ``hitl`` takes any
+``options``, with ``multiple`` for several, and never skips or fails on the answer.
 
 A retry or a cleared task writes a fresh request. Branching on the response and notifiers are not supported yet.
 ``ts-sdk/example/src/hitl.ts`` has one Dag per human-in-the-loop feature.
@@ -969,9 +1003,9 @@ the Dag bundle it was read from.
 Limitations
 -----------
 
-* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables, dynamic task
-  mapping and setup and teardown tasks have no TypeScript form. Declare such a Dag in Python, and implement
-  its tasks in TypeScript with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables and dynamic task
+  mapping have no TypeScript form. Declare such a Dag in Python, and implement its tasks in TypeScript with
+  :func:`@task.stub <airflow.sdk.task.stub>`.
 * **Cluster policies do not apply to Dags declared in TypeScript.** ``dag_policy`` and ``task_policy`` do not
   run when the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in TypeScript.** ``airflow dags test``, ``tasks test`` and

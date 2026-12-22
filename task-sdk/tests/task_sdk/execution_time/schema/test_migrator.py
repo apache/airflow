@@ -62,11 +62,14 @@ from airflow.sdk.api.datamodels._generated import (
     DagRunType,
     LoopContext,
     PreviousTIResponse,
+    TaskArgBinding,
     TaskInstance,
     TIRunContext,
 )
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
+    ArgBindingsFailed,
+    ArgBindingsResult,
     AssetResult,
     DeferTask,
     ErrorResponse,
@@ -76,6 +79,8 @@ from airflow.sdk.execution_time.comms import (
     GetXComSequenceSlice,
     PreviousTIResult,
     PutVariable,
+    ResolveArgBindings,
+    ResolvedLiteralArgBinding,
     StartupDetails,
     TaskState,
     VariableResult,
@@ -480,6 +485,34 @@ class TestGetSchemaVersionMigrator:
         assert get_schema_version_migrator()._supervisor_version == bundle.versions[0].value
 
 
+class TestArgBindingsMessages:
+    @pytest.fixture
+    def result(self):
+        return ArgBindingsResult(
+            bindings=[
+                ResolvedLiteralArgBinding(name="a", kind="literal", value=1, fallback=None),
+                ResolvedLiteralArgBinding(name="b", kind="literal", value=2),
+            ]
+        )
+
+    @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+    def test_a_fallback_of_none_survives_a_hop_between_versions(self, result, version):
+        migrated = get_schema_version_migrator().downgrade(result, version)
+
+        assert migrated.model_dump() == result.model_dump()
+
+    def test_the_outcome_is_one_of_the_three_ways_to_end_a_task(self):
+        with pytest.raises(ValidationError):
+            ArgBindingsFailed(outcome="retry", error="e")
+
+    def test_a_resolve_request_carries_the_serialized_dag(self):
+        request = ResolveArgBindings(dag={"dag_id": "d", "tasks": []})
+
+        assert get_schema_version_migrator().upgrade(
+            request.model_dump(), ResolveArgBindings, "2027-02-28"
+        ) == {"type": "ResolveArgBindings", "dag": {"dag_id": "d", "tasks": []}}
+
+
 class TestResolveBodyClass:
     """All branches of :func:`resolve_body_class` with the mock registry."""
 
@@ -682,6 +715,47 @@ class TestRealBundleArgBindingsDowngrade:
             assert context["execution_timeout"] == 90.0
         else:
             assert "execution_timeout" not in context
+
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_needs_mapped_length_follows_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.needs_mapped_length = True
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["needs_mapped_length"] is True
+        else:
+            assert "needs_mapped_length" not in context
+
+    @pytest.fixture
+    def mapped_bindings(self):
+        return [
+            TaskArgBinding.model_validate(binding)
+            for binding in (
+                {"name": "totals", "kind": "sequence", "task_id": "transform"},
+                {"name": "row", "kind": "param", "default": None},
+                {"kind": "kwargs"},
+            )
+        ]
+
+    def test_mapped_arg_binding_kinds_are_kept_at_the_version_that_added_them(
+        self, real_migrator, startup_details, mapped_bindings
+    ):
+        startup_details.ti_context.arg_bindings = mapped_bindings
+        out = real_migrator.downgrade(startup_details, "2027-02-28")
+
+        assert [b.root.kind for b in out.ti_context.arg_bindings] == ["sequence", "param", "kwargs"]
+        param = out.ti_context.arg_bindings[1].root
+        assert param.model_dump(exclude_unset=True) == {"name": "row", "kind": "param", "default": None}
+
+    def test_mapped_arg_binding_kinds_are_refused_for_an_older_version(
+        self, real_migrator, startup_details, mapped_bindings
+    ):
+        startup_details.ti_context.arg_bindings = mapped_bindings
+
+        with pytest.raises(
+            ValidationError, match="does not match any of the expected tags: 'xcom', 'literal'"
+        ):
+            real_migrator.downgrade(startup_details, "2026-10-30")
 
     @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
     def test_arg_bindings_kept_from_version_that_added_them(self, real_migrator, startup_details, version):
