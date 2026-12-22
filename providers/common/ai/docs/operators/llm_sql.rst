@@ -183,8 +183,10 @@ By default, the operator validates generated SQL using an allowlist approach:
 - Disallowed statements (``INSERT``, ``UPDATE``, ``DELETE``, ``DROP``, etc.) raise
   :class:`~airflow.providers.common.ai.utils.sql_validation.SQLSafetyError`.
 
-You can disable validation with ``validate_sql=False`` or customize the allowed
-statement types with ``allowed_sql_types``.
+To run one of those engine functions, name it in ``allowed_functions``, e.g.
+``allowed_functions=["read_parquet"]`` with ``dialect="duckdb"``. Matching is case-insensitive,
+and every other check still applies. You can disable validation with ``validate_sql=False``
+or customize the allowed statement types with ``allowed_sql_types``.
 
 Logging
 -------

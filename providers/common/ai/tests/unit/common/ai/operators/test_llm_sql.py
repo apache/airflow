@@ -427,6 +427,69 @@ class TestLLMSQLQueryOperator:
         with pytest.raises(SQLSafetyError, match="not allowed"):
             op.execute(context=MagicMock())
 
+    @pytest.mark.parametrize(
+        ("allowed_functions", "passes"),
+        [
+            pytest.param(None, False, id="not-allowed"),
+            pytest.param(["READ_PARQUET"], True, id="allowed-case-insensitive"),
+            pytest.param(["read_csv"], False, id="other-function-allowed"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_execute_allowed_functions_let_listed_engine_function_through(
+        self, mock_hook_cls, make_mock_run_result, allowed_functions, passes
+    ):
+        sql = "SELECT * FROM read_parquet('x.parquet')"
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = _make_mock_agent(
+            sql, make_mock_run_result
+        )
+        op = LLMSQLQueryOperator(
+            task_id="test",
+            prompt="Read the file",
+            llm_conn_id="my_llm",
+            schema_context="Table: t\nColumns: id INT",
+            dialect="duckdb",
+            allowed_functions=allowed_functions,
+        )
+
+        if passes:
+            assert op.execute(context=MagicMock()) == sql
+        else:
+            with pytest.raises(
+                SQLSafetyError, match="READ_PARQUET.* is not allowed in read-only mode on duckdb"
+            ):
+                op.execute(context=MagicMock())
+
+    @pytest.mark.parametrize(
+        ("allowed_functions", "passes"),
+        [
+            pytest.param(None, False, id="not-allowed"),
+            pytest.param(["read_parquet"], True, id="allowed"),
+        ],
+    )
+    @patch.object(LLMSQLQueryOperator, "_clear_usage_budget", autospec=True)
+    @patch.object(LLMSQLQueryOperator, "_complete_review", autospec=True)
+    def test_execute_complete_allowed_functions_apply_to_reviewed_sql(
+        self, mock_complete_review, _mock_clear_budget, allowed_functions, passes
+    ):
+        reviewed = "SELECT * FROM read_parquet('x.parquet')"
+        mock_complete_review.return_value = reviewed
+        op = LLMSQLQueryOperator(
+            task_id="test",
+            prompt="Read the file",
+            llm_conn_id="my_llm",
+            dialect="duckdb",
+            allowed_functions=allowed_functions,
+        )
+
+        if passes:
+            assert op.execute_complete({}, generated_output="SELECT 1", event={}) == reviewed
+        else:
+            with pytest.raises(
+                SQLSafetyError, match="READ_PARQUET.* is not allowed in read-only mode on duckdb"
+            ):
+                op.execute_complete({}, generated_output="SELECT 1", event={})
+
     @patch.object(
         LLMSQLQueryOperator,
         "_introspect_object_storage_schema",
