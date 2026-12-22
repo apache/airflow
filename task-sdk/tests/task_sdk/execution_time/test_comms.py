@@ -19,8 +19,11 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import io
+import multiprocessing
 import os
 import signal
+import sys
 import threading
 import time
 import uuid
@@ -806,6 +809,39 @@ class TestCommsDecoder:
                 signal.alarm(5)
                 if asyncio.run(decoder.asend(GetVariable(key="child"))).key == "child":
                     status = 0
+            finally:
+                os._exit(status)
+
+        assert os.waitpid(pid, 0)[1] == 0
+
+    @pytest.mark.execution_timeout(10)
+    @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+    def test_send_from_a_multiprocessing_child_is_served(self, socket_pair):
+        """
+        A multiprocessing child closes its stdin and opens /dev/null, which takes fd 0 again. A decoder
+        made on the task's fd 0 still has to reach the supervisor from such a child.
+        """
+        r, w = socket_pair
+        threading.Thread(target=self._serve, args=(w, 1), daemon=True).start()
+
+        pid = os.fork()
+        if pid == 0:
+            # In the "task" process: fd 0 and sys.stdin are the supervisor socket, as
+            # supervisor._reopen_std_io_handles leaves them.
+            status = 1
+            try:
+                signal.alarm(5)
+                os.dup2(r.fileno(), 0)
+                sys.stdin = io.TextIOWrapper(os.fdopen(0, "wb"))
+                decoder = CommsDecoder(log=structlog.get_logger())
+
+                def get_variable():
+                    os._exit(0 if decoder.send(GetVariable(key="child")).key == "child" else 1)
+
+                child = multiprocessing.get_context("fork").Process(target=get_variable)
+                child.start()
+                child.join()
+                status = child.exitcode
             finally:
                 os._exit(status)
 

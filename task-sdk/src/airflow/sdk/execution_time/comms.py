@@ -259,7 +259,8 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     """Handle communication between the task in this process and the supervisor parent process."""
 
     log: Logger = attrs.field(repr=False, factory=structlog.get_logger)
-    socket: socket = attrs.field(factory=lambda: socket(fileno=0))
+    # A copy of fd 0: a multiprocessing child closes sys.stdin, which owns fd 0, and opens /dev/null there.
+    socket: socket = attrs.field(factory=lambda: socket(fileno=os.dup(0)))
 
     resp_decoder: msgspec.msgpack.Decoder[_ResponseFrame] = attrs.field(
         factory=lambda: msgspec.msgpack.Decoder(_ResponseFrame), repr=False
