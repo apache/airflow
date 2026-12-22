@@ -20,6 +20,7 @@ import asyncio
 import concurrent.futures
 import contextvars
 import functools
+import inspect
 import math
 import re
 import time
@@ -88,6 +89,22 @@ _UNSET: Any = object()
 
 FALLBACK_CONN_IDS_EXTRA_KEY = "fallback_conn_ids"
 MODEL_PROVIDER_EXTRA_KEY = "model_provider"
+
+# google-genai sends a request once unless its client gets retry options, while the OpenAI and
+# Anthropic SDKs retry a failed request twice by default. Google providers get the same default.
+# ``google-interactions`` is not listed: it already retries on its own.
+_DEFAULT_REQUEST_RETRIES = 2
+_PROVIDERS_WITHOUT_DEFAULT_RETRIES = frozenset({"google", "google-cloud", "google-decisions"})
+
+# The only Extra keys sent to the provider class (``account`` is Snowflake's); any other key is ignored.
+_PROVIDER_EXTRA_KEYS = frozenset({"account"})
+
+# Names a provider class may use instead of the ``api_key`` / ``base_url`` the connection's
+# password / host map to, tried in order when the class does not accept the default name.
+_CONNECTION_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
+    "base_url": ("api_base", "api_host"),
+    "api_key": ("token",),
+}
 
 if TYPE_CHECKING:
     from collections.abc import Callable, MutableMapping
@@ -175,6 +192,11 @@ class PydanticAIHook(BaseHook):
 
     Covers providers that use a standard ``api_key`` + optional ``base_url``
     (OpenAI, Anthropic, Groq, Mistral, DeepSeek, Ollama, vLLM, GitHub Copilot, …).
+    The password and host are renamed to what the provider class accepts instead
+    (``base_url`` to ``api_base`` / ``api_host``, ``api_key`` to
+    ``token``), and a host the class has no parameter for is rejected with a ``ValueError``.
+    Besides the password and host, only the extra keys in ``_PROVIDER_EXTRA_KEYS``
+    (currently ``account``) are passed to the provider class; every other key is ignored.
 
     For cloud providers with non-standard auth use the dedicated subclasses:
     :class:`PydanticAIAzureHook`, :class:`PydanticAIBedrockHook`,
@@ -185,7 +207,9 @@ class PydanticAIHook(BaseHook):
         - **host**: Base URL (optional, e.g. ``https://api.openai.com/v1``)
         - **extra** JSON: ``{"model": "openai:gpt-6.1-sol",
           "fallback_conn_ids": ["anthropic_prod", "bedrock_dr"]}``; add
-          ``"model_provider": "openai-chat"`` to resolve bare model names on this connection
+          ``"model_provider": "openai-chat"`` to resolve bare model names on this connection.
+          ``"account"`` is also passed to the provider class as a keyword argument; any other
+          key is ignored.
 
     :param llm_conn_id: Airflow connection ID for the LLM provider.
     :param model_id: Model identifier. A name whose segment before the first ``:``
@@ -244,6 +268,7 @@ class PydanticAIHook(BaseHook):
         self._conn: Connection | None = None
         self._conn_extra_dejson: dict[str, Any] = {}
         self._logged_explicit_credentials = False
+        self._logged_adapted_fields = False
 
     @classmethod
     def get_hook(cls, conn_id: str, hook_params: dict | None = None):
@@ -341,6 +366,14 @@ class PydanticAIHook(BaseHook):
         used by OpenAI, Anthropic, Groq, Mistral, Ollama, and most other
         providers.
 
+        It also passes the ``extra`` keys listed in ``_PROVIDER_EXTRA_KEYS`` (currently
+        ``account``, when it is a non-empty string) to the provider class and ignores
+        every other ``extra`` key.
+        :meth:`get_conn` then renames ``api_key`` / ``base_url`` to a name the provider
+        class accepts, or raises ``ValueError`` when it has none for ``base_url``
+        (``api_key`` is kept, so the provider rejects it).  That adaptation only applies to this base implementation,
+        not to overrides.
+
         :param api_key: Value of ``conn.password``.
         :param base_url: Value of ``conn.host``.
         :param extra: Deserialized ``conn.extra`` JSON.
@@ -353,7 +386,70 @@ class PydanticAIHook(BaseHook):
             kwargs["api_key"] = api_key
         if base_url:
             kwargs["base_url"] = base_url
+        kwargs.update(
+            {k: extra[k] for k in _PROVIDER_EXTRA_KEYS if isinstance(extra.get(k), str) and extra[k]}
+        )
         return kwargs
+
+    def _adapt_connection_fields(
+        self, provider_name: str, provider_cls: Any, kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Fit the ``api_key`` / ``base_url`` derived from the connection to *provider_cls*.
+
+        Only those two derived values are touched, and only when this hook uses the base
+        :meth:`_get_provider_kwargs` -- the vendor subclasses build their own kwargs and
+        keep them verbatim.
+
+        :raises ValueError: if the provider class has no parameter the host can be sent as.
+            Skipping it would send the credentials to the provider's default endpoint.
+        """
+        if type(self)._get_provider_kwargs is not PydanticAIHook._get_provider_kwargs:
+            return kwargs
+        init = provider_cls.__init__
+        if init is object.__init__:
+            accepted: set[str] | None = set()
+        else:
+            try:
+                params = list(inspect.signature(init).parameters.values())[1:]
+            except (TypeError, ValueError):
+                return kwargs  # no introspectable signature: pass everything as is
+            accepted = (
+                None
+                if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+                else {
+                    p.name
+                    for p in params
+                    if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+                }
+            )
+        if accepted is None:
+            return kwargs
+        adapted = dict(kwargs)
+        for name in ("api_key", "base_url"):
+            if name not in adapted or name in accepted:
+                continue
+            value = adapted.pop(name)
+            alias = next((a for a in _CONNECTION_FIELD_ALIASES[name] if a in accepted), None)
+            if alias:
+                if alias == "api_host" and str(value).lower().startswith(("http://", "https://")):
+                    raise ValueError(
+                        f"Provider '{provider_name}' takes the Host of connection '{self.llm_conn_id}' as "
+                        "a host name, not a URL. Put the host name, with an optional port "
+                        "(e.g. 'api.x.ai' or 'api.x.ai:443'), in Host instead of a URL."
+                    )
+                adapted[alias] = value
+            elif name == "api_key":
+                # Keep the credential so the provider rejects it: skipping it silently would
+                # authenticate as a different identity.
+                adapted[name] = value
+            else:
+                raise ValueError(
+                    f"Provider '{provider_name}' has no parameter for the Host of connection "
+                    f"'{self.llm_conn_id}', so it cannot be sent. Clear Host, or use the dedicated "
+                    "connection type for this provider if there is one."
+                )
+        return adapted
 
     def _get_conn_and_extra(self) -> tuple[Connection, dict[str, Any]]:
         """Return this hook's connection and its deserialized extra, fetching at most once."""
@@ -390,6 +486,12 @@ class PydanticAIHook(BaseHook):
            and wrapped in a ``provider_factory``.
         2. **Default resolution** — delegates to pydantic-ai ``infer_model``
            which reads standard env vars (``OPENAI_API_KEY``, ``AWS_PROFILE``, …).
+           A Google model still goes through a ``provider_factory``, with no
+           credentials, so that it gets its ``retry_options``.
+
+        A Google model retries a failed request twice by default, as the OpenAI and
+        Anthropic SDKs do on their own. ``max_retries`` in ``ModelSettings`` changes
+        the number for these three.
 
         A bare ``model_id`` (one with no recognized platform prefix) is qualified with
         this connection's own platform before either of the above -- see the class
@@ -402,8 +504,9 @@ class PydanticAIHook(BaseHook):
 
         Two costs of that wrapping are worth knowing before configuring a long
         chain.  A ``timeout`` in ``ModelSettings`` is applied by pydantic-ai to
-        every model in the chain rather than to the chain as a whole, so the
-        worst-case wait is the timeout multiplied by the number of connections.
+        every attempt at every model in the chain rather than to the chain as a
+        whole, so the worst-case wait is the timeout multiplied by the number of
+        connections, and by three for each one whose requests are retried twice.
         And there is no circuit breaker: every call retries the primary first,
         so during an outage each task instance pays the primary's timeout again.
         Keep the primary's timeout short to bound both.
@@ -620,16 +723,18 @@ class PydanticAIHook(BaseHook):
         base_url: str | None = conn.host or None
 
         provider_kwargs = self._get_provider_kwargs(api_key, base_url, extra)
-        if provider_kwargs:
+        # The part before ``:`` keeps a ``gateway/`` prefix, so a gateway model is not built as a direct one.
+        if provider_kwargs or model_name.partition(":")[0] in _PROVIDERS_WITHOUT_DEFAULT_RETRIES:
             _kwargs = provider_kwargs  # capture for closure
-            # Batch polling builds a model per call; the first line says it, the rest would only repeat it.
-            log_credentials = self.log.debug if self._logged_explicit_credentials else self.log.info
-            log_credentials(
-                "Using explicit credentials for provider with model '%s': %s",
-                model_name,
-                list(provider_kwargs),
-            )
-            self._logged_explicit_credentials = True
+            if provider_kwargs:
+                # Batch polling builds a model per call; the first line says it, the rest would only repeat it.
+                log_credentials = self.log.debug if self._logged_explicit_credentials else self.log.info
+                log_credentials(
+                    "Using explicit credentials for provider with model '%s': %s",
+                    model_name,
+                    list(provider_kwargs),
+                )
+                self._logged_explicit_credentials = True
 
             def _provider_factory(pname: str) -> Any:
                 if (
@@ -644,18 +749,39 @@ class PydanticAIHook(BaseHook):
                         f'"{_ALLOW_AMBIENT_OAUTH_HOST}": true in Extra if the worker\'s login is meant '
                         "to be sent to it."
                     )
+                provider_cls = infer_provider_class(pname)
+                kwargs = self._adapt_connection_fields(pname, provider_cls, _kwargs)
+                if kwargs.keys() != _kwargs.keys():
+                    # Same throttle as the credentials line above: batch polling rebuilds per call.
+                    log_adapted = self.log.debug if self._logged_adapted_fields else self.log.info
+                    log_adapted("Passing connection fields to provider '%s' as: %s", pname, ", ".join(kwargs))
+                    self._logged_adapted_fields = True
                 try:
-                    return infer_provider_class(pname)(**_kwargs)
+                    return provider_cls(**{**self._get_retry_kwargs(pname), **kwargs})
                 except TypeError as e:
                     raise ValueError(
                         f"Could not build provider '{pname}' from the fields on connection "
-                        f"'{self.llm_conn_id}' (fields passed: {', '.join(_kwargs)}): {e}. "
+                        f"'{self.llm_conn_id}' (fields passed: {', '.join(kwargs)}): {e}. "
                         "Not falling back to environment-variable auth, which would authenticate as a different identity."
                     ) from e
 
             return infer_model(model_name, provider_factory=_provider_factory)
 
         return infer_model(model_name)
+
+    @staticmethod
+    def _get_retry_kwargs(provider_name: str) -> dict[str, Any]:
+        """
+        Return the default ``retry_options`` for a Google provider, or an empty dict for any other.
+
+        ``max_retries`` in the ``ModelSettings`` of a request replaces the number of retries, and a
+        ``retry_options`` that :meth:`_get_provider_kwargs` returns wins over these.
+        """
+        if provider_name not in _PROVIDERS_WITHOUT_DEFAULT_RETRIES:
+            return {}
+        from google.genai.types import HttpRetryOptions  # lazy: optional dep
+
+        return {"retry_options": HttpRetryOptions(attempts=_DEFAULT_REQUEST_RETRIES + 1)}
 
     def _build_missing_model_error(self) -> ValueError:
         return ValueError(
