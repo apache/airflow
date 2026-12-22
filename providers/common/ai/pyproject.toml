@@ -77,9 +77,9 @@ dependencies = [
     # 2.46.0 is the first release whose CombinedToolset passes a tool call the tool definition it
     # was handed, so tool metadata a wrapper sets (SetToolMetadata's replay opt-out) reaches it.
     # 2.69.0 is the release that pydantic-ai-harness 0.69.0, the lower bound of the memory and skills
-    # extras, pins, so a lowest-dependency run tests the floor declared here. @task.llm_batch's
-    # pydantic-ai backend needs at least 2.66.0: the Model.batch_* methods it drives shipped in 2.62.0,
-    # but their encoders reject max_retries in the settings until 2.66.0, which drops it.
+    # extras, pins, so a lowest-dependency run tests the floor declared here. It is also new enough for
+    # @task.llm_batch's pydantic-ai backend: the Model.batch_* methods it drives shipped in 2.62.0, and
+    # their encoders drop max_retries from the settings, rather than raise on it, from 2.64.0.
     "pydantic-ai-slim>=2.69.0",
     # Airflow 3 brings structlog in through the Task SDK; Airflow 2 does not. 24.2.0 is the first
     # release whose render_to_log_kwargs hands ``stacklevel`` to stdlib logging under that name.
@@ -138,8 +138,8 @@ dependencies = [
 # 0.69.0 is the first release with the FileMemoryStore and InMemoryMemoryStore names that the docs and
 # example use. 0.68.0 already takes `workspace=`, under the FileStore name, which 0.69.0 keeps as a
 # deprecated alias, as it does InMemoryStore; SqliteMemoryStore and PostgresMemoryStore kept their
-# names. Since 0.55, pydantic-ai-harness pins pydantic-ai-slim to the exact same minor version (2.69.0
-# for 0.69.0), which is this provider's slim floor. It is pre-1.0, so it stays an opt-in extra.
+# names. pydantic-ai-harness 0.69.0 pins pydantic-ai-slim==2.69.0, which is this provider's slim floor.
+# It is pre-1.0, so it stays an opt-in extra.
 "memory" = ["pydantic-ai-harness>=0.69.0"]
 # Shield capabilities such as InputGuard, OutputGuard, ToolGuard, and CostTracking.
 "shields" = ["pydantic-ai-shields>=0.3.4"]
