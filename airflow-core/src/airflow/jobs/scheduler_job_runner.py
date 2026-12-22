@@ -2701,27 +2701,18 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # All of this could also happen if the state is "running",
             # but that is handled by the scheduler detecting task instances without heartbeats.
 
-            ti_queued = ti.state in _UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT
-            ti_requeued = (
-                ti.queued_by_job_id != job_id  # Another scheduler has queued this task again
-                or executor.has_task(ti)  # This scheduler has this task already
-                or (
-                    # Resume-after-defer: trigger moved TI to scheduled or queued (next_method set)
-                    # before we saw the executor success from the defer exit for the same try_number.
-                    ti.state in (TaskInstanceState.SCHEDULED, TaskInstanceState.QUEUED)
-                    and state == TaskInstanceState.SUCCESS
-                    and ti.next_method is not None
-                )
-            )
-
-            if ti_queued and not ti_requeued:
+            if cls._is_killed_externally(ti, state, executor=executor, job_id=job_id):
                 # An earlier failure in this batch committed and released the batch's row locks, so lock the
-                # row again and check it still exists before anything is queued or written for it.
+                # row again. Whether it still needs failing is decided again on the row as it is now: it may
+                # have finished, or been queued again, meanwhile.
                 if not ti.refresh_from_db(session=session, lock_for_update=True):
                     cls.logger().warning(
                         "Task instance no longer exists, skipping its failure handling",
                         task_instance_key=ti.key,
                     )
+                    continue
+                if not cls._is_killed_externally(ti, state, executor=executor, job_id=job_id):
+                    cls.logger().info("Task instance %s is %s now; not failing it", ti, ti.state)
                     continue
                 team_name = (
                     DagModel.get_team_name(ti.dag_id, session=session)
@@ -2855,6 +2846,31 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     )
         cls._emit_executor_events_batch_metrics(num_events - num_requeued)
         return len(event_buffer)
+
+    @staticmethod
+    def _is_killed_externally(
+        ti: TI, state: str | None, *, executor: BaseExecutor, job_id: int | None
+    ) -> bool:
+        """
+        Whether the executor event ``state`` says the workload finished while ``ti`` still looks unfinished.
+
+        That is a task instance killed externally, which had no time to mark itself failed. It is not one that
+        another scheduler or this executor has again, nor one that a trigger resumed after a deferral before
+        the stale success of the worker's exit was processed.
+        """
+        ti_queued = ti.state in _UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT
+        ti_requeued = (
+            ti.queued_by_job_id != job_id  # Another scheduler has queued this task again
+            or executor.has_task(ti)  # This scheduler has this task already
+            or (
+                # Resume-after-defer: trigger moved TI to scheduled or queued (next_method set)
+                # before we saw the executor success from the defer exit for the same try_number.
+                ti.state in (TaskInstanceState.SCHEDULED, TaskInstanceState.QUEUED)
+                and state == TaskInstanceState.SUCCESS
+                and ti.next_method is not None
+            )
+        )
+        return ti_queued and not ti_requeued
 
     @staticmethod
     def _is_event_only_logged(event_state: str | None, row: Row) -> bool:

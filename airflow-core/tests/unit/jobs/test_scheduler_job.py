@@ -306,25 +306,34 @@ def _attempt_states(ti, session):
 
 
 @contextlib.contextmanager
-def _delete_running_ti_after_commit(session: Session, dag_id: str) -> Iterator[list[TaskInstanceKey]]:
-    """Delete the Dag's running task instance from another session once ``session`` first commits."""
-    deleted: list[TaskInstanceKey] = []
+def _change_running_ti_after_commit(
+    session: Session, dag_id: str, change: Callable[[Session, TaskInstance], None]
+) -> Iterator[list[TaskInstanceKey]]:
+    """Change the Dag's running task instance from another session once ``session`` first commits."""
+    changed: list[TaskInstanceKey] = []
 
     def _listener(_session: Session) -> None:
-        if deleted:
+        if changed:
             return
         with create_session(scoped=False) as other:
             running = other.scalars(
                 select(TaskInstance).where(TaskInstance.dag_id == dag_id, TaskInstance.state == State.RUNNING)
             ).one()
-            deleted.append(running.key)
-            other.delete(running)
+            changed.append(running.key)
+            change(other, running)
 
     sa_event.listen(session, "after_commit", _listener)
     try:
-        yield deleted
+        yield changed
     finally:
         sa_event.remove(session, "after_commit", _listener)
+
+
+def _delete_running_ti_after_commit(
+    session: Session, dag_id: str
+) -> contextlib.AbstractContextManager[list[TaskInstanceKey]]:
+    """Delete the Dag's running task instance from another session once ``session`` first commits."""
+    return _change_running_ti_after_commit(session, dag_id, lambda other, running: other.delete(running))
 
 
 def _record_task_instance_reloads(mocker) -> list[tuple[str, bool | None]]:
@@ -1836,6 +1845,54 @@ class TestSchedulerJob:
 
         notified = [call.args[0].ti.task_id for call in send_callback.call_args_list]
         assert notified == [task_id for task_id in ("first", "second") if task_id != deleted[0].task_id]
+
+    @pytest.mark.parametrize(
+        "newer_values",
+        [
+            pytest.param({"state": State.SUCCESS}, id="finished"),
+            pytest.param(
+                {"state": State.QUEUED, "queued_by_job_id": 10**6}, id="queued_by_another_scheduler"
+            ),
+        ],
+    )
+    def test_process_executor_events_decides_on_the_row_it_locks(
+        self, newer_values, dag_maker, session, mocker
+    ):
+        """A task instance that finished or was queued again after an earlier failure committed is left alone."""
+        with dag_maker(dag_id="executor_event_changed_ti", fileloc="/test_path1/"):
+            EmptyOperator(task_id="first", on_failure_callback=lambda context: None)
+            EmptyOperator(task_id="second", on_failure_callback=lambda context: None)
+        dr = dag_maker.create_dagrun()
+        executor = MockExecutor(do_update=False)
+        scheduler_job = Job()
+        session.add(scheduler_job)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(scheduler_job, executors=[executor])
+        for ti in dr.task_instances:
+            ti.state = State.RUNNING
+            ti.try_number = 1
+            ti.queued_by_job_id = scheduler_job.id
+            executor.event_buffer[TaskInstanceUuid(ti.id)] = State.FAILED, None
+        session.commit()
+        send_callback = mocker.patch.object(executor, "send_callback", autospec=True)
+
+        def change(other, running):
+            for name, value in newer_values.items():
+                setattr(running, name, value)
+
+        with _change_running_ti_after_commit(session, dr.dag_id, change) as changed:
+            self.job_runner._process_executor_events(executor=executor, session=session)
+        session.commit()
+
+        session.expire_all()
+        states = dict(
+            session.execute(
+                select(TaskInstance.task_id, TaskInstance.state).where(TaskInstance.dag_id == dr.dag_id)
+            ).all()
+        )
+        handled = "second" if changed[0].task_id == "first" else "first"
+        assert states == {handled: State.FAILED, changed[0].task_id: newer_values["state"]}
+        assert [call.args[0].ti.task_id for call in send_callback.call_args_list] == [handled]
 
     def test_process_executor_events_locks_the_task_instance_it_fails(self, dag_maker, session, mocker):
         """The commit after one failure releases the batch's row locks, so each failure locks its own row."""
