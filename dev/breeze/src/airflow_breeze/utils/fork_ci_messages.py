@@ -401,8 +401,8 @@ TURNS = {
         "review and add `use project ci`",
         author="{project_ci_reason} Nothing to do: a maintainer reviews this pull request and moves it to "
         f"project CI with the `use project ci` label. {_FORK_JOB_CHECKS_FOR_INFORMATION}",
-        maintainers="Review this pull request. If it is fine, add the `use project ci` label, then close and "
-        "reopen it: the label alone starts nothing.",
+        maintainers="Review this pull request. If it is fine, add the `use project ci` label. "
+        "The monitor checks authorization and starts eligible project CI on its next run.",
     ),
     TurnCase("needs_project_ci", author_draft=True): Turn(
         Owner.AUTHOR,
@@ -417,9 +417,9 @@ TURNS = {
         Owner.NOBODY,
         "moved to project CI",
         author="A maintainer moved this pull request to project CI with the `use project ci` label, so its "
-        "CI runs in apache/airflow. Your next push starts it.",
-        maintainers="If project CI has not started for `{sha}`, close and reopen this pull request: the "
-        "label alone starts nothing.",
+        "CI runs in apache/airflow. The monitor starts eligible project CI without another push.",
+        maintainers="The monitor starts eligible project CI. If the original run is unavailable, "
+        "a new push or closing and reopening the pull request can start it.",
         runs_in_fork=False,
     ),
     TurnCase("ungated"): Turn(
@@ -765,15 +765,17 @@ def build_ci_file_list(ci_files: list[str]) -> str:
 def ci_change_approval_comment(*, ci_files: list[str]) -> str:
     return (
         f"{CI_CHANGE_MARKER}\n\n"
-        f"**{Owner.MAINTAINERS.value}: review the CI change before approving its workflow runs**\n\n"
+        f"**{Owner.MAINTAINERS.value}: review the CI change before authorizing project CI**\n\n"
         "CI for this pull request runs in your fork, and the workflow runs it starts in apache/airflow are "
         "approved automatically while they only run the fork CI gate. This pull request changes files that "
         "define what CI runs:\n\n"
         + build_ci_file_list(ci_files)
         + "\n\nSuch a change can make project CI run on the project's runners, so its workflow runs in "
-        "apache/airflow wait for a maintainer to review the change and approve them. CI in your fork "
+        "apache/airflow wait for a maintainer to review the change and authorize project CI. CI in your fork "
         "cannot verify this change, so a maintainer moves this pull request to project CI with the "
-        "`use project ci` label after reviewing it. " + WHY_FORK_CI + FOOTER
+        "`use project ci` label after reviewing it. The monitor checks that the label was "
+        "applied by a user with write permission or higher and starts eligible project CI "
+        "on its next run. " + WHY_FORK_CI + FOOTER
     )
 
 
@@ -902,3 +904,12 @@ def split_job_counts(description: str) -> tuple[str, JobCounts | None]:
     if match is None:
         return description, None
     return description[: match.start()], JobCounts(int(match[1]), int(match[2] or 0))
+
+
+def unauthorized_project_ci_label_comment() -> str:
+    return (
+        f"**{Owner.MAINTAINERS.value}: authorize project CI**\n\n"
+        "The `use project ci` label was removed because its latest actor does not "
+        "have write permission or higher. A project committer must apply the label "
+        "to authorize project CI." + FOOTER
+    )
