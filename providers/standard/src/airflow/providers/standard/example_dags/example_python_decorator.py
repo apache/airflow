@@ -77,19 +77,20 @@ def example_python_decorator():
     # [END howto_operator_python_kwargs]
 
     # [START howto_async_operator_python_kwargs]
-    # Generate 5 sleeping tasks, sleeping from 0.0 to 0.4 seconds respectively
+    # Generate 1 sleeping task doing 5 async sleep, sleeping from 0.0 to 0.4 seconds respectively
     # Asynchronous callables are natively supported since Airflow 3.2+
     @task
-    async def my_async_sleeping_function(random_base):
+    async def my_async_sleeping_function(values: list):
         """This is a function that will run within the DAG execution"""
-        await asyncio.sleep(random_base)
+        async with asyncio.TaskGroup() as tg:
+            for value in values:
+                tg.create_task(asyncio.sleep(value))
 
-    for i in range(5):
-        async_sleeping_task = my_async_sleeping_function.override(task_id=f"async_sleep_for_{i}")(
-            random_base=i / 10
-        )
+    async_sleeping_task = my_async_sleeping_function.override(task_id="async_sleep")(
+        values=[i / 10 for i in range(5)]
+    )
 
-        run_this >> log_the_sql >> async_sleeping_task
+    run_this >> log_the_sql >> async_sleeping_task
     # [END howto_async_operator_python_kwargs]
 
     # [START howto_operator_python_venv]
