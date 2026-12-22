@@ -161,7 +161,7 @@ class TestHttpSensor:
 
         task.execute(context={})
 
-        received_request = mock_session_send.call_args.args[0]
+        received_request = mock_session_send.call_args.args[1]
 
         prep_request = requests.Request("HEAD", "https://www.httpbin.org", {}).prepare()
 
