@@ -2816,6 +2816,37 @@ class TestTimeout:
         assert gone
         assert _get_head(root) == _get_tip(remote)
 
+    def test_a_process_that_git_leaves_running_does_not_write_over_the_output(self, backend, tmp_path):
+        class SharedFile:
+            """A temporary file to which another process writes as soon as its position is moved."""
+
+            def __init__(self):
+                self._file = tempfile.TemporaryFile()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc_info):
+                self._file.close()
+
+            def fileno(self):
+                return self._file.fileno()
+
+            def seek(self, position):
+                self._file.seek(position)
+                os.write(self._file.fileno(), b"LATE")
+
+            def read(self):
+                return self._file.read()
+
+        fake = _ModuleWith(tempfile, TemporaryFile=SharedFile)
+        with mock.patch.object(git_module, "tempfile", fake):
+            output = backend._run_with_time_limit(
+                ["echo", "abcdef refs/heads/main"], cwd=str(tmp_path), env=dict(os.environ)
+            )
+
+        assert output == "abcdef refs/heads/main\n"
+
     def test_a_git_that_does_not_die_is_not_waited_for_without_end(self, backend, monkeypatch, tmp_path):
         backend._ensure_checkout_sync()
         monkeypatch.setattr(git_module, "_NETWORK_TIMEOUT", 0.1)

@@ -31,7 +31,7 @@ import tempfile
 import time
 import weakref
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from pydantic_ai.workspaces import FileEntry, WorkspaceError, WorkspaceRef
@@ -655,10 +655,7 @@ class GitWorkspaceBackend:
                     timed_out=True,
                 )
             else:
-                output.seek(0)
-                errors.seek(0)
-                stdout = output.read().decode("utf-8", errors="replace")
-                stderr = errors.read().decode("utf-8", errors="replace")
+                stdout, stderr = self._read_output(output), self._read_output(errors)
                 if process.returncode == 0:
                     return stdout
                 # ``git push --porcelain`` gives the reason of a refusal on stdout, and the remote's own
@@ -670,6 +667,13 @@ class GitWorkspaceBackend:
                 failure = _GitFailure(self._scrub("\n".join(details)), self._scrub(stdout))
         # Raised here, not in the handler above, so it carries no chained exception.
         raise failure
+
+    @staticmethod
+    def _read_output(file: IO[bytes]) -> str:
+        # Without a seek: a process that git left running shares the position of the file, and would write
+        # over what is there.
+        descriptor = file.fileno()
+        return os.pread(descriptor, os.fstat(descriptor).st_size, 0).decode("utf-8", errors="replace")
 
     @staticmethod
     def _stop_process_tree(process: subprocess.Popen[bytes]) -> None:
