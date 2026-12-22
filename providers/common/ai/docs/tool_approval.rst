@@ -276,8 +276,8 @@ Requirements and limits
   differently when the task resumes, the task fails rather than run an approved
   call against a connection or database the reviewer did not see. Under durable execution, a retry
   that renders it differently does not apply the earlier answers and asks again. The check compares toolset
-  ids, which name the connection for ``SQLToolset``, ``MCPToolset`` and
-  ``HookToolset``, and for ``SQLToolset`` also carry a digest of ``hook_params``; it
+  ids, which name the connection for ``SQLToolset``, ``MCPToolset``,
+  ``HookToolset`` and ``HttpToolset``, and for ``SQLToolset`` also carry a digest of ``hook_params``; it
   does not notice an edit to the connection itself.
 - Without durable execution, each resumed run gets its own pydantic-ai ``run_id``,
   ``<task-instance id>-resumed-<n>`` when it resumes from pause ``n``; with it, the resumed

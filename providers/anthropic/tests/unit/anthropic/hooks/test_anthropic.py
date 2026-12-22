@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import mock
@@ -50,6 +51,8 @@ from anthropic import APIStatusError, AsyncAnthropic, BadRequestError, WorkloadI
 from anthropic.resources.beta import AsyncBeta
 from anthropic.resources.beta.sessions import AsyncSessions
 from anthropic.resources.beta.sessions.events import AsyncEvents
+from anthropic.resources.messages import AsyncMessages
+from anthropic.resources.messages.batches import AsyncBatches
 from anthropic.types import BetaMonetaryAmount
 from anthropic.types.beta import BetaManagedAgentsServerToolUsage, BetaManagedAgentsSessionUsage
 from anthropic.types.beta.beta_managed_agents_cache_creation_usage import (
@@ -63,7 +66,8 @@ SESSION_ID = "sess_1"
 
 
 def _conn(password="sk-ant-test", host=None, extra=None):
-    conn = mock.MagicMock()
+    # No ``aextra_dejson``, as before Airflow 3.3.2.
+    conn = mock.MagicMock(spec=["password", "host", "extra_dejson"])
     conn.password = password
     conn.host = host
     conn.extra_dejson = extra or {}
@@ -1020,6 +1024,27 @@ WIF_EXTRA = {
 }
 
 
+class _LoopGuardedConnection:
+    """A connection whose ``extra_dejson`` fails on an event loop, like the supervisor call it makes."""
+
+    password = "sk-ant"
+    host = None
+    extra = {"model": "claude-from-conn"}
+
+    @property
+    def extra_dejson(self):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return self.extra
+        raise AssertionError("extra_dejson read on the event loop")
+
+
+class _LoopGuardedConnectionWithAsyncExtra(_LoopGuardedConnection):
+    async def aextra_dejson(self):
+        return self.extra
+
+
 @pytest.mark.asyncio
 @mock.patch.object(AnthropicHook, "get_connection", autospec=True)
 @mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True)
@@ -1132,6 +1157,33 @@ class TestAnthropicHookGetAsyncConn:
         assert hook.default_model == "claude-from-conn"
         mock_get_connection.assert_not_called()
 
+    @pytest.mark.parametrize("cached", [False, True], ids=["uncached", "cached-connection"])
+    @pytest.mark.parametrize("supplied", [False, True], ids=["owned", "supplied"])
+    @pytest.mark.parametrize(
+        "connection_class", [_LoopGuardedConnection, _LoopGuardedConnectionWithAsyncExtra]
+    )
+    @mock.patch(f"{HOOK_PATH}.AsyncAnthropic", autospec=True)
+    async def test_extra_is_not_read_on_the_event_loop(
+        self,
+        mock_async_client,
+        mock_get_async_connection,
+        mock_get_connection,
+        connection_class,
+        supplied,
+        cached,
+    ):
+        mock_get_async_connection.return_value = connection_class()
+        hook = AnthropicHook()
+        if cached:
+            hook.__dict__["_connection"] = connection_class()
+
+        if supplied:
+            await hook.aget_batch("batch_1", client=_build_async_batches_client())
+        else:
+            await hook.get_async_conn()
+
+        assert hook.default_model == "claude-from-conn"
+
     async def test_async_client_accepts_the_workload_identity_credential(
         self, mock_get_async_connection, mock_get_connection
     ):
@@ -1228,6 +1280,53 @@ class TestAnthropicHookFeatures:
             hook.create_batch([])
         with pytest.raises(AnthropicError, match="not available on the"):
             hook.count_tokens([{"role": "user", "content": "x"}])
+
+
+def _build_async_batches_client():
+    """Build an autospec'd async client exposing the Message Batches endpoints."""
+    client = mock.create_autospec(AsyncAnthropic, instance=True)
+    client.messages = mock.create_autospec(AsyncMessages, instance=True)
+    client.messages.batches = mock.create_autospec(AsyncBatches, instance=True)
+    return client
+
+
+class TestAnthropicHookAsyncBatches:
+    def _build_hook_with_async_client(self, extra=None):
+        hook = AnthropicHook()
+        hook.__dict__["_connection"] = _conn(extra=extra)
+        hook.__dict__["platform"] = (extra or {}).get("platform", "anthropic").lower()
+        return hook, _build_async_batches_client()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "endpoint"), [("aget_batch", "retrieve"), ("acancel_batch", "cancel")]
+    )
+    async def test_calls_its_batches_endpoint_on_first_party_only(self, method, endpoint):
+        hook, client = self._build_hook_with_async_client()
+        await getattr(hook, method)("batch_1", client=client)
+        getattr(client.messages.batches, endpoint).assert_awaited_once_with("batch_1")
+
+        hook, client = self._build_hook_with_async_client(extra={"platform": "bedrock"})
+        with pytest.raises(AnthropicError, match="Message Batches API"):
+            await getattr(hook, method)("batch_1", client=client)
+
+    @pytest.mark.asyncio
+    async def test_rejected_platform_with_uncached_connection_raises_before_building_a_client(self):
+        hook = AnthropicHook()
+        with (
+            mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True) as mock_get_async_connection,
+            mock.patch.object(
+                hook, "get_connection", autospec=True, side_effect=AssertionError("sync lookup")
+            ) as mock_get_connection,
+            mock.patch.object(AnthropicHook, "get_async_conn", autospec=True) as mock_get_async_conn,
+        ):
+            mock_get_async_connection.return_value = _conn(extra={"platform": "bedrock"})
+            with pytest.raises(AnthropicError, match="not available on the"):
+                await hook.aget_batch("batch_1")
+
+        mock_get_async_connection.assert_awaited_once_with(hook.conn_id, hook=hook)
+        mock_get_connection.assert_not_called()
+        mock_get_async_conn.assert_not_called()
 
 
 def _api_status_error(status_code: int, headers: dict[str, str] | None = None) -> APIStatusError:
