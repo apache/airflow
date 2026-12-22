@@ -40,10 +40,12 @@ from airflow._shared.dagnode.mapping.nodes import (
     Zip,
 )
 from airflow._shared.dagnode.mapping.rules import (
+    build_group_arg_outside_error,
     check_expand_kwargs_dict,
     check_expand_trigger_rule,
     check_foreign_expand,
     check_foreign_task,
+    check_group_arg_key,
     check_mapped_parameters,
     check_trigger_rule,
     prevent_duplicates,
@@ -63,19 +65,26 @@ def check_mapped_tasks(data: dict[str, Any], dag: SerializedDAG) -> None:
 
     *dag* is *data* deserialized.
     """
+    group_inputs = {
+        group_id: _read_expand_input(expand_input, dag)
+        for group_id, expand_input in _iter_mapped_group_inputs(data["dag"]["task_group"])
+    }
     for encoded in data["dag"]["tasks"]:
         task = encoded[Encoding.VAR]
         op = dag.get_task(task["task_id"])
         _check_group_trigger_rule(op)
         _check_not_mapped_in_mapped_group(task, op)
+        _check_param_sources(task, op, group_inputs)
         if (foreign := _read_foreign_task(task, op, dag)) is None:
             continue
         _check_partial_overlap(task, foreign)
         _check_upstream_trigger_rule(op, foreign)
         _check_param_bindings(task, foreign)
         check_foreign_task(foreign)
-    for group_id, expand_input in _iter_mapped_group_inputs(data["dag"]["task_group"]):
-        _check_mapped_group(group_id, expand_input, dag)
+    for group_id, expand in group_inputs.items():
+        check_foreign_expand(
+            expand, f"Mapped task group {group_id!r}", _get_group_ids(dag.task_group_dict[group_id])
+        )
 
 
 def _read_foreign_task(
@@ -121,20 +130,38 @@ def _check_upstream_trigger_rule(op: SerializedOperator, foreign: ForeignTask) -
         check_expand_trigger_rule(op.trigger_rule, foreign.expand, where=f"a task using {method!r}")
 
 
-def _check_mapped_group(group_id: str, expand_input: dict[str, Any], dag: SerializedDAG) -> None:
-    check_foreign_expand(
-        _read_expand_input(expand_input, dag),
-        f"Mapped task group {group_id!r}",
-        _get_group_ids(dag.task_group_dict[group_id]),
-    )
+def _check_param_sources(
+    task: dict[str, Any], op: SerializedOperator, group_inputs: Mapping[str, ExpandValue]
+) -> None:
+    """
+    Raise ``ValueError`` for a ``param`` binding that reads a mapped task group argument it cannot get.
+
+    An unmapped task has no expand input, so each of its ``param`` bindings must read such an argument.
+    """
+    enclosing = {group.group_id for group in op.iter_mapped_task_groups()}
+    for entry in task.get("_arg_bindings") or ():
+        if entry.get("kind") != "param":
+            continue
+        reader = f"Task {op.task_id!r} parameter {entry['name']!r}"
+        if (group_arg := entry.get("group_arg")) is None:
+            if not task.get("_is_mapped"):
+                raise ValueError(
+                    f"{reader} is a param binding of an unmapped task, but reads no mapped task group "
+                    "argument; bind it as a literal or an xcom instead"
+                )
+            continue
+        group_id = group_arg["group_id"]
+        if group_id not in enclosing or group_id not in group_inputs:
+            raise build_group_arg_outside_error(reader)
+        check_group_arg_key(reader, group_id, group_arg["key"], group_inputs[group_id])
 
 
 def _check_param_bindings(task: dict[str, Any], foreign: ForeignTask) -> None:
     """
     Raise ``ValueError`` for a ``param`` binding whose value neither ``partial()`` nor ``expand()`` gives.
 
-    A ``param`` with a ``default`` or a ``group_arg`` gets its value elsewhere. A task with a ``kwargs`` binding
-    may get any parameter from its dict. Each literal ``expand_kwargs()`` dict is checked on its own, since it
+    A ``param`` with a ``default`` gets its value elsewhere. A task with a ``kwargs`` binding may get any
+    parameter from its dict. Each literal ``expand_kwargs()`` dict is checked on its own, since it
     creates its own task instance. A dict that an upstream output gives is not known until run time.
     """
     if foreign.expand is None:
@@ -144,11 +171,7 @@ def _check_param_bindings(task: dict[str, Any], foreign: ForeignTask) -> None:
     required = (
         []
         if takes_kwargs
-        else [
-            entry["name"]
-            for entry in entries
-            if entry.get("kind") == "param" and "default" not in entry and "group_arg" not in entry
-        ]
+        else [entry["name"] for entry in entries if entry.get("kind") == "param" and "default" not in entry]
     )
     if isinstance(foreign.expand, Mapping):
         check_mapped_parameters(foreign.label, required, {*foreign.expand, *foreign.args})

@@ -22,10 +22,12 @@ import pytest
 
 from airflow_shared.dagnode.mapping.nodes import Concat, ForeignTask, Map, NestedRefs, Value, XComRef, Zip
 from airflow_shared.dagnode.mapping.rules import (
+    build_group_arg_outside_error,
     check_expand_kwargs_dict,
     check_expand_trigger_rule,
     check_foreign_expand,
     check_foreign_task,
+    check_group_arg_key,
     check_mapped_parameters,
     check_return_value_keys,
     check_trigger_rule,
@@ -230,3 +232,36 @@ class TestForeignTask:
 
     def test_mapped_fallback_of_literal_mapping_passes(self):
         check_foreign_task(ForeignTask("Task 't'", {"y": MAPPED}, [{"x": Value(1)}], strict=False))
+
+
+class TestGroupArg:
+    def test_outside_error_names_the_reader(self):
+        error = build_group_arg_outside_error("Task 't' parameter 'x'")
+
+        assert str(error).startswith("Task 't' parameter 'x' reads an argument of a mapped task group")
+
+    @pytest.mark.parametrize(
+        "expand",
+        [
+            pytest.param({"k": Value([1])}, id="expand"),
+            pytest.param([{"k": Value(1)}, A], id="expand-kwargs-dict-and-upstream"),
+            pytest.param(A, id="upstream-expand-kwargs"),
+        ],
+    )
+    def test_a_key_the_group_gives_passes(self, expand):
+        check_group_arg_key("Task 't' parameter 'x'", "g", "k", expand)
+
+    @pytest.mark.parametrize(
+        ("expand", "error"),
+        [
+            pytest.param({"j": Value([1])}, r"'g' expand\(\) gives no value for 'k'", id="expand"),
+            pytest.param(
+                [{"k": Value(1)}, {"j": Value(2)}],
+                r"'g' expand_kwargs\(\) dict gives no value for 'k', which Task 't' parameter 'x' reads",
+                id="expand-kwargs-dict",
+            ),
+        ],
+    )
+    def test_a_key_the_group_may_lack_is_rejected(self, expand, error):
+        with pytest.raises(ValueError, match=error):
+            check_group_arg_key("Task 't' parameter 'x'", "g", "k", expand)

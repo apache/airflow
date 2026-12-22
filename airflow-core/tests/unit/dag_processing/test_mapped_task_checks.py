@@ -369,13 +369,6 @@ def test_a_param_binding_that_partial_or_expand_gives_passes(build):
             id="default",
         ),
         pytest.param(
-            [
-                {"name": "x", "kind": "param"},
-                {"name": "z", "kind": "param", "group_arg": {"group_id": "tg", "key": "z"}},
-            ],
-            id="group-arg",
-        ),
-        pytest.param(
             [{"name": "x", "kind": "param"}, {"name": "z", "kind": "literal", "value": 1}], id="literal"
         ),
         pytest.param(
@@ -477,3 +470,69 @@ def test_a_mapped_task_can_expand_over_a_task_of_its_own_loop():
         create_loop(body, max_iterations=2)
 
     _check(dag)
+
+
+def _serialize_group_reader(expand) -> dict:
+    with DAG("d") as dag:
+
+        @task_group
+        def tg(country, city=None):
+            show(country)
+
+        expand(tg)
+    return DagSerialization.to_dict(dag)
+
+
+def _read_group_arg(group_id: str, key: str) -> list[dict]:
+    return [{"name": "x", "kind": "param", "group_arg": {"group_id": group_id, "key": key}}]
+
+
+@pytest.mark.parametrize(
+    ("expand", "entries", "error"),
+    [
+        pytest.param(
+            lambda tg: tg.expand(country=[1, 2]),
+            _read_group_arg("other", "country"),
+            "'tg.show' parameter 'x' reads an argument of a mapped task group the task is not inside",
+            id="unknown-group",
+        ),
+        pytest.param(
+            lambda tg: tg.expand(country=[1, 2]),
+            _read_group_arg("tg", "city"),
+            "'tg' expand\\(\\) gives no value for 'city', which Task 'tg.show' parameter 'x' reads",
+            id="expand-lacks-key",
+        ),
+        pytest.param(
+            lambda tg: tg.expand_kwargs([{"country": 1, "city": "a"}, {"country": 2}]),
+            _read_group_arg("tg", "city"),
+            "'tg' expand_kwargs\\(\\) dict gives no value for 'city'",
+            id="expand-kwargs-dict-lacks-key",
+        ),
+        pytest.param(
+            lambda tg: tg.expand(country=[1, 2]),
+            [{"name": "x", "kind": "param"}],
+            "'tg.show' parameter 'x' is a param binding of an unmapped task",
+            id="no-group-arg",
+        ),
+        pytest.param(
+            lambda tg: tg.expand(country=[1, 2]),
+            [{"name": "x", "kind": "param", "default": 1}],
+            "'tg.show' parameter 'x' is a param binding of an unmapped task",
+            id="default-only",
+        ),
+    ],
+)
+def test_a_param_binding_of_an_unmapped_task_that_no_group_gives_is_rejected(expand, entries, error):
+    data = _serialize_group_reader(expand)
+    _set_arg_bindings(data, "tg.show", entries)
+
+    with pytest.raises(ValueError, match=error):
+        check_mapped_tasks(data, DagSerialization.from_dict(data))
+
+
+def test_a_group_arg_of_a_mapped_task_is_rejected():
+    data = _serialize_mapped(lambda n: show.expand(x=n))
+    _set_arg_bindings(data, "show", [{"name": "x", "kind": "param"}, *_read_group_arg("tg", "z")])
+
+    with pytest.raises(ValueError, match="reads an argument of a mapped task group the task is not inside"):
+        check_mapped_tasks(data, DagSerialization.from_dict(data))

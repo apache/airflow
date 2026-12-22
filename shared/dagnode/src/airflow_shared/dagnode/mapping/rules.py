@@ -158,6 +158,34 @@ def check_expand_kwargs_dict(
     check_mapped_parameters(f"{label} expand_kwargs() dict", required, {*keys, *partial})
 
 
+def build_group_arg_outside_error(reader: str) -> ValueError:
+    """Return the error for *reader*, which reads an argument of a mapped task group the task is not inside."""
+    return ValueError(
+        f"{reader} reads an argument of a mapped task group the task is not inside; only a task in that "
+        "group can read it"
+    )
+
+
+def check_group_arg_key(reader: str, group_id: str, key: str, expand: ExpandValue) -> None:
+    """
+    Raise ``ValueError`` if *expand*, the expand input of mapped task group *group_id*, may lack *key*.
+
+    A key that an upstream output gives is not known until run time.
+    """
+    if isinstance(expand, Mapping):
+        if key not in expand:
+            raise ValueError(
+                f"Mapped task group {group_id!r} expand() gives no value for {key!r}, which {reader} reads"
+            )
+        return
+    if isinstance(expand, REF_TYPES):
+        return
+    if any(isinstance(item, Mapping) and key not in item for item in expand):
+        raise ValueError(
+            f"Mapped task group {group_id!r} expand_kwargs() dict gives no value for {key!r}, which {reader} reads"
+        )
+
+
 def check_foreign_task(task: ForeignTask) -> None:
     """Raise ``ValueError`` for an argument of *task* that no binding can deliver to a language SDK runtime."""
     for name, node in task.args.items():

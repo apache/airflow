@@ -43,6 +43,7 @@ from pydantic.json_schema import GenerateJsonSchema
 from typing_extensions import TypedDict
 
 from airflow._shared.dagnode.mapping.nodes import (
+    REF_TYPES,
     Concat,
     ExpandValue,
     ForeignTask,
@@ -55,9 +56,11 @@ from airflow._shared.dagnode.mapping.nodes import (
     Zip,
 )
 from airflow._shared.dagnode.mapping.rules import (
+    build_group_arg_outside_error,
     check_expand_kwargs_dict,
     check_foreign_expand,
     check_foreign_task,
+    check_group_arg_key,
     check_json_value,
     check_mapped_parameters,
     is_ref,
@@ -327,34 +330,32 @@ def _build_xcom_binding(value: PlainXComArg, name: str) -> XComBindingEntry | Se
 
 
 def _build_group_arg_binding(value: MappedArgument, op: DecoratedOperator, name: str) -> ParamBindingEntry:
+    reader = f"{_label(op)} parameter {name!r}"
     group = next((g for g in op.iter_mapped_task_groups() if g._expand_input is value._input), None)
     if group is None:
-        raise ValueError(
-            f"{_label(op)} parameter {name!r} reads an argument of a mapped task group the task is not "
-            "inside; only a task in that group can read it"
-        )
+        raise build_group_arg_outside_error(reader)
     group_id = cast("str", group.group_id)
     key = value._key
     expand_input = value._input
     expand: ExpandValue
     if isinstance(expand_input, DictOfListsExpandInput):
-        expand = {key: _build_node(expand_input.value[key])}
-    elif isinstance(expand_input.value, XComArg):
-        expand = cast("Ref", _build_node(expand_input.value))
+        expand = {item_key: _build_node(item) for item_key, item in expand_input.value.items()}
     else:
-        expand = []
-        for mapping in expand_input.value:
-            if isinstance(mapping, XComArg):
-                expand.append(cast("Ref", _build_node(mapping)))
-            elif key in mapping:
-                expand.append({key: _build_node(mapping[key])})
-            else:
-                raise ValueError(
-                    f"Mapped task group {group_id!r} expand_kwargs() dict gives no value for {key!r}, "
-                    f"which {_label(op)} parameter {name!r} reads"
-                )
-    check_foreign_expand(expand, f"Mapped task group {group_id!r}", _get_group_ids(op))
+        expand = _build_expand_kwargs_node(expand_input.value)
+    check_group_arg_key(reader, group_id, key, expand)
+    check_foreign_expand(
+        _select_group_arg(expand, key), f"Mapped task group {group_id!r}", _get_group_ids(op)
+    )
     return {"name": name, "kind": "param", "group_arg": {"group_id": group_id, "key": key}}
+
+
+def _select_group_arg(expand: ExpandValue, key: str) -> ExpandValue:
+    """Keep only the argument *key* of a mapped task group's expand input, which is all a stub reads."""
+    if isinstance(expand, Mapping):
+        return {key: expand[key]}
+    if isinstance(expand, REF_TYPES):
+        return expand
+    return [{key: item[key]} if isinstance(item, Mapping) else item for item in expand]
 
 
 def _build_call_binding(
