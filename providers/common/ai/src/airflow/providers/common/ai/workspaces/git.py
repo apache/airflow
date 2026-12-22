@@ -156,9 +156,10 @@ class GitWorkspaceBackend:
 
     ``FileMemoryStore`` also keeps a ``.memory-operations.json`` file of write receipts, wherever
     its directory is in the repository; the backend commits it on its own, right after the next
-    change to a file, and pushes both commits together, so a retried write is recognized in a new
-    checkout, also when someone edited the note since, and the commit of a note can be reverted
-    without the receipts. A write that does not change the file makes no commit.
+    change to a file, and pushes both commits together, so a write that a durable agent run repeats
+    after a task retry is recognized in a new checkout, also when someone edited the note since, and
+    the commit of a note can be reverted without the receipts. A write that does not change the file
+    makes no commit.
 
     The commit message names the path and, inside a task, the Dag, task, run, map index and try as
     trailers such as ``Airflow-Run-Id``.

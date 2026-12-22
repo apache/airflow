@@ -197,10 +197,10 @@ What ends up in the repository, and when:
 - The notes are Markdown files in a directory named after the agent, ``main`` unless you
   set ``agent_name`` on ``Memory``.
 - The repository also holds a ``.memory-operations.json`` file, in the directory you gave
-  ``FileMemoryStore``: its records of its writes, which keep a write that a retried task repeats
-  from being applied twice. It holds operation ids, paths and content hashes, not the notes.
-  It is committed on its own, right after the note that the write changes, and you can skip those
-  commits when you review.
+  ``FileMemoryStore``: its records of its writes, which keep a write that a durable agent run
+  repeats after a task retry from being applied twice. It holds operation ids, paths and
+  content hashes, not the notes. It is committed on its own, right after the note that the
+  write changes, and you can skip those commits when you review.
 - You can take a note back with ``git revert`` on its commit; the receipts are not part of that
   commit. If the agent added to the same file again later, as it does with ``MEMORY.md``,
   reverting one of the earlier commits can still be a conflict, because a later commit changed
@@ -238,11 +238,21 @@ When a push fails, the backend looks at where the branch is on the remote:
 
 Retries and durable execution:
 
-- A write that finished before a task retry is still in the repository, and the retry does
-  not apply it again, because the receipt was pushed with the note. That is also so when someone
-  edited or reverted the note in Git since: the edit stays. A write that was
-  interrupted before its push is applied again. A write cancelled during its push finishes
-  or is rolled back, and is replayed or applied again on the retry.
+- A write that finished before a task retry is still in the repository. Whether the retry
+  applies it again depends on whether the agent run is durable (see :doc:`durable_execution`),
+  because a receipt belongs to one tool call of one agent run, and only a durable run keeps its
+  run id on a retry.
+- ``AgentOperator`` and ``@task.agent`` are durable by default on Airflow 3.3 and later when
+  the task can retry. On an older version, set ``durable=True`` and
+  ``[common.ai] durable_cache_path``. A step that the earlier attempt completed is then
+  replayed from the journal and does not touch the repository. The receipt covers the step in
+  between: a write that was pushed, but that the journal did not record yet. It is not applied
+  again, also when someone edited or reverted the note in Git since: the edit stays.
+- A write that was interrupted before its push is applied again. A write cancelled during its
+  push finishes or is rolled back, and is replayed or applied again on the retry.
+- An agent run that is not durable, such as a pydantic-ai ``Agent`` that you run yourself in a
+  ``@task`` function, starts again as a new run on a retry, and can write the same note a
+  second time.
 
 ``push_branch`` and review:
 
