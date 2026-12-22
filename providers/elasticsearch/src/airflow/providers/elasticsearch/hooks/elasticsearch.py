@@ -236,7 +236,8 @@ class ElasticsearchSQLHook(DbApiHook):
 
         login = ""
         if conn.login:
-            login = f"{conn.login}:{conn.password}@"
+            password = parse.quote(conn.password, safe="") if conn.password else conn.password
+            login = f"{parse.quote(conn.login, safe='')}:{password}@"
         host = conn.host or ""
         if conn.port is not None:
             host += f":{conn.port}"

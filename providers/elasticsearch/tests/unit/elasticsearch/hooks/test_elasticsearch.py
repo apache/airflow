@@ -91,6 +91,21 @@ class TestElasticsearchSQLHookConn:
         self.db_hook.get_conn()
         mock_connect.assert_called_with(host="localhost", port=9200, scheme="http", user=None, password=None)
 
+    @pytest.mark.parametrize(
+        ("login", "password", "expected_credentials"),
+        [
+            pytest.param("user", "p@ss", "user:p%40ss", id="at_sign_in_password"),
+            pytest.param("user", "100%41", "user:100%2541", id="percent_sequence_in_password"),
+            pytest.param("us:er/1", "password", "us%3Aer%2F1:password", id="colon_and_slash_in_login"),
+        ],
+    )
+    def test_get_uri_percent_encodes_credentials(self, login, password, expected_credentials):
+        self.connection.conn_type = "elasticsearch"
+        self.connection.login = login
+        self.connection.password = password
+
+        assert self.db_hook.get_uri() == f"elasticsearch+http://{expected_credentials}@localhost:9200/"
+
 
 class TestElasticsearchSQLCursor:
     def setup_method(self):
