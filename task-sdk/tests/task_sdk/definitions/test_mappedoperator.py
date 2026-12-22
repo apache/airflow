@@ -624,6 +624,42 @@ def test_mapped_upstream_object_does_not_stop_partial_op_kwarg_rendering(
     assert ti.task.op_kwargs == {"a": "{{ ds }}", "b": "2024-12-01"}
 
 
+class _RenamingOperator(BaseOperator):
+    """An operator that stores an argument under another name."""
+
+    template_fields = ("source",)
+
+    def __init__(self, *, src: str, **kwargs):
+        super().__init__(**kwargs)
+        self.source = src
+
+    def execute(self, context):
+        pass
+
+
+@pytest.mark.parametrize(
+    "expand",
+    [
+        pytest.param(
+            lambda partial, upstream: partial.expand(src=upstream.output.map(lambda _: "{{ ds }}")),
+            id="upstream",
+        ),
+        pytest.param(lambda partial, upstream: partial.expand(src=[literal("{{ ds }}")]), id="literal"),
+    ],
+)
+def test_mapped_resolved_value_under_another_name_is_not_rendered(
+    expand, create_runtime_ti, mock_supervisor_comms
+):
+    with DAG("test_dag"):
+        upstream = BaseOperator(task_id="op1")
+        mapped = expand(_RenamingOperator.partial(task_id="a"), upstream)
+    _mock_upstream_output(mock_supervisor_comms)
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.source == "{{ ds }}"
+
+
 def test_expand_kwargs_literal_row_renders_upstream_output(create_runtime_ti, mock_supervisor_comms):
     with DAG("test_dag"):
         task1 = BaseOperator(task_id="op1")

@@ -1673,7 +1673,7 @@ class IndexedTaskUnmapper:
     def unmap(self, index: int, mapped_kwargs: Mapping[str, Any]) -> IndexedTaskInstance:
         """Build the indexed task of ``index`` from its ``mapped_kwargs``, rendered and fingerprinted."""
         context = self._context
-        mapped_kwargs, resolved_keys = self._expand_input.unwrap_item_kwargs(mapped_kwargs)
+        mapped_kwargs, resolved_kwargs = self._expand_input.unwrap_item_kwargs(mapped_kwargs)
         unmapped_task = self._mapped_operator.unmap(self._with_own_params(mapped_kwargs))
         self._partial_object_copies.copy_into(unmapped_task, mapped_kwargs)
         self.do_xcom_push = unmapped_task.do_xcom_push
@@ -1702,7 +1702,7 @@ class IndexedTaskUnmapper:
         # The values an upstream returned are data, not templates, as for a mapped task instance.
         self._mapped_operator._render_unmapped_template_fields(
             unmapped_task,
-            resolved_keys=resolved_keys,
+            resolved_kwargs=resolved_kwargs,
             context=indexed_ti.context_for(context),
             jinja_env=self._jinja_env,
         )

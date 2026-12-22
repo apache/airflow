@@ -849,14 +849,14 @@ class DecoratedMappedOperator(MappedOperator):
     def __hash__(self):
         return id(self)
 
-    def _expand_mapped_kwargs(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[str]]:
+    def _expand_mapped_kwargs(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
         # We only use op_kwargs_expand_input so this must always be empty.
         if self.expand_input is not EXPAND_INPUT_EMPTY:
             raise AssertionError(f"unexpected expand_input: {self.expand_input}")
-        # The resolved keys come from op_kwargs_expand_input, so they are keys
-        # of op_kwargs, not field names.
-        op_kwargs, resolved_keys = super()._expand_mapped_kwargs(context)
-        return {"op_kwargs": op_kwargs}, resolved_keys
+        # The resolved items come from op_kwargs_expand_input, so they are
+        # items of op_kwargs, not fields.
+        op_kwargs, resolved_kwargs = super()._expand_mapped_kwargs(context)
+        return {"op_kwargs": op_kwargs}, resolved_kwargs
 
     def _get_unmap_kwargs(self, mapped_kwargs: Mapping[str, Any], *, strict: bool) -> dict[str, Any]:
         partial_op_kwargs = self.partial_kwargs["op_kwargs"]
@@ -876,20 +876,20 @@ class DecoratedMappedOperator(MappedOperator):
         self,
         unmapped_task: BaseOperator,
         *,
-        resolved_keys: Collection[str],
+        resolved_kwargs: Mapping[str, Any],
         context: Context,
         jinja_env: jinja2.Environment,
     ) -> None:
-        # Partial and mapped values share op_kwargs, and the resolved keys are
-        # its keys, so op_kwargs renders here key by key.
+        # Partial and mapped values share op_kwargs, and the resolved items are
+        # its items, so op_kwargs renders here key by key.
         task = cast("DecoratedOperator", unmapped_task)
         task.op_kwargs = {
-            k: v if k in resolved_keys else task.render_template(v, context, jinja_env)
+            k: v if k in resolved_kwargs else task.render_template(v, context, jinja_env)
             for k, v in task.op_kwargs.items()
         }
         super()._render_unmapped_template_fields(
             unmapped_task,
-            resolved_keys={"op_kwargs"},
+            resolved_kwargs={"op_kwargs": task.op_kwargs},
             context=context,
             jinja_env=jinja_env,
         )

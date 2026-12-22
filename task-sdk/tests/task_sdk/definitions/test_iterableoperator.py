@@ -4207,6 +4207,27 @@ class TestIndexedTaskUnmapper:
                 task = run_of(iterable_op, context).unmapper.unmap(0, _items(expand_input)[0])
         assert task.task.arg1 == "{{ 7*7 }}"  # Resolved when the field renders, as when passed directly.
 
+    class _RenamingOperator(BaseOperator):
+        template_fields = ("source",)
+
+        def __init__(self, src=None, **kwargs):
+            super().__init__(**kwargs)
+            self.source = src
+
+    @pytest.mark.parametrize(
+        "expand_input",
+        [
+            pytest.param(DictOfListsExpandInput({"src": make_xcom_arg(["{{ 7*7 }}"])}), id="upstream"),
+            pytest.param(DictOfListsExpandInput({"src": [literal("{{ 7*7 }}")]}), id="literal"),
+        ],
+    )
+    def test_a_resolved_value_stored_under_another_name_is_not_rendered(self, expand_input):
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(dag, expand_input, operator_class=self._RenamingOperator)
+            with mock_context(task=iterable_op) as context:
+                task = run_of(iterable_op, context).unmapper.unmap(0, _items(expand_input)[0])
+        assert task.task.source == "{{ 7*7 }}"
+
     def test_a_partial_value_holding_the_object_an_upstream_returned_is_rendered(self):
         template = "{{ 7*7 }}"
         with DAG("test_dag") as dag:
