@@ -65,40 +65,39 @@ airflow_version = "3.4.0"
 
 _STAGING = "_adrq_migration_staging"
 
-# ``floor_date`` comes from a grouped join, not a correlated ``MAX(dag_run.run_after)``
-# subquery: Postgres inlined that subquery into the join with ``asset_event`` and ran it
-# once per candidate event, each run walking ``idx_dag_run_run_after`` backwards past
-# every newer run of other Dags. For Dags without a recent asset-triggered run that
-# took hours on a large ``dag_run``.
+# Postgres can repeat a correlated MAX(run_after) scan for every candidate asset event.
+# Aggregate matching runs per Dag before the LEFT JOIN. With MAX over a LEFT JOIN,
+# MySQL can reject a missing run as a zero datetime during CREATE TABLE AS SELECT.
 _STAGE_SQL = f"""
 CREATE TABLE {_STAGING} AS
+WITH trigger_dates AS (
+    SELECT target_dag_id, MAX(created_at) AS triggered_date
+    FROM asset_dag_run_queue
+    GROUP BY target_dag_id
+),
+run_floors AS (
+    SELECT td.target_dag_id, MAX(dr.run_after) AS floor_date
+    FROM trigger_dates td
+    JOIN dag_run dr
+        ON dr.dag_id = td.target_dag_id
+       AND dr.run_type = 'asset_triggered'
+       AND dr.run_after < td.triggered_date
+    GROUP BY td.target_dag_id
+)
 SELECT DISTINCT
     adrq.target_dag_id AS target_dag_id,
     adrq.asset_id      AS asset_id,
     ae.id              AS asset_event_id
 FROM asset_dag_run_queue adrq
-JOIN (
-    SELECT t.target_dag_id,
-           t.triggered_date,
-           MAX(dr.run_after) AS floor_date
-    FROM (
-        SELECT target_dag_id, MAX(created_at) AS triggered_date
-        FROM asset_dag_run_queue
-        GROUP BY target_dag_id
-    ) t
-    LEFT JOIN dag_run dr
-        ON dr.dag_id = t.target_dag_id
-       AND dr.run_type = 'asset_triggered'
-       AND dr.run_after < t.triggered_date
-    GROUP BY t.target_dag_id, t.triggered_date
-) td ON td.target_dag_id = adrq.target_dag_id
+JOIN trigger_dates td ON td.target_dag_id = adrq.target_dag_id
+LEFT JOIN run_floors rf ON rf.target_dag_id = td.target_dag_id
 LEFT JOIN dag_schedule_asset_reference dsar
     ON dsar.dag_id = adrq.target_dag_id
    AND dsar.asset_id = adrq.asset_id
 JOIN asset_event ae
     ON ae.asset_id = adrq.asset_id
    AND ae.timestamp <= td.triggered_date
-   AND ae.timestamp > COALESCE(td.floor_date, dsar.created_at, :floor_min)
+   AND ae.timestamp > COALESCE(rf.floor_date, dsar.created_at, :floor_min)
 """
 
 
