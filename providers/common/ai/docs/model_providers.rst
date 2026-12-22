@@ -98,8 +98,9 @@ reaches (connections and toolsets alike), see :doc:`supported_services`.
      - ``pydanticai``: a fixed token such as a PAT in **Password** and the account in Extra
        (``account``), or ``SNOWFLAKE_ACCOUNT`` and ``SNOWFLAKE_TOKEN`` in the worker
        environment with **Password** empty. The token is sent unchanged for the life of the hook,
-       so a token that expires needs ``pydanticai_snowflake``, which sources OAuth, PAT or
-       key-pair credentials from an existing Snowflake connection.
+       so use ``pydanticai_snowflake`` for a token that must be refreshed (OAuth, key-pair
+       JWT). That type sources OAuth, PAT or key-pair credentials from an existing Snowflake
+       connection.
    * - xAI
      - ``xai:``
      - ``pydantic-ai-slim[xai]``
@@ -110,7 +111,8 @@ reaches (connections and toolsets alike), see :doc:`supported_services`.
      - ``litellm:``
      - ``[openai]``
      - ``pydanticai`` (:doc:`connections/pydantic_ai`)
-     - API key in **Password**, proxy URL in **Host**
+     - API key in **Password**, proxy URL in **Host** (required: without it the request, API
+       key included, goes to the OpenAI default endpoint)
    * - Databricks Model Serving
      - ``openai-chat:``
      - ``[openai]`` for ``pydanticai``, or
