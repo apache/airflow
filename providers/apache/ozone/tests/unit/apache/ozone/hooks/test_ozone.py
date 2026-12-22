@@ -109,7 +109,7 @@ class TestOzoneCliHookConnectionSnapshot:
         conn.extra_dejson = {"ozone_conf_dir": "/opt/airflow/ozone-conf"}
         hook = OzoneCliHook(ozone_conn_id="ozone_default")
         with patch.object(hook, "get_connection", return_value=conn):
-            env = hook._prepared_cli_env()
+            env = hook._build_cli_env()
         assert env["OZONE_CONF_DIR"] == "/opt/airflow/ozone-conf"
         assert env["HADOOP_CONF_DIR"] == "/opt/airflow/ozone-conf"
         assert "OZONE_OM_ADDRESS" not in env
@@ -126,7 +126,7 @@ class TestOzoneCliHookConnectionSnapshot:
         }
         hook = OzoneCliHook(ozone_conn_id="ozone_default")
         with patch.object(hook, "get_connection", return_value=conn):
-            env = hook._prepared_cli_env()
+            env = hook._build_cli_env()
         assert env["KRB5CCNAME"] == KerberosConfig.get_ticket_cache_name("ozone_default", "ozone")
 
     def test_prepared_cli_env_omits_unread_security_variables(self, monkeypatch):
@@ -157,7 +157,7 @@ class TestOzoneCliHookConnectionSnapshot:
             monkeypatch.delenv(name, raising=False)
         hook = OzoneCliHook(ozone_conn_id="ozone_default")
         with patch.object(hook, "get_connection", return_value=conn):
-            env = hook._prepared_cli_env()
+            env = hook._build_cli_env()
         for name in unread_names:
             assert name not in env
 
@@ -170,7 +170,7 @@ class TestOzoneCliHookConnectionSnapshot:
         monkeypatch.setenv("OZONE_CONF_DIR", "/env/ozone-conf")
 
         with patch.object(hook, "get_connection", return_value=conn), caplog.at_level("INFO"):
-            env = hook._prepared_cli_env()
+            env = hook._build_cli_env()
 
         assert env["OZONE_CONF_DIR"] == "/env/ozone-conf"
         assert env["HADOOP_CONF_DIR"] == "/env/ozone-conf"
@@ -189,7 +189,7 @@ class TestOzoneCliHookConnectionSnapshot:
             patch.object(hook, "get_connection", return_value=conn),
             pytest.raises(AirflowException, match="Kerberos is enabled but ozone_conf_dir is not configured"),
         ):
-            hook._prepared_cli_env()
+            hook._build_cli_env()
 
     @pytest.mark.parametrize(
         ("extra", "expected_mode"),

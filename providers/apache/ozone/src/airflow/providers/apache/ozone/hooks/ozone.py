@@ -119,7 +119,7 @@ class OzoneCliHook(BaseHook):
             )
         return None
 
-    def _prepared_cli_env(self) -> dict[str, str]:
+    def _build_cli_env(self) -> dict[str, str]:
         """Build subprocess environment for Ozone CLI calls."""
         env = CliRunner.merge_env(None)
 
@@ -192,7 +192,7 @@ class OzoneCliHook(BaseHook):
 
         return cmd
 
-    def runtime_mode_label(self) -> str:
+    def get_runtime_mode_label(self) -> str:
         """Return connection runtime mode label for operator/hook logs."""
         return "kerberos" if self.connection_snapshot.kerberos_enabled else "plain"
 
@@ -256,7 +256,7 @@ class OzoneCliHook(BaseHook):
         self.log.info(
             "Executing Ozone CLI command (connection: %s, mode: %s)",
             self.ozone_conn_id,
-            self.runtime_mode_label(),
+            self.get_runtime_mode_label(),
         )
         self._kerberos_ticket_ready = KerberosConfig.ensure_ticket(
             snapshot=self.connection_snapshot,
@@ -267,7 +267,7 @@ class OzoneCliHook(BaseHook):
         effective_retry_attempts = self.retry_attempts if retry_attempts is None else retry_attempts
         result = OzoneCliRunner.run_ozone(
             prepared_cmd,
-            env_overrides=self._prepared_cli_env(),
+            env_overrides=self._build_cli_env(),
             timeout=timeout,
             input_text=input_text,
             check=check,
@@ -288,7 +288,7 @@ class OzoneFsHook(OzoneCliHook):
     hook_name = "Ozone FS"
 
     @staticmethod
-    def _validate_if_exists(
+    def _resolve_if_exists_policy(
         value: ExistingTargetPolicy | str,
         *,
         allow_overwrite: bool = True,
@@ -318,7 +318,7 @@ class OzoneFsHook(OzoneCliHook):
         if_exists: ExistingTargetPolicy | str = ExistingTargetPolicy.ERROR,
     ) -> None:
         """Create an empty key in Ozone FS."""
-        policy = self._validate_if_exists(if_exists)
+        policy = self._resolve_if_exists_policy(if_exists)
         if self.exists(path, timeout=timeout):
             if policy == ExistingTargetPolicy.IGNORE:
                 self.log.info("Ozone key %s already exists, treating as success.", path)
@@ -327,7 +327,7 @@ class OzoneFsHook(OzoneCliHook):
                 self.delete_key(path, timeout=timeout)
             else:
                 raise OzoneProviderError(f"Ozone key already exists: {path}")
-        self.run_cli(self._fs_cmd("-touchz", path), timeout=timeout)
+        self.run_cli(self._build_fs_cmd("-touchz", path), timeout=timeout)
 
     def list_keys(self, path: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> list[str]:
         """List keys for a plain path or wildcard pattern."""
@@ -382,7 +382,7 @@ class OzoneFsHook(OzoneCliHook):
 
     def read_text(self, path: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> str:
         """Read a small text key from Ozone FS."""
-        return self.run_cli(self._fs_cmd("-cat", path), timeout=timeout)
+        return self.run_cli(self._build_fs_cmd("-cat", path), timeout=timeout)
 
     def set_key_property(
         self,
@@ -402,7 +402,7 @@ class OzoneFsHook(OzoneCliHook):
             return
 
         self.run_cli(
-            self._fs_cmd("-setrep", str(replication_factor), path),
+            self._build_fs_cmd("-setrep", str(replication_factor), path),
             timeout=timeout,
         )
 
@@ -427,7 +427,7 @@ class OzoneFsHook(OzoneCliHook):
         if_exists: ExistingTargetPolicy | str = ExistingTargetPolicy.IGNORE,
     ) -> None:
         """Create a directory tree in Ozone FS."""
-        policy = self._validate_if_exists(if_exists, allow_overwrite=False)
+        policy = self._resolve_if_exists_policy(if_exists, allow_overwrite=False)
         target_path = path.rstrip("/")
         if not target_path:
             return
@@ -437,7 +437,7 @@ class OzoneFsHook(OzoneCliHook):
                 return
             raise OzoneProviderError(f"Destination path already exists: {target_path}")
 
-        cmd = self._fs_cmd("-mkdir")
+        cmd = self._build_fs_cmd("-mkdir")
         if recursive:
             cmd.append("-p")
         cmd.append(target_path)
@@ -447,7 +447,7 @@ class OzoneFsHook(OzoneCliHook):
     def exists(self, path: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> bool:
         """Return True when a file or directory exists in Ozone FS."""
         result = self.run_cli(
-            self._fs_cmd("-test", "-e", path),
+            self._build_fs_cmd("-test", "-e", path),
             timeout=timeout,
             retry_attempts=0,
             check=False,
@@ -471,7 +471,7 @@ class OzoneFsHook(OzoneCliHook):
         error_text = output.preferred_output or "Unknown CLI error"
         raise OzoneCliError(
             f"Ozone FS existence check failed (return code: {result.returncode}): {redact(error_text)}",
-            command=self._fs_cmd("-test", "-e", path),
+            command=self._build_fs_cmd("-test", "-e", path),
             stderr=result.stderr,
             returncode=result.returncode,
             retryable=OzoneCliErrors.is_retryable_failure(result.returncode, error_text),
@@ -479,7 +479,7 @@ class OzoneFsHook(OzoneCliHook):
 
     def list_paths(self, path: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> list[str]:
         """List file system paths under the provided Ozone URI."""
-        output = self.run_cli(self._fs_cmd("-ls", "-C", path), timeout=timeout)
+        output = self.run_cli(self._build_fs_cmd("-ls", "-C", path), timeout=timeout)
         paths, skipped_lines = ProcessOutputAnalysis.extract_meaningful_output_lines(
             output,
             accept_line=lambda line: (
@@ -523,7 +523,7 @@ class OzoneFsHook(OzoneCliHook):
         if_exists: ExistingTargetPolicy | str = ExistingTargetPolicy.ERROR,
     ) -> None:
         """Upload a local file to an Ozone URI."""
-        policy = self._validate_if_exists(if_exists)
+        policy = self._resolve_if_exists_policy(if_exists)
         local_file = Path(local_path)
         if not FileHelper.is_readable_file(local_file):
             raise OzoneProviderError(f"Local file does not exist or is not readable: {local_path}")
@@ -558,7 +558,7 @@ class OzoneFsHook(OzoneCliHook):
         if not FileHelper.is_writable_target(local_file):
             raise OzoneProviderError(f"Local target path is not writable: {local_path}")
 
-        cmd = self._fs_cmd("-get")
+        cmd = self._build_fs_cmd("-get")
         if overwrite:
             cmd.append("-f")
         cmd.extend([remote_path, str(local_file)])
@@ -603,7 +603,7 @@ class OzoneFsHook(OzoneCliHook):
     # ==============================
     # Shared FS helpers
     # ==============================
-    def _fs_cmd(self, action: str, *args: str) -> list[str]:
+    def _build_fs_cmd(self, action: str, *args: str) -> list[str]:
         """Build an ozone fs command."""
         return ["ozone", "fs", action, *args]
 
@@ -643,7 +643,7 @@ class OzoneFsHook(OzoneCliHook):
         fallback_action: str,
     ) -> None:
         """Shared delete implementation for key and path deletion."""
-        rm_cmd = self._fs_cmd("-rm")
+        rm_cmd = self._build_fs_cmd("-rm")
         if recursive:
             rm_cmd.append("-r")
 
@@ -671,14 +671,14 @@ class OzoneFsHook(OzoneCliHook):
         if_exists: ExistingTargetPolicy | str = ExistingTargetPolicy.ERROR,
     ) -> None:
         """Shared move and copy implementation with wildcard handling."""
-        policy = self._validate_if_exists(if_exists, allow_overwrite=False)
+        policy = self._resolve_if_exists_policy(if_exists, allow_overwrite=False)
         if URIHelper.contains_wildcards(source_path):
             matched = self.list_wildcard_matches(
                 source_path, timeout=timeout, fallback_action=fallback_action
             )
             if matched is None:
                 self.make_path(dest_path, timeout=timeout)
-                self.run_cli(self._fs_cmd(action, source_path, dest_path), timeout=timeout)
+                self.run_cli(self._build_fs_cmd(action, source_path, dest_path), timeout=timeout)
                 return
 
             if not matched:
@@ -694,7 +694,7 @@ class OzoneFsHook(OzoneCliHook):
                         self.log.info("Destination path %s already exists, skipping.", dest_file_path)
                         continue
                     raise OzoneProviderError(f"Destination path already exists: {dest_file_path}")
-                self.run_cli(self._fs_cmd(action, matched_path, dest_file_path), timeout=timeout)
+                self.run_cli(self._build_fs_cmd(action, matched_path, dest_file_path), timeout=timeout)
             return
 
         parent_path, _ = URIHelper.split_ozone_path(dest_path)
@@ -707,7 +707,7 @@ class OzoneFsHook(OzoneCliHook):
             raise OzoneProviderError(f"Destination path already exists: {dest_path}")
         if not self.exists(source_path, timeout=timeout):
             raise OzoneProviderError(f"Source path does not exist: {source_path}")
-        self.run_cli(self._fs_cmd(action, source_path, dest_path), timeout=timeout)
+        self.run_cli(self._build_fs_cmd(action, source_path, dest_path), timeout=timeout)
 
 
 class OzoneResource(str, Enum):
@@ -739,7 +739,7 @@ class OzoneAdminHook(OzoneCliHook):
         """Create a volume with optional quotas and owner."""
         self._create_resource(
             resource=OzoneResource.VOLUME,
-            resource_path=self._resource_path(volume_name),
+            resource_path=self._build_resource_path(volume_name),
             space_quota=space_quota,
             namespace_quota=namespace_quota,
             owner=owner,
@@ -774,7 +774,7 @@ class OzoneAdminHook(OzoneCliHook):
         """Delete a volume, optionally recursively."""
         self._delete_resource(
             resource=OzoneResource.VOLUME,
-            resource_path=self._resource_path(volume_name),
+            resource_path=self._build_resource_path(volume_name),
             recursive=recursive,
             force=force,
             timeout=timeout,
@@ -789,7 +789,7 @@ class OzoneAdminHook(OzoneCliHook):
     ) -> JsonDict:
         """Change the owner of an existing volume."""
         parsed = self.run_cli(
-            ["ozone", "sh", "volume", "update", self._resource_path(volume_name), "--user", owner],
+            ["ozone", "sh", "volume", "update", self._build_resource_path(volume_name), "--user", owner],
             timeout=timeout,
             return_json_result=True,
         )
@@ -832,7 +832,7 @@ class OzoneAdminHook(OzoneCliHook):
 
         self._create_resource(
             resource=OzoneResource.BUCKET,
-            resource_path=self._resource_path(volume_name, bucket_name),
+            resource_path=self._build_resource_path(volume_name, bucket_name),
             space_quota=space_quota,
             namespace_quota=namespace_quota,
             extra_args=extra_args,
@@ -844,7 +844,7 @@ class OzoneAdminHook(OzoneCliHook):
         """List buckets under the given volume."""
         return self._list_resources(
             resource=OzoneResource.BUCKET,
-            parent_path=self._resource_path(volume_name),
+            parent_path=self._build_resource_path(volume_name),
             timeout=timeout,
         )
 
@@ -880,7 +880,7 @@ class OzoneAdminHook(OzoneCliHook):
         """Delete a bucket, optionally recursively."""
         self._delete_resource(
             resource=OzoneResource.BUCKET,
-            resource_path=self._resource_path(volume_name, bucket_name),
+            resource_path=self._build_resource_path(volume_name, bucket_name),
             recursive=recursive,
             force=force,
             timeout=timeout,
@@ -901,7 +901,7 @@ class OzoneAdminHook(OzoneCliHook):
                 "sh",
                 "bucket",
                 "update",
-                self._resource_path(volume_name, bucket_name),
+                self._build_resource_path(volume_name, bucket_name),
                 "--user",
                 owner,
             ],
@@ -932,7 +932,7 @@ class OzoneAdminHook(OzoneCliHook):
             raise ValueError("At least one quota must be provided.")
 
         self.run_cli(
-            self._quota_cmd(
+            self._build_quota_cmd(
                 "setquota",
                 volume=volume,
                 bucket=bucket,
@@ -956,7 +956,7 @@ class OzoneAdminHook(OzoneCliHook):
             raise ValueError("At least one quota flag must be set to True.")
 
         resource, target = self._resolve_admin_target(volume=volume, bucket=bucket)
-        cmd = self._admin_cmd(resource, "clrquota")
+        cmd = self._build_admin_cmd(resource, "clrquota")
         if clear_space_quota:
             cmd.append("--space-quota")
         if clear_namespace_quota:
@@ -983,11 +983,11 @@ class OzoneAdminHook(OzoneCliHook):
     # ==============================
     # Shared admin helpers
     # ==============================
-    def _admin_cmd(self, resource: OzoneResource, action: str, *args: str) -> list[str]:
+    def _build_admin_cmd(self, resource: OzoneResource, action: str, *args: str) -> list[str]:
         """Build an ozone sh command for a resource."""
         return ["ozone", "sh", resource.value, action, *args]
 
-    def _resource_path(self, volume: str, bucket: str | None = None) -> str:
+    def _build_resource_path(self, volume: str, bucket: str | None = None) -> str:
         """Build a native Ozone resource path."""
         if bucket:
             return f"/{volume}/{bucket}"
@@ -1001,10 +1001,10 @@ class OzoneAdminHook(OzoneCliHook):
     ) -> tuple[OzoneResource, str]:
         """Resolve resource type and path for volume-or-bucket methods."""
         if bucket:
-            return OzoneResource.BUCKET, self._resource_path(volume, bucket)
-        return OzoneResource.VOLUME, self._resource_path(volume)
+            return OzoneResource.BUCKET, self._build_resource_path(volume, bucket)
+        return OzoneResource.VOLUME, self._build_resource_path(volume)
 
-    def _normalize_quota_inputs(
+    def _build_quota_args(
         self,
         *,
         space_quota: str | None = None,
@@ -1031,12 +1031,12 @@ class OzoneAdminHook(OzoneCliHook):
         if_exists: ExistingTargetPolicy | str = ExistingTargetPolicy.IGNORE,
     ) -> None:
         """Create a volume or bucket and treat already-exists errors as success."""
-        policy = OzoneFsHook._validate_if_exists(if_exists, allow_overwrite=False)
+        policy = OzoneFsHook._resolve_if_exists_policy(if_exists, allow_overwrite=False)
         spec = ADMIN_RESOURCE_SPECS[resource.value]
-        cmd = self._admin_cmd(
+        cmd = self._build_admin_cmd(
             resource,
             "create",
-            *self._normalize_quota_inputs(
+            *self._build_quota_args(
                 space_quota=space_quota,
                 namespace_quota=namespace_quota,
             ),
@@ -1083,7 +1083,7 @@ class OzoneAdminHook(OzoneCliHook):
     ) -> None:
         """Delete a volume or bucket with idempotent not-found handling."""
         spec = ADMIN_RESOURCE_SPECS[resource.value]
-        cmd = self._admin_cmd(resource, "delete")
+        cmd = self._build_admin_cmd(resource, "delete")
         if recursive:
             cmd.append("-r")
         cmd.append(resource_path)
@@ -1125,7 +1125,7 @@ class OzoneAdminHook(OzoneCliHook):
         """Return JSON info for a volume or bucket."""
         resource, target = self._resolve_admin_target(volume=volume, bucket=bucket)
         parsed = self.run_cli(
-            self._admin_cmd(resource, "info", target),
+            self._build_admin_cmd(resource, "info", target),
             timeout=timeout,
             return_json_result=True,
         )
@@ -1147,7 +1147,7 @@ class OzoneAdminHook(OzoneCliHook):
         spec = ADMIN_RESOURCE_SPECS[resource.value]
 
         result = self.run_cli(
-            self._admin_cmd(resource, "info", target),
+            self._build_admin_cmd(resource, "info", target),
             timeout=timeout,
             retry_attempts=0,
             check=False,
@@ -1179,7 +1179,7 @@ class OzoneAdminHook(OzoneCliHook):
     ) -> list[JsonDict]:
         """Return parsed list output for volume or bucket commands."""
         parsed = self.run_cli(
-            self._admin_cmd(resource, "list", parent_path),
+            self._build_admin_cmd(resource, "list", parent_path),
             timeout=timeout,
             return_json_result=True,
         )
@@ -1189,7 +1189,7 @@ class OzoneAdminHook(OzoneCliHook):
             )
         return cast("list[JsonDict]", parsed)
 
-    def _quota_cmd(
+    def _build_quota_cmd(
         self,
         action: str,
         *,
@@ -1200,10 +1200,10 @@ class OzoneAdminHook(OzoneCliHook):
     ) -> list[str]:
         """Build a quota-related command for a volume or bucket."""
         resource, target = self._resolve_admin_target(volume=volume, bucket=bucket)
-        return self._admin_cmd(
+        return self._build_admin_cmd(
             resource,
             action,
-            *self._normalize_quota_inputs(
+            *self._build_quota_args(
                 space_quota=space_quota,
                 namespace_quota=namespace_quota,
             ),
@@ -1235,7 +1235,7 @@ class OzoneAdminExtraHook(OzoneAdminHook):
                 "sh",
                 "bucket",
                 "set-replication-config",
-                self._resource_path(volume_name, bucket_name),
+                self._build_resource_path(volume_name, bucket_name),
                 "--type",
                 replication_type,
                 "--replication",
@@ -1260,8 +1260,8 @@ class OzoneAdminExtraHook(OzoneAdminHook):
                 "sh",
                 "bucket",
                 "link",
-                self._resource_path(source_volume, source_bucket),
-                self._resource_path(target_volume, target_bucket),
+                self._build_resource_path(source_volume, source_bucket),
+                self._build_resource_path(target_volume, target_bucket),
             ],
             timeout=timeout,
         )
@@ -1278,7 +1278,7 @@ class OzoneAdminExtraHook(OzoneAdminHook):
         timeout: int = SLOW_TIMEOUT_SECONDS,
     ) -> str:
         """Create a point-in-time snapshot for a bucket."""
-        cmd = self._snapshot_cmd("create", self._resource_path(volume_name, bucket_name))
+        cmd = self._build_snapshot_cmd("create", self._build_resource_path(volume_name, bucket_name))
         if snapshot_name:
             cmd.append(snapshot_name)
         return self.run_cli(cmd, timeout=timeout)
@@ -1292,7 +1292,7 @@ class OzoneAdminExtraHook(OzoneAdminHook):
     ) -> list[str]:
         """List snapshots for a bucket."""
         output = self.run_cli(
-            self._snapshot_cmd("list", self._resource_path(volume_name, bucket_name)),
+            self._build_snapshot_cmd("list", self._build_resource_path(volume_name, bucket_name)),
             timeout=timeout,
         )
         return output.splitlines() if output else []
@@ -1307,7 +1307,9 @@ class OzoneAdminExtraHook(OzoneAdminHook):
     ) -> str:
         """Return raw snapshot information for a named snapshot."""
         return self.run_cli(
-            self._snapshot_cmd("info", self._resource_path(volume_name, bucket_name), snapshot_name),
+            self._build_snapshot_cmd(
+                "info", self._build_resource_path(volume_name, bucket_name), snapshot_name
+            ),
             timeout=timeout,
         )
 
@@ -1323,14 +1325,14 @@ class OzoneAdminExtraHook(OzoneAdminHook):
         timeout: int = SLOW_TIMEOUT_SECONDS,
     ) -> str:
         """Return diff output between two snapshots or a snapshot and the live bucket."""
-        cmd = self._snapshot_cmd("diff")
+        cmd = self._build_snapshot_cmd("diff")
         if page_size is not None:
             cmd.extend(["-p", str(page_size)])
         if continuation_token:
             cmd.extend(["-t", continuation_token])
         cmd.extend(
             [
-                self._resource_path(volume_name, bucket_name),
+                self._build_resource_path(volume_name, bucket_name),
                 from_snapshot,
                 to_snapshot_or_bucket,
             ]
@@ -1347,7 +1349,7 @@ class OzoneAdminExtraHook(OzoneAdminHook):
         timeout: int = FAST_TIMEOUT_SECONDS,
     ) -> str:
         """List snapshot diff jobs for a bucket."""
-        cmd = self._snapshot_cmd("listDiff", self._resource_path(volume_name, bucket_name))
+        cmd = self._build_snapshot_cmd("listDiff", self._build_resource_path(volume_name, bucket_name))
         if job_status:
             cmd.extend(["--job-status", job_status])
         if all_status:
@@ -1356,7 +1358,7 @@ class OzoneAdminExtraHook(OzoneAdminHook):
 
     def cancel_snapshot_diff(self, job_id: str, *, timeout: int = FAST_TIMEOUT_SECONDS) -> str:
         """Cancel an in-progress snapshot diff job by its job ID."""
-        return self.run_cli(self._snapshot_cmd("cancelDiff", job_id), timeout=timeout)
+        return self.run_cli(self._build_snapshot_cmd("cancelDiff", job_id), timeout=timeout)
 
     def delete_snapshot(
         self,
@@ -1368,7 +1370,9 @@ class OzoneAdminExtraHook(OzoneAdminHook):
     ) -> str:
         """Delete a named snapshot from a bucket."""
         return self.run_cli(
-            self._snapshot_cmd("delete", self._resource_path(volume_name, bucket_name), snapshot_name),
+            self._build_snapshot_cmd(
+                "delete", self._build_resource_path(volume_name, bucket_name), snapshot_name
+            ),
             timeout=timeout,
         )
 
@@ -1392,6 +1396,6 @@ class OzoneAdminExtraHook(OzoneAdminHook):
     # ==============================
     # Shared extra helpers
     # ==============================
-    def _snapshot_cmd(self, action: str, *args: str) -> list[str]:
+    def _build_snapshot_cmd(self, action: str, *args: str) -> list[str]:
         """Build an ozone sh snapshot command."""
         return ["ozone", "sh", "snapshot", action, *args]

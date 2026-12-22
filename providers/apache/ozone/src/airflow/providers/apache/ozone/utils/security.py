@@ -103,7 +103,7 @@ class KerberosConfig:
         return merged
 
     @staticmethod
-    def _hdfs_principal_keytab_from_snapshot(
+    def _get_hdfs_principal_keytab(
         snapshot: OzoneConnSnapshot,
     ) -> None | tuple[str, str]:
         """Return HDFS principal and keytab from snapshot when configured."""
@@ -114,7 +114,7 @@ class KerberosConfig:
         return (str(principal_value), str(keytab_value))
 
     @staticmethod
-    def _hdfs_principal_password_from_snapshot(
+    def _get_hdfs_principal_password(
         snapshot: OzoneConnSnapshot,
     ) -> None | tuple[str, str]:
         """Return HDFS principal and password from snapshot when configured."""
@@ -303,14 +303,14 @@ class KerberosConfig:
             return False
 
         ticket_cache = cls.get_ticket_cache_name(conn_id, "hdfs")
-        pair = cls._hdfs_principal_keytab_from_snapshot(snapshot)
+        pair = cls._get_hdfs_principal_keytab(snapshot)
         if pair:
             principal, keytab = pair
             return cls.kinit_with_keytab(
                 principal, keytab, snapshot.krb5_conf, snapshot=snapshot, ticket_cache=ticket_cache
             )
 
-        password_pair = cls._hdfs_principal_password_from_snapshot(snapshot)
+        password_pair = cls._get_hdfs_principal_password(snapshot)
         if password_pair:
             principal, password = password_pair
             return cls.kinit_with_password(
