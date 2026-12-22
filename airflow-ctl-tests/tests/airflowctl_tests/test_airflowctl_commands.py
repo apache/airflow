@@ -171,6 +171,7 @@ TEST_COMMANDS = [
 MIN_AIRFLOW_VERSIONS = {
     "assets state-store": Version("3.3.0"),
     "taskinstances state-store": Version("3.3.0"),
+    "providers get": Version("3.5.0"),
 }
 
 NO_AUTH_TEST_COMMANDS = [

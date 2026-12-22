@@ -64,14 +64,14 @@ airflowHome: /opt/airflow
 defaultAirflowRepository: apache/airflow
 
 # Default Airflow tag to deploy
-defaultAirflowTag: "3.4.0"
+defaultAirflowTag: "3.4.1"
 
 # Default Airflow digest. If specified, it takes precedence over tag
 defaultAirflowDigest: ~
 
 # Airflow version (Used to make some decisions based on Airflow Version being deployed)
 # Version 3.1.0 and above is supported.
-airflowVersion: "3.4.0"
+airflowVersion: "3.4.1"
 
 images:
   airflow:
@@ -1191,6 +1191,14 @@ workers:
 
 # Airflow scheduler settings
 scheduler:
+  # Set the component-level image for the scheduler container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
+  # repository/tag/digest is set.
+  image:
+    repository: ~
+    tag: ~
+    digest: ~
+    pullPolicy: ~
   enabled: true
   #  hostAliases for the scheduler pod
   hostAliases: []
@@ -1625,6 +1633,14 @@ migrateDatabaseJob:
   env: []
 
 apiServer:
+  # Set the component-level image for the API server container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
+  # repository/tag/digest is set.
+  image:
+    repository: ~
+    tag: ~
+    digest: ~
+    pullPolicy: ~
   enabled: true
 
   # Kubernetes Gateway API (HTTPRoute) configuration for the API server.
@@ -1695,7 +1711,9 @@ apiServer:
   # Example: To configure FORWARDED_ALLOW_IPS when running behind a reverse proxy:
   # env:
   #   - name: FORWARDED_ALLOW_IPS
-  #     value: "*"  # Use "*" for trusted environments, or specify proxy IP ranges for production
+  #     # The range of your ingress controller pods, as narrow as you can.
+  #     # Do not use "*": clients could then choose their own address.
+  #     value: "10.244.0.0/16"
 
   # Allow Horizontal Pod Autoscaler (HPA) configuration for api-server. (optional)
   # HPA automatically scales the number of api-server pods based on observed metrics.
@@ -1882,6 +1900,14 @@ apiServer:
 
 # Airflow Triggerer Config
 triggerer:
+  # Set the component-level image for the triggerer container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
+  # repository/tag/digest is set.
+  image:
+    repository: ~
+    tag: ~
+    digest: ~
+    pullPolicy: ~
   enabled: true
 
   # Number of Airflow triggerers in the Deployment
@@ -2135,6 +2161,14 @@ triggerer:
 
 # Airflow Dag Processor Config
 dagProcessor:
+  # Set the component-level image for the dag processor container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
+  # repository/tag/digest is set.
+  image:
+    repository: ~
+    tag: ~
+    digest: ~
+    pullPolicy: ~
   enabled: true
 
   # Dag Bundle Configuration

@@ -24,6 +24,7 @@ from unittest import mock
 import pytest
 
 from airflow.models import Connection
+from airflow.providers.discord.get_provider_info import get_provider_info
 from airflow.providers.discord.hooks.discord_webhook import (
     DiscordCommonHandler,
     DiscordWebhookAsyncHook,
@@ -31,6 +32,15 @@ from airflow.providers.discord.hooks.discord_webhook import (
 )
 
 from tests_common.test_utils.aiohttp import MockAiohttpClientResponse
+
+
+async def _fake_post(*args, **kwargs):
+    """Stand-in for ``aiohttp.ClientSession.post`` that returns an awaitable successful response."""
+    return MockAiohttpClientResponse(
+        status=200,
+        method="POST",
+        url="https://discordapp.com/api/webhooks/00000/some-discord-token_000",
+    )
 
 
 class TestDiscordCommonHandler:
@@ -74,6 +84,18 @@ class TestDiscordCommonHandler:
         handler = DiscordCommonHandler()
         webhook_endpoint = handler.get_webhook_endpoint(conn, None)
         assert webhook_endpoint == expected_webhook_endpoint
+
+    @pytest.mark.parametrize("extra", ["{}", '{"webhook_endpoint": null}'], ids=["missing", "null"])
+    def test_get_webhook_endpoint_conn_id_without_endpoint(self, extra):
+        conn = Connection(
+            conn_id="default-discord-webhook",
+            conn_type="discord",
+            host="https://discordapp.com/api/",
+            extra=extra,
+        )
+        handler = DiscordCommonHandler()
+        with pytest.raises(ValueError, match="Expected Discord webhook endpoint in the form of"):
+            handler.get_webhook_endpoint(conn, None)
 
     def test_build_discord_payload(self):
         handler = DiscordCommonHandler()
@@ -220,7 +242,7 @@ class TestDiscordWebhookAsyncHook:
         """Mock the async connection retrieval."""
         with mock.patch(
             "airflow.providers.discord.hooks.discord_webhook.get_async_connection",
-            new_callable=mock.AsyncMock,
+            autospec=True,
         ) as mock_conn:
             mock_conn.return_value = Connection(
                 conn_id="default-discord-webhook",
@@ -262,7 +284,9 @@ class TestDiscordWebhookAsyncHook:
             "avatar_url": "https://static-cdn.avatars.com/my-avatar-path",
         }
 
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_function:
+        with mock.patch(
+            "aiohttp.ClientSession.post", autospec=True, side_effect=_fake_post
+        ) as mocked_function:
             await hook.execute()
             assert mocked_function.call_args.kwargs.get("data") == json.dumps(expected_payload_dict)
 
@@ -276,10 +300,29 @@ class TestDiscordWebhookAsyncHook:
             avatar_url="https://static-cdn.avatars.com/my-avatar-path",
             tts=False,
         )
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_post:
-            mocked_post.return_value = MockAiohttpClientResponse(
-                status=200,
-                method="POST",
-                url="https://discordapp.com/api/webhooks/00000/some-discord-token_000",
-            )
+        with mock.patch("aiohttp.ClientSession.post", autospec=True, side_effect=_fake_post) as mocked_post:
             await hook.execute()
+        mocked_post.assert_called_once()
+
+
+def test_webhook_endpoint_conn_field_is_password():
+    (conn_type_info,) = (
+        info for info in get_provider_info()["connection-types"] if info["connection-type"] == "discord"
+    )
+    assert conn_type_info["conn-fields"]["webhook_endpoint"]["schema"]["format"] == "password"
+
+
+@pytest.mark.parametrize(
+    ("airflow_v_3_0_plus", "expected_field_class"),
+    [(True, "PasswordField"), (False, "StringField")],
+    ids=["airflow-3", "airflow-2"],
+)
+def test_webhook_endpoint_form_field(monkeypatch, airflow_v_3_0_plus, expected_field_class):
+    pytest.importorskip("flask_appbuilder")
+    monkeypatch.setattr(
+        "airflow.providers.discord.hooks.discord_webhook.AIRFLOW_V_3_0_PLUS", airflow_v_3_0_plus
+    )
+
+    widgets = DiscordWebhookHook.get_connection_form_widgets()
+
+    assert widgets["webhook_endpoint"].field_class.__name__ == expected_field_class

@@ -116,7 +116,7 @@ const eventsColumn = (
       skeletonWidth: 200,
     },
   },
-  ...(Boolean(dagId)
+  ...(dagId
     ? []
     : [
         {
@@ -128,7 +128,7 @@ const eventsColumn = (
           },
         },
       ]),
-  ...(Boolean(runId)
+  ...(runId
     ? []
     : [
         {
@@ -140,7 +140,7 @@ const eventsColumn = (
           },
         },
       ]),
-  ...(Boolean(taskId)
+  ...(taskId
     ? []
     : [
         {

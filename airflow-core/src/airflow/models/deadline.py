@@ -27,13 +27,14 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from uuid import UUID
 
 import uuid6
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, Uuid, and_, func, select, text
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, Uuid, and_, false, func, select, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from airflow._shared.observability.metrics import stats
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf
 from airflow.exceptions import RemovedInAirflow4Warning
+from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
 from airflow.models.base import Base
 from airflow.models.callback import (
     Callback,
@@ -43,7 +44,7 @@ from airflow.models.callback import (
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import provide_session
-from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name
+from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name, with_row_locks
 from airflow.utils.state import CallbackState
 
 if TYPE_CHECKING:
@@ -62,6 +63,7 @@ CALLBACK_METRICS_PREFIX = "deadline_alerts"
 EVALUATION_TIMING_FIELD = "evaluation_timing"
 DAGRUN_CREATED_TIMING = "DAGRUN_CREATED"
 DAGRUN_QUEUED_TIMING = "DAGRUN_QUEUED"
+DAGRUN_EXECUTION_STARTED_TIMING = "DAGRUN_EXECUTION_STARTED"
 
 
 class DeadlineDagRunProtocol(Protocol):
@@ -70,6 +72,7 @@ class DeadlineDagRunProtocol(Protocol):
     dag_id: str
     logical_date: datetime | None
     queued_at: datetime | None
+    start_date: datetime | None
 
 
 def _get_evaluation_kwargs(reference: Any, evaluator: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -267,68 +270,54 @@ class Deadline(Base):
 
         return deleted_count
 
+    @classmethod
+    def remove_pending_execution_started_deadlines(cls, dagrun_id: int, *, session: Session) -> None:
+        """Remove pending execution-start deadlines for a DagRun."""
+        from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
+
+        stmt = (
+            select(cls)
+            .join(DeadlineAlertModel, cls.deadline_alert_id == DeadlineAlertModel.id)
+            .where(
+                cls.dagrun_id == dagrun_id,
+                cls.missed == false(),
+                DeadlineAlertModel.reference[EVALUATION_TIMING_FIELD].as_string()
+                == DAGRUN_EXECUTION_STARTED_TIMING,
+            )
+        )
+        stmt = with_row_locks(
+            stmt,
+            session=session,
+            of=cls,
+            key_share=False,
+        )
+
+        for deadline in session.scalars(stmt).all():
+            session.delete(deadline)
+
     def handle_miss(self, session: Session):
         """Handle a missed deadline by queueing the callback."""
         from airflow.models.dag import DagModel  # Avoids circular import
 
-        def get_simple_context():
-            from airflow.api_fastapi.core_api.datamodels.dag_run import DAGRunResponse
-            from airflow.models import DagRun
+        # Store only the ids needed to load the Dag run; the context is built where the callback runs.
+        data = self.callback.data.copy()
+        data["dag_id"] = self.dagrun.dag_id
+        data[DEADLINE_CONTEXT_KEY] = {
+            "run_id": self.dagrun.run_id,
+            "deadline_id": str(self.id),
+            "deadline_time": self.deadline_time.isoformat(),
+        }
 
-            # TODO: Use the TaskAPI from within Triggerer to fetch full context instead of sending this context
-            #  from the scheduler
-
-            # Fetch the DagRun from the database again to avoid errors when self.dagrun's relationship fields
-            # are not in the current session.
-            dagrun = session.get(DagRun, self.dagrun_id)
-
-            return {
-                "dag_run": DAGRunResponse.model_validate(dagrun).model_dump(mode="json"),
-                "deadline": {"id": str(self.id), "deadline_time": self.deadline_time},
-            }
-
-        def callback_data_with_context():
-            data = self.callback.data.copy()
-            kwargs = dict(data.get("kwargs") or {})
-            kwargs["context"] = get_simple_context()
-            data["kwargs"] = kwargs
-            return data
-
-        callback_failed = False
         if isinstance(self.callback, TriggererCallback):
-            from airflow.api_fastapi.core_api.datamodels.common import find_reserved_keys
-
-            data = callback_data_with_context()
-            # The triggerer decodes the context with full serde, which rebuilds a value in either
-            # encoding as an object, and strict serialize raises on the current one. Fail the
-            # callback instead of queueing it: raising here would abort the scheduler loop, and the
-            # deadline would be picked up and raise again on every restart.
-            if found := find_reserved_keys(data["kwargs"]["context"], root="context"):
-                _, keys = found
-                logger.error(
-                    "Not queueing the callback of deadline %s for Dag %s, run %s: its context holds "
-                    "reserved serialization keys %s",
-                    self.id,
-                    self.dagrun.dag_id,
-                    self.dagrun.run_id,
-                    ", ".join(keys),
-                )
-                self.callback.state = CallbackState.FAILED
-                self.callback.output = (
-                    f"Not queued: the callback context holds reserved serialization keys {', '.join(keys)}"
-                )
-                callback_failed = True
-            else:
-                self.callback.data = data
-                self.callback.queue(session=session)
+            self.callback.data = data
+            self.callback.queue(session=session)
             session.add(self.callback)
             session.flush()
 
         elif isinstance(self.callback, ExecutorCallback):
-            data = callback_data_with_context()
-            data["deadline_id"] = str(self.id)
             data["dag_run_id"] = str(self.dagrun.id)
-            data["dag_id"] = self.dagrun.dag_id
+            # The worker's config may not match the scheduler's, so it gets the scheduler's value.
+            data[DEADLINE_CONTEXT_KEY]["multi_team"] = conf.getboolean("core", "multi_team")
             self.callback.data = data
 
             self.callback.state = CallbackState.PENDING
@@ -352,12 +341,6 @@ class Deadline(Base):
                 {"dag_id": self.dagrun.dag_id, "dagrun_id": self.dagrun.run_id, "team_name": team_name}
             ),
         )
-        if callback_failed:
-            stats.incr(
-                **self.callback.get_metric_info(
-                    CallbackState.FAILED, self.callback.output, team_name=team_name
-                )
-            )
 
 
 class ReferenceModels:
@@ -464,6 +447,14 @@ class ReferenceModels:
 
         def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
             return dagrun.queued_at
+
+    class DagRunExecutionStartedDeadline(BaseDeadlineReference):
+        """A deadline reference based on when the DagRun enters the running state."""
+
+        evaluation_timing: str = DAGRUN_EXECUTION_STARTED_TIMING
+
+        def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
+            return dagrun.start_date
 
     @dataclass
     class AverageRuntimeDeadline(BaseDeadlineReference):

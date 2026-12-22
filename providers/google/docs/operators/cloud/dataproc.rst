@@ -694,7 +694,7 @@ The executable example below still imports the compatibility name
 Cancel a Batch Operation
 ------------------------
 
-To cancel a operation you can use:
+To cancel an operation you can use:
 :class:`~airflow.providers.google.cloud.operators.dataproc.DataprocCancelOperationOperator`.
 
 The executable example below still imports the compatibility name

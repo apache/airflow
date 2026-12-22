@@ -16,14 +16,16 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import re
 from http.cookies import SimpleCookie
 from unittest.mock import ANY, Mock, patch
 
 import pytest
-from keycloak import KeycloakConnectionError, KeycloakGetError, KeycloakOpenID
+from keycloak import KeycloakConnectionError, KeycloakGetError, KeycloakOpenID, KeycloakPostError
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX
+from airflow.providers.keycloak.auth_manager.keycloak_auth_manager import KeycloakAuthManager
 from airflow.providers.keycloak.auth_manager.routes.login import _build_code_challenge
 
 from tests_common.test_utils.config import conf_vars
@@ -47,7 +49,10 @@ def test_build_code_challenge_matches_rfc_7636_example():
 
 class TestLoginRouter:
     @conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): "True"})
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_cli(self, mock_get_keycloak_client, client):
         mock_get_keycloak_client.return_value.auth_url.return_value = "https://keycloak/auth"
 
@@ -74,7 +79,10 @@ class TestLoginRouter:
         ],
     )
     @conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): "True"})
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_cli_keycloak_down(self, mock_get_keycloak_client, client, error):
         mock_get_keycloak_client.return_value.auth_url.side_effect = error
 
@@ -97,7 +105,10 @@ class TestLoginRouter:
             pytest.param("True", {"code_challenge": None}, 422, id="missing-challenge"),
         ],
     )
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_cli_rejected(self, mock_get_keycloak_client, client, enabled, overrides, expected_status):
         params = {k: v for k, v in {**CLI_LOGIN_PARAMS, **overrides}.items() if v is not None}
         with conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): enabled}):
@@ -108,16 +119,40 @@ class TestLoginRouter:
         assert response.status_code == expected_status
         mock_get_keycloak_client.assert_not_called()
 
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login(self, mock_get_keycloak_client, client):
         redirect_url = "redirect_url"
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.auth_url.return_value = redirect_url
         mock_get_keycloak_client.return_value = mock_keycloak_client
         response = client.get(AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login", follow_redirects=False)
         assert response.status_code == 307
         assert "location" in response.headers
         assert response.headers["location"] == redirect_url
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(KeycloakConnectionError("Can't connect"), id="unreachable"),
+            pytest.param(KeycloakGetError("Unavailable", response_code=503), id="server-error"),
+        ],
+    )
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_login_keycloak_down(self, mock_get_keycloak_client, client, error):
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
+        mock_keycloak_client.auth_url.side_effect = error
+        mock_get_keycloak_client.return_value = mock_keycloak_client
+
+        response = client.get(AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login", follow_redirects=False)
+
+        assert response.status_code == 503
+        assert response.text == "Keycloak is unavailable"
 
     @patch(
         "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
@@ -156,13 +191,131 @@ class TestLoginRouter:
         assert response.status_code == 403
         mock_get_keycloak_client.assert_not_called()
 
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @pytest.mark.parametrize(
+        ("error", "expected_status", "expected_text"),
+        [
+            pytest.param("invalid_request", 403, "Keycloak refused the login", id="refused"),
+            pytest.param("access_denied", 403, "Keycloak refused the login", id="denied"),
+            pytest.param("server_error", 503, "Keycloak is unavailable", id="server-error"),
+            pytest.param("temporarily_unavailable", 503, "Keycloak is unavailable", id="unavailable"),
+        ],
+    )
+    @patch("airflow.providers.keycloak.auth_manager.routes.login.log", spec=logging.Logger)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_login_callback_with_keycloak_error(
+        self, mock_get_keycloak_client, mock_log, client, error, expected_status, expected_text
+    ):
+        response = client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback",
+            params={
+                "error": error,
+                "error_description": "line one\nline two" + "x" * 300,
+                "state": "state",
+            },
+            follow_redirects=False,
+            cookies={"_oauth_state": "state", "_oauth_code_verifier": "verifier"},
+        )
+
+        assert response.status_code == expected_status
+        assert response.text == expected_text
+        mock_log.warning.assert_called_once_with(
+            "Keycloak refused the login: %r (%r)", error, ("line one\nline two" + "x" * 300)[:200]
+        )
+        mock_get_keycloak_client.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("params", "cookies"),
+        [
+            pytest.param({"error": "invalid_request"}, {}, id="no-state"),
+            pytest.param({"error": "invalid_request", "state": "state"}, {}, id="no-state-cookie"),
+            pytest.param(
+                {"error": "invalid_request", "state": "other"}, {"_oauth_state": "state"}, id="state-mismatch"
+            ),
+        ],
+    )
+    @patch("airflow.providers.keycloak.auth_manager.routes.login.log", spec=logging.Logger)
+    def test_login_callback_with_keycloak_error_requires_state(self, mock_log, client, params, cookies):
+        response = client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback",
+            params=params,
+            follow_redirects=False,
+            cookies=cookies,
+        )
+
+        assert response.status_code == 403
+        assert response.text == "Invalid OAuth state parameter"
+        mock_log.warning.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("failing_call", "error", "expected_status", "expected_detail"),
+        [
+            pytest.param(
+                "token",
+                KeycloakPostError("invalid_grant", response_code=400),
+                403,
+                "Invalid authorization code",
+                id="code-refused",
+            ),
+            pytest.param(
+                "token",
+                KeycloakConnectionError("Can't connect"),
+                503,
+                "Keycloak is unavailable",
+                id="token-down",
+            ),
+            pytest.param(
+                "userinfo",
+                KeycloakGetError("Unavailable", response_code=503),
+                503,
+                "Keycloak is unavailable",
+                id="userinfo-down",
+            ),
+        ],
+    )
+    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_login_callback_keycloak_failure(
+        self,
+        mock_get_keycloak_client,
+        mock_get_auth_manager,
+        client,
+        failing_call,
+        error,
+        expected_status,
+        expected_detail,
+    ):
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
+        mock_keycloak_client.token.return_value = {"access_token": "access_token", "id_token": "id_token"}
+        getattr(mock_keycloak_client, failing_call).side_effect = error
+        mock_get_keycloak_client.return_value = mock_keycloak_client
+
+        response = client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback?code=code&state=state",
+            follow_redirects=False,
+            cookies={"_oauth_state": "state", "_oauth_code_verifier": "verifier"},
+        )
+
+        assert response.status_code == expected_status
+        assert response.text == expected_detail
+        assert "_token" not in response.cookies
+        mock_get_auth_manager.return_value.generate_jwt.assert_not_called()
+
+    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_callback(self, mock_get_keycloak_client, mock_get_auth_manager, client):
         code = "code"
         token = "token"
         state = "state"
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.return_value = {
             "access_token": "access_token",
             "refresh_token": "refresh_token",
@@ -173,7 +326,7 @@ class TestLoginRouter:
             "preferred_username": "preferred_username",
         }
         mock_get_keycloak_client.return_value = mock_keycloak_client
-        mock_auth_manager = Mock()
+        mock_auth_manager = Mock(spec=KeycloakAuthManager)
         mock_get_auth_manager.return_value = mock_auth_manager
         mock_auth_manager.generate_jwt.return_value = token
         response = client.get(
@@ -206,15 +359,18 @@ class TestLoginRouter:
             assert response.cookies["_access_token"] == "access_token"
             assert response.cookies["_refresh_token"] == "refresh_token"
 
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_callback_without_refresh_token(
         self, mock_get_keycloak_client, mock_get_auth_manager, client
     ):
         code = "code"
         token = "token"
         state = "state"
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.return_value = {
             "access_token": "access_token",
             "id_token": "id_token",
@@ -225,7 +381,7 @@ class TestLoginRouter:
             "preferred_username": "preferred_username",
         }
         mock_get_keycloak_client.return_value = mock_keycloak_client
-        mock_auth_manager = Mock()
+        mock_auth_manager = Mock(spec=KeycloakAuthManager)
         mock_get_auth_manager.return_value = mock_auth_manager
         mock_auth_manager.generate_jwt.return_value = token
         response = client.get(
@@ -240,9 +396,12 @@ class TestLoginRouter:
         assert response.status_code == 303
         assert "_refresh_token" not in response.cookies
 
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_sets_secure_state_cookie_behind_tls_proxy(self, mock_get_keycloak_client, client):
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.auth_url.return_value = "redirect_url"
         mock_get_keycloak_client.return_value = mock_keycloak_client
         response = client.get(
@@ -253,13 +412,16 @@ class TestLoginRouter:
         assert any("_oauth_state" in c and "Secure" in c for c in set_cookies)
         assert any("_oauth_code_verifier" in c and "Secure" in c for c in set_cookies)
 
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_callback_sets_secure_cookies_behind_tls_proxy(
         self, mock_get_keycloak_client, mock_get_auth_manager, client
     ):
         state = "state"
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.return_value = {
             "access_token": "access_token",
             "refresh_token": "refresh_token",
@@ -270,7 +432,7 @@ class TestLoginRouter:
             "preferred_username": "preferred_username",
         }
         mock_get_keycloak_client.return_value = mock_keycloak_client
-        mock_auth_manager = Mock()
+        mock_auth_manager = Mock(spec=KeycloakAuthManager)
         mock_get_auth_manager.return_value = mock_auth_manager
         mock_auth_manager.generate_jwt.return_value = "token"
         response = client.get(
@@ -285,9 +447,12 @@ class TestLoginRouter:
         assert any("_id_token=" in c and "Secure" in c for c in set_cookies)
 
     @conf_vars({("api", "base_url"): "https://airflow.example.com"})
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_redirect_uri_uses_configured_base_url(self, mock_get_keycloak_client, client):
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.auth_url.return_value = "redirect_url"
         mock_get_keycloak_client.return_value = mock_keycloak_client
         client.get(
@@ -301,13 +466,16 @@ class TestLoginRouter:
         )
 
     @conf_vars({("api", "base_url"): "https://airflow.example.com"})
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_callback_redirect_uri_uses_configured_base_url(
         self, mock_get_keycloak_client, mock_get_auth_manager, client
     ):
         state = "state"
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.return_value = {
             "access_token": "access_token",
             "refresh_token": "refresh_token",
@@ -318,7 +486,7 @@ class TestLoginRouter:
             "preferred_username": "preferred_username",
         }
         mock_get_keycloak_client.return_value = mock_keycloak_client
-        mock_auth_manager = Mock()
+        mock_auth_manager = Mock(spec=KeycloakAuthManager)
         mock_get_auth_manager.return_value = mock_auth_manager
         mock_auth_manager.generate_jwt.return_value = "token"
         client.get(
@@ -342,9 +510,12 @@ class TestLoginRouter:
             "http://testserver/dags/my_dag",
         ],
     )
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_stores_safe_next_url(self, mock_get_keycloak_client, next_url, client):
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.auth_url.return_value = "redirect_url"
         mock_get_keycloak_client.return_value = mock_keycloak_client
         response = client.get(
@@ -368,9 +539,12 @@ class TestLoginRouter:
             "javascript:alert(1)",
         ],
     )
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_does_not_store_unsafe_next_url(self, mock_get_keycloak_client, next_url, client):
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.auth_url.return_value = "redirect_url"
         mock_get_keycloak_client.return_value = mock_keycloak_client
         response = client.get(
@@ -381,9 +555,12 @@ class TestLoginRouter:
         assert response.status_code == 307
         assert "_login_next_url" not in response.cookies
 
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_without_next_url_clears_previous_next_url(self, mock_get_keycloak_client, client):
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.auth_url.return_value = "redirect_url"
         mock_get_keycloak_client.return_value = mock_keycloak_client
         response = client.get(
@@ -402,13 +579,16 @@ class TestLoginRouter:
             ("https://attacker.example.net/dags", "/"),
         ],
     )
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_login_callback_redirects_to_next_url(
         self, mock_get_keycloak_client, mock_get_auth_manager, next_url_cookie, expected_location, client
     ):
         state = "state"
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.return_value = {
             "access_token": "access_token",
             "refresh_token": "refresh_token",
@@ -419,7 +599,7 @@ class TestLoginRouter:
             "preferred_username": "preferred_username",
         }
         mock_get_keycloak_client.return_value = mock_keycloak_client
-        mock_auth_manager = Mock()
+        mock_auth_manager = Mock(spec=KeycloakAuthManager)
         mock_get_auth_manager.return_value = mock_auth_manager
         mock_auth_manager.generate_jwt.return_value = "token"
         cookies = {"_oauth_state": state, "_oauth_code_verifier": "verifier"}
@@ -437,26 +617,30 @@ class TestLoginRouter:
         assert any(c.startswith('_login_next_url=""') and "Max-Age=0" in c for c in set_cookies)
 
     def test_login_callback_without_code(self, client):
-        response = client.get(AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback")
+        response = client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback?state=state",
+            cookies={"_oauth_state": "state"},
+        )
         assert response.status_code == 400
 
     @pytest.mark.parametrize(
-        ("id_token", "logout_callback_url"),
+        ("id_token", "logout_callback_url", "calls_keycloak"),
         [
-            (None, "/auth/logout_callback"),
-            (
-                "id_token",
-                "/auth/logout_callback",
-            ),
+            (None, "/auth/logout_callback", False),
+            ("id_token", "/auth/logout_callback", False),
             (
                 "id_token.real.value",
                 "logout_url?post_logout_redirect_uri=/auth/logout_callback&id_token_hint=id_token.real.value",
+                True,
             ),
         ],
     )
-    @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
-    def test_logout(self, mock_get_keycloak_client, id_token, logout_callback_url, client):
-        mock_keycloak_client = Mock()
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_logout(self, mock_get_keycloak_client, id_token, logout_callback_url, calls_keycloak, client):
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.well_known.return_value = {"end_session_endpoint": "logout_url"}
         mock_get_keycloak_client.return_value = mock_keycloak_client
         response = client.get(
@@ -467,3 +651,29 @@ class TestLoginRouter:
         assert response.status_code == 307
         assert "location" in response.headers
         assert response.headers["location"] == logout_callback_url
+        assert mock_keycloak_client.well_known.called is calls_keycloak
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(KeycloakConnectionError("Can't connect"), id="unreachable"),
+            pytest.param(KeycloakGetError("Unavailable", response_code=503), id="server-error"),
+        ],
+    )
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_logout_keycloak_down(self, mock_get_keycloak_client, client, error):
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
+        mock_keycloak_client.well_known.side_effect = error
+        mock_get_keycloak_client.return_value = mock_keycloak_client
+
+        response = client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/logout",
+            cookies={"_id_token": "id_token.real.value"},
+            follow_redirects=False,
+        )
+
+        assert response.status_code == 503
+        assert response.text == "Keycloak is unavailable"

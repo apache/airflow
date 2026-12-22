@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 import os
 
 import structlog
@@ -68,7 +69,8 @@ class TimeoutPosix:
         finally:
             # The alarm can still land on the line above, after the block ended.
             if self._timed_out:
-                self.log.error("Process timed out", pid=os.getpid())
+                with contextlib.suppress(OSError):
+                    self.log.error("Process timed out", pid=os.getpid())
 
 
 timeout = TimeoutPosix

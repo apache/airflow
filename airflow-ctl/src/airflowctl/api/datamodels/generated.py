@@ -113,6 +113,14 @@ class AssetStateStoreWriterKind(str, Enum):
     API = "api"
 
 
+class AssetWatcherPatchBody(BaseModel):
+    """
+    Payload for pausing or resuming an asset watcher.
+    """
+
+    is_paused: Annotated[bool, Field(title="Is Paused")]
+
+
 class AsyncConnectionTestResponse(BaseModel):
     """
     Response returned when polling for the status of an enqueued connection test.
@@ -1707,6 +1715,7 @@ class TriggerAssetWatcherReferenceResponse(BaseModel):
     asset_name: Annotated[str, Field(title="Asset Name")]
     asset_uri: Annotated[str, Field(title="Asset Uri")]
     watcher_name: Annotated[str, Field(title="Watcher Name")]
+    is_paused: Annotated[bool, Field(title="Is Paused")]
     scheduled_dag_ids: Annotated[
         list[str],
         Field(
@@ -1763,6 +1772,16 @@ class TriggerKind(str, Enum):
     ASSET_WATCHER = "asset_watcher"
 
 
+class TriggerLogsResponse(BaseModel):
+    """
+    A trigger's log lines, and whether its continuation token has more to read at once.
+    """
+
+    content: Annotated[list[StructuredLogMessage] | list[str], Field(title="Content")]
+    continuation_token: Annotated[str | None, Field(title="Continuation Token")]
+    has_more: Annotated[bool | None, Field(title="Has More")] = False
+
+
 class TriggerResponse(BaseModel):
     """
     Trigger serializer for responses.
@@ -1770,10 +1789,17 @@ class TriggerResponse(BaseModel):
 
     id: Annotated[int, Field(title="Id")]
     classpath: Annotated[str, Field(title="Classpath")]
-    kwargs: Annotated[str, Field(deprecated=True, title="Kwargs")]
     created_date: Annotated[datetime, Field(title="Created Date")]
     queue: Annotated[str | None, Field(title="Queue")]
     triggerer_id: Annotated[int | None, Field(title="Triggerer Id")]
+    kwargs: Annotated[
+        str,
+        Field(
+            deprecated=True,
+            description="Return empty trigger kwargs, kept for backwards compatibility.",
+            title="Kwargs",
+        ),
+    ]
 
 
 class TriggerStatus(str, Enum):
@@ -1785,6 +1811,8 @@ class TriggerStatus(str, Enum):
     RUNNING = "running"
     FAILING = "failing"
     ORPHANED = "orphaned"
+    FINISHED = "finished"
+    PAUSED = "paused"
 
 
 class TriggerTaskInstanceReferenceResponse(BaseModel):
@@ -2067,6 +2095,7 @@ class AssetWatcherResponse(BaseModel):
     status: Annotated[
         TriggerStatus, Field(description="Status of the watcher's trigger, as in `GET /triggers`.")
     ]
+    is_paused: Annotated[bool, Field(title="Is Paused")]
 
 
 class BackfillDagRunResponse(BaseModel):
@@ -3223,9 +3252,13 @@ class TriggerDetailResponse(BaseModel):
     status: Annotated[
         TriggerStatus,
         Field(
-            description="`pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it."
+            description="`pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it. `finished`: its owner let go, it is kept for the failure-retention window, it will never run again, and it is then deleted."
         ),
     ]
+    finished_at: Annotated[
+        datetime | None,
+        Field(description="When it finished; set only for `finished` triggers.", title="Finished At"),
+    ] = None
     triggerer_hostname: Annotated[
         str | None,
         Field(
@@ -3314,6 +3347,7 @@ class AssetResponse(BaseModel):
     uri: Annotated[str, Field(title="Uri")]
     group: Annotated[str, Field(title="Group")]
     extra: Annotated[dict[str, JsonValue] | None, Field(title="Extra")] = None
+    description: Annotated[str | None, Field(title="Description")] = None
     created_at: Annotated[datetime, Field(title="Created At")]
     updated_at: Annotated[datetime, Field(title="Updated At")]
     scheduled_dags: Annotated[list[DagScheduleAssetReference], Field(title="Scheduled Dags")]

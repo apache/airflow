@@ -25,6 +25,7 @@ from airflow.sdk import TriggerRule
 
 # Re exporting AirflowConfigException from shared configuration
 from airflow.sdk._shared.configuration.exceptions import AirflowConfigException as AirflowConfigException
+from airflow.sdk._shared.configuration.warning_filters import show_deprecation_warnings
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -428,6 +429,10 @@ class RemovedInAirflow4Warning(DeprecationWarning):
 
     deprecated_since: str | None = None
     "Indicates the airflow version that started raising this deprecation warning"
+
+
+# Done where the class is defined so that every process able to raise the warning also shows it.
+show_deprecation_warnings(RemovedInAirflow4Warning)
 
 
 class TaskGroupCycleDeprecationWarning(DeprecationWarning):

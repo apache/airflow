@@ -196,9 +196,9 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
         ("options", "stop_task", "fetch_logs"),
         [
             pytest.param({}, True, True, id="default-stops-task"),
-            pytest.param({"stop_task_on_kill": True}, True, True, id="explicit-stop"),
-            pytest.param({"stop_task_on_kill": False}, False, True, id="preserve-task"),
-            pytest.param({"stop_task_on_kill": False}, False, False, id="preserve-task-without-logs"),
+            pytest.param({"cancel_on_kill": True}, True, True, id="explicit-stop"),
+            pytest.param({"cancel_on_kill": False}, False, True, id="preserve-task"),
+            pytest.param({"cancel_on_kill": False}, False, False, id="preserve-task-without-logs"),
         ],
     )
     def test_on_kill_stops_log_fetcher_and_respects_task_policy(self, options, stop_task, fetch_logs):
@@ -219,22 +219,21 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
         if fetch_logs:
             self.ecs.task_log_fetcher.stop.assert_called_once_with()
 
-    @mock.patch.object(EcsBaseOperator, "client", new_callable=PropertyMock)
-    def test_on_kill_preserve_task_does_not_create_client(self, client_mock):
-        self.set_up_operator(stop_task_on_kill=False)
+    def test_on_kill_preserve_task_does_not_create_client(self):
+        self.set_up_operator(cancel_on_kill=False)
         self.ecs.arn = f"arn:aws:ecs:eu-west-3:012345678910:task/{TASK_ID}"
         self.ecs.task_log_fetcher = mock.Mock(spec=AwsTaskLogFetcher)
-        client_mock.side_effect = AssertionError("Preserving an ECS task must not require an AWS client")
 
         self.ecs.on_kill()
 
         self.ecs.task_log_fetcher.stop.assert_called_once_with()
-        client_mock.assert_not_called()
+        # ``client`` is a cached_property: it lands in the instance dict only once created.
+        assert "client" not in self.ecs.__dict__
 
     @pytest.mark.parametrize("missing", ["client", "arn"], ids=["missing-client", "missing-arn"])
-    @mock.patch.object(EcsBaseOperator, "client", new_callable=PropertyMock)
-    def test_on_kill_stops_log_fetcher_without_ecs_task_details(self, client_mock, missing):
-        client_mock.return_value = None if missing == "client" else self.client
+    def test_on_kill_stops_log_fetcher_without_ecs_task_details(self, missing):
+        # Filling the cached_property's slot stands in for a hook that returned no client.
+        self.ecs.__dict__["client"] = None if missing == "client" else self.client
         self.ecs.arn = None if missing == "arn" else f"arn:aws:ecs:eu-west-3:012345678910:task/{TASK_ID}"
         self.ecs.task_log_fetcher = mock.Mock(spec=AwsTaskLogFetcher)
 
@@ -976,6 +975,29 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
         assert deferred.value.trigger.region_name == "task-region"
         assert deferred.value.trigger.log_region_name == "logs-region"
 
+    @pytest.mark.parametrize(
+        ("options", "expected"),
+        [
+            pytest.param({}, True, id="default"),
+            pytest.param({"cancel_on_kill": False}, False, id="preserve-task"),
+        ],
+    )
+    def test_with_defer_passes_cancel_on_kill_to_trigger(self, monkeypatch, options, expected):
+        monkeypatch.setattr(
+            self.client,
+            "run_task",
+            mock.create_autospec(self.client.run_task, return_value=RESPONSE_WITHOUT_FAILURES),
+        )
+        self.set_up_operator(deferrable=True, **options)
+
+        mock_ti = mock.MagicMock(spec=["xcom_push"])
+        mock_context = {"ti": mock_ti, "task_instance": mock_ti}
+
+        with pytest.raises(TaskDeferred) as deferred:
+            self.ecs.execute(mock_context)
+
+        assert deferred.value.trigger.cancel_on_kill is expected
+
     @mock.patch.object(EcsRunTaskOperator, "client", new_callable=PropertyMock)
     def test_execute_complete(self, client_mock):
         event = {"status": "success", "task_arn": "my_arn", "cluster": "test_cluster"}
@@ -1125,7 +1147,7 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
             tags=None,
             volume_configurations=None,
             stop_task_on_failure=stop_task_on_failure,
-            stop_task_on_kill=False,
+            cancel_on_kill=False,
         )
 
         client_mock.run_task.return_value = RESPONSE_WITHOUT_FAILURES
