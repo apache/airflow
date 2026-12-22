@@ -267,67 +267,72 @@ Running a separate Dag processor per Dag bundle
 -----------------------------------------------
 
 Use ``dagProcessor.sets`` to run several Dag processors, for example one per Dag bundle,
-so each can have its own replicas, resources, node selectors or tolerations. Define all
-bundles once in ``dagProcessor.dagBundleConfigList`` and select the bundles a set parses with
-``bundleNames``. Each set inherits the ``dagProcessor`` settings and can override them, and
-creates its own Deployment (and PodDisruptionBudget when enabled) named
-``<release>-dag-processor-<set name>``. Set names must be unique, valid DNS-1123 labels and cannot be
-``default``; the chart fails to render otherwise. A set cannot override ``dagBundleConfigList`` or
-``enabled``; to stop deploying a set, remove it from ``dagProcessor.sets``.
+so each can have its own replicas, resources, node selectors or tolerations. Each set inherits the
+``dagProcessor`` settings and can override them, and creates its own Deployment (and PodDisruptionBudget
+when enabled) named ``<release>-dag-processor-<set name>``. Set names must be unique, valid DNS-1123 labels
+and cannot be ``default``; the chart fails to render otherwise. A set cannot override ``enabled``; to stop
+deploying a set, remove it from ``dagProcessor.sets``.
+
+A set parses the bundles in its own ``dagBundleConfigList``, or in ``dagProcessor.dagBundleConfigList`` when
+it does not set one. A bundle can be in the list of only one Dag processor; the chart fails to render
+otherwise.
 
 .. note::
 
    When ``dagProcessor.sets`` is not empty, the default Dag processor is not created unless you set
-   ``dagProcessor.enableDefault: true`` explicitly. The default Dag processor parses **all** bundles
-   (unless ``bundleNames`` is set on it), so enabling it next to sets that select bundles makes those
-   bundles be parsed twice. Setting ``dagProcessor.enableDefault: false`` with no sets fails to render,
-   because no Dag processor would run; set ``dagProcessor.enabled: false`` instead.
+   ``dagProcessor.enableDefault: true`` explicitly. It then parses the bundles of
+   ``dagProcessor.dagBundleConfigList``, so every set must define its own ``dagBundleConfigList``.
+   Setting ``dagProcessor.enableDefault: false`` with no sets fails to render, because no Dag processor
+   would run; set ``dagProcessor.enabled: false`` instead.
 
 .. code-block:: yaml
    :caption: values.yaml
 
    dagProcessor:
-     dagBundleConfigList:
-       - name: bundle1
-         classpath: "airflow.providers.git.bundles.git.GitDagBundle"
-         kwargs:
-           git_conn_id: "GITHUB__repo1"
-       - name: bundle2
-         classpath: "airflow.providers.git.bundles.git.GitDagBundle"
-         kwargs:
-           git_conn_id: "GITHUB__repo2"
      sets:
-       - name: bundle1
-         bundleNames: ["bundle1"]
+       - name: team-a
          replicas: 3
-       - name: bundle2
-         bundleNames: ["bundle2"]
+         dagBundleConfigList:
+           - name: bundle1
+             classpath: "airflow.providers.git.bundles.git.GitDagBundle"
+             kwargs:
+               git_conn_id: "GITHUB__repo1"
+           - name: bundle2
+             classpath: "airflow.providers.git.bundles.git.GitDagBundle"
+             kwargs:
+               git_conn_id: "GITHUB__repo2"
+       - name: team-b
+         dagBundleConfigList:
+           - name: bundle3
+             classpath: "airflow.providers.git.bundles.git.GitDagBundle"
+             kwargs:
+               git_conn_id: "GITHUB__repo3"
 
-The default ``dagProcessor.args`` passes the bundle selection as ``--bundle-name`` flags. Without
-``bundleNames`` a Dag processor parses all bundles. A set that does not set ``bundleNames``, or sets it to an
-empty list, inherits ``dagProcessor.bundleNames``. If you set custom ``command`` or ``args``, they are used
-as they are, so pass the flags yourself; the chart fails to render when ``bundleNames`` is set but
-``command`` and ``args`` do not contain a ``--bundle-name`` (or ``-B``) flag for each bundle.
+With sets, the chart configures the bundles as follows:
 
-The chart also fails to render when ``bundleNames`` names a bundle that is not in
-``config.dag_processor.dag_bundle_config_list``, which is generated from ``dagProcessor.dagBundleConfigList``
-unless you set it directly. The check is skipped when that value is not a JSON list of bundles with a
-``name``, or when ``env``, ``secret`` or the Dag processor's ``env`` sets
-``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST``. If you set that variable through ``extraEnv`` or
-``extraEnvFrom``, the chart cannot see it, so keep ``config.dag_processor.dag_bundle_config_list`` in line
-with it.
+* ``config.dag_processor.dag_bundle_config_list`` in ``airflow.cfg`` lists the bundles of every Dag
+  processor, because the other components, such as the workers, look a bundle up by name in it. It cannot be
+  set directly together with ``dagProcessor.sets``.
+* The default ``dagProcessor.args`` passes a ``--bundle-name`` flag for each bundle of the Dag processor.
+  If you set custom ``command`` or ``args``, they are used as they are, so pass the flags yourself; the chart
+  fails to render when ``command`` and ``args`` do not contain a ``--bundle-name`` (or ``-B``) flag for each
+  bundle.
+* From Airflow 3.3.1, each Dag processor gets only its own bundles through the
+  ``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST`` environment variable, unless ``env``, ``secret`` or the
+  Dag processor's ``env`` sets that variable. Before 3.3.1 a Dag processor disables the bundles missing from
+  its configuration, so there every Dag processor uses all the bundles from ``airflow.cfg``. The chart decides
+  this from ``airflowVersion``, so keep it in line with the Airflow image you deploy.
+
+Without sets, the default Dag processor parses all the bundles of ``dagProcessor.dagBundleConfigList`` as
+before, without ``--bundle-name`` flags.
 
 A set's values are merged over ``dagProcessor`` the same way as for ``workers.celery.sets``: most nested
 settings are merged, while settings such as ``resources``, ``affinity`` or ``nodeSelector`` are replaced as a
 whole. ``strategy`` is also replaced as a whole, so a set can use ``strategy: {type: Recreate}`` without
-inheriting ``rollingUpdate``. A non-empty list, such as ``args``, ``env``, ``tolerations`` or
-``extraVolumes``, replaces the inherited list, but an empty list keeps it, so a set cannot clear a list with
-``[]``. To run a set with its own ``command`` and without the inherited ``args``, set ``args: ~`` on it.
-
-A bundle can be parsed by more than one Dag processor Deployment, for example while you move it from one set to
-another, or when the default Dag processor runs next to sets. It is then parsed by each of them, and
-``helm install`` and ``helm upgrade`` print a warning that names the bundle and the sets (``default`` for the
-default Dag processor). The warning is not shown by ``helm template``.
+inheriting ``rollingUpdate``. A non-empty list, such as ``dagBundleConfigList``, ``args``, ``env``,
+``tolerations`` or ``extraVolumes``, replaces the inherited list, but an empty list keeps it, so a set cannot
+clear a list with ``[]``. To run a set with its own ``command`` and without the inherited ``args``, set
+``args: ~`` on it.
 
 A set that overrides ``serviceAccount`` gets that ServiceAccount created, and sets that use the same
 ServiceAccount name share one object, so their ``serviceAccount`` settings must match. With
@@ -347,16 +352,19 @@ of bundles.
 Removing a Dag bundle
 ^^^^^^^^^^^^^^^^^^^^^
 
-A Dag processor that parses only some bundles (``bundleNames`` is set) does not mark bundles that were removed
-from ``dagProcessor.dagBundleConfigList`` as inactive, because it cannot tell a removed bundle from one parsed
-by another Dag processor. When every Dag processor selects bundles, for example one set per bundle and no
-default Dag processor, the Dags of a removed bundle therefore stay active in the UI. After removing a bundle
-and its set, mark it inactive once with either of:
+From Airflow 3.3.1, a Dag processor started with ``--bundle-name`` does not mark bundles that were removed
+from the configuration as inactive, because it cannot tell a removed bundle from one parsed by another Dag
+processor. With sets, the Dags of a removed bundle therefore stay active in the UI. After removing a bundle,
+mark it inactive once by running, in the ``dag-processor`` container of a remaining set:
 
-* ``airflow dags reserialize --bundle-name <bundle>`` in the ``dag-processor`` container of a remaining set,
-  with a bundle that set parses. It first marks every bundle that is no longer configured as inactive,
-  then serializes the Dags of the given bundle again.
-* ``dagProcessor.enableDefault: true`` until the Dags of the removed bundle are no longer active, then back to
-  ``false``. The default Dag processor parses all bundles in the meantime.
+.. code-block:: bash
+
+   env -u AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST airflow dags reserialize --bundle-name <bundle>
+
+with a bundle that set parses. ``airflow dags reserialize`` first marks every bundle that is not in its
+configuration as inactive, then serializes the Dags of the given bundle again. Unsetting the variable makes it
+use ``airflow.cfg``, which lists the bundles of every Dag processor; without that, it would also mark the
+bundles of the other sets as inactive.
 
 The scheduler then marks the Dags of the inactive bundle as stale, every ``scheduler.parsing_cleanup_interval``.
+Before Airflow 3.3.1, the Dag processors mark a removed bundle as inactive themselves.

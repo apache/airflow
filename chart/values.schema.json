@@ -4520,23 +4520,15 @@
                     }
                 },
                 "enableDefault": {
-                    "description": "Enable the default Dag processor defined by the `dagProcessor` configuration. If false, only the Dag processors defined in `sets` will be created. When not set, the default Dag processor is created only if `sets` is empty. Set it to true explicitly to run it next to the sets; it parses all bundles unless `bundleNames` is set.",
+                    "description": "Enable the default Dag processor defined by the `dagProcessor` configuration. If false, only the Dag processors defined in `sets` will be created. When not set, the default Dag processor is created only if `sets` is empty. Set it to true explicitly to run it next to the sets; it then parses only the bundles of `dagBundleConfigList`.",
                     "type": [
                         "boolean",
                         "null"
                     ],
                     "default": null
                 },
-                "bundleNames": {
-                    "description": "Names of the bundles from `config.dag_processor.dag_bundle_config_list` (generated from `dagBundleConfigList` unless set directly) this Dag processor parses. If empty, the Dag processor parses all the bundles. A set inherits the parent `bundleNames` when it does not set them or sets an empty list.",
-                    "type": "array",
-                    "default": [],
-                    "items": {
-                        "type": "string"
-                    }
-                },
                 "sets": {
-                    "description": "List of Dag processor sets. Each item requires a `name` and can overwrite values from the parent `dagProcessor` section, except `dagBundleConfigList` and `enabled`. An empty list in a set keeps the parent list.",
+                    "description": "List of Dag processor sets. Each item requires a `name` and can overwrite values from the parent `dagProcessor` section, except `enabled`. A set parses the bundles in its `dagBundleConfigList`, or in the parent one when it does not set it; a bundle can be in only one Dag processor. An empty list in a set keeps the parent list.",
                     "type": "array",
                     "default": [],
                     "items": {
@@ -4548,6 +4540,9 @@
                             "name": {
                                 "description": "Name of the Dag processor set, used as suffix of the created resources.",
                                 "type": "string"
+                            },
+                            "dagBundleConfigList": {
+                                "$ref": "#/properties/dagProcessor/properties/dagBundleConfigList"
                             }
                         },
                         "additionalProperties": {}

@@ -21,6 +21,10 @@ import pytest
 from chart_utils.helm_template_generator import render_chart
 
 
+def _bundles(name):
+    return [{"name": name, "classpath": "a.B", "kwargs": {}}]
+
+
 class TestSCCActivation:
     """Tests SCCs."""
 
@@ -464,14 +468,26 @@ class TestSCCActivation:
             (
                 {
                     "enableDefault": True,
-                    "sets": [{"name": "one", "serviceAccount": {"name": "team-a"}}],
+                    "sets": [
+                        {
+                            "name": "one",
+                            "dagBundleConfigList": _bundles("one"),
+                            "serviceAccount": {"name": "team-a"},
+                        }
+                    ],
                 },
                 ["prod-airflow-dag-processor", "team-a"],
             ),
             (
                 {
                     "enableDefault": True,
-                    "sets": [{"name": "one", "serviceAccount": {"create": False, "name": "team-a"}}],
+                    "sets": [
+                        {
+                            "name": "one",
+                            "dagBundleConfigList": _bundles("one"),
+                            "serviceAccount": {"create": False, "name": "team-a"},
+                        }
+                    ],
                 },
                 ["prod-airflow-dag-processor", "team-a"],
             ),
@@ -479,9 +495,17 @@ class TestSCCActivation:
                 {
                     "enableDefault": False,
                     "sets": [
-                        {"name": "one", "serviceAccount": {"name": "team-a"}},
-                        {"name": "two", "serviceAccount": {"name": "team-a"}},
-                        {"name": "three"},
+                        {
+                            "name": "one",
+                            "dagBundleConfigList": _bundles("one"),
+                            "serviceAccount": {"name": "team-a"},
+                        },
+                        {
+                            "name": "two",
+                            "dagBundleConfigList": _bundles("two"),
+                            "serviceAccount": {"name": "team-a"},
+                        },
+                        {"name": "three", "dagBundleConfigList": _bundles("three")},
                     ],
                 },
                 ["team-a", "prod-airflow-dag-processor"],
