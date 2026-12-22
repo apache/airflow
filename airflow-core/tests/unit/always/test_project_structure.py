@@ -572,6 +572,9 @@ class TestCncfProviderProjectStructure(ExampleCoverageTest):
     PROVIDER = "cncf/kubernetes"
     CLASS_DIRS = ProjectStructureTest.CLASS_DIRS
     BASE_CLASSES = {"airflow.providers.cncf.kubernetes.operators.resource.KubernetesResourceBaseOperator"}
+    DEPRECATED_CLASSES = {
+        "airflow.providers.cncf.kubernetes.operators.kueue.KubernetesStartKueueJobOperator",
+    }
 
 
 class TestSlackProviderProjectStructure(ExampleCoverageTest):
