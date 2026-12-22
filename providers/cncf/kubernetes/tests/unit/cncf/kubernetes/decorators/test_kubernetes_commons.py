@@ -332,10 +332,21 @@ def test_kubernetes_decorator_stub_matches_operator(decorator_name, decorator_on
     import inspect
     from pathlib import Path
 
-    import airflow.sdk.definitions.decorators as decorators_package
     from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
 
-    stub_path = Path(decorators_package.__file__).with_suffix(".pyi")
+    # Compare the two source files in this repo, not the installed Task SDK:
+    # provider compatibility jobs run these tests against released Airflow
+    # versions, whose stub predates the current operator and cannot be
+    # updated, so reading the installed stub would fail there (and again
+    # whenever the operator gains an argument after a release).
+    parents = Path(__file__).resolve().parents
+    stub_path = (
+        parents[8] / "task-sdk/src/airflow/sdk/definitions/decorators/__init__.pyi"
+        if len(parents) > 8
+        else Path("task-sdk/src/airflow/sdk/definitions/decorators/__init__.pyi")
+    )
+    if not stub_path.is_file():
+        pytest.skip("Task SDK stub source is not available in this checkout")
     stub_tree = ast.parse(stub_path.read_text())
     stub_params = None
     for node in ast.walk(stub_tree):
