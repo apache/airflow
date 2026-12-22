@@ -25,9 +25,9 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from pydantic_ai import Agent
+from pydantic_ai import Agent, AgentRunResult, ToolOutput
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.exceptions import ModelRetry, ToolFailed
+from pydantic_ai.exceptions import ModelRetry, ToolFailed, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.tools import RunContext, ToolDefinition
@@ -176,16 +176,27 @@ class _Streamed:
     wait lets such a tool fail first, and ``started_early`` tells whether one did start.
     """
 
-    def __init__(self, options: dict[str, Any], *snippets: tuple[str, str]) -> None:
+    def __init__(
+        self,
+        options: dict[str, Any],
+        *snippets: tuple[str, str],
+        error: type[Exception] = SQLToolsetConnectionError,
+        first_call_invalid: bool = False,
+        first_call_skipped: bool = False,
+        capability: AttemptFailureCapability | None = None,
+    ) -> None:
         self.options = options
         self.snippets = snippets
+        self.error = error
+        self.first_call_invalid = first_call_invalid
+        self.first_call_skipped = first_call_skipped
         self.fetched: list[str] = []
         self.written: list[str] = []
         self.started_early = False
         self.fetch_started = asyncio.Event()
         self.may_fail = asyncio.Event()
         self.may_fail.set()
-        self.capability = AttemptFailureCapability()
+        self.capability = capability or AttemptFailureCapability()
 
     async def _stream(
         self, messages: list[ModelMessage], info: AgentInfo
@@ -195,7 +206,8 @@ class _Streamed:
             yield "done"
             return
         code, cut = self.snippets[sent]
-        args = json.dumps({"code": code})
+        restart = {"restart": "not a bool"} if self.first_call_invalid and sent == 0 else {}
+        args = json.dumps({"code": code, **restart})
         split = args.index(cut)
         yield {0: DeltaToolCall(name="run_code", json_args=args[:split])}
         if self.options:
@@ -203,8 +215,10 @@ class _Streamed:
             self.started_early = True
             await asyncio.sleep(0)
         yield {0: DeltaToolCall(json_args=args[split:])}
+        if self.first_call_skipped:
+            yield {1: DeltaToolCall(name=info.output_tools[0].name, json_args='{"response": 1}')}
 
-    async def run(self, *capabilities: AbstractCapability[Any]) -> Any:
+    async def run(self, *capabilities: AbstractCapability[Any], method: str = "run") -> Any:
         toolset = FunctionToolset(id="t")
 
         @toolset.tool_plain
@@ -213,7 +227,7 @@ class _Streamed:
             self.fetched.append(name)
             self.fetch_started.set()
             await self.may_fail.wait()
-            raise SQLToolsetConnectionError(f"{name} is down")
+            raise self.error(f"{name} is down")
 
         @toolset.tool_plain
         async def write(value: str) -> str:
@@ -229,8 +243,20 @@ class _Streamed:
             FunctionModel(stream_function=self._stream),
             toolsets=[toolset],
             capabilities=[*capabilities, CodeMode(**self.options), self.capability],
+            output_type=ToolOutput(int) if self.first_call_skipped else str,
+            end_strategy="early",
         )
-        return await agent.run("go", event_stream_handler=consume)
+        if method == "run_stream":
+            async with agent.run_stream("go", event_stream_handler=consume) as streamed_run:
+                return await streamed_run.get_output()
+        if method == "iter":
+            async with agent.iter("go") as agent_run:
+                async for node in agent_run:
+                    if Agent.is_model_request_node(node):
+                        async with node.stream(agent_run.ctx) as stream:
+                            await consume(agent_run.ctx, stream)
+            return agent_run.result.output
+        return (await agent.run("go", event_stream_handler=consume)).output
 
 
 class TestEveryCodeModeOption:
@@ -250,7 +276,6 @@ class TestEveryCodeModeOption:
 
         assert streamed.started_early is bool(options)
         assert (streamed.fetched, streamed.written) == (["a"], [])
-        assert streamed.capability._failures == {}
 
     @pytest.mark.parametrize("options", MODES)
     @pytest.mark.asyncio
@@ -272,7 +297,10 @@ class TestEveryCodeModeOption:
     async def test_a_call_started_for_a_rejected_snippet_fails_the_run_from_its_retry(self):
         """The retry adopts the call, whose id still names the ``run_code`` call it was started for."""
         call = "try:\n    await fetch(name='a')\nexcept Exception:\n    'ignored'\n"
-        streamed = _Streamed({"speculate": ["fetch"]}, (f"{call}syntax error 'end'", "'end'"), (call, "'ign"))
+        retry = f"{call}await write(value='after')"
+        streamed = _Streamed(
+            {"speculate": ["fetch"]}, (f"{call}syntax error 'end'", "'end'"), (retry, "'ign")
+        )
         streamed.may_fail.clear()
 
         class FailDuringRetry(AbstractCapability[Any]):
@@ -284,29 +312,120 @@ class TestEveryCodeModeOption:
         with pytest.raises(SQLToolsetConnectionError, match="a is down"):
             await streamed.run(FailDuringRetry())
 
+        assert (streamed.fetched, streamed.written) == (["a"], [])
+
+
+FETCH = ("await fetch(name='a')\nx = 1\n'end'", "'end'")
+
+
+@pytest.mark.parametrize("options", MODES[1:])
+class TestRunCodeThatNeverRuns:
+    """``eager`` and ``speculate`` start a tool from a ``run_code`` call that then does not run."""
+
+    @pytest.mark.parametrize("method", ["run", "iter", "run_stream"])
+    @pytest.mark.parametrize("reason", ["first_call_invalid", "first_call_skipped"])
+    @pytest.mark.asyncio
+    async def test_the_run_fails_when_it_would_have_succeeded(self, options, reason, method):
+        streamed = _Streamed(options, FETCH, **{reason: True})
+
+        with pytest.raises(SQLToolsetConnectionError, match="a is down"):
+            await streamed.run(method=method)
+
         assert streamed.fetched == ["a"]
+        # Its run kept the failure it raised at the end, so this shows the run had a state of its own.
+        assert streamed.capability._failures == {}
+
+    @pytest.mark.asyncio
+    async def test_the_next_snippet_calls_no_tools(self, options):
+        streamed = _Streamed(
+            options, FETCH, ("await write(value='after')\n'end'", "'end'"), first_call_invalid=True
+        )
+
+        with pytest.raises(SQLToolsetConnectionError, match="a is down"):
+            await streamed.run()
+
+        assert streamed.written == []
+
+    @pytest.mark.parametrize("method", ["run", "iter", "run_stream"])
+    @pytest.mark.asyncio
+    async def test_the_tool_error_replaces_the_error_that_ended_the_run(self, options, method):
+        streamed = _Streamed(
+            {**options, "max_retries": 0}, FETCH, first_call_invalid=True, error=AirflowFailException
+        )
+
+        with pytest.raises(AirflowFailException, match="a is down") as caught:
+            await streamed.run(method=method)
+
+        assert isinstance(caught.value.__cause__, UnexpectedModelBehavior)
+
+    @pytest.mark.asyncio
+    async def test_a_run_error_that_fails_the_attempt_itself_is_kept(self, options):
+        class GiveUp(AbstractCapability[Any]):
+            async def before_model_request(self, ctx, request_context):
+                if ctx.run_step == 2:
+                    raise AirflowFailException("give up")
+                return request_context
+
+        with pytest.raises(AirflowFailException, match="give up"):
+            await _Streamed(options, FETCH, first_call_invalid=True).run(GiveUp())
+
+    @pytest.mark.asyncio
+    async def test_a_capability_can_recover_the_run_from_the_tool_error(self, options):
+        class RecoverRun(AbstractCapability[Any]):
+            async def on_run_error(self, ctx, *, error):
+                assert isinstance(error, SQLToolsetConnectionError)
+                return AgentRunResult(output="recovered")
+
+        streamed = _Streamed({**options, "max_retries": 0}, FETCH, first_call_invalid=True)
+
+        assert await streamed.run(RecoverRun()) == "recovered"
+
+    @pytest.mark.asyncio
+    async def test_another_run_on_the_same_capability_is_not_affected(self, options):
+        failing = _Streamed(options, FETCH, first_call_invalid=True)
+        failed = asyncio.Event()
+        toolset = FunctionToolset(id="waiting")
+
+        @toolset.tool_plain
+        async def wait() -> str:
+            """Wait for the other run to fail."""
+            await asyncio.wait_for(failed.wait(), timeout=5)
+            return "waited"
+
+        async def fail() -> None:
+            with pytest.raises(SQLToolsetConnectionError):
+                await failing.run()
+            failed.set()
+
+        healthy = agent_with(toolset, "await wait()", capability=failing.capability)
+
+        _, result = await asyncio.gather(fail(), healthy.run("go"))
+
+        assert "waited" in tool_returns(result)
+
+    @pytest.mark.asyncio
+    async def test_a_subclass_with_its_own_constructor_works(self, options):
+        class Named(AttemptFailureCapability):
+            def __init__(self, name: str) -> None:
+                super().__init__()
+                self.name = name
+
+        streamed = _Streamed(options, FETCH, first_call_invalid=True, capability=Named("mine"))
+
+        with pytest.raises(SQLToolsetConnectionError, match="a is down"):
+            await streamed.run()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_run_stays_cancelled():
+    capability = AttemptFailureCapability()
+    capability._failures["rc"] = SQLToolsetConnectionError("down")
+
+    with pytest.raises(asyncio.CancelledError):
+        await capability.on_run_error(MagicMock(spec=RunContext), error=asyncio.CancelledError())
 
 
 class TestRunIsolation:
-    @pytest.mark.asyncio
-    async def test_a_run_without_an_id_keeps_no_record(self):
-        capability = AttemptFailureCapability()
-        ctx = MagicMock(spec=RunContext, run_id=None, messages=[])
-
-        async def failing(args):
-            raise SQLToolsetConnectionError("down")
-
-        with pytest.raises(SQLToolsetConnectionError):
-            await capability.wrap_tool_execute(
-                ctx,
-                call=ToolCallPart("fetch", {}, tool_call_id="rc__1"),
-                tool_def=ToolDefinition(name="fetch"),
-                args={},
-                handler=failing,
-            )
-
-        assert capability._failures == {}
-
     @pytest.mark.asyncio
     async def test_concurrent_runs_on_one_capability_do_not_share_a_failure(self, tmp_path):
         capability = AttemptFailureCapability()
@@ -330,7 +449,6 @@ class TestRunIsolation:
         with sqlite_connection("w", path):
             with pytest.raises(SQLToolsetConnectionError):
                 await agent.run("go")
-            assert capability._failures == {}
             create_orders_table(path)
             result = await agent.run("go")
 

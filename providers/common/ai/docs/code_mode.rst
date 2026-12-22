@@ -116,10 +116,11 @@ execution the retry runs the failed call again. Any other exception goes back to
 error to work around, so the task can still succeed.
 
 Tools the snippet calls after such an error do not run, though calls already under way, such as
-under ``asyncio.gather``, are not held back. A call that ``speculate`` starts counts even if the
-snippet never uses its result. All this applies to ``AgentOperator``, ``@task.agent`` and any
-agent built with ``PydanticAIHook.create_agent``; an agent you build with ``Agent(...)`` needs
-``AttemptFailureCapability`` for it (see :doc:`frameworks/pydantic_ai`).
+under ``asyncio.gather``, are not held back. A call that ``eager`` or ``speculate`` starts while
+the model is still writing counts even if the snippet never uses its result or never runs, for
+example because the model sent invalid arguments with it. All this applies to ``AgentOperator``,
+``@task.agent`` and any agent built with ``PydanticAIHook.create_agent``; an agent you build with
+``Agent(...)`` needs ``AttemptFailureCapability`` for it (see :doc:`frameworks/pydantic_ai`).
 
 Importing ``CodeMode`` in the Dag file loads pydantic-ai-harness and Monty each time the file is
 parsed. Keep code mode agents in their own Dag file if the rest of the file does not need them.

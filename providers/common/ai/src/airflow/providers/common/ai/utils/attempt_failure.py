@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -31,7 +32,7 @@ from airflow.providers.common.compat.sdk import AirflowFailException
 if TYPE_CHECKING:
     from pydantic_ai._run_context import RunContext
     from pydantic_ai.agent import AgentRunResult
-    from pydantic_ai.capabilities.abstract import ValidatedToolArgs, WrapRunHandler, WrapToolExecuteHandler
+    from pydantic_ai.capabilities.abstract import ValidatedToolArgs, WrapToolExecuteHandler
     from pydantic_ai.tools import ToolDefinition
 
 _MARK = "_airflow_fails_attempt"
@@ -112,18 +113,19 @@ class AttemptFailureCapability(AbstractCapability[Any]):
     ``CodeMode`` hands the model an uncaught error of a nested tool call as a ``ModelRetry``, and
     lets the snippet catch it. ``CodeMode`` runs each nested call through the capability hooks, so
     this sees it fail; when the ``run_code`` call ends, retry or result, the first such error that
-    :func:`fails_attempt` recognizes is raised instead. A tool the snippet calls after such an
-    error does not run. A call ``speculate`` starts counts even if the snippet never uses it,
-    since the tool did run. A tool the model calls directly is left alone.
+    :func:`fails_attempt` recognizes is raised instead. ``eager`` and ``speculate`` start calls
+    before ``run_code`` does, so an error is raised at the end of the run if its ``run_code`` call
+    never ran or did not use the call that failed: the tool did run. A tool a snippet calls after
+    such an error does not run. A tool the model calls directly is left alone.
 
     :meth:`~airflow.providers.common.ai.hooks.pydantic_ai.PydanticAIHook.create_agent` adds it to
     every agent it builds, so add it yourself only to an agent you build with ``Agent(...)``.
     """
 
-    # The first failure of each run_code call, by run id and then run_code call id.
-    _failures: dict[str, dict[str, Exception]] = field(
-        default_factory=dict[str, dict[str, Exception]], init=False, repr=False
-    )
+    # Both hold the state of one run, on the copy for_run makes for it.
+    # The first failure of each run_code call, by that call's id, until something raises it.
+    _failures: dict[str, Exception] = field(default_factory=dict[str, Exception], init=False, repr=False)
+    _running: set[str] = field(default_factory=set[str], init=False, repr=False)
 
     @classmethod
     def get_serialization_name(cls) -> str | None:
@@ -133,12 +135,25 @@ class AttemptFailureCapability(AbstractCapability[Any]):
         """Join the innermost capabilities, so the hook sees an error as the tool raised it."""
         return CapabilityOrdering(position="innermost")
 
-    async def wrap_run(self, ctx: RunContext[Any], *, handler: WrapRunHandler) -> AgentRunResult[Any]:
-        try:
-            return await handler()
-        finally:
-            if ctx.run_id is not None:
-                self._failures.pop(ctx.run_id, None)
+    async def for_run(self, ctx: RunContext[Any]) -> AbstractCapability[Any]:
+        run_copy = copy.copy(self)
+        run_copy._failures = {}
+        run_copy._running = set()
+        return run_copy
+
+    async def after_run(self, ctx: RunContext[Any], *, result: AgentRunResult[Any]) -> AgentRunResult[Any]:
+        if self._failures:
+            raise next(iter(self._failures.values()))
+        return result
+
+    async def on_run_error(self, ctx: RunContext[Any], *, error: BaseException) -> AgentRunResult[Any]:
+        # Here and not in wrap_run: pydantic-ai raises the original error over one wrap_run replaces it with.
+        if self._failures and isinstance(error, Exception) and not fails_attempt(error):
+            failure = next(iter(self._failures.values()))
+            # A capability that recovers the run from this error must not get it again from after_run.
+            self._failures.clear()
+            raise failure from error
+        raise error
 
     async def wrap_tool_execute(
         self,
@@ -149,40 +164,38 @@ class AttemptFailureCapability(AbstractCapability[Any]):
         args: ValidatedToolArgs,
         handler: WrapToolExecuteHandler,
     ) -> Any:
-        if ctx.run_id is None:
-            # Without an id, runs sharing this instance could not be told apart.
-            return await handler(args)
         if _is_run_code(tool_def):
+            self._running.add(call.tool_call_id)
             try:
                 result = await handler(args)
             except Exception:
-                if (failure := self._take_failure(ctx, call.tool_call_id)) is None:
+                if (failed_id := self._find_failed(call.tool_call_id)) is None:
                     raise
             else:
-                if (failure := self._take_failure(ctx, call.tool_call_id)) is None:
+                if (failed_id := self._find_failed(call.tool_call_id)) is None:
                     return result
+            finally:
+                self._running.discard(call.tool_call_id)
             # Raised outside the except block, so the retry CodeMode made of it is not chained on.
-            raise failure
+            raise self._failures.pop(failed_id)
         if (run_code_id := _get_run_code_id(ctx, call)) is None:
             return await handler(args)
-        if (failure := self._failures.get(ctx.run_id, {}).get(run_code_id)) is not None:
+        if (failed_id := self._find_failed(run_code_id)) is not None:
             # The attempt is failing already, so a side effect of this call would only repeat on the retry.
-            raise failure
+            raise self._failures[failed_id]
         try:
             return await handler(args)
         except Exception as e:
             if fails_attempt(e):
-                self._failures.setdefault(ctx.run_id, {}).setdefault(run_code_id, e)
+                self._failures.setdefault(run_code_id, e)
             raise
 
-    def _take_failure(self, ctx: RunContext[Any], run_code_id: str) -> Exception | None:
+    def _find_failed(self, run_code_id: str) -> str | None:
         """
-        Remove and return the failure that the ``run_code`` call with this id has to raise.
+        Return the id of the ``run_code`` call whose failure the call with this id has to raise.
 
-        That is its own, or one recorded under an id the model's latest response does not hold: a
-        snippet can use a call ``speculate`` started for an earlier ``run_code`` call, and a
-        provider can change a call's id after ``eager`` or ``speculate`` started on it.
+        That is its own, or that of one that is not running: it was skipped or rejected, or
+        ``speculate`` started a call for it that a later snippet went on to use.
         """
-        failures = self._failures.get(ctx.run_id or "", {})
-        others = _get_model_call_ids(ctx) - {run_code_id}
-        return next((failures.pop(id_) for id_ in list(failures) if id_ not in others), None)
+        others = self._running - {run_code_id}
+        return next((failed_id for failed_id in self._failures if failed_id not in others), None)
