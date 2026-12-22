@@ -80,17 +80,19 @@ set. An empty list retains the inherited value.
 
 A set can run its tasks on a different image, for example one with extra
 dependencies or GPU libraries, by setting ``image`` (``repository``, ``tag``,
-``digest`` and ``pullPolicy``). Only the ``worker`` container uses it; the other
-containers in the pod keep their usual images. A field the set leaves out
-falls back to ``workers.celery.image`` and then to ``images.airflow``; the
-``repository`` and ``tag`` fall back further to ``defaultAirflowRepository`` and
-``defaultAirflowTag``. As with other worker set values, a field set to ``~`` is
-unset for that set: it skips ``workers.celery.image`` and falls back to
-``images.airflow``. A digest pins one specific image, so it is not carried over
-to a different one: a set that sets or clears the ``repository`` or ``tag``
-ignores the digest of ``workers.celery.image``, and the ``images.airflow`` and
-default digests apply only when neither the set nor ``workers.celery.image``
-sets a ``repository``, ``tag`` or ``digest``:
+``digest`` and ``pullPolicy``). Only the ``worker`` container uses it. A field
+the set leaves out falls back to ``workers.celery.image`` and then to
+``images.airflow``; the ``repository`` and ``tag`` fall back further to
+``defaultAirflowRepository`` and ``defaultAirflowTag``. As with other worker set
+values, a single field set to ``~`` is unset for that set: it skips
+``workers.celery.image`` and falls back to ``images.airflow``. Setting the whole
+``image`` to ``~`` does not do that: the set then inherits
+``workers.celery.image``, the same as when ``image`` is left out. A digest pins
+one specific image, so it is not carried over to a different one: a set that
+sets or clears the ``repository`` or ``tag`` ignores the digest of
+``workers.celery.image``, and the ``images.airflow`` and default digests apply
+only when neither the set nor ``workers.celery.image`` sets a ``repository``,
+``tag`` or ``digest``:
 
 .. code-block:: yaml
    :caption: values.yaml
