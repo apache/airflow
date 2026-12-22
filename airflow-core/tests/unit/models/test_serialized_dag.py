@@ -1152,10 +1152,8 @@ class TestSerializedDagModel:
     @pytest.mark.parametrize(
         "stored_multiplier", [None, 1.0], ids=["multiplier-omitted", "multiplier-stored"]
     )
-    def test_custom_reference_does_not_reuse_builtin_alert(
-        self, testing_dag_bundle, session, stored_multiplier
-    ):
-        """A custom reference with a built-in's name and settings must not reuse the built-in's alert."""
+    def test_custom_reference_named_like_builtin(self, testing_dag_bundle, session, stored_multiplier):
+        """A custom reference with a built-in's name reuses only its own alert, and only if unchanged."""
         dag_id = "test_custom_reference_reuse"
         dag = DAG(
             dag_id=dag_id,
@@ -1192,6 +1190,16 @@ class TestSerializedDagModel:
         # The built-in reference with the same settings reuses the alert; the custom one does not.
         assert SDM._try_reuse_deadline_uuids([str(alert.id)], [builtin_data], session=session) is not None
         assert SDM._try_reuse_deadline_uuids([str(alert.id)], [custom_data], session=session) is None
+
+        # A custom one that extends the built-in also omits a multiplier of 1.0, so setting it is a change.
+        alert.reference = custom_data[DeadlineAlertFields.REFERENCE]
+        session.flush()
+        changed_data = {
+            **custom_data,
+            DeadlineAlertFields.REFERENCE: {**custom_data[DeadlineAlertFields.REFERENCE], "multiplier": 1.5},
+        }
+        assert SDM._try_reuse_deadline_uuids([str(alert.id)], [custom_data], session=session) is not None
+        assert SDM._try_reuse_deadline_uuids([str(alert.id)], [changed_data], session=session) is None
 
     def test_deadline_name_change_updates_db_and_returns_true(self, testing_dag_bundle, session):
         """Name-only deadline change: UUID reused, DB row updated, write_dag returns True."""
