@@ -31,7 +31,13 @@ from airflow.providers.common.io.path_copy import (
     resolve_filesystems,
     validate_if_exists,
 )
-from airflow.providers.common.io.transfer_stats import TransferStats, build_lineage, publish_transfer_stats
+from airflow.providers.common.io.transfer_stats import (
+    TransferCounts,
+    TransferStats,
+    build_lineage,
+    build_transfer_stats,
+    publish_transfer_stats,
+)
 from airflow.providers.common.io.version_compat import AIRFLOW_V_3_0_PLUS
 
 if TYPE_CHECKING:
@@ -243,7 +249,10 @@ class FileTransferOperator(BaseOperator):
         except Exception:
             self._publish_stats(context, started_at, start, status="failed")
             raise
-        self._publish_stats(context, started_at, start, status="success", files=files, size=size)
+        counts: TransferCounts = {"files_read": files, "files_written": files}
+        if size is not None:
+            counts.update({"bytes_read": size, "bytes_written": size})
+        self._publish_stats(context, started_at, start, status="success", counts=counts)
         return result
 
     def _transfer(self, context: Context) -> tuple[list[str] | None, int, int | None]:
@@ -321,16 +330,12 @@ class FileTransferOperator(BaseOperator):
         start: float,
         *,
         status: Literal["success", "failed"],
-        files: int | None = None,
-        size: int | None = None,
+        counts: TransferCounts | None = None,
     ) -> None:
-        self._stats = TransferStats(
+        self._stats = build_transfer_stats(
+            counts,
             source_uri=str(self.src),
             destination_uri=str(self.dst),
-            files_read=files,
-            files_written=files,
-            bytes_read=size,
-            bytes_written=size,
             started_at=started_at.isoformat(),
             ended_at=datetime.now(UTC).isoformat(),
             duration_s=time.monotonic() - start,

@@ -22,7 +22,7 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
 from airflow.providers.common.compat.sdk import Stats
@@ -36,14 +36,23 @@ log = logging.getLogger(__name__)
 XCOM_KEY = "transfer_stats"
 SCHEMA_VERSION = 1
 
-COUNT_FIELDS = (
-    "rows_read",
-    "rows_written",
-    "bytes_read",
-    "bytes_written",
-    "files_read",
-    "files_written",
-)
+
+class TransferCounts(TypedDict, total=False):
+    """
+    The counts a hook returns from a transfer, as a plain dict.
+
+    A hook leaves out a count it does not know, and returns ``None`` when it knows none.
+    """
+
+    rows_read: int
+    rows_written: int
+    bytes_read: int
+    bytes_written: int
+    files_read: int
+    files_written: int
+
+
+COUNT_FIELDS = tuple(TransferCounts.__annotations__)
 
 
 def strip_credentials(uri: str) -> str:
@@ -106,6 +115,43 @@ class TransferStats:
         """Build from :meth:`to_dict` output, ignoring fields this version does not know."""
         known = {f.name for f in fields(cls)}
         return cls(**{name: value for name, value in data.items() if name in known})
+
+
+def build_transfer_stats(
+    counts: TransferCounts | None,
+    *,
+    status: Literal["success", "failed"],
+    source_uri: str | None = None,
+    destination_uri: str | None = None,
+    started_at: str | None = None,
+    ended_at: str | None = None,
+    duration_s: float | None = None,
+    stream: str | None = None,
+    cursor_field: str | None = None,
+    cursor_value: str | None = None,
+) -> TransferStats:
+    """
+    Combine the counts a hook returned with what the operator knows about the transfer.
+
+    The counts of a failed transfer are dropped unread, because part of it may have been written.
+
+    :raises ValueError: if ``counts`` has a name that is not in :data:`COUNT_FIELDS` or an invalid value.
+    """
+    known: TransferCounts = {} if counts is None or status == "failed" else counts
+    if unknown := set(known) - set(COUNT_FIELDS):
+        raise ValueError(f"counts has unknown names: {sorted(unknown)}")
+    return TransferStats(
+        stream=stream,
+        source_uri=source_uri,
+        destination_uri=destination_uri,
+        started_at=started_at,
+        ended_at=ended_at,
+        duration_s=duration_s,
+        cursor_field=cursor_field,
+        cursor_value=cursor_value,
+        status=status,
+        **known,
+    )
 
 
 def dump_streams(streams: Iterable[TransferStats]) -> dict[str, Any]:
