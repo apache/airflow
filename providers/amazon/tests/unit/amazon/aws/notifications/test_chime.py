@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -40,26 +41,28 @@ class TestChimeNotifier:
             )
         )
 
-    @mock.patch.object(ChimeWebhookHook, "send_message")
+    @mock.patch.object(ChimeWebhookHook, "send_message", autospec=True)
     def test_chime_notifier(self, mock_chime_hook, create_dag_without_db):
         notifier = send_chime_notification(
             chime_conn_id="default-chime-webhook", message="Chime Test Message"
         )
         notifier({"dag": create_dag_without_db("test_chime_notifier")})
-        mock_chime_hook.assert_called_once_with(message="Chime Test Message")
+        mock_chime_hook.assert_called_once_with(ANY, message="Chime Test Message")
 
-    @mock.patch.object(ChimeWebhookHook, "send_message")
+    @mock.patch.object(ChimeWebhookHook, "send_message", autospec=True)
     def test_chime_notifier_with_notifier_class(self, mock_chime_hook, create_dag_without_db):
         notifier = ChimeNotifier(
             chime_conn_id="default-chime-webhook", message="Test Chime Message for Class"
         )
         notifier({"dag": create_dag_without_db("test_chime_notifier")})
-        mock_chime_hook.assert_called_once_with(message="Test Chime Message for Class")
+        mock_chime_hook.assert_called_once_with(ANY, message="Test Chime Message for Class")
 
-    @mock.patch.object(ChimeWebhookHook, "send_message")
+    @mock.patch.object(ChimeWebhookHook, "send_message", autospec=True)
     def test_chime_notifier_templated(self, mock_chime_hook, create_dag_without_db):
         notifier = send_chime_notification(
             chime_conn_id="default-chime-webhook", message="Test Chime Message. Dag is {{ dag.dag_id }}."
         )
         notifier({"dag": create_dag_without_db("test_chime_notifier")})
-        mock_chime_hook.assert_called_once_with(message="Test Chime Message. Dag is test_chime_notifier.")
+        mock_chime_hook.assert_called_once_with(
+            ANY, message="Test Chime Message. Dag is test_chime_notifier."
+        )

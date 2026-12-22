@@ -64,7 +64,7 @@ class TestGetSqsClient:
 
 
 class TestFetchDagsFromS3:
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.mkdtemp")
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.mkdtemp", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.boto3.resource")
     def test_downloads_dags_and_skips_directories(
         self, mock_boto3_resource, mock_mkdtemp, monkeypatch, tmp_path
@@ -95,9 +95,9 @@ class TestFetchDagsFromS3:
 
 
 class TestRunAndReport:
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_sqs_client")
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_queue_url")
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.subprocess.run")
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_sqs_client", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_queue_url", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.subprocess.run", autospec=True)
     def test_successful_execution_sends_return_code_zero(
         self, mock_subprocess_run, mock_get_queue_url, mock_get_sqs_client
     ):
@@ -123,9 +123,9 @@ class TestRunAndReport:
         sent_body = json.loads(mock_sqs.send_message.call_args[1]["MessageBody"])
         assert sent_body == {"task_key": "test_task_key", "return_code": 0}
 
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_sqs_client")
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_queue_url")
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.subprocess.run")
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_sqs_client", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_queue_url", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.subprocess.run", autospec=True)
     def test_subprocess_exception_reports_return_code_one(
         self, mock_subprocess_run, mock_get_queue_url, mock_get_sqs_client
     ):
@@ -147,9 +147,9 @@ class TestRunAndReport:
         sent_body = json.loads(mock_sqs.send_message.call_args[1]["MessageBody"])
         assert sent_body == {"task_key": "task_fail_key", "return_code": 1}
 
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_sqs_client")
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_queue_url")
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.subprocess.run")
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_sqs_client", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.get_queue_url", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.subprocess.run", autospec=True)
     def test_sqs_send_failure_handled_gracefully(
         self, mock_subprocess_run, mock_get_queue_url, mock_get_sqs_client
     ):
@@ -169,8 +169,10 @@ class TestRunAndReport:
 
 
 class TestLambdaHandler:
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.run_and_report")
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.fetch_dags_from_s3")
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.run_and_report", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.executors.aws_lambda.docker.app.fetch_dags_from_s3", autospec=True
+    )
     def test_lambda_handler_calls_fetch_dags_when_s3_uri_configured(
         self, mock_fetch_dags, mock_run_and_report, monkeypatch
     ):
@@ -186,8 +188,10 @@ class TestLambdaHandler:
         mock_fetch_dags.assert_called_once_with("s3://my-dags-bucket/airflow/")
         mock_run_and_report.assert_called_once_with(["airflow", "tasks", "run"], "sample_task")
 
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.run_and_report")
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.fetch_dags_from_s3")
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.docker.app.run_and_report", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.executors.aws_lambda.docker.app.fetch_dags_from_s3", autospec=True
+    )
     def test_lambda_handler_skips_fetch_dags_when_no_s3_uri(
         self, mock_fetch_dags, mock_run_and_report, monkeypatch
     ):

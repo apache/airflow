@@ -65,6 +65,29 @@ GH_TIMEOUT_SECONDS = 120
 class GitHubError(RuntimeError):
     """A GitHub API call failed for a reason other than a rate limit."""
 
+    @property
+    def http_status(self) -> int | None:
+        """Return the HTTP status reported by gh, when available."""
+        match = re.search(r"\bHTTP (\d{3})\b", str(self))
+        return int(match.group(1)) if match else None
+
+    @property
+    def is_transient(self) -> bool:
+        """Whether a failed GitHub request may succeed on a later attempt."""
+        message = str(self)
+        return (
+            "timed out" in message.lower()
+            or self.http_status == 429
+            or any(marker in message.lower() for marker in RATE_LIMIT_MARKERS)
+            or bool(SERVER_ERROR.search(message))
+            or bool(CONNECTION_ERROR.search(message))
+        )
+
+    @property
+    def is_permanent_rerun_refusal(self) -> bool:
+        """Whether a refused rerun should fall back to a new workflow run."""
+        return not self.is_transient
+
 
 class GitHubClient:
     def __init__(self, repo: str = "apache/airflow", *, dry_run: bool = False):
@@ -280,6 +303,24 @@ class GitHubClient:
             f"#{pr}: close",
             ["api", "-X", "PATCH", f"repos/{self.repo}/pulls/{pr}"],
             {"state": "closed"},
+        )
+
+    def rerun_run(self, pr: int, run_id: int) -> None:
+        """Rerun a gated workflow after project CI is authorized."""
+        self._mutate(
+            f"#{pr}: rerun workflow run {run_id}",
+            ["api", "-X", "POST", f"repos/{self.repo}/actions/runs/{run_id}/rerun"],
+            None,
+            retry_server_errors=False,
+        )
+
+    def approve_run(self, pr: int, run_id: int) -> None:
+        """Approve a held project CI workflow after write-authorized labeling."""
+        self._mutate(
+            f"#{pr}: approve held workflow run {run_id}",
+            ["api", "-X", "POST", f"repos/{self.repo}/actions/runs/{run_id}/approve"],
+            None,
+            retry_server_errors=False,
         )
 
     def delete_run(self, pr: int, run_id: int) -> None:
