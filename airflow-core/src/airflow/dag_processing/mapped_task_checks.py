@@ -40,12 +40,12 @@ from airflow._shared.dagnode.mapping.nodes import (
     Zip,
 )
 from airflow._shared.dagnode.mapping.rules import (
+    check_expand_kwargs_dict,
     check_expand_trigger_rule,
     check_foreign_expand,
     check_foreign_task,
     check_mapped_parameters,
     check_trigger_rule,
-    is_ref,
     prevent_duplicates,
 )
 from airflow.serialization.definitions.mappedoperator import is_mapped
@@ -66,6 +66,7 @@ def check_mapped_tasks(data: dict[str, Any], dag: SerializedDAG) -> None:
         task = encoded[Encoding.VAR]
         op = dag.get_task(task["task_id"])
         _check_group_trigger_rule(op)
+        _check_not_mapped_in_mapped_group(task, op)
         if (foreign := _read_foreign_task(task, op, dag)) is None:
             continue
         _check_partial_overlap(task, foreign)
@@ -100,6 +101,14 @@ def _check_group_trigger_rule(op: SerializedOperator) -> None:
         check_trigger_rule(op.trigger_rule, where=f"the mapped task group {op.task_group.group_id!r}")
 
 
+def _check_not_mapped_in_mapped_group(task: dict[str, Any], op: SerializedOperator) -> None:
+    if task.get("_is_mapped") and (group := next(op.iter_mapped_task_groups(), None)) is not None:
+        raise ValueError(
+            f"Task {op.task_id!r} is mapped inside the mapped task group {group.group_id!r}; a task "
+            "inside a mapped task group cannot be mapped again"
+        )
+
+
 def _check_partial_overlap(task: dict[str, Any], foreign: ForeignTask) -> None:
     if task.get("_expand_input_attr") == "op_kwargs_expand_input" and isinstance(foreign.expand, Mapping):
         prevent_duplicates(foreign.args, foreign.expand, fail_reason="mapping already partial")
@@ -123,33 +132,39 @@ def _check_param_bindings(task: dict[str, Any], foreign: ForeignTask) -> None:
     """
     Raise ``ValueError`` for a ``param`` binding whose value neither ``partial()`` nor ``expand()`` gives.
 
-    A ``param`` with a ``default`` or a ``group_arg`` gets its value elsewhere. A task with a ``kwargs`` binding,
-    or an ``expand_kwargs()`` input whose keys the Dag file does not show, may get any parameter from its dict.
+    A ``param`` with a ``default`` or a ``group_arg`` gets its value elsewhere. A task with a ``kwargs`` binding
+    may get any parameter from its dict. Each literal ``expand_kwargs()`` dict is checked on its own, since it
+    creates its own task instance. A dict that an upstream output gives is not known until run time.
     """
     if foreign.expand is None:
         return
     entries = task.get("_arg_bindings") or ()
-    if any(entry.get("kind") == "kwargs" for entry in entries):
+    takes_kwargs = any(entry.get("kind") == "kwargs" for entry in entries)
+    required = (
+        []
+        if takes_kwargs
+        else [
+            entry["name"]
+            for entry in entries
+            if entry.get("kind") == "param" and "default" not in entry and "group_arg" not in entry
+        ]
+    )
+    if isinstance(foreign.expand, Mapping):
+        check_mapped_parameters(foreign.label, required, {*foreign.expand, *foreign.args})
         return
-    if (expanded := _get_expanded_names(foreign.expand)) is None:
+    if isinstance(foreign.expand, REF_TYPES):
         return
-    required = [
-        entry["name"]
-        for entry in entries
-        if entry.get("kind") == "param" and "default" not in entry and "group_arg" not in entry
-    ]
-    check_mapped_parameters(foreign.label, required, expanded.union(foreign.args))
-
-
-def _get_expanded_names(expand: ExpandValue) -> set[str] | None:
-    """Return the parameter names *expand* sets, or ``None`` when an upstream output decides them."""
-    if isinstance(expand, Mapping):
-        return set(expand)
-    if isinstance(expand, REF_TYPES):
-        return None
-    if any(is_ref(item) for item in expand):
-        return None
-    return {name for item in expand if isinstance(item, Mapping) for name in item}
+    parameters = None if takes_kwargs or not entries else [entry["name"] for entry in entries]
+    for item in foreign.expand:
+        if isinstance(item, Mapping):
+            check_expand_kwargs_dict(
+                foreign.label,
+                item,
+                parameters=parameters,
+                required=required,
+                partial=foreign.args,
+                strict=foreign.strict,
+            )
 
 
 def _read_binding_args(task: dict[str, Any], dag: SerializedDAG) -> dict[str, Node]:

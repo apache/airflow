@@ -22,6 +22,7 @@ import pytest
 
 from airflow_shared.dagnode.mapping.nodes import Concat, ForeignTask, Map, NestedRefs, Value, XComRef, Zip
 from airflow_shared.dagnode.mapping.rules import (
+    check_expand_kwargs_dict,
     check_expand_trigger_rule,
     check_foreign_expand,
     check_foreign_task,
@@ -103,6 +104,33 @@ class TestGeneralRules:
         check_mapped_parameters("Task 't'", ["a"], {"a", "b"})
 
 
+class TestExpandKwargsDict:
+    @pytest.mark.parametrize(
+        ("keys", "kwargs", "error"),
+        [
+            pytest.param({"a", "z"}, {}, r"unknown parameters \['z'\]", id="unknown"),
+            pytest.param(
+                {"a", "b"}, {"partial": {"b"}}, r"passes \['b'\], which partial", id="strict-overlap"
+            ),
+            pytest.param({"b"}, {}, r"gives no value for parameters \['a'\]", id="missing"),
+        ],
+    )
+    def test_a_dict_that_cannot_create_an_instance_is_rejected(self, keys, kwargs, error):
+        args = {"parameters": ["a", "b"], "required": ["a"], "partial": set(), "strict": True, **kwargs}
+        with pytest.raises(ValueError, match=error):
+            check_expand_kwargs_dict("Task 't'", keys, **args)
+
+    def test_a_task_that_takes_any_keyword_accepts_any_key(self):
+        check_expand_kwargs_dict(
+            "Task 't'", {"a", "z"}, parameters=None, required=["a"], partial=(), strict=True
+        )
+
+    def test_a_dict_may_override_partial_when_not_strict(self):
+        check_expand_kwargs_dict(
+            "Task 't'", {"a"}, parameters=["a"], required=["a"], partial={"a"}, strict=False
+        )
+
+
 class TestForeignExpand:
     @pytest.mark.parametrize(
         "value",
@@ -132,7 +160,8 @@ class TestForeignExpand:
                 "zip\\(\\) fillvalue received a literal of type set",
                 id="fillvalue",
             ),
-            pytest.param({"x": Value(datetime.date(2026, 1, 1))}, "not JSON-serializable", id="literal"),
+            pytest.param({"x": Value([datetime.date(2026, 1, 1)])}, "not JSON-serializable", id="literal"),
+            pytest.param({"x": Value(5)}, "'x' is a literal of type int", id="literal-not-a-list-or-dict"),
             pytest.param({"x": NestedRefs((A,))}, "nested inside", id="nested-ref"),
             pytest.param([Zip((A, B))], "item receives a whole map", id="whole-kwargs-item"),
             pytest.param(

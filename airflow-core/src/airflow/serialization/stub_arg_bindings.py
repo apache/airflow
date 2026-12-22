@@ -55,9 +55,12 @@ from airflow._shared.dagnode.mapping.nodes import (
     Zip,
 )
 from airflow._shared.dagnode.mapping.rules import (
+    check_expand_kwargs_dict,
     check_foreign_expand,
     check_foreign_task,
+    check_json_value,
     check_mapped_parameters,
+    is_ref,
 )
 from airflow.sdk import XComArg
 from airflow.sdk.definitions._internal.expandinput import DictOfListsExpandInput, MappedArgument
@@ -324,7 +327,12 @@ def _build_xcom_binding(value: PlainXComArg, name: str) -> XComBindingEntry | Se
 
 
 def _build_group_arg_binding(value: MappedArgument, op: DecoratedOperator, name: str) -> ParamBindingEntry:
-    group = next(g for g in op.iter_mapped_task_groups() if g._expand_input is value._input)
+    group = next((g for g in op.iter_mapped_task_groups() if g._expand_input is value._input), None)
+    if group is None:
+        raise ValueError(
+            f"{_label(op)} parameter {name!r} reads an argument of a mapped task group the task is not "
+            "inside; only a task in that group can read it"
+        )
     group_id = cast("str", group.group_id)
     key = value._key
     expand_input = value._input
@@ -356,6 +364,19 @@ def _build_call_binding(
     if from_default:
         entry["from_default"] = True
     return entry
+
+
+def _check_defaults(op: AbstractOperator, defaults: Mapping[str, Any]) -> None:
+    """Raise ``ValueError`` for a default the spec cannot store, since only a JSON value can cross."""
+    for name, value in defaults.items():
+        label = f"{_label(op)} parameter {name!r} default"
+        node = _build_node(value)
+        if is_ref(node):
+            raise ValueError(
+                f"{label} is an upstream output, which a mapped task cannot take as a default; "
+                "pass it in partial() instead"
+            )
+        check_json_value(node, label)
 
 
 def _build_param_binding(name: str, defaults: Mapping[str, Any]) -> ParamBindingEntry:
@@ -413,18 +434,18 @@ def _check_expand_kwargs_signature(
 ) -> None:
     if isinstance(value, XComArg):
         return
+    required = [name for name, param in parameters.items() if param.default is Parameter.empty]
     for mapping in value:
         if isinstance(mapping, XComArg):
             continue
-        if unknown := set(mapping).difference(parameters):
-            raise ValueError(
-                f"{_label(op)} expand_kwargs() mapping passes unknown parameters {sorted(unknown)}"
-            )
-        if strict and (overridden := set(mapping).intersection(partial_kwargs)):
-            raise ValueError(
-                f"{_label(op)} expand_kwargs() mapping passes {sorted(overridden)}, which partial() "
-                "already sets; pass strict=False to let the mapping override them"
-            )
+        check_expand_kwargs_dict(
+            _label(op),
+            mapping,
+            parameters=parameters,
+            required=required,
+            partial=partial_kwargs,
+            strict=strict,
+        )
 
 
 def _build_expand_kwargs_node(value: OperatorExpandKwargsArgument) -> ExpandValue:
@@ -486,6 +507,7 @@ def build_mapped_arg_bindings(op: DecoratedMappedOperator) -> list[NamedArgBindi
         for name, param in op_signature.parameters.items()
         if name not in partial_op_kwargs and name not in expanded and param.default is not Parameter.empty
     }
+    _check_defaults(op, defaults)
     args = {name: _build_node(value) for name, value in {**partial_op_kwargs, **defaults}.items()}
     _check_stub_args(op, args, expand, strict=strict)
 

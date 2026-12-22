@@ -17,11 +17,14 @@
 # under the License.
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 
 from airflow.dag_processing.mapped_task_checks import check_mapped_tasks
 from airflow.sdk import DAG, XComArg, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.serialization.enums import Encoding
 from airflow.serialization.serialized_objects import DagSerialization
 
@@ -313,7 +316,10 @@ def _serialize_mapped(build) -> dict:
     [
         pytest.param(lambda n: show.partial(y=1).expand(x=n), id="partial-and-expand"),
         pytest.param(lambda n: show.expand(x=n, y=[1]), id="expand-keys"),
-        pytest.param(lambda n: show.expand_kwargs([{"x": 1}, {"y": 2}]), id="expand-kwargs-literal-keys"),
+        pytest.param(
+            lambda n: show.expand_kwargs([{"x": 1, "y": 2}, {"x": 3, "y": 4}]),
+            id="expand-kwargs-literal-keys",
+        ),
     ],
 )
 def test_a_param_binding_that_partial_or_expand_gives_passes(build):
@@ -357,14 +363,70 @@ def test_a_param_binding_that_gets_its_value_elsewhere_passes(entries):
     [
         pytest.param(lambda n: show.partial(y=1).expand(x=n), id="expand"),
         pytest.param(lambda n: show.expand_kwargs([{"x": 1}, {"x": 2}]), id="expand-kwargs-literal-keys"),
+        pytest.param(
+            lambda n: show.expand_kwargs([{"x": 1, "z": 2}, {"x": 3}]), id="expand-kwargs-one-dict-lacks-it"
+        ),
     ],
 )
 def test_a_param_binding_that_neither_partial_nor_expand_gives_is_rejected(build):
     data = _serialize_mapped(build)
     _set_arg_bindings(data, "show", [{"name": "x", "kind": "param"}, {"name": "z", "kind": "param"}])
 
-    with pytest.raises(ValueError, match=r"Task 'show' mapping gives no value for parameters \['z'\]"):
+    with pytest.raises(ValueError, match=r"Task 'show' .*gives no value for parameters \['z'\]"):
         check_mapped_tasks(data, DagSerialization.from_dict(data))
+
+
+@pytest.mark.parametrize(
+    ("build", "error"),
+    [
+        pytest.param(
+            lambda n: show.expand_kwargs([{"x": 1, "w": 2}]), r"unknown parameters \['w'\]", id="unknown-key"
+        ),
+        pytest.param(
+            lambda n: show.partial(y=1).expand_kwargs([{"x": 1, "y": 2}]),
+            r"passes \['y'\], which partial\(\) already sets",
+            id="strict-overlap",
+        ),
+    ],
+)
+def test_a_literal_expand_kwargs_dict_is_checked_against_the_signature(build, error):
+    data = _serialize_mapped(build)
+    _set_arg_bindings(data, "show", [{"name": "x", "kind": "param"}, {"name": "y", "kind": "param"}])
+
+    with pytest.raises(ValueError, match=error):
+        check_mapped_tasks(data, DagSerialization.from_dict(data))
+
+
+def test_a_kwargs_binding_takes_any_expand_kwargs_key():
+    data = _serialize_mapped(lambda n: show.expand_kwargs([{"x": 1, "w": 2}]))
+    _set_arg_bindings(data, "show", [{"name": "x", "kind": "param"}, {"kind": "kwargs"}])
+
+    check_mapped_tasks(data, DagSerialization.from_dict(data))
+
+
+def test_a_literal_expand_value_that_is_not_a_list_or_dict_is_rejected():
+    data = _serialize_mapped(lambda n: show.expand(x=[1, 2]))
+    for encoded in data["dag"]["tasks"]:
+        if encoded[Encoding.VAR]["task_id"] == "show":
+            encoded[Encoding.VAR]["op_kwargs_expand_input"]["value"][Encoding.VAR]["x"] = 5
+
+    with pytest.raises(ValueError, match="expand argument 'x' is a literal of type int"):
+        check_mapped_tasks(data, DagSerialization.from_dict(data))
+
+
+def test_a_mapped_task_inside_a_mapped_task_group_is_rejected():
+    """A Python Dag cannot build this, since the Task SDK refuses it when the task is created."""
+
+    @task_group
+    def group(n):
+        show.expand(x=[1, 2])
+
+    with mock.patch.object(MappedOperator, "get_closest_mapped_task_group", autospec=True, return_value=None):
+        with DAG("d") as dag:
+            group.expand(n=[1, 2])
+
+    with pytest.raises(ValueError, match="'group.show' is mapped inside the mapped task group 'group'"):
+        _check(dag)
 
 
 def test_param_names_are_not_checked_when_an_upstream_output_decides_the_expand_kwargs_keys():

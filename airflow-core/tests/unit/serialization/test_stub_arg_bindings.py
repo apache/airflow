@@ -268,7 +268,6 @@ class TestMappedStubArgBindings:
             pytest.param(
                 [{"country": "uk", "extracted": {}}, {"country": "fr", "extracted": {}}], id="literal"
             ),
-            pytest.param([{"country": "uk"}], id="literal-partial-mapping"),
         ],
     )
     def test_expand_kwargs_over_literal_mappings_captures_params(self, mappings):
@@ -290,6 +289,14 @@ class TestMappedStubArgBindings:
             result = stub(fn_transform).expand_kwargs([{"country": "uk", "region": "eu"}])
 
         with pytest.raises(ValueError, match=r"unknown parameters \['region'\]"):
+            self.get_hook_fields(result.operator)
+
+    def test_expand_kwargs_dict_missing_a_required_parameter_rejected(self):
+        """Each dict creates its own task instance, so the keys of the other dicts do not count."""
+        with DAG(dag_id="d"):
+            result = stub(fn_transform).expand_kwargs([{"country": "uk", "extracted": {}}, {"country": "fr"}])
+
+        with pytest.raises(ValueError, match=r"gives no value for parameters \['extracted'\]"):
             self.get_hook_fields(result.operator)
 
     def test_missing_required_parameter_rejected(self):
@@ -409,6 +416,18 @@ class TestMappedStubArgBindings:
         with pytest.raises(ValueError, match="not JSON-serializable"):
             self.get_hook_fields(result.operator)
 
+    def test_upstream_output_default_rejected(self):
+        """A live upstream output in the spec's ``default`` would break encoding the whole parse result."""
+        with DAG(dag_id="d"):
+            n = stub(fn_extract)()
+
+            def fn(x: str, y=n): ...
+
+            result = stub(fn).expand(x=["a"])
+
+        with pytest.raises(ValueError, match=r"Task 'fn' parameter 'y' default is an upstream output"):
+            self.get_hook_fields(result.operator)
+
     def test_literal_dict_expand_value_is_bound_as_param(self):
         with DAG(dag_id="d"):
             result = stub(fn_transform).partial(country="uk").expand(extracted={"b": {}, "a": {}})
@@ -449,7 +468,9 @@ class TestMappedStubArgBindings:
     def test_expand_kwargs_mapping_overriding_partial(self, strict):
         with DAG(dag_id="d"):
             result = (
-                stub(fn_transform).partial(country="uk").expand_kwargs([{"country": "fr"}], strict=strict)
+                stub(fn_transform)
+                .partial(country="uk")
+                .expand_kwargs([{"country": "fr", "extracted": {}}], strict=strict)
             )
 
         if strict:
@@ -495,7 +516,7 @@ class TestMappedStubArgBindings:
 
     def test_expand_kwargs_literal_dict_holding_an_upstream_output_rejected(self):
         with DAG(dag_id="d"):
-            result = stub(fn_transform).expand_kwargs([{"country": stub(fn_extract)()}])
+            result = stub(fn_transform).expand_kwargs([{"country": stub(fn_extract)(), "extracted": {}}])
 
         with pytest.raises(ValueError, match="literal dict cannot hold one"):
             self.get_hook_fields(result.operator)
@@ -527,6 +548,19 @@ class TestMappedStubArgBindings:
 
 class TestTaskGroupMemberArgBindings:
     """A stub inside a mapped task group binds at parse time all but the group's expand arguments."""
+
+    def test_group_arg_read_outside_its_group_rejected(self):
+        @task_group
+        def group(country):
+            return country
+
+        with DAG(dag_id="d"):
+            result = stub(fn_transform)(group.expand(country=["uk"]), {})
+
+        with pytest.raises(
+            ValueError, match="'fn_transform' parameter 'country' reads an argument of a mapped"
+        ):
+            build_arg_bindings(result.operator)
 
     def test_group_arg_is_param_and_other_args_are_bound(self):
         captured = {}

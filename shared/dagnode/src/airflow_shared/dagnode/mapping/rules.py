@@ -128,6 +128,31 @@ def check_mapped_parameters(label: str, required: Iterable[str], given: Collecti
         )
 
 
+def check_expand_kwargs_dict(
+    label: str,
+    keys: Collection[str],
+    *,
+    parameters: Collection[str] | None,
+    required: Iterable[str],
+    partial: Collection[str],
+    strict: bool,
+) -> None:
+    """
+    Raise ``ValueError`` for a literal ``expand_kwargs()`` dict that cannot create a task instance.
+
+    Each dict creates its own task instance, so each one must give every required parameter that
+    ``partial()`` does not. *parameters* is ``None`` when the task takes any keyword.
+    """
+    if parameters is not None and (unknown := set(keys).difference(parameters)):
+        raise ValueError(f"{label} expand_kwargs() dict passes unknown parameters {sorted(unknown)}")
+    if strict and (overridden := set(keys).intersection(partial)):
+        raise ValueError(
+            f"{label} expand_kwargs() dict passes {sorted(overridden)}, which partial() already sets; "
+            "pass strict=False to let the dict override them"
+        )
+    check_mapped_parameters(f"{label} expand_kwargs() dict", required, {*keys, *partial})
+
+
 def check_foreign_task(task: ForeignTask) -> None:
     """Raise ``ValueError`` for an argument of *task* that no binding can deliver to a language SDK runtime."""
     for name, node in task.args.items():
@@ -150,7 +175,13 @@ def check_foreign_expand(value: ExpandValue, label: str, group_ids: tuple[str | 
     """Raise ``ValueError`` for an expand input of *label* that no binding can deliver to a language SDK runtime."""
     if isinstance(value, Mapping):
         for name, node in value.items():
-            _check_expand_value(node, f"{label} expand argument {name!r}")
+            item_label = f"{label} expand argument {name!r}"
+            if isinstance(node, Value) and not isinstance(node.value, (list, dict)):
+                raise ValueError(
+                    f"{item_label} is a literal of type {type(node.value).__name__}; expand() takes a "
+                    "list, a dict, or an upstream output"
+                )
+            _check_expand_value(node, item_label)
         return
     if isinstance(value, REF_TYPES):
         _check_expand_value(value, f"{label} expand_kwargs() input")
