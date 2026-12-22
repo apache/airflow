@@ -1039,6 +1039,8 @@ class TestLLMSQLQueryOperatorTableScope:
             pytest.param({"allowed_functions": "age"}, TypeError, id="functions-string"),
             pytest.param({"default_schema": ""}, ValueError, id="empty-schema"),
             pytest.param({"default_schema": "db.public"}, ValueError, id="dotted-schema"),
+            pytest.param({"default_schema": " "}, ValueError, id="blank-schema"),
+            pytest.param({"allowed_functions": [1]}, TypeError, id="function-not-a-string"),
         ],
     )
     def test_invalid_parameters_are_rejected_at_construction(self, kwargs, error):
@@ -1051,6 +1053,54 @@ class TestLLMSQLQueryOperatorTableScope:
         op._check_sql("SELECT * FROM sales.orders")
         with pytest.raises(SQLSafetyError, match="not in allowed_tables: items"):
             op._check_sql("SELECT * FROM items")
+
+    @pytest.mark.parametrize(
+        ("dialect", "sql"),
+        [
+            ("tsql", "SELECT o.id, s.* FROM orders o CROSS APPLY hr.dbo.salaries s"),
+            ("postgres", "SELECT * FROM orders JOIN LATERAL salaries ON true"),
+            ("duckdb", "SELECT * FROM orders, LATERAL read_parquet('f') AS t"),
+        ],
+    )
+    def test_lateral_and_apply_sources_are_checked(self, dialect, sql):
+        op = _make_scoped_operator(table_names=["orders"], dialect=dialect)
+
+        with pytest.raises(SQLSafetyError, match=_UNVERIFIABLE):
+            op._check_sql(sql)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"datasource_config": _datasource("my-table")},
+            {"table_names": ["orders", "my-table"], "dialect": "postgres"},
+            {"table_names": ['public."Orders"'], "dialect": "postgres"},
+            {"table_names": ["order items"], "dialect": "postgres"},
+            {"table_names": ["it's"], "dialect": "postgres"},
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_name_that_needs_quoting_fails_before_calling_the_model(self, mock_hook_cls, kwargs):
+        op = _make_scoped_operator(schema_context="s", **kwargs)
+
+        with pytest.raises(ValueError, match="cannot be written without quotes"):
+            op.execute(context=MagicMock(spec=dict))
+
+        mock_hook_cls.get_hook.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("name", "dialect"), [("Sales.Orders", "snowflake"), ("訂單", "postgres"), ("a$b", "oracle")]
+    )
+    def test_name_that_needs_no_quoting_is_accepted(self, name, dialect):
+        op = _make_scoped_operator(table_names=[name], dialect=dialect)
+
+        op._check_sql(f"SELECT * FROM {name}")
+
+    @pytest.mark.parametrize("table_names", [[1], [None], ["orders", 1]])
+    def test_table_names_entries_must_be_strings(self, table_names):
+        op = _make_scoped_operator(table_names=table_names, dialect="postgres")
+
+        with pytest.raises(TypeError, match="table_names entries must be strings"):
+            op._check_sql("SELECT * FROM orders")
 
     def test_prompt_lists_each_table_once(self):
         op = _make_scoped_operator(

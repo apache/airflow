@@ -23,6 +23,8 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar
 
 try:
+    from sqlglot.errors import SqlglotError
+
     from airflow.providers.common.ai.utils.sql_validation import (
         DATAFUSION_DIALECT_READINGS,
         DEFAULT_ALLOWED_TYPES,
@@ -30,6 +32,7 @@ try:
         build_table_key,
         canonical_allowed_functions,
         canonical_allowed_tables,
+        collect_table_references,
         find_allowed_tables_violations,
         parse_sql as _parse_sql,
         resolve_sqlglot_dialect,
@@ -205,8 +208,10 @@ class LLMSQLQueryOperator(LLMOperator):
             # Called for validation only, so a malformed list fails when the Dag is parsed;
             # _check_sql recomputes both from the attributes it enforces.
             canonical_allowed_tables(allowed_tables)
+        if allowed_functions is not None and not all(isinstance(name, str) for name in allowed_functions):
+            raise TypeError(f"allowed_functions entries must be strings, got {allowed_functions!r}.")
         canonical_allowed_functions(allowed_functions)
-        if default_schema is not None and (not default_schema or "." in default_schema):
+        if default_schema is not None and (not default_schema.strip() or "." in default_schema):
             raise ValueError(f"default_schema must be a single schema name, got {default_schema!r}.")
         super().__init__(**kwargs)
         self.default_schema = default_schema
@@ -379,9 +384,12 @@ class LLMSQLQueryOperator(LLMOperator):
             )
         scope: dict[tuple[str | None, str | None, str], str] = {}
         for name in names:
+            if not isinstance(name, str):
+                raise TypeError(f"table_names entries must be strings, got {name!r}.")
             schema, _, table = name.rpartition(".")
             if not table or "." in schema or name.startswith("."):
                 raise ValueError(f"table_names entries must be 'table' or 'schema.table', got {name!r}.")
+            self._require_unquoted_name(name, schema, table)
             scope.setdefault(build_table_key(None, schema or self.default_schema, table), name)
         return list(scope.values())
 
@@ -392,6 +400,21 @@ class LLMSQLQueryOperator(LLMOperator):
                 f"allowed_tables requires a SQL dialect, but none could be resolved from "
                 f"dialect={self.dialect!r} or the hook of db_conn_id={self.db_conn_id!r}. Set dialect."
             )
+
+    def _require_unquoted_name(self, name: str, schema: str, table: str) -> None:
+        """Refuse a scope entry that no SQL passing the table check could reference."""
+        readings = (self._resolved_dialect,) if self._resolved_dialect else self._dialect_readings or ()
+        for reading in readings:
+            try:
+                scan = collect_table_references(_parse_sql(f"SELECT * FROM {name}", dialect=reading))
+            except (SQLSafetyError, SqlglotError):
+                scan = None
+            if scan is None or scan.unverifiable_sources or scan.tables != [("", schema, table)]:
+                raise ValueError(
+                    f"Table {name!r} from table_names or datasource_config cannot be written without "
+                    "quotes, and quoted names cannot be checked. Use a name that needs no quoting, "
+                    "or pass validate_sql=False."
+                )
 
     @staticmethod
     def _strip_llm_output(raw: str, *, dialect: str | None = None) -> str:

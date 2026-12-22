@@ -196,6 +196,8 @@ _CHECKABLE_LATERAL_SOURCES: tuple[type[exp.Expr], ...] = (
     exp.Explode,
     exp.Inline,
     exp.OpenJSON,
+    exp.JSONTable,
+    exp.Stack,
 )
 
 
@@ -499,7 +501,7 @@ def collect_table_references(
         # including an allow-listed or schema-qualified function -- is refused.
         for lateral in stmt.find_all(exp.Lateral):
             if not isinstance(lateral.this, _CHECKABLE_LATERAL_SOURCES):
-                unverifiable.append(f"table-valued function ({lateral.this.sql()})")
+                unverifiable.append(f"a LATERAL or APPLY source ({lateral.this.sql()})")
 
         # `TABLE <name>` (Postgres/MySQL shorthand for SELECT * FROM <name>) is not
         # modelled by sqlglot; it parses incorrectly, leaking the reserved word TABLE as an

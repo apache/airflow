@@ -230,6 +230,10 @@ from the database hook. An explicit
 turn the check off. It is not a template field, so the list is fixed when the Dag is
 parsed.
 
+After ``LATERAL`` or ``APPLY``, only subqueries and recognized column generators
+such as ``unnest`` are accepted. When inferring the scope, the operator rejects names
+that require quoting, such as ``my-table``, before calling the model.
+
 The check has to read the SQL the way the database does, so ``table_names`` needs a
 ``dialect``, or a ``db_conn_id`` to detect it from. SQL for a ``datasource_config`` alone is
 read as DataFusion would read it. If the dialect is unknown, or ``table_names`` renders to

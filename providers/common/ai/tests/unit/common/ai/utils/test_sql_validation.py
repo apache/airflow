@@ -2513,3 +2513,61 @@ class TestNarrowedQueriesOnDuckDB:
         with closing(duckdb.connect()) as connection:
             _load_duckdb(connection, "a")
             assert connection.execute(_narrow_on_duckdb(connection, sql)).fetchall() == expected_rows
+
+
+class TestLateralAndApplySources:
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            pytest.param("SELECT * FROM orders o CROSS APPLY salaries", "tsql", id="cross-apply"),
+            pytest.param("SELECT * FROM orders o CROSS APPLY hr.dbo.salaries s", "tsql", id="qualified"),
+            pytest.param("SELECT * FROM orders o OUTER APPLY salaries AS s", "oracle", id="outer-apply"),
+            pytest.param("SELECT * FROM orders JOIN LATERAL salaries ON true", "postgres", id="join"),
+            pytest.param("SELECT * FROM orders, LATERAL hr.salaries", None, id="comma"),
+            pytest.param("SELECT * FROM orders, LATERAL read_parquet('f') t", "duckdb", id="parquet"),
+            pytest.param("SELECT * FROM orders CROSS JOIN LATERAL read_csv('f') t", "duckdb", id="csv"),
+            pytest.param("SELECT * FROM orders, LATERAL hr.generate_series(1, 2)", "postgres", id="udf"),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL generate_series(1, o.n) g", "postgres", id="series"
+            ),
+            pytest.param("SELECT * FROM orders o, LATERAL generate_series(1, 3) g", None, id="generic"),
+        ],
+    )
+    def test_uncheckable_source_is_reported(self, sql, dialect):
+        scan = collect_table_references(parse_sql(sql, dialect=dialect))
+
+        assert len(scan.unverifiable_sources) == 1
+        assert scan.unverifiable_sources[0].startswith("a LATERAL or APPLY source (")
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            pytest.param("SELECT * FROM orders o, LATERAL (SELECT o.id) s", "postgres", id="subquery"),
+            pytest.param("SELECT * FROM orders o CROSS APPLY (SELECT o.id AS i) s", "tsql", id="apply"),
+            pytest.param("SELECT * FROM orders o, LATERAL unnest(o.tags) t", "postgres", id="unnest"),
+            pytest.param("SELECT * FROM orders LATERAL VIEW explode(a) v AS x", "spark", id="explode"),
+            pytest.param("SELECT * FROM orders LATERAL VIEW posexplode(a) v AS p, x", "hive", id="pos"),
+            pytest.param("SELECT * FROM orders LATERAL VIEW inline(a) v AS x", "spark", id="inline"),
+            pytest.param("SELECT * FROM orders LATERAL VIEW stack(2, 1, 2) v AS x", "spark", id="stack"),
+            pytest.param("SELECT * FROM orders o, LATERAL FLATTEN(input => o.a) f", "snowflake", id="flat"),
+            pytest.param("SELECT * FROM orders o CROSS APPLY OPENJSON(o.j)", "tsql", id="openjson"),
+            pytest.param(
+                "SELECT * FROM orders o, LATERAL JSON_TABLE(o.j, '$' COLUMNS (a INT PATH '$.a')) j",
+                "mysql",
+                id="json-table",
+            ),
+        ],
+    )
+    def test_checkable_source_is_accepted(self, sql, dialect):
+        scan = collect_table_references(parse_sql(sql, dialect=dialect))
+
+        assert scan.unverifiable_sources == []
+        assert [name for _, _, name in scan.tables] == ["orders"]
+
+    @pytest.mark.parametrize("function", ["json_each(o.j)", "public.json_each(o.j)"])
+    def test_allowed_function_is_still_refused_as_a_source(self, function):
+        statements = parse_sql(f"SELECT * FROM orders o, LATERAL {function} j", dialect="postgres")
+
+        scan = collect_table_references(statements, allowed_functions=frozenset({"json_each"}))
+
+        assert scan.unverifiable_sources

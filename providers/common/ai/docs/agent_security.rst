@@ -243,6 +243,8 @@ When ``allowed_tables`` is set it governs every tool, not just discovery:
   decodes ``U&"n\0065xtval"`` to ``nextval`` while whether sqlglot does depends on its
   release and the dialect). With
   ``allow_writes=False`` these are rejected whether or not ``allowed_tables`` is set.
+- After ``LATERAL`` or ``APPLY``, only subqueries and recognized column generators
+  such as ``unnest`` are accepted while ``allowed_tables`` is set.
 - **Any function sqlglot does not recognize is rejected (fail-closed).** A function
   whose string argument reaches data outside the table graph --
   ``pg_read_file('/etc/passwd')`` (a file), ``query_to_xml('SELECT * FROM other_table', ...)``

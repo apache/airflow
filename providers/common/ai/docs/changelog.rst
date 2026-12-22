@@ -139,13 +139,20 @@ Changelog
   and the ``table_name`` of ``datasource_config``. A Dag that sets neither behaves as before.
 
   * SQL that reaches another table now fails with ``SQLSafetyError``. Add the table to
-    ``table_names``, or pass ``validate_sql=False`` to turn off all SQL checks.
+    ``table_names``, or pass ``validate_sql=False`` to turn off all SQL checks. A task that sets
+    only ``datasource_config`` also needs ``db_conn_id`` or ``schema_context`` to add
+    ``table_names``; ``schema_context`` replaces the introspected DataFusion schema.
   * A quoted table name, a table-valued function or a function the parser does not recognize is
     refused too. List trusted functions in the new ``allowed_functions``.
   * ``orders`` does not match ``public.orders``; set the new ``default_schema`` if it should.
   * ``table_names`` with ``schema_context`` but neither ``dialect`` nor ``db_conn_id``, or with a
-    hook whose dialect is unknown, now raises ``ValueError``; set ``dialect``. So does a
-    ``table_names`` that renders to nothing; omit it to set no limit.
+    hook whose dialect is unknown, now raises ``ValueError``; set ``dialect``. The same applies to
+    ``datasource_config`` with such a ``db_conn_id``, even without ``table_names``.
+  * A ``table_names`` that renders to nothing raises ``ValueError``; omit it to set no limit. A
+    string instead of a list (a template rendered without native rendering) raises ``TypeError``,
+    even with ``schema_context``.
+  * A table name that cannot be written without quotes, such as ``my-table``, raises ``ValueError``.
+  * After ``LATERAL`` or ``APPLY``, only subqueries and recognized column generators are accepted.
 
   See :ref:`howto/operator:llm_sql_table_scope`.
 
