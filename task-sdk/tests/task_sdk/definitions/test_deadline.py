@@ -24,7 +24,12 @@ import pytest
 from task_sdk.definitions.test_callback import TEST_CALLBACK_KWARGS, TEST_CALLBACK_PATH, UNIMPORTABLE_DOT_PATH
 
 from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
-from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference, VariableInterval
+from airflow.sdk.definitions.deadline import (
+    AverageRuntimeDeadline,
+    DeadlineAlert,
+    DeadlineReference,
+    VariableInterval,
+)
 from airflow.sdk.definitions.variable import Variable
 from airflow.sdk.exceptions import AirflowRuntimeError, RemovedInAirflow4Warning
 
@@ -171,20 +176,22 @@ class TestDeadlineAlert:
         assert first != second
         assert len({first, second}) == 2
 
-    def test_alert_stays_in_set_after_reference_settings_change(self):
-        alert = DeadlineAlert(
-            reference=DeadlineReference.AVERAGE_RUNTIME(max_runs=10),
-            interval=timedelta(hours=1),
-            callback=TEST_DEADLINE_CALLBACK,
-        )
+    def test_changed_reference_settings_affect_equality_but_not_hash(self):
+        def make_alert():
+            return DeadlineAlert(
+                reference=DeadlineReference.AVERAGE_RUNTIME(max_runs=10),
+                interval=timedelta(hours=1),
+                callback=TEST_DEADLINE_CALLBACK,
+            )
+
+        alert, unchanged = make_alert(), make_alert()
         alerts = {alert}
 
-        alert.reference.max_runs = 20
         alert.reference.multiplier = 1.5
 
+        # The hash is stable, so the changed alert is still found in the set; the other one no longer is.
         assert alert in alerts
-        alerts.remove(alert)
-        assert not alerts
+        assert unchanged not in alerts
 
     @pytest.mark.parametrize(
         ("test_callback", "expected_name", "expected_pass"),
@@ -386,6 +393,7 @@ class TestAverageRuntimeMultiplier:
         }
         assert DeadlineReference.AVERAGE_RUNTIME(max_runs=5).serialize_reference() == expected
         assert DeadlineReference.AVERAGE_RUNTIME(max_runs=5, multiplier=1.0).serialize_reference() == expected
+        assert AverageRuntimeDeadline.deserialize_reference(expected).multiplier == 1.0
 
     def test_int_multiplier_is_stored_as_float(self):
         reference = DeadlineReference.AVERAGE_RUNTIME(multiplier=2)
@@ -414,3 +422,15 @@ class TestAverageRuntimeMultiplier:
     def test_invalid_multiplier_type(self, multiplier):
         with pytest.raises(TypeError, match="multiplier must be a number"):
             DeadlineReference.AVERAGE_RUNTIME(multiplier=multiplier)
+
+    @pytest.mark.parametrize(
+        ("multiplier", "error"),
+        [pytest.param(0, ValueError, id="zero"), pytest.param(True, TypeError, id="bool")],
+    )
+    def test_invalid_multiplier_set_after_creation_is_not_serialized(self, multiplier, error):
+        """A bad value must fail the Dag's parsing, not be dropped or make the scheduler skip the alert."""
+        reference = DeadlineReference.AVERAGE_RUNTIME()
+        reference.multiplier = multiplier
+
+        with pytest.raises(error, match="multiplier must be"):
+            reference.serialize_reference()

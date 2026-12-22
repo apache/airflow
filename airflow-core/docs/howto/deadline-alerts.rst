@@ -123,8 +123,7 @@ Airflow provides several built-in reference points that you can use with Deadlin
     Parameters:
         * ``max_runs`` (int, optional): Maximum number of successful recent Dag runs to analyze. Defaults to 10.
         * ``min_runs`` (int, optional): Minimum number of successful recent Dag runs required to calculate average. Defaults to same value as ``max_runs``.
-        * ``multiplier`` (int or float, optional) must be a finite number greater than zero.
-          Airflow rejects booleans. The default is 1.0.
+        * ``multiplier`` (int or float, optional): Factor applied to the average runtime before the interval is added. Must be a finite number greater than 0; booleans are rejected. Defaults to 1.0.
 
     A multiplier lets the margin grow with the average runtime. With ``multiplier=1.5`` and
     ``interval=timedelta(0)``, a Dag that averages 30 minutes has 45 minutes to finish.

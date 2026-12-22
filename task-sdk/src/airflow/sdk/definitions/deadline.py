@@ -171,14 +171,17 @@ class AverageRuntimeDeadline(BaseDeadlineReference):
         self.multiplier = _validate_average_runtime_multiplier(self.multiplier)
 
     def serialize_reference(self) -> dict[str, Any]:
+        # Checked again here because the attribute can be changed after the reference is created. The
+        # scheduler would skip an alert stored with an invalid value.
+        multiplier = _validate_average_runtime_multiplier(self.multiplier)
         data: dict[str, Any] = {
             REFERENCE_TYPE_FIELD: self.reference_name,
             "max_runs": self.max_runs,
             "min_runs": self.min_runs,
         }
         # Only stored when set, so the serialized form of existing Dags does not change.
-        if self.multiplier != 1.0:
-            data["multiplier"] = self.multiplier
+        if multiplier != 1.0:
+            data["multiplier"] = multiplier
         return data
 
     @classmethod
