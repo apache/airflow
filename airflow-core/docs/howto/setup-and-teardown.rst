@@ -241,7 +241,7 @@ A concurrency limit on a work task does not hold back its setup. Here at most tw
     def run_query(cluster_id):
         print(f"Running the query on {cluster_id}")
 
-The limit applies only to ``run_query``, and ``create_cluster`` runs as soon as its own upstream tasks are done. With eight regions, all eight clusters are created at the start of the Dag run and six of them wait for ``run_query`` to get a slot. Setting the same limit on ``create_cluster`` does not change that: the setups run two at a time, and each one frees its slot for the next as soon as it finishes.
+The limit applies only to ``run_query``, and ``create_cluster`` runs as soon as its own upstream tasks are done. With eight regions, all eight clusters are created at the start of the Dag run and six of them wait for ``run_query`` to get a slot. Setting the same limit on ``create_cluster`` does not cap the number of live clusters: the setups run two at a time, and each one frees its slot for the next as soon as it finishes.
 
 To keep no more than two clusters alive, create and delete the cluster inside the limited task, in a ``try`` / ``finally`` block, instead of in a setup and teardown. This gives up what a teardown guarantees: when the Dag run is marked failed, a running task is terminated without reaching its ``finally`` block, while a teardown still runs.
 
