@@ -256,6 +256,17 @@ def compute_job_status_budget(since_previous_run: timedelta | None) -> int:
     return JOB_STATUSES_PER_HOUR * counted // timedelta(hours=1)
 
 
+# The writes of the plans of one run, other than those that block a merge. A change that reaches many
+# pull requests at once, such as a merged `must rebase` pull request flipping every green one to a
+# rebase request, would otherwise write about four times per pull request in one run: past GitHub's
+# limits for the whole repository with a few hundred of them. Past this, a plan writes only its
+# merge-blocking `CI passed` status; it is computed again from what the pull request shows, so the
+# next run writes the rest. Pull requests that change only a little each run stay well below it.
+# Those `CI passed` writes have no limit, so a pull request is never mergeable on a result that no
+# longer holds; the GitHub client paces them per minute, and hundreds of them still pass 500 an hour.
+PLAN_WRITES_PER_HOUR = 240
+MAX_PLAN_WRITES_PER_RUN = PLAN_WRITES_PER_HOUR // RUNS_PER_HOUR
+
 # `CI run started` statuses of pull requests whose CI runs in apache/airflow come out of that budget
 # first: one write per new head commit, which merging waits for, while job statuses are informational.
 # At most this many, so job statuses keep the rest; the first runs after the check became required
@@ -309,6 +320,8 @@ class ForkState(str, Enum):
 
 
 CLOSABLE_STATES = frozenset({ForkState.SETUP_REQUIRED, ForkState.AWAITING_PUSH})
+# States whose plan closes a pull request or reports gate tampering: never left for a later run.
+URGENT_STATES = frozenset({ForkState.GATE_BYPASSED, ForkState.GATE_MODIFIED, ForkState.CLOSED})
 
 
 @dataclass(frozen=True)
@@ -3586,6 +3599,35 @@ class DraftChange:
     release: bool = False
 
 
+def count_plan_writes(plan: Plan) -> int:
+    """The writes applying the plan takes, the draft change of the draft-state job included."""
+    return (
+        bool(plan.add_labels)
+        + len(plan.remove_labels)
+        + len(plan.new_comments)
+        + (plan.marker_comment is not None)
+        + (plan.status is not None)
+        + (plan.ci_passed is not None)
+        + (plan.ci_run_started is not None)
+        + plan.close
+        + (plan.draft is not None)
+    )
+
+
+def limit_plan(plan: Plan, budget: int) -> Plan:
+    """
+    The plan, or when its writes exceed the budget, only its write of a `CI passed` that is not a success.
+
+    A merge must not wait for a later run: a `CI passed` that no longer holds is withdrawn at once. The
+    rest is written by a later run, which plans it again from what the pull request then shows: the
+    new comments go with the state comment that records them, so none is posted twice.
+    """
+    if plan.state in URGENT_STATES or count_plan_writes(plan) <= budget:
+        return plan
+    withheld = plan.ci_passed if plan.ci_passed is not None and plan.ci_passed[0] != "success" else None
+    return Plan(state=plan.state, ci_passed=withheld, attention=plan.attention, unknown=plan.unknown)
+
+
 def apply_plan(
     client: GitHubClient,
     pr: PullRequestSnapshot,
@@ -4279,6 +4321,8 @@ def run_reconcile(
     job_status_failure_runs: dict[int, int] = {}
     shared_heads = find_heads_shared_across_bases([*prs, *same_head_others])
     gate_change_finder = GateChangeFinder(client, repo=repo)
+    plan_budget = MAX_PLAN_WRITES_PER_RUN
+    limited_plans: list[int] = []
     read_rebase_cutoff = functools.cache(functools.partial(find_rebase_cutoff, client, repo))
     for listed in prs:
         try:
@@ -4407,9 +4451,18 @@ def run_reconcile(
                         pr.number,
                         unauthorized_project_ci_label_comment(),
                     )
+                    plan_budget -= 2
                     attention.append((pr.number, "Removed unauthorized `use project ci` label"))
                     continue
 
+            # Starting project CI is a write too, and waits with the release it belongs to.
+            limited = limit_plan(plan, plan_budget - (release_run is not None))
+            is_limited = limited is not plan
+            if is_limited:
+                limited_plans.append(pr.number)
+                plan = limited
+                release_run = None
+            plan_budget -= count_plan_writes(plan) + (release_run is not None)
             draft_change = apply_plan(
                 client,
                 pr,
@@ -4432,8 +4485,11 @@ def run_reconcile(
                 release_run = None
             # The fork's result is in the `Fork CI / Tests (AMD)` status; the gated run's skipped
             # checks, and the cancelled ones of a run a newer push cancelled, only clutter the pull
-            # request. Runs with any project CI work stay for the tampering check.
-            if plan.state != ForkState.GATE_BYPASSED:
+            # request. Runs with any project CI work stay for the tampering check. A release left for a
+            # later run still needs the gated run it re-runs.
+            if plan.state != ForkState.GATE_BYPASSED and not (
+                is_limited and plan.state == ForkState.RELEASED
+            ):
                 gated_runs = bypass_finder.find_gated_runs(pr)
                 if plan.state == ForkState.RELEASED and release_run is None:
                     original = refused_run or bypass_finder.find_latest_gated_run(pr)
@@ -4515,6 +4571,11 @@ def run_reconcile(
         notes.extend(scheduled.notes)
     attention.extend(bypass_finder.ambiguous)
     attention.extend(job_reporter.delayed)
+    if limited_plans:
+        console_print(
+            f"[info]Changes of {len(limited_plans)} pull requests other than a withheld `{CI_PASSED_CONTEXT}` "
+            f"left for the next run, after a budget of {MAX_PLAN_WRITES_PER_RUN} writes: {limited_plans}[/]"
+        )
     if job_reporter.deferred:
         console_print(
             f"[info]Job statuses of {len(job_reporter.deferred)} pull requests left for the next run, "
