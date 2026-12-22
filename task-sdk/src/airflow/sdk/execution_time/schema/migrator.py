@@ -34,16 +34,16 @@ converters of a union's members.
 from __future__ import annotations
 
 import functools
-from typing import TYPE_CHECKING, Any
+from types import UnionType
+from typing import TYPE_CHECKING, Annotated, Any, get_args, get_origin
 
 import attrs
-from pydantic import RootModel, ValidationError
+from pydantic import BaseModel, RootModel, ValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
     from cadwyn_core import VersionBundle
-    from pydantic import BaseModel
 
 
 @attrs.define
@@ -55,6 +55,31 @@ class _BodyInfo:
     """
 
     body: Any
+
+
+def _iter_model_types(t: object) -> Iterable[type[BaseModel]]:
+    """Generate BaseModel subclass included in type."""
+    origin = get_origin(t)
+    if origin is Annotated:
+        yield from _iter_model_types(get_args(t)[0])
+    elif origin is UnionType:
+        for member in get_args(t):
+            yield from _iter_model_types(member)
+    elif isinstance(t, type) and issubclass(t, BaseModel):
+        yield t
+
+
+@functools.cache
+def _get_envelope_members_by_type(envelope: type[RootModel]) -> dict[str, type[BaseModel]]:
+    members = _iter_model_types(envelope.model_fields["root"].annotation)
+    return {member.model_fields["type"].default: member for member in members}
+
+
+def _resolve_envelope_member(envelope: type[RootModel], body: Any) -> type[BaseModel] | None:
+    """Resolve a wire-body dict's ``type`` discriminator to a member of *envelope*'s union."""
+    if not isinstance(body, dict) or not isinstance(name := body.get("type"), str):
+        return None
+    return _get_envelope_members_by_type(envelope).get(name)
 
 
 def _iter_reply_envelopes(bundle: VersionBundle) -> Iterator[tuple[type[BaseModel], type[RootModel]]]:
@@ -179,14 +204,12 @@ class SchemaVersionMigrator:
         # Imported here so importing this module does not import cadwyn_core.
         from cadwyn_core import generate_versioned_models
 
-        from airflow.sdk.execution_time.schema import resolve_envelope_member
-
         info = _BodyInfo(msg.model_dump(**dump_opts, mode="json"))
         values = self._bundle.version_values
         start, end = values.index(self._supervisor_version), values.index(target_version)
         for version in self._bundle.versions[start:end]:
             for change in version.changes:
-                if (member := resolve_envelope_member(envelope, info.body)) is None:
+                if (member := _resolve_envelope_member(envelope, info.body)) is None:
                     raise ValueError(
                         f"A reply migrated as {envelope.__name__} for version {version.value} is not "
                         f"one of its members: {info.body!r}"
