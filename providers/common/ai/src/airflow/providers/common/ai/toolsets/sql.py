@@ -333,7 +333,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         not recognize (``json_build_object``, a bespoke UDF) is rejected unless named in
         ``allowed_functions``. Naming it there only permits calling it on values: a
         table-valued function, in ``FROM`` or under ``LATERAL``, is refused even when
-        listed.
+        listed. Under ``LATERAL``, ``split_to_table`` and ``strtok_split_to_table`` count
+        as column generators on Snowflake, and ``stack`` on Hive, Spark and Databricks;
+        a sqlglot release that does not recognize one of them also needs it listed.
 
         .. note::
             This is an application-level guardrail, enforced by parsing the SQL with
@@ -351,7 +353,8 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         member). With ``allowed_tables`` set, it is also let through the check that
         rejects functions sqlglot does not recognize, but it is still refused when it is
         used as a table source, in ``FROM`` or under ``LATERAL``, since the tables it reads
-        cannot be checked. ``None`` (default) lets nothing through either check. Every
+        cannot be checked. The only exceptions are the generators named under
+        ``allowed_tables``, and only under ``LATERAL``. ``None`` (default) lets nothing through either check. Every
         other check still applies.
     :param allowed_columns: Narrow the columns the agent may read on some of the
         ``allowed_tables``, e.g. ``{"customers": ["id", "name"]}`` to keep ``customers.email``
@@ -1019,7 +1022,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
                 _reject_comments_and_unicode_escapes(sql, dialect=dialect)
         if statements is None:
             return sql
-        self._enforce_allowed_tables(statements)
+        self._enforce_allowed_tables(statements, dialect=dialect)
         return self._narrow_allowed_columns(statements, dialect=dialect, sql=sql)
 
     def _check_query(self, sql: str) -> str:
@@ -1034,14 +1037,15 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         except Exception as e:
             return dumps_masked({"valid": False, "error": str(e)})
 
-    def _enforce_allowed_tables(self, statements: list[Any]) -> None:
+    def _enforce_allowed_tables(self, statements: list[Any], *, dialect: str | None) -> None:
         """
         Reject a parsed query that reaches any table outside ``allowed_tables``.
 
         No-op when ``allowed_tables`` is unset (allow-all). Otherwise every table the
         query references (resolved scope-correctly, including catalog) must be on the
         list, and any construct the list cannot describe -- a table-valued function
-        (including one under ``LATERAL``, even if it is in ``allowed_functions``), an
+        (including one under ``LATERAL``, even if it is in ``allowed_functions``, unless
+        it is a column generator that ``dialect`` has), an
         ``x IN <name>`` source, ``SHOW``, dynamic SQL, an inline comment, the
         ``TABLE <name>`` shorthand,
         ``COPY``, or any function the parser cannot verify (``pg_read_file``,
@@ -1058,6 +1062,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             self._allowed_canonical,
             default_schema=self._schema,
             allowed_functions=self._allowed_functions,
+            dialect=dialect,
         )
         if violations.unverifiable_sources:
             raise SQLSafetyError(
