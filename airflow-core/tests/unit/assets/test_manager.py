@@ -599,7 +599,7 @@ class TestAssetManager:
         session.flush()
         assert session.scalar(select(Log.event).where(Log.id == log_row.id)) == "added before the savepoint"
 
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_get_or_create_apdr_suppresses_conflicting_partition_date(self, session):
         """Two events resolving the same target key to different dates → suppress to None.
 
@@ -633,7 +633,7 @@ class TestAssetManager:
         assert second.id == first.id  # same pending APDR
         assert second.partition_date is None  # conflict suppressed, deterministic
 
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_get_or_create_apdr_keeps_agreeing_partition_date(self, session):
         """A later event carrying the same (or no) date does not trip the conflict suppression."""
         testing_dag = DagModel(dag_id="testing_dag_pd_agree", is_stale=False, bundle_name="testing")
@@ -660,7 +660,7 @@ class TestAssetManager:
         assert with_none.id == first.id
         assert with_none.partition_date == source_date
 
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_get_or_create_apdr_adopts_date_when_existing_is_none(self, session):
         """An APDR created with no date adopts a later event's carried date (not dropped)."""
         testing_dag = DagModel(dag_id="testing_dag_pd_adopt", is_stale=False, bundle_name="testing")
@@ -684,7 +684,7 @@ class TestAssetManager:
         assert adopted.id == first.id
         assert adopted.partition_date == source_date
 
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_get_or_create_apdr_recovers_after_conflict(self, session):
         """Once a conflict has suppressed the date to None, a later event re-adopts a date."""
         testing_dag = DagModel(dag_id="testing_dag_pd_recover", is_stale=False, bundle_name="testing")
@@ -903,7 +903,7 @@ class TestAssetManager:
         )
         assert logged_events == 3
 
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_get_or_create_apdr_inserts_again_when_winner_was_consumed(self, session, dag_maker):
         """A winner turned into a Dag run before the loser looks it up has freed the key, so the loser inserts anew."""
         with dag_maker(dag_id="consumed_winner_producer", serialized=True):
