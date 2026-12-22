@@ -48,6 +48,9 @@ class RunTrigger(BaseModel):
     )
     deadline_data: dict | None = None  # The id and deadline_time of the deadline a callback trigger runs for.
 
+    # Run only on_timeout() and cleanup() without starting the trigger's run() method.
+    timeout_cleanup_only: bool = False
+
     # name: uri of all "watched" Assets
     watched_assets: dict[str, str] | None = None  # Set for BaseEventTrigger asset watchers only
     queued_at: float | None = None

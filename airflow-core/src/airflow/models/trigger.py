@@ -135,7 +135,7 @@ class TriggerFailureReason(str, Enum):
 class TriggerCancelReason(str, Enum):
     """Reasons for cancelling a running trigger."""
 
-    EXECUTION_TIMEOUT = "execution_timeout"
+    TRIGGER_TIMEOUT = "trigger_timeout"
 
 
 class Trigger(Base):
@@ -463,7 +463,12 @@ class Trigger(Base):
 
     @classmethod
     def _delete_unused_batch(cls, batch_size: int, *, session: Session) -> None:
-        unreferenced = (~cls.assets.any(), ~cls.callback.has(), ~cls.task_instance.has())
+        unreferenced = (
+            ~cls.assets.any(),
+            ~cls.callback.has(),
+            ~cls.task_instance.has(),
+            cls.cancel_reason.is_distinct_from(TriggerCancelReason.TRIGGER_TIMEOUT),
+        )
         cls._finish_or_delete_unreferenced(unreferenced, session=session, batch_size=batch_size)
 
     @classmethod
@@ -886,11 +891,12 @@ class Trigger(Base):
             # Triggers awaiting timeout cleanup
             select(cls.id)
             .where(
-                cls.cancel_reason == TriggerCancelReason.EXECUTION_TIMEOUT,
+                cls.cancel_reason == TriggerCancelReason.TRIGGER_TIMEOUT,
                 or_(
                     cls.triggerer_id.is_(None),
                     cls.triggerer_id.not_in(alive_triggerer_ids),
                 ),
+                cls.finished_at.is_(None),
             )
             .order_by(cls.created_date),
             # Callback triggers

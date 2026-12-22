@@ -247,14 +247,17 @@ class BaseTrigger(abc.ABC, Templater, LoggingMixin):
 
     async def on_timeout(self) -> None:
         """
-        Cancel external work when the deferred task exceeds its execution timeout.
+        Cancel external work when the deferred task reaches its deferral timeout.
 
         Override this method to stop external work associated with the timed-out
-        task. Unlike ``cleanup()``, this method is only called when the task
-        times out, not on normal completion or triggerer shutdown.
+        task. The timeout may originate from ``self.defer(timeout=...)`` or the
+        task's ``execution_timeout``, where propagated to the deferral timeout.
+        Unlike ``cleanup()``, this method is only called when the deferral times
+        out, not on normal completion or triggerer shutdown.
 
         This method runs in the triggerer's asyncio event loop and must be
-        async-safe.
+        async-safe. Implementations should be idempotent, as the hook may be
+        invoked again after a triggerer crash or restart.
 
         Exceptions are logged and do not affect the task state. Execution is
         bounded by the triggerer, so implementations should use appropriate

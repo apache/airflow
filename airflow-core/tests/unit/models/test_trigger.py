@@ -34,14 +34,14 @@ from sqlalchemy.exc import OperationalError
 
 from airflow._shared.timezones import timezone
 from airflow.jobs.job import Job
+from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.jobs.triggerer_job_runner import TriggererJobRunner
 from airflow.models import TaskInstance, Trigger
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.callback import Callback, TriggererCallback
 from airflow.models.dag_version import DagVersion
 from airflow.models.db_callback_request import DbCallbackRequest
-from airflow.models.trigger import RecordedFailure, TriggerStatus, handle_event_submit
-from airflow.models.trigger import RecordedFailure, TriggerCancelReason, handle_event_submit
+from airflow.models.trigger import RecordedFailure, TriggerCancelReason, TriggerStatus, handle_event_submit
 from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk.definitions.callback import AsyncCallback
@@ -237,7 +237,7 @@ def test_clean_unused_preserves_triggers_awaiting_timeout_cleanup(session):
         classpath="...",
         kwargs={},
     )
-    timeout_trigger.cancel_reason = TriggerCancelReason.EXECUTION_TIMEOUT
+    timeout_trigger.cancel_reason = TriggerCancelReason.TRIGGER_TIMEOUT
     session.add_all([unused_trigger, timeout_trigger])
     session.commit()
 
@@ -1698,7 +1698,7 @@ def test_get_sorted_triggers_same_priority_weight(session, create_task_instance,
             created_date=new_logical_date,
             queue=queue,
         )
-        trigger_timeout.cancel_reason = TriggerCancelReason.EXECUTION_TIMEOUT
+        trigger_timeout.cancel_reason = TriggerCancelReason.TRIGGER_TIMEOUT
         session.add(trigger_timeout)
         session.commit()
         assert session.scalar(select(func.count()).select_from(Trigger)) == 6
@@ -1729,27 +1729,44 @@ def test_get_sorted_triggers_same_priority_weight(session, create_task_instance,
 
 @pytest.mark.need_serialized_dag
 def test_get_sorted_triggers_includes_timeout_cleanup(session):
-    """Timeout-marked triggers remain selectable without task references."""
-    timeout_trigger = Trigger(
-        classpath="airflow.triggers.testing.SuccessTrigger",
-        kwargs={},
-    )
-    timeout_trigger.cancel_reason = TriggerCancelReason.EXECUTION_TIMEOUT
-    unused_trigger = Trigger(
-        classpath="airflow.triggers.testing.SuccessTrigger",
-        kwargs={},
-    )
-    session.add_all([timeout_trigger, unused_trigger])
+    """Only unfinished timeout triggers without a live owner are selectable."""
+    alive_job = Job()
+    dead_job = Job()
+    session.add_all([alive_job, dead_job])
+    session.flush()
+
+    def make_trigger(*, owner=None, finished=False, timeout=True):
+        trigger = Trigger(
+            classpath="airflow.triggers.testing.SuccessTrigger",
+            kwargs={},
+        )
+        trigger.triggerer_id = owner
+        if timeout:
+            trigger.cancel_reason = TriggerCancelReason.TRIGGER_TIMEOUT
+        if finished:
+            trigger.finished_at = timezone.utcnow()
+        return trigger
+
+    unassigned = make_trigger()
+    dead_owner = make_trigger(owner=dead_job.id)
+    alive_owner = make_trigger(owner=alive_job.id)
+    finished = make_trigger(finished=True)
+    unused = make_trigger(timeout=False)
+
+    session.add_all([unassigned, dead_owner, alive_owner, finished, unused])
     session.commit()
 
     result = Trigger.get_sorted_triggers(
         capacity=10,
-        alive_triggerer_ids=[],
+        alive_triggerer_ids=[alive_job.id],
         queues=None,
         session=session,
     )
 
-    assert result == [(timeout_trigger.id,)]
+    assert result == [
+        (unassigned.id,),
+        (dead_owner.id,),
+    ]
 
 
 @pytest.mark.need_serialized_dag
@@ -2589,8 +2606,6 @@ def test_get_triggers_lists_finished_trigger_with_finished_status(session):
 
 
 def test_remove_unreferenced_triggers_marks_failed_trigger_finished(session):
-    from airflow.jobs.job import Job
-    from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 
     trigger = _failed_watcher_trigger(session)
     session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
@@ -2601,6 +2616,26 @@ def test_remove_unreferenced_triggers_marks_failed_trigger_finished(session):
     finished = session.get(Trigger, trigger.id)
     assert finished.finished_at is not None
     assert finished.status().value == "finished"
+
+
+def test_remove_unreferenced_triggers_preserves_timeout_cleanup(session):
+    """Scheduler cleanup must preserve triggers awaiting on_timeout."""
+
+    trigger = _failed_watcher_trigger(session)
+    trigger.cancel_reason = TriggerCancelReason.TRIGGER_TIMEOUT
+    session.commit()
+
+    trigger_id = trigger.id
+    scheduler = SchedulerJobRunner(job=Job())
+
+    scheduler._remove_unreferenced_triggers(session=session)
+
+    session.expire_all()
+    preserved = session.get(Trigger, trigger_id)
+
+    assert preserved is not None
+    assert preserved.cancel_reason == TriggerCancelReason.TRIGGER_TIMEOUT
+    assert preserved.finished_at is None
 
 
 def test_finished_trigger_is_not_assigned(session, create_task_instance):

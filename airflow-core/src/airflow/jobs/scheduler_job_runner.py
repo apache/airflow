@@ -273,6 +273,23 @@ rows on every selection.
 :meta private:
 """
 
+TRIGGER_TIMEOUT_BATCH_SIZE = 100
+"""
+Maximum number of timed-out deferred task instances processed in a single database transaction.
+
+:meta private:
+"""
+
+MAX_TRIGGER_TIMEOUT_BATCHES = 5
+"""
+Maximum number of trigger timeout batches processed per scheduler invocation.
+
+Bounds the total work performed while allowing large timeout backlogs to be drained
+across multiple transactions without blocking regular scheduler operations.
+
+:meta private:
+"""
+
 
 def _eager_load_dag_run_for_validation() -> tuple[LoaderOption, LoaderOption]:
     """
@@ -5508,55 +5525,67 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 if run_conf is None:
                     runs[run_id].conf = {}
 
-    @provide_session
-    def check_trigger_timeouts(
-        self, max_retries: int = MAX_DB_RETRIES, *, session: Session = NEW_SESSION
-    ) -> None:
-        """Fail deferred tasks whose trigger timeout has passed."""
-        for attempt in run_with_db_retries(max_retries, logger=self.log):
-            with attempt:
-                now = timezone.utcnow()
-                query = (
-                    select(TI)
-                    .where(
-                        TI.state == TaskInstanceState.DEFERRED,
-                        TI.trigger_timeout < now,
-                    )
-                    .limit(100)
+    def check_trigger_timeouts(self, max_retries: int = MAX_DB_RETRIES) -> None:
+        """Fail deferred tasks whose trigger timeout has passed, in bounded batches."""
+        for _ in range(MAX_TRIGGER_TIMEOUT_BATCHES):
+            count = 0
+
+            for attempt in run_with_db_retries(max_retries, logger=self.log):
+                with attempt:
+                    with create_session(scoped=False) as session:
+                        count = self._check_trigger_timeouts_batch(session=session)
+
+            if count < TRIGGER_TIMEOUT_BATCH_SIZE:
+                break
+
+    def _check_trigger_timeouts_batch(self, *, session: Session) -> int:
+        """Process one batch of timed-out deferred tasks."""
+        now = timezone.utcnow()
+
+        query = (
+            select(TI)
+            .where(
+                TI.state == TaskInstanceState.DEFERRED,
+                TI.trigger_timeout < now,
+            )
+            .order_by(TI.trigger_timeout, TI.id)
+            .limit(TRIGGER_TIMEOUT_BATCH_SIZE)
+        )
+        query = with_row_locks(query, of=TI, session=session, skip_locked=True)
+        timed_out_tis = session.scalars(query).all()
+
+        if not timed_out_tis:
+            return 0
+
+        trigger_ids = {ti.trigger_id for ti in timed_out_tis if ti.trigger_id is not None}
+
+        for ti in timed_out_tis:
+            ti.state = TaskInstanceState.SCHEDULED
+            ti.next_method = TRIGGER_FAIL_REPR
+            ti.next_kwargs = {"error": TriggerFailureReason.TRIGGER_TIMEOUT}
+            ti.scheduled_dttm = now
+            ti.trigger_id = None
+
+        session.flush()
+
+        if trigger_ids:
+            session.execute(
+                update(Trigger)
+                .where(
+                    Trigger.id.in_(trigger_ids),
+                    ~Trigger.task_instance.has(),
+                    ~Trigger.assets.any(),
+                    ~Trigger.callback.has(),
                 )
-                query = with_row_locks(query, of=TI, session=session, skip_locked=True)
-                timed_out_tis = session.scalars(query).all()
+                .values(cancel_reason=TriggerCancelReason.TRIGGER_TIMEOUT)
+            )
 
-                if not timed_out_tis:
-                    return
+        self.log.info(
+            "Timed out %i deferred tasks without fired triggers",
+            len(timed_out_tis),
+        )
 
-                trigger_ids = {ti.trigger_id for ti in timed_out_tis if ti.trigger_id is not None}
-
-                for ti in timed_out_tis:
-                    ti.state = TaskInstanceState.SCHEDULED
-                    ti.next_method = TRIGGER_FAIL_REPR
-                    ti.next_kwargs = {"error": TriggerFailureReason.TRIGGER_TIMEOUT}
-                    ti.scheduled_dttm = now
-                    ti.trigger_id = None
-
-                session.flush()
-
-                if trigger_ids:
-                    session.execute(
-                        update(Trigger)
-                        .where(
-                            Trigger.id.in_(trigger_ids),
-                            ~Trigger.task_instance.has(),
-                            ~Trigger.assets.any(),
-                            ~Trigger.callback.has(),
-                        )
-                        .values(cancel_reason=TriggerCancelReason.EXECUTION_TIMEOUT)
-                    )
-
-                self.log.info(
-                    "Timed out %i deferred tasks without fired triggers",
-                    len(timed_out_tis),
-                )
+        return len(timed_out_tis)
 
     @provide_session
     def check_awaiting_input_timeouts(
@@ -5928,7 +5957,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             ~exists(select(AssetWatcherModel.trigger_id).where(AssetWatcherModel.trigger_id == Trigger.id)),
             ~exists(select(Callback.trigger_id).where(Callback.trigger_id == Trigger.id)),
             ~exists(select(TaskInstance.trigger_id).where(TaskInstance.trigger_id == Trigger.id)),
+            Trigger.cancel_reason.is_distinct_from(TriggerCancelReason.TRIGGER_TIMEOUT),
         )
+
         Trigger._finish_or_delete_unreferenced(unreferenced, session=session)
 
     def _report_partition_cap_backlog(self) -> None:
