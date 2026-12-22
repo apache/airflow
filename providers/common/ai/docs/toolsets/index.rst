@@ -325,6 +325,8 @@ These toolsets allow as many corrections as the agent's tool retry budget, pydan
 ``retries`` (one by default), the same way pydantic-ai's own toolsets do. Pass
 ``max_retries`` to a toolset, or to ``AgentSkills``, to give its tools a budget of their
 own. Once the budget is used up the run fails, and Airflow's task retries take over.
+``SandboxToolset`` also takes ``max_retries``, but defaults to 2 rather than the agent's
+budget; pass ``max_retries=None`` to use the agent's tool retry budget instead.
 
 .. code-block:: python
 
