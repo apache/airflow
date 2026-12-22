@@ -28,7 +28,14 @@ import pytest
 import requests
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import ModelRetry
-from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart, TextPart, ToolCallPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    RetryPromptPart,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
@@ -821,8 +828,8 @@ class TestFromRunCode:
     """Called from ``CodeMode``'s ``run_code``, a failure lands where it does for a direct call."""
 
     @staticmethod
-    def _run(code: str) -> None:
-        """Run ``code`` in one ``run_code`` call, after which the model answers."""
+    def _run(code: str) -> Any:
+        """Run ``code`` in one ``run_code`` call; return what the model gets back from it."""
 
         def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             if len(messages) == 1:
@@ -834,7 +841,13 @@ class TestFromRunCode:
             toolsets=[_build_toolset()],
             capabilities=[CodeMode(), AttemptFailureCapability(), MaskingCapability()],
         )
-        asyncio.run(agent.run("go"))
+        result = asyncio.run(agent.run("go"))
+        return next(
+            part.content
+            for message in result.all_messages()
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        )
 
     @pytest.mark.parametrize(
         "code",
@@ -877,6 +890,13 @@ class TestFromRunCode:
 
         with pytest.raises(requests.exceptions.ChunkedEncodingError):
             self._run("await get_status()")
+
+    @patch(HTTP_HOOK, autospec=True)
+    def test_a_snippet_can_handle_an_error_status(self, hook_cls):
+        hook_cls.return_value.run.return_value = _build_response(b"nope", status=401)
+        code = "try:\n    await get_status()\nexcept Exception:\n    r = 'handled'\nr"
+
+        assert self._run(code) == "handled"
 
 
 class TestConstruction:
