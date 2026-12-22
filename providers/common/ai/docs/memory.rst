@@ -47,10 +47,12 @@ Install the ``memory`` extra:
 
     pip install "apache-airflow-providers-common-ai[memory]"
 
-``Memory`` and its SQLite, Postgres and in-memory stores are in ``pydantic-ai-harness``
-0.24.0 and later. ``FileMemoryStore(..., workspace=...)``, which
-:ref:`keeps memory in object storage <howto/memory:object-storage>`, needs 0.69.0, the
-extra's lower bound.
+``Memory``, ``SqliteMemoryStore`` and ``PostgresMemoryStore`` are in ``pydantic-ai-harness``
+0.24.0 and later. The file and in-memory stores are there too, as ``FileStore`` and
+``InMemoryStore``, and ``FileStore`` accepts ``workspace=`` from 0.68.0. Their names on this
+page, ``FileMemoryStore`` and ``InMemoryMemoryStore``, need 0.69.0, the extra's lower bound,
+which keeps the old names as deprecated aliases. ``FileMemoryStore(..., workspace=...)`` is
+what :ref:`keeps memory in object storage <howto/memory:object-storage>`.
 
 ``pydantic-ai-harness`` is pre-1.0, and its API can change between minor releases.
 
@@ -81,7 +83,7 @@ the worker's local disk is not there for the next run:
       - Tasks run on several machines, one task at a time writes the memory, and you want
         the storage credentials to come from an Airflow connection. It can be built in the
         Dag file.
-    * - ``InMemoryStore()``
+    * - ``InMemoryMemoryStore()``
       - Tests. It is lost when the task's process exits.
 
 Remember across Dag runs

@@ -57,7 +57,7 @@ PIP package                                 Version required
 ``apache-airflow-providers-common-compat``  ``>=1.22.0``
 ``apache-airflow-providers-standard``       ``>=1.20.0``
 ``httpx2``                                  ``>=2.7``
-``pydantic-ai-slim``                        ``>=2.66.0``
+``pydantic-ai-slim``                        ``>=2.69.0``
 ``structlog``                               ``>=24.2.0``
 ==========================================  ==================
 
@@ -88,10 +88,10 @@ Optional dependencies
 ====================  =======================================================================================================================================
 Extra                 Dependencies
 ====================  =======================================================================================================================================
-``anthropic``         ``pydantic-ai-slim[anthropic]>=2.66.0``, ``anthropic>=1.15.0,<2``
+``anthropic``         ``pydantic-ai-slim[anthropic]>=2.69.0``, ``anthropic>=1.15.0,<2``
 ``bedrock``           ``pydantic-ai-slim[bedrock]>=2.46.0``
-``google``            ``pydantic-ai-slim[google]>=2.66.0``, ``google-genai>=2.30.0``
-``openai``            ``pydantic-ai-slim[openai]>=2.66.0``, ``openai>=3.31.0``
+``google``            ``pydantic-ai-slim[google]>=2.69.0``, ``google-genai>=2.30.0``
+``openai``            ``pydantic-ai-slim[openai]>=2.69.0``, ``openai>=3.31.0``
 ``typesafe``          ``typesafe-sdk>=0.6.0``
 ``mcp``               ``pydantic-ai-slim[mcp]>=2.46.0``
 ``modal``             ``apache-airflow-providers-modal``, ``modal>=1.5.2``

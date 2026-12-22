@@ -36,9 +36,14 @@ from airflow.providers.common.compat.sdk import BaseHook, dag, task
 
 try:
     from pydantic_ai_harness import Memory
-    from pydantic_ai_harness.memory import FileMemoryStore, PostgresMemoryStore, SqliteMemoryStore
+    from pydantic_ai_harness.memory import PostgresMemoryStore, SqliteMemoryStore
 except ImportError:
     Memory = None  # type: ignore[assignment,misc]
+
+try:
+    from pydantic_ai_harness.memory import FileMemoryStore
+except ImportError:
+    FileMemoryStore = None  # type: ignore[assignment,misc]
 
 try:
     from airflow.providers.common.ai.workspaces import ObjectStorageWorkspaceBackend
@@ -143,7 +148,7 @@ if Memory is not None and asyncpg is not None:
 
 
 # [START howto_agent_memory_object_storage]
-if Memory is not None and ObjectStorageWorkspaceBackend is not None:
+if Memory is not None and FileMemoryStore is not None and ObjectStorageWorkspaceBackend is not None:
 
     @dag(schedule="@daily", catchup=False, tags=["example"])
     def example_agent_memory_object_storage():
