@@ -35,6 +35,7 @@ from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 
 from airflow.providers.common.ai.sandbox.output import format_size
+from airflow.providers.common.ai.utils.attempt_failure import mark_attempt_failing
 from airflow.providers.common.ai.utils.masking import dumps_masked, mask_secrets
 from airflow.providers.common.ai.utils.tool_prefix import ToolPrefixMixin
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, validate_max_retries
@@ -269,12 +270,19 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         extra_options: dict[str, Any] = {"check_response": False, "allow_redirects": False}
         if self._timeout is not None:
             extra_options["timeout"] = self._timeout
-        response = hook.run(
-            self._endpoint,
-            data=params,
-            headers=self._headers,
-            extra_options=extra_options,
-        )
+        try:
+            response = hook.run(
+                self._endpoint,
+                data=params,
+                headers=self._headers,
+                extra_options=extra_options,
+            )
+        except Exception as e:
+            # Called directly, the error fails the attempt; this keeps it doing so from CodeMode's run_code.
+            marked = mark_attempt_failing(e)
+            if marked is e:
+                raise
+            raise marked
         if not 200 <= response.status_code < 300:
             raise ModelRetry(
                 f"The request failed with HTTP status {response.status_code}.\n"

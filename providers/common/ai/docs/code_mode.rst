@@ -107,6 +107,9 @@ catches them, as they do when the model calls the tool directly:
 - ``SandboxTerminalError``: the sandbox of a ``SandboxToolset`` is unusable.
 - Any exception a ``HookToolset`` hook raises, other than one that tells pydantic-ai what to do,
   such as ``ModelRetry``.
+- Any exception that leaves ``HttpToolset`` without a response, such as ``ConnectionError``, a
+  timeout, or a connection that does not exist. A response with an error status goes back to the
+  model.
 - ``AirflowFailException``, from any tool. The task fails without retrying.
 - An exception of your own that subclasses
   ``airflow.providers.common.ai.exceptions.AttemptFailingError``.

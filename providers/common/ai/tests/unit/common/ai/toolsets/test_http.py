@@ -32,12 +32,19 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart, T
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
+from pydantic_ai_harness.code_mode import CodeMode
 from pydantic_core import ValidationError
 from requests import Response
 
 from airflow.providers.common.ai import toolsets
 from airflow.providers.common.ai.toolsets.http import HttpToolset
-from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, Connection
+from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability
+from airflow.providers.common.ai.utils.toolset_base import MaskingCapability
+from airflow.providers.common.compat.sdk import (
+    AirflowNotFoundException,
+    AirflowOptionalProviderFeatureException,
+    Connection,
+)
 from airflow.providers.http.hooks.http import HttpHook
 
 HTTP_HOOK = "airflow.providers.common.ai.toolsets.http.HttpHook"
@@ -806,6 +813,58 @@ class TestThroughTheRealHook:
         _, send = self._call_real(_build_toolset(timeout=12), {}, conn_extra={"timeout": 7})
 
         assert send.call_args.kwargs["timeout"] == 12
+
+
+class TestFromRunCode:
+    """Called from ``CodeMode``'s ``run_code``, a failure lands where it does for a direct call."""
+
+    @staticmethod
+    def _run(code: str) -> str:
+        """Run ``code`` in one ``run_code`` call; return the content the model then gets for it."""
+
+        def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if len(messages) == 1:
+                return ModelResponse(parts=[ToolCallPart("run_code", {"code": code})])
+            return ModelResponse(parts=[TextPart(str(messages[-1].parts[-1].content))])
+
+        agent = Agent(
+            FunctionModel(model),
+            toolsets=[_build_toolset()],
+            capabilities=[CodeMode(), AttemptFailureCapability(), MaskingCapability()],
+        )
+        return asyncio.run(agent.run("go")).output
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            pytest.param("await get_status()", id="uncaught"),
+            pytest.param("try:\n    await get_status()\nexcept Exception:\n    'ignored'", id="caught"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("connection_error", "send_error"),
+        [
+            pytest.param(None, requests.ConnectionError("refused"), id="unreachable"),
+            pytest.param(None, requests.ReadTimeout("too slow"), id="timeout"),
+            pytest.param(AirflowNotFoundException("not defined"), None, id="missing-connection"),
+        ],
+    )
+    @patch("requests.Session.send", autospec=True)
+    @patch(f"{HTTP_HOOK}.get_connection", spec=HttpHook.get_connection)
+    def test_no_response_fails_the_attempt(self, get_connection, send, connection_error, send_error, code):
+        get_connection.return_value = Connection(conn_id="status_api", conn_type="http", host="example.com")
+        get_connection.side_effect = connection_error
+        send.side_effect = send_error
+
+        with pytest.raises(type(connection_error or send_error)):
+            self._run(code)
+
+    @pytest.mark.parametrize("status", [401, 503])
+    @patch(HTTP_HOOK, autospec=True)
+    def test_an_error_status_goes_back_to_the_model(self, hook_cls, status):
+        hook_cls.return_value.run.return_value = _build_response(b"nope", status=status)
+
+        assert f"HTTP status {status}" in self._run("await get_status()")
 
 
 class TestConstruction:

@@ -123,6 +123,8 @@ Changelog
   * A ``HookToolset`` hook raises any exception other than a pydantic-ai control-flow
     exception. The model used to get these errors back and could work around them in
     code mode; they now fail the attempt, as they already did for a direct tool call.
+  * ``HttpToolset`` gets no response: the server cannot be reached or times out, or the
+    connection does not exist. A response with an error status still goes back to the model.
   * Any tool raises ``AirflowFailException`` or a subclass. The task then fails without
     retrying, as it already did for a direct tool call.
 
