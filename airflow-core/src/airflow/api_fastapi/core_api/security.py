@@ -1310,7 +1310,15 @@ def get_readable_asset_ids_loader(user: GetUserDep, auth_manager: AuthManagerDep
     FastAPI resolves this dependency once per request, so every parameter of a request that uses it shares
     one ``get_authorized_assets`` call, made only if one of them needs it.
     """
-    return functools.cache(lambda: auth_manager.get_authorized_assets(user=user, method="GET"))
+
+    def load_readable_asset_ids() -> set[int]:
+        # get_authorized_assets may assume this check has passed, as GET /assets checks it first: the FAB auth
+        # manager before 3.12.0, which has no per-asset permissions, returns every asset there.
+        if not auth_manager.is_authorized_asset(method="GET", details=AssetDetails(id=None), user=user):
+            return set()
+        return auth_manager.get_authorized_assets(user=user, method="GET")
+
+    return functools.cache(load_readable_asset_ids)
 
 
 ReadableAssetIdsLoaderDep = Annotated[Callable[[], set[int]], Depends(get_readable_asset_ids_loader)]
@@ -1402,8 +1410,6 @@ def readable_triggers_filter(
         method="GET", access_entity=DagAccessEntity.TASK_INSTANCE, user=user
     )
     can_read_runs = auth_manager.is_authorized_dag(method="GET", access_entity=DagAccessEntity.RUN, user=user)
-    # get_authorized_assets may assume this check has passed, as GET /assets checks it first: the FAB auth
-    # manager, which has no per-asset permissions, returns every asset there.
     can_read_assets = auth_manager.is_authorized_asset(method="GET", details=AssetDetails(id=None), user=user)
     dag_ids = (
         auth_manager.get_authorized_dag_ids(user=user, method="GET")
@@ -1413,7 +1419,7 @@ def readable_triggers_filter(
     return PermittedTriggerFilter(
         task_dag_ids=dag_ids if can_read_task_instances else set(),
         callback_dag_ids=dag_ids if can_read_runs else set(),
-        asset_ids=load_readable_asset_ids() if can_read_assets else set(),
+        asset_ids=load_readable_asset_ids(),
         can_read_what_uses_triggers=can_read_task_instances or can_read_runs or can_read_assets,
     )
 
