@@ -110,7 +110,8 @@ class _CachingListingStore(_FlatObjectStore):
     A flat store that caches listings the way adlfs does.
 
     ``info`` answers from the cached listing of the parent, and a change or ``invalidate_cache(path)``
-    drops the listing of one directory only, leaving those above it as they were.
+    drops the listing of one directory only, leaving those above it as they were. Unlike adlfs, ``info``
+    here also fills the cache, which makes a stale listing easier to hit.
     """
 
     def __init__(self, *args, **kwargs):
@@ -281,19 +282,33 @@ class TestConstruction:
             pytest.param("s3://aws_default@bucket/prefix", "credentials", id="connection-id"),
             pytest.param("s3://bucket/prefix?versionId=1", "query or a fragment", id="query"),
             pytest.param("s3://bucket/prefix#part", "query or a fragment", id="fragment"),
-            pytest.param("file:", "absolute directory", id="file-without-a-path"),
-            pytest.param("file://", "absolute directory", id="file-with-an-empty-path"),
-            pytest.param("file:///", "absolute directory", id="file-root"),
-            pytest.param("file:////", "absolute directory", id="file-root-with-extra-slash"),
-            pytest.param("local:///", "absolute directory", id="local-root"),
-            pytest.param("file:relative", "absolute directory", id="file-relative"),
-            pytest.param("file://relative/dir", "absolute directory", id="file-relative-after-slashes"),
-            pytest.param("local://relative", "absolute directory", id="local-relative"),
+            pytest.param("file:", "absolute directory below", id="file-without-a-path"),
+            pytest.param("file://", "absolute directory below", id="file-with-an-empty-path"),
+            pytest.param("file:///", "absolute directory below", id="file-root"),
+            pytest.param("file:////", "absolute directory below", id="file-root-with-extra-slash"),
+            pytest.param("local:///", "absolute directory below", id="local-root"),
+            pytest.param("file:relative", "absolute directory below", id="file-relative"),
+            pytest.param("file://relative/dir", "absolute directory below", id="file-relative-after-slashes"),
+            pytest.param("local://relative", "absolute directory below", id="local-relative"),
+            pytest.param("file:///.", "absolute directory below", id="file-root-as-dot"),
+            pytest.param("file:///x/..", "absolute directory below", id="file-root-through-parent"),
+            pytest.param("local:///.", "absolute directory below", id="local-root-as-dot"),
         ],
     )
     def test_refuses_an_unusable_path(self, path, message):
         with pytest.raises(ValueError, match=message):
             ObjectStorageWorkspaceBackend(path)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            pytest.param("file:///var/./agent-memory", id="dot-part"),
+            pytest.param("file:///var/x/../agent-memory", id="parent-part"),
+            pytest.param("file:///.agent-memory", id="hidden-directory"),
+        ],
+    )
+    def test_accepts_a_local_path_with_dots_that_is_not_the_root(self, path):
+        assert ObjectStorageWorkspaceBackend(path).ref.id == path
 
     @pytest.mark.anyio
     async def test_ref_and_working_dir(self):
@@ -593,6 +608,18 @@ class TestCachedListings:
         await backend.remove("/workspace/d/f")
 
         assert await backend.list_dir("/workspace/d") == []
+
+    async def test_listing_is_fresh_after_a_marker_upload_that_failed(self, caching_fs):
+        backend = _build_flat_backend(caching_fs)
+        await backend.write_bytes("/workspace/first.md", b"x")
+        await backend.write_bytes("/workspace/d/f", b"x")
+        await backend.list_dir("/workspace")
+        caching_fs.upload_times_out = True
+
+        with pytest.raises(TimeoutError):
+            await backend.remove("/workspace/d/f")
+
+        assert await backend.exists("/workspace/d")
 
 
 @pytest.mark.anyio

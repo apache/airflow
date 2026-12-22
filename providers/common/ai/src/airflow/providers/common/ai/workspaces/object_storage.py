@@ -74,7 +74,7 @@ class ObjectStorageWorkspaceBackend:
 
     :param path: Root of the workspace, a URL with a scheme such as ``s3://bucket/prefix/``.
         Credentials do not belong in it; use ``conn_id``. A ``file://`` path must name an
-        absolute directory.
+        absolute directory below ``/``.
     :param conn_id: Airflow connection for the storage, or ``None`` for the default credentials of
         its protocol.
     """
@@ -90,12 +90,15 @@ class ObjectStorageWorkspaceBackend:
         if parts.query or parts.fragment:
             raise ValueError("path must not have a query or a fragment.")
         if parts.scheme in ("file", "local") and (
-            parts.netloc or not parts.path.startswith("/") or not parts.path.strip("/")
+            parts.netloc
+            or not parts.path.startswith("/")
+            # Normalized first: "/." and "/x/.." are the filesystem root too.
+            or not posixpath.normpath(parts.path).strip("/")
         ):
             raise ValueError(
-                f"a {parts.scheme}:// path must name an absolute directory, such as "
-                f"'file:///var/agent-memory', got {path!r}, which would resolve against the worker's "
-                "current working directory."
+                f"a {parts.scheme}:// path must name an absolute directory below '/', such as "
+                f"'file:///var/agent-memory', got {path!r}. Other forms can open the working directory, "
+                "the home directory or the whole filesystem."
             )
         self._path = path.rstrip("/")
         self._conn_id = conn_id or None
@@ -331,8 +334,10 @@ class ObjectStorageWorkspaceBackend:
         parent = posixpath.dirname(fs_path)
         # Only after the cache is dropped: a cached listing would still show the parent.
         if parent != base and not isinstance(fs, LocalFileSystem) and not fs.isdir(parent):
-            self._pipe_file(fs, f"{parent}/{_DIR_MARKER}", b"", base, path)
-            fs.invalidate_cache()
+            try:
+                self._pipe_file(fs, f"{parent}/{_DIR_MARKER}", b"", base, path)
+            finally:
+                fs.invalidate_cache()
 
     def _exists_sync(self, path: str) -> bool:
         fs, base = self._open()
