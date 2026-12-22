@@ -22,7 +22,7 @@ import uuid
 from unittest import mock
 
 import pytest
-from fsspec.implementations.memory import MemoryFileSystem
+from fsspec.implementations.memory import MemoryFile, MemoryFileSystem
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -49,7 +49,8 @@ class _FlatObjectStore(MemoryFileSystem):
     """
     An in-memory filesystem that, like S3, has no directories of its own.
 
-    ``mkdir`` does nothing, so a directory exists only while some key lives under it.
+    ``mkdir`` does nothing, so a directory exists only while some key lives under it. An upload
+    stores the key without looking at its parents.
     """
 
     def mkdir(self, path, create_parents=True, **kwargs):
@@ -57,6 +58,10 @@ class _FlatObjectStore(MemoryFileSystem):
 
     def makedirs(self, path, exist_ok=False):
         pass
+
+    def pipe_file(self, path, value, **kwargs):
+        path = self._strip_protocol(path)
+        self.store[path] = MemoryFile(self, path, value)
 
 
 class _BucketlessStore(_FlatObjectStore):
@@ -341,6 +346,16 @@ def make_backend(request, flat_fs, tmp_path):
     if request.param == "flat":
         return lambda prefix="memory": _build_flat_backend(flat_fs, prefix)
     return lambda prefix="memory": ObjectStorageWorkspaceBackend(f"file://{tmp_path}/{prefix}")
+
+
+@pytest.mark.anyio
+class TestFileSize:
+    async def test_stat_and_list_dir_report_the_bytes_written(self, make_backend):
+        backend = make_backend()
+        await backend.write_bytes("/workspace/f", b"12345")
+
+        assert (await backend.stat("/workspace/f")).size == 5
+        assert [entry.size for entry in await backend.list_dir("/workspace")] == [5]
 
 
 @pytest.mark.anyio
