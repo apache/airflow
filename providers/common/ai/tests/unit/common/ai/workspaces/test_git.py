@@ -555,10 +555,15 @@ def _get_tool_returns(result) -> list[ToolReturnPart]:
 @requires_harness
 @pytest.mark.anyio
 class TestRejectedPush:
+    @pytest.mark.parametrize("push_branch", [None, "proposals"])
     async def test_a_push_that_is_not_a_fast_forward_follows_the_remote_and_conflicts(
-        self, remote_url, remote
+        self, remote_url, remote, push_branch
     ):
-        first, second = GitWorkspaceBackend(remote_url), GitWorkspaceBackend(remote_url)
+        target = push_branch or "main"
+        # Already there, and different from main: a checkout that followed the wrong one would show it.
+        earlier = GitWorkspaceBackend(remote_url, push_branch="proposals")
+        await earlier.write_bytes(f"{await earlier.working_dir()}/proposal.md", b"a proposal\n")
+        first, second = (GitWorkspaceBackend(remote_url, push_branch=push_branch) for _ in range(2))
         store_first, store_second = (
             FileMemoryStore(".", workspace=first),
             FileMemoryStore(".", workspace=second),
@@ -570,9 +575,10 @@ class TestRejectedPush:
         with pytest.raises(MemoryConflictError):
             await store_second.write("MEMORY.md", "from second\n", expected_version=existing.version)
 
-        assert _get_head(root) == _get_tip(remote)
-        assert _show(remote, "MEMORY.md") == "from first"
+        _assert_settled(second, root, tip=_get_tip(remote, target), remote_tip=_get_tip(remote, target))
+        assert _show(remote, "MEMORY.md", target) == "from first"
         assert (Path(root) / "MEMORY.md").read_text() == "from first\n"
+        assert (Path(root) / "proposal.md").exists() == (push_branch is not None)
 
     async def test_an_agent_applies_its_edit_again_on_top_of_the_other_writers(self, remote_url, remote):
         first, second = GitWorkspaceBackend(remote_url), GitWorkspaceBackend(remote_url)
@@ -1858,7 +1864,9 @@ class TestAfterAPush:
         assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
         assert not Path(root).exists()
         new_root = backend._ensure_checkout_sync()
+        # Nothing of the refused write came along: no commit that was not pushed, and not its note.
         _assert_settled(backend, new_root, tip=_get_tip(remote), remote_tip=_get_tip(remote))
+        assert not (Path(new_root) / "a.md").exists()
         # A later conflict fetches again, where the lock file would be in the way.
         _push_from_elsewhere(remote_url, "another.md")
         with pytest.raises(MemoryConflictError):
