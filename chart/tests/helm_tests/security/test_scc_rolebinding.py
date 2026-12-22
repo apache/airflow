@@ -21,7 +21,7 @@ import pytest
 from chart_utils.helm_template_generator import render_chart
 
 
-def _bundles(name):
+def _build_bundles(name):
     return [{"name": name, "classpath": "a.B", "kwargs": {}}]
 
 
@@ -471,7 +471,7 @@ class TestSCCActivation:
                     "sets": [
                         {
                             "name": "one",
-                            "dagBundleConfigList": _bundles("one"),
+                            "dagBundleConfigList": _build_bundles("one"),
                             "serviceAccount": {"name": "team-a"},
                         }
                     ],
@@ -484,7 +484,7 @@ class TestSCCActivation:
                     "sets": [
                         {
                             "name": "one",
-                            "dagBundleConfigList": _bundles("one"),
+                            "dagBundleConfigList": _build_bundles("one"),
                             "serviceAccount": {"create": False, "name": "team-a"},
                         }
                     ],
@@ -497,15 +497,15 @@ class TestSCCActivation:
                     "sets": [
                         {
                             "name": "one",
-                            "dagBundleConfigList": _bundles("one"),
+                            "dagBundleConfigList": _build_bundles("one"),
                             "serviceAccount": {"name": "team-a"},
                         },
                         {
                             "name": "two",
-                            "dagBundleConfigList": _bundles("two"),
+                            "dagBundleConfigList": _build_bundles("two"),
                             "serviceAccount": {"name": "team-a"},
                         },
-                        {"name": "three", "dagBundleConfigList": _bundles("three")},
+                        {"name": "three", "dagBundleConfigList": _build_bundles("three")},
                     ],
                 },
                 ["team-a", "prod-airflow-dag-processor"],

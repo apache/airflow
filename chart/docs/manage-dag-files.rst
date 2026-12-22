@@ -318,10 +318,15 @@ With sets, the chart configures the bundles as follows:
   fails to render when ``command`` and ``args`` do not contain a ``--bundle-name`` (or ``-B``) flag for each
   bundle.
 * From Airflow 3.3.1, each Dag processor gets only its own bundles through the
-  ``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST`` environment variable, unless ``env``, ``secret`` or the
-  Dag processor's ``env`` sets that variable. Before 3.3.1 a Dag processor disables the bundles missing from
-  its configuration, so there every Dag processor uses all the bundles from ``airflow.cfg``. The chart decides
-  this from ``airflowVersion``, so keep it in line with the Airflow image you deploy.
+  ``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST`` environment variable, unless ``env``, ``secret``,
+  ``extraEnv`` or the Dag processor's ``env`` sets that variable. A value from ``extraEnvFrom`` is overridden
+  by it, so set the variable in one of the others instead. Before 3.3.1 a Dag processor disables the bundles
+  missing from its configuration, so there every Dag processor uses all the bundles from ``airflow.cfg``. The
+  chart decides this from ``airflowVersion``, so keep it in line with the Airflow image you deploy.
+
+The bundle ``kwargs`` are written in plain text to the ``airflow.cfg`` ConfigMap and, with sets from Airflow
+3.3.1, to the Pod spec of the Dag processors, where anyone who can read Pods or Deployments sees them. Keep
+credentials out of them: refer to an Airflow connection instead, such as ``git_conn_id`` for a Git bundle.
 
 Without sets, the default Dag processor parses all the bundles of ``dagProcessor.dagBundleConfigList`` as
 before, without ``--bundle-name`` flags.

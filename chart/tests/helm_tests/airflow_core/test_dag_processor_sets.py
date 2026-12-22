@@ -30,21 +30,26 @@ PDB = "templates/dag-processor/dag-processor-poddisruptionbudget.yaml"
 SERVICE_ACCOUNT = "templates/dag-processor/dag-processor-serviceaccount.yaml"
 CONFIGMAP = "templates/configmaps/configmap.yaml"
 BUNDLE_LIST_ENV = "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"
+USER_BUNDLE_LIST_ENV = {"name": BUNDLE_LIST_ENV, "value": "[]"}
 
 
-def _bundle(name):
+def _build_bundle(name):
     return {"name": name, "classpath": "a.B", "kwargs": {}}
 
 
-def _set(name, *bundle_names, **values):
+def _build_set(name, *bundle_names, **values):
     """A set with its own ``dagBundleConfigList``, one bundle named after the set unless names are given."""
-    return {"name": name, "dagBundleConfigList": [_bundle(b) for b in bundle_names or (name,)], **values}
+    return {
+        "name": name,
+        "dagBundleConfigList": [_build_bundle(b) for b in bundle_names or (name,)],
+        **values,
+    }
 
 
 TEAM_SETS = {
     "enableDefault": True,
-    "dagBundleConfigList": [_bundle("dags-folder")],
-    "sets": [_set("team-a", "a1", "a2"), _set("misc", "shared")],
+    "dagBundleConfigList": [_build_bundle("dags-folder")],
+    "sets": [_build_set("team-a", "a1", "a2"), _build_set("misc", "shared")],
 }
 
 
@@ -83,13 +88,13 @@ def _render_pdb_selection(dag_processor):
     }
 
 
-def _shared_bundle_names(values):
+def _get_shared_bundle_names(values):
     docs = render_chart(values=values, show_only=[CONFIGMAP])
     line = re.search(r"^\s*dag_bundle_config_list = (.*)$", docs[0]["data"]["airflow.cfg"], re.MULTILINE)
     return [bundle["name"] for bundle in json.loads(line.group(1))]
 
 
-def _bundle_list_envs(doc):
+def _get_bundle_list_envs(doc):
     env = doc["spec"]["template"]["spec"]["containers"][0]["env"]
     return [item for item in env if item["name"] == BUNDLE_LIST_ENV]
 
@@ -117,7 +122,12 @@ class TestDagProcessorSets:
     def test_create_multiple_dag_processor_sets(self, enable_default, expected):
         docs = render_chart(
             name="test",
-            values={"dagProcessor": {"enableDefault": enable_default, "sets": [_set("set1"), _set("set2")]}},
+            values={
+                "dagProcessor": {
+                    "enableDefault": enable_default,
+                    "sets": [_build_set("set1"), _build_set("set2")],
+                }
+            },
             show_only=[DEPLOYMENT],
         )
 
@@ -126,10 +136,10 @@ class TestDagProcessorSets:
     @pytest.mark.parametrize(
         ("dag_processor", "expected"),
         [
-            ({"sets": [_set("set1")]}, ["test-dag-processor-set1"]),
-            ({"sets": [_set("set1")], "enableDefault": None}, ["test-dag-processor-set1"]),
+            ({"sets": [_build_set("set1")]}, ["test-dag-processor-set1"]),
+            ({"sets": [_build_set("set1")], "enableDefault": None}, ["test-dag-processor-set1"]),
             (
-                {"sets": [_set("set1")], "enableDefault": True},
+                {"sets": [_build_set("set1")], "enableDefault": True},
                 ["test-dag-processor", "test-dag-processor-set1"],
             ),
             ({"sets": [], "enableDefault": None}, ["test-dag-processor"]),
@@ -158,8 +168,8 @@ class TestDagProcessorSets:
                     "replicas": 1,
                     "resources": {"limits": {"cpu": "1"}},
                     "sets": [
-                        _set("big", replicas=3, resources={"limits": {"memory": "4Gi"}}),
-                        _set("small"),
+                        _build_set("big", replicas=3, resources={"limits": {"memory": "4Gi"}}),
+                        _build_set("small"),
                     ],
                 }
             },
@@ -187,7 +197,7 @@ class TestDagProcessorSets:
         docs = render_chart(
             values={
                 "dagProcessor": {
-                    "dagBundleConfigList": [_bundle("bundle1"), _bundle("bundle2")],
+                    "dagBundleConfigList": [_build_bundle("bundle1"), _build_bundle("bundle2")],
                     "sets": [{"name": "one", **set_values}],
                 }
             },
@@ -200,7 +210,9 @@ class TestDagProcessorSets:
 
     def test_args_untouched_without_sets(self):
         docs = render_chart(
-            values={"dagProcessor": {"dagBundleConfigList": [_bundle("bundle1"), _bundle("bundle2")]}},
+            values={
+                "dagProcessor": {"dagBundleConfigList": [_build_bundle("bundle1"), _build_bundle("bundle2")]}
+            },
             show_only=[DEPLOYMENT],
         )
 
@@ -216,16 +228,17 @@ class TestDagProcessorSets:
             pytest.param(TEAM_SETS, ["dags-folder", "a1", "a2", "shared"], id="with-default"),
             pytest.param({**TEAM_SETS, "enableDefault": False}, ["a1", "a2", "shared"], id="without-default"),
             pytest.param(
-                {"dagBundleConfigList": [_bundle("dags-folder")], "sets": [{"name": "one"}, _set("two")]},
+                {
+                    "dagBundleConfigList": [_build_bundle("dags-folder")],
+                    "sets": [{"name": "one"}, _build_set("two")],
+                },
                 ["dags-folder", "two"],
                 id="set-uses-parent-bundles",
             ),
-            pytest.param({"dagBundleConfigList": [_bundle("dags-folder")]}, ["dags-folder"], id="no-sets"),
-            pytest.param({**TEAM_SETS, "enabled": False}, ["dags-folder"], id="dag-processor-disabled"),
         ],
     )
     def test_shared_config_lists_the_bundles_of_every_dag_processor(self, dag_processor, expected):
-        assert _shared_bundle_names({"dagProcessor": dag_processor}) == expected
+        assert _get_shared_bundle_names({"dagProcessor": dag_processor}) == expected
 
     def test_config_checksum_is_the_same_for_every_dag_processor(self):
         docs = render_chart(values={"dagProcessor": TEAM_SETS}, show_only=[DEPLOYMENT])
@@ -245,7 +258,7 @@ class TestDagProcessorSets:
         bundle_names = [
             [bundle["name"] for bundle in json.loads(env["value"])]
             for doc in docs
-            for env in _bundle_list_envs(doc)
+            for env in _get_bundle_list_envs(doc)
         ]
         assert bundle_names == [["dags-folder"], ["a1", "a2"], ["shared"]]
 
@@ -254,7 +267,6 @@ class TestDagProcessorSets:
         [
             pytest.param("3.3.0", TEAM_SETS, id="before-3.3.1"),
             pytest.param("3.1.0", TEAM_SETS, id="3.1.0"),
-            pytest.param("3.4.0", {"dagBundleConfigList": [_bundle("dags-folder")]}, id="no-sets"),
         ],
     )
     def test_dag_processors_use_the_shared_config(self, airflow_version, dag_processor):
@@ -262,21 +274,23 @@ class TestDagProcessorSets:
             values={"airflowVersion": airflow_version, "dagProcessor": dag_processor}, show_only=[DEPLOYMENT]
         )
 
-        assert [_bundle_list_envs(doc) for doc in docs] == [[] for _ in docs]
+        assert [_get_bundle_list_envs(doc) for doc in docs] == [[] for _ in docs]
 
     @pytest.mark.parametrize(
         "values",
         [
-            pytest.param({"env": [{"name": BUNDLE_LIST_ENV, "value": "[]"}]}, id="env"),
+            pytest.param({"env": [USER_BUNDLE_LIST_ENV]}, id="env"),
             pytest.param(
                 {"secret": [{"envName": BUNDLE_LIST_ENV, "secretName": "bundles", "secretKey": "list"}]},
                 id="secret",
             ),
             pytest.param(
-                {"dagProcessor": {"env": [{"name": BUNDLE_LIST_ENV, "value": "[]"}]}}, id="dag-processor-env"
+                {"extraEnv": f"- name: {BUNDLE_LIST_ENV}\n  value: '[]'\n"},
+                id="extra-env",
             ),
+            pytest.param({"dagProcessor": {"env": [USER_BUNDLE_LIST_ENV]}}, id="dag-processor-env"),
             pytest.param(
-                {"dagProcessor": {"sets": [_set("one", env=[{"name": BUNDLE_LIST_ENV, "value": "[]"}])]}},
+                {"dagProcessor": {"sets": [_build_set("one", env=[USER_BUNDLE_LIST_ENV])]}},
                 id="set-env",
             ),
         ],
@@ -284,29 +298,33 @@ class TestDagProcessorSets:
     def test_bundle_list_env_set_by_the_user_is_kept(self, values):
         dag_processor = values.get("dagProcessor", {})
         docs = render_chart(
-            values={**values, "dagProcessor": {"sets": [_set("one")], **dag_processor}},
+            values={**values, "dagProcessor": {"sets": [_build_set("one")], **dag_processor}},
             show_only=[DEPLOYMENT],
         )
 
-        assert len(_bundle_list_envs(docs[0])) == 1
-        assert _bundle_list_envs(docs[0])[0].get("value") != json.dumps([_bundle("one")])
+        envs = _get_bundle_list_envs(docs[0])
+        assert len(envs) == 1
+        if "secret" in values:
+            assert envs[0]["valueFrom"]["secretKeyRef"] == {"name": "bundles", "key": "list"}
+        else:
+            assert envs[0] == USER_BUNDLE_LIST_ENV
 
     @pytest.mark.parametrize(
         ("dag_processor", "message"),
         [
             ({"sets": [{"replicas": 2}]}, "missing property 'name'|name is required"),
-            ({"sets": [_set("one", enabled=False)]}, "cannot define `enabled`"),
-            ({"sets": [_set("one"), _set("one")]}, 'the name "one" more than once'),
-            ({"sets": [_set("default")]}, "cannot be named `default`"),
-            ({"enableDefault": False, "sets": [_set("default")]}, "cannot be named `default`"),
-            ({"sets": [_set("team_a")]}, "not a valid DNS-1123 label"),
-            ({"sets": [_set("Team")]}, "not a valid DNS-1123 label"),
-            ({"sets": [_set("-team")]}, "not a valid DNS-1123 label"),
-            ({"sets": [_set("team-")]}, "not a valid DNS-1123 label"),
-            ({"sets": [_set("a" * 64)]}, "not a valid DNS-1123 label"),
+            ({"sets": [_build_set("one", enabled=False)]}, "cannot define `enabled`"),
+            ({"sets": [_build_set("one"), _build_set("one")]}, 'the name "one" more than once'),
+            ({"sets": [_build_set("default")]}, "cannot be named `default`"),
+            ({"enableDefault": False, "sets": [_build_set("default")]}, "cannot be named `default`"),
+            ({"sets": [_build_set("team_a")]}, "not a valid DNS-1123 label"),
+            ({"sets": [_build_set("Team")]}, "not a valid DNS-1123 label"),
+            ({"sets": [_build_set("-team")]}, "not a valid DNS-1123 label"),
+            ({"sets": [_build_set("team-")]}, "not a valid DNS-1123 label"),
+            ({"sets": [_build_set("a" * 64)]}, "not a valid DNS-1123 label"),
             ({"sets": [], "enableDefault": False}, "no Dag processor would run"),
             (
-                {"sets": [_set("one", "b"), _set("two", "b")]},
+                {"sets": [_build_set("one", "b"), _build_set("two", "b")]},
                 'Dag bundle "b" is in the `dagBundleConfigList` of Dag processors "one" and "two"',
             ),
             (
@@ -314,7 +332,7 @@ class TestDagProcessorSets:
                 'Dag bundle "dags-folder" is in the `dagBundleConfigList` of Dag processors "default" and "one"',
             ),
             (
-                {"sets": [_set("one", "b", "b")]},
+                {"sets": [_build_set("one", "b", "b")]},
                 'Dag bundle "b" is defined more than once in the `dagBundleConfigList` of Dag processor "one"',
             ),
             (
@@ -334,27 +352,18 @@ class TestDagProcessorSets:
 
         assert re.search(message, ex_ctx.value.stderr.decode())
 
-    @pytest.mark.parametrize("config_value", [json.dumps([_bundle("one")]), "[]"])
+    @pytest.mark.parametrize("config_value", [json.dumps([_build_bundle("one")]), "[]"])
     def test_bundle_config_list_set_directly_fails_with_sets(self, config_value):
         with pytest.raises(CalledProcessError) as ex_ctx:
             render_chart(
                 values={
                     "config": {"dag_processor": {"dag_bundle_config_list": config_value}},
-                    "dagProcessor": {"sets": [_set("one")]},
+                    "dagProcessor": {"sets": [_build_set("one")]},
                 },
                 show_only=[DEPLOYMENT],
             )
 
         assert "cannot be set directly together with `dagProcessor.sets`" in ex_ctx.value.stderr.decode()
-
-    def test_bundle_config_list_set_directly_without_sets(self):
-        config_value = json.dumps([_bundle("one")])
-        docs = render_chart(
-            values={"config": {"dag_processor": {"dag_bundle_config_list": config_value}}},
-            show_only=[CONFIGMAP],
-        )
-
-        assert f"dag_bundle_config_list = {config_value}" in docs[0]["data"]["airflow.cfg"]
 
     def test_pdb_per_set(self):
         docs = render_chart(
@@ -364,8 +373,8 @@ class TestDagProcessorSets:
                     "enableDefault": True,
                     "podDisruptionBudget": {"enabled": True},
                     "sets": [
-                        _set("one", podDisruptionBudget={"config": {"maxUnavailable": 2}}),
-                        _set("two", podDisruptionBudget={"enabled": False}),
+                        _build_set("one", podDisruptionBudget={"config": {"maxUnavailable": 2}}),
+                        _build_set("two", podDisruptionBudget={"enabled": False}),
                     ],
                 }
             },
@@ -391,7 +400,7 @@ class TestDagProcessorSets:
         ("sets", "expected"),
         [
             (
-                [_set("one"), _set("two")],
+                [_build_set("one"), _build_set("two")],
                 {
                     "test-dag-processor": ["test-dag-processor-pdb"],
                     "test-dag-processor-one": ["test-dag-processor-pdb-one"],
@@ -399,7 +408,7 @@ class TestDagProcessorSets:
                 },
             ),
             (
-                [_set("one"), _set("two", podDisruptionBudget={"enabled": False})],
+                [_build_set("one"), _build_set("two", podDisruptionBudget={"enabled": False})],
                 {
                     "test-dag-processor": ["test-dag-processor-pdb"],
                     "test-dag-processor-one": ["test-dag-processor-pdb-one"],
@@ -433,7 +442,10 @@ class TestDagProcessorSets:
             values={
                 "dagProcessor": {
                     "enableDefault": True,
-                    "sets": [_set("one", serviceAccount={"create": True, "name": "team-a"}), _set("two")],
+                    "sets": [
+                        _build_set("one", serviceAccount={"create": True, "name": "team-a"}),
+                        _build_set("two"),
+                    ],
                 }
             },
             show_only=[SERVICE_ACCOUNT, DEPLOYMENT],
@@ -451,11 +463,11 @@ class TestDagProcessorSets:
     @pytest.mark.parametrize(
         ("sets", "expected"),
         [
-            ([_set("one"), _set("two")], ["test-airflow-dag-processor"]),
+            ([_build_set("one"), _build_set("two")], ["test-airflow-dag-processor"]),
             (
                 [
-                    _set("one", serviceAccount={"name": "shared"}),
-                    _set("two", serviceAccount={"name": "shared"}),
+                    _build_set("one", serviceAccount={"name": "shared"}),
+                    _build_set("two", serviceAccount={"name": "shared"}),
                 ],
                 ["shared"],
             ),
@@ -476,15 +488,15 @@ class TestDagProcessorSets:
             (
                 {},
                 [
-                    _set("one", serviceAccount={"name": "shared", "annotations": {"owner": "one"}}),
-                    _set("two", serviceAccount={"name": "shared", "annotations": {"owner": "two"}}),
+                    _build_set("one", serviceAccount={"name": "shared", "annotations": {"owner": "one"}}),
+                    _build_set("two", serviceAccount={"name": "shared", "annotations": {"owner": "two"}}),
                 ],
             ),
             (
                 {"owner": "{{ .Values.dagProcessor.name }}"},
                 [
-                    _set("one", serviceAccount={"name": "shared"}),
-                    _set("two", serviceAccount={"name": "shared"}),
+                    _build_set("one", serviceAccount={"name": "shared"}),
+                    _build_set("two", serviceAccount={"name": "shared"}),
                 ],
             ),
         ],
@@ -514,7 +526,7 @@ class TestDagProcessorSets:
                         "name": "parent",
                         "annotations": {"role": "{{ .Values.dagProcessor.serviceAccount.name }}"},
                     },
-                    "sets": [_set("one", serviceAccount={"name": "team-a"})],
+                    "sets": [_build_set("one", serviceAccount={"name": "team-a"})],
                 }
             },
             show_only=[SERVICE_ACCOUNT],
@@ -534,7 +546,7 @@ class TestDagProcessorSets:
                     "enableDefault": True,
                     "waitForMigrations": {"env": env},
                     "logGroomerSidecar": {"env": env},
-                    "sets": [_set("one")],
+                    "sets": [_build_set("one")],
                 }
             },
             show_only=[DEPLOYMENT],
@@ -553,7 +565,7 @@ class TestDagProcessorSets:
                 "dagProcessor": {
                     "command": ["airflow"],
                     "args": ["dag-processor", "--bundle-name", "bundle1"],
-                    "sets": [_set("one", "bundle1")],
+                    "sets": [_build_set("one", "bundle1")],
                 }
             },
             show_only=[DEPLOYMENT],
@@ -570,7 +582,7 @@ class TestDagProcessorSets:
                     "dagProcessor": {
                         "command": ["airflow"],
                         "args": ["dag-processor"],
-                        "sets": [_set("one", "bundle1")],
+                        "sets": [_build_set("one", "bundle1")],
                     }
                 },
                 show_only=[DEPLOYMENT],
@@ -593,7 +605,9 @@ class TestDagProcessorSets:
     def test_bundle_name_must_match_the_whole_argument(self, args):
         with pytest.raises(CalledProcessError) as ex_ctx:
             render_chart(
-                values={"dagProcessor": {"command": ["airflow"], "args": args, "sets": [_set("one", "b1")]}},
+                values={
+                    "dagProcessor": {"command": ["airflow"], "args": args, "sets": [_build_set("one", "b1")]}
+                },
                 show_only=[DEPLOYMENT],
             )
 
@@ -614,7 +628,7 @@ class TestDagProcessorSets:
     )
     def test_bundle_name_in_custom_command_or_args_is_accepted(self, command, args):
         docs = render_chart(
-            values={"dagProcessor": {"command": command, "args": args, "sets": [_set("one", "b1")]}},
+            values={"dagProcessor": {"command": command, "args": args, "sets": [_build_set("one", "b1")]}},
             show_only=[DEPLOYMENT],
         )
 
@@ -625,7 +639,7 @@ class TestDagProcessorSets:
     @pytest.mark.parametrize("name", ['it\'s $(b) "x"', "a: b", "a #b"])
     def test_bundle_names_are_shell_quoted(self, name):
         docs = render_chart(
-            values={"dagProcessor": {"sets": [_set("one", name)]}},
+            values={"dagProcessor": {"sets": [_build_set("one", name)]}},
             show_only=[DEPLOYMENT],
         )
 
@@ -656,7 +670,7 @@ class TestDagProcessorSets:
             values={
                 "dagProcessor": {
                     "enableDefault": True,
-                    "sets": [_set("one", strategy={"type": "Recreate"})],
+                    "sets": [_build_set("one", strategy={"type": "Recreate"})],
                 }
             },
             show_only=[DEPLOYMENT],

@@ -1333,7 +1333,8 @@ Usage:
 `AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST` with only the bundles of a Dag processor set. Before
 Airflow 3.3.1 a Dag processor disables the bundles missing from its configuration, so there every Dag
 processor keeps all the bundles from `airflow.cfg`. Empty without `dagProcessor.sets`, or when `env`,
-`secret` or the Dag processor's `env` already sets the variable.
+`secret`, `extraEnv` or the Dag processor's `env` already sets the variable. An `extraEnvFrom` source cannot
+be seen here, and Kubernetes gives `env` precedence over it.
 
 Usage:
   {{- include "dagProcessor.bundleConfigEnvironment" . | indent 10 }}
@@ -1346,6 +1347,14 @@ Usage:
     {{- end -}}
     {{- range .Values.secret | default list -}}
       {{- $envNames = append $envNames .envName -}}
+    {{- end -}}
+    {{- with .Values.extraEnv -}}
+      {{- /* On invalid YAML, `fromYamlArray` returns a list holding the error message instead of failing */ -}}
+      {{- range tpl . $ | fromYamlArray -}}
+        {{- if kindIs "map" . -}}
+          {{- $envNames = append $envNames (.name | default "" | toString) -}}
+        {{- end -}}
+      {{- end -}}
     {{- end -}}
     {{- if not (has "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST" $envNames) }}
   - name: AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST
