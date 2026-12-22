@@ -43,9 +43,10 @@ A hook returns only the counts it knows, or ``None`` when it knows none, as a
 :class:`~airflow.providers.common.io.transfer_stats.TransferCounts` dict such as
 ``{"rows_written": 1200}``. A count it leaves out is unknown, never ``0``. The operator adds what
 the hook does not know, the URIs, timing and status, with
-:func:`~airflow.providers.common.io.transfer_stats.build_transfer_stats`, which rejects names that
-are not counts. A failed transfer has no counts, so it is published with its status and timing
-only.
+:func:`~airflow.providers.common.io.transfer_stats.build_transfer_stats`. A count with an unknown
+name or a value that is not a non-negative integer is logged and dropped, because the data has
+already moved and a wrong count should not fail the transfer. A failed transfer has no counts, so it
+is published with its status and timing only.
 
 Publishing
 ----------

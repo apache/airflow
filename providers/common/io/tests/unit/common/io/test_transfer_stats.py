@@ -38,7 +38,8 @@ from airflow.providers.common.io.transfer_stats import (
     strip_credentials,
 )
 
-STATS_PATH = "airflow.providers.common.io.transfer_stats.Stats"
+TRANSFER_STATS_MODULE = "airflow.providers.common.io.transfer_stats"
+STATS_PATH = f"{TRANSFER_STATS_MODULE}.Stats"
 # Airflow 2 resolves Stats methods through a metaclass, which autospec cannot see.
 STATS_METHODS = ["incr", "timing"]
 
@@ -156,19 +157,31 @@ def test_build_transfer_stats_drops_the_counts_of_a_failed_transfer(counts):
 
 
 @pytest.mark.parametrize(
-    ("counts", "match"),
+    "invalid",
     [
-        ({"row_count": 1}, r"counts has unknown names: \['row_count'\]"),
-        ({"rows_written": 1, "status": "success"}, r"counts has unknown names: \['status'\]"),
-        ({"rows_written": -1}, "rows_written must be a non-negative int"),
-        ({"rows_written": True}, "rows_written must be a non-negative int"),
-        ({"bytes_read": 1.5}, "bytes_read must be a non-negative int"),
-        ({"files_written": "3"}, "files_written must be a non-negative int"),
+        {"row_count": 1},
+        {"status": "success"},
+        {"row_count": None},
+        {"rows_read": -1},
+        {"rows_read": True},
+        {"bytes_read": 1.5},
+        {"files_read": "3"},
     ],
 )
-def test_build_transfer_stats_rejects_invalid_counts(counts, match):
-    with pytest.raises(ValueError, match=match):
-        build_transfer_stats(counts, status="success")
+@mock.patch(f"{TRANSFER_STATS_MODULE}.log", autospec=True)
+def test_build_transfer_stats_logs_and_drops_invalid_counts(mock_log, invalid):
+    stats = build_transfer_stats({"rows_written": 5, **invalid}, status="success")
+
+    assert stats == TransferStats(rows_written=5, status="success")
+    mock_log.warning.assert_called_once_with("Dropping transfer counts that are not valid: %r", invalid)
+
+
+@mock.patch(f"{TRANSFER_STATS_MODULE}.log", autospec=True)
+def test_build_transfer_stats_reads_a_count_of_none_as_unknown(mock_log):
+    stats = build_transfer_stats({"rows_read": None, "rows_written": 5}, status="success")
+
+    assert stats == TransferStats(rows_written=5, status="success")
+    mock_log.warning.assert_not_called()
 
 
 def test_streams_round_trip_through_json():

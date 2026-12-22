@@ -22,7 +22,7 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, TypeGuard, cast
 from urllib.parse import urlsplit, urlunsplit
 
 from airflow.providers.common.compat.sdk import Stats
@@ -53,6 +53,11 @@ class TransferCounts(TypedDict, total=False):
 
 
 COUNT_FIELDS = tuple(TransferCounts.__annotations__)
+
+
+def is_valid_count(value: object) -> TypeGuard[int]:
+    """Whether ``value`` is a count: a non-negative ``int``, and not a ``bool``."""
+    return type(value) is int and value >= 0
 
 
 def strip_credentials(uri: str) -> str:
@@ -92,7 +97,7 @@ class TransferStats:
     def __post_init__(self) -> None:
         for name in COUNT_FIELDS:
             value = getattr(self, name)
-            if value is not None and (type(value) is not int or value < 0):
+            if value is not None and not is_valid_count(value):
                 raise ValueError(f"{name} must be a non-negative int or None, got {value!r}")
         if self.duration_s is not None and self.duration_s < 0:
             raise ValueError(f"duration_s must be non-negative or None, got {self.duration_s!r}")
@@ -135,12 +140,20 @@ def build_transfer_stats(
     Combine the counts a hook returned with what the operator knows about the transfer.
 
     The counts of a failed transfer are dropped unread, because part of it may have been written.
-
-    :raises ValueError: if ``counts`` has a name that is not in :data:`COUNT_FIELDS` or an invalid value.
+    A count with a name that is not in :data:`COUNT_FIELDS` or a value that is not a non-negative
+    ``int`` is logged and dropped: the data has already moved, so a wrong count never fails the
+    transfer. A count of ``None`` is unknown, like a missing one.
     """
-    known: TransferCounts = {} if counts is None or status == "failed" else counts
-    if unknown := set(known) - set(COUNT_FIELDS):
-        raise ValueError(f"counts has unknown names: {sorted(unknown)}")
+    known: dict[str, int] = {}
+    invalid: dict[str, object] = {}
+    if counts is not None and status != "failed":
+        for name, value in counts.items():
+            if name in COUNT_FIELDS and is_valid_count(value):
+                known[name] = value
+            elif value is not None or name not in COUNT_FIELDS:
+                invalid[name] = value
+    if invalid:
+        log.warning("Dropping transfer counts that are not valid: %r", invalid)
     return TransferStats(
         stream=stream,
         source_uri=source_uri,
@@ -151,7 +164,7 @@ def build_transfer_stats(
         cursor_field=cursor_field,
         cursor_value=cursor_value,
         status=status,
-        **known,
+        **cast("TransferCounts", known),
     )
 
 
