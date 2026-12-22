@@ -983,11 +983,13 @@ For categorical partitioning — regions, tenants, experiment variants — compo
 * ``FixedKeyMapper("all_regions")`` collapses every upstream key onto the single
   downstream partition key ``"all_regions"``.
 
-The scheduler holds the downstream Dag run until every declared segment has arrived
+By default, the scheduler holds the downstream Dag run until every declared segment has arrived
 from the upstream producer, then fires once. All the segment events count toward the
 same downstream Dag run; the fired run's ``partition_key`` is the value passed
-to ``FixedKeyMapper``. The default :class:`~airflow.sdk.WaitForAll` waits for every
-segment; to fire when only some have arrived, see "Wait policies" above.
+to ``FixedKeyMapper``. To fire when only some segments have arrived, use
+:class:`~airflow.sdk.MinimumCount` as described in `Wait policies`_. A segment that arrives after
+that early Dag run is created goes to a new pending run with the same ``partition_key``. The new
+run has to reach the threshold on its own, so it can combine segments from two rounds.
 
 .. code-block:: python
 
