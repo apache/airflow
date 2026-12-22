@@ -55,6 +55,7 @@ var taskSpecFields = map[string]schemaField{
 	"MaxActiveTisPerDag":               {key: "max_active_tis_per_dag"},
 	"MaxActiveTisPerDagrun":            {key: "max_active_tis_per_dagrun"},
 	"MaxRetryDelay":                    {key: "max_retry_delay"},
+	"OnFailureFailDagrun":              {key: "on_failure_fail_dagrun", schemaDefault: false},
 	"Owner":                            {key: "owner", schemaDefault: "airflow"},
 	"Params":                           {key: "params"},
 	"Pool":                             {key: "pool", schemaDefault: "default_pool"},
