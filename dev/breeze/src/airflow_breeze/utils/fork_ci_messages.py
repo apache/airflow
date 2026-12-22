@@ -65,7 +65,7 @@ CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS = (
 )
 # Posted by the monitor over project CI's own `CI passed` check of an approved pull request whose latest
 # green project CI run tested a base branch commit that is too old to merge on: 300 or more commits
-# behind, or older than the newest commit that changed the files in REBASE_FLOOR_PATHS. GitHub requires
+# behind, or older than the merge of the newest pull request labelled `must rebase`. GitHub requires
 # both a check run and a status of one required name to pass, so the failing status blocks the merge.
 CI_PASSED_STALE_PREFIX = "Author's turn: rebase onto main and push - "
 CI_PASSED_STALE_DOCS_URL = (
