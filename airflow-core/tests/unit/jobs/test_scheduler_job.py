@@ -156,6 +156,8 @@ from airflow.sdk import (
     CronDataIntervalTimetable,
     CronPartitionTimetable,
     CronTriggerTimetable,
+    DeltaDataIntervalTimetable,
+    DeltaTriggerTimetable,
     FixedKeyMapper,
     HourWindow,
     IdentityMapper,
@@ -8732,7 +8734,7 @@ class TestSchedulerJob:
                 id="cron-data-interval",
             ),
             pytest.param(
-                timedelta(days=1),
+                DeltaDataIntervalTimetable(timedelta(days=1)),
                 timezone.datetime(2024, 1, 1),
                 (timezone.datetime(2024, 1, 2), timezone.datetime(2024, 1, 3)),
                 id="delta-data-interval",
@@ -8742,6 +8744,12 @@ class TestSchedulerJob:
                 timezone.datetime(2023, 12, 31),
                 (timezone.datetime(2024, 1, 1), timezone.datetime(2024, 1, 2)),
                 id="cron-trigger-with-interval",
+            ),
+            pytest.param(
+                DeltaTriggerTimetable(timedelta(days=1), interval=timedelta(hours=6)),
+                timezone.datetime(2023, 12, 31, 18),
+                (timezone.datetime(2024, 1, 1, 18), timezone.datetime(2024, 1, 2)),
+                id="delta-trigger-with-shorter-interval",
             ),
         ],
     )
@@ -8855,6 +8863,30 @@ class TestSchedulerJob:
             "run_id": holding_run.run_id,
             "run_type": run_type,
         } in caplog
+
+    def test_create_dag_runs_does_not_skip_slots_inside_interval_of_manual_run(self, dag_maker, session):
+        """A manual run given a longer data interval skips only the slot it holds."""
+        start = timezone.datetime(2024, 1, 1)
+        with dag_maker(
+            dag_id="test_manual_run_with_long_interval",
+            schedule=CronDataIntervalTimetable("0 0 * * *", timezone="UTC"),
+            start_date=start,
+            catchup=True,
+            session=session,
+        ):
+            EmptyOperator(task_id="dummy")
+        dag_model = dag_maker.dag_model
+        dag_maker.create_dagrun(
+            run_type=DagRunType.MANUAL,
+            logical_date=start,
+            data_interval=DataInterval(start, timezone.datetime(2024, 2, 1)),
+        )
+
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        self.job_runner._create_dag_runs([dag_model], session)
+
+        assert dag_model.next_dagrun == timezone.datetime(2024, 1, 2)
+        assert dag_model.next_dagrun_create_after == timezone.datetime(2024, 1, 3)
 
     def test_create_dag_runs_uses_held_run_when_stored_slot_is_inconsistent(self, dag_maker, session):
         """If the stored slot cannot be read, the schedule advances from the run holding it, as before."""

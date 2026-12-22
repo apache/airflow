@@ -4010,24 +4010,24 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     run_type=dr.run_type,
                 )
                 try:
-                    held_slot = dag_model.next_dagrun
                     skipped_slot = None
                     # ValueError: no stored interval, and the timetable cannot infer one.
                     with suppress(InconsistentDataInterval, ValueError):
                         skipped_slot = serdag.timetable.next_run_info_from_dag_model(dag_model=dag_model)
-                    automated = dr.run_type in (DagRunType.SCHEDULED, DagRunType.BACKFILL_JOB)
-                    if automated or skipped_slot is None:
+                    if skipped_slot is None or (
+                        dr.run_type in (DagRunType.SCHEDULED, DagRunType.BACKFILL_JOB)
+                        and dr.data_interval_end is not None
+                        and skipped_slot.data_interval is not None
+                        and dr.data_interval_end > skipped_slot.data_interval.end
+                    ):
                         # A scheduled run or backfill can cover more than one slot of the current schedule
                         # (for example after a change from monthly to daily), so advance from its interval.
-                        # Without a readable stored slot, advance from the run as before.
+                        # The run is also the only basis left if the stored slot cannot be read.
                         dag_model.calculate_dagrun_date_fields(dag=serdag, reference_run=dr)
-                    next_dagrun = dag_model.next_dagrun
-                    stalled = held_slot is not None and next_dagrun is not None and next_dagrun <= held_slot
-                    if skipped_slot is not None and (not automated or stalled):
-                        # A run whose interval ends at the held logical date (a manual or other
-                        # non-scheduled run, or an automated run that kept such an interval, such as a
-                        # manual run that a backfill reprocessed) would select the same slot again, so
-                        # advance past the stored slot instead.
+                    else:
+                        # Advance from the slot just skipped, not from the run holding it. A manual run's
+                        # interval ends at this logical date (also after a backfill reprocesses the run),
+                        # so computing from it could return this same slot again and stall the Dag.
                         dag_model.calculate_dagrun_date_fields(
                             dag=serdag, reference_run=None, reference_run_info=skipped_slot
                         )
