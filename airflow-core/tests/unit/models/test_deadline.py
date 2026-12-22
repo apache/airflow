@@ -326,6 +326,7 @@ class TestDeadline:
         callback = session.scalar(select(Deadline).where(Deadline.id == deadline_id)).callback
         assert callback.id == callback_id
         assert callback.data["kwargs"] == TEST_CALLBACK_KWARGS
+        assert callback.dag_run_id == dagrun_id
         assert callback.data["dag_run_id"] == str(dagrun_id)
         assert callback.data[DEADLINE_CONTEXT_KEY]["multi_team"] is multi_team
         assert callback.data["dag_id"] == dag_id

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
-from uuid import UUID
 
 import structlog
 from pydantic import BaseModel, Field, model_validator
@@ -81,9 +80,6 @@ class TaskCallbackRequest(BaseCallbackRequest):
     """Task execution context from the Server"""
     type: Literal["TaskCallbackRequest"] = "TaskCallbackRequest"
 
-    def get_routing_info(self) -> tuple[str, str, UUID | None]:
-        return self.ti.dag_id, self.ti.run_id, self.ti.id
-
     @property
     def is_failure_callback(self) -> bool:
         """Returns True if the callback is a failure callback."""
@@ -106,9 +102,6 @@ class EmailRequest(BaseCallbackRequest):
     context_from_server: ti_datamodel.TIRunContext
     """Task execution context from the Server"""
     type: Literal["EmailRequest"] = "EmailRequest"
-
-    def get_routing_info(self) -> tuple[str, str, UUID | None]:
-        return self.ti.dag_id, self.ti.run_id, self.ti.id
 
 
 class DagRunContext(BaseModel):
@@ -184,9 +177,6 @@ class DagCallbackRequest(BaseCallbackRequest):
     is_failure_callback: bool | None = True
     """Flag to determine whether it is a Failure Callback or Success Callback"""
     type: Literal["DagCallbackRequest"] = "DagCallbackRequest"
-
-    def get_routing_info(self) -> tuple[str, str, None]:
-        return self.dag_id, self.run_id, None
 
 
 CallbackRequest = Annotated[

@@ -78,6 +78,7 @@ def database_at_revision():
 def test_downgrade_settles_routed_callbacks(database_at_revision):
     """Earlier versions neither route nor reap callbacks stored for routing."""
     rows = {
+        "pending": ("executor", "dag_attribute", "pending"),
         "waiting": ("executor", "dag_attribute", "scheduled"),
         "queued": ("executor", "dag_attribute", "queued"),
         "running": ("executor", "dag_attribute", "running"),
@@ -116,6 +117,7 @@ def test_downgrade_settles_routed_callbacks(database_at_revision):
         }
     downgraded = "Airflow was downgraded before the callback finished"
     assert {name: stored[callback_id] for name, callback_id in ids.items()} == {
+        "pending": ("dag_processor", None, None),
         "waiting": ("dag_processor", None, None),
         "queued": ("dag_processor", None, None),
         "running": ("executor", "failed", downgraded),
