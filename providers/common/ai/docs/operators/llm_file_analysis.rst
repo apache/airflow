@@ -140,7 +140,9 @@ Parameters
 - ``max_total_size_bytes``: Maximum cumulative size across all resolved files.
   Default ``20 MiB``.
 - ``max_text_chars``: Maximum normalized text context sent to the LLM after
-  sampling and truncation. Default ``100000``.
+  sampling and truncation. Default ``100000``. Before this budget applies, each file's
+  text is cut to 10,000 characters: the first 8,000 and about the last 2,000. The prompt
+  marks a file cut by either limit with ``content_truncated=True``.
 - ``sample_rows``: Maximum number of sampled rows or records included for CSV,
   Parquet, and Avro inputs. This controls structural preview depth, while
   ``max_file_size_bytes`` and ``max_total_size_bytes`` are byte-level read
