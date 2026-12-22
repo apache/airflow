@@ -33,6 +33,12 @@ from airflow.providers.common.compat.sdk import DAG
 HBASE_CONN_ID = "hbase_thrift2"
 TABLE_NAME = "test_batch_table"
 
+
+def decode_text_value(column: str, value: bytes) -> str:
+    """Decode text values in this example"""
+    return value.decode("utf-8")
+
+
 with DAG(
     dag_id="example_hbase_batch",
     start_date=datetime(2024, 1, 1),
@@ -76,6 +82,7 @@ with DAG(
         table_name=TABLE_NAME,
         columns=["cf1:col1", "cf2:col1"],
         limit=20,
+        value_processor=decode_text_value,
         hbase_conn_id=HBASE_CONN_ID,
     )
 
@@ -84,6 +91,7 @@ with DAG(
         table_name=TABLE_NAME,
         row_keys=[f"row_{i:03d}" for i in range(10)],
         columns=["cf1:col1", "cf1:col2"],
+        value_processor=decode_text_value,
         hbase_conn_id=HBASE_CONN_ID,
     )
 

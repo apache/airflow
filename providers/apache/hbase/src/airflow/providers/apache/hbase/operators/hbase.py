@@ -30,6 +30,7 @@ from airflow.providers.apache.hbase.hooks.hbase_strategy import (
     DEFAULT_CHUNK_SIZE_WARNING_THRESHOLD,
 )
 from airflow.providers.apache.hbase.utils.data_conversion import (
+    CellValueProcessor,
     convert_batch_results_to_serializable,
     convert_scan_results_to_serializable,
     extract_backup_id,
@@ -187,8 +188,9 @@ class HBaseScanOperator(BaseOperator):
     :param row_stop: Stop row key for scan.
     :param columns: List of columns to retrieve.
     :param limit: Maximum number of rows to return; must be a positive integer.
-    :param encoding: Encoding to use for decoding bytes (default: 'utf-8').
     :param hbase_conn_id: The connection ID to use for HBase connection.
+    :param value_processor: Callable receiving a column name and bytes value.
+        Its result must be XCom-serializable. Defaults to base64 encoding.
     """
 
     template_fields: Sequence[str] = ("table_name", "row_start", "row_stop", "columns", "hbase_conn_id")
@@ -200,8 +202,8 @@ class HBaseScanOperator(BaseOperator):
         row_start: str | None = None,
         row_stop: str | None = None,
         columns: list[str] | None = None,
-        encoding: str = "utf-8",
         hbase_conn_id: str = HBaseThriftHook.default_conn_name,
+        value_processor: CellValueProcessor | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -210,8 +212,8 @@ class HBaseScanOperator(BaseOperator):
         self.row_stop = row_stop
         self.columns = columns
         self.limit = limit
-        self.encoding = encoding
         self.hbase_conn_id = hbase_conn_id
+        self.value_processor = value_processor
 
     def execute(self, context: Context | None = None) -> list:
         """Execute the operator."""
@@ -227,7 +229,7 @@ class HBaseScanOperator(BaseOperator):
             columns=self.columns,
             limit=self.limit,
         )
-        return convert_scan_results_to_serializable(results, self.encoding)
+        return convert_scan_results_to_serializable(results, self.value_processor)
 
 
 class HBaseBatchPutOperator(BaseOperator):
@@ -290,8 +292,9 @@ class HBaseBatchGetOperator(BaseOperator):
     :param table_name: Name of the table.
     :param row_keys: List of row keys to retrieve.
     :param columns: List of columns to retrieve.
-    :param encoding: Encoding to use for decoding bytes (default: 'utf-8').
     :param hbase_conn_id: The connection ID to use for HBase connection.
+    :param value_processor: Callable receiving a column name and bytes value.
+        Its result must be XCom-serializable. Defaults to base64 encoding.
     """
 
     template_fields: Sequence[str] = ("table_name", "row_keys", "columns", "hbase_conn_id")
@@ -301,16 +304,16 @@ class HBaseBatchGetOperator(BaseOperator):
         table_name: str,
         row_keys: list[str],
         columns: list[str] | None = None,
-        encoding: str = "utf-8",
         hbase_conn_id: str = HBaseThriftHook.default_conn_name,
+        value_processor: CellValueProcessor | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self.table_name = table_name
         self.row_keys = row_keys
         self.columns = columns
-        self.encoding = encoding
         self.hbase_conn_id = hbase_conn_id
+        self.value_processor = value_processor
 
     def execute(self, context: Context | None = None) -> list[dict[str, Any]]:
         """Execute the operator."""
@@ -318,7 +321,7 @@ class HBaseBatchGetOperator(BaseOperator):
             raise ValueError("table_name cannot be empty")
         hook = HBaseThriftHook(hbase_conn_id=self.hbase_conn_id)
         results = hook.batch_get_rows(self.table_name, self.row_keys, self.columns)
-        return convert_batch_results_to_serializable(results, self.encoding)
+        return convert_batch_results_to_serializable(results, self.value_processor)
 
 
 class HBaseBackupSetOperator(BaseOperator):

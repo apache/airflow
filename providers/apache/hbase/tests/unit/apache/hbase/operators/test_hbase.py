@@ -161,29 +161,37 @@ class TestHBaseScanOperator:
         """Test execute method."""
         mock_hook = mock_hook_class.return_value
         mock_hook.scan_table.return_value = [
-            ("row1", {"cf1:col1": "value1"}),
-            ("row2", {"cf1:col1": "value2"}),
+            ("row1", {"cf1:col1": b"value1"}),
+            ("row2", {"cf1:col1": b"\x00\xff"}),
         ]
 
         operator = HBaseScanOperator(task_id="test_scan", table_name="test_table", limit=10)
 
         result = operator.execute()
 
-        assert len(result) == 2
+        assert result == [
+            {"row_key": "row1", "cf1:col1": "dmFsdWUx"},
+            {"row_key": "row2", "cf1:col1": "AP8="},
+        ]
         mock_hook.scan_table.assert_called_once_with(
             table_name="test_table", row_start=None, row_stop=None, columns=None, limit=10
         )
 
     @patch("airflow.providers.apache.hbase.operators.hbase.HBaseThriftHook", autospec=True)
-    def test_execute_with_custom_encoding(self, mock_hook_class):
-        """Test execute method with custom encoding."""
+    def test_execute_with_value_processor(self, mock_hook_class):
+        """Test execute method with custom value processing."""
         mock_hook = mock_hook_class.return_value
         mock_hook.scan_table.return_value = [
-            (b"row1", {b"cf1:col1": "café".encode("latin-1")}),
-            (b"row2", {b"cf1:col1": "naïve".encode("latin-1")}),
+            ("row1", {"cf1:col1": "café".encode("latin-1")}),
+            ("row2", {"cf1:col1": "naïve".encode("latin-1")}),
         ]
 
-        operator = HBaseScanOperator(task_id="test_scan", table_name="test_table", limit=10, encoding="latin-1")
+        operator = HBaseScanOperator(
+            task_id="test_scan",
+            table_name="test_table",
+            limit=10,
+            value_processor=lambda column, value: value.decode("latin-1"),
+        )
 
         result = operator.execute()
 
@@ -268,25 +276,28 @@ class TestHBaseBatchGetOperator:
         result = operator.execute()
 
         assert result == [
-            {"row_key": "row2", "data": {"cf1:col1": "value2"}},
+            {"row_key": "row2", "data": {"cf1:col1": "dmFsdWUy"}},
             {"row_key": "missing", "data": None},
-            {"row_key": "row2", "data": {"cf1:col1": "value2"}},
+            {"row_key": "row2", "data": {"cf1:col1": "dmFsdWUy"}},
         ]
         mock_hook.batch_get_rows.assert_called_once_with(
             "test_table", ["row2", "missing", "row2"], ["cf1:col1"]
         )
 
     @patch("airflow.providers.apache.hbase.operators.hbase.HBaseThriftHook", autospec=True)
-    def test_execute_with_custom_encoding(self, mock_hook_class):
-        """Test execute method with custom encoding."""
+    def test_execute_with_value_processor(self, mock_hook_class):
+        """Test execute method with custom value processing."""
         mock_hook = mock_hook_class.return_value
         mock_hook.batch_get_rows.return_value = [
-            ("row1", {b"cf1:col1": "résumé".encode("latin-1")}),
-            ("row2", {b"cf1:col1": "façade".encode("latin-1")}),
+            ("row1", {"cf1:col1": "résumé".encode("latin-1")}),
+            ("row2", {"cf1:col1": "façade".encode("latin-1")}),
         ]
 
         operator = HBaseBatchGetOperator(
-            task_id="test_batch_get", table_name="test_table", row_keys=["row1", "row2"], encoding="latin-1"
+            task_id="test_batch_get",
+            table_name="test_table",
+            row_keys=["row1", "row2"],
+            value_processor=lambda column, value: value.decode("latin-1"),
         )
 
         result = operator.execute()

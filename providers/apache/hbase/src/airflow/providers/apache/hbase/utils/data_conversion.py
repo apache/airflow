@@ -19,72 +19,68 @@
 
 from __future__ import annotations
 
+import base64
 import re
+from collections.abc import Callable
 from typing import Any
 
+CellValueProcessor = Callable[[str, bytes], Any]
 
-def convert_bytes_to_str(value: bytes | str, encoding: str = "utf-8") -> str:
-    """
-    Convert bytes to string using specified encoding.
 
-    Args:
-        value: Value to convert
-        encoding: Encoding to use (default: utf-8)
-
-    Returns:
-        String value
-    """
-    return value.decode(encoding) if isinstance(value, bytes) else value
+def encode_cell_value(column: str, value: bytes) -> str:
+    """Encode a cell value as a base64 string"""
+    return base64.b64encode(value).decode("ascii")
 
 
 def convert_scan_results_to_serializable(
-    results: list[tuple[str, dict[str, Any]]], encoding: str = "utf-8"
+    results: list[tuple[str, dict[str, Any]]],
+    value_processor: CellValueProcessor | None = None,
 ) -> list[dict[str, Any]]:
     """
     Convert scan results to JSON-serializable format.
 
     Args:
         results: List of (row_key, data) tuples from scan
-        encoding: Encoding to use for bytes conversion
+        value_processor: Function converting a column name and value to an XCom-serializable value
 
     Returns:
-        List of dictionaries with string keys and values
+        List of dictionaries with row keys and converted values
     """
+    if value_processor is None:
+        value_processor = encode_cell_value
     serializable_results = []
     for row_key, data in results:
-        row_dict = {"row_key": convert_bytes_to_str(row_key, encoding)}
+        row_dict = {"row_key": row_key}
         for col, val in data.items():
-            col_str = convert_bytes_to_str(col, encoding)
-            val_str = convert_bytes_to_str(val, encoding)
-            row_dict[col_str] = val_str
+            row_dict[col] = value_processor(col, val)
         serializable_results.append(row_dict)
     return serializable_results
 
 
 def convert_batch_results_to_serializable(
-    results: list[tuple[str, dict[str, Any] | None]], encoding: str = "utf-8"
+    results: list[tuple[str, dict[str, Any] | None]],
+    value_processor: CellValueProcessor | None = None,
 ) -> list[dict[str, Any]]:
     """
     Convert batch get results to JSON-serializable format.
 
     Args:
         results: List of (row key, column data or None) tuples from batch get
-        encoding: Encoding to use for bytes conversion
+        value_processor: Function converting a column name and value to an XCom-serializable value
 
     Returns:
         List of dictionaries with row_key and data fields
     """
+    if value_processor is None:
+        value_processor = encode_cell_value
     serializable_results = []
     for row_key, data in results:
         converted_data = None
         if data is not None:
-            converted_data = {
-                convert_bytes_to_str(col, encoding): convert_bytes_to_str(val, encoding)
-                for col, val in data.items()
-            }
-        serializable_results.append(
-            {"row_key": convert_bytes_to_str(row_key, encoding), "data": converted_data}
-        )
+            converted_data = {}
+            for col, val in data.items():
+                converted_data[col] = value_processor(col, val)
+        serializable_results.append({"row_key": row_key, "data": converted_data})
     return serializable_results
 
 

@@ -40,6 +40,9 @@ Uses the Apache Thrift2 binary protocol to communicate with a running
 * **Connectivity check**: ``test_connection``, used by the Airflow *Test connection* UI and
   ``airflow connections test`` CLI command
 
+The Thrift client decodes row keys, column families and qualifiers as UTF-8.
+Reading rows with non-UTF-8 keys or column names raises ``UnicodeDecodeError``.
+
 ``create_table`` accepts a configuration dictionary for each column family.
 Supported keys are ``max_versions`` (positive integer), ``min_versions``
 (non-negative integer), ``time_to_live`` (positive integer in seconds) and

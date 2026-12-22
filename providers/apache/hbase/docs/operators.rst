@@ -138,6 +138,20 @@ Delete an HBase table.
 
 Scan rows from an HBase table.
 
+By default, cell values are base64 strings. To process values according to the
+format of each column, provide a ``value_processor``:
+
+.. code-block:: python
+
+    def process_value(column, value):
+        if column == "cf2:age":
+            return int.from_bytes(value, "big")
+        return value.decode("utf-8")
+
+The function receives the column name and the raw cell bytes. Its result must
+be serializable by XCom. Exceptions from the function fail the task.
+The Thrift client decodes row keys and column names as UTF-8 before processing values.
+
 .. code-block:: python
 
     from airflow.providers.apache.hbase.operators.hbase import HBaseScanOperator
@@ -149,6 +163,7 @@ Scan rows from an HBase table.
         row_stop="prefix_~",
         columns=["cf1:col1"],
         limit=100,
+        value_processor=process_value,
     )
 
 .. list-table::
@@ -166,8 +181,8 @@ Scan rows from an HBase table.
      - List of columns to retrieve (optional).
    * - ``limit``
      - Maximum rows to return (required positive integer).
-   * - ``encoding``
-     - Byte decoding encoding (default: ``utf-8``).
+   * - ``value_processor``
+     - Callable taking a column name and value in bytes; defaults to base64 encoding.
 
 Batch operators
 ---------------
@@ -223,9 +238,10 @@ Get multiple rows in batch.
 
 The result contains one entry per requested key, in request order, including
 repeated keys. Each entry has ``row_key`` and ``data`` fields. ``data`` maps
-column names to decoded values, or is ``None`` if no columns are visible
+column names to base64-encoded values, or is ``None`` if no columns are visible.
+As with ``HBaseScanOperator``, ``value_processor`` can customize value conversion.
 
-For example:
+For example, with the ``process_value`` function shown above:
 
 .. code-block:: python
 
@@ -242,8 +258,9 @@ For example:
     HBaseBatchGetOperator(
         task_id="batch_get",
         table_name="my_table",
-        row_keys=["row_1", "row_2", "row_3"],
+        row_keys=["row_1", "missing", "row_1"],
         columns=["cf1:name", "cf2:age"],
+        value_processor=process_value,
     )
 
 .. list-table::
@@ -257,8 +274,8 @@ For example:
      - List of row keys (templated).
    * - ``columns``
      - List of columns to retrieve (optional, templated).
-   * - ``encoding``
-     - Byte decoding encoding (default: ``utf-8``).
+   * - ``value_processor``
+     - Callable taking a column name and value in bytes; defaults to base64 encoding.
 
 Backup/restore operators (CLI-based)
 -------------------------------------
