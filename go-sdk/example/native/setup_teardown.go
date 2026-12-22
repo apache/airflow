@@ -45,7 +45,11 @@ func newSetupTeardownDag() *airflow.DagRef {
 	// group's teardown runs beside report.
 	job := dag.TaskGroup("job")
 	jobCreated := job.Setup(createCluster)
-	jobQueried := job.Task(runQuery, airflow.Inputs(jobCreated), airflow.TaskSpec{TaskID: "jobQuery"})
+	jobQueried := job.Task(
+		runQuery,
+		airflow.Inputs(jobCreated),
+		airflow.TaskSpec{TaskID: "jobQuery"},
+	)
 	job.Teardown(deleteCluster, airflow.Inputs(jobCreated)).After(jobQueried)
 	job.Before(dag.Task(report))
 

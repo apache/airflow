@@ -544,7 +544,8 @@ func (d *DagRef) checkGroupExitsLocked() error {
 				"teardown that follows only setups, and no task is found upstream of the group or in a "+
 				"group that holds it. Add a task after the setups that is not a teardown, or an upstream "+
 				"to the group",
-			group.groupID, edge.downstream.describe(),
+			group.groupID,
+			edge.downstream.describe(),
 		)
 	}
 	return nil

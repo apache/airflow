@@ -223,7 +223,12 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 		require.False(t, task.IsSetup && task.IsTeardown,
 			"%s: is_setup and is_teardown cannot both be set", label)
 		if task.IsSetup || task.IsTeardown {
-			require.Nil(t, task.Branch, "%s: a setup or a teardown cannot be combined with branch", label)
+			require.Nil(
+				t,
+				task.Branch,
+				"%s: a setup or a teardown cannot be combined with branch",
+				label,
+			)
 		}
 		add := func(fn any, opts ...airflow.TaskOption) *airflow.TaskRef {
 			switch {
