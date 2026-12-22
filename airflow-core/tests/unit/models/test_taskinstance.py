@@ -54,22 +54,27 @@ from airflow.exceptions import (
     AirflowSkipException,
     NotMapped,
 )
+from airflow.jobs.job import Job
+from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.listeners.listener import get_listener_manager
 from airflow.models.asset import (
     AssetActive,
     AssetAliasModel,
+    AssetDagRunQueue,
     AssetEvent,
     AssetModel,
     AssetPartitionDagRun,
     PartitionedAssetKeyLog,
 )
 from airflow.models.callback import Callback
+from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun
 from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.log import Log
 from airflow.models.pool import Pool
 from airflow.models.renderedtifields import RenderedTaskInstanceFields
 from airflow.models.serialized_dag import SerializedDagModel
@@ -215,6 +220,7 @@ def clean_db():
     db.clear_db_pakl()
     db.clear_db_apdr()
     db.clear_db_assets()
+    db.clear_db_logs()
 
 
 @pytest.mark.parametrize("bulk", [False, True])
@@ -5492,6 +5498,24 @@ def test_register_asset_changes_in_db_alias_asset_created_concurrently(dag_maker
     assert [a.name for a in event.source_aliases] == ["race_alias"]
 
 
+def _reference_assets_from_dag(dag_maker, session, *, reference: str, assets: Sequence[Asset]) -> None:
+    """Create a Dag that references every asset in ``assets`` in the given way."""
+    schedule: list = []
+    if reference == "schedule":
+        schedule = list(assets)
+    elif reference == "name_ref":
+        schedule = [Asset.ref(name=asset.name) for asset in assets]
+    elif reference == "uri_ref":
+        schedule = [Asset.ref(uri=asset.uri) for asset in assets]
+    with dag_maker(dag_id="references_assets", schedule=schedule or None, session=session):
+        EmptyOperator(
+            task_id="hi",
+            inlets=assets if reference == "inlets" else [],
+            outlets=assets if reference == "outlets" else [],
+        )
+
+
+@pytest.mark.parametrize("reference", ["schedule", "inlets", "outlets", "name_ref", "uri_ref"])
 @pytest.mark.parametrize(
     ("extra_active", "inactive", "candidate", "expected_reason"),
     [
@@ -5527,9 +5551,9 @@ def test_register_asset_changes_in_db_alias_asset_created_concurrently(dag_maker
     ],
 )
 def test_register_asset_changes_in_db_alias_skips_asset_conflicting_with_active(
-    dag_maker, session, caplog, extra_active, inactive, candidate, expected_reason
+    dag_maker, session, caplog, reference, extra_active, inactive, candidate, expected_reason
 ):
-    """An alias-emitted asset whose name or URI belongs to another active asset is skipped."""
+    """An alias-emitted asset is skipped if its name or URI belongs to an active asset a Dag references."""
     alias = AssetAlias("conflict_alias")
     with dag_maker(dag_id="alias_conflict", schedule=None, session=session):
         EmptyOperator(task_id="hi", outlets=[alias])
@@ -5546,6 +5570,16 @@ def test_register_asset_changes_in_db_alias_skips_asset_conflicting_with_active(
     for name, uri in inactive:
         session.add(AssetModel(name=name, uri=uri, group="asset"))
     session.commit()
+    _reference_assets_from_dag(
+        dag_maker,
+        session,
+        reference=reference,
+        assets=[
+            Asset(name=name, uri=uri)
+            for name, uri in [("taken_name", "s3://bucket/taken_uri"), *extra_active]
+        ],
+    )
+    session.commit()
     expected_asset_count = 1 + len(extra_active) + len(inactive)
 
     cand_name, cand_uri = candidate
@@ -5558,6 +5592,12 @@ def test_register_asset_changes_in_db_alias_skips_asset_conflicting_with_active(
                 "dest_asset_key": {"name": cand_name, "uri": cand_uri},
                 "dest_asset_extra": {},
                 "extra": {},
+            },
+            {
+                "source_alias_name": "conflict_alias",
+                "dest_asset_key": {"name": cand_name, "uri": cand_uri},
+                "dest_asset_extra": {},
+                "extra": {"same_asset": "other_extra"},
             },
             {
                 "source_alias_name": "conflict_alias",
@@ -5599,6 +5639,86 @@ def test_register_asset_changes_in_db_alias_skips_asset_conflicting_with_active(
         f'Skipping event for asset "Asset(name={cand_name}, uri={cand_uri})" '
         f"from asset aliases conflict_alias: {expected_reason}"
     )
+
+    [audit_log] = session.scalars(select(Log).where(Log.event == "alias asset event skipped"))
+    assert audit_log.extra == errors[0]["event"]
+    assert audit_log.task_instance_id == ti.id
+    assert (
+        audit_log.dag_id,
+        audit_log.task_id,
+        audit_log.run_id,
+        audit_log.map_index,
+        audit_log.try_number,
+    ) == ("alias_conflict", "hi", ti.run_id, ti.map_index, ti.try_number)
+
+
+@pytest.mark.parametrize(
+    "assets_per_run",
+    [
+        pytest.param(
+            [[("daily_report", f"s3://bucket/{day}.csv")] for day in range(3)],
+            id="same-name-new-uri",
+        ),
+        pytest.param(
+            [[(f"daily_report_{day}", "s3://bucket/report.csv")] for day in range(3)],
+            id="same-uri-new-name",
+        ),
+        pytest.param(
+            [[("daily_report", f"s3://bucket/{day}-{part}.csv") for part in ("a", "b")] for day in range(3)],
+            id="conflict-within-one-run",
+        ),
+    ],
+)
+def test_register_asset_changes_in_db_alias_only_assets_do_not_conflict(dag_maker, session, assets_per_run):
+    """Assets known only through an alias keep emitting events and triggering Dags scheduled on it."""
+    with dag_maker(dag_id="alias_producer", schedule=None, session=session, serialized=True):
+        EmptyOperator(task_id="hi", outlets=[AssetAlias("daily_alias")])
+    tis = [
+        dag_maker.create_dagrun(run_id=f"run_{i}", logical_date=None, session=session).get_task_instances(
+            session=session
+        )[0]
+        for i in range(len(assets_per_run))
+    ]
+    with dag_maker(
+        dag_id="alias_consumer", schedule=AssetAlias("daily_alias"), session=session, serialized=True
+    ):
+        EmptyOperator(task_id="hi")
+    session.commit()
+    scheduler = SchedulerJobRunner(job=Job())
+
+    for ti, assets in zip(tis, assets_per_run):
+        TaskInstance.register_asset_changes_in_db(
+            ti=ti,
+            task_outlets=[AssetProfile(name="daily_alias", type="AssetAlias")],
+            outlet_events=[
+                {
+                    "source_alias_name": "daily_alias",
+                    "dest_asset_key": {"name": name, "uri": uri},
+                    "dest_asset_extra": {},
+                    "extra": {},
+                }
+                for name, uri in assets
+            ],
+            session=session,
+        )
+        session.commit()
+
+        emitted = session.execute(
+            select(AssetModel.name, AssetModel.uri)
+            .join(AssetEvent, AssetEvent.asset_id == AssetModel.id)
+            .where(AssetEvent.source_run_id == ti.run_id)
+        ).all()
+        assert sorted(emitted) == sorted(assets)
+        ready_dags, _ = DagModel.dags_needing_dagruns(session)
+        assert [dag.dag_id for dag in ready_dags] == ["alias_consumer"]
+
+        session.execute(delete(AssetDagRunQueue))
+        # The scheduler activates the assets linked to the alias, which makes them hold their name and URI.
+        scheduler._update_asset_orphanage(session=session)
+        session.commit()
+        assert session.scalar(select(func.count()).select_from(AssetActive)) == 1
+
+    assert session.scalars(select(Log).where(Log.event == "alias asset event skipped")).all() == []
 
 
 def test_when_dag_run_has_partition_then_asset_does(dag_maker, session):

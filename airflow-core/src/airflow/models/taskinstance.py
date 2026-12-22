@@ -52,6 +52,7 @@ from sqlalchemy import (
     cast,
     delete,
     event as sqlalchemy_event,
+    exists,
     extract,
     false,
     func,
@@ -97,7 +98,12 @@ from airflow.configuration import conf
 from airflow.exceptions import RemovedInAirflow4Warning
 from airflow.executors.workloads import BaseWorkload
 from airflow.listeners.listener import get_listener_manager
-from airflow.models.asset import AssetActive, AssetModel
+from airflow.models.asset import (
+    AssetActive,
+    AssetModel,
+    DagScheduleAssetNameReference,
+    DagScheduleAssetUriReference,
+)
 from airflow.models.base import Base, StringID
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
@@ -206,17 +212,28 @@ def _find_active_asset_conflicts(
     keys: Collection[SerializedAssetUniqueKey], *, session: Session
 ) -> dict[SerializedAssetUniqueKey, tuple[str | None, str | None]]:
     """
-    Find assets whose name or URI belongs to a different active asset.
+    Find assets whose name or URI belongs to a different active asset that a Dag references.
 
     For each conflicting key, return the URI of the active asset holding its name and the name of the
     active asset holding its URI (``None`` where that side does not conflict).
     """
     rows = session.execute(
-        select(AssetActive.name, AssetActive.uri).where(
+        select(AssetActive.name, AssetActive.uri)
+        .join(AssetModel, and_(AssetModel.name == AssetActive.name, AssetModel.uri == AssetActive.uri))
+        .where(
             or_(
                 AssetActive.name.in_({key.name for key in keys}),
                 AssetActive.uri.in_({key.uri for key in keys}),
-            )
+            ),
+            # An asset known only through an alias stays active forever, so counting it would block
+            # every later asset that reuses its name with a new URI.
+            or_(
+                AssetModel.scheduled_dags.any(),
+                AssetModel.producing_tasks.any(),
+                AssetModel.consuming_tasks.any(),
+                exists().where(DagScheduleAssetNameReference.name == AssetModel.name),
+                exists().where(DagScheduleAssetUriReference.uri == AssetModel.uri),
+            ),
         )
     ).all()
     active_uri_by_name = {name: uri for name, uri in rows}
@@ -2890,29 +2907,14 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             conflicts = _find_active_asset_conflicts(
                 {key for key, _, _ in event_extras_from_aliases}, session=session
             )
+            skipped_alias_names: dict[SerializedAssetUniqueKey, set[str]] = defaultdict(set)
             for (
                 asset_key,
                 asset_extra_json,
                 asset_event_extras_json,
             ), event_aliase_names in event_extras_from_aliases.items():
                 if asset_key in conflicts:
-                    name_holder_uri, uri_holder_name = conflicts[asset_key]
-                    reasons = []
-                    if name_holder_uri is not None:
-                        reasons.append(
-                            f'name is used by active asset "Asset(name={asset_key.name}, uri={name_holder_uri})"'
-                        )
-                    if uri_holder_name is not None:
-                        reasons.append(
-                            f'URI is used by active asset "Asset(name={uri_holder_name}, uri={asset_key.uri})"'
-                        )
-                    ti.log.error(
-                        'Skipping event for asset "Asset(name=%s, uri=%s)" from asset aliases %s: %s',
-                        asset_key.name,
-                        asset_key.uri,
-                        ", ".join(sorted(event_aliase_names)),
-                        "; ".join(reasons),
-                    )
+                    skipped_alias_names[asset_key] |= event_aliase_names
                     continue
                 asset_event_extra = json.loads(asset_event_extras_json)
                 asset = SerializedAsset(
@@ -2952,6 +2954,24 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                     )
                     if event is None:
                         ti.log.error("Could not register asset event for %s", asset_key)
+
+            for asset_key, alias_names in skipped_alias_names.items():
+                name_holder_uri, uri_holder_name = conflicts[asset_key]
+                reasons = []
+                if name_holder_uri is not None:
+                    reasons.append(
+                        f'name is used by active asset "Asset(name={asset_key.name}, uri={name_holder_uri})"'
+                    )
+                if uri_holder_name is not None:
+                    reasons.append(
+                        f'URI is used by active asset "Asset(name={uri_holder_name}, uri={asset_key.uri})"'
+                    )
+                msg = (
+                    f'Skipping event for asset "Asset(name={asset_key.name}, uri={asset_key.uri})" '
+                    f"from asset aliases {', '.join(sorted(alias_names))}: {'; '.join(reasons)}"
+                )
+                ti.log.error(msg)
+                session.add(Log(event="alias asset event skipped", extra=msg, task_instance=ti))
 
         return callback_sink
 

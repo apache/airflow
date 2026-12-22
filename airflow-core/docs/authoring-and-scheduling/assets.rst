@@ -415,7 +415,7 @@ How to use AssetAlias
 first declare the alias as an outlet, and then use ``outlet_events`` or yield ``Metadata`` during
 execution to associate the alias with the concrete assets it produced.
 
-The following example creates an asset event against the S3 URI ``f"s3://bucket/my-task"``  with optional extra information ``extra``. If the asset does not exist, Airflow will dynamically create it and log a warning message.
+The following example creates an asset event against the S3 URI ``f"s3://bucket/my-task"``  with optional extra information ``extra``. If the asset does not exist, Airflow will dynamically create it and log a warning message, unless it :ref:`conflicts with an asset that a Dag references <asset_alias_conflicts>`.
 
 **Emit an asset event during task execution through outlet_events**
 
@@ -438,7 +438,7 @@ The following example creates an asset event against the S3 URI ``f"s3://bucket/
 
     @task(outlets=[AssetAlias("my-task-outputs")])
     def my_task_with_metadata():
-        s3_asset = Asset(uri="s3://bucket/my-task", name="example_s3")
+        s3_asset = Asset("s3://bucket/my-task")
         yield Metadata(s3_asset, extra={"k": "v"}, alias=AssetAlias("my-task-outputs"))
 
 Only one asset event is emitted for an added asset, even if it is added to the alias multiple times, or added to multiple aliases. However, if different ``extra`` values are passed, it can emit multiple asset events. In the following example, two asset events will be emitted.
@@ -462,7 +462,14 @@ Only one asset event is emitted for an added asset, even if it is added to the a
         # This line will emit an additional asset event as the extra is different.
         outlet_events[AssetAlias("my-task-outputs-3")].add(Asset("s3://bucket/my-task"), extra={"k2": "v2"})
 
-Active assets must have a unique name and a unique URI. If an asset added through an alias has the same name as an active asset with a different URI, or the same URI as an active asset with a different name, Airflow does not create the asset or record an event for it, and logs an error in the task log instead.
+.. _asset_alias_conflicts:
+
+Conflicts with assets that Dags reference
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Active assets must have a unique name and a unique URI. Airflow skips an asset added through an alias if it has the same name as another active asset but a different URI, or the same URI but a different name, and a Dag references that other asset in its schedule (including with ``Asset.ref``) or in a task's inlets or outlets. An asset that is known only through aliases does not cause a conflict, so a task can add an asset with the same name and a new URI on every run.
+
+When an asset is skipped, the task still succeeds, but Airflow does not create the asset or record an event for it, so it does not trigger Dags scheduled on the alias. The reason is recorded in the audit log of the task instance and in the API server log, not in the task log.
 
 Fetching information from previously emitted asset events through resolved asset aliases
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
