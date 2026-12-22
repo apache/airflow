@@ -17,10 +17,12 @@
 from __future__ import annotations
 
 import datetime
+from importlib.metadata import version
 from unittest import mock
 
 import pendulum
 import pytest
+from packaging.version import Version
 
 from airflow.exceptions import AirflowTimetableInvalid
 from airflow.timetables._cron import CronMixin, _localize_all_folds
@@ -61,7 +63,14 @@ def test_cron_expression_that_never_fires_is_invalid(expression):
     [
         pytest.param("0 0 29 2 *", id="leap-day"),
         pytest.param("0 0 31 * *", id="31st-of-months-that-have-one"),
-        pytest.param("0 0 31 2 1", id="day-of-month-or-day-of-week"),
+        pytest.param(
+            "0 0 31 2 1",
+            id="day-of-month-or-day-of-week",
+            marks=pytest.mark.skipif(
+                Version(version("croniter")) < Version("7.0.0"),
+                reason="croniter before 7.0.0 cannot run a schedule whose day of month never matches",
+            ),
+        ),
         pytest.param("0 0 29 2 1#5", id="leap-day-on-a-fifth-monday"),
     ],
 )
