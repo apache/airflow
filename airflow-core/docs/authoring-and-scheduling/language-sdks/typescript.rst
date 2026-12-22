@@ -284,9 +284,13 @@ A param is a ``value`` or ``required: true``, never both and never neither, and 
 Airflow reads as the param's own, or a ``self`` key, which makes the Dag fail to load. A param name cannot be
 empty, which Python allows.
 
+The trigger form lists the params in the order of the object's keys. JavaScript puts the keys that look like
+an array index, such as ``"10"``, first and in numeric order, so such params come before the others whatever
+order they are written in.
+
 A Dag with a ``schedule`` cannot have a param with no default, as in Python: ``new Dag`` throws. That covers
 ``"@once"``, ``"@continuous"`` and a cron expression. Only a Dag with no schedule can have a
-``required: true`` param, because every run of a scheduled Dag is created without a ``conf``.
+``required: true`` param, because the scheduler creates runs without a ``conf``.
 
 The SDK does not check a default against its schema when the Dag is defined, because it has no JSON Schema
 validator. Airflow validates the params when it creates a run. For a default that does not match its schema,
@@ -1012,7 +1016,8 @@ Limitations
   mapping and setup and teardown tasks have no TypeScript form. Declare such a Dag in Python, and implement
   its tasks in TypeScript with :func:`@task.stub <airflow.sdk.task.stub>`.
 * **A task cannot read its params.** A Dag declared in TypeScript can declare params, but a task has no way to
-  read the resolved values. Read what the task needs from ``conf`` instead.
+  read the resolved values. Read what the task needs from ``conf`` instead. ``conf`` holds only the values the
+  run was triggered with, so a run created without one, such as a scheduled run, has no defaults there.
 * **Cluster policies do not apply to Dags declared in TypeScript.** ``dag_policy`` and ``task_policy`` do not
   run when the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in TypeScript.** ``airflow dags test``, ``tasks test`` and

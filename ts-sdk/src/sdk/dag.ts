@@ -1568,9 +1568,10 @@ export class Dag {
         : {
             name: named !== undefined && LOOP_GATE_NAME.test(named) ? named : DEFAULT_LOOP_GATE_ID,
           };
-    // Checked now, so a mistake in them is reported at this call rather than when the Dag is read.
+    // Checked now, so a mistake in them is reported at this call rather than when the Dag is read,
+    // and the checked copy is kept, so a later change to the author's params cannot reach the gate.
     const shownId = this.#childId(groupId, "given" in gateId ? gateId.given : gateId.name);
-    this.#taskSpecOf(shownId, gateSpec as TaskOptions);
+    const checkedGateSpec = this.#taskSpecOf(shownId, gateSpec as TaskOptions);
     const inputs =
       until === undefined
         ? undefined
@@ -1579,7 +1580,7 @@ export class Dag {
       maxIterations,
       until,
       inputs,
-      gateSpec: gateSpec as TaskOptions,
+      gateSpec: checkedGateSpec as TaskOptions,
       gateId,
       declaredBefore: new Set(this.#tasks.keys()),
     });

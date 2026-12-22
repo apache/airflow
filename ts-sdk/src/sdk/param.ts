@@ -51,7 +51,8 @@ export type Param = {
 /**
  * The params of a Dag or a task, by name. A param name cannot be empty, which Python allows. A name
  * of `__proto__` has to be a computed key, `["__proto__"]: ...`, as a literal one sets the
- * prototype.
+ * prototype. The params keep the order of the object's keys, in which JavaScript puts the names that
+ * look like an array index, such as `"10"`, first.
  */
 export type Params = Readonly<Record<string, Param>>;
 

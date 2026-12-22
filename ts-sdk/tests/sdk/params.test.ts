@@ -240,6 +240,23 @@ describe("a task's params", () => {
       ["dryRun", expect.objectContaining({ default: "yes", source: "task" })],
     ]);
   });
+
+  it("do not change on a loop's gate when the author changes the object they passed", () => {
+    const params: Record<string, { value: string }> = { region: { value: "us" } };
+    const dag = new Dag("report");
+    const poll = dag.taskGroup("poll");
+    poll.task("fetch", () => {}, undefined, { params });
+    poll.loop({ maxIterations: 2, params });
+    params["region"]!.value = "eu";
+
+    const serialized = serialize(dag);
+
+    for (const taskId of ["poll.fetch", "poll.__loop_gate"]) {
+      expect(taskParams(serialized, taskId), taskId).toEqual([
+        ["region", expect.objectContaining({ default: "us", source: "task" })],
+      ]);
+    }
+  });
 });
 
 describe("params on every kind of task", () => {
