@@ -80,7 +80,12 @@ class AnthropicBatchTrigger(BaseTrigger):
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         """Poll the batch status and yield exactly one terminal event."""
-        hook = AnthropicHook(conn_id=self.conn_id)
+        # Resolved before yielding, so the client is closed by the time the event is
+        # delivered rather than whenever the suspended generator is finalized.
+        yield await self._poll_until_ended(AnthropicHook(conn_id=self.conn_id))
+
+    async def _poll_until_ended(self, hook: AnthropicHook) -> TriggerEvent:
+        """Poll until the batch ends, returning the event to emit."""
         consecutive_failures = 0
         # One client for the whole wait: rebuilding per poll would open a new HTTP
         # connection (and redo any workload-identity token exchange) every interval.
@@ -99,8 +104,7 @@ class AnthropicBatchTrigger(BaseTrigger):
                         or consecutive_failures >= MAX_CONSECUTIVE_POLL_FAILURES
                         or time.time() > self.end_time
                     ):
-                        yield TriggerEvent({"status": "error", "batch_id": self.batch_id, "message": str(e)})
-                        return
+                        return TriggerEvent({"status": "error", "batch_id": self.batch_id, "message": str(e)})
                     self.log.warning("Polling batch %s failed (%s); retrying.", self.batch_id, e)
                     await asyncio.sleep(self.poll_interval)
                     continue
@@ -109,7 +113,7 @@ class AnthropicBatchTrigger(BaseTrigger):
                 self.log.debug("Batch %s status=%s", self.batch_id, batch.processing_status)
                 if not BatchStatus.is_in_progress(batch.processing_status):
                     counts = batch.request_counts
-                    yield TriggerEvent(
+                    return TriggerEvent(
                         {
                             "status": "success",
                             "batch_id": self.batch_id,
@@ -123,9 +127,8 @@ class AnthropicBatchTrigger(BaseTrigger):
                             },
                         }
                     )
-                    return
                 if time.time() > self.end_time:
-                    yield TriggerEvent(
+                    return TriggerEvent(
                         {
                             "status": "timeout",
                             "batch_id": self.batch_id,
@@ -135,7 +138,6 @@ class AnthropicBatchTrigger(BaseTrigger):
                             ),
                         }
                     )
-                    return
                 await asyncio.sleep(self.poll_interval)
         finally:
             if client is not None:

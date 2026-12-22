@@ -113,9 +113,7 @@ class TestAnthropicBatchTrigger:
     async def test_timeout_yields_timeout_event(self, mock_get_batch, client):
         mock_get_batch.return_value = _batch("in_progress")
         # end_time already in the past -> timeout on first poll.
-        events = [e async for e in self._trigger(end_time=time.time() - 1).run()]
-        assert len(events) == 1
-        event = events[0]
+        event = await self._trigger(end_time=time.time() - 1).run().__anext__()
         assert event.payload["status"] == "timeout"
         assert event.payload["batch_id"] == self.BATCH_ID
         client.close.assert_awaited_once_with()
@@ -125,8 +123,8 @@ class TestAnthropicBatchTrigger:
     @mock.patch(HOOK_PATH)
     async def test_persistent_error_yields_error_after_retries(self, mock_get_batch, mock_sleep, client):
         mock_get_batch.side_effect = RuntimeError("kaboom")
-        events = [e async for e in self._trigger().run()]
-        assert events == [TriggerEvent({"status": "error", "batch_id": self.BATCH_ID, "message": "kaboom"})]
+        event = await self._trigger().run().__anext__()
+        assert event == TriggerEvent({"status": "error", "batch_id": self.BATCH_ID, "message": "kaboom"})
         assert mock_get_batch.call_count == 5
         client.close.assert_awaited_once_with()
 
@@ -200,16 +198,16 @@ class TestAnthropicBatchTrigger:
         self, mock_get_batch, mock_sleep, client
     ):
         mock_get_batch.side_effect = [_batch("in_progress"), _batch("in_progress"), _batch("ended")]
-        trigger = self._trigger()
+        events = self._trigger().run()
 
-        events = [e async for e in trigger.run()]
-        assert len(events) == 1
-        event = events[0]
+        event = await events.__anext__()
 
+        client.close.assert_awaited_once_with()
         assert event.payload["status"] == "success"
         AnthropicHook.get_async_conn.assert_awaited_once()
         assert [c.kwargs["client"] for c in mock_get_batch.call_args_list] == [client] * 3
-        client.close.assert_awaited_once_with()
+        with pytest.raises(StopAsyncIteration):
+            await events.__anext__()
 
     @pytest.mark.asyncio
     @mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True, side_effect=asyncio.CancelledError)
@@ -231,9 +229,7 @@ class TestAnthropicBatchTrigger:
         AnthropicHook.get_async_conn.side_effect = [RuntimeError("no creds yet"), client]
         mock_get_batch.return_value = _batch("ended", succeeded=1)
 
-        events = [e async for e in self._trigger().run()]
-        assert len(events) == 1
-        event = events[0]
+        event = await self._trigger().run().__anext__()
 
         assert event.payload["status"] == "success"
         assert AnthropicHook.get_async_conn.await_count == 2
@@ -258,9 +254,9 @@ class TestAnthropicBatchTrigger:
         client.close.side_effect = RuntimeError("close failed")
         mock_get_batch.return_value = _batch("ended", succeeded=1)
 
-        events = [e async for e in self._trigger().run()]
+        event = await self._trigger().run().__anext__()
 
-        assert [e.payload["status"] for e in events] == ["success"]
+        assert event.payload["status"] == "success"
         client.close.assert_awaited_once_with()
 
     @pytest.mark.asyncio
