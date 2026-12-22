@@ -325,6 +325,8 @@ For details on usage and parameters, see :doc:`Airflow API </stable-rest-api-ref
 Publishing an event for one consumer
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+.. versionadded:: 3.5.0
+
 To queue an asset event for one consumer, include ``consumer_dag_id`` in the body of
 ``POST /api/v2/assets/events``:
 
@@ -341,11 +343,31 @@ limits queueing to the selected Dag; it does not override access controls, asset
 restrictions, paused or draining Dags, or partition mapper rules.
 The caller needs permission to create asset events and to create runs for the selected Dag.
 
-This request creates a **new asset event**, with a new identity and timestamp. The event
-remains in global asset history, and the usual asset listeners and metrics still run.
+A request with ``consumer_dag_id`` is rejected when it could not queue anything for that Dag:
+
+* ``400``: the Dag is not an eligible consumer of the asset (it does not depend on the asset,
+  or team restrictions exclude it), or it is paused or draining. A Dag scheduled only on an
+  asset alias is not eligible, because events created through the API are not attached to any
+  alias. Also returned when a partitioned Dag gets no partition key, a non-partitioned Dag
+  gets one, or the Dag's partition mapper cannot process the key, exceeds its fan-out limit,
+  or produces no partitions.
+* ``403``: the caller may not create events for the asset or runs for the Dag.
+* ``404``: the asset or the Dag does not exist.
+* ``422``: the request body is invalid, the asset is inactive, or the Dag is stale. Wait until
+  a stale Dag has been parsed again, then resend the request.
+
+None of these responses creates an asset event. A ``200`` response means that the input was
+queued for the selected Dag, not that a Dag run has been created. Sending the same request
+again creates another asset event.
+
+Each accepted request creates a **new asset event**, with a new identity and timestamp. The
+event remains in global asset history, and the usual asset listeners and metrics still run.
 The option does not attach an old event to a consumer or backfill historical inputs.
 As an API-produced event, it does not preserve the original task/run provenance or carry
-the producer's ``partition_date``; the consumer's mapper can still derive partition dates.
+the producer's ``partition_date``. A temporal partition mapper still derives the partition
+date from the key. An identity mapper keeps a partition date only if the pending partition
+already has one, so a partition whose inputs are all resent through the API has no
+``partition_date``.
 
 For example, suppose a ``PartitionedAssetTimetable`` consumer changes from ``A`` to
 ``A & B``, using identity mappers. B has already published partition ``k`` before the
@@ -354,20 +376,48 @@ A publishes ``k``, leaving the consumer waiting for B. Publish B/``k`` with
 ``consumer_dag_id`` set to that consumer to supply the missing input without queueing
 another event for other B consumers. The old B event is not consumed retroactively.
 
-If pending progress was created under the **old** dependency or mapper definition,
-clear its queued inputs before republishing. For identity mappings, the Dag-scoped
-request is:
+Recovering progress from an old definition
+""""""""""""""""""""""""""""""""""""""""""
 
-.. code-block:: text
+If pending progress was created under an **old** set of assets or partition mappers, recover
+in the order below. If only the way the assets are combined changes (for example, ``A & B``
+to ``A | B``), the pending progress is kept and evaluated against the new condition, so this
+procedure does not apply.
 
-    DELETE /api/v2/dags/target/assets/queuedEvents?partition_key=k
+#. Wait until the new definition is serialized, and confirm that the Dag is active, that is,
+   not paused, draining, or stale.
+#. Clear the old queued inputs. For identity mappings, the Dag-scoped request is:
 
-The filter matches the **source event's partition key**, which may differ from the
+   .. code-block:: text
+
+       DELETE /api/v2/dags/target/assets/queuedEvents?partition_key=k
+
+   The request needs delete permission on assets and edit (``PUT``) permission on the Dag.
+   A ``404`` response means that no pending input matched, possibly because the scheduler
+   already cleared it. After confirming the Dag ID and source key, continue.
+#. Resend every input that the new definition requires.
+
+Clear before you resend. When the timetable batches asset events, a resent event joins the
+pending partition for the same key even if that partition belongs to the old definition, and
+is then discarded together with it.
+
+The ``partition_key`` filter matches the **source event's partition key**, which may differ from the
 consumer's partition key. With other mappings, clear all contributing source keys for
-the affected pending progress; a source key can feed several target partitions. Then
-publish scoped events for every required input under the new definition. Clearing only
-some inputs retains the remaining pending progress. Neither this recovery procedure nor
-changing the Dag definition automatically restores historical events.
+the affected pending progress; a source key can feed several target partitions. Clearing only
+some inputs retains the remaining pending progress. The public REST API does not list the
+source keys of pending partitions, so if you do not know them, wait until the scheduler logs
+``Cleared provisional partition Dag run(s) because the rollup definition (mapper / window)
+has changed since they were queued`` for the Dag, then resend the inputs. Clearing can take
+several scheduler loops, because each loop evaluates a limited number of pending partitions,
+and nothing is logged if there was no old pending progress. The public REST API cannot confirm
+that none is left. If the message does not appear, resend the inputs. If it appears afterwards,
+check the Dag's runs for the partition key before resending again. A timetable that batches
+asset events may have discarded the resent inputs with the old progress, but resending inputs
+that already produced a Dag run can create another run for the same partition. See
+:ref:`monitor-pending-asset-partitions` to find the Dags with pending partitions.
+
+Neither this recovery procedure nor changing the Dag definition automatically restores
+historical events.
 
 Pull-based scheduling (Asset Watchers)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
