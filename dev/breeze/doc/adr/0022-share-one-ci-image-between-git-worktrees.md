@@ -40,26 +40,27 @@ Builds on [19. Isolate Docker resources per git worktree](0019-isolate-docker-re
 
 ## Context
 
-Contributors who work with several coding agents keep many git worktrees open, each created from a
-different commit of `main`. `uv.lock` changed on 23 of the last 30 days, so these worktrees often pin
-different package versions.
+The CI image takes a lot of disk space when a contributor works with many git worktrees, for example with
+several coding agents in parallel:
 
-Breeze has one local CI image per target branch and Python version, and all worktrees use it. A
-contributor can only choose between two bad options:
-
-* **Keep one image.** A change of `uv.lock` alone does not rebuild the image, so a worktree can run with
-  the package versions of another one. When something else does trigger a rebuild, the new image
-  replaces the one that the other worktrees were using.
-* **Keep an image for each set of versions.** On the machine measured for this decision, 32 worktrees had
-  11 different `uv.lock` files. The images they need would take about 98 GB (calculated), although most of
-  them differ in only a few packages.
+* **Every version of the image is almost a full copy.** The image is about 12.5 GB. All third-party
+  packages are installed in one layer, so another version adds about 7.5 GB, even if only one package
+  changed.
+* **New versions keep coming.** `uv.lock` on `main` changed 33 times in the last 30 days. The 32 worktrees
+  on the machine measured for this decision would need 12 different images, about 98 GB in total
+  (calculated).
+* **Breeze does not remove old images on its own.** Since
+  [#78380](https://github.com/apache/airflow/pull/78380) it lists the unused ones, but contributors have to
+  remove them by hand.
+* **Keeping only the latest image has its own cost.** Worktrees on other commits have to rebuild it, or they
+  run with package versions that do not match their own `uv.lock`.
 
 The CI image used to install the dependencies from the tip of the branch first, so that later builds
 could reuse that layer. [#45266](https://github.com/apache/airflow/pull/45266) removed it, because `uv`
 made rebuilds fast enough. This decision brings a shared base back to save disk space.
 
-The goal is that every worktree runs with the versions from its own `uv.lock` and can be reopened at any
-time without a rebuild or another sync, while the same content is stored only once.
+The goal is to store the same content only once, however many worktrees there are. Every worktree still has to
+run with the versions from its own `uv.lock`, and reopening it must not need a rebuild or another sync.
 
 ## Decision
 
