@@ -30,7 +30,7 @@ pytestmark = pytest.mark.anyio
     ("scope", "location"),
     [("regions", "europe-west2"), ("zones", "europe-west2-b")],
 )
-@mock.patch.object(compute, "run_command_async", new_callable=mock.AsyncMock)
+@mock.patch.object(compute, "run_command_async", autospec=True)
 async def test_instance_group_manager_uses_correct_scope(mock_run_command, scope, location):
     resource = {
         "name": (
@@ -79,7 +79,7 @@ async def test_instance_group_manager_uses_correct_scope(mock_run_command, scope
         ),
     ],
 )
-@mock.patch.object(compute, "run_command_async", new_callable=mock.AsyncMock)
+@mock.patch.object(compute, "run_command_async", autospec=True)
 async def test_deletes_instances_templates_and_snapshots(
     mock_run_command, asset_type, path, location, expected_command
 ):
@@ -94,7 +94,7 @@ async def test_deletes_instances_templates_and_snapshots(
     ("scope", "location"),
     [("regions", "us-central1"), ("zones", "us-central1-a")],
 )
-@mock.patch.object(compute, "run_command_async", new_callable=mock.AsyncMock)
+@mock.patch.object(compute, "run_command_async", autospec=True)
 async def test_disk_deletion_does_not_use_stale_instance_references(mock_run_command, scope, location):
     resource = {
         "name": f"//compute.googleapis.com/projects/test/{scope}/{location}/disks/disk-one",
@@ -118,10 +118,11 @@ async def test_disk_deletion_does_not_use_stale_instance_references(mock_run_com
 @pytest.mark.parametrize("stdout", [b"", None])
 @pytest.mark.parametrize("stderr", ["NOT_FOUND: resource is gone", "resource was not found"])
 async def test_checked_command_accepts_resource_that_is_already_gone(stdout, stderr):
-    process = mock.MagicMock(returncode=1)
-    process.communicate = mock.AsyncMock(return_value=(stdout, stderr.encode()))
+    process = mock.create_autospec(helpers.asyncio.subprocess.Process, instance=True)
+    process.returncode = 1
+    process.communicate.return_value = (stdout, stderr.encode())
 
-    with mock.patch.object(helpers.asyncio, "create_subprocess_shell", return_value=process):
+    with mock.patch.object(helpers.asyncio, "create_subprocess_shell", autospec=True, return_value=process):
         result = await helpers.run_command_async("delete command", check=True, ignore_not_found=True)
 
     assert result is False
@@ -129,27 +130,29 @@ async def test_checked_command_accepts_resource_that_is_already_gone(stdout, std
 
 @pytest.mark.parametrize(("returncode", "check"), [(0, True), (1, False)])
 async def test_command_without_output_streams(returncode, check):
-    process = mock.MagicMock(returncode=returncode)
-    process.communicate = mock.AsyncMock(return_value=(None, None))
+    process = mock.create_autospec(helpers.asyncio.subprocess.Process, instance=True)
+    process.returncode = returncode
+    process.communicate.return_value = (None, None)
 
-    with mock.patch.object(helpers.asyncio, "create_subprocess_shell", return_value=process):
+    with mock.patch.object(helpers.asyncio, "create_subprocess_shell", autospec=True, return_value=process):
         result = await helpers.run_command_async("delete command", check=check, ignore_not_found=True)
 
     assert result is None
 
 
 async def test_checked_command_raises_for_real_delete_failure():
-    process = mock.MagicMock(returncode=1)
-    process.communicate = mock.AsyncMock(return_value=(b"", b"PERMISSION_DENIED"))
+    process = mock.create_autospec(helpers.asyncio.subprocess.Process, instance=True)
+    process.returncode = 1
+    process.communicate.return_value = (b"", b"PERMISSION_DENIED")
 
     with (
-        mock.patch.object(helpers.asyncio, "create_subprocess_shell", return_value=process),
+        mock.patch.object(helpers.asyncio, "create_subprocess_shell", autospec=True, return_value=process),
         pytest.raises(subprocess.CalledProcessError),
     ):
         await helpers.run_command_async("delete command", check=True, ignore_not_found=True)
 
 
-@mock.patch.object(compute, "run_command_async", new_callable=mock.AsyncMock)
+@mock.patch.object(compute, "run_command_async", autospec=True)
 async def test_compute_handler_does_not_report_missing_resource_as_deleted(mock_run_command, capsys):
     mock_run_command.return_value = False
     resource = {
@@ -163,7 +166,7 @@ async def test_compute_handler_does_not_report_missing_resource_as_deleted(mock_
     assert "Resource deleted!" not in capsys.readouterr().out
 
 
-@mock.patch.object(compute, "run_command_async", new_callable=mock.AsyncMock)
+@mock.patch.object(compute, "run_command_async", autospec=True)
 async def test_compute_handler_logs_failure_and_continues_with_remaining_resources(mock_run_command, capsys):
     mock_run_command.side_effect = [subprocess.CalledProcessError(1, "delete command"), None]
     failing_instance = {
