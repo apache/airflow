@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
 import os
 import signal
 import threading
@@ -30,10 +31,13 @@ from unittest import mock
 import msgspec
 import pytest
 import structlog
+from cadwyn_core import generate_versioned_models
+from pydantic import BaseModel, TypeAdapter
 
 from airflow.sdk import timezone
 from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
 from airflow.sdk.execution_time.comms import (
+    ArgBindingsResult,
     BundleInfo,
     CommsDecoder,
     DeadlockImminentError,
@@ -46,6 +50,7 @@ from airflow.sdk.execution_time.comms import (
     _RequestFrame,
     _ResponseFrame,
 )
+from airflow.sdk.execution_time.schema.versions import bundle as supervisor_schema_bundle
 
 
 def _is_taken(lock) -> bool:
@@ -878,3 +883,45 @@ class TestCommsDecoder:
         assert isinstance(result, VariableResult)
         assert result.key == "k"
         assert result.value == "v"
+
+
+class _ResultHolder(BaseModel):
+    result: ArgBindingsResult
+
+
+class TestArgBindingsResult:
+    @staticmethod
+    def _build_result() -> ArgBindingsResult:
+        return ArgBindingsResult.model_validate(
+            {
+                "bindings": [
+                    {"name": "a", "kind": "literal", "value": {"a": 1}, "kwarg": "a"},
+                    {"name": "b", "kind": "literal", "value": {"a": 1}, "kwarg": "b", "fallback": None},
+                ]
+            }
+        )
+
+    @pytest.mark.parametrize(
+        "dump",
+        [
+            pytest.param(lambda result: result.model_dump(), id="model-dump"),
+            pytest.param(lambda result: json.loads(result.model_dump_json()), id="model-dump-json"),
+            pytest.param(
+                lambda result: TypeAdapter(ArgBindingsResult).dump_python(result), id="type-adapter"
+            ),
+            pytest.param(lambda result: _ResultHolder(result=result).model_dump()["result"], id="nested"),
+            pytest.param(
+                lambda result: (
+                    generate_versioned_models(supervisor_schema_bundle)["2027-02-28"][ArgBindingsResult]
+                    .model_validate(result.model_dump())
+                    .model_dump()
+                ),
+                id="cadwyn-rebuilt",
+            ),
+        ],
+    )
+    def test_a_binding_keeps_whether_it_has_a_fallback(self, dump):
+        without, with_null = dump(self._build_result())["bindings"]
+
+        assert "fallback" not in without
+        assert with_null["fallback"] is None

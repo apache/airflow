@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import os
 from datetime import timedelta
-from unittest.mock import ANY, MagicMock, call, patch
+from unittest.mock import ANY, MagicMock, call, create_autospec, patch
 
 import pytest
 
 from airflow.models import DAG, Connection
+from airflow.models.taskinstance import TaskInstance
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred, timezone
 from airflow.providers.dbt.cloud.hooks.dbt import (
     DbtCloudHook,
@@ -127,7 +128,7 @@ def setup_connections(create_connection_without_db):
 class TestDbtCloudRunJobOperator:
     def setup_method(self):
         self.dag = DAG("test_dbt_cloud_job_run_op", schedule=None, start_date=DEFAULT_DATE)
-        self.mock_ti = MagicMock()
+        self.mock_ti = MagicMock(spec=TaskInstance)
         self.mock_context = {"ti": self.mock_ti}
         self.config = {
             "job_id": JOB_ID,
@@ -141,10 +142,11 @@ class TestDbtCloudRunJobOperator:
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_status",
         return_value=DbtCloudJobRunStatus.SUCCESS.value,
+        autospec=True,
     )
-    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobOperator.defer")
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_connection")
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.trigger_job_run")
+    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobOperator.defer", autospec=True)
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.trigger_job_run", autospec=True)
     def test_execute_succeeded_before_getting_deferred(
         self, mock_trigger_job_run, mock_dbt_hook, mock_defer, mock_job_run_status
     ):
@@ -157,19 +159,21 @@ class TestDbtCloudRunJobOperator:
             dag=self.dag,
             deferrable=True,
         )
-        dbt_op.execute({"ti": MagicMock()})
+        dbt_op.execute({"ti": MagicMock(spec=TaskInstance)})
         assert not mock_defer.called
 
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_status",
         return_value=DbtCloudJobRunStatus.ERROR.value,
+        autospec=True,
     )
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.log_job_run_failure_details")
-    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobOperator.defer")
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_connection")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.log_job_run_failure_details", autospec=True)
+    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobOperator.defer", autospec=True)
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.trigger_job_run",
         return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE),
+        autospec=True,
     )
     def test_execute_failed_before_getting_deferred(
         self, mock_trigger_job_run, mock_dbt_hook, mock_defer, mock_log_failure_details, mock_job_run_status
@@ -184,19 +188,21 @@ class TestDbtCloudRunJobOperator:
             deferrable=True,
         )
         with pytest.raises(DbtCloudJobRunException):
-            dbt_op.execute({"ti": MagicMock()})
+            dbt_op.execute({"ti": MagicMock(spec=TaskInstance)})
         assert not mock_defer.called
 
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_status",
         return_value=DbtCloudJobRunStatus.QUEUED.value,
+        autospec=True,
     )
-    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobOperator.defer")
-    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobTrigger")
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_connection")
+    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobOperator.defer", autospec=True)
+    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobTrigger", autospec=True)
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.trigger_job_run",
         return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE),
+        autospec=True,
     )
     def test_execute_deferrable_does_not_pass_execution_timeout_to_defer(
         self,
@@ -217,12 +223,13 @@ class TestDbtCloudRunJobOperator:
             execution_timeout=timedelta(seconds=3),
         )
 
-        dbt_op.execute({"ti": MagicMock()})
+        dbt_op.execute({"ti": MagicMock(spec=TaskInstance)})
 
         # Explicitly pass timeout=None to defer() so Airflow's framework-level
         # deferred timeout handling does not raise TaskDeferredTimeout before
         # execute_complete() can perform dbt job cancellation.
         mock_defer.assert_called_once_with(
+            ANY,
             method_name="execute_complete",
             trigger=mock_dbt_trigger.return_value,
             timeout=None,
@@ -243,13 +250,15 @@ class TestDbtCloudRunJobOperator:
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_status",
         return_value=DbtCloudJobRunStatus.QUEUED.value,
+        autospec=True,
     )
-    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobOperator.defer")
-    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobTrigger")
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_connection")
+    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobOperator.defer", autospec=True)
+    @patch("airflow.providers.dbt.cloud.operators.dbt.DbtCloudRunJobTrigger", autospec=True)
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.trigger_job_run",
         return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE),
+        autospec=True,
     )
     def test_execute_deferrable_hands_hook_params_to_the_trigger(
         self,
@@ -271,7 +280,7 @@ class TestDbtCloudRunJobOperator:
             hook_params=hook_params,
         )
 
-        dbt_op.execute({"ti": MagicMock()})
+        dbt_op.execute({"ti": MagicMock(spec=TaskInstance)})
 
         assert mock_dbt_trigger.call_args.kwargs["hook_params"] == hook_params
 
@@ -285,11 +294,13 @@ class TestDbtCloudRunJobOperator:
     )
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_status",
+        autospec=True,
     )
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_connection")
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.trigger_job_run",
         return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE),
+        autospec=True,
     )
     def test_dbt_run_job_op_async(self, mock_trigger_job_run, mock_dbt_hook, mock_job_run_status, status):
         """
@@ -307,7 +318,7 @@ class TestDbtCloudRunJobOperator:
             deferrable=True,
         )
         with pytest.raises(TaskDeferred) as exc:
-            dbt_op.execute({"ti": MagicMock()})
+            dbt_op.execute({"ti": MagicMock(spec=TaskInstance)})
         assert isinstance(exc.value.trigger, DbtCloudRunJobTrigger), "Trigger is not a DbtCloudRunJobTrigger"
 
     def test_execute_complete_timeout_without_run_id(self):
@@ -328,7 +339,7 @@ class TestDbtCloudRunJobOperator:
         operator.run_id = None
 
         # Mock the hook so we can assert cancellation.
-        operator.hook = MagicMock()
+        operator.hook = create_autospec(DbtCloudHook, instance=True)
 
         timeout_event = {
             "status": "timeout",
@@ -361,7 +372,7 @@ class TestDbtCloudRunJobOperator:
         operator.run_id = RUN_ID
 
         # Mock the hook so we can assert cancellation.
-        operator.hook = MagicMock()
+        operator.hook = create_autospec(DbtCloudHook, instance=True)
 
         timeout_event = {
             "status": "timeout",
@@ -397,7 +408,7 @@ class TestDbtCloudRunJobOperator:
         operator.run_id = RUN_ID
 
         # Mock the hook so we can assert cancellation.
-        operator.hook = MagicMock()
+        operator.hook = create_autospec(DbtCloudHook, instance=True)
 
         operator.hook.cancel_job_run.side_effect = Exception("Cancellation failed")
 
@@ -441,15 +452,18 @@ class TestDbtCloudRunJobOperator:
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_by_name",
         return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RESPONSE),
+        autospec=True,
     )
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_status",
         return_value=DbtCloudJobRunStatus.SUCCESS.value,
+        autospec=True,
     )
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_connection")
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.trigger_job_run",
         return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE),
+        autospec=True,
     )
     def test_dbt_run_job_by_name(
         self, mock_trigger_job_run, mock_dbt_hook, mock_job_run_status, mock_job_by_name
@@ -468,7 +482,7 @@ class TestDbtCloudRunJobOperator:
             timeout=3,
             dag=self.dag,
         )
-        dbt_op.execute({"ti": MagicMock()})
+        dbt_op.execute({"ti": MagicMock(spec=TaskInstance)})
         mock_trigger_job_run.assert_called_once()
 
     @pytest.mark.parametrize(
@@ -483,15 +497,18 @@ class TestDbtCloudRunJobOperator:
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_by_name",
         return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RESPONSE),
+        autospec=True,
     )
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_status",
         return_value=DbtCloudJobRunStatus.SUCCESS.value,
+        autospec=True,
     )
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_connection")
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.trigger_job_run",
         return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE),
+        autospec=True,
     )
     def test_dbt_run_job_by_incorrect_name_raises_exception(
         self,
@@ -524,11 +541,14 @@ class TestDbtCloudRunJobOperator:
             ValueError,
             match="Either job_id or project_name, environment_name, and job_name must be provided.",
         ):
-            dbt_op.execute(MagicMock())
+            dbt_op.execute({"ti": MagicMock(spec=TaskInstance)})
         mock_trigger_job_run.assert_not_called()
 
     @patch.object(
-        DbtCloudHook, "trigger_job_run", return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE)
+        DbtCloudHook,
+        "trigger_job_run",
+        return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE),
+        autospec=True,
     )
     @pytest.mark.parametrize(
         ("job_run_status", "expected_output"),
@@ -586,9 +606,13 @@ class TestDbtCloudRunJobOperator:
             return current
 
         with (
-            patch.object(DbtCloudHook, "get_job_run") as mock_get_job_run,
-            patch("airflow.providers.dbt.cloud.hooks.dbt.time.sleep", side_effect=fake_sleep),
-            patch("airflow.providers.dbt.cloud.hooks.dbt.time.monotonic", side_effect=mock_monotonic),
+            patch.object(DbtCloudHook, "get_job_run", autospec=True) as mock_get_job_run,
+            patch("airflow.providers.dbt.cloud.hooks.dbt.time.sleep", side_effect=fake_sleep, autospec=True),
+            patch(
+                "airflow.providers.dbt.cloud.hooks.dbt.time.monotonic",
+                side_effect=mock_monotonic,
+                autospec=True,
+            ),
         ):
             mock_get_job_run.return_value.json.return_value = {
                 "data": {"status": job_run_status, "id": RUN_ID}
@@ -611,6 +635,7 @@ class TestDbtCloudRunJobOperator:
                     operator.execute(context=self.mock_context)
 
             mock_run_job.assert_called_once_with(
+                ANY,
                 account_id=account_id,
                 job_id=JOB_ID,
                 cause=f"Triggered via Apache Airflow by task {TASK_ID!r} in the {self.dag.dag_id} DAG.",
@@ -640,9 +665,13 @@ class TestDbtCloudRunJobOperator:
     @patch(
         "airflow.providers.dbt.cloud.operators.dbt.inject_parent_job_information_into_dbt_cloud_cause",
         return_value='{"parent": "info"}',
+        autospec=True,
     )
     @patch.object(
-        DbtCloudHook, "trigger_job_run", return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE)
+        DbtCloudHook,
+        "trigger_job_run",
+        return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE),
+        autospec=True,
     )
     def test_execute_injects_openlineage_parent_job_info_into_cause(self, mock_run_job, mock_inject):
         operator = DbtCloudRunJobOperator(
@@ -665,9 +694,13 @@ class TestDbtCloudRunJobOperator:
     @patch(
         "airflow.providers.dbt.cloud.operators.dbt.inject_parent_job_information_into_dbt_cloud_cause",
         side_effect=lambda cause, ti: cause,
+        autospec=True,
     )
     @patch.object(
-        DbtCloudHook, "trigger_job_run", return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE)
+        DbtCloudHook,
+        "trigger_job_run",
+        return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE),
+        autospec=True,
     )
     def test_execute_injection_skipped_keeps_original_cause(self, mock_run_job, mock_inject):
         # When the identifiers do not fit, the helper returns the cause unchanged.
@@ -689,9 +722,13 @@ class TestDbtCloudRunJobOperator:
 
     @patch(
         "airflow.providers.dbt.cloud.operators.dbt.inject_parent_job_information_into_dbt_cloud_cause",
+        autospec=True,
     )
     @patch.object(
-        DbtCloudHook, "trigger_job_run", return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE)
+        DbtCloudHook,
+        "trigger_job_run",
+        return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE),
+        autospec=True,
     )
     def test_execute_does_not_inject_parent_job_info_by_default(self, mock_run_job, mock_inject):
         operator = DbtCloudRunJobOperator(
@@ -711,7 +748,7 @@ class TestDbtCloudRunJobOperator:
             == f"Triggered via Apache Airflow by task {TASK_ID!r} in the {self.dag.dag_id} DAG."
         )
 
-    @patch.object(DbtCloudHook, "trigger_job_run")
+    @patch.object(DbtCloudHook, "trigger_job_run", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -738,10 +775,11 @@ class TestDbtCloudRunJobOperator:
         assert operator.schema_override == self.config["schema_override"]
         assert operator.additional_run_config == self.config["additional_run_config"]
 
-        with patch.object(DbtCloudHook, "get_job_run") as mock_get_job_run:
+        with patch.object(DbtCloudHook, "get_job_run", autospec=True) as mock_get_job_run:
             operator.execute(context=self.mock_context)
 
             mock_run_job.assert_called_once_with(
+                ANY,
                 account_id=account_id,
                 job_id=JOB_ID,
                 cause=f"Triggered via Apache Airflow by task {TASK_ID!r} in the {self.dag.dag_id} DAG.",
@@ -753,8 +791,8 @@ class TestDbtCloudRunJobOperator:
 
             mock_get_job_run.assert_not_called()
 
-    @patch.object(DbtCloudHook, "get_job_runs")
-    @patch.object(DbtCloudHook, "trigger_job_run")
+    @patch.object(DbtCloudHook, "get_job_runs", autospec=True)
+    @patch.object(DbtCloudHook, "trigger_job_run", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -807,6 +845,7 @@ class TestDbtCloudRunJobOperator:
 
         mock_run_job.assert_not_called()
         mock_get_job_runs.assert_called_with(
+            ANY,
             account_id=account_id,
             payload={
                 "job_definition_id": self.config["job_id"],
@@ -816,7 +855,7 @@ class TestDbtCloudRunJobOperator:
         )
 
     @patch.object(DbtCloudHook, "wait_for_job_run_status", autospec=True, return_value=True)
-    @patch.object(DbtCloudHook, "trigger_job_run")
+    @patch.object(DbtCloudHook, "trigger_job_run", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -846,6 +885,7 @@ class TestDbtCloudRunJobOperator:
         operator.execute(context=self.mock_context)
 
         mock_run_job.assert_called_once_with(
+            ANY,
             account_id=account_id,
             job_id=JOB_ID,
             cause=f"Triggered via Apache Airflow by task {TASK_ID!r} in the {self.dag.dag_id} DAG.",
@@ -856,7 +896,7 @@ class TestDbtCloudRunJobOperator:
         )
 
     @patch.object(DbtCloudHook, "wait_for_job_run_status", autospec=True, return_value=True)
-    @patch.object(DbtCloudHook, "_run_and_get_response")
+    @patch.object(DbtCloudHook, "_run_and_get_response", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -890,9 +930,12 @@ class TestDbtCloudRunJobOperator:
 
     @patch.object(DbtCloudHook, "wait_for_job_run_status", autospec=True, return_value=True)
     @patch.object(
-        DbtCloudHook, "_run_and_get_response", return_value=mock_response_json(JOB_RUN_ERROR_RESPONSE)
+        DbtCloudHook,
+        "_run_and_get_response",
+        return_value=mock_response_json(JOB_RUN_ERROR_RESPONSE),
+        autospec=True,
     )
-    @patch.object(DbtCloudHook, "retry_failed_job_run")
+    @patch.object(DbtCloudHook, "retry_failed_job_run", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -926,7 +969,7 @@ class TestDbtCloudRunJobOperator:
 
         mock_rerun_req.assert_called_once()
 
-    @patch.object(DbtCloudHook, "trigger_job_run")
+    @patch.object(DbtCloudHook, "trigger_job_run", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -945,7 +988,7 @@ class TestDbtCloudRunJobOperator:
 
         assert operator.trigger_reason == custom_trigger_reason
 
-        with patch.object(DbtCloudHook, "get_job_run") as mock_get_job_run:
+        with patch.object(DbtCloudHook, "get_job_run", autospec=True) as mock_get_job_run:
             mock_get_job_run.return_value.json.return_value = {
                 "data": {"status": DbtCloudJobRunStatus.SUCCESS.value, "id": RUN_ID}
             }
@@ -953,6 +996,7 @@ class TestDbtCloudRunJobOperator:
             operator.execute(context=self.mock_context)
 
             mock_run_job.assert_called_once_with(
+                ANY,
                 account_id=account_id,
                 job_id=JOB_ID,
                 cause=custom_trigger_reason,
@@ -971,7 +1015,7 @@ class TestDbtCloudRunJobOperator:
         )
 
         operator.run_id = RUN_ID
-        operator.hook = MagicMock()
+        operator.hook = create_autospec(DbtCloudHook, instance=True)
 
         # Simulate successful cancellation confirmation.
         operator.hook.wait_for_job_run_status.return_value = True
@@ -1000,7 +1044,7 @@ class TestDbtCloudRunJobOperator:
         )
 
         operator.run_id = RUN_ID
-        operator.hook = MagicMock()
+        operator.hook = create_autospec(DbtCloudHook, instance=True)
 
         # Simulate cancellation failure.
         operator.hook.cancel_job_run.side_effect = Exception("Cancellation failed")
@@ -1084,7 +1128,7 @@ STORED_RUN_API_URL = f"https://cloud.getdbt.com/api/v2/accounts/{DEFAULT_ACCOUNT
 class TestDbtCloudRunJobOperatorDurable:
     def setup_method(self):
         self.dag = DAG("test_dbt_cloud_job_run_op_durable", schedule=None, start_date=DEFAULT_DATE)
-        self.ti = MagicMock(stats_tags={}, try_number=1)
+        self.ti = MagicMock(spec=TaskInstance, stats_tags={}, try_number=1)
         self.task_store = MagicMock(spec_set=["get", "set"])
         self.task_store.get.return_value = None
         self.context = {"ti": self.ti, "task_state_store": self.task_store}
@@ -1274,7 +1318,7 @@ class TestDbtCloudGetJobRunArtifactOperator:
     def setup_method(self):
         self.dag = DAG("test_dbt_cloud_get_artifact_op", schedule=None, start_date=DEFAULT_DATE)
 
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -1298,6 +1342,7 @@ class TestDbtCloudGetJobRunArtifactOperator:
             return_value = operator.execute(context={})
 
         mock_get_artifact.assert_called_once_with(
+            ANY,
             run_id=RUN_ID,
             path="path/to/my/manifest.json",
             account_id=account_id,
@@ -1308,7 +1353,7 @@ class TestDbtCloudGetJobRunArtifactOperator:
         assert os.path.exists(tmp_path / operator.output_file_name)
         assert return_value == operator.output_file_name
 
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -1333,6 +1378,7 @@ class TestDbtCloudGetJobRunArtifactOperator:
             return_value = operator.execute(context={})
 
         mock_get_artifact.assert_called_once_with(
+            ANY,
             run_id=RUN_ID,
             path="path/to/my/manifest.json",
             account_id=account_id,
@@ -1343,7 +1389,7 @@ class TestDbtCloudGetJobRunArtifactOperator:
         assert os.path.exists(tmp_path / operator.output_file_name)
         assert return_value == operator.output_file_name
 
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -1367,6 +1413,7 @@ class TestDbtCloudGetJobRunArtifactOperator:
             return_value = operator.execute(context={})
 
         mock_get_artifact.assert_called_once_with(
+            ANY,
             run_id=RUN_ID,
             path="path/to/my/model.sql",
             account_id=account_id,
@@ -1377,7 +1424,7 @@ class TestDbtCloudGetJobRunArtifactOperator:
         assert os.path.exists(tmp_path / operator.output_file_name)
         assert return_value == operator.output_file_name
 
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -1402,6 +1449,7 @@ class TestDbtCloudGetJobRunArtifactOperator:
             return_value = operator.execute(context={})
 
         mock_get_artifact.assert_called_once_with(
+            ANY,
             run_id=RUN_ID,
             path="path/to/my/model.sql",
             account_id=account_id,
@@ -1412,7 +1460,7 @@ class TestDbtCloudGetJobRunArtifactOperator:
         assert os.path.exists(tmp_path / operator.output_file_name)
         assert return_value == operator.output_file_name
 
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact", autospec=True)
     def test_default_output_file_name_uses_rendered_path(self, mock_get_artifact, tmp_path, monkeypatch):
         # The default name flattens "/"->"-", so a templated path must resolve before that.
         operator = DbtCloudGetJobRunArtifactOperator(
@@ -1433,7 +1481,7 @@ class TestDbtCloudGetJobRunArtifactOperator:
         assert operator.output_file_name == f"{RUN_ID}_path-to-my-manifest.json"
         assert return_value == operator.output_file_name
 
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_run_artifact", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -1455,6 +1503,7 @@ class TestDbtCloudGetJobRunArtifactOperator:
         return_value = operator.execute(context={})
 
         mock_get_artifact.assert_called_once_with(
+            ANY,
             run_id=RUN_ID,
             path="run_results.json",
             account_id=account_id,
@@ -1469,10 +1518,10 @@ class TestDbtCloudGetJobRunArtifactOperator:
 class TestDbtCloudListJobsOperator:
     def setup_method(self):
         self.dag = DAG("test_dbt_cloud_list_jobs_op", schedule=None, start_date=DEFAULT_DATE)
-        self.mock_ti = MagicMock()
+        self.mock_ti = MagicMock(spec=TaskInstance)
         self.mock_context = {"ti": self.mock_ti}
 
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_jobs")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_jobs", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id"),
         [(ACCOUNT_ID_CONN, None), (NO_ACCOUNT_ID_CONN, ACCOUNT_ID)],
@@ -1487,11 +1536,13 @@ class TestDbtCloudListJobsOperator:
 
         mock_list_jobs.return_value.json.return_value = {}
         operator.execute(context=self.mock_context)
-        mock_list_jobs.assert_called_once_with(account_id=account_id, order_by=None, project_id=PROJECT_ID)
+        mock_list_jobs.assert_called_once_with(
+            ANY, account_id=account_id, order_by=None, project_id=PROJECT_ID
+        )
 
 
 class TestDbtCloudListJobRunsOperator:
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_job_runs")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_job_runs", autospec=True)
     @pytest.mark.parametrize(
         ("conn_id", "account_id", "job_id"),
         [
@@ -1513,6 +1564,7 @@ class TestDbtCloudListJobRunsOperator:
         result = operator.execute(context={})
 
         mock_list_job_runs.assert_called_once_with(
+            ANY,
             account_id=account_id,
             include_related=None,
             job_definition_id=job_id,
@@ -1521,7 +1573,7 @@ class TestDbtCloudListJobRunsOperator:
 
         assert result == [{"id": 1}, {"id": 2}]
 
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_job_runs")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_job_runs", autospec=True)
     def test_execute_without_job_id(self, mock_list_job_runs):
         operator = DbtCloudListJobRunsOperator(task_id=TASK_ID)
 
@@ -1530,6 +1582,7 @@ class TestDbtCloudListJobRunsOperator:
         result = operator.execute(context={})
 
         mock_list_job_runs.assert_called_once_with(
+            ANY,
             account_id=None,
             include_related=None,
             job_definition_id=None,
@@ -1538,7 +1591,7 @@ class TestDbtCloudListJobRunsOperator:
 
         assert result == [{"id": 1}, {"id": 2}]
 
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_job_runs")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_job_runs", autospec=True)
     @pytest.mark.parametrize(
         ("latest_only", "status_filter", "response_data", "expected"),
         [
@@ -1640,7 +1693,7 @@ class TestDbtCloudListJobRunsOperator:
 
         assert result == expected
 
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_job_runs")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_job_runs", autospec=True)
     @pytest.mark.parametrize(
         ("latest_only", "order_by", "expected_order"),
         [
@@ -1667,13 +1720,14 @@ class TestDbtCloudListJobRunsOperator:
         operator.execute(context={})
 
         mock_list_job_runs.assert_called_once_with(
+            ANY,
             account_id=None,
             include_related=None,
             job_definition_id=None,
             order_by=expected_order,
         )
 
-    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_job_runs")
+    @patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.list_job_runs", autospec=True)
     def test_execute_multiple_pages(self, mock_list_job_runs):
         operator = DbtCloudListJobRunsOperator(task_id=TASK_ID)
 

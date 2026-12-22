@@ -35,6 +35,42 @@
 Changelog
 ---------
 
+1.23.0
+......
+
+.. note::
+
+    ``TriggerDagRunOperator`` supports durable execution and ``durable`` defaults to ``True``. A retry
+    now reconnects to the Dag run the previous try triggered instead of triggering a new one. Pass
+    ``durable=False`` to keep the old behaviour. Reconnecting needs Airflow 3.3 or later. On Airflow 3.3
+    and 3.4 most clears keep the stored run id. A cleared task then reconnects to that run. With the
+    default ``wait_for_completion=False`` it returns without triggering, even when that run failed.
+
+Features
+~~~~~~~~
+
+* ``Reconnect TriggerDagRunOperator to its Dag run on retry (#79097)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fail ExternalTaskSensor on any failed task of a task group on Airflow 3 (#78951)``
+* ``Fix ExternalTaskSensor with external_task_ids on mapped tasks (#78040)``
+
+Misc
+~~~~
+
+* ``Declare the 'deprecated' dependency the provider imports directly (#78925)``
+
+Doc-only
+~~~~~~~~
+
+* ``Add an HITL example where a reviewer is asked conditionally (#79131)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix op_kwargs lost when PythonOperator runs with an empty context (#77145)``
+
 1.22.1
 ......
 

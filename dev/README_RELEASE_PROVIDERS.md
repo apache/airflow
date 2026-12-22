@@ -60,10 +60,12 @@
   - [Notify developers of release](#notify-developers-of-release)
   - [Close the testing status issue](#close-the-testing-status-issue)
   - [Send announcements about security issues fixed in the release](#send-announcements-about-security-issues-fixed-in-the-release)
+  - [Add the security issues to the Airflow website](#add-the-security-issues-to-the-airflow-website)
   - [Announce about the release in social media](#announce-about-the-release-in-social-media)
   - [Add release data to Apache Committee Report Helper](#add-release-data-to-apache-committee-report-helper)
   - [Remove Provider distributions scheduled for removal](#remove-provider-distributions-scheduled-for-removal)
 - [Misc / Post release Helpers](#misc--post-release-helpers)
+  - [Clean up dist/dev](#clean-up-distdev)
   - [Fixing released documentation](#fixing-released-documentation)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -886,6 +888,72 @@ cd "$AIRFLOW_REPO_ROOT"
 > needs it for the vote email's completeness gate and body, and the Delegate resumes at [Push the RC
 > tags](#push-the-rc-tags).
 
+### Publish with the PyPI publish workflow
+
+> [!NOTE]
+> This replaces the token upload below once the trusted publisher of every
+> `apache-airflow-providers-*` project on PyPI names `publish-providers-to-pypi.yml` and the
+> `providers-pypi` environment. Until then, use the token upload. The workflow serves only waves whose
+> `providers/${RELEASE_DATE}` tag includes it.
+
+The workflow builds the distributions on GitHub from the wave tag, so you do not upload anything.
+Start it through `start-providers-pypi-publish.yml`, which runs from `main` and checks the wave tag
+before it starts the publish run on the tag. Start a dry run first: it builds and checks without
+publishing. Use `release_type=rc` here and `release_type=final` for the [final
+release](#publish-the-packages-to-pypi):
+
+```shell script
+gh workflow run start-providers-pypi-publish.yml --repo apache/airflow --ref main \
+  -f release_date="${RELEASE_DATE}" -f release_type=rc -f rc_suffix=rc1 \
+  -f distributions="${DISTRIBUTIONS_LIST}" -f dry_run=true
+```
+
+When the dry run passes, start it again with `-f dry_run=false`. Its publish job waits for another
+provider release manager to approve it in the `providers-pypi` environment. GitHub does not stop you
+from approving it yourself, because `github-actions[bot]` triggers every publish run, so do not.
+
+**Approving a publish run.** Any committer can push a `providers/*` tag, and a tag can carry its own
+copy of the publish workflow, without its checks and with a summary that says whatever it likes. Your
+approval is what stops such a run, so check what GitHub itself shows at the top of the run pages, not
+what their summaries say, before you approve:
+
+1. The publish run page shows the wave tag, `providers/<date>`, and its commit.
+2. Open the `Start providers PyPI publish` run that started it: the publish run's summary links it,
+   or find it in the list of that workflow's runs. Its page shows that it ran on `main`, was
+   triggered by someone other than you, and passed. That run's code comes from `main`, so its summary
+   can be trusted: it must name the same wave tag and commit as the publish run page. If it says that
+   `publish-providers-to-pypi.yml` differs from `main`, read the diff.
+3. The build job's file list and SHA-256 sums contain exactly the distributions and versions of the
+   wave. Once points 1 and 2 hold, the run is the reviewed workflow, so this list can be trusted.
+
+If any of these does not hold, do not approve: reject the deployment and tell the PMC on its private
+list.
+
+#### After the publish run passes
+
+The token upload leaves the distributions in `dist/` and writes `files/packages.txt`; with the
+workflow, download both from the publish run. Its publish job lists the PyPI URLs in its summary and
+saves them as the `providers-<date>-<release type>-packages` artifact, which holds `packages.txt`.
+[Push the RC tags](#push-the-rc-tags) tags each wheel it finds in `dist/`, and the SVN step above
+moved the files out of `dist/`, so also download the build job's artifact into `dist/`. GitHub keeps
+the artifacts for 7 days.
+
+```shell script
+# The id of the publish run, from its URL or from:
+#   gh run list --repo apache/airflow --workflow publish-providers-to-pypi.yml
+PUBLISH_RUN_ID=<run id>
+mkdir -p "${AIRFLOW_REPO_ROOT}/files"
+rm -f "${AIRFLOW_REPO_ROOT}/files/packages.txt"
+gh run download "${PUBLISH_RUN_ID}" --repo apache/airflow \
+  --name "providers-${RELEASE_DATE}-rc-packages" --dir "${AIRFLOW_REPO_ROOT}/files"
+rm -rf "${AIRFLOW_REPO_ROOT}/dist"
+gh run download "${PUBLISH_RUN_ID}" --repo apache/airflow \
+  --name "providers-${RELEASE_DATE}-rc" --dir "${AIRFLOW_REPO_ROOT}/dist"
+(cd "${AIRFLOW_REPO_ROOT}/dist" && shasum -a 256 -c SHA256SUMS)
+```
+
+### Publish with a PyPI token
+
 In order to publish release candidate to PyPI you just need to build and release packages.
 The packages should however contain the rcN suffix in the version file name but not internally in the package,
 so you need to use `--version-suffix` switch to prepare those packages.
@@ -1039,9 +1107,10 @@ it yet. Merge the fix, then:
 * Keep `RELEASE_DATE`. The SVN folder, the wave tag and the vote email keep their names.
 * Check that the fix is the only change to the wave's providers since the original build:
   `git log --oneline <old WAVE_SHA>..<new commit> -- providers/<provider> ...`. Anything else listed
-  would ship untested and missing from the changelog and the testing issue: either fold it in
-  (changelog entries, testing-issue rows) or apply the fix on a branch cut from the old `WAVE_SHA`
-  and tag that commit instead.
+  would ship untested and missing from the changelog and the testing issue, so fold it in (changelog
+  entries, testing-issue rows). Do not tag a fix on a branch cut from the old `WAVE_SHA` instead:
+  that commit is not on `main`, and the [PyPI publish
+  workflow](#publish-with-the-pypi-publish-workflow) refuses a wave tag that is not on `main`.
 * Set `WAVE_SHA` to the new commit and move the wave tag there:
   `git tag -s -f providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}"`, then
   `git push --force ${APACHE_REMOTE} refs/tags/providers/${RELEASE_DATE}`.
@@ -1061,7 +1130,9 @@ it yet. Merge the fix, then:
 * Push the new RC tags at `${WAVE_SHA}` and republish the staging docs.
 
 Once the vote email is out, do not do this: cancel the vote and run a new wave, or remove the
-provider from it.
+provider from it. When you cancel, remove the cancelled wave's folder from `dist/dev` as described in
+[Clean up dist/dev](#clean-up-distdev). Keep its tags as the record of the cancelled candidate.
+The repository does not let you delete the wave tag.
 
 ## Prepare documentation in Staging
 
@@ -1960,6 +2031,12 @@ do
  svn mv "${file}" "${base_file//rc[0-9]/}"
 done
 
+# The svn mv loop empties the wave's folder in dist/dev but leaves the folder itself behind.
+# Remove it, so it goes away in the same commit as the release. The ls must print nothing:
+# a file left there was neither released nor removed above, so look at it before going on.
+ls -A "${SOURCE_DIR}"
+svn rm "${SOURCE_DIR}"
+
 # Check which old packages will be removed using dry run
 breeze release-management clean-old-provider-artifacts --directory $(pwd -P) --dry-run
 
@@ -1975,6 +2052,8 @@ svn commit -m "Release Airflow Providers on $(date "+%Y-%m-%d%n"): release prepa
 Verify that the packages appear in
 [providers](https://dist.apache.org/repos/dist/release/airflow/providers) and the (always first)
 `apache_airflow_providers-RELEASE_DATE-source.tar.gz` file should have the right RELEASE_DATE.
+The wave's folder should be gone from
+[dist/dev](https://dist.apache.org/repos/dist/dev/airflow/providers/).
 
 You are expected to see all latest versions of providers.
 The ones you are about to release (with new version) and the ones that are not part of the current release.
@@ -2003,6 +2082,14 @@ This is simply by removing the relevant files locally.
 > Under the [delegated process](#delegating-release-duties-to-a-non-pmc-committer) this final PyPI
 > upload is owned by the **PMC member**, using the same trusted publishing identity as the RC upload
 > — it is not delegated.
+
+Once trusted publishing is set up, publish with the [PyPI publish
+workflow](#publish-with-the-pypi-publish-workflow) with `release_type=final` instead: it rebuilds the
+distributions from the wave tag, checks that they are identical to the voted files in SVN, and
+publishes the SVN files. Then download `files/packages.txt` for the announcement as in [After the
+publish run passes](#after-the-publish-run-passes), with `final` in place of `rc` in the artifact
+name. Skip the download into `dist/`: the SVN step above already put the final files there for the
+final tags. Otherwise, upload them with a token as follows.
 
 By that time the packages should be in your dist folder.
 
@@ -2353,6 +2440,46 @@ few seconds to be published after the CVE tool sends them.
 
 The ASF Security will be notified and will submit to the CVE project and will set the state to 'PUBLIC'.
 
+## Add the security issues to the Airflow website
+
+Every CVE fixed in the release must also be listed on the
+[security pages](https://airflow.apache.org/security/) of the Airflow website.
+Announcing the CVE does not add it there.
+
+Normally you do not need to do this yourself: the security team member who runs the security
+issue sync for the CVE opens the apache/airflow-site pull request once the CVE is published.
+Use the steps below as a fallback, when the sync is delayed or when you want to add the CVEs
+yourself. Before you start, check the
+[apache/airflow-site pull requests](https://github.com/apache/airflow-site/pulls?q=is%3Apr+CVE),
+open and merged, for one that already adds the CVE, so that you do not open a duplicate.
+
+1. Wait until each CVE is published on cve.org. Open `https://www.cve.org/CVERecord?id=<CVE-ID>`:
+   the record must show as published. ASF Security publishes it some time after the announcement.
+
+2. In your clone of [apache/airflow-site](https://github.com/apache/airflow-site), download the
+   record of each CVE from cve.org into `landing-pages/site/data/security/cves/`:
+
+   ```bash
+   cd landing-pages/site/data/security/cves
+   for CVE_ID in CVE-YYYY-NNNNN CVE-YYYY-MMMMM; do
+     curl -sSf "https://cveawg.mitre.org/api/cve/${CVE_ID}" \
+       | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin), indent=2, sort_keys=True, ensure_ascii=False))' \
+       > "${CVE_ID}.json"
+   done
+   ```
+
+   Use the record from cve.org, not the JSON from the CVE management tool or from the security
+   tracker. Those have no publication date (`datePublished`), so the website would show the CVE as
+   published on 0001-01-01 and list it last.
+
+3. Open one pull request in apache/airflow-site with all the new files, for example
+   [apache/airflow-site#1828](https://github.com/apache/airflow-site/pull/1828).
+   You do not need to change any page or template.
+
+4. After the pull request is merged, check that each CVE has its own page at
+   `https://airflow.apache.org/security/<cve-id>/`, with the id in lower case
+   (for example `https://airflow.apache.org/security/cve-2026-140280/`).
+
 ## Announce about the release in social media
 
 NOTE!
@@ -2413,6 +2540,37 @@ Update test_get_removed_providers in `/dev/breeze/tests/test_packages.py` by rem
 
 
 Those processes are related to the release of Airflow but should be run in exceptional situations.
+
+## Clean up dist/dev
+
+A wave's folder in `dist/dev/airflow/providers/<RELEASE_DATE>` is needed only while its vote is
+open. [Publish release to SVN](#publish-release-to-svn) removes it when the wave is released. Remove
+it yourself when a wave does not reach that step: its vote failed, it was cancelled, or it was
+replaced by a new wave. Its files were not released, and nobody needs them any more.
+
+Never remove the folder of a wave whose `[VOTE]` thread is still open.
+
+Check the whole area from time to time, for example after each release, and remove anything else
+that has been left behind. First list the dated folders, with the number of files in each:
+
+```shell script
+DEV_URL="https://dist.apache.org/repos/dist/dev/airflow/providers"
+svn ls "${DEV_URL}" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}/$' | while read -r folder; do
+  echo "${folder} $(svn ls "${DEV_URL}/${folder}" | wc -l | tr -d ' ') files"
+done
+```
+
+Every folder listed can go, except those of waves whose vote is still open. An empty folder is a
+released wave whose folder was not removed. A folder that still has files is a wave that was not
+released, or a provider dropped from a released wave; check in
+[dist/release](https://dist.apache.org/repos/dist/release/airflow/providers/) that none of its files
+is the only copy of a released version before you remove it. Then remove the folders in one
+commit, naming each one:
+
+```shell script
+svn rm -m "Remove the dist/dev folders of providers waves that are closed" \
+  "${DEV_URL}/2026-10-29" "${DEV_URL}/2026-10-31"
+```
 
 ## Fixing released documentation
 

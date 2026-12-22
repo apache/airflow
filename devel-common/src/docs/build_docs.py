@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import itertools
-import multiprocessing
 import os
 import re
 import shutil
@@ -28,6 +27,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, TypeVar
 
@@ -212,14 +212,9 @@ def build_docs_for_packages(
     with with_group("Running docs building"):
         console.print()
         if jobs > 1 and len(packages_to_build) > 1:
-            with multiprocessing.Pool(processes=jobs) as pool:
-                # chunksize=1 hands packages out one at a time, so a worker that finishes early picks up
-                # the next package instead of the fixed chunk pool.map would have pre-assigned to it.
-                results = list(
-                    pool.imap_unordered(
-                        perform_docs_build_for_single_package, build_specifications, chunksize=1
-                    )
-                )
+            # A dead Pool worker loses its result forever. The executor raises BrokenProcessPool instead.
+            with ProcessPoolExecutor(max_workers=jobs) as executor:
+                results = list(executor.map(perform_docs_build_for_single_package, build_specifications))
         else:
             results = [perform_docs_build_for_single_package(spec) for spec in build_specifications]
     for result in results:

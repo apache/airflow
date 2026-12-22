@@ -46,6 +46,7 @@
     },
     "title": "Create Asset Event for {{name}}"
   },
+  "description": "Description",
   "events": "Events",
   "filters": {
     "groupPlaceholder": "Search group",

@@ -20,6 +20,7 @@
 import { describe, expect, it } from "vitest";
 import { asMsgFromSupervisor } from "../../src/coordinator/protocol.js";
 import { parseArgs, startCoordinator } from "../../src/coordinator/runtime.js";
+import type { BundleParseContext } from "../../src/generated/supervisor.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 
 describe("protocol decode", () => {
@@ -45,14 +46,22 @@ describe("protocol decode", () => {
     expect(asMsgFromSupervisor(raw).type).toBe("StartupDetails");
   });
 
-  it("accepts DagFileParseRequest", () => {
-    const raw = {
-      type: "DagFileParseRequest",
-      file: "/x.mjs",
-      bundle_path: "/",
-    };
-    expect(asMsgFromSupervisor(raw).type).toBe("DagFileParseRequest");
-  });
+  it.each([
+    { importers: null },
+    { importers: ["example.TextImporter", { classpath: "example.JsonImporter", kwargs: {} }] },
+  ] satisfies BundleParseContext[])(
+    "accepts DagFileParseRequest with bundle settings",
+    (bundle_config) => {
+      const raw = {
+        type: "DagFileParseRequest",
+        file: "/x.mjs",
+        bundle_path: "/",
+        bundle_name: "testing",
+        bundle_config,
+      };
+      expect(asMsgFromSupervisor(raw).type).toBe("DagFileParseRequest");
+    },
+  );
 
   it("rejects missing type", () => {
     expect(() => asMsgFromSupervisor({ ti: {} })).toThrow(/missing string 'type'/);

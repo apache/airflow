@@ -44,6 +44,9 @@ _TASK_TRIGGER_LOG_RE = re.compile(r"^.+\.trigger\.(\d+)\.log$")
 TRIGGER_LOG_ROTATED_DIR = "rotated"
 # A released watcher's live file, until its upload: a watcher back here meanwhile writes a new live file.
 TRIGGER_LOG_HELD_FILE_NAME = "trigger.held.log"
+# Left empty next to the live file once older lines were moved aside for a remote handler that keeps no copy of
+# a file, which can remove it once uploaded: the live file is then not all the watcher logged on that triggerer.
+TRIGGER_LOG_ROTATED_MARK_FILE_NAME = "trigger.rotated"
 
 
 def get_trigger_log_dir(trigger_id: int, producer_id: int | UUID | None = None) -> str:
@@ -94,6 +97,11 @@ def get_trigger_log_rotated_path(log_path: str) -> str:
 def get_trigger_log_held_path(log_path: str) -> str:
     """Return where a release holds the lines of ``log_path`` until they are uploaded."""
     return posixpath.join(posixpath.dirname(log_path), TRIGGER_LOG_HELD_FILE_NAME)
+
+
+def get_trigger_log_rotated_mark_path(log_path: str) -> str:
+    """Return the file that says older lines of ``log_path`` were moved aside, even once they are removed."""
+    return posixpath.join(posixpath.dirname(log_path), TRIGGER_LOG_ROTATED_MARK_FILE_NAME)
 
 
 def get_trigger_log_part_path(log_path: str, part: int) -> str:

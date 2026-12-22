@@ -211,6 +211,7 @@ Dependent package                                                               
 ============================================================================================================  ==============
 `apache-airflow-providers-common-sql <https://airflow.apache.org/docs/apache-airflow-providers-common-sql>`_  ``common.sql``
 `apache-airflow-providers-git <https://airflow.apache.org/docs/apache-airflow-providers-git>`_                ``git``
+`apache-airflow-providers-http <https://airflow.apache.org/docs/apache-airflow-providers-http>`_              ``http``
 `apache-airflow-providers-modal <https://airflow.apache.org/docs/apache-airflow-providers-modal>`_            ``modal``
 ============================================================================================================  ==============
 
@@ -240,7 +241,7 @@ Extra                 Dependencies
 ``openshell``         ``openshell>=0.1.2,<0.2``, ``grpcio>=1.78.0``, ``protobuf>=6.31.1``
 ``code-mode``         ``pydantic-ai-harness[codemode]>=0.35.0``
 ``shields``           ``pydantic-ai-shields>=0.3.4``
-``skills``            ``apache-airflow-providers-git>=0.4.0``, ``pydantic-ai-skills>=1.2.0,<2``
+``skills``            ``apache-airflow-providers-git>=0.4.0``, ``pydantic-ai-harness[skills]>=0.66.0``, ``pydantic-ai-skills>=1.2.0,<2``
 ``islo``              ``islo>=0.3.19``
 ``avro``              ``fastavro>=1.10.0; python_version < "3.14"``, ``fastavro>=1.12.1; python_version >= "3.14"``
 ``parquet``           ``pyarrow>=18.0.0; python_version < '3.14'``, ``pyarrow>=22.0.0; python_version >= '3.14'``
@@ -251,6 +252,7 @@ Extra                 Dependencies
 ``pdf``               ``pypdf>=4.0.0``
 ``docx``              ``python-docx>=1.1.2``
 ``git``               ``apache-airflow-providers-git``
+``http``              ``apache-airflow-providers-http>=5.2.0``
 ``claude-agent-sdk``  ``claude-agent-sdk>=0.2.160``
 ``openai-codex``      ``openai-codex>=0.163.0``, ``mcp>=2.2.0``, ``uvicorn>=0.31.1``
 ====================  =======================================================================================================================================

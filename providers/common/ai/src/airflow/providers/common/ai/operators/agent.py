@@ -23,12 +23,12 @@ import hashlib
 import json
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeGuard
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeGuard, cast
 
 from pydantic import TypeAdapter
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
@@ -73,9 +73,11 @@ from airflow.providers.common.ai.exceptions import (
 )
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
 from airflow.providers.common.ai.mixins.approval import (
+    TOOL_APPROVAL_TIMEOUT_DENIAL,
     LLMApprovalMixin,
     normalize_assigned_users,
     skip_downstream_on_reject,
+    validate_tool_approval_timeout,
 )
 from airflow.providers.common.ai.mixins.cancellable_run import CancellableAgentRunMixin
 from airflow.providers.common.ai.mixins.hitl_review import HITLReviewMixin
@@ -85,8 +87,9 @@ from airflow.providers.common.ai.observability import (
     make_task_instance_run_key,
     stamp_identity_on_agent_spans,
 )
+from airflow.providers.common.ai.skills import AgentSkills
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
-from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
+from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, refuse_none_output
 from airflow.providers.common.ai.utils.logging import (
     MODEL_NAME_XCOM_KEY,
     format_usage_for_xcom,
@@ -519,6 +522,30 @@ def _filter_results_to_requests(
     )
 
 
+def _render_to_text(value: str, context: MutableMapping[str, Any], jinja_env: jinja2.Environment) -> str:
+    """
+    Render ``value`` to a string, whether or not the Dag renders natively.
+
+    ``BaseOperator.render_template`` picks native rendering from the Dag, not from the
+    environment, so it cannot be used here. This is the rendering step Airflow itself
+    uses for a non-native Dag, kept so that a lazy ``Context`` is not turned into a ``dict``.
+    """
+    template = jinja_env.from_string(value)
+    # Copied, not turned into a ``dict``: that would resolve the context's lazy items. Jinja types the
+    # context as a ``dict``, but only reads it as a mapping.
+    render_context = cast("dict[str, Any]", copy.copy(context))
+    if template.globals:
+        render_context.update((k, v) for k, v in template.globals.items() if k not in render_context)
+    try:
+        return jinja_env.concat(
+            template.root_render_func(
+                jinja_env.context_class(jinja_env, render_context, template.name, template.blocks)
+            )
+        )
+    except Exception:
+        jinja_env.handle_exception()
+
+
 def _declares_agent_template_fields(toolset: Any) -> bool:
     """Whether *toolset*, or a toolset it wraps or combines, has connection IDs to render."""
     return isinstance(toolset, AbstractToolset) and any(
@@ -574,7 +601,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         cannot be deserialized from XCom.
     :param toolsets: List of pydantic-ai toolsets the agent can use
         (e.g. ``SQLToolset``, ``HookToolset``). The connection IDs of
-        ``SQLToolset``, ``MCPToolset`` and ``HookToolset`` (its hook's
+        ``SQLToolset``, ``MCPToolset``, ``HttpToolset`` and ``HookToolset`` (its hook's
         ``conn_name_attr``) are templated, e.g.
         ``SQLToolset(db_conn_id="warehouse_{{ var.value.environment }}")`` per
         environment, or ``"tenant_{{ task.op_kwargs.customer }}"`` per map index of
@@ -935,6 +962,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "Human in the loop functionality needs Airflow 3.1+."
             )
 
+        self._reject_templated_sandbox_outside_rendering()
+
         if durable:
             if _contains_capability(self._declared_capabilities, AirflowDurability):
                 raise ValueError(
@@ -959,14 +988,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         self.ignore_downstream_trigger_rules = ignore_downstream_trigger_rules
         self._can_skip_downstream = enable_hitl_review and not fail_on_reject
 
-        if on_tool_approval_timeout not in ("fail", "deny"):
-            raise ValueError(
-                f"on_tool_approval_timeout must be 'fail' or 'deny', got {on_tool_approval_timeout!r}."
-            )
-        if tool_approval_timeout is not None and tool_approval_timeout <= timedelta(0):
-            raise ValueError(f"tool_approval_timeout must be positive, got {tool_approval_timeout!r}.")
-        if on_tool_approval_timeout == "deny" and tool_approval_timeout is None:
-            raise ValueError("on_tool_approval_timeout='deny' needs a tool_approval_timeout to fire.")
+        validate_tool_approval_timeout(tool_approval_timeout, on_tool_approval_timeout)
         self.tool_approval_timeout = tool_approval_timeout
         self.on_tool_approval_timeout = on_tool_approval_timeout
         self.tool_approval_assigned_users = normalize_assigned_users(
@@ -1061,6 +1083,60 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "into its own task."
             )
 
+    def _reject_templated_sandbox_outside_rendering(self) -> None:
+        """
+        Refuse a ``SandboxToolset`` that needs rendering where the operator does not render it.
+
+        Only a ``Toolset`` capability at the top level of ``capabilities`` is rendered. A
+        toolset a wrapper or any other capability contributes reaches the sandbox with its
+        ``env`` templates as literal text, which for a credential is a wrong value that looks
+        valid. One whose ``env`` has no templates and whose ``spec`` is not a callable is
+        unaffected.
+
+        This runs when the Dag loads, so it calls ``get_toolset()`` on each capability that
+        overrides it, once per operator: a capability that does not override it contributes no
+        toolset and is not called. The cost is whatever those methods do, which is the same
+        call ``_durable_sandbox_toolsets`` makes under ``durable=True``. A capability whose
+        ``get_toolset()`` fails here, such as one that needs the run context, is skipped with a
+        warning: nothing renders a toolset it contributes, so a template in its ``env`` reaches
+        the sandbox as text. The worker repeats this check when it parses the Dag and skips it
+        the same way.
+        """
+        for capability, top_level in _iter_capabilities(self._declared_capabilities):
+            if top_level and isinstance(capability, Toolset):
+                continue
+            if type(capability).get_toolset is AbstractCapability.get_toolset:
+                continue
+            try:
+                toolset = capability.get_toolset()
+            except Exception as err:
+                # Only the exception type: its message can carry a credential.
+                self.log.warning(
+                    "get_toolset() of the %s capability raised %s, so a SandboxToolset it contributes "
+                    "cannot be checked when the Dag loads. If that toolset's SandboxSpec.env has "
+                    "templates, they are not rendered.",
+                    type(capability).__name__,
+                    type(err).__name__,
+                )
+                continue
+            if not isinstance(toolset, AbstractToolset):
+                continue
+            for sandbox in _sandboxes_in([toolset]):
+                if not sandbox.has_templated_spec:
+                    continue
+                templated_keys = sandbox.get_templated_env_keys()
+                reason = (
+                    f"its SandboxSpec.env values for {templated_keys!r} are templates that would reach the "
+                    "sandbox as text"
+                    if templated_keys
+                    else "its spec is a function, which would not be called"
+                )
+                raise ValueError(
+                    f"A SandboxToolset contributed by a {type(capability).__name__} capability is not "
+                    f"rendered, and {reason}. Pass the toolset in toolsets=... or as a top-level "
+                    "Toolset(...) capability, or write its env values without Jinja markers."
+                )
+
     def _sandbox_toolsets(self) -> list[SandboxToolset]:
         """Every ``SandboxToolset`` the agent was given, looked for inside wrappers and combinations."""
         return _sandboxes_in(self._declared_toolsets())
@@ -1106,9 +1182,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         ``toolsets`` is not itself a template field: serializing it would put each
         toolset's repr -- which for pydantic-ai's dataclass toolsets embeds function
         addresses -- into the Dag hash and the rendered-fields view. Instead, each leaf
-        toolset that opts in (``SQLToolset``, ``MCPToolset``, ``HookToolset``, and
-        ``SandboxToolset`` for the handle it attaches to) is rendered here, found with
-        pydantic-ai's ``visit_and_replace`` inside
+        toolset that opts in (``SQLToolset``, ``MCPToolset``, ``HookToolset``, ``HttpToolset``,
+        and ``SandboxToolset``) is rendered here, found with pydantic-ai's
+        ``visit_and_replace`` inside
         ``.prefixed()`` / ``.filtered()`` wrappers, ``Toolset`` capabilities, and a
         ``toolsets`` list passed through ``agent_params``. A ``Toolset`` capability
         backed by a callable factory is resolved per run and is not rendered.
@@ -1128,6 +1204,18 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 return toolset
             rendered = copy.copy(toolset)
             self._do_render_template_fields(rendered, fields, context, jinja_env, seen_oids)
+            if isinstance(rendered, SandboxToolset):
+                # An env value is always text: a native environment would read ``0x1F`` as 31.
+                dag = self.get_dag()
+                text_jinja_env = (
+                    dag.get_template_env(force_sandboxed=True) if dag else self.get_template_env()
+                )
+                env_jinja_env = text_jinja_env.overlay(finalize=refuse_none_output)
+                rendered.render_env(
+                    lambda value: _render_to_text(
+                        value, cast("MutableMapping[str, Any]", context), env_jinja_env
+                    )
+                )
             # The rendered connection is recorded nowhere else, so this line is the audit trail
             # of which connection this task instance's agent was given.
             if rendered.id != toolset.id:
@@ -1329,7 +1417,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         """Toolsets passed via ``toolsets=``, ``agent_params["toolsets"]`` and concrete ``Toolset`` capabilities."""
         candidates = [
             toolset
-            for toolset in (*(self.toolsets or []), *(self.agent_params.get("toolsets") or []))
+            for toolset in (*(self.toolsets or []), *(self._agent_params_mapping.get("toolsets") or []))
             if isinstance(toolset, AbstractToolset)
         ]
         for capability in self._declared_capabilities:
@@ -1342,21 +1430,34 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         Return the toolsets ``_build_agent`` hands the agent, including functions that build one per run.
 
         Unlike ``_declared_toolsets``, ``agent_params["toolsets"]`` counts only when
-        ``toolsets=`` is empty, because ``_build_agent`` ignores it otherwise.
+        ``toolsets=`` is empty, because ``_build_agent`` ignores it otherwise. It also holds the file
+        toolset of a top-level ``AgentSkills``, which pydantic-ai registers with the other toolsets.
         """
-        candidates = list(self.toolsets or self.agent_params.get("toolsets") or [])
+        candidates = list(self.toolsets or self._agent_params_mapping.get("toolsets") or [])
         for capability in self._declared_capabilities:
             if (toolset := _resolve_capability_toolset(capability)) is not None:
+                candidates.append(toolset)
+            elif isinstance(capability, AgentSkills) and (toolset := capability.get_toolset()) is not None:
                 candidates.append(toolset)
         return candidates
 
     @property
     def _declared_capabilities(self) -> list[AgentCapability[Any]]:
         """Capabilities passed via ``capabilities=`` and ``agent_params["capabilities"]``."""
-        return [*(self.capabilities or ()), *(self.agent_params.get("capabilities") or ())]
+        return [*(self.capabilities or ()), *(self._agent_params_mapping.get("capabilities") or ())]
+
+    @property
+    def _agent_params_mapping(self) -> Mapping[str, Any]:
+        """
+        ``agent_params`` when it is a mapping, else empty.
+
+        ``agent_params`` is a template field, so until the task is rendered it can be a string
+        or an ``XComArg``. Nothing in it can be inspected before then.
+        """
+        return self.agent_params if isinstance(self.agent_params, Mapping) else {}
 
     def _toolset_ids(self) -> list[str]:
-        """Ids of every leaf toolset, which for SQL and MCP toolsets name the connection."""
+        """Ids of every leaf toolset, which for SQL, MCP, Hook and Http toolsets name the connection."""
         # Declared order, not sorted: two toolsets that swapped connections must not compare equal.
         return [
             leaf.id
@@ -1536,11 +1637,16 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         """
         Decide whether this run is durable, and log why when the default turned it off.
 
-        ``durable=True`` and ``durable=False`` decide it themselves. The default turns it on
+        ``durable=True`` and ``durable=False`` decide it themselves; ``durable=True`` is checked again
+        here, since a templated ``agent_params`` is only known once rendered. The default turns it on
         where a retry can replay the journal and every step can be recorded, and off, with the
         reason in the task log, everywhere else.
         """
         if self.durable is not None:
+            # A templated ``agent_params`` hid its toolsets and capabilities from the check made
+            # when the Dag loaded; it is rendered by now.
+            if self.durable and (problem := self._durable_problem()) is not None:
+                raise ValueError(f"{problem} Or drop durable=True.")
             self._is_durable_run = self.durable
             return
         if _contains_capability(self._declared_capabilities, AirflowDurability):
@@ -2020,7 +2126,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "Tool calls denied: nobody answered within tool_approval_timeout=%s",
                 self.tool_approval_timeout,
             )
-            return ToolDenied("No reviewer answered within the approval timeout, so this call was not run.")
+            return ToolDenied(TOOL_APPROVAL_TIMEOUT_DENIAL)
         if LLMApprovalMixin.APPROVE in event["chosen_options"]:
             self.log.info("Tool calls approved by %s", LLMApprovalMixin._describe_responder(event))
             return True

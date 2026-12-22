@@ -41,10 +41,10 @@ describe("useTaskInstanceCoordinates", () => {
     expect(renderAt("/tasks/load?region_id=r&region_index=2")).toEqual({ regionId: "r", regionIndex: 2 });
   });
 
-  it("ignores it on a map index, which already names the instance", () => {
-    expect(renderAt("/tasks/load/mapped/4?region_id=r&region_index=2")).toEqual({
-      regionId: undefined,
-      regionIndex: undefined,
+  it("keeps it on a map index, which repeats in each iteration of a loop", () => {
+    expect(renderAt("/tasks/load/mapped/4?region_id=r&region_index=4")).toEqual({
+      regionId: "r",
+      regionIndex: 4,
     });
   });
 });
