@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import builtins
 import importlib
+import inspect
 import json
 import logging
 import re
@@ -47,6 +48,9 @@ from unit.common.ai.sandbox.fake_modal import (
     FileInfo,
     build_fake_modal,
 )
+
+if sys.version_info >= (3, 14):
+    from annotationlib import Format
 
 _BOUND_TO_MODAL = (
     "airflow.providers.common.ai.sandbox.modal",
@@ -119,9 +123,13 @@ class TestVendorContract:
         return pytest.importorskip("modal", reason="needs the 'modal' extra")
 
     def test_create_accepts_every_argument_the_backend_passes(self, real_modal):
-        import inspect
-
-        parameters = inspect.signature(real_modal.Sandbox.create).parameters
+        if sys.version_info >= (3, 14):
+            # Modal's Sandbox.list shadows the built-in list used in create's annotations.
+            parameters = inspect.signature(
+                real_modal.Sandbox.create, annotation_format=Format.STRING
+            ).parameters
+        else:
+            parameters = inspect.signature(real_modal.Sandbox.create).parameters
         for name in (
             "app",
             "image",
@@ -143,8 +151,6 @@ class TestVendorContract:
             assert name in parameters, f"Sandbox.create no longer takes {name!r}"
 
     def test_the_calls_behind_the_tools_still_exist(self, real_modal):
-        import inspect
-
         # Not imported: the private module path changed in modal 1.6.2.
         _SandboxFilesystem = inspect.signature(real_modal.Sandbox.filesystem.fget).return_annotation
 
