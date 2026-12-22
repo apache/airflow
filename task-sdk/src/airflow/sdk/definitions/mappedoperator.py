@@ -152,10 +152,15 @@ def _build_mapping_node(value: Any) -> Node:
                 return Map(cast("Ref", find_refs(value.arg)))
             args = tuple(cast("Ref", find_refs(arg)) for arg in value.args)  # type: ignore[attr-defined]
             return Concat(args) if isinstance(value, ConcatXComArg) else Zip(args)
-        if not _is_container(value):
+        if isinstance(value, Mapping):
+            items: Iterable[Any] = value.values()
+        # A class such as a Pydantic model defines __iter__ for its instances but is not iterable itself.
+        elif _is_container(value) and isinstance(value, Iterable):
+            items = value
+        else:
             return None
         refs = []
-        for item in value.values() if isinstance(value, Mapping) else value:
+        for item in items:
             if (ref := find_refs(item)) is not None:
                 refs.append(ref)
         return NestedRefs(tuple(refs)) if refs else None
