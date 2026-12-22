@@ -32,6 +32,7 @@ import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 private data class StateStoreCall(
   val method: String,
@@ -41,9 +42,26 @@ private data class StateStoreCall(
   val expiresAt: OffsetDateTime? = null,
 )
 
+private class XComStats {
+  @JvmField
+  var rowCount: Long = 0
+}
+
+private class XComHolder {
+  @JvmField
+  var stats: XComStats? = null
+
+  @JvmField
+  var statsByName: Map<String, XComStats>? = null
+
+  @JvmField
+  var statsRef: AtomicReference<XComStats>? = null
+}
+
 private class FakeTransport(
   val connection: ConnectionResult = ConnectionResult(),
   val stored: TaskStateStoreResult? = null,
+  val xcom: Any? = null,
 ) : org.apache.airflow.sdk.execution.Client {
   val calls = mutableListOf<StateStoreCall>()
 
@@ -66,7 +84,7 @@ private class FakeTransport(
     runId: String,
     mapIndex: Int?,
     includePriorDates: Boolean,
-  ): XComResult = throw NotImplementedError()
+  ): XComResult = XComResult().also { it.value = xcom }
 
   override fun setXCom(
     key: String,
@@ -184,6 +202,105 @@ class ClientTest {
     val connection = clientWith(result).getConnection("test_http")
 
     Assertions.assertNull(connection.port)
+  }
+
+  private fun xcomClient(xcom: Any?): Client {
+    val details =
+      StartupDetails().also {
+        it.ti =
+          TaskInstance().also { ti ->
+            ti.dagId = "current_dag"
+            ti.runId = "current_run"
+          }
+      }
+    return Client(details, FakeTransport(xcom = xcom))
+  }
+
+  @Test
+  @DisplayName("getXCom with a class matches keys ignoring case and underscores, and ignores unknown keys")
+  fun getXComReadsIntoClass() {
+    val client = xcomClient(mapOf("row_count" to 5L, "thresh" to 0.5))
+
+    Assertions.assertEquals(5L, client.getXCom(XComStats::class.java, taskId = "extract")?.rowCount)
+  }
+
+  @Test
+  @DisplayName("getXCom reads the list of a mapped task's result into an array class")
+  fun getXComReadsMappedResultIntoArray() {
+    val client = xcomClient(listOf(mapOf("row_count" to 5L), mapOf("row_count" to 7L)))
+
+    val stats = client.getXCom(Array<XComStats>::class.java, taskId = "extract")
+
+    Assertions.assertEquals(listOf(5L, 7L), stats?.map { it.rowCount })
+  }
+
+  @Test
+  @DisplayName("getXCom with a class names the XCom value and the target type in its error messages")
+  fun getXComNamesXComValueInErrors() {
+    listOf(
+      Triple(
+        mapOf("row_count" to 5L, "ROW_COUNT" to 6L),
+        XComStats::class.java,
+        "XCom value keys 'row_count' and 'ROW_COUNT' both match field XComStats.rowCount when case and " +
+          "underscores are ignored, so the SDK cannot tell which one to use. Name the field exactly as the key " +
+          "it should take.",
+      ),
+      Triple(mapOf("row_count" to "many"), XComStats::class.java, "Cannot convert the XCom value to org.apache.airflow.sdk.XComStats: "),
+      Triple(
+        listOf(mapOf("row_count" to "many")),
+        Array<XComStats>::class.java,
+        "Cannot convert the XCom value to org.apache.airflow.sdk.XComStats[]: ",
+      ),
+    ).forEach { (xcom, type, expected) ->
+      val client = xcomClient(xcom)
+
+      val error =
+        Assertions.assertThrows(IllegalArgumentException::class.java) { client.getXCom(type, taskId = "extract") }
+
+      val message = error.message.orEmpty()
+      Assertions.assertTrue(message.startsWith(expected)) { message }
+    }
+  }
+
+  @Test
+  @DisplayName("getXCom with a class names the XCom value in errors from objects nested at any level")
+  fun getXComNamesXComValueInNestedErrors() {
+    val nullRowCount = mapOf("row_count" to null)
+    listOf(
+      nullRowCount to XComStats::class.java,
+      listOf(nullRowCount) to Array<XComStats>::class.java,
+      mapOf("stats" to nullRowCount) to XComHolder::class.java,
+      mapOf("stats_by_name" to mapOf("a" to nullRowCount)) to XComHolder::class.java,
+      mapOf("stats_ref" to nullRowCount) to XComHolder::class.java,
+    ).forEach { (xcom, type) ->
+      val client = xcomClient(xcom)
+
+      val error =
+        Assertions.assertThrows(IllegalArgumentException::class.java) { client.getXCom(type, taskId = "extract") }
+
+      Assertions.assertEquals(
+        "XCom value key 'row_count' is null, but field XComStats.rowCount has a primitive type that cannot be " +
+          "null. Declare a boxed type (e.g. Integer instead of int) to receive null.",
+        error.message,
+      )
+    }
+  }
+
+  @Test
+  @DisplayName("getXCom with a class fails, instead of returning null, on a value that converts to null")
+  fun getXComFailsOnValueThatConvertsToNull() {
+    val client = xcomClient("")
+
+    val error =
+      Assertions.assertThrows(IllegalArgumentException::class.java) {
+        client.getXCom(Long::class.javaObjectType, taskId = "extract")
+      }
+
+    Assertions.assertEquals(
+      "Cannot convert the XCom value to java.lang.Long: the value converts to null, for example because it is " +
+        "an empty string.",
+      error.message,
+    )
   }
 
   @Test

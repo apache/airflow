@@ -26,11 +26,11 @@ import com.fasterxml.jackson.databind.introspect.BeanPropertyDefinition
 import com.fasterxml.jackson.databind.json.JsonMapper
 import java.util.concurrent.ConcurrentHashMap
 
-// Other tasks in the Dag run may read keys that the target class does not
-// declare, so this mapper must not fail on an unknown key. By default, Jackson
-// moves a date-time that carries an offset to UTC. For example,
-// 2024-01-31T02:00+08:00 would become 2024-01-30T18:00Z and fall on another
-// date. This mapper keeps the offset as written instead.
+// A Dag run conf or an XCom value can hold keys that other tasks read but the
+// target class does not declare, so this mapper must not fail on an unknown
+// key. By default, Jackson moves a date-time that carries an offset to UTC.
+// For example, 2024-01-31T02:00+08:00 would become 2024-01-30T18:00Z and fall
+// on another date. This mapper keeps the offset as written instead.
 //
 // FAIL_ON_NULL_FOR_PRIMITIVES stops Jackson from turning a null into 0, for
 // example in an int[]. It also rejects a record whose primitive component has
@@ -51,22 +51,37 @@ private val confMapper: ObjectMapper by lazy {
  * Converts a Dag run conf into an instance of [type] for
  * [org.apache.airflow.sdk.DagRun.getConf]. That function documents how keys
  * match fields.
- *
- * Jackson matches a key to a field only when the key is exactly the field
- * name. So this function first uses [foldArgName] to find the field that each
- * key matches, then renames the key to the exact name of that field.
  */
 internal fun <T : Any> bindConf(
   conf: Map<String, Any?>,
   type: Class<T>,
+): T = bindValue(conf, type, "Dag run conf")
+
+internal fun <T : Any> bindXCom(
+  value: Any,
+  type: Class<T>,
+): T = bindValue(value, type, "XCom value")
+
+/**
+ * Jackson matches a key to a field only when the key is exactly the field
+ * name. So this function first uses [foldArgName] to find the field that each
+ * key matches, then renames the key to the exact name of that field.
+ */
+private fun <T : Any> bindValue(
+  value: Any,
+  type: Class<T>,
+  source: String,
 ): T {
   val javaType = confMapper.constructType(type)
-  val matched = matchKeys(conf, javaType)
-  return try {
-    confMapper.convertValue(matched, javaType)
-  } catch (e: IllegalArgumentException) {
-    throw IllegalArgumentException("Cannot convert the Dag run conf to ${type.name}: ${e.message}", e)
-  }
+  val matched = matchKeys(value, javaType, source)
+  val failure = "Cannot convert the $source to ${type.typeName}"
+  val converted: T? =
+    try {
+      confMapper.convertValue(matched, javaType)
+    } catch (e: IllegalArgumentException) {
+      throw IllegalArgumentException("$failure: ${e.message}", e)
+    }
+  return requireNotNull(converted) { "$failure: the value converts to null, for example because it is an empty string." }
 }
 
 /**
@@ -79,12 +94,14 @@ internal fun <T : Any> bindConf(
 private fun matchKeys(
   value: Any?,
   type: JavaType,
+  source: String,
 ): Any? =
   when {
-    type.isReferenceType -> matchKeys(value, type.contentType)
-    value is Map<*, *> && type.isMapLikeType -> value.mapValues { (_, v) -> matchKeys(v, type.contentType) }
-    value is List<*> && (type.isCollectionLikeType || type.isArrayType) -> value.map { matchKeys(it, type.contentType) }
-    value is Map<*, *> -> matchFields(value, type)
+    type.isReferenceType -> matchKeys(value, type.contentType, source)
+    value is Map<*, *> && type.isMapLikeType -> value.mapValues { (_, v) -> matchKeys(v, type.contentType, source) }
+    value is List<*> && (type.isCollectionLikeType || type.isArrayType) ->
+      value.map { matchKeys(it, type.contentType, source) }
+    value is Map<*, *> -> matchFields(value, type, source)
     else -> value
   }
 
@@ -102,6 +119,7 @@ private fun matchKeys(
 private fun matchFields(
   obj: Map<*, *>,
   type: JavaType,
+  source: String,
 ): Map<String, Any?> {
   val fields = findFields(type)
   val className = type.rawClass.simpleName
@@ -117,15 +135,15 @@ private fun matchFields(
     }
     val other = keyOfField.put(field.name, key)
     require(other == null) {
-      "Dag run conf keys '$other' and '$key' both match field $className.${field.name} when case and " +
+      "$source keys '$other' and '$key' both match field $className.${field.name} when case and " +
         "underscores are ignored, so the SDK cannot tell which one to use. Name the field exactly as the key " +
         "it should take."
     }
     require(value != null || !field.primaryType.isPrimitive) {
-      "Dag run conf key '$key' is null, but field $className.${field.name} has a primitive type that cannot " +
+      "$source key '$key' is null, but field $className.${field.name} has a primitive type that cannot " +
         "be null. Declare a boxed type (e.g. Integer instead of int) to receive null."
     }
-    matched[field.name] = matchKeys(value, field.primaryType)
+    matched[field.name] = matchKeys(value, field.primaryType, source)
   }
   return matched
 }
@@ -162,7 +180,7 @@ private fun indexFields(type: JavaType): ConfFields {
     val previous = byFold.put(foldArgName(field.name), field)
     require(previous == null) {
       "Fields $className.${previous?.name} and $className.${field.name} differ only in case or underscores, " +
-        "so the SDK cannot tell which one a Dag run conf key should go to. Rename one of them."
+        "so the SDK cannot tell which one a key should go to. Rename one of them."
     }
   }
   return ConfFields(fields.associateBy { it.name }, byFold)
