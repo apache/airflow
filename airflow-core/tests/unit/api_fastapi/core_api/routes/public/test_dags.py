@@ -1195,9 +1195,7 @@ class TestPatchDags(TestDagEndpoint):
         assert response.status_code == 200
         tags = {dag["dag_id"]: [tag["name"] for tag in dag["tags"]] for dag in response.json()["dags"]}
         assert "tag_2" in tags[DAG1_ID]
-        # Only the audit log is written on the event loop, through the async engine, which doesn't block it.
-        assert len(event_loop_queries) == 1
-        assert event_loop_queries[0].startswith("INSERT INTO log ")
+        assert event_loop_queries == []
 
     @pytest.mark.parametrize(
         ("tags_to_add", "query_params", "body", "expected_ids", "expected_paused_ids"),
@@ -1958,6 +1956,24 @@ class TestDagDetails(TestDagEndpoint):
         response = test_client.get(f"/dags/{deadline_dag_id}/details")
         assert response.status_code == 200
         assert response.json()["dag_id"] == deadline_dag_id
+
+    @pytest.mark.parametrize(
+        ("tz", "expected"),
+        [
+            (pendulum.timezone("America/New_York"), "America/New_York"),
+            (pendulum.fixed_timezone(5 * 3600), "+05:00"),
+        ],
+    )
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    @_ALWAYS_RESERIALIZE
+    def test_dag_details_returns_dag_timezone(self, dag_maker, test_client, tz, expected):
+        with dag_maker("test_details_timezone", schedule=None, start_date=datetime(2021, 6, 15, tzinfo=tz)):
+            EmptyOperator(task_id="task1")
+        dag_maker.sync_dagbag_to_db()
+
+        response = test_client.get("/dags/test_details_timezone/details")
+        assert response.status_code == 200
+        assert response.json()["timezone"] == expected
 
 
 class TestGetDag(TestDagEndpoint):

@@ -109,7 +109,7 @@ const OlComponent = ({ children }: PropsWithChildren) => (
 
 const markdownContentStyles = {
   "& .katex-display": {
-    marginBlock: "0.75rem",
+    marginBlock: 3,
     overflowX: "auto",
     overflowY: "hidden",
   },
@@ -166,7 +166,6 @@ const createPreComponent =
   };
 
 const createMarkdownComponents = (style: SyntaxTheme): Components => ({
-  // eslint-disable-next-line id-length
   a: LinkComponent,
   blockquote: BlockquoteComponent,
   code: InlineCodeComponent,
@@ -182,7 +181,6 @@ const createMarkdownComponents = (style: SyntaxTheme): Components => ({
   img: ImgComponent,
   li: LiComponent,
   ol: OlComponent,
-  // eslint-disable-next-line id-length
   p: PComponent,
   pre: createPreComponent(style),
   table: TableComponent,

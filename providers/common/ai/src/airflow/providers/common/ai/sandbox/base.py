@@ -158,7 +158,13 @@ class SandboxSpec:
     :param env: Environment variables to set inside the sandbox. Airflow never
         populates this itself -- the DAG author decides what, if anything, the
         sandbox is given. Anything placed here is visible to model-generated
-        code, so scope it to what that code legitimately needs.
+        code, so scope it to what that code legitimately needs. When the spec is
+        given to a ``SandboxToolset`` run by an ``AgentOperator``, a value that
+        contains ``{{``, ``{%`` or ``{#`` is a Jinja template rendered at run time, so a
+        secret can be read on the worker; any other value is passed as written, and keys
+        are never rendered. Other fields are not rendered. When the spec comes from a
+        callable given to the toolset, the values are used as is, not rendered. See
+        :ref:`sandbox-credentials` for what a template may render to.
     :param block_network: Deny all outbound network access. Defaults to ``True``:
         an isolated sandbox that cannot phone home is the safe starting point,
         and egress is opened deliberately.

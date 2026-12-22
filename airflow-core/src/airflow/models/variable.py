@@ -30,8 +30,8 @@ from sqlalchemy.orm import Mapped, declared_attr, mapped_column, reconstructor, 
 from airflow._shared.secrets_backend.base import accepts_kwarg, call_secrets_backend_method
 from airflow._shared.secrets_masker import mask_secret
 from airflow.configuration import conf, ensure_secrets_loaded
+from airflow.crypto import get_fernet
 from airflow.models.base import ID_LEN, Base
-from airflow.models.crypto import get_fernet
 from airflow.process_context import should_use_task_sdk_api_path
 
 # AirflowSecretsBackendAccessDenied was added to task-sdk in 1.2.2. When
@@ -47,6 +47,7 @@ except ImportError:
         """Compat stub — never raised by task-sdk <1.2.2."""
 
 
+from airflow.secrets.cache import SecretCache
 from airflow.secrets.metastore import MetastoreBackend
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
@@ -278,8 +279,6 @@ class Variable(Base, LoggingMixin):
             )
 
         # check if the secret exists in the custom secrets' backend.
-        from airflow.sdk import SecretCache
-
         Variable.check_for_write_conflict(key=key, team_name=team_name)
         if serialize_json:
             stored_value = json.dumps(value, indent=2)
@@ -427,8 +426,6 @@ class Variable(Base, LoggingMixin):
                 "Multi-team mode is not configured in the Airflow environment but the task trying to delete the variable belongs to a team"
             )
 
-        from airflow.sdk import SecretCache
-
         ctx: contextlib.AbstractContextManager
         if session is not None:
             ctx = contextlib.nullcontext(session)
@@ -505,10 +502,7 @@ class Variable(Base, LoggingMixin):
             outright under ``prohibit_commit``.
         :return: Variable Value
         """
-        from airflow.sdk import SecretCache
-
         # check cache first
-        # enabled only if SecretCache.init() has been called first
         try:
             return SecretCache.get_variable(key, team_name=team_name)
         except SecretCache.NotPresentException:
@@ -549,12 +543,6 @@ class Variable(Base, LoggingMixin):
 
         SecretCache.save_variable(key, var_val, team_name=team_name)  # we save None as well
         return var_val
-
-    @staticmethod
-    @provide_session
-    def get_team_name(variable_key: str, *, session=NEW_SESSION) -> str | None:
-        stmt = select(Variable.team_name).where(Variable.key == variable_key)
-        return session.scalar(stmt)
 
     @staticmethod
     @provide_session

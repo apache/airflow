@@ -158,7 +158,7 @@ def _parse_partition_date(value: str | None, *, option: str) -> datetime.date | 
         if "T" not in value and " " not in value:
             return datetime.date.fromisoformat(value)
 
-        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).date()
+        return datetime.datetime.fromisoformat(value).date()
     except ValueError:
         raise SystemExit(
             f"Invalid {option}: {value!r}. Use YYYY-MM-DD or ISO 8601 datetime; only the date is used."
@@ -294,6 +294,7 @@ def clear(args, api_client=NEW_API_CLIENT) -> dict[str, int | bool]:
                 only_failed=args.only_failed,
                 only_running=args.only_running,
                 reset_dag_runs=True,
+                keep_task_state=args.keep_task_state,
             ),
         )
         cleared_task_instances += response.total_entries or 0

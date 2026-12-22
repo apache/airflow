@@ -36,3 +36,33 @@ To enable this feature, ``airflow.cfg`` must be configured as follows:
     remote_log_conn_id = MyCloudwatchConn
 
 In the above example, Airflow will try to use ``AwsLogsHook('MyCloudwatchConn')``.
+
+Reading logs needs the ``logs:DescribeLogStreams`` permission on the log group, besides ``logs:GetLogEvents``.
+The trigger of a deferred task writes to its own log stream, and Airflow finds it by listing the streams that
+start with the task's log name. Without the permission, Airflow reads the task's own stream alone and, while
+the task is deferred, its current trigger's stream. That stream is read from CloudWatch although the
+triggerer's log server serves it too, so the trigger's lines show where that server can't be reached.
+Reading a task's log makes a ``DescribeLogStreams`` call, which counts against the account's per-Region
+quota of ``DescribeLogStreams`` requests per second, shared with every other caller in the account. While the
+call is throttled, the log shows a notice and only the task's own stream. A running task that hasn't deferred
+is read without the call. Other tasks list their streams when their state or triggerer changes, and at most
+once a minute otherwise, rather than on every refresh.
+
+.. note::
+    Because ``PutLogEvents`` has no idempotency token, a retry after a lost network response can leave
+    duplicate events in CloudWatch itself (visible in CloudWatch Logs Insights or metric filters).
+    When reading a stream, Airflow drops events that repeat the same millisecond timestamp and message,
+    so legitimately identical lines logged within the same millisecond may be shown once.
+
+These options can be set through ``[logging] remote_task_handler_kwargs``:
+
+* ``log_level``: send only records at or above this level to Cloudwatch, for example ``{"log_level": "WARNING"}``.
+  Records below it are never written to Cloudwatch, only to the local log file, so
+  ``[logging] delete_local_logs`` deletes them for good. With ``[logging] delete_local_logs`` off, the default,
+  all of an asset watcher's rotated log files are kept, and Airflow never removes them, not even after the
+  trigger is deleted, so the triggerer's disk needs a log groomer.
+* ``write_to_cloudwatch``: set ``{"write_to_cloudwatch": false}`` to send nothing to Cloudwatch, for when
+  something else, such as Fluent Bit, ships the local log files there. Logs already in Cloudwatch can still be
+  read. The local log files are then kept even with ``[logging] delete_local_logs``, so the shipper can finish
+  reading them, and deleting them is up to it. For Airflow to read the logs, the shipper has to name each log
+  stream after the log file's path relative to ``[logging] base_log_folder``, with ``:`` replaced by ``_``.

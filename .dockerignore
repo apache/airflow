@@ -154,6 +154,9 @@ airflow/www/node_modules
 **/*.out
 **/hive_scratch_dir/
 
+# Base checkout of the performance harness (airflow-core/tests/integration/performance)
+dev/.perf-base
+
 # Exclude auto-generated Finder files on Mac OS
 **/.DS_Store
 **/Thumbs.db

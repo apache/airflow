@@ -399,9 +399,17 @@ class TestEmrServerlessStartJobOperator:
     def setup_method(self):
         self.mock_context = mock.MagicMock()
 
+    @pytest.mark.parametrize(
+        ("flex_execution", "expected_flex_args"),
+        [
+            pytest.param(None, {}, id="flex-not-set"),
+            pytest.param(True, {"flexExecution": {"enabled": True}}, id="flex-enabled"),
+            pytest.param(False, {"flexExecution": {"enabled": False}}, id="flex-disabled"),
+        ],
+    )
     @mock.patch.object(EmrServerlessHook, "get_waiter")
     @mock.patch.object(EmrServerlessHook, "conn")
-    def test_job_run_app_started(self, mock_conn, mock_get_waiter):
+    def test_job_run_app_started(self, mock_conn, mock_get_waiter, flex_execution, expected_flex_args):
         mock_get_waiter().wait.return_value = True
         mock_conn.get_application.return_value = {"application": {"state": "STARTED"}}
         mock_conn.start_job_run.return_value = {
@@ -417,6 +425,7 @@ class TestEmrServerlessStartJobOperator:
             execution_role_arn=execution_role_arn,
             job_driver=job_driver,
             configuration_overrides=configuration_overrides,
+            flex_execution=flex_execution,
         )
         id = operator.execute(self.mock_context)
         default_name = operator.name
@@ -431,6 +440,7 @@ class TestEmrServerlessStartJobOperator:
             jobDriver=job_driver,
             configurationOverrides=configuration_overrides,
             name=default_name,
+            **expected_flex_args,
         )
 
     @mock.patch.object(EmrServerlessHook, "get_waiter")

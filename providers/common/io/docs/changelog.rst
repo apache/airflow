@@ -25,6 +25,54 @@
 Changelog
 ---------
 
+1.11.3
+......
+
+.. note::
+    ``XComObjectStorageBackend`` now raises ``ValueError`` when a value has to be written to object storage
+    and the Dag, run, task or key ID is ``..``. On Airflow before 3.3 the default ``[core] allowed_run_id_pattern``
+    accepts a ``..`` run ID, so a run triggered with ``run_id=".."`` hits this; from Airflow 3.3 such IDs need
+    ``[core] allow_double_dot_in_ids``. Values stored under such a path could not be read back. Rename the ID
+    to keep using object storage.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Reject object storage references with '..' segments in common.io (#78225)``
+* ``Keep small state store values inline with a worker state backend (#74421)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+1.11.2
+......
+
+.. note::
+    ``StateStoreObjectStorageBackend`` now raises ``ValueError`` when ``[common.io] state_store_objectstorage_path``
+    has no URL scheme (for example ``/tmp/task-state``). Before, large values were written but reading them back
+    failed with ``JSONDecodeError``. Plain ``get``, ``set``, ``delete`` and ``clear`` calls worked with such a
+    path and now raise too. Set the path to a URL such as ``s3://conn_id@bucket/task-state``, or
+    ``file:///path/to/task-state`` for local storage.
+
+    ``XComObjectStorageBackend`` now raises ``ValueError`` when it has to write a value to object storage
+    and ``[common.io] xcom_objectstorage_path`` has no URL scheme (for example ``""`` or ``/tmp/xcom``).
+    Before, the write succeeded but reads returned the file path instead of the value. Set the path to a
+    URL such as ``s3://conn_id@bucket/path``, or ``file:///path/to/xcom`` for local storage.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fail fast when common-io state store path has no url scheme (#77435)``
+* ``Fail fast when common-io xcom object storage path has no url scheme (#77370)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 1.11.1
 ......
 

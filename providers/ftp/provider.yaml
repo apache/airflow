@@ -23,8 +23,10 @@ description: |
 
 state: ready
 lifecycle: production
-source-date-epoch: 1793816745
+source-date-epoch: 1797560604
 versions:
+  - 3.17.0
+  - 3.16.3
   - 3.16.2
   - 3.16.1
   - 3.16.0
@@ -110,3 +112,6 @@ connection-types:
   - hook-class-name: airflow.providers.ftp.hooks.ftp.FTPHook
     hook-name: "FTP"
     connection-type: ftp
+
+filesystems:
+  - airflow.providers.ftp.fs.ftp

@@ -20,6 +20,13 @@ name: Special tests
 on:  # yamllint disable-line rule:truthy
   workflow_call:
     inputs:
+      merge-with:
+        description: >-
+          The base branch commit and merge base to merge the pushed commit with, space-separated;
+          empty outside fork CI runs.
+        required: false
+        default: ""
+        type: string
       runners:
         description: "The array of labels (in json form) determining runners."
         required: true
@@ -46,10 +53,6 @@ on:  # yamllint disable-line rule:truthy
         type: string
       providers-split-test-types-list-as-strings-in-json:
         description: "The providers test types for the jobs running them in parallel in the CI image"
-        required: true
-        type: string
-      run-coverage:
-        description: "Whether to run coverage or not (true/false)"
         required: true
         type: string
       default-python-version:
@@ -102,6 +105,7 @@ jobs:
       contents: read
       packages: read
     with:
+      merge-with: ${{ inputs.merge-with }}
       runners: ${{ format(inputs.in-memory-runners, '8+16', '32+128') }}
       platform: ${{ inputs.platform }}
       downgrade-sqlalchemy: "true"
@@ -114,7 +118,6 @@ jobs:
       excluded-providers-as-string: ${{ inputs.excluded-providers-as-string }}
       excludes: "[]"
       test-types-as-strings-in-json: ${{ inputs.core-test-types-list-as-strings-in-json }}
-      run-coverage: ${{ inputs.run-coverage }}
       debug-resources: ${{ inputs.debug-resources }}
       skip-providers-tests: ${{ inputs.skip-providers-tests }}
       use-uv: ${{ inputs.use-uv }}
@@ -127,6 +130,7 @@ jobs:
       contents: read
       packages: read
     with:
+      merge-with: ${{ inputs.merge-with }}
       runners: ${{ format(inputs.in-memory-runners, '32+64', '128+256') }}
       platform: ${{ inputs.platform }}
       downgrade-sqlalchemy: "true"
@@ -139,7 +143,6 @@ jobs:
       excluded-providers-as-string: ${{ inputs.excluded-providers-as-string }}
       excludes: "[]"
       test-types-as-strings-in-json: ${{ inputs.providers-split-test-types-list-as-strings-in-json }}
-      run-coverage: ${{ inputs.run-coverage }}
       debug-resources: ${{ inputs.debug-resources }}
       skip-providers-tests: ${{ inputs.skip-providers-tests }}
       use-uv: ${{ inputs.use-uv }}
@@ -152,6 +155,7 @@ jobs:
       contents: read
       packages: read
     with:
+      merge-with: ${{ inputs.merge-with }}
       runners: ${{ format(inputs.in-memory-runners, '8+16', '32+128') }}
       platform: ${{ inputs.platform }}
       upgrade-sqlalchemy: "true"
@@ -164,7 +168,6 @@ jobs:
       excluded-providers-as-string: ${{ inputs.excluded-providers-as-string }}
       excludes: "[]"
       test-types-as-strings-in-json: ${{ inputs.core-test-types-list-as-strings-in-json }}
-      run-coverage: ${{ inputs.run-coverage }}
       debug-resources: ${{ inputs.debug-resources }}
       skip-providers-tests: ${{ inputs.skip-providers-tests }}
       use-uv: ${{ inputs.use-uv }}
@@ -177,6 +180,7 @@ jobs:
       contents: read
       packages: read
     with:
+      merge-with: ${{ inputs.merge-with }}
       runners: ${{ format(inputs.in-memory-runners, '32+64', '128+256') }}
       platform: ${{ inputs.platform }}
       upgrade-sqlalchemy: "true"
@@ -189,7 +193,6 @@ jobs:
       excluded-providers-as-string: ${{ inputs.excluded-providers-as-string }}
       excludes: "[]"
       test-types-as-strings-in-json: ${{ inputs.providers-split-test-types-list-as-strings-in-json }}
-      run-coverage: ${{ inputs.run-coverage }}
       debug-resources: ${{ inputs.debug-resources }}
       skip-providers-tests: ${{ inputs.skip-providers-tests }}
       use-uv: ${{ inputs.use-uv }}
@@ -202,6 +205,7 @@ jobs:
       contents: read
       packages: read
     with:
+      merge-with: ${{ inputs.merge-with }}
       runners: ${{ format(inputs.in-memory-runners, '8+16', '32+128') }}
       platform: ${{ inputs.platform }}
       upgrade-boto: "true"
@@ -215,7 +219,6 @@ jobs:
       excludes: "[]"
       test-types-as-strings-in-json: ${{ inputs.core-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ inputs.include-success-outputs }}
-      run-coverage: ${{ inputs.run-coverage }}
       debug-resources: ${{ inputs.debug-resources }}
       skip-providers-tests: ${{ inputs.skip-providers-tests }}
       use-uv: ${{ inputs.use-uv }}
@@ -228,6 +231,7 @@ jobs:
       contents: read
       packages: read
     with:
+      merge-with: ${{ inputs.merge-with }}
       runners: ${{ format(inputs.in-memory-runners, '32+64', '128+256') }}
       platform: ${{ inputs.platform }}
       upgrade-boto: "true"
@@ -241,7 +245,6 @@ jobs:
       excludes: "[]"
       test-types-as-strings-in-json: ${{ inputs.providers-split-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ inputs.include-success-outputs }}
-      run-coverage: ${{ inputs.run-coverage }}
       debug-resources: ${{ inputs.debug-resources }}
       skip-providers-tests: ${{ inputs.skip-providers-tests }}
       use-uv: ${{ inputs.use-uv }}
@@ -254,6 +257,7 @@ jobs:
       contents: read
       packages: read
     with:
+      merge-with: ${{ inputs.merge-with }}
       runners: ${{ format(inputs.in-memory-runners, '8+16', '32+128') }}
       platform: ${{ inputs.platform }}
       downgrade-pendulum: "true"
@@ -267,7 +271,6 @@ jobs:
       excludes: "[]"
       test-types-as-strings-in-json: ${{ inputs.core-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ inputs.include-success-outputs }}
-      run-coverage: ${{ inputs.run-coverage }}
       debug-resources: ${{ inputs.debug-resources }}
       skip-providers-tests: ${{ inputs.skip-providers-tests }}
       use-uv: ${{ inputs.use-uv }}
@@ -280,6 +283,7 @@ jobs:
       contents: read
       packages: read
     with:
+      merge-with: ${{ inputs.merge-with }}
       runners: ${{ format(inputs.in-memory-runners, '32+64', '128+256') }}
       platform: ${{ inputs.platform }}
       downgrade-pendulum: "true"
@@ -293,7 +297,6 @@ jobs:
       excludes: "[]"
       test-types-as-strings-in-json: ${{ inputs.providers-split-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ inputs.include-success-outputs }}
-      run-coverage: ${{ inputs.run-coverage }}
       debug-resources: ${{ inputs.debug-resources }}
       skip-providers-tests: ${{ inputs.skip-providers-tests }}
       use-uv: ${{ inputs.use-uv }}
@@ -306,6 +309,7 @@ jobs:
       contents: read
       packages: read
     with:
+      merge-with: ${{ inputs.merge-with }}
       runners: ${{ format(inputs.runners, '4+8', '16+32') }}
       platform: ${{ inputs.platform }}
       test-name: "Postgres"
@@ -318,7 +322,6 @@ jobs:
       excludes: "[]"
       test-types-as-strings-in-json: ${{ inputs.core-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ inputs.include-success-outputs }}
-      run-coverage: ${{ inputs.run-coverage }}
       debug-resources: ${{ inputs.debug-resources }}
       skip-providers-tests: ${{ inputs.skip-providers-tests }}
       use-uv: ${{ inputs.use-uv }}
@@ -331,6 +334,7 @@ jobs:
       contents: read
       packages: read
     with:
+      merge-with: ${{ inputs.merge-with }}
       runners: ${{ format(inputs.runners, '4+8', '16+32') }}
       platform: ${{ inputs.platform }}
       test-name: "Postgres"
@@ -343,7 +347,6 @@ jobs:
       excludes: "[]"
       test-types-as-strings-in-json: ${{ inputs.providers-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ inputs.include-success-outputs }}
-      run-coverage: ${{ inputs.run-coverage }}
       debug-resources: ${{ inputs.debug-resources }}
       skip-providers-tests: ${{ inputs.skip-providers-tests }}
       use-uv: ${{ inputs.use-uv }}
@@ -356,6 +359,7 @@ jobs:
       contents: read
       packages: read
     with:
+      merge-with: ${{ inputs.merge-with }}
       runners: ${{ format(inputs.runners, '8+16', '32+64') }}
       platform: ${{ inputs.platform }}
       test-name: "SystemTest"
@@ -368,7 +372,6 @@ jobs:
       excludes: "[]"
       test-types-as-strings-in-json: ${{ inputs.core-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ inputs.include-success-outputs }}
-      run-coverage: ${{ inputs.run-coverage }}
       debug-resources: ${{ inputs.debug-resources }}
       skip-providers-tests: ${{ inputs.skip-providers-tests }}
       use-uv: ${{ inputs.use-uv }}

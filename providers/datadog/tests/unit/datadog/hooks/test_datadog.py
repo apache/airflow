@@ -23,8 +23,8 @@ from unittest import mock
 import pytest
 
 from airflow.models import Connection
-from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.datadog.hooks.datadog import DatadogHook
+from airflow.providers.common.compat.sdk import AirflowException, BaseHook
+from airflow.providers.datadog.hooks.datadog import DatadogApiError, DatadogHook
 
 APP_KEY = "app_key"
 API_KEY = "api_key"
@@ -47,8 +47,8 @@ DEVICE_NAME = "device-name"
 
 class TestDatadogHook:
     def setup_method(self):
-        with mock.patch("airflow.providers.datadog.hooks.datadog.initialize"):
-            with mock.patch("airflow.providers.datadog.hooks.datadog.DatadogHook.get_connection") as m:
+        with mock.patch("airflow.providers.datadog.hooks.datadog.initialize", autospec=True):
+            with mock.patch.object(BaseHook, "get_connection", autospec=True) as m:
                 m.return_value = Connection(
                     extra=json.dumps(
                         {
@@ -60,8 +60,8 @@ class TestDatadogHook:
                 )
                 self.hook = DatadogHook()
 
-    @mock.patch("airflow.providers.datadog.hooks.datadog.initialize")
-    @mock.patch("airflow.providers.datadog.hooks.datadog.DatadogHook.get_connection")
+    @mock.patch("airflow.providers.datadog.hooks.datadog.initialize", autospec=True)
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
     def test_api_key_required(self, mock_get_connection, mock_initialize):
         mock_get_connection.return_value = Connection()
         with pytest.raises(AirflowException) as ctx:
@@ -78,7 +78,13 @@ class TestDatadogHook:
         with pytest.raises(AirflowException):
             self.hook.validate_response({"status": "error"})
 
-    @mock.patch("airflow.providers.datadog.hooks.datadog.api.Metric.send")
+    def test_validate_response_error_without_status(self):
+        errors = ["This organization is not enabled for the v1 events API."]
+
+        with pytest.raises(DatadogApiError, match="not enabled for the v1 events API"):
+            self.hook.validate_response({"errors": errors})
+
+    @mock.patch("airflow.providers.datadog.hooks.datadog.api.Metric.send", autospec=True)
     def test_send_metric(self, mock_send):
         mock_send.return_value = {"status": "ok"}
         self.hook.send_metric(
@@ -97,8 +103,8 @@ class TestDatadogHook:
             interval=INTERVAL,
         )
 
-    @mock.patch("airflow.providers.datadog.hooks.datadog.api.Metric.query")
-    @mock.patch("airflow.providers.datadog.hooks.datadog.time.time")
+    @mock.patch("airflow.providers.datadog.hooks.datadog.api.Metric.query", autospec=True)
+    @mock.patch("airflow.providers.datadog.hooks.datadog.time.time", autospec=True)
     def test_query_metric(self, mock_time, mock_query):
         now = 12345
         mock_time.return_value = now
@@ -110,7 +116,7 @@ class TestDatadogHook:
             query="query",
         )
 
-    @mock.patch("airflow.providers.datadog.hooks.datadog.api.Event.create")
+    @mock.patch("airflow.providers.datadog.hooks.datadog.api.Event.create", autospec=True)
     def test_post_event(self, mock_create):
         mock_create.return_value = {"status": "ok"}
         self.hook.post_event(

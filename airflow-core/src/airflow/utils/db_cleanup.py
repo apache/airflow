@@ -254,6 +254,20 @@ config_list: list[_TableConfig] = [
             )
         ],
     ),
+    # Keep a manifest while any Dag, Dag run, Dag version or release reference still names its version,
+    # whatever the bundle name (versions are content hashes).
+    _TableConfig(
+        table_name="dag_bundle_manifest",
+        recency_column_name="created_at",
+        extra_columns=["bundle_version"],
+        skip_if_referenced=[
+            ("dag", "bundle_version"),
+            ("dag_run", "bundle_version"),
+            ("dag_version", "bundle_version"),
+            ("dag_bundle_manifest_ref", "bundle_version"),
+        ],
+        referenced_pk_column="bundle_version",
+    ),
     _TableConfig(table_name="import_error", recency_column_name="timestamp"),
     _TableConfig(table_name="log", recency_column_name="dttm", dag_id_column_name="dag_id"),
     _TableConfig(
@@ -642,10 +656,9 @@ def _delete_directly(
     dialect_name: str,
 ) -> None:
     pk_cols = list(source_table.primary_key.columns)
-    pk_query = limited_query.with_only_columns(
+    rows_to_delete = limited_query.with_only_columns(
         *[literal_column(f"{_BASE_TABLE_ALIAS}.{col.name}").label(col.name) for col in pk_cols]
-    )
-    rows_to_delete = pk_query.subquery("rows_to_delete")
+    ).subquery("rows_to_delete")
 
     if dialect_name == "mysql":
         delete = source_table.delete().where(

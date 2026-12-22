@@ -36,9 +36,10 @@ import yaml
 from sqlalchemy import func, select
 
 from airflow import settings
+from airflow._shared.state import TaskScope
 from airflow._shared.timezones import timezone
 from airflow.cli import cli_parser
-from airflow.cli.commands import dag_command
+from airflow.cli.commands import dag_command, task_command
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.dag_processing.dagbag import DagBag, sync_bag_to_db
 from airflow.dag_processing.processor import DagFileParsingResult, DagFileProcessorProcess
@@ -53,6 +54,7 @@ from airflow.sdk import DAG, Asset, BaseOperator, CronPartitionTimetable, Partit
 from airflow.sdk.definitions.dag import _run_inline_trigger
 from airflow.sdk.execution_time.comms import _RequestFrame, _ResponseFrame
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
+from airflow.state.metastore import MetastoreBackend
 from airflow.timetables.base import Timetable
 from airflow.triggers.base import TriggerEvent
 from airflow.utils.cli import get_db_dag
@@ -152,7 +154,7 @@ class TestCliDags:
         assert "digraph" in out
         assert "graph [rankdir=LR]" in out
 
-    @mock.patch("airflow.cli.commands.dag_command.render_dag_dependencies")
+    @mock.patch("airflow.utils.dot_renderer.render_dag_dependencies")
     def test_show_dag_dependencies_save(self, mock_render_dag_dependencies, stdout_capture):
         with stdout_capture as temp_stdout:
             dag_command.dag_dependencies_show(
@@ -172,7 +174,7 @@ class TestCliDags:
         assert "graph [label=example_bash_operator labelloc=t rankdir=LR]" in out
         assert "runme_2 -> run_after_loop" in out
 
-    @mock.patch("airflow.cli.commands.dag_command.render_dag")
+    @mock.patch("airflow.utils.dot_renderer.render_dag")
     def test_show_dag_save(self, mock_render_dag, stdout_capture):
         with stdout_capture as temp_stdout:
             dag_command.dag_show(
@@ -185,7 +187,7 @@ class TestCliDags:
         assert "File awesome.png saved" in out
 
     @mock.patch("airflow.cli.commands.dag_command.subprocess.Popen")
-    @mock.patch("airflow.cli.commands.dag_command.render_dag")
+    @mock.patch("airflow.utils.dot_renderer.render_dag")
     def test_show_dag_imgcat(self, mock_render_dag, mock_popen, stdout_capture):
         mock_render_dag.return_value.pipe.return_value = b"DOT_DATA"
         mock_proc = mock.MagicMock()
@@ -672,6 +674,38 @@ class TestCliDags:
         dag_command.dag_unpause(args)
         assert not DagModel.get_dagmodel("example_bash_operator").is_paused
 
+    @pytest.mark.parametrize("output", ["table", "plain", "json", "yaml"])
+    @pytest.mark.parametrize("use_regex", [False, True])
+    @pytest.mark.parametrize(("subcommand", "is_paused"), [("pause", True), ("unpause", False)])
+    def test_pause_unpause_output(self, subcommand, is_paused, use_regex, output, stdout_capture):
+        dag_ids = ["example_bash_operator", "example_bash_decorator"]
+        with create_session() as session:
+            for dag_id in dag_ids:
+                session.get(DagModel, dag_id).set_scheduling_state(
+                    DagSchedulingState.ACTIVE if is_paused else DagSchedulingState.PAUSED
+                )
+
+        args = ["dags", subcommand, "^example_bash_" if use_regex else dag_ids[0], "--output", output]
+        if use_regex:
+            args.extend(["--treat-dag-id-as-regex", "--yes"])
+        with stdout_capture as temp_stdout:
+            getattr(dag_command, f"dag_{subcommand}")(self.parser.parse_args(args))
+
+        expected_ids = dag_ids if use_regex else dag_ids[:1]
+        out = temp_stdout.getvalue()
+        if output in ("json", "yaml"):
+            rows = json.loads(out) if output == "json" else yaml.safe_load(out)
+            assert sorted(rows, key=lambda row: row["dag_id"]) == [
+                {"dag_id": dag_id, "is_paused": str(is_paused)} for dag_id in sorted(expected_ids)
+            ]
+        else:
+            rows = [line.replace("|", " ").split() for line in out.splitlines() if "example_bash_" in line]
+            assert sorted(rows) == [[dag_id, str(is_paused)] for dag_id in sorted(expected_ids)]
+        for dag_id in dag_ids:
+            assert DagModel.get_dagmodel(dag_id).is_paused is (
+                is_paused if dag_id in expected_ids else not is_paused
+            )
+
     def test_pause_unpause_from_dag_cli(self):
         """``DAG.cli()`` passes the Dag positionally and its parser drops ``--dag-id``."""
         parser = cli_parser.get_parser(dag_parser=True)
@@ -1081,7 +1115,7 @@ class TestCliDags:
             ]
         )
 
-    @mock.patch("airflow.cli.commands.dag_command.render_dag", return_value=MagicMock(source="SOURCE"))
+    @mock.patch("airflow.utils.dot_renderer.render_dag", return_value=MagicMock(source="SOURCE"))
     @mock.patch("airflow.cli.commands.dag_command.get_bagged_dag", autospec=True)
     def test_dag_test_show_dag(self, mock_get_dag, mock_render_dag, stdout_capture):
         mock_get_dag.return_value.test.return_value.run_id = "__test_dag_test_show_dag_fake_dag_run_run_id__"
@@ -1110,7 +1144,7 @@ class TestCliDags:
         mock_render_dag.assert_has_calls([mock.call(mock_get_dag.return_value, tis=[])])
         assert "SOURCE" in output
 
-    @mock.patch("airflow.cli.commands.dag_command.render_dag", autospec=True)
+    @mock.patch("airflow.utils.dot_renderer.render_dag", autospec=True)
     @mock.patch.object(DAG, "test", autospec=True)
     def test_dag_test_show_dag_from_dag_cli(self, mock_test, mock_render_dag, dag_maker, stdout_capture):
         """``DAG.cli()`` passes the Dag positionally and its parser drops ``dag_id``."""
@@ -1521,6 +1555,25 @@ class TestCliDagsClear:
         args = parser.parse_args(["dags", "clear", self.DAG_ID, "--yes", *extra_args])
         with pytest.raises(SystemExit, match="mutually exclusive"):
             dag_command.dag_clear(args)
+
+    @pytest.mark.usefixtures("seeded_partitioned_runs")
+    @pytest.mark.parametrize(
+        ("command", "func"),
+        [
+            (["dags", "clear", DAG_ID, "--run-id", "part_2026_03_10"], dag_command.dag_clear),
+            (["tasks", "clear", DAG_ID], task_command.task_clear),
+        ],
+    )
+    @pytest.mark.parametrize(("extra_args", "kept"), [([], False), (["--keep-task-state"], True)])
+    def test_keep_task_state(self, parser, command, func, extra_args, kept):
+        scope = TaskScope(dag_id=self.DAG_ID, run_id="part_2026_03_10", task_id="t1", map_index=-1)
+        with create_session() as session:
+            MetastoreBackend().set(scope, "job_id", "app_1234", session=session)
+
+        func(parser.parse_args([*command, "--yes", *extra_args]))
+
+        with create_session() as session:
+            assert (MetastoreBackend().get(scope, "job_id", session=session) is not None) is kept
 
     @pytest.mark.usefixtures("seeded_partitioned_runs")
     def test_rejects_inverted_window(self, parser):

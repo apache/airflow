@@ -83,7 +83,7 @@ class TestS3VectorsCreateVectorBucketOperator:
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateVectorBucket",
         )
-        mock_conn.get_vector_bucket.return_value = {"vectorBucketArn": BUCKET_ARN}
+        mock_conn.get_vector_bucket.return_value = {"vectorBucket": {"vectorBucketArn": BUCKET_ARN}}
         op.hook.conn = mock_conn
 
         result = op.execute({})

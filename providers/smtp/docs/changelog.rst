@@ -27,6 +27,34 @@
 Changelog
 ---------
 
+3.2.3
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Close SMTP clients after connection tests (#77343)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
+3.2.2
+.....
+
+Misc
+~~~~
+
+* ``Give the SMTP emailer its own defaults for the [smtp] options (#76346)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 3.2.1
 .....
 

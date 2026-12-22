@@ -24,8 +24,10 @@ import { handlers as configHandlers } from "./config";
 import { handlers as dagHandlers } from "./dag";
 import { handlers as dagRunsHandlers } from "./dag_runs";
 import { handlers as dagsHandlers } from "./dags";
+import { handlers as dashboardHandlers } from "./dashboard";
 import { handlers as logHandlers } from "./log";
 import { handlers as taskInstancesHandlers } from "./task_instances";
+import { handlers as triggersHandlers } from "./triggers";
 
 export const handlers = [
   ...backfillsHandlers,
@@ -33,9 +35,11 @@ export const handlers = [
   ...configHandlers,
   ...dagHandlers,
   ...dagRunsHandlers,
+  ...dashboardHandlers,
   ...dagsHandlers,
   ...logHandlers,
   ...adminHandlers,
   ...appHandlers,
   ...taskInstancesHandlers,
+  ...triggersHandlers,
 ];

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Annotated, cast
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Query, status
-from sqlalchemy import and_, delete, exists, func, select
+from sqlalchemy import and_, delete, exists, func, select, true
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import joinedload, subqueryload
 
@@ -31,7 +31,7 @@ from airflow.api_fastapi.app import get_auth_manager
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity, DagDetails
 from airflow.api_fastapi.common.dagbag import DagBagDep, get_latest_version_of_dag
 from airflow.api_fastapi.common.db.assets import eager_load_asset_reference_teams
-from airflow.api_fastapi.common.db.common import SessionDep, paginated_select
+from airflow.api_fastapi.common.db.common import SessionDep, apply_filters_to_select, paginated_select
 from airflow.api_fastapi.common.parameters import (
     BaseParam,
     FilterParam,
@@ -54,7 +54,12 @@ from airflow.api_fastapi.common.parameters import (
     datetime_range_filter_factory,
     filter_param_factory,
 )
+from airflow.api_fastapi.common.parameters.asset import (
+    QueryAssetEventTriggerIdFilter,
+    QueryAssetTriggerIdFilter,
+)
 from airflow.api_fastapi.common.router import AirflowRouter
+from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
 from airflow.api_fastapi.core_api.datamodels.assets import (
     AssetAliasCollectionResponse,
     AssetAliasResponse,
@@ -62,6 +67,8 @@ from airflow.api_fastapi.core_api.datamodels.assets import (
     AssetEventCollectionResponse,
     AssetEventResponse,
     AssetResponse,
+    AssetWatcherPatchBody,
+    AssetWatcherResponse,
     CreateAssetEventsBody,
     MaterializeAssetBody,
     QueuedEventCollectionResponse,
@@ -98,7 +105,7 @@ from airflow.models.asset import (
 from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.trigger import Trigger
-from airflow.utils.sqlalchemy import with_row_locks
+from airflow.utils.sqlalchemy import get_dialect_name, with_row_locks
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -106,6 +113,8 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Result
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import ColumnElement, Select
+
+    from airflow.api_fastapi.core_api.base import OrmClause
 
 assets_router = AirflowRouter(tags=["Asset"])
 
@@ -258,6 +267,7 @@ def get_assets(
     uri_pattern: QueryUriPatternSearch,
     uri_prefix_pattern: QueryUriPrefixPatternSearch,
     dag_ids: QueryAssetDagIdPatternSearch,
+    trigger_id: QueryAssetTriggerIdFilter,
     only_active: Annotated[OnlyActiveFilter, Depends(OnlyActiveFilter.depends)],
     order_by: Annotated[
         SortParam,
@@ -310,6 +320,7 @@ def get_assets(
             uri_pattern,
             uri_prefix_pattern,
             dag_ids,
+            trigger_id,
             readable_assets_filter,
         ],
         order_by=order_by,
@@ -327,6 +338,9 @@ def get_assets(
             subqueryload(AssetModel.watchers)
             .joinedload(AssetWatcherModel.trigger)
             .joinedload(Trigger.triggerer_job),
+            subqueryload(AssetModel.watchers)
+            .joinedload(AssetWatcherModel.trigger)
+            .selectinload(Trigger.asset_watchers),
         )
     )
 
@@ -421,6 +435,7 @@ def get_asset_events(
     asset_id: Annotated[
         FilterParam[int | None], Depends(filter_param_factory(AssetEvent.asset_id, int | None))
     ],
+    trigger_id: QueryAssetEventTriggerIdFilter,
     source_dag_id: Annotated[
         FilterParam[str | None], Depends(filter_param_factory(AssetEvent.source_dag_id, str | None))
     ],
@@ -454,29 +469,54 @@ def get_asset_events(
     if name_pattern.value is not None or name_prefix_pattern.value is not None:
         base_statement = base_statement.join(AssetModel, AssetEvent.asset_id == AssetModel.id)
 
+    filters: list[OrmClause] = [
+        asset_id,
+        source_dag_id,
+        source_task_id,
+        source_task_instance_id,
+        source_run_id,
+        source_map_index,
+        partition_key,
+        partition_key_regexp_pattern,
+        name_pattern,
+        name_prefix_pattern,
+        extra_filter,
+        timestamp_range,
+        readable_asset_events_filter,
+        readable_asset_events_by_asset_filter,
+    ]
     assets_event_select, total_entries = paginated_select(
         statement=base_statement,
-        filters=[
-            asset_id,
-            source_dag_id,
-            source_task_id,
-            source_task_instance_id,
-            source_run_id,
-            source_map_index,
-            partition_key,
-            partition_key_regexp_pattern,
-            name_pattern,
-            name_prefix_pattern,
-            extra_filter,
-            timestamp_range,
-            readable_asset_events_filter,
-            readable_asset_events_by_asset_filter,
-        ],
+        filters=[trigger_id, *filters],
         order_by=order_by,
         offset=offset,
         limit=limit,
         session=session,
     )
+    if trigger_id.value is not None and get_dialect_name(session) != "sqlite":
+        # The page is among each watched asset's own first offset + limit events, which
+        # idx_asset_id_timestamp reads without ordering every event of a busy asset. SQLite has no LATERAL.
+        watched = (
+            select(AssetWatcherModel.asset_id)
+            .where(AssetWatcherModel.trigger_id == trigger_id.value)
+            .distinct()
+            .subquery()
+        )
+        per_asset = (
+            order_by.to_orm(
+                apply_filters_to_select(
+                    statement=base_statement.with_only_columns(AssetEvent.id).where(
+                        AssetEvent.asset_id == watched.c.asset_id
+                    ),
+                    filters=filters,
+                )
+            )
+            .limit((offset.value or 0) + cast("int", limit.value))
+            .lateral()
+        )
+        assets_event_select = assets_event_select.where(
+            AssetEvent.id.in_(select(per_asset.c.id).select_from(watched).join(per_asset, true()))
+        )
 
     assets_event_select = assets_event_select.options(
         subqueryload(AssetEvent.created_dagruns), joinedload(AssetEvent.asset), load_source_region()
@@ -495,7 +535,7 @@ def get_asset_events(
 
 @assets_router.post(
     "/assets/events",
-    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND, HTTP_422_UNPROCESSABLE_CONTENT]),
     dependencies=[
         Depends(requires_access_asset(method="POST", asset_id_from_body=True)),
         Depends(action_logging()),
@@ -507,9 +547,19 @@ def create_asset_event(
     user: GetUserDep,
 ) -> AssetEventResponse:
     """Create asset events."""
-    asset_model = session.scalar(select(AssetModel).where(AssetModel.id == body.asset_id).limit(1))
+    asset_model = session.scalar(
+        select(AssetModel)
+        .where(AssetModel.id == body.asset_id)
+        .options(joinedload(AssetModel.active))
+        .limit(1)
+    )
     if not asset_model:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Asset with ID: `{body.asset_id}` was not found")
+    if not asset_model.active:
+        raise HTTPException(
+            HTTP_422_UNPROCESSABLE_CONTENT,
+            f"Asset with ID: `{body.asset_id}` is not active, so an asset event cannot be created for it",
+        )
     timestamp = timezone.utcnow()
 
     api_user_teams: set[str] = set()
@@ -619,7 +669,7 @@ def materialize_asset(
                     status.HTTP_403_FORBIDDEN, f"Draining requires permission to edit Dag: {dag_id}"
                 )
             DagModel.start_drain(dag_id, session=session)
-        return dag.create_dagrun(
+        dag_run = dag.create_dagrun(
             run_id=params["run_id"],
             logical_date=params["logical_date"],
             data_interval=params["data_interval"],
@@ -640,6 +690,8 @@ def materialize_asset(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
     except DagVersionNotFound as e:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from e
+
+    return dag_run
 
 
 @assets_router.get(
@@ -713,6 +765,9 @@ def get_asset(
             joinedload(AssetModel.watchers)
             .joinedload(AssetWatcherModel.trigger)
             .joinedload(Trigger.triggerer_job),
+            joinedload(AssetModel.watchers)
+            .joinedload(AssetWatcherModel.trigger)
+            .selectinload(Trigger.asset_watchers),
         )
     )
 
@@ -930,3 +985,46 @@ def delete_dag_asset_queued_event(
                 f"Queued event with dag_id: `{dag_id}` and asset_id: `{asset_id}`", partition_key
             ),
         )
+
+
+@assets_router.patch(
+    "/assets/{asset_id}/watchers/{trigger_id}",
+    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+    dependencies=[
+        Depends(requires_access_asset(method="PUT")),
+        Depends(action_logging()),
+    ],
+)
+def patch_asset_watcher(
+    asset_id: int,
+    trigger_id: int,
+    patch_body: AssetWatcherPatchBody,
+    session: SessionDep,
+) -> AssetWatcherResponse:
+    """Pause or resume an asset watcher."""
+    watcher = session.scalar(
+        select(AssetWatcherModel)
+        .where(
+            AssetWatcherModel.asset_id == asset_id,
+            AssetWatcherModel.trigger_id == trigger_id,
+        )
+        .options(joinedload(AssetWatcherModel.trigger))
+    )
+    if watcher is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"Asset watcher with asset_id: {asset_id} and trigger_id: {trigger_id} was not found",
+        )
+
+    # Only the watcher row is written; the triggerer that owns the trigger releases it once it is
+    # paused (Trigger.release_paused), so concurrent pauses of watchers sharing it cannot race.
+    watcher.is_paused = patch_body.is_paused
+    session.flush()
+
+    return AssetWatcherResponse(
+        name=watcher.name,
+        trigger_id=watcher.trigger_id,
+        created_date=watcher.trigger.created_date,
+        status=watcher.trigger.status(),
+        is_paused=watcher.is_paused,
+    )

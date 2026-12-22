@@ -95,6 +95,8 @@ These Dags are declared entirely in Go:
 | `go_native_pipeline`                           | `native/main.go`           | Task inputs, literals, a task group, an edge label, `If`, `Switch`, and a trigger rule |
 | `go_native_trigger`                            | `native/main.go`           | `TriggerDagRun`, which starts `go_native_report`                                       |
 | `go_native_report`                             | `native/report.go`         | A Dag declared in its own file, which the Code view shows                              |
+| `go_native_loop`                               | `native/loop.go`           | A task loop that an until function stops, a fixed-count loop, and an `XComSequence`    |
+| `go_native_loop_capped`                        | `native/loop.go`           | A loop that reaches its bound without its gate saying stop, which fails the run        |
 | `go_dynamic_a`, `go_dynamic_b`, `go_dynamic_c` | `dynamic/` and `dags.yaml` | One Dag per entry of `dags.yaml`, which changes the Dags with no rebuild               |
 
 `go_native_pipeline` reads two Variables. Set `go_native_cadence` to `weekly` to take the other branch of

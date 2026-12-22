@@ -160,6 +160,8 @@ class _TaskGroupFactory(ExpandableFactory, Generic[FParams, FReturn]):
         return evolved
 
     def expand(self, **kwargs: OperatorExpandArgument) -> DAGNode:
+        # Set before validating: a call that raises reports its own error, not "never mapped".
+        self._task_group_created = True
         if not kwargs:
             raise TypeError("no arguments to expand against")
         self._validate_arg_names("expand", kwargs)
@@ -177,6 +179,7 @@ class _TaskGroupFactory(ExpandableFactory, Generic[FParams, FReturn]):
         )
 
     def expand_kwargs(self, kwargs: OperatorExpandKwargsArgument) -> DAGNode:
+        self._task_group_created = True
         if isinstance(kwargs, Sequence):
             for item in kwargs:
                 if not isinstance(item, (XComArg, Mapping)):

@@ -245,12 +245,23 @@ The following features are supported in the Trigger UI Form:
             * | ``format="date"``: Generate a date-picker
               | with calendar pop-up
             * | ``format="date-time"``: Generate a date and
-              | time-picker with calendar pop-up
+              | time-picker with calendar pop-up. Values should be
+              | RFC 3339 strings with a timezone offset, e.g.
+              | ``2024-01-01T00:00:00+00:00``. Other ISO 8601
+              | date-times are deprecated. Only the Task SDK
+              | warns about them, when it validates the value in
+              | Dag parsing or at task start. The API server and
+              | the scheduler accept them without a warning.
+              | Anything else is rejected.
             * ``format="time"``: Generate a time-picker
             * | ``format="duration"``: Generate a duration
               | input field accepting ISO 8601 duration
               | strings (e.g. ``P1D``, ``PT15M``, ``PT2H``)
             * ``format="multiline"``: Generate a multi-line textarea
+            * | ``format="password"``: Generate a masked input
+              | with a show/hide toggle. See
+              | :ref:`Masking Sensitive Param Values <params-masking>`
+              | for what this does and does not protect.
             * | ``enum=["a", "b", "c"]``: Generates a
               | drop-down select list for scalar values.
               | If the choices come from an external config file,
@@ -328,13 +339,24 @@ The following features are supported in the Trigger UI Form:
             ``Param(["one@example.com", "two@example.com"], type="array", items={"type": "string", "format": "idn-email"})``
 
         * - ``object``
-          - | Generates a JSON entry field with
-            | text validation.
-          - | The HTML form does only validate the syntax of the
-            | JSON input. In order to validate the content for
-            | specific structures take a look to the
-            | `JSON Schema Object details <https://json-schema.org/understanding-json-schema/reference/object.html>`_.
+          - | The Trigger Dag form accepts JSON by default.
+            | Select YAML to enter a mapping instead. Your browser
+            | remembers the format for this parameter in this Dag.
+          - * | Both formats submit the same object as run configuration.
+              | For constraints on the object's structure, see
+              | `JSON Schema Object details <https://json-schema.org/understanding-json-schema/reference/object.html>`_.
+            * | ``enum=[{"name": "dev"}, {"name": "prod"}]``:
+              | Generates a drop-down select list of objects;
+              | the selected object is passed as-is.
+            * | ``values_display={json.dumps({"name": "dev"}): "Development"}``:
+              | Labels for object choices are keyed by the
+              | JSON text of the object. Spacing and key
+              | order do not matter, so ``json.dumps()`` of
+              | the enum entry is the easiest way to write
+              | the key.
           - ``Param({"key": "value"}, type=["object", "null"])``
+
+            ``Param({"name": "dev"}, type="object", enum=[{"name": "dev"}, {"name": "prod"}])``
 
         * - ``null``
           - | Specifies that no content is expected.
@@ -451,6 +473,54 @@ Finally the fourth section shows advanced form elements.
     By default custom HTML is not allowed to prevent injection of scripts or other malicious HTML code. The previous field named
     ``description_html`` is now superseded with the attribute ``description_md``. ``description_html`` is not supported anymore.
     Custom form elements using the attribute ``custom_html_form`` was deprecated in version 2.8.0 and support was removed in 3.0.0.
+
+.. _params-masking:
+
+Masking Sensitive Param Values
+-------------------------------
+
+.. versionadded:: 3.5.0
+
+.. warning::
+    Masking only hides the value in the places listed below. Credentials that should be stored
+    securely or reused across runs belong in a Connection or Variable, not in a Param.
+
+If a ``string``-typed :class:`~airflow.sdk.definitions.param.Param` is declared with ``format="password"``,
+its value is masked wherever Airflow already masks sensitive values:
+
+.. code-block::
+
+    with DAG(
+        "the_dag",
+        params={
+            "one_time_code": Param(
+                default="",
+                type="string",
+                format="password",
+            ),
+        },
+    ):
+
+This is masked in:
+
+- The Trigger Dag UI form, as a password-style input with a show/hide toggle.
+- Task Logs, if the value is referenced in task code (e.g. via ``print()`` or ``logging``).
+- Rendered Templates, if the value is used in a templated field.
+- The DAG Run Details page and the REST API, wherever ``conf`` is returned (this includes
+  fetching, listing, triggering, patching, and clearing DagRuns, plus asset materialization).
+
+This is **not** masked in:
+
+- XCom: if a task pushes the value to XCom, it will still appear in plain text wherever
+  XComs are displayed.
+- The metadata database: ``conf`` is stored as plain JSON. ``format="password"`` only
+  controls display-time masking, it does not encrypt the value at rest.
+
+.. note::
+    ``format="password"`` is intended for ad-hoc, trigger-time values (for example, a token
+    used to authorize a single manual run). For credentials that are reused across runs or
+    need to be stored securely, use :doc:`../authoring-and-scheduling/connections` or
+    :doc:`variables` instead.
 
 Disabling Runtime Param Modification
 ------------------------------------

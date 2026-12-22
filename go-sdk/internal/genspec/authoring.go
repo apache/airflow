@@ -165,9 +165,8 @@ var taskShape = authoringShape{
 		// 4 and 5: an attribute an author can set but the SDK cannot yet honour, and one
 		// that only Python has, are worse than a missing field: a field is easy to add
 		// later and hard to take away.
-		"is_setup":               "setup/teardown needs trigger-rule handling the SDK does not model yet",
-		"is_teardown":            "setup/teardown needs trigger-rule handling the SDK does not model yet",
-		"on_failure_fail_dagrun": "only meaningful on a teardown task",
+		"is_setup":               "the serializer writes it for a task that DagRef.Setup or TaskGroupRef.Setup added",
+		"is_teardown":            "the serializer writes it for a task that DagRef.Teardown or TaskGroupRef.Teardown added",
 		"returns_dag_result":     "the SDK does not send dag_result on the return-value XCom push",
 		"allow_nested_operators": "Python-only: it warns when an operator executes inside another",
 		"doc":                    "a legacy rendering of the task's docs; only doc_md is exposed",
@@ -203,6 +202,9 @@ var taskShape = authoringShape{
 		"email_on_retry": {
 			doc: "EmailOnRetry has no effect yet. Python writes email_on_retry only for a task that has an email recipient, and a TaskSpec cannot set one.",
 		},
+		"on_failure_fail_dagrun": {
+			doc: "OnFailureFailDagrun fails the Dag run when this teardown fails. Only a task from DagRef.Teardown or TaskGroupRef.Teardown may set it.",
+		},
 		"task_id": {
 			goType: "string",
 			doc:    "TaskID is the task_id of the task. When TaskID is empty, the task_id is the name of the Go function that the task runs. A task from TriggerDagRun runs no Go function, so it needs a TaskID. A task added through a task group takes the group_id as a prefix of its task_id, unless the TaskGroupSpec of the group sets PrefixGroupID to false.",
@@ -217,7 +219,7 @@ var taskGroupShape = authoringShape{
 		"_group_id":            "a positional parameter of DagRef.TaskGroup and TaskGroupRef.TaskGroup",
 		"children":             "the tasks and groups added through the group",
 		"is_mapped":            "derived from whether the group is mapped, which the SDK does not model yet",
-		"loop":                 "the gate and terminal ids are derived by the Python loop builder, which the SDK does not model",
+		"loop":                 "what TaskGroupRef.Loop makes of the group, with the gate it adds and the terminal task it finds",
 		"upstream_group_ids":   "the edges Before and After declare",
 		"downstream_group_ids": "the edges Before and After declare",
 		"upstream_task_ids":    "the edges Before and After declare",

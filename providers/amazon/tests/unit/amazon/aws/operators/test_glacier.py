@@ -92,17 +92,37 @@ class TestGlacierUploadArchiveOperator(BaseGlacierOperatorsTests):
     def _setup_test_cases(self):
         self.default_op_kwargs = {"vault_name": VAULT_NAME, "task_id": TASK_ID, "body": b"Test Data"}
 
-    def test_execute(self):
-        with mock.patch.object(self.op_class.aws_hook_class, "conn", new_callable=mock.PropertyMock) as m:
-            op = self.op_class(aws_conn_id=None, **self.default_op_kwargs)
-            op.execute(mock.MagicMock())
-            m.return_value.upload_archive.assert_called_once_with(
-                accountId=None,
-                vaultName=VAULT_NAME,
-                archiveDescription=None,
-                body=b"Test Data",
-                checksum=None,
-            )
+    @pytest.mark.parametrize(
+        ("op_kwargs", "expected_kwargs"),
+        [
+            pytest.param({}, {}, id="defaults"),
+            pytest.param(
+                {"archive_description": "Test archive"},
+                {"archiveDescription": "Test archive"},
+                id="archive-description",
+            ),
+            pytest.param(
+                {
+                    "archive_description": "Test archive",
+                    "checksum": "test-checksum",
+                    "account_id": "123456789012",
+                },
+                {
+                    "archiveDescription": "Test archive",
+                    "checksum": "test-checksum",
+                    "accountId": "123456789012",
+                },
+                id="all-optional-arguments",
+            ),
+        ],
+    )
+    @mock.patch.object(GlacierUploadArchiveOperator, "hook", new_callable=mock.PropertyMock)
+    def test_execute(self, hook_mock, op_kwargs, expected_kwargs):
+        op = self.op_class(aws_conn_id=None, **self.default_op_kwargs, **op_kwargs)
+        op.execute(mock.MagicMock())
+        hook_mock.return_value.conn.upload_archive.assert_called_once_with(
+            vaultName=VAULT_NAME, body=b"Test Data", **expected_kwargs
+        )
 
     def test_template_fields(self):
         operator = self.op_class(**self.default_op_kwargs)

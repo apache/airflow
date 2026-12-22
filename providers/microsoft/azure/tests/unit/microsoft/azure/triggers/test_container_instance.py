@@ -25,6 +25,8 @@ import pytest
 from azure.mgmt.containerinstance.models import (
     Container,
     ContainerGroup,
+    ContainerGroupProperties,
+    ContainerProperties,
     ContainerPropertiesInstanceView,
     ContainerState,
 )
@@ -48,18 +50,18 @@ def _make_cg_state(state: str, exit_code: int = 0, detail_status: str = "test") 
     container_state.detail_status = detail_status  # type: ignore[assignment]
     instance_view = ContainerPropertiesInstanceView()
     instance_view.current_state = container_state  # type: ignore[assignment]
-    container = Container(name="test", image="test", resources="test")  # type: ignore[arg-type]
+    container = Container(name="test", properties=ContainerProperties(image="test"))
     container.instance_view = instance_view  # type: ignore[assignment]
-    cg = ContainerGroup(containers=[container], os_type="Linux")
+    cg = ContainerGroup(properties=ContainerGroupProperties(containers=[container], os_type="Linux"))
     cg.provisioning_state = state  # type: ignore[assignment]
     return cg
 
 
 def _make_provisioning_state(state: str) -> ContainerGroup:
     """Build a ContainerGroup where instance_view is None (provisioning phase)."""
-    container = Container(name="test", image="test", resources="test")  # type: ignore[arg-type]
+    container = Container(name="test", properties=ContainerProperties(image="test"))
     container.instance_view = None  # type: ignore[assignment]
-    cg = ContainerGroup(containers=[container], os_type="Linux")
+    cg = ContainerGroup(properties=ContainerGroupProperties(containers=[container], os_type="Linux"))
     cg.provisioning_state = state  # type: ignore[assignment]
     return cg
 

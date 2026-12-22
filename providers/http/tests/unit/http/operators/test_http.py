@@ -35,6 +35,7 @@ from requests.models import RequestEncodingMixin
 from airflow.hooks import base
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
+from airflow.providers.http.exceptions import HttpErrorException
 from airflow.providers.http.hooks.http import HttpHook
 from airflow.providers.http.operators.http import (
     HTTP_DEFERRABLE_DOCS,
@@ -502,6 +503,34 @@ class TestHttpOperator:
             **create_resume_response_parameters(), paginated_responses=paginated_responses
         )
         assert result == [1, 2, 3]
+
+    def test_execute_complete_raises_the_http_status_the_trigger_reported(self):
+        operator = HttpOperator(task_id="test_HTTP_op", deferrable=True)
+
+        with pytest.raises(
+            HttpErrorException, match="^Unexpected error in the operation: 429:Too Many Requests$"
+        ) as exc_info:
+            operator.execute_complete(
+                context={},
+                event={
+                    "status": "error",
+                    "message": "429:Too Many Requests",
+                    "http_status_code": 429,
+                    "retry_after": 120.0,
+                },
+            )
+
+        assert exc_info.value.http_status_code == 429
+        assert exc_info.value.retry_after == 120.0
+
+    def test_execute_complete_without_a_status_in_the_event_raises_airflow_exception(self):
+        """A failure with no response, or an event from an older provider's trigger, has no status."""
+        operator = HttpOperator(task_id="test_HTTP_op", deferrable=True)
+
+        with pytest.raises(AirflowException, match="Unexpected error in the operation: boom") as exc_info:
+            operator.execute_complete(context={}, event={"status": "error", "message": "boom"})
+
+        assert type(exc_info.value) is AirflowException
 
     def test_async_execute_complete_without_pagination_returns_single_response(self, requests_mock):
         """Without a pagination_function, the resume call must return the lone response as before."""

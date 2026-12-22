@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
-from airflow.utils.helpers import exactly_one
 
 # tableauserverclient is imported lazily inside the methods that use it rather than at module level:
 # importing it is expensive (it self-instruments via beartype's import hook on first import), and that
@@ -31,6 +30,10 @@ from airflow.utils.helpers import exactly_one
 if TYPE_CHECKING:
     from tableauserverclient import Pager
     from tableauserverclient.server import Auth
+
+
+def _exactly_one(*args: Any) -> bool:
+    return sum(map(bool, args)) == 1
 
 
 def parse_boolean(val: str) -> str | bool:
@@ -127,7 +130,7 @@ class TableauHook(BaseHook):
         if password_auth_set:
             return self._auth_via_password()
         if jwt_auth_set:
-            if not exactly_one(jwt_file := "jwt_file" in extra, jwt_token := "jwt_token" in extra):
+            if not _exactly_one(jwt_file := "jwt_file" in extra, jwt_token := "jwt_token" in extra):
                 msg = (
                     "When auth set to 'jwt' then expected exactly one parameter 'jwt_file' or 'jwt_token'"
                     " in connection extra, but "

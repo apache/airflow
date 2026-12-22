@@ -334,13 +334,26 @@ class FakeAppFactory:
         return app
 
 
+class FakeImage:
+    """An image that, like Modal's, has no ``object_id`` until it is built under an app."""
+
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+        self.built_under: list[FakeApp] = []
+
+    def build(self, app: FakeApp) -> FakeImage:
+        self.built_under.append(app)
+        self.object_id = f"im-{self.tag}"
+        return self
+
+
 class FakeImageFactory:
     def __init__(self) -> None:
         self.registries: list[str] = []
 
-    def from_registry(self, tag: str) -> str:
+    def from_registry(self, tag: str) -> FakeImage:
         self.registries.append(tag)
-        return f"image:{tag}"
+        return FakeImage(tag)
 
 
 def build_fake_modal() -> types.ModuleType:

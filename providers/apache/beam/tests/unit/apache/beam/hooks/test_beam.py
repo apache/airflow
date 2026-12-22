@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import copy
+import io
 import logging
 import os
 import re
@@ -24,7 +25,7 @@ import subprocess
 import sys
 from importlib.metadata import version as importlib_version
 from unittest import mock
-from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock, call
 
 import pytest
 
@@ -33,6 +34,7 @@ from airflow.providers.apache.beam.hooks.beam import (
     BeamAsyncHook,
     BeamHook,
     beam_options_to_args,
+    process_fd,
     run_beam_command,
 )
 from airflow.providers.common.compat.sdk import AirflowException
@@ -90,6 +92,7 @@ class TestBeamHook:
         hook = BeamHook(runner=DEFAULT_RUNNER)
         process_line_callback = MagicMock()
         is_dataflow_job_id_exist_callback = MagicMock()
+        on_dataflow_job_id_found_callback = MagicMock(spec=callable)
 
         hook.start_python_pipeline(
             variables=copy.deepcopy(BEAM_VARIABLES_PY),
@@ -97,6 +100,7 @@ class TestBeamHook:
             py_options=PY_OPTIONS,
             process_line_callback=process_line_callback,
             is_dataflow_job_id_exist_callback=is_dataflow_job_id_exist_callback,
+            on_dataflow_job_id_found_callback=on_dataflow_job_id_found_callback,
         )
 
         expected_cmd = [
@@ -113,6 +117,8 @@ class TestBeamHook:
             working_directory=None,
             log=ANY,
             is_dataflow_job_id_exist_callback=is_dataflow_job_id_exist_callback,
+            check_job_id_by_name_callback=None,
+            on_dataflow_job_id_found_callback=on_dataflow_job_id_found_callback,
         )
 
     @mock.patch("airflow.providers.apache.beam.hooks.beam.subprocess.check_output", return_value=b"2.35.0")
@@ -177,6 +183,8 @@ class TestBeamHook:
             working_directory=None,
             log=ANY,
             is_dataflow_job_id_exist_callback=is_dataflow_job_id_exist_callback,
+            check_job_id_by_name_callback=None,
+            on_dataflow_job_id_found_callback=None,
         )
 
     @pytest.mark.parametrize(
@@ -225,8 +233,10 @@ class TestBeamHook:
             cmd=expected_cmd,
             process_line_callback=process_line_callback,
             is_dataflow_job_id_exist_callback=is_dataflow_job_id_exist_callback,
+            check_job_id_by_name_callback=None,
             working_directory=None,
             log=ANY,
+            on_dataflow_job_id_found_callback=None,
         )
         mock_virtualenv.assert_called_once_with(
             venv_directory=mock.ANY,
@@ -283,6 +293,8 @@ class TestBeamHook:
             working_directory=None,
             log=ANY,
             is_dataflow_job_id_exist_callback=None,
+            check_job_id_by_name_callback=None,
+            on_dataflow_job_id_found_callback=None,
         )
 
     @mock.patch(BEAM_STRING.format("run_beam_command"))
@@ -312,6 +324,8 @@ class TestBeamHook:
             working_directory=None,
             log=ANY,
             is_dataflow_job_id_exist_callback=None,
+            check_job_id_by_name_callback=None,
+            on_dataflow_job_id_found_callback=None,
         )
 
     @mock.patch(BEAM_STRING.format("shutil.which"))
@@ -343,6 +357,8 @@ class TestBeamHook:
             working_directory=go_workspace,
             log=ANY,
             is_dataflow_job_id_exist_callback=None,
+            check_job_id_by_name_callback=None,
+            on_dataflow_job_id_found_callback=None,
         )
 
     @mock.patch(BEAM_STRING.format("shutil.which"))
@@ -389,13 +405,16 @@ class TestBeamHook:
             working_directory=None,
             log=ANY,
             is_dataflow_job_id_exist_callback=None,
+            check_job_id_by_name_callback=None,
+            on_dataflow_job_id_found_callback=None,
         )
 
 
 class TestBeamRunner:
+    @mock.patch("os.set_blocking")
     @mock.patch("subprocess.Popen")
     @mock.patch("select.select")
-    def test_beam_wait_for_done_logging(self, mock_select, mock_popen, caplog):
+    def test_beam_wait_for_done_logging(self, mock_select, mock_popen, mock_set_blocking, caplog):
         logger_name = "fake-beam-wait-for-done-logger"
         fake_logger = logging.getLogger(logger_name)
 
@@ -428,6 +447,7 @@ class TestBeamRunner:
         with pytest.raises(AirflowException, match="Apache Beam process failed with return code 1"):
             run_beam_command(cmd, fake_logger)
 
+        mock_set_blocking.assert_not_called()
         mock_popen.assert_called_once_with(
             cmd, shell=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, cwd=None
         )
@@ -440,6 +460,180 @@ class TestBeamRunner:
         assert "apache-beam-stderr-2" in warn_messages
         assert "apache-beam-stderr-3" in warn_messages
         assert "apache-beam-other-stderr" in warn_messages
+
+    @mock.patch("os.set_blocking")
+    @mock.patch("subprocess.Popen", autospec=True)
+    @mock.patch("select.select")
+    def test_run_beam_command_checks_job_id_by_name_on_timeout(
+        self, mock_select, mock_popen, mock_set_blocking
+    ):
+        fake_logger = MagicMock(spec=logging.Logger)
+        cmd = ["fake", "cmd"]
+        mock_proc = mock_popen.return_value
+        fake_stderr_fd = MagicMock(name="FakeStderr", spec=io.BufferedReader)
+        fake_stdout_fd = MagicMock(name="FakeStdout", spec=io.BufferedReader)
+        fake_stdout_fd.fileno.return_value = 10
+        fake_stderr_fd.fileno.return_value = 11
+        mock_proc.stderr = fake_stderr_fd
+        mock_proc.stdout = fake_stdout_fd
+
+        mock_select.side_effect = [
+            ([], [], []),
+            ([], [], []),
+        ]
+        check_job_id_by_name_callback = MagicMock(spec=callable, side_effect=[False, True])
+
+        run_beam_command(
+            cmd,
+            fake_logger,
+            check_job_id_by_name_callback=check_job_id_by_name_callback,
+        )
+
+        mock_set_blocking.assert_has_calls([mock.call(10, False), mock.call(11, False)])
+        assert check_job_id_by_name_callback.call_args_list == [
+            mock.call(),
+            mock.call(),
+        ]
+        mock_proc.poll.assert_not_called()
+
+    @mock.patch("os.set_blocking")
+    @mock.patch("subprocess.Popen", autospec=True)
+    @mock.patch("select.select")
+    def test_run_beam_command_checks_job_id_by_name_after_clean_exit(
+        self, mock_select, mock_popen, mock_set_blocking
+    ):
+        fake_logger = MagicMock(spec=logging.Logger)
+        cmd = ["fake", "cmd"]
+        mock_proc = mock_popen.return_value
+        fake_stderr_fd = MagicMock(name="FakeStderr", spec=io.BufferedReader)
+        fake_stdout_fd = MagicMock(name="FakeStdout", spec=io.BufferedReader)
+        fake_stdout_fd.fileno.return_value = 10
+        fake_stderr_fd.fileno.return_value = 11
+        fake_stdout_fd.readline.return_value = b""
+        fake_stderr_fd.readline.return_value = b""
+        mock_proc.stderr = fake_stderr_fd
+        mock_proc.stdout = fake_stdout_fd
+        mock_proc.poll.return_value = 0
+        mock_proc.returncode = 0
+
+        mock_select.return_value = ([fake_stdout_fd], [], [])
+        is_job_id_exist_callback = MagicMock(spec=callable, return_value=False)
+        check_job_id_by_name_callback = MagicMock(spec=callable, return_value=True)
+
+        run_beam_command(
+            cmd,
+            fake_logger,
+            is_dataflow_job_id_exist_callback=is_job_id_exist_callback,
+            check_job_id_by_name_callback=check_job_id_by_name_callback,
+        )
+
+        check_job_id_by_name_callback.assert_called_once_with()
+
+    def test_process_fd_decodes_invalid_utf8_and_skips_partial_lines_in_callback(self):
+        fake_logger = MagicMock(spec=logging.Logger)
+        mock_proc = MagicMock(name="FakeProc", spec=subprocess.Popen)
+        fake_stdout_fd = MagicMock(name="FakeStdout", spec=io.BufferedReader)
+        fake_stderr_fd = MagicMock(name="FakeStderr", spec=io.BufferedReader)
+        mock_proc.stdout = fake_stdout_fd
+        mock_proc.stderr = fake_stderr_fd
+        fake_stdout_fd.readline.side_effect = [
+            b"Submitted job: 2026-11-0",
+            b"bad \xff\xfe line\n",
+            b"",
+        ]
+        process_line_callback = MagicMock(spec=callable)
+
+        process_fd(
+            mock_proc,
+            fake_stdout_fd,
+            fake_logger,
+            process_line_callback=process_line_callback,
+        )
+
+        process_line_callback.assert_called_once_with("bad \ufffd\ufffd line\n")
+        assert fake_logger.info.call_args_list == [
+            mock.call("Submitted job: 2026-11-0"),
+            mock.call("bad \ufffd\ufffd line"),
+        ]
+
+    @mock.patch("os.set_blocking", autospec=True)
+    @mock.patch("subprocess.Popen", autospec=True)
+    @mock.patch("select.select", autospec=True)
+    @mock.patch("airflow.providers.apache.beam.hooks.beam.process_fd", autospec=True)
+    def test_run_beam_command_with_callbacks(
+        self, mock_process_fd, mock_select, mock_popen, mock_set_blocking
+    ):
+        """Test that callbacks are passed to process_fd and state is maintained."""
+        fake_logger = MagicMock(spec=logging.Logger)
+        cmd = ["fake", "cmd"]
+
+        # Setup mock process
+        mock_proc = mock_popen.return_value
+        mock_proc.stderr = MagicMock(name="FakeStderr", spec=io.BufferedReader)
+        mock_proc.stdout = MagicMock(name="FakeStdout", spec=io.BufferedReader)
+        mock_proc.stdout.fileno.return_value = 10
+        mock_proc.stderr.fileno.return_value = 11
+        mock_proc.poll.side_effect = [None, 0]  # Run loop once, then exit
+        mock_proc.returncode = 0
+
+        # Mock select to return stdout on first call
+        mock_select.return_value = ([mock_proc.stdout], [], [])
+
+        # Callback mocks
+        mock_is_exists = MagicMock(spec=callable)
+        mock_on_found = MagicMock(spec=callable)
+
+        # We simulate that process_fd returns True (callback was triggered)
+        mock_process_fd.return_value = True
+
+        run_beam_command(
+            cmd,
+            fake_logger,
+            is_dataflow_job_id_exist_callback=mock_is_exists,
+            on_dataflow_job_id_found_callback=mock_on_found,
+        )
+
+        # Verify process_fd was called with the correct arguments
+        # Note: It's called inside the loop AND in the "corner case" block at the end
+        assert mock_process_fd.call_count >= 2
+
+        # Check that the 'on_dataflow_job_id_found_callback_called'
+        # (the 7th positional arg, index 6) was updated correctly between calls
+        first_call_args = mock_process_fd.call_args_list[0][0]
+        assert first_call_args[6] is False  # Initially False
+
+        last_call_args = mock_process_fd.call_args_list[-1][0]
+        assert last_call_args[6] is True  # Became True after mock_process_fd returned True
+
+    @mock.patch("os.set_blocking", autospec=True)
+    @mock.patch("subprocess.Popen", autospec=True)
+    @mock.patch("select.select", autospec=True)
+    def test_run_beam_command_calls_found_callback_once_in_final_read(
+        self, mock_select, mock_popen, mock_set_blocking
+    ):
+        """The job id shows up only after the process exited, with output left in both pipes."""
+        fake_logger = MagicMock(spec=logging.Logger)
+        mock_proc = mock_popen.return_value
+        mock_proc.stderr = MagicMock(name="FakeStderr", spec=io.BufferedReader)
+        mock_proc.stdout = MagicMock(name="FakeStdout", spec=io.BufferedReader)
+        mock_proc.stdout.fileno.return_value = 10
+        mock_proc.stderr.fileno.return_value = 11
+        mock_proc.stdout.readline.side_effect = [b"", b"stdout line\n", b""]
+        mock_proc.stderr.readline.side_effect = [b"Submitted job: test-job-id\n", b""]
+        mock_proc.poll.return_value = 0
+        mock_proc.returncode = 0
+        mock_select.return_value = ([mock_proc.stdout], [], [])
+        mock_is_exists = MagicMock(spec=callable, return_value=True)
+        mock_on_found = MagicMock(spec=callable)
+
+        run_beam_command(
+            ["fake", "cmd"],
+            fake_logger,
+            is_dataflow_job_id_exist_callback=mock_is_exists,
+            on_dataflow_job_id_found_callback=mock_on_found,
+        )
+
+        mock_on_found.assert_called_once_with()
 
 
 class TestBeamOptionsToArgs:
@@ -732,3 +926,95 @@ class TestBeamAsyncHook:
         assert mock_exec.await_args.args == tuple(cmd)
         assert mock_exec.await_args.kwargs.get("shell") is None
         assert return_code == 0
+
+
+class TestProcessFD:
+    @pytest.fixture
+    def mock_proc(self):
+        """Fixture to create a mock subprocess with stdout and stderr."""
+        proc = MagicMock(spec=subprocess.Popen)
+        proc.stdout = MagicMock(spec=io.BufferedReader)
+        proc.stderr = MagicMock(spec=io.BufferedReader)
+        return proc
+
+    @pytest.fixture
+    def mock_log(self):
+        """Fixture for the logger."""
+        return MagicMock(spec=logging.Logger)
+
+    def test_invalid_fd_raises_exception(self, mock_proc, mock_log):
+        """Should fail with AirflowException if fd is not from the process."""
+        invalid_fd = MagicMock(spec=io.BufferedReader)
+
+        with pytest.raises(AirflowException, match="No data in stderr or in stdout."):
+            process_fd(mock_proc, invalid_fd, mock_log)
+
+    def test_stdout_logging_flow(self, mock_proc, mock_log):
+        """Should read from stdout and log at INFO level."""
+        mock_proc.stdout.readline.side_effect = [b"standard output line\n", b""]
+
+        result = process_fd(mock_proc, mock_proc.stdout, mock_log)
+
+        mock_log.info.assert_called_with("standard output line")
+        assert result is False
+
+    def test_stderr_logging_flow(self, mock_proc, mock_log):
+        """Should read from stderr and log at WARNING level."""
+        mock_proc.stderr.readline.side_effect = [b"error line\n", b""]
+
+        process_fd(mock_proc, mock_proc.stderr, mock_log)
+
+        mock_log.warning.assert_called_with("error line")
+
+    def test_callback_triggers_on_job_id_found(self, mock_proc, mock_log):
+        """Should execute the callback exactly once when job ID is detected."""
+        mock_proc.stdout.readline.side_effect = [b"job log line\n", b""]
+
+        # Mocks for callbacks
+        line_cb = MagicMock(spec=callable)
+        exists_cb = MagicMock(spec=callable, return_value=True)
+        found_cb = MagicMock(spec=callable)
+
+        result = process_fd(
+            proc=mock_proc,
+            fd=mock_proc.stdout,
+            log=mock_log,
+            process_line_callback=line_cb,
+            is_dataflow_job_id_exist_callback=exists_cb,
+            on_dataflow_job_id_found_callback=found_cb,
+            on_dataflow_job_id_found_callback_called=False,
+        )
+
+        # Assertions
+        line_cb.assert_called_with("job log line\n")
+        found_cb.assert_called_once()
+        mock_log.info.assert_any_call("JOB ID found for dataflow. Calling the callback!")
+        assert result is True
+
+    def test_callback_not_called_if_already_flagged(self, mock_proc, mock_log):
+        """Should skip callback execution if on_dataflow_job_id_found_callback_called is True."""
+        mock_proc.stdout.readline.side_effect = [b"job log line\n", b""]
+
+        exists_cb = MagicMock(spec=callable, return_value=True)
+        found_cb = MagicMock(spec=callable)
+
+        result = process_fd(
+            proc=mock_proc,
+            fd=mock_proc.stdout,
+            log=mock_log,
+            is_dataflow_job_id_exist_callback=exists_cb,
+            on_dataflow_job_id_found_callback=found_cb,
+            on_dataflow_job_id_found_callback_called=True,  # Already called
+        )
+
+        found_cb.assert_not_called()
+        assert result is True
+
+    def test_multi_line_processing(self, mock_proc, mock_log):
+        """Ensures all lines are processed until the stream is empty (b"")."""
+        mock_proc.stdout.readline.side_effect = [b"line 1\n", b"line 2\n", b""]
+
+        process_fd(mock_proc, mock_proc.stdout, mock_log)
+
+        assert mock_log.info.call_count == 2
+        mock_log.info.assert_has_calls([call("line 1"), call("line 2")])

@@ -22,12 +22,8 @@ import { SearchParamsKeys } from "src/constants/searchParams";
 import { useConfig } from "src/queries/useConfig";
 import { useFiltersHandler, type FilterableSearchParamsKeys } from "src/utils";
 
-import { usePausedDefault } from "../usePausedDefault";
-
 export const DagsFilters = () => {
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
-
-  usePausedDefault();
 
   const searchParamKeys: Array<FilterableSearchParamsKeys> = [
     SearchParamsKeys.PAUSED,
@@ -38,6 +34,7 @@ export const DagsFilters = () => {
     SearchParamsKeys.TIMETABLE_TYPE,
     SearchParamsKeys.FAVORITE,
     SearchParamsKeys.HAS_IMPORT_ERRORS,
+    SearchParamsKeys.HAS_ASSET_SCHEDULE,
   ];
 
   if (multiTeamEnabled) {

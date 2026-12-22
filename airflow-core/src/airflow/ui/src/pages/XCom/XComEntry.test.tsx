@@ -52,6 +52,28 @@ const renderValue = (value: string) => {
 
 describe("XComEntry", () => {
   it.each([
+    Array.from({ length: 20 }, (_, index) => `Line ${String(index + 1)}`).join("\n"),
+    "x".repeat(201),
+  ])("opens long value %# in a dialog from the View full button", async (longValue) => {
+    renderValue(longValue);
+
+    fireEvent.click(await screen.findByTestId("xcom-view-full"));
+
+    const dialog = await screen.findByRole("dialog", { name: "xcom.value" });
+
+    expect(within(dialog).getByTestId("xcom-full-value").textContent).toBe(longValue);
+    expect(within(dialog).getByRole("button", { name: /copy/iu })).toBeInTheDocument();
+  });
+
+  it("does not show View full for short values", async () => {
+    renderValue("Short value");
+
+    await screen.findByText("Short value");
+
+    expect(screen.queryByTestId("xcom-view-full")).not.toBeInTheDocument();
+  });
+
+  it.each([
     { detail: "XCom entry was deleted", status: 404 },
     { detail: "Access to this XCom entry is denied", status: 403 },
     { detail: "Unable to deserialize the XCom value", status: 500 },

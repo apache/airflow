@@ -67,8 +67,8 @@ class Bundle(
    * @throws IllegalArgumentException if another Dag shares its ID, task
    *    handlers are already registered against it, a task depends on an
    *    upstream not registered in the same Dag, a task that decides which task
-   *    runs is not declared with `If` or `Switch`, or the dependencies contain
-   *    a cycle.
+   *    runs is not declared with `If` or `Switch`, a task loop is one Airflow
+   *    cannot run (see [LoopRef]), or the dependencies contain a cycle.
    * @throws IllegalStateException if [Server.serve] has already been called.
    */
   fun register(dag: DagDef): Bundle {
@@ -77,35 +77,45 @@ class Bundle(
       "Dag '${dag.id}' already has registered task handlers; a Dag declared in Java owns its " +
         "own tasks, so one Dag ID cannot have both"
     }
-    for ((taskId, def) in dag.tasks) {
-      for (upstream in def.upstreams) {
-        require(dag.tasks[upstream.id] === upstream) {
-          "Task '$taskId' in Dag '${dag.id}' depends on task '${upstream.id}' " +
-            "that is not registered in the same Dag"
+    val undoLoops = settleLoops(dag)
+    try {
+      for ((taskId, def) in dag.tasks) {
+        require(UntilTask::class.java.isAssignableFrom(def.definition) == (def.loopGate != null)) {
+          "Task '${def.id}' runs '${def.definition.name}', which decides whether a task loop goes on, but it is not a " +
+            "loop's gate; declare it with LoopRef.until(...), in Dag '${dag.id}'"
         }
-      }
-      val decides = DECIDER_TYPES.any { it.isAssignableFrom(def.definition) }
-      require(decides == (def.decider != null)) {
-        if (decides) {
-          "Task '${def.id}' runs '${def.definition.name}', which decides which task runs, but nothing names " +
-            "what it chooses; declare it with If(...) or Switch(...), in Dag '${dag.id}'"
-        } else {
-          "Task '${def.id}' chooses which task runs, but '${def.definition.name}' decides nothing, in Dag '${dag.id}'"
-        }
-      }
-      def.decider?.let { decider ->
-        decider.describe(def)?.let { throw IllegalArgumentException("$it, in Dag '${dag.id}'") }
-        for (case in decider.cases) {
-          require(dag.tasks[case.id] === case) {
-            "Task '$taskId' in Dag '${dag.id}' can run task '${case.id}' " +
+        for (upstream in def.upstreams) {
+          require(dag.tasks[upstream.id] === upstream) {
+            "Task '$taskId' in Dag '${dag.id}' depends on task '${upstream.id}' " +
               "that is not registered in the same Dag"
           }
         }
+        val decides = DECIDER_TYPES.any { it.isAssignableFrom(def.definition) }
+        require(decides == (def.decider != null)) {
+          if (decides) {
+            "Task '${def.id}' runs '${def.definition.name}', which decides which task runs, but nothing names " +
+              "what it chooses; declare it with If(...) or Switch(...), in Dag '${dag.id}'"
+          } else {
+            "Task '${def.id}' chooses which task runs, but '${def.definition.name}' decides nothing, in Dag '${dag.id}'"
+          }
+        }
+        def.decider?.let { decider ->
+          decider.describe(def)?.let { throw IllegalArgumentException("$it, in Dag '${dag.id}'") }
+          for (case in decider.cases) {
+            require(dag.tasks[case.id] === case) {
+              "Task '$taskId' in Dag '${dag.id}' can run task '${case.id}' " +
+                "that is not registered in the same Dag"
+            }
+          }
+        }
       }
-    }
-    checkNoCycle(dag)
-    require(dags.putIfAbsent(dag.id, dag) == null) {
-      "Dags in bundle have duplicate ID: ${dag.id}"
+      checkNoCycle(dag)
+      require(dags.putIfAbsent(dag.id, dag) == null) {
+        "Dags in bundle have duplicate ID: ${dag.id}"
+      }
+    } catch (e: Throwable) {
+      undoLoops()
+      throw e
     }
     dag.registered = true
     return this

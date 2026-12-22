@@ -161,6 +161,10 @@ type TaskSpec struct {
 	// MaxRetryDelay corresponds to the JSON schema field "max_retry_delay".
 	MaxRetryDelay time.Duration
 
+	// OnFailureFailDagrun fails the Dag run when this teardown fails. Only a task
+	// from DagRef.Teardown or TaskGroupRef.Teardown may set it.
+	OnFailureFailDagrun bool
+
 	// Owner corresponds to the JSON schema field "owner".
 	Owner string
 

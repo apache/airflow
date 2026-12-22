@@ -35,7 +35,10 @@ from airflow.sdk.bases.operator import (
     cross_downstream as cross_downstream,
 )
 from airflow.sdk.bases.operatorlink import BaseOperatorLink as BaseOperatorLink
-from airflow.sdk.bases.resumablejobmixin import ResumableJobMixin as ResumableJobMixin
+from airflow.sdk.bases.resumablejobmixin import (
+    ResumableJobMixin as ResumableJobMixin,
+    ResumeDecision as ResumeDecision,
+)
 from airflow.sdk.bases.sensor import (
     BaseSensorOperator as BaseSensorOperator,
     PokeReturnValue as PokeReturnValue,
@@ -59,6 +62,7 @@ from airflow.sdk.definitions.context import (
     CallbackMeta as CallbackMeta,
     CallbackSource as CallbackSource,
     Context as Context,
+    DeadlineContext as DeadlineContext,
     get_current_context as get_current_context,
     get_parsing_context as get_parsing_context,
 )
@@ -207,6 +211,7 @@ __all__ = [
     "RetryPolicy",
     "RetryRule",
     "ResumableJobMixin",
+    "ResumeDecision",
     "RollupMapper",
     "SecretCache",
     "SegmentWindow",

@@ -36,12 +36,16 @@ if AIRFLOW_V_3_3_PLUS:
 
 log = logging.getLogger(__name__)
 
+TOOL_APPROVAL_TIMEOUT_DENIAL = "No reviewer answered within the approval timeout, so this call was not run."
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pydantic_ai.messages import UserContent
 
     from airflow.providers.common.compat.notifier import BaseNotifier
+    from airflow.providers.common.compat.sdk import SkipMixin
+    from airflow.providers.standard.exceptions import HITLRejectException
     from airflow.sdk import Context
     from airflow.sdk.execution_time.hitl import HITLUser
 
@@ -109,6 +113,40 @@ def normalize_assigned_users(value: Any, *, param: str) -> list[HITLUser]:
     return users
 
 
+def validate_tool_approval_timeout(timeout: timedelta | None, on_timeout: str) -> None:
+    """Raise ``ValueError`` when ``tool_approval_timeout`` and ``on_tool_approval_timeout`` cannot work together."""
+    if on_timeout not in ("fail", "deny"):
+        raise ValueError(f"on_tool_approval_timeout must be 'fail' or 'deny', got {on_timeout!r}.")
+    if timeout is not None and timeout <= timedelta(0):
+        raise ValueError(f"tool_approval_timeout must be positive, got {timeout!r}.")
+    if on_timeout == "deny" and timeout is None:
+        raise ValueError("on_tool_approval_timeout='deny' needs a tool_approval_timeout to fire.")
+
+
+def skip_downstream_on_reject(
+    operator: SkipMixin,
+    context: Context,
+    error: HITLRejectException,
+    *,
+    ignore_downstream_trigger_rules: bool,
+) -> None:
+    """
+    Skip the downstream tasks of a rejected review, except teardowns.
+
+    Skips every downstream task with *ignore_downstream_trigger_rules*, else only the direct ones.
+    On an unmapped task ``skip()`` hands the skip to the supervisor by raising; on a mapped one it
+    records the skip in XCom and returns.
+    """
+    operator.log.info("%s Skipping downstream tasks...", error)
+    task = context["task"]
+    tasks = (
+        task.get_flat_relatives(upstream=False)
+        if ignore_downstream_trigger_rules
+        else task.get_direct_relatives(upstream=False)
+    )
+    operator.skip(ti=context["ti"], tasks=(t for t in tasks if not t.is_teardown))
+
+
 class DeferForApprovalProtocol(Protocol):
     """Protocol for defer for approval mixin."""
 
@@ -167,15 +205,22 @@ class LLMApprovalMixin:
     - ``require_approval`` (``bool``)
     - ``allow_modifications`` (``bool``)
     - ``approval_timeout`` (``timedelta | None``)
-    - ``on_approval_timeout`` (``Literal["fail", "approve", "reject"]``)
-    - ``approval_notifiers`` (``Sequence[BaseNotifier]``)
-    - ``approval_assigned_users`` (``list[HITLUser]``)
     - ``prompt`` (``str`` or ``Sequence[UserContent]``)
+
+    These attributes are optional:
+
+    - ``on_approval_timeout`` (``Literal["fail", "approve", "reject"]``), default ``"fail"``
+    - ``approval_notifiers`` (``Sequence[BaseNotifier]``), default empty
+    - ``approval_assigned_users`` (``list[HITLUser]``), default empty
     """
 
     APPROVE = "Approve"
     REJECT = "Reject"
     TIMEOUT_DEFAULTS: ClassVar[dict[str, list[str]]] = {"approve": [APPROVE], "reject": [REJECT]}
+
+    on_approval_timeout: Literal["fail", "approve", "reject"] = "fail"
+    approval_notifiers: Sequence[BaseNotifier] = ()
+    approval_assigned_users: list[HITLUser] = []
 
     def validate_approval_prompt(self: DeferForApprovalProtocol) -> None:
         """Check the prompt before the review opens; the default accepts every prompt."""

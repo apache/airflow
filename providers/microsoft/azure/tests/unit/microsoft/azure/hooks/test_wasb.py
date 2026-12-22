@@ -31,6 +31,7 @@ from azure.storage.blob._models import BlobProperties
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.microsoft.azure.get_provider_info import get_provider_info
 from airflow.providers.microsoft.azure.hooks.wasb import WasbHook
 
 pytestmark = pytest.mark.db_test
@@ -902,3 +903,25 @@ class TestWasbHook:
         assert account_name == expected_account_name, (
             f"Expected account name {expected_account_name} but got {account_name}"
         )
+
+
+def test_account_key_conn_field_is_password():
+    (conn_type_info,) = (
+        info for info in get_provider_info()["connection-types"] if info["connection-type"] == "wasb"
+    )
+    assert conn_type_info["conn-fields"]["account_key"]["schema"]["format"] == "password"
+
+
+@pytest.mark.parametrize(
+    ("airflow_v_3_0_plus", "expected_field_class"),
+    [(True, "PasswordField"), (False, None)],
+    ids=["airflow-3", "airflow-2"],
+)
+def test_account_key_form_field(monkeypatch, airflow_v_3_0_plus, expected_field_class):
+    pytest.importorskip("flask_appbuilder")
+    monkeypatch.setattr("airflow.providers.microsoft.azure.hooks.wasb.AIRFLOW_V_3_0_PLUS", airflow_v_3_0_plus)
+
+    widgets = WasbHook.get_connection_form_widgets()
+
+    account_key = widgets.get("account_key")
+    assert (account_key.field_class.__name__ if account_key else None) == expected_field_class

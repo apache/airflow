@@ -1,0 +1,112 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+ -->
+
+
+# ADR-0009: Setup and Teardown, TypeScript Authoring Interface
+
+## Status
+
+Proposed.
+
+## Context
+
+[`airflow-core/adr/lang-sdk/0023`](../../airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md)
+defines setup and teardown for every SDK. This ADR records the TypeScript spelling.
+
+## Decision
+
+1. **`setup` and `teardown` take the same arguments as `task`** and return the same `TaskFactory`, on `Dag` and on
+   `TaskGroupRef`. `teardown` takes `TeardownOptions` in place of `TaskOptions`.
+2. **`TeardownOptions` is `TaskOptions` without `triggerRule`, plus `onFailureFailDagrun`.** Either option in the
+   wrong place is a type error. For untyped callers, `task` and `setup` throw on `onFailureFailDagrun`, and
+   `teardown` throws on a `triggerRule`.
+3. **Pairing uses the edges that already exist.** A teardown that reads a setup's result, or runs `after` it, is
+   paired with it.
+
+## Example
+
+```ts
+const dag = new Dag("ts_cluster_job", { schedule: "@daily" });
+
+const createCluster = dag.setup("create_cluster", async (): Promise<string> => startCluster());
+const runQuery = dag.task("run_query", async ({ clusterId }: { clusterId: string }) => query(clusterId));
+const deleteCluster = dag.teardown(
+  "delete_cluster",
+  async ({ clusterId }: { clusterId: string }) => stopCluster(clusterId),
+  { onFailureFailDagrun: true },
+);
+
+const clusterId = createCluster();
+const queried = runQuery({ clusterId });
+deleteCluster({ clusterId }).after(queried);
+```
+
+This is Python's `create_cluster >> run_query >> delete_cluster.as_teardown(setups=create_cluster)`.
+
+In a task group, `job.before(...)` starts from `run_query`, so `delete_cluster` runs beside `report`:
+
+```ts
+const job = dag.taskGroup("job");
+const jobCluster = job.setup("create_cluster", async (): Promise<string> => startCluster())();
+const jobQuery = job.task("run_query", async ({ clusterId }: { clusterId: string }) => query(clusterId))({
+  clusterId: jobCluster,
+});
+job
+  .teardown("delete_cluster", async ({ clusterId }: { clusterId: string }) => stopCluster(clusterId))({
+    clusterId: jobCluster,
+  })
+  .after(jobQuery);
+job.before(dag.task("report", async () => {})());
+```
+
+## Signature
+
+```ts
+// Written by hand; TaskOptions does not gain onFailureFailDagrun.
+type TeardownOptions = Omit<TaskOptions, "triggerRule"> & {
+  /** Fail the Dag run when this teardown fails. */
+  readonly onFailureFailDagrun?: boolean;
+};
+
+// On Dag and TaskGroupRef, beside task():
+setup<TArgs extends object | void = void, TReturn = unknown>(
+  taskId: string,
+  handler: (args: TArgs) => TReturn | Promise<TReturn>,
+  options?: TaskOptions,
+): TaskFactory<TArgs, TReturn>;
+setup<TArgs extends object | void = void, TReturn = unknown>(
+  handler: (args: TArgs) => TReturn | Promise<TReturn>,
+  options?: TaskOptions,
+): TaskFactory<TArgs, TReturn>;
+teardown<TArgs extends object | void = void, TReturn = unknown>(
+  taskId: string,
+  handler: (args: TArgs) => TReturn | Promise<TReturn>,
+  options?: TeardownOptions,
+): TaskFactory<TArgs, TReturn>;
+teardown<TArgs extends object | void = void, TReturn = unknown>(
+  handler: (args: TArgs) => TReturn | Promise<TReturn>,
+  options?: TeardownOptions,
+): TaskFactory<TArgs, TReturn>;
+```
+
+## Consequences
+
+- `on_failure_fail_dagrun`, `is_setup` and `is_teardown` stay in `EXCLUDED_TASK_FIELDS`, with the reason
+  updated. The serializer writes them from the verb and `TeardownOptions`.
+- `dag-graph.ts` skips teardowns when it finds a group's leaves.

@@ -20,18 +20,18 @@ from __future__ import annotations
 import copy
 import enum
 import os
-from collections.abc import MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict, cast
 
+import attrs
 
-class CallbackSource(str, enum.Enum):
-    """Whether a callback was triggered at the Dag level or the task level."""
+
+class CallbackSource(enum.StrEnum):
+    """Whether a callback was triggered at the Dag level, the task level, or by a missed deadline."""
 
     DAG = "dag"
     TASK = "task"
-
-    def __str__(self) -> str:
-        return self.value
+    DEADLINE = "deadline"
 
 
 class CallbackMeta(NamedTuple):
@@ -40,11 +40,38 @@ class CallbackMeta(NamedTuple):
 
     Present in the callback context as ``context["callback"]``.
 
-    ``source`` tells whether the callback was defined on the Dag or on a task.
+    ``source`` tells whether the callback was defined on the Dag, on a task, or on a deadline alert.
     More fields may be added in the future without breaking existing callbacks.
     """
 
     source: CallbackSource
+
+
+@attrs.frozen(eq=False, repr=False)
+class DeadlineContext(Mapping[str, Any]):
+    """
+    The missed deadline that a deadline callback runs for.
+
+    Present in the callback context as ``context["deadline"]``. Its fields can be read as attributes,
+    ``deadline.deadline_time``, or as keys, ``deadline["deadline_time"]``, as when it was a dict.
+    More fields may be added in the future without breaking existing callbacks.
+    """
+
+    id: str
+    deadline_time: DateTime
+
+    def __getitem__(self, key: str) -> Any:
+        return attrs.asdict(self, recurse=False)[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(attrs.asdict(self, recurse=False))
+
+    def __len__(self) -> int:
+        return len(attrs.fields(type(self)))
+
+    def __repr__(self) -> str:
+        # Printed like the dict it replaces, so ``{{ deadline }}`` renders the same.
+        return repr(dict(self))
 
 
 if TYPE_CHECKING:
@@ -76,6 +103,8 @@ class Context(TypedDict, total=False):
     dag_run: DagRunProtocol
     data_interval_end: NotRequired[DateTime | None]
     data_interval_start: NotRequired[DateTime | None]
+    # Only in deadline callbacks.
+    deadline: NotRequired[DeadlineContext]
     outlet_events: OutletEventAccessorsProtocol
     ds: str
     ds_nodash: str
@@ -118,7 +147,76 @@ class Context(TypedDict, total=False):
     var: Any
 
 
-KNOWN_CONTEXT_KEYS: set[str] = set(Context.__annotations__.keys()) - {"loop"}
+# ``callback`` and ``deadline`` are only in callback contexts, so a task may still take arguments with those names.
+KNOWN_CONTEXT_KEYS: set[str] = set(Context.__annotations__.keys()) - {"loop", "deadline", "callback"}
+
+
+def clone_context(context: Context) -> Context:
+    """
+    Create a safe, per-task copy of an execution ``Context`` for concurrent execution.
+
+    The execution context is a mutable mapping that contains many nested
+    structures (``params``, ``templates_dict``, ``outlet_events``, ``dag_run``,
+    etc.). When running the same logical task concurrently (for example when
+    the ``IterableOperator`` spawns multiple indexed task instances that run in
+    parallel using threads, processes or asyncio tasks), those mutable objects
+    could be mutated by one indexed runtime and unintentionally observed by
+    another. That leads to subtle race conditions, corrupted state, and
+    flakiness in task execution.
+
+    ``clone_context`` returns a new :class:`Context` mapping where the top-level
+    mapping is copied and specific mutable sub-objects that are commonly
+    mutated during execution are deep-copied or shallow-copied as appropriate:
+
+    - ``params`` and ``templates_dict`` are deep-copied because they are
+      dictionaries that users and operators commonly mutate.
+    - ``inlets`` and ``outlets`` are converted to new lists (shallow copy)
+      because the sequence identity must be isolated but the elements are
+      typically read-only accessor objects.
+    - ``dag_run`` is intentionally **not** copied. It is treated as read-only
+      runtime metadata (e.g. ``run_id``, ``logical_date``, ``conf``) that all
+      concurrent indexed tasks legitimately share; copying it would only add
+      overhead without providing meaningful isolation.
+    - ``outlet_events`` is carried over by reference, not copied: where an indexed task's
+      events go is not decided here. ``IndexedTaskRunner.indexed_context`` replaces it
+      with an accessor of the indexed task's own, so that its events can be checkpointed
+      apart from its siblings', and ``IterableOperator`` merges that accessor into the
+      parent's once the indexed task has succeeded.
+
+    Use cases
+    - Multithreading: when using thread-based executors (``concurrent.futures``
+      ThreadPoolExecutor) multiple threads share memory; cloning prevents
+      concurrent mutation of shared structures.
+    - Async concurrency: when running coroutine-based tasks concurrently in
+      the same event loop, tasks may still mutate shared mappings; cloning
+      avoids interference.
+    - Multiprocessing: while processes do not share memory, cloning keeps the
+      semantics consistent and avoids accidentally capturing references that
+      would be pickled.
+
+    Performance
+    - The implementation intentionally copies only a small set of commonly
+      mutated fields rather than performing a blanket deep copy of the entire
+      context to keep the operation cheap. If future code stores additional
+      mutable state in the context that needs isolation, this function should
+      be extended appropriately.
+
+    :param context: The original execution context to clone.
+    :returns: A new :class:`Context` safe to hand to a concurrently running task.
+
+    :meta private:
+    """
+    cloned_context = Context()
+    cloned_context.update(context)
+    cloned_context["params"] = copy.deepcopy(context.get("params", {}))
+    cloned_context["inlets"] = list(context.get("inlets", []))
+    cloned_context["outlets"] = list(context.get("outlets", []))
+    templates_dict = cloned_context.get("templates_dict")
+    if templates_dict is not None:
+        cloned_context["templates_dict"] = copy.deepcopy(templates_dict)
+    # Everything else, dag_run and the event accessors included, came over by reference from
+    # update(); none of those keys has to be present.
+    return cloned_context
 
 
 def context_merge(context: Context, *args: Any, **kwargs: Any) -> None:
@@ -134,9 +232,6 @@ def context_merge(context: Context, *args: Any, **kwargs: Any) -> None:
 
     :meta private:
     """
-    if not context:
-        context = Context()
-
     context.update(*args, **kwargs)
 
 
@@ -185,9 +280,16 @@ class AirflowParsingContext(NamedTuple):
     dag_id: str | None
     task_id: str | None
 
+    # A property rather than a field so existing positional unpacking of the tuple keeps working.
+    @property
+    def bundle_name(self) -> str | None:
+        """Name of the Dag bundle the file is being parsed from, or ``None`` outside a bundle."""
+        return os.environ.get(_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME)
+
 
 _AIRFLOW_PARSING_CONTEXT_DAG_ID = "_AIRFLOW_PARSING_CONTEXT_DAG_ID"
 _AIRFLOW_PARSING_CONTEXT_TASK_ID = "_AIRFLOW_PARSING_CONTEXT_TASK_ID"
+_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME = "_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME"
 
 
 def get_parsing_context() -> AirflowParsingContext:

@@ -29,8 +29,8 @@ import { StateBadge } from "src/components/StateBadge";
 
 // Keyed by coordinate rather than row id: a retry of the same execution comes back with a new
 // id, and an exclusion the user ticked should survive that.
-export const taskInstanceKey = (ti: TaskInstanceResponse): string =>
-  `${ti.dag_id}:${ti.dag_run_id}:${ti.task_id}:${ti.map_index}:${ti.region_id}:${ti.region_index}`;
+export const taskInstanceKey = (taskInstance: TaskInstanceResponse): string =>
+  `${taskInstance.dag_id}:${taskInstance.dag_run_id}:${taskInstance.task_id}:${taskInstance.map_index}:${taskInstance.region_id}:${taskInstance.region_index}`;
 
 // When provided, rows render a leading checkbox so the user can exclude individual
 // task instances from the action. Excluded keys are tracked by the caller.
@@ -99,12 +99,16 @@ export const getColumns = (
     ? [
         {
           accessorKey: "dag_id",
+          enableSorting: false,
           header: translate("dagId"),
         } satisfies MetaColumn<TaskInstanceResponse>,
       ]
     : []),
+  // ActionAccordion holds these rows in memory with no query behind them, so a sort has nothing to
+  // act on. DataTable never sorts client side.
   {
     accessorKey: "task_id",
+    enableSorting: false,
     header: translate("taskId"),
   },
   {
@@ -118,10 +122,12 @@ export const getColumns = (
         {state ? translate(`common:states.${state}`) : translate("common:states.no_status")}
       </StateBadge>
     ),
+    enableSorting: false,
     header: translate("state"),
   },
   {
     accessorKey: "map_index",
+    enableSorting: false,
     header: translate("mapIndex"),
   },
   ...(hasLoopIteration
@@ -137,6 +143,7 @@ export const getColumns = (
     : []),
   {
     accessorKey: "dag_run_id",
+    enableSorting: false,
     header: translate("runId"),
   },
 ];

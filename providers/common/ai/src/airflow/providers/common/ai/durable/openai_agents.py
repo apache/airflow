@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import copy
 import json
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_jsonable_python
@@ -65,9 +65,14 @@ except ImportError as e:
 from airflow.providers.common.ai.durable.fingerprint import _digest, fingerprint_tool_call
 from airflow.providers.common.ai.durable.journal import _EXECUTING_STEP, current_journal
 from airflow.providers.common.ai.exceptions import DurableJournalError, UnsupportedToolDeferralError
-from airflow.providers.common.ai.mixins.approval import LLMApprovalMixin
+from airflow.providers.common.ai.mixins.approval import (
+    TOOL_APPROVAL_TIMEOUT_DENIAL,
+    LLMApprovalMixin,
+    normalize_assigned_users,
+    validate_tool_approval_timeout,
+)
 from airflow.providers.common.ai.tools.openai_agents import _REPLAY_RETRY, _RETRY_COUNT, _RetryLimitReached
-from airflow.providers.common.ai.utils.coroutines import run_coroutine_sync
+from airflow.providers.common.ai.utils.coroutines import run_coroutine_on_thread_loop
 from airflow.providers.common.ai.utils.masking import dumps_masked, mask_secrets
 from airflow.providers.common.ai.utils.task_logger import get_task_logger
 from airflow.providers.common.compat.sdk import Param, get_current_context
@@ -75,7 +80,8 @@ from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_4_PLUS
 from airflow.providers.standard.operators.python import PythonOperator
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Iterable
+    from datetime import timedelta
 
     from agents import (
         AgentOutputSchemaBase,
@@ -93,6 +99,7 @@ if TYPE_CHECKING:
 
     from airflow.providers.common.ai.durable.journal import DurableRun, JournalStep
     from airflow.providers.standard.utils.hitl import InputResponse
+    from airflow.sdk.execution_time.hitl import HITLUser
 
 __all__ = ["run_durably", "run_durably_sync"]
 
@@ -132,6 +139,9 @@ async def run_durably(
     input: str | list[TResponseInputItem],
     *,
     run_config: RunConfig | None = None,
+    tool_approval_timeout: timedelta | None = None,
+    on_tool_approval_timeout: Literal["fail", "deny"] = "fail",
+    tool_approval_assigned_users: HITLUser | Iterable[HITLUser] | None = None,
     **kwargs: Any,
 ) -> RunResult:
     """
@@ -168,11 +178,12 @@ async def run_durably(
     function tools of an agent reached through ``handoff()``, and its model too unless the
     agent's ``model`` is a model name or not set, and streamed runs. A tool call that fails,
     including one whose exception ``failure_error_function`` turns into text for the model,
-    is not recorded either, so a retry runs it again. A failure the model could correct,
-    which an ``AirflowTools`` tool answers with ``{"error": ...}``, is recorded, and still
-    counts against the tool's retry limit when it replays; a run that used that limit up asks
-    the model again from its last request on a retry. A replayed model call reports no
-    usage, since it costs nothing.
+    is not recorded either, so a retry runs it again. Once a call has failed the run on two
+    attempts in a row, the next retry asks the model again from the request that chose it. A
+    failure the model could correct, which an ``AirflowTools`` tool answers with
+    ``{"error": ...}``, is recorded, and still counts against the tool's retry limit when it
+    replays; a run that used that limit up asks the model again from its last request on a
+    retry. A replayed model call reports no usage, since it costs nothing.
 
     A ``session`` makes every retry run live: the SDK adds the failed try's prompt to it
     before the first model call, so that call no longer asks what it asked then.
@@ -188,15 +199,29 @@ async def run_durably(
     :param starting_agent: The agent to run.
     :param input: The prompt, as for ``Runner.run``.
     :param run_config: As for ``Runner.run``.
+    :param tool_approval_timeout: How long each approval request waits for a decision.
+        ``None`` (default) waits indefinitely. Must be positive.
+    :param on_tool_approval_timeout: What a timed-out request does: ``"fail"`` (default)
+        fails the task, ``"deny"`` rejects the call so the agent carries on without it, and
+        needs a ``tool_approval_timeout``. There is no approve-on-timeout.
+    :param tool_approval_assigned_users: Users allowed to decide, as ``{"id": ..., "name": ...}``
+        dicts. ``None`` (default) leaves it to anyone who can act on the task's Required Actions.
     :param kwargs: Passed to ``Runner.run``, such as ``max_turns`` or ``context``.
     :raises ValueError: When ``previous_response_id``, ``conversation_id`` or
         ``auto_previous_response_id`` is passed: a replayed call never reaches the
-        conversation OpenAI keeps for them.
+        conversation OpenAI keeps for them. Also when ``on_tool_approval_timeout`` is
+        unknown, or ``"deny"`` without a positive ``tool_approval_timeout``.
+    :raises TypeError: When ``tool_approval_assigned_users`` is not a user dict or an
+        iterable of them.
     :raises UnsupportedToolDeferralError: When the run stops for a tool call that needs
         approval and cannot pause for it: before Airflow 3.4 or without a standard provider
         that has ``request_input()``, with a ``session``, or for a call by an agent whose
         model is not recorded. The task fails without retrying.
     """
+    validate_tool_approval_timeout(tool_approval_timeout, on_tool_approval_timeout)
+    assigned_users = normalize_assigned_users(
+        tool_approval_assigned_users, param="tool_approval_assigned_users"
+    )
     if (journal := current_journal()) is None:
         return await Runner.run(starting_agent, input, run_config=run_config, **kwargs)
     if stateful := [name for name in _SERVER_SIDE_STATE if kwargs.get(name)]:
@@ -224,7 +249,15 @@ async def run_durably(
     answered: set[str] = set()
     while result.interruptions:
         result = await run(
-            _answer_approvals(result, durable_run, answered, has_session=kwargs.get("session") is not None)
+            _answer_approvals(
+                result,
+                durable_run,
+                answered,
+                has_session=kwargs.get("session") is not None,
+                timeout=tool_approval_timeout,
+                on_timeout=on_tool_approval_timeout,
+                assigned_users=assigned_users,
+            )
         )
     if _answer_left_unread(durable_run, answered):
         _did_not_come_back(durable_run)
@@ -241,12 +274,25 @@ def run_durably_sync(
     run_config: RunConfig | None = None,
     **kwargs: Any,
 ) -> RunResult:
-    """Run :func:`run_durably` from synchronous code, such as a plain ``@task``."""
-    return run_coroutine_sync(run_durably(starting_agent, input, run_config=run_config, **kwargs))
+    """
+    Run :func:`run_durably` from synchronous code, such as a plain ``@task``.
+
+    Like ``Runner.run_sync``, it runs on the thread's event loop and leaves it open, so several
+    calls in one task can share a client: the SDK's own shared HTTP client, or one ``AsyncOpenAI``.
+    That holds for calls from synchronous code; in async code, ``await run_durably(...)``.
+    """
+    return run_coroutine_on_thread_loop(run_durably(starting_agent, input, run_config=run_config, **kwargs))
 
 
 def _answer_approvals(
-    result: RunResult, durable_run: DurableRun, answered: set[str], *, has_session: bool
+    result: RunResult,
+    durable_run: DurableRun,
+    answered: set[str],
+    *,
+    has_session: bool,
+    timeout: timedelta | None,
+    on_timeout: Literal["fail", "deny"],
+    assigned_users: list[HITLUser],
 ) -> RunState[Any]:
     """
     Return the run's state with every pending tool call approved or rejected by a person.
@@ -290,6 +336,7 @@ def _answer_approvals(
             subject=f"{item.agent.name} wants to call {item.tool_name}",
             body=_describe_call(item),
             options=[LLMApprovalMixin.APPROVE, LLMApprovalMixin.REJECT],
+            defaults=[LLMApprovalMixin.REJECT] if on_timeout == "deny" else None,
             # An empty default, not None: some UI versions show a null one as "[object Object]".
             params={
                 "reason": Param(
@@ -298,6 +345,8 @@ def _answer_approvals(
                     description="Sent to the agent when you reject the call (optional).",
                 )
             },
+            assigned_users=assigned_users,
+            timeout=timeout,
             key=key,
         )
         answered.add(key)
@@ -306,6 +355,14 @@ def _answer_approvals(
             log.info("Durable: %s approved by %s", item.tool_name, responder)
             state.approve(item)
         else:
+            if answer["timedout"]:
+                log.info(
+                    "Durable: %s denied: nobody answered within tool_approval_timeout=%s",
+                    item.tool_name,
+                    timeout,
+                )
+                state.reject(item, rejection_message=TOOL_APPROVAL_TIMEOUT_DENIAL)
+                continue
             log.info("Durable: %s rejected by %s", item.tool_name, responder)
             # A field left empty comes back as None or "", and some UI versions send the param's spec.
             reason = answer["params_input"].get("reason")

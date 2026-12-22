@@ -31,7 +31,10 @@ from airflow.models.dagrun import DagRun
 from airflow.models.log import Log
 from airflow.models.taskinstance import TaskInstance
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred, conf
-from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
+from airflow.providers.standard.operators.trigger_dagrun import (
+    TriggerDagRunLink,
+    TriggerDagRunOperator,
+)
 from airflow.providers.standard.triggers.external_task import DagStateTrigger
 from airflow.utils.session import create_session
 from airflow.utils.state import DagRunState, TaskInstanceState
@@ -41,10 +44,13 @@ from tests_common.test_utils.db import parse_and_sync_to_db
 from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_0_PLUS,
     AIRFLOW_V_3_2_PLUS,
+    AIRFLOW_V_3_3_PLUS,
 )
 
 if AIRFLOW_V_3_0_PLUS:
     from airflow.providers.common.compat.sdk import DagRunTriggerException
+    from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
+    from airflow.utils.helpers import build_airflow_dagrun_url
 from airflow.providers.common.compat.sdk import timezone
 
 pytestmark = pytest.mark.db_test
@@ -642,6 +648,205 @@ class TestDagRunOperator:
             assert exc_info.value.conf == injected_conf
             # Verify _get_openlineage_parent_info was called with ti
             mock_get_parent_info.assert_called_once_with(ti=mock_ti)
+
+
+class _FakeTaskStateStore(dict):
+    def set(self, key, value, **kwargs):
+        self[key] = value
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Durable execution needs Airflow 3.3+")
+class TestDagRunOperatorDurable:
+    STORED_RUN_ID = "manual__stored"
+
+    @staticmethod
+    def _operator(**kwargs):
+        return TriggerDagRunOperator(
+            task_id="test_task",
+            trigger_dag_id=TRIGGERED_DAG_ID,
+            openlineage_inject_parent_info=False,
+            poke_interval=0,
+            **kwargs,
+        )
+
+    @staticmethod
+    def _context(stored_run_id=None, exists=True, states=()):
+        store = _FakeTaskStateStore()
+        if stored_run_id:
+            store["trigger_run_id"] = stored_run_id
+        ti = mock.MagicMock(spec=RuntimeTaskInstance)
+        ti.get_dr_count.return_value = 1 if exists else 0
+        ti.get_dagrun_state.side_effect = list(states)
+        return {"ti": ti, "task_state_store": store}, store, ti
+
+    def test_first_attempt_stores_run_id_before_triggering(self):
+        context, store, ti = self._context(exists=False)
+        with pytest.raises(DagRunTriggerException) as exc_info:
+            self._operator(wait_for_completion=True).execute(context=context)
+
+        assert store["trigger_run_id"] == exc_info.value.dag_run_id
+        ti.get_dr_count.assert_called_once_with(dag_id=TRIGGERED_DAG_ID, run_ids=[exc_info.value.dag_run_id])
+
+    @pytest.mark.parametrize("skip_when_already_exists", [True, False])
+    def test_first_attempt_does_not_store_run_id_of_existing_run(self, skip_when_already_exists):
+        context, store, _ = self._context(exists=True)
+
+        with pytest.raises(DagRunTriggerException) as exc_info:
+            self._operator(
+                trigger_run_id=self.STORED_RUN_ID, skip_when_already_exists=skip_when_already_exists
+            ).execute(context=context)
+
+        assert exc_info.value.dag_run_id == self.STORED_RUN_ID
+        assert "trigger_run_id" not in store
+
+    def test_first_attempt_with_reset_stores_run_id_of_existing_run(self):
+        context, store, ti = self._context(exists=True)
+
+        with pytest.raises(DagRunTriggerException):
+            self._operator(trigger_run_id=self.STORED_RUN_ID, reset_dag_run=True).execute(context=context)
+
+        assert store["trigger_run_id"] == self.STORED_RUN_ID
+        ti.get_dr_count.assert_not_called()
+
+    @pytest.mark.parametrize("wait_for_completion", [True, False])
+    def test_retry_with_reset_resets_stored_fixed_run(self, wait_for_completion):
+        context, store, ti = self._context(self.STORED_RUN_ID, states=[DagRunState.SUCCESS])
+
+        with pytest.raises(DagRunTriggerException) as exc_info:
+            self._operator(
+                trigger_run_id=self.STORED_RUN_ID, reset_dag_run=True, wait_for_completion=wait_for_completion
+            ).execute(context=context)
+
+        assert exc_info.value.dag_run_id == self.STORED_RUN_ID
+        assert exc_info.value.reset_dag_run is True
+        assert store["trigger_run_id"] == self.STORED_RUN_ID
+        ti.get_dagrun_state.assert_not_called()
+
+    def test_retry_with_reset_reconnects_to_stored_generated_run(self):
+        context, _, ti = self._context(self.STORED_RUN_ID, states=[DagRunState.SUCCESS])
+        task = self._operator(reset_dag_run=True, wait_for_completion=True)
+
+        task.execute(context=context)
+
+        assert task.trigger_run_id == self.STORED_RUN_ID
+        ti.get_dagrun_state.assert_called_once()
+
+    @pytest.mark.parametrize("wait_for_completion", [True, False])
+    def test_retry_without_reset_reconnects_to_stored_fixed_run(self, wait_for_completion):
+        context, store, ti = self._context(self.STORED_RUN_ID, states=[DagRunState.SUCCESS])
+        task = self._operator(
+            trigger_run_id=self.STORED_RUN_ID, reset_dag_run=False, wait_for_completion=wait_for_completion
+        )
+
+        task.execute(context=context)
+
+        assert task.trigger_run_id == self.STORED_RUN_ID
+        assert store["trigger_run_id"] == self.STORED_RUN_ID
+        ti.get_dagrun_state.assert_called_once()
+
+    def test_retry_waits_on_running_run_instead_of_triggering(self):
+        context, store, ti = self._context(
+            self.STORED_RUN_ID, states=[DagRunState.RUNNING, DagRunState.RUNNING, DagRunState.SUCCESS]
+        )
+        task = self._operator(wait_for_completion=True)
+
+        task.execute(context=context)
+
+        assert task.trigger_run_id == self.STORED_RUN_ID
+        assert ti.get_dagrun_state.call_count == 3
+        ti.get_dr_count.assert_called_once_with(dag_id=TRIGGERED_DAG_ID, run_ids=[self.STORED_RUN_ID])
+        ti.xcom_push.assert_any_call(key="trigger_run_id", value=self.STORED_RUN_ID)
+        ti.xcom_push.assert_any_call(
+            key=TriggerDagRunLink().xcom_key,
+            value=build_airflow_dagrun_url(dag_id=TRIGGERED_DAG_ID, run_id=self.STORED_RUN_ID),
+        )
+
+    def test_retry_fails_when_reconnected_run_fails(self):
+        context, _, _ = self._context(self.STORED_RUN_ID, states=[DagRunState.RUNNING, DagRunState.FAILED])
+
+        with pytest.raises(AirflowException, match="failed with failed states"):
+            self._operator(wait_for_completion=True).execute(context=context)
+
+    def test_retry_defers_on_running_run_when_deferrable(self):
+        context, _, _ = self._context(self.STORED_RUN_ID, states=[DagRunState.QUEUED])
+
+        with pytest.raises(TaskDeferred) as exc_info:
+            self._operator(wait_for_completion=True, deferrable=True).execute(context=context)
+
+        trigger = exc_info.value.trigger
+        assert isinstance(trigger, DagStateTrigger)
+        assert trigger.run_ids == [self.STORED_RUN_ID]
+        assert trigger.execution_dates is None
+        assert exc_info.value.method_name == "execute_complete"
+
+    @pytest.mark.parametrize("wait_for_completion", [True, False])
+    def test_retry_succeeds_when_run_already_succeeded(self, wait_for_completion):
+        context, _, ti = self._context(self.STORED_RUN_ID, states=[DagRunState.SUCCESS])
+
+        self._operator(wait_for_completion=wait_for_completion).execute(context=context)
+
+        ti.get_dagrun_state.assert_called_once()
+
+    def test_retry_without_waiting_does_not_poll_running_run(self):
+        context, _, ti = self._context(self.STORED_RUN_ID, states=[DagRunState.RUNNING])
+
+        self._operator(wait_for_completion=False).execute(context=context)
+
+        ti.get_dagrun_state.assert_called_once()
+
+    def test_retry_triggers_new_run_when_stored_run_failed(self):
+        context, store, _ = self._context(self.STORED_RUN_ID, states=[DagRunState.FAILED])
+
+        with pytest.raises(DagRunTriggerException) as exc_info:
+            self._operator(wait_for_completion=True).execute(context=context)
+
+        assert exc_info.value.dag_run_id != self.STORED_RUN_ID
+        assert store["trigger_run_id"] == exc_info.value.dag_run_id
+
+    def test_retry_without_waiting_reconnects_to_failed_run(self):
+        context, store, ti = self._context(self.STORED_RUN_ID, states=[DagRunState.FAILED])
+        task = self._operator(wait_for_completion=False)
+
+        task.execute(context=context)
+
+        assert task.trigger_run_id == self.STORED_RUN_ID
+        assert store["trigger_run_id"] == self.STORED_RUN_ID
+        ti.xcom_push.assert_any_call(key="trigger_run_id", value=self.STORED_RUN_ID)
+
+    def test_retry_triggers_again_when_run_is_in_allowed_and_failed_states(self):
+        context, store, _ = self._context(self.STORED_RUN_ID, states=[DagRunState.FAILED])
+
+        with pytest.raises(DagRunTriggerException) as exc_info:
+            self._operator(wait_for_completion=True, allowed_states=[DagRunState.FAILED]).execute(
+                context=context
+            )
+
+        assert store["trigger_run_id"] == exc_info.value.dag_run_id
+
+    @pytest.mark.parametrize("wait_for_completion", [True, False])
+    def test_retry_triggers_new_run_when_stored_run_was_never_created(self, wait_for_completion):
+        context, store, ti = self._context(self.STORED_RUN_ID, exists=False)
+
+        with pytest.raises(DagRunTriggerException) as exc_info:
+            self._operator(wait_for_completion=wait_for_completion).execute(context=context)
+
+        assert exc_info.value.dag_run_id != self.STORED_RUN_ID
+        assert store["trigger_run_id"] == exc_info.value.dag_run_id
+        ti.get_dagrun_state.assert_not_called()
+
+    def test_not_durable_ignores_task_state_store(self):
+        context, store, ti = self._context(self.STORED_RUN_ID)
+
+        with pytest.raises(DagRunTriggerException) as exc_info:
+            self._operator(durable=False).execute(context=context)
+
+        assert exc_info.value.dag_run_id != self.STORED_RUN_ID
+        assert store == {"trigger_run_id": self.STORED_RUN_ID}
+        ti.get_dr_count.assert_not_called()
+
+    def test_no_task_state_store_triggers_new_run(self):
+        with pytest.raises(DagRunTriggerException):
+            self._operator().execute(context={"ti": mock.MagicMock(spec=RuntimeTaskInstance)})
 
 
 # TODO: To be removed once the provider drops support for Airflow 2

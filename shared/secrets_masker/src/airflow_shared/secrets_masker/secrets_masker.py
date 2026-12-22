@@ -78,14 +78,18 @@ DEFAULT_SENSITIVE_FIELDS = frozenset(
 
 DEFAULT_SENSITIVE_FIELD_NAMES = frozenset(
     {
+        "account_key",
         "app_key",
         "certificate",
+        "certificate_data",
         "credential",
         "keytab",
         "kube_config",
         "oauth",
         "routing_key",
+        "session_key",
         "thumbprint",
+        "webhook_endpoint",
         "write_key",
     }
 )
@@ -591,6 +595,12 @@ class SecretsMasker(logging.Filter):
     def _adaptations(self, secret: str) -> Generator[str, None, None]:
         """Yield the secret along with any adaptations to the secret that should be masked."""
         yield secret
+
+        # Formatters such as ``pprint`` (used by ``str()`` of Kubernetes models) escape newlines and split a
+        # multi-line string across several literals, so the secret never appears contiguously in the output.
+        lines = secret.splitlines()
+        if lines != [secret]:
+            yield from map(str.strip, lines)
 
         if self.secret_mask_adapter:
             # This can return an iterable of secrets to mask OR a single secret as a string
