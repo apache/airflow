@@ -293,22 +293,22 @@ def _get_third_party_mapping(pkg_names: list[str]) -> dict[str, tuple[str, tuple
     return mapping
 
 
-# Sphinx pickles every loaded inventory in each package's environment, even if no link uses it.
-# Add a provider here when its docs or generated API reference need links to one of these projects.
-_PROVIDERS_BY_INVENTORY = {
-    "boto3": {"amazon"},
-    "celery": {"celery"},
-    "docker": {"docker"},
-    "hdfs": {"apache.hdfs"},
-    "mongodb": {"mongo"},
-    "pandas": {"apache.hive", "common.sql", "google", "influxdb", "postgres", "salesforce", "weaviate"},
-}
-
-
-def get_intersphinx_mapping(provider_id: str | None = None) -> dict[str, tuple[str, tuple[str]]]:
-    names = ["dateutil", "jinja2", "python", "requests", "sqlalchemy"]
-    names.extend(name for name, providers in _PROVIDERS_BY_INVENTORY.items() if provider_id in providers)
-    return _get_third_party_mapping(names)
+def get_intersphinx_mapping() -> dict[str, tuple[str, tuple[str]]]:
+    return _get_third_party_mapping(
+        [
+            "boto3",
+            "celery",
+            "dateutil",
+            "docker",
+            "hdfs",
+            "jinja2",
+            "mongodb",
+            "pandas",
+            "python",
+            "requests",
+            "sqlalchemy",
+        ]
+    )
 
 
 def get_google_intersphinx_mapping() -> dict[str, tuple[str, tuple[str]]]:

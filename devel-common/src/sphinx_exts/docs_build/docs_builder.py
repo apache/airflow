@@ -324,6 +324,8 @@ class AirflowDocsBuilder:
                 f"[bright_blue]{self.package_name:60}:[/] [red]Finished docs building with errors[/]"
             )
         else:
+            if not self.is_autobuild:
+                shutil.rmtree(self._doctree_dir, ignore_errors=True)
             console.print(
                 f"[bright_blue]{self.package_name:60}:[/] [green]Finished docs building successfully[/]"
             )

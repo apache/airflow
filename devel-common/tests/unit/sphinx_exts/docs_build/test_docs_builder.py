@@ -161,15 +161,22 @@ class TestRunSphinxInProcess:
         docs_builder.build_main.assert_not_called()
 
 
-class TestBuildSphinxDocsSpelling:
+class TestBuildSphinxDocs:
     @pytest.fixture
     def builder(self, tmp_path, monkeypatch):
         monkeypatch.setattr(docs_builder, "GENERATED_PATH", tmp_path)
         return AirflowDocsBuilder(package_name="apache-airflow-providers-ftp")
 
+    @pytest.fixture
+    def doctrees(self, tmp_path):
+        return tmp_path / "_doctrees" / "docs"
+
     @staticmethod
     def _fake_run_sphinx(findings: list[dict] | None, returncode: int = 0):
         def run_sphinx(self, build_cmd, *, log_file, verbose):
+            package_doctrees = Path(build_cmd[build_cmd.index("-d") + 1])
+            package_doctrees.mkdir(parents=True)
+            (package_doctrees / "environment.pickle").touch()
             spelling_args = [arg for arg in build_cmd if arg.startswith("airflow_spelling_output=")]
             if findings is not None and spelling_args:
                 output = Path(spelling_args[0].split("=", 1)[1])
@@ -178,13 +185,39 @@ class TestBuildSphinxDocsSpelling:
 
         return run_sphinx
 
-    def test_reports_the_misspellings_written_during_the_build(self, builder, monkeypatch):
+    @pytest.mark.parametrize(
+        ("autobuild", "warning"),
+        [
+            pytest.param(True, "", id="autobuild"),
+            pytest.param(False, "index.rst:1: WARNING: unknown target", id="warning"),
+        ],
+    )
+    def test_cleans_up_doctrees_only_for_successful_one_off_builds(
+        self, builder, doctrees, monkeypatch, autobuild, warning
+    ):
+        monkeypatch.setattr(AirflowDocsBuilder, "_run_sphinx", self._fake_run_sphinx([]))
+        other = AirflowDocsBuilder(package_name="apache-airflow-providers-http")
+        other.is_autobuild = autobuild
+        other.log_build_warning_filename.parent.mkdir(parents=True)
+        other.log_build_warning_filename.write_text(warning)
+
+        errors, spelling_errors = other.build_sphinx_docs(verbose=False)
+        assert bool(errors) == bool(warning)
+        assert spelling_errors == []
+        assert builder.build_sphinx_docs(verbose=False) == ([], [])
+
+        assert not (doctrees / builder.package_name).exists()
+        assert builder.spelling_output_file.is_file()
+        assert (doctrees / other.package_name / "environment.pickle").is_file()
+
+    def test_reports_the_misspellings_written_during_the_build(self, builder, doctrees, monkeypatch):
         findings = [{"file": "/docs/index.rst", "line": 3, "word": "zorp", "context": "a zorp"}]
         monkeypatch.setattr(AirflowDocsBuilder, "_run_sphinx", self._fake_run_sphinx(findings))
 
         build_errors, spelling_errors = builder.build_sphinx_docs(verbose=False)
 
         assert build_errors == []
+        assert (doctrees / builder.package_name / "environment.pickle").is_file()
         assert [(e.file_path, e.line_no, e.spelling) for e in spelling_errors] == [
             (Path("/docs/index.rst"), 3, "zorp")
         ]
@@ -197,7 +230,7 @@ class TestBuildSphinxDocsSpelling:
         assert len(spelling_errors) == 1
         assert spelling_errors[0].message.startswith("Spelling was not checked")
 
-    def test_stale_results_from_an_earlier_build_are_not_reported(self, builder, monkeypatch):
+    def test_stale_results_from_an_earlier_build_are_not_reported(self, builder, doctrees, monkeypatch):
         builder.spelling_output_file.parent.mkdir(parents=True)
         builder.spelling_output_file.write_text(
             json.dumps([{"file": None, "line": None, "word": "x", "context": ""}])
@@ -207,3 +240,4 @@ class TestBuildSphinxDocsSpelling:
         _, spelling_errors = builder.build_sphinx_docs(verbose=False)
 
         assert spelling_errors == []
+        assert (doctrees / builder.package_name / "environment.pickle").is_file()
