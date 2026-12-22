@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from cadwyn import (
     RequestInfo,
     ResponseInfo,
@@ -27,8 +29,14 @@ from cadwyn import (
     endpoint,
     schema,
 )
+from pydantic import Field
+from typing_extensions import TypeAliasType
 
 from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
+from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import (
+    LiteralArgBinding,
+    XComArgBinding,
+)
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
 from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
@@ -158,3 +166,31 @@ class AddRegionToXComFilterParams(VersionChange):
         schema(GetXcomFilterParams).field("region_id").didnt_exist,
         schema(GetXcomFilterParams).field("region_index").didnt_exist,
     )
+
+
+TaskArgBinding = TypeAliasType(
+    "TaskArgBinding",
+    Annotated[XComArgBinding | LiteralArgBinding, Field(discriminator="kind", title="TaskArgBinding")],
+)
+"""The ``TaskArgBinding`` union before this version, named alike so older schemas keep the definition name."""
+
+
+class AddMappedStubArgBindings(VersionChangeWithSideEffects):
+    """
+    Add the ``sequence``, ``param`` and ``kwargs`` bindings and ``needs_mapped_length``, for mapped stub tasks.
+
+    An older client gets no ``needs_mapped_length``, and a stub whose bindings need this version is failed at
+    ``ti_run`` rather than sent to it.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("arg_bindings").had(type=list[TaskArgBinding] | None),
+        schema(TIRunContext).field("needs_mapped_length").didnt_exist,
+    )
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_needs_mapped_length(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``needs_mapped_length`` from the run context for older clients."""
+        response.body.pop("needs_mapped_length", None)

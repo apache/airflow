@@ -55,6 +55,38 @@ Changelog
   ``U&`` escapes differently from the parser. Without a ``dialect``, the SQL is also read
   as MySQL and PostgreSQL would read it.
 
+.. warning::
+  ``SandboxToolset`` **renders** ``SandboxSpec.env`` **values that contain Jinja markers**
+
+  In 1.3.0 an ``env`` value reached the sandbox as written. Under ``AgentOperator`` a value
+  that contains ``{{``, ``{%`` or ``{#`` is now a Jinja template, rendered when the task runs. A
+  literal that has to keep one of them is written ``{% raw %}...{% endraw %}``. A value without
+  these markers is unchanged.
+
+  * A template is always rendered to text, also when the Dag renders templates natively, so a
+    value such as ``{{ '0x1F' }}`` reaches the sandbox as ``0x1F``, not as ``31``.
+  * An expression that evaluates to ``None``, such as the password of a connection that has
+    none, fails the task, when it is a ``{{ }}`` of its own, also inside text such as
+    ``Bearer {{ value }}``. One combined with other values in a single ``{{ }}``, such as
+    ``{{ 'Bearer ' ~ value }}``, renders the text ``None`` and is not refused.
+    ``{{ value | default('') }}`` does not replace ``None``; use ``{{ value or '' }}``.
+  * A ``SandboxToolset`` whose ``env`` has a template, or whose ``spec`` is a function, is
+    refused when the Dag loads if it is not in ``toolsets`` or in a top-level ``Toolset``
+    capability, such as inside a wrapper capability: it is not rendered there. A literal
+    ``{{``, ``{%`` or ``{#`` in such an ``env`` loaded in 1.3.0 and now has to move to
+    ``toolsets``.
+  * An ``env`` value that is not a string, such as a number or the ``None`` a function
+    returns for a connection without a password, is now refused on every backend before the
+    sandbox is created. Before, only some backends refused it. Convert it with ``str()``.
+
+.. warning::
+  **The generic** ``pydanticai`` **connection now passes** ``account`` **from Extra to the provider class**
+
+  The ``account`` key in Extra (a non-empty string) is now sent to the provider class, for
+  example Snowflake's; every other Extra key is still ignored. A provider class that does not
+  accept ``account`` makes ``get_conn()`` raise ``ValueError``. Remove ``account`` from Extra
+  to return to the previous behaviour.
+
 1.3.0
 .....
 
