@@ -772,15 +772,23 @@ URL such as `git@github.com:apache/airflow.git` works too). Never push the tags 
 Set tags for the providers in the repo.
 
 The `providers/<YYYY-MM-DD>` wave tags are protected on `apache/airflow`: once pushed, a wave tag
-can be neither moved nor deleted, so these commands never use `--force`. If `git tag` reports that
-the tag already exists, stop and check what it points at with
-`git rev-parse "providers/${RELEASE_DATE}^{commit}"`. If that is not `${WAVE_SHA}`, follow
-[Re-cut a candidate](#re-cut-a-candidate-before-the-vote-email-is-sent), which uses a new wave date.
+can be neither moved nor deleted. `--force` below is only on the local `git tag`: it replaces a stale
+local tag (for example one made before a fix was merged, and never pushed), which `git push` would
+otherwise publish for good. Never add `--force` to `git push`.
+
+If `git push` is rejected because the tag already exists, stop and check which commit the pushed tag
+points at with `git ls-remote ${APACHE_REMOTE} "refs/tags/providers/${RELEASE_DATE}^{}"`:
+
+* If it is not `${WAVE_SHA}`, follow
+  [Re-cut a candidate](#re-cut-a-candidate-before-the-vote-email-is-sent), which uses a new wave date.
+* If it is `${WAVE_SHA}`, the wave is already tagged. Replace your local tag with the pushed one, then
+  continue with the `breeze` commands:
+  `git tag -d providers/${RELEASE_DATE} && git fetch ${APACHE_REMOTE} tag providers/${RELEASE_DATE}`.
 
 
 ```shell script
 echo "Tagging with providers/${RELEASE_DATE}"
-git tag -s providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}"
+git tag --force -s providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}"
 git push ${APACHE_REMOTE} providers/${RELEASE_DATE}
 breeze release-management prepare-provider-distributions  --include-removed-providers --distribution-format both --version-suffix ""
 breeze release-management prepare-tarball --tarball-type apache_airflow_providers --version "${RELEASE_DATE}"
@@ -811,7 +819,7 @@ if you only build few packages, run:
 
 ```shell script
 echo "Tagging with providers/${RELEASE_DATE}"
-git tag -s providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}"
+git tag --force -s providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}"
 git push ${APACHE_REMOTE} providers/${RELEASE_DATE}
 breeze release-management prepare-provider-distributions --include-removed-providers --distribution-format both --version-suffix "" PACKAGE PACKAGE ....
 breeze release-management prepare-tarball --tarball-type apache_airflow_providers --version "${RELEASE_DATE}"
