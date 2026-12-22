@@ -162,8 +162,8 @@ No single layer is sufficient on its own. They work together.
      - Rejects ``COPY`` and every function sqlglot cannot type (the channel for
        ``pg_read_file`` / ``query_to_xml`` / ``dblink``) unless named in
        ``allowed_functions``. In read-only mode the per-engine function list above runs
-       first and also honours ``allowed_functions``, so a function named there passes
-       both checks. Fail-closed, but only as exact as the SQL parser. Not a
+       first and also lets through what ``allowed_functions`` names, so a function
+       named there passes both checks. Fail-closed, but only as exact as the SQL parser. Not a
        security boundary -- always pair it with least-privilege database grants. See
        :ref:`allowed-tables-enforcement` below.
    * - **SQLToolset: allowed_columns**
