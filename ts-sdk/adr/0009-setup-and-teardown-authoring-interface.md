@@ -120,8 +120,9 @@ teardown<TArgs extends object | void = void, TReturn = unknown>(
 - `on_failure_fail_dagrun`, `is_setup` and `is_teardown` stay in `EXCLUDED_TASK_FIELDS`, with the reason
   updated. The serializer writes them from the verb and `TeardownOptions`.
 - `dag-graph.ts` skips teardowns when it finds a group's leaves. An edge out of a group whose last tasks are all
-  teardowns that follow only setups, with no task upstream of the group either, throws when it leads to a task
-  that is not a teardown, where Python fails with a cycle error.
+  teardowns that follow only setups, with no task upstream of the group, or of a group that holds it, either,
+  throws whatever it leads to. Python leaves from the last tasks of the whole Dag there, which fails with a cycle
+  error or draws edges from unrelated tasks.
 - Serializing a Dag throws when a task after a setup has a trigger rule other than `all_success` and is not a
   teardown, as Python's `DAG.validate_setup_teardown` does, with the rule spelled `"all_success"`.
   `finalizeDag` throws, before that, when a loop body holds a setup or a teardown. The Dag processor does not

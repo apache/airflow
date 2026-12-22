@@ -182,22 +182,23 @@ export function buildDagGraph(dag: Dag): DagGraph {
     const from = tasksAt(upstream, "upstream");
     const to = tasksAt(downstream, "downstream");
     // A group whose last tasks are all teardowns that follow only setups has no task to leave
-    // from. With none upstream of it either, Python makes the task after the group depend on
-    // itself and fails the Dag with a cycle error. A teardown is never a leaf of Python's root
-    // group, so an edge that leads only to teardowns draws nothing, and Python accepts it too. A
-    // group that holds no task, or no setup or teardown, is left as it was: with tasks and no last
-    // task, it holds a cycle, which the cycle check reports.
+    // from. With none upstream of it, or of a group that holds it, either, Python leaves from the
+    // last tasks of the whole Dag as they stand when the edge is declared: that fails with a cycle
+    // error when the edge leads to one of them, and otherwise draws edges from unrelated tasks, or
+    // none. Either way the tasks after the group do not wait for it, so the edge throws whatever it
+    // leads to. A group that holds no task, or no setup or teardown, is left as it was: with tasks
+    // and no last task, it holds a cycle, which the cycle check reports.
     if (
       upstreamIsGroup &&
       from.length === 0 &&
-      [...ends.members(upstream)].some((id) => setups.has(id) || teardowns.has(id)) &&
-      to.some((id) => !teardowns.has(id))
+      [...ends.members(upstream)].some((id) => setups.has(id) || teardowns.has(id))
     ) {
       throw new Error(
         `The edge from task group "${upstream}" to ${downstreamIsGroup ? "task group" : "task"} ` +
           `"${downstream}" of Dag "${dag.dagId}" leaves from no task: each last task of the group ` +
-          "is a teardown that follows only setups, and no task is upstream of the group. Add a " +
-          "task after the setups that is not a teardown, or an upstream to the group",
+          "is a teardown that follows only setups, and no task is found upstream of the group or " +
+          "in a group that holds it. Add a task after the setups that is not a teardown, or an " +
+          "upstream to the group",
       );
     }
     if (upstreamIsGroup !== downstreamIsGroup && label !== undefined) {

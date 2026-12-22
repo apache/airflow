@@ -535,9 +535,9 @@ describe("the end of a group holding teardowns", () => {
     // Python finds no leaf for the group, makes report depend on itself and raises a cycle error.
     expect(() => serialize(dag)).toThrow(
       'The edge from task group "job" to task "report" of Dag "leaves_none" leaves from no task: ' +
-        "each last task of the group is a teardown that follows only setups, and no task is " +
-        "upstream of the group. Add a task after the setups that is not a teardown, or an upstream " +
-        "to the group",
+        "each last task of the group is a teardown that follows only setups, and no task is found " +
+        "upstream of the group or in a group that holds it. Add a task after the setups that is " +
+        "not a teardown, or an upstream to the group",
     );
   });
 
@@ -554,23 +554,47 @@ describe("the end of a group holding teardowns", () => {
     expect(() => serialize(dag)).toThrow(/"job" to task "report" .* leaves from no task/);
   });
 
-  it("draws nothing for a group of only a setup and its teardown before teardowns", () => {
-    // Python accepts both Dags: a teardown is never a leaf of its root group, so no task comes to
-    // depend on itself.
-    const toTask = new Dag("leaves_none_to_teardown");
-    const job = toTask.taskGroup("job");
+  it.each([
+    ["a teardown", (dag: Dag, job: TaskGroupRef) => job.before(dag.teardown("cleanup", none))],
+    [
+      "a group of a teardown",
+      (dag: Dag, job: TaskGroupRef) => {
+        const after = dag.taskGroup("after");
+        after.teardown("cleanup", none);
+        job.before(after);
+      },
+    ],
+    [
+      "a setup with its own teardown",
+      (dag: Dag, job: TaskGroupRef) => {
+        const create = dag.setup("create", none);
+        dag.teardown("cleanup", none).after(create);
+        job.before(create);
+      },
+    ],
+    ["an empty group", (dag: Dag, job: TaskGroupRef) => job.before(dag.taskGroup("after"))],
+  ])("throws for a group of only a setup and its teardown before %s", (_label, build) => {
+    // Python accepts these Dags, but leaves from the last tasks of the whole Dag, so nothing after
+    // the group waits for it.
+    const dag = new Dag("leaves_none_anywhere");
+    const job = dag.taskGroup("job");
     job.teardown("drop", none).after(job.setup("create", none));
-    job.before(toTask.teardown("cleanup", none));
-    expect(downstreamOf(serialize(toTask)).get("job.drop")).toEqual([]);
-    expect(downstreamOf(serialize(toTask)).get("job.create")).toEqual(["job.drop"]);
+    build(dag, job);
+    expect(() => serialize(dag)).toThrow(
+      /The edge from task group "job" to .* leaves from no task/,
+    );
+  });
 
-    const toGroup = new Dag("leaves_none_to_teardown_group");
-    const first = toGroup.taskGroup("job");
-    first.teardown("drop", none).after(first.setup("create", none));
-    const after = toGroup.taskGroup("after");
-    after.teardown("cleanup", none);
-    first.before(after);
-    expect(downstreamOf(serialize(toGroup)).get("job.create")).toEqual(["job.drop"]);
+  it("throws for a nested group that finds no task after stepping up to its parent", () => {
+    const dag = new Dag("leaves_none_nested");
+    const inner = dag.taskGroup("outer").taskGroup("inner");
+    inner.teardown("drop", none).after(inner.setup("create", none));
+    inner.before(dag.task("report", none));
+
+    // Neither group has a last task, and nothing runs before either of them.
+    expect(() => serialize(dag)).toThrow(
+      /The edge from task group "outer.inner" to task "report" .* leaves from no task/,
+    );
   });
 
   it("reports a cycle in a group of plain tasks as a cycle", () => {
