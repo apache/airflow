@@ -208,9 +208,17 @@ What ends up in the repository, and when:
 - The commit message is ``Update agent memory: <path>``, or ``Delete agent memory: <path>``,
   and ``Record agent memory receipts`` for the receipts. Inside a task it ends with the
   trailers ``Airflow-Dag-Id``, ``Airflow-Task-Id``, ``Airflow-Run-Id``, ``Airflow-Try-Number``
-  and, for a mapped task, ``Airflow-Map-Index``. Filter on them with
-  ``git log --format='%(trailers:key=Airflow-Run-Id)'``. Author and committer are
+  and, for a mapped task, ``Airflow-Map-Index``. Author and committer are
   ``Airflow <airflow@localhost>`` unless you set ``author_name`` and ``author_email``.
+
+To list the commits of one Dag run, filter on both the Dag id and the run id, because runs of
+different Dags can have the same run id:
+
+.. code-block:: bash
+
+    git log --all-match --grep='^Airflow-Dag-Id: <dag id>$' --grep='^Airflow-Run-Id: <run id>$'
+
+Add ``-- '*.md'`` at the end to leave out the commits of the receipts.
 
 When a push fails, the backend looks at where the branch is on the remote:
 
