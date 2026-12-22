@@ -45,7 +45,7 @@ class TestInfluxDB3QueryTrigger:
         dataframe = pd.DataFrame({"col1": [1, 2], "col2": [3, 4]})
         records = [{"col1": 1, "col2": 3}, {"col1": 2, "col2": 4}]
         mock_hook = mock_hook_class.return_value
-        mock_hook.query_async = mock.AsyncMock(return_value=dataframe)
+        mock_hook.query_async.return_value = dataframe
 
         trigger = InfluxDB3QueryTrigger(sql=SQL)
         events = [event async for event in trigger.run()]
@@ -59,7 +59,7 @@ class TestInfluxDB3QueryTrigger:
     async def test_run_failure(self, mock_hook_class):
         """A failing query is reported as an event, not raised out of the triggerer."""
         mock_hook = mock_hook_class.return_value
-        mock_hook.query_async = mock.AsyncMock(side_effect=ValueError("boom"))
+        mock_hook.query_async.side_effect = ValueError("boom")
 
         trigger = InfluxDB3QueryTrigger(sql=SQL)
         events = [event async for event in trigger.run()]
@@ -73,7 +73,7 @@ class TestInfluxDB3QueryTrigger:
     async def test_run_propagates_cancellation(self, mock_hook_class):
         """Trigger cancellation propagates instead of being converted into an error event."""
         mock_hook = mock_hook_class.return_value
-        mock_hook.query_async = mock.AsyncMock(side_effect=asyncio.CancelledError())
+        mock_hook.query_async.side_effect = asyncio.CancelledError()
 
         trigger = InfluxDB3QueryTrigger(sql=SQL)
 
@@ -101,11 +101,11 @@ class TestInfluxDB3SensorTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.influxdb.triggers.influxdb3.asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch("airflow.providers.influxdb.triggers.influxdb3.asyncio.sleep", autospec=True)
     @mock.patch("airflow.providers.influxdb.triggers.influxdb3.InfluxDB3Hook", autospec=True)
     async def test_run_succeeds_without_sleep_when_condition_is_met(self, mock_hook_class, mock_sleep):
         mock_hook = mock_hook_class.return_value
-        mock_hook.query_async = mock.AsyncMock(return_value=pd.DataFrame({"literal": [1]}))
+        mock_hook.query_async.return_value = pd.DataFrame({"literal": [1]})
 
         events = [event async for event in InfluxDB3SensorTrigger(sql=SQL).run()]
 
@@ -115,17 +115,15 @@ class TestInfluxDB3SensorTrigger:
         assert events == [TriggerEvent({"status": "success"})]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.influxdb.triggers.influxdb3.asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch("airflow.providers.influxdb.triggers.influxdb3.asyncio.sleep", autospec=True)
     @mock.patch("airflow.providers.influxdb.triggers.influxdb3.InfluxDB3Hook", autospec=True)
     async def test_run_polls_until_condition_is_met(self, mock_hook_class, mock_sleep):
         mock_hook = mock_hook_class.return_value
-        mock_hook.query_async = mock.AsyncMock(
-            side_effect=[
-                pd.DataFrame({"literal": []}),
-                pd.DataFrame({"count": [0]}),
-                pd.DataFrame({"literal": [1]}),
-            ]
-        )
+        mock_hook.query_async.side_effect = [
+            pd.DataFrame({"literal": []}),
+            pd.DataFrame({"count": [0]}),
+            pd.DataFrame({"literal": [1]}),
+        ]
 
         events = [event async for event in InfluxDB3SensorTrigger(sql=SQL, poll_interval=30).run()]
 
@@ -134,11 +132,11 @@ class TestInfluxDB3SensorTrigger:
         assert events == [TriggerEvent({"status": "success"})]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.influxdb.triggers.influxdb3.asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch("airflow.providers.influxdb.triggers.influxdb3.asyncio.sleep", autospec=True)
     @mock.patch("airflow.providers.influxdb.triggers.influxdb3.InfluxDB3Hook", autospec=True)
     async def test_run_fail_on_empty(self, mock_hook_class, mock_sleep):
         mock_hook = mock_hook_class.return_value
-        mock_hook.query_async = mock.AsyncMock(return_value=pd.DataFrame({"literal": []}))
+        mock_hook.query_async.return_value = pd.DataFrame({"literal": []})
 
         events = [event async for event in InfluxDB3SensorTrigger(sql=SQL, fail_on_empty=True).run()]
 
@@ -152,7 +150,7 @@ class TestInfluxDB3SensorTrigger:
     @mock.patch("airflow.providers.influxdb.triggers.influxdb3.InfluxDB3Hook", autospec=True)
     async def test_run_failure(self, mock_hook_class):
         mock_hook = mock_hook_class.return_value
-        mock_hook.query_async = mock.AsyncMock(side_effect=ValueError("boom"))
+        mock_hook.query_async.side_effect = ValueError("boom")
 
         events = [event async for event in InfluxDB3SensorTrigger(sql=SQL).run()]
 
@@ -161,13 +159,11 @@ class TestInfluxDB3SensorTrigger:
         assert events == [TriggerEvent({"status": "error", "message": "boom"})]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.influxdb.triggers.influxdb3.asyncio.sleep", new_callable=mock.AsyncMock)
+    @mock.patch("airflow.providers.influxdb.triggers.influxdb3.asyncio.sleep", autospec=True)
     @mock.patch("airflow.providers.influxdb.triggers.influxdb3.InfluxDB3Hook", autospec=True)
     async def test_run_failure_after_unsuccessful_poll(self, mock_hook_class, mock_sleep):
         mock_hook = mock_hook_class.return_value
-        mock_hook.query_async = mock.AsyncMock(
-            side_effect=[pd.DataFrame({"literal": []}), ValueError("boom")]
-        )
+        mock_hook.query_async.side_effect = [pd.DataFrame({"literal": []}), ValueError("boom")]
 
         events = [event async for event in InfluxDB3SensorTrigger(sql=SQL, poll_interval=30).run()]
 
@@ -179,7 +175,7 @@ class TestInfluxDB3SensorTrigger:
     @mock.patch("airflow.providers.influxdb.triggers.influxdb3.InfluxDB3Hook", autospec=True)
     async def test_run_propagates_cancellation_during_query(self, mock_hook_class):
         mock_hook = mock_hook_class.return_value
-        mock_hook.query_async = mock.AsyncMock(side_effect=asyncio.CancelledError())
+        mock_hook.query_async.side_effect = asyncio.CancelledError()
 
         with pytest.raises(asyncio.CancelledError):
             await anext(InfluxDB3SensorTrigger(sql=SQL).run())
@@ -187,13 +183,13 @@ class TestInfluxDB3SensorTrigger:
     @pytest.mark.asyncio
     @mock.patch(
         "airflow.providers.influxdb.triggers.influxdb3.asyncio.sleep",
-        new_callable=mock.AsyncMock,
+        autospec=True,
         side_effect=asyncio.CancelledError(),
     )
     @mock.patch("airflow.providers.influxdb.triggers.influxdb3.InfluxDB3Hook", autospec=True)
     async def test_run_propagates_cancellation_during_sleep(self, mock_hook_class, mock_sleep):
         mock_hook = mock_hook_class.return_value
-        mock_hook.query_async = mock.AsyncMock(return_value=pd.DataFrame({"literal": []}))
+        mock_hook.query_async.return_value = pd.DataFrame({"literal": []})
 
         with pytest.raises(asyncio.CancelledError):
             await anext(InfluxDB3SensorTrigger(sql=SQL, poll_interval=30).run())
