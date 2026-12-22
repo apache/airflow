@@ -1200,6 +1200,24 @@ class TestHookToolsetCallableParameters:
             )
         assert hook.calls == []
 
+    def test_an_approval_gate_is_never_asked_about_a_callable_argument(self):
+        """The refusal happens during validation, before an approval gate sees the call."""
+        ts = HookToolset(_CallableHook(), allowed_methods=["list_keys"])
+        attempts = iter([{"bucket": "b", "object_filter": "newest first"}, {"bucket": "b"}])
+
+        def model(messages, info):
+            return ModelResponse(parts=[ToolCallPart("list_keys", next(attempts), tool_call_id="c")])
+
+        agent = Agent(
+            FunctionModel(model),
+            toolsets=[ts.approval_required()],
+            output_type=[str, DeferredToolRequests],
+        )
+        output = agent.run_sync("list").output
+
+        assert isinstance(output, DeferredToolRequests)
+        assert [call.args for call in output.approvals] == [{"bucket": "b"}]
+
     def test_a_callable_that_may_also_be_a_string_is_still_offered(self):
         ts = HookToolset(_CallableHook(), allowed_methods=["read"])
 
