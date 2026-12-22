@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import ANY, MagicMock, PropertyMock, patch
 
 import pytest
 
@@ -197,7 +197,7 @@ class TestSageMakerUnifiedStudioNotebookSensor:
     # --- execute with notebook outputs ---
 
     @patch(HOOK_PATH, new_callable=PropertyMock)
-    @patch.object(SageMakerUnifiedStudioNotebookSensor, "poke", return_value=True)
+    @patch.object(SageMakerUnifiedStudioNotebookSensor, "poke", return_value=True, autospec=True)
     def test_execute_calls_poke_and_reads_outputs(self, mock_poke, mock_hook_prop):
         mock_hook = MagicMock()
         mock_hook_prop.return_value = mock_hook
@@ -215,7 +215,7 @@ class TestSageMakerUnifiedStudioNotebookSensor:
         context.__getitem__ = MagicMock(return_value=MagicMock())
         sensor.execute(context=context)
 
-        mock_poke.assert_called_once_with(context)
+        mock_poke.assert_called_once_with(ANY, context)
         mock_hook.get_notebook_outputs.assert_called_once_with(
             notebook_identifier=NOTEBOOK_ID,
             notebook_run_id=NOTEBOOK_RUN_ID,
@@ -225,7 +225,7 @@ class TestSageMakerUnifiedStudioNotebookSensor:
         context["ti"].xcom_push.assert_called_once_with(key=f"{NOTEBOOK_OUTPUT_PREFIX}.name", value="Alice")
 
     @patch(HOOK_PATH, new_callable=PropertyMock)
-    @patch.object(SageMakerUnifiedStudioNotebookSensor, "poke", return_value=True)
+    @patch.object(SageMakerUnifiedStudioNotebookSensor, "poke", return_value=True, autospec=True)
     def test_execute_no_outputs_does_not_push_xcom(self, mock_poke, mock_hook_prop):
         mock_hook = MagicMock()
         mock_hook_prop.return_value = mock_hook
@@ -247,7 +247,7 @@ class TestSageMakerUnifiedStudioNotebookSensor:
         context["ti"].xcom_push.assert_not_called()
 
     @patch(HOOK_PATH, new_callable=PropertyMock)
-    @patch.object(SageMakerUnifiedStudioNotebookSensor, "poke", return_value=True)
+    @patch.object(SageMakerUnifiedStudioNotebookSensor, "poke", return_value=True, autospec=True)
     def test_execute_multiple_outputs_pushed_to_xcom(self, mock_poke, mock_hook_prop):
         mock_hook = MagicMock()
         mock_hook_prop.return_value = mock_hook
