@@ -94,6 +94,7 @@ def remove_references_to_deleted_dags(session: Session):
         DagScheduleAssetNameReference,
         DagScheduleAssetUriReference,
         DagScheduleAssetAliasReference,
+        TaskInletAssetReference,
         TaskOutletAssetReference,
     ]
 

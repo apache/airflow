@@ -5721,6 +5721,48 @@ def test_register_asset_changes_in_db_alias_only_assets_do_not_conflict(dag_make
     assert session.scalars(select(Log).where(Log.event == "alias asset event skipped")).all() == []
 
 
+def test_register_asset_changes_in_db_alias_replaces_outlet_asset(dag_maker, session):
+    """A task that switches its outlet from an asset to an alias can keep using the name of that asset."""
+    with DAG(dag_id="alias_producer", schedule=None) as dag:
+        EmptyOperator(task_id="hi", outlets=[Asset("daily_report", "s3://bucket/0.csv")])
+    sync_dag_to_db(dag, session=session)
+    SchedulerJobRunner(job=Job())._update_asset_orphanage(session=session)
+    session.commit()
+    assert session.execute(select(AssetActive.name, AssetActive.uri)).all() == [
+        ("daily_report", "s3://bucket/0.csv")
+    ]
+
+    with DAG(dag_id="alias_producer", schedule=None) as dag:
+        EmptyOperator(task_id="hi", outlets=[AssetAlias("daily_alias")])
+    dr = sync_dag_to_db(dag, session=session).create_dagrun(
+        run_id="run",
+        run_after=timezone.utcnow(),
+        run_type=DagRunType.MANUAL,
+        state=DagRunState.RUNNING,
+        triggered_by=DagRunTriggeredByType.TEST,
+        session=session,
+    )
+    [ti] = dr.get_task_instances(session=session)
+    TaskInstance.register_asset_changes_in_db(
+        ti=ti,
+        task_outlets=[AssetProfile(name="daily_alias", type="AssetAlias")],
+        outlet_events=[
+            {
+                "source_alias_name": "daily_alias",
+                "dest_asset_key": {"name": "daily_report", "uri": "s3://bucket/1.csv"},
+                "dest_asset_extra": {},
+                "extra": {},
+            }
+        ],
+        session=session,
+    )
+    session.commit()
+
+    assert session.scalars(
+        select(AssetModel.uri).join(AssetEvent, AssetEvent.asset_id == AssetModel.id)
+    ).all() == ["s3://bucket/1.csv"]
+
+
 def test_when_dag_run_has_partition_then_asset_does(dag_maker, session):
     asset = Asset(name="hello")
     with dag_maker(dag_id="asset_event_tester", schedule=PartitionedAtRuntime()) as dag:

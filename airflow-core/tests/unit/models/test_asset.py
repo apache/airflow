@@ -29,6 +29,7 @@ from airflow.models.asset import (
     DagScheduleAssetNameReference,
     DagScheduleAssetReference,
     DagScheduleAssetUriReference,
+    TaskInletAssetReference,
     TaskOutletAssetReference,
     expand_alias_to_assets,
     remove_references_to_deleted_dags,
@@ -233,6 +234,12 @@ class TestAssetAliasModel:
             {("a", "test2", "t1")},
             id="outlet",
         ),
+        pytest.param(
+            select(AssetModel.name, TaskInletAssetReference.dag_id, TaskInletAssetReference.task_id),
+            {("a", "test1", "t1"), ("a", "test2", "t1")},
+            {("a", "test2", "t1")},
+            id="inlet",
+        ),
     ],
 )
 @pytest.mark.usefixtures("testing_dag_bundle")
@@ -250,10 +257,14 @@ def test_remove_reference_for_inactive_dag(
         AssetAlias("x"),
     ]
     with dag_maker(dag_id="test1", schedule=schedule, session=session) as dag1:
-        EmptyOperator(task_id="t1", outlets=Asset(name="a", uri="b://b/"))
+        EmptyOperator(
+            task_id="t1", inlets=Asset(name="a", uri="b://b/"), outlets=Asset(name="a", uri="b://b/")
+        )
         EmptyOperator(task_id="t2", outlets=Asset(name="a", uri="b://b/"))
     with dag_maker(dag_id="test2", schedule=schedule, session=session) as dag2:
-        EmptyOperator(task_id="t1", outlets=Asset(name="a", uri="b://b/"))
+        EmptyOperator(
+            task_id="t1", inlets=Asset(name="a", uri="b://b/"), outlets=Asset(name="a", uri="b://b/")
+        )
     assert set(session.execute(select_stmt)) == expected_before_clear_1
 
     sync_dags_to_db([dag1, dag2])
