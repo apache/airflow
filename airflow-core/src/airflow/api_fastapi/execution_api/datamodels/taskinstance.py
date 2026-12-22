@@ -596,10 +596,25 @@ class PreviousTIResponse(OmitsMissingRegion, BaseModel):
     duration: float | None = None
 
 
+class TaskInstanceStateEntry(BaseModel):
+    """The state of one task instance in a task states response."""
+
+    task_id: str
+    map_index: int
+    state: TIState | None
+
+
 class TaskStatesResponse(BaseModel):
-    """Response for task states with run_id, task and state."""
+    """
+    Response for task states with run_id, task and state.
+
+    ``task_states`` keys a mapped task instance as ``<task_id>_<map_index>``, so map index 1 of a task
+    ``load`` and a task ``load_1`` share a key there. ``task_instance_states`` lists every task instance
+    of a run with its own task id and map index.
+    """
 
     task_states: dict[str, Any]
+    task_instance_states: dict[str, list[TaskInstanceStateEntry]]
 
 
 class TaskBreadcrumbsResponse(BaseModel):

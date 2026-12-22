@@ -4530,6 +4530,36 @@
       "title": "TaskInstanceState",
       "type": "string"
     },
+    "TaskInstanceStateEntry": {
+      "description": "The state of one task instance in a task states response.",
+      "properties": {
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "map_index": {
+          "title": "Map Index",
+          "type": "integer"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskInstanceState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "task_id",
+        "map_index",
+        "state"
+      ],
+      "title": "TaskInstanceStateEntry",
+      "type": "object"
+    },
     "TaskRescheduleStartDate": {
       "description": "Response containing the first reschedule date for a task instance.",
       "properties": {
@@ -4665,6 +4695,16 @@
           "title": "Task States",
           "type": "object"
         },
+        "task_instance_states": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/TaskInstanceStateEntry"
+            },
+            "type": "array"
+          },
+          "title": "Task Instance States",
+          "type": "object"
+        },
         "type": {
           "const": "TaskStatesResult",
           "default": "TaskStatesResult",
@@ -4673,7 +4713,8 @@
         }
       },
       "required": [
-        "task_states"
+        "task_states",
+        "task_instance_states"
       ],
       "title": "TaskStatesResult",
       "type": "object"

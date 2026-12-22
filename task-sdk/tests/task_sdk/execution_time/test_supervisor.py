@@ -76,6 +76,7 @@ from airflow.sdk.api.datamodels._generated import (
     PreviousTIResponse,
     TaskInstance,
     TaskInstanceState,
+    TaskInstanceStateEntry,
     TIRunContext,
     VariableResponse,
 )
@@ -3782,6 +3783,12 @@ REQUEST_TEST_CASES = [
         message=GetTaskStates(dag_id="test_dag", task_group_id="test_group"),
         expected_body={
             "task_states": {"run_id": {"task1": "success", "task2": "failed"}},
+            "task_instance_states": {
+                "run_id": [
+                    {"task_id": "task1", "map_index": -1, "state": "success"},
+                    {"task_id": "task2", "map_index": -1, "state": "failed"},
+                ]
+            },
             "type": "TaskStatesResult",
         },
         client_mock=ClientMock(
@@ -3794,7 +3801,17 @@ REQUEST_TEST_CASES = [
                 "run_ids": None,
                 "task_group_id": "test_group",
             },
-            response=TaskStatesResult(task_states={"run_id": {"task1": "success", "task2": "failed"}}),
+            response=TaskStatesResult(
+                task_states={"run_id": {"task1": "success", "task2": "failed"}},
+                task_instance_states={
+                    "run_id": [
+                        TaskInstanceStateEntry(
+                            task_id="task1", map_index=-1, state=TaskInstanceState.SUCCESS
+                        ),
+                        TaskInstanceStateEntry(task_id="task2", map_index=-1, state=TaskInstanceState.FAILED),
+                    ]
+                },
+            ),
         ),
         test_id="get_task_states",
     ),

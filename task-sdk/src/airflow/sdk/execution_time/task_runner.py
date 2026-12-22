@@ -62,6 +62,7 @@ from airflow.sdk.api.datamodels._generated import (
     PreviousTIResponse,
     TaskInstance,
     TaskInstanceState,
+    TaskInstanceStateEntry,
     TIRunContext,
 )
 from airflow.sdk.bases.operator import BaseAsyncOperator, BaseOperator, ExecutorSafeguard
@@ -938,6 +939,37 @@ class RuntimeTaskInstance(TaskInstance):
             assert isinstance(response, TaskStatesResult)
 
         return response.task_states
+
+    @staticmethod
+    def get_task_instance_states(
+        dag_id: str,
+        map_index: int | None = None,
+        task_ids: list[str] | None = None,
+        task_group_id: str | None = None,
+        logical_dates: list[datetime] | None = None,
+        run_ids: list[str] | None = None,
+    ) -> dict[str, list[TaskInstanceStateEntry]]:
+        """
+        Return the states of the matching task instances, as a list per run id.
+
+        Unlike :meth:`get_task_states`, every task instance has its own entry with its task id and map
+        index, so map index 1 of a task ``load`` is not confused with a task ``load_1``.
+        """
+        response = SUPERVISOR_COMMS.send(
+            GetTaskStates(
+                dag_id=dag_id,
+                map_index=map_index,
+                task_ids=task_ids,
+                task_group_id=task_group_id,
+                logical_dates=logical_dates,
+                run_ids=run_ids,
+            ),
+        )
+
+        if TYPE_CHECKING:
+            assert isinstance(response, TaskStatesResult)
+
+        return response.task_instance_states
 
     @staticmethod
     def get_task_breadcrumbs(dag_id: str, run_id: str) -> Iterable[dict[str, Any]]:

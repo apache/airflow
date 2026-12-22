@@ -82,3 +82,21 @@ class TestExecutionTimeoutBackwardCompat:
         response = client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)
         assert response.status_code == 200
         assert response.json()["execution_timeout"] == 90.0
+
+
+class TestTaskInstanceStatesBackwardCompat:
+    def setup_method(self):
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_runs()
+
+    def test_previous_version_has_no_task_instance_states(self, client, session, create_task_instance):
+        ti = create_task_instance(task_id="load_1", state=State.SUCCESS)
+        session.commit()
+        client.headers["Airflow-API-Version"] = "2026-12-01"
+
+        response = client.get("/execution/task-instances/states", params={"dag_id": ti.dag_id})
+
+        assert response.status_code == 200
+        assert response.json() == {"task_states": {ti.run_id: {"load_1": "success"}}}

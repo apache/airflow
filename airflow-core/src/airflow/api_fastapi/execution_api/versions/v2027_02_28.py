@@ -29,7 +29,11 @@ from cadwyn import (
 )
 
 from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+    TaskStatesResponse,
+    TIRunContext,
+    TISuccessStatePayload,
+)
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
 from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
 
@@ -157,4 +161,19 @@ class AddRegionToXComFilterParams(VersionChange):
     instructions_to_migrate_to_previous_version = (
         schema(GetXcomFilterParams).field("region_id").didnt_exist,
         schema(GetXcomFilterParams).field("region_index").didnt_exist,
+    )
+
+
+class AddTaskInstanceStatesField(VersionChange):
+    """
+    Add ``task_instance_states`` to the task states response.
+
+    It lists every task instance with its own task id and map index, so a map index of a mapped
+    task no longer shares a key with a task whose id ends in that number.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TaskStatesResponse).field("task_instance_states").didnt_exist,
     )

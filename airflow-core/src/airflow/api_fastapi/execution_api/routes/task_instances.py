@@ -61,6 +61,7 @@ from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
     PreviousTIResponse,
     PrevSuccessfulDagRunResponse,
     TaskBreadcrumbsResponse,
+    TaskInstanceStateEntry,
     TaskStatesResponse,
     TerminalStateNonSuccess,
     TIAwaitingInputStatePayload,
@@ -1758,6 +1759,7 @@ def get_task_instance_states(
 ) -> TaskStatesResponse:
     """Get the states for Task Instances with the given criteria, reporting a looped task's latest pass."""
     run_id_task_state_map: dict[str, dict[str, Any]] = defaultdict(dict)
+    run_id_task_instance_states: dict[str, list[TaskInstanceStateEntry]] = defaultdict(list)
 
     coordinates = build_coordinate_filters(TI, map_index=map_index)
     query = select(TI, public_map_index_expression(TI)).where(TI.dag_id == dag_id, *coordinates)
@@ -1790,13 +1792,27 @@ def get_task_instance_states(
         {(task.run_id, task.task_id) for task, _ in results if task.region_id != SENTINEL_REGION_ID},
         dag_bag,
     )
+    reported: set[UUID] = set()
     for task, public_index in results:
-        if task.id in superseded:
+        if task.id in superseded or task.id in reported:
             continue
+        reported.add(task.id)
         key = task.task_id if public_index < 0 else f"{task.task_id}_{public_index}"
         run_id_task_state_map[task.run_id][key] = task.state
+        run_id_task_instance_states[task.run_id].append(
+            TaskInstanceStateEntry(
+                task_id=task.task_id,
+                map_index=public_index,
+                state=None if task.state is None else TaskInstanceState(task.state),
+            )
+        )
 
-    return TaskStatesResponse(task_states=run_id_task_state_map)
+    for entries in run_id_task_instance_states.values():
+        entries.sort(key=lambda entry: (entry.task_id, entry.map_index))
+
+    return TaskStatesResponse(
+        task_states=run_id_task_state_map, task_instance_states=run_id_task_instance_states
+    )
 
 
 @router.get("/breadcrumbs", status_code=status.HTTP_200_OK)

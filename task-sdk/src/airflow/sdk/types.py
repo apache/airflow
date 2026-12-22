@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         DagRunType,
         PreviousTIResponse,
         TaskInstanceState,
+        TaskInstanceStateEntry,
     )
     from airflow.sdk.bases.operator import BaseOperator
     from airflow.sdk.definitions.asset import (
@@ -230,6 +231,18 @@ class RuntimeTaskInstanceProtocol(Protocol):
         logical_dates: list[AwareDatetime] | None = None,
         run_ids: list[str] | None = None,
     ) -> dict[str, Any]: ...
+
+    @staticmethod
+    def get_task_instance_states(
+        dag_id: str,
+        map_index: int | None = None,
+        task_ids: list[str] | None = None,
+        task_group_id: str | None = None,
+        logical_dates: list[AwareDatetime] | None = None,
+        run_ids: list[str] | None = None,
+    ) -> dict[str, list[TaskInstanceStateEntry]]:
+        """Return the states of the matching task instances, with each task id and map index, per run id."""
+        ...
 
     @staticmethod
     def get_dr_count(

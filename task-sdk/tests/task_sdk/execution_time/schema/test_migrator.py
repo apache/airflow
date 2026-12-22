@@ -63,6 +63,7 @@ from airflow.sdk.api.datamodels._generated import (
     LoopContext,
     PreviousTIResponse,
     TaskInstance,
+    TaskInstanceStateEntry,
     TIRunContext,
 )
 from airflow.sdk.exceptions import ErrorType
@@ -78,6 +79,7 @@ from airflow.sdk.execution_time.comms import (
     PutVariable,
     StartupDetails,
     TaskState,
+    TaskStatesResult,
     VariableResult,
 )
 from airflow.sdk.execution_time.schema import (
@@ -746,6 +748,39 @@ class TestRealBundleAssetDescription:
         out = get_schema_version_migrator().downgrade(msg, version).model_dump()
 
         assert {k: v for k, v in out.items() if k == "description"} == expected
+
+
+class TestRealBundleTaskInstanceStates:
+    """A runtime on a version before ``AddTaskInstanceStatesToTaskStatesResult`` gets only ``task_states``."""
+
+    @pytest.mark.parametrize(
+        ("version", "expected"),
+        [
+            ("2026-12-01", {}),
+            (
+                "2027-02-28",
+                {
+                    "task_instance_states": {
+                        "run": [{"task_id": "load_1", "map_index": -1, "state": "failed"}]
+                    }
+                },
+            ),
+        ],
+    )
+    def test_task_instance_states_follow_supervisor_version(self, version, expected):
+        msg = TaskStatesResult(
+            task_states={"run": {"load_1": "failed"}},
+            task_instance_states={
+                "run": [
+                    TaskInstanceStateEntry(task_id="load_1", map_index=-1, state=TaskInstanceState.FAILED)
+                ]
+            },
+        )
+
+        out = get_schema_version_migrator().downgrade(msg, version).model_dump(mode="json")
+
+        assert out["task_states"] == {"run": {"load_1": "failed"}}
+        assert {k: v for k, v in out.items() if k == "task_instance_states"} == expected
 
 
 class TestRealBundleXComBackendError:

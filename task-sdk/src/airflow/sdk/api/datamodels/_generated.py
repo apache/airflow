@@ -732,6 +732,16 @@ class TaskInstanceState(str, Enum):
     AWAITING_INPUT = "awaiting_input"
 
 
+class TaskInstanceStateEntry(BaseModel):
+    """
+    The state of one task instance in a task states response.
+    """
+
+    task_id: Annotated[str, Field(title="Task Id")]
+    map_index: Annotated[int, Field(title="Map Index")]
+    state: TaskInstanceState | None
+
+
 class TaskStateStorePutBody(BaseModel):
     """
     Request body for setting a task state store value.
@@ -758,9 +768,16 @@ class TaskStateStoreResponse(BaseModel):
 class TaskStatesResponse(BaseModel):
     """
     Response for task states with run_id, task and state.
+
+    ``task_states`` keys a mapped task instance as ``<task_id>_<map_index>``, so map index 1 of a task
+    ``load`` and a task ``load_1`` share a key there. ``task_instance_states`` lists every task instance
+    of a run with its own task id and map index.
     """
 
     task_states: Annotated[dict[str, Any], Field(title="Task States")]
+    task_instance_states: Annotated[
+        dict[str, list[TaskInstanceStateEntry]], Field(title="Task Instance States")
+    ]
 
 
 class TerminalJobState(str, Enum):
