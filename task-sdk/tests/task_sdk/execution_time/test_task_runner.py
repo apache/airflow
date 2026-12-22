@@ -9288,7 +9288,9 @@ class TestSigtermTerminatesTask:
 
         ti = create_runtime_ti(task=KilledOperator(task_id="killed"))
 
-        state, _, error = run(ti, ti.get_template_context(), log=mock.MagicMock())
+        state, _, error = run(
+            ti, ti.get_template_context(), log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+        )
 
         assert ti.task.killed is True
         assert ti.task.reached_end_of_execute is False
@@ -9328,7 +9330,9 @@ class TestSigtermTerminatesTask:
 
         ti = create_runtime_ti(task=PodOperatorShape(task_id="pod"))
 
-        state, _, error = run(ti, ti.get_template_context(), log=mock.MagicMock())
+        state, _, error = run(
+            ti, ti.get_template_context(), log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+        )
 
         assert ti.task.pod_deleted is True
         assert state == TaskInstanceState.FAILED
@@ -9358,7 +9362,9 @@ class TestSigtermTerminatesTask:
 
         ti = create_runtime_ti(task=ResignallingOperator(task_id="resignalled"))
 
-        state, _, error = run(ti, ti.get_template_context(), log=mock.MagicMock())
+        state, _, error = run(
+            ti, ti.get_template_context(), log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+        )
 
         assert ti.task.on_kill_calls == 1
         assert state == TaskInstanceState.FAILED
@@ -9381,7 +9387,9 @@ class TestSigtermTerminatesTask:
 
         ti = create_runtime_ti(task=BrokenOnKillOperator(task_id="broken_on_kill"))
 
-        state, _, error = run(ti, ti.get_template_context(), log=mock.MagicMock())
+        state, _, error = run(
+            ti, ti.get_template_context(), log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+        )
 
         assert ti.task.reached_end_of_execute is False
         assert state == TaskInstanceState.FAILED
@@ -9414,7 +9422,9 @@ class TestSigtermTerminatesTask:
 
         ti = create_runtime_ti(task=FinishedOperator(task_id="finished"))
 
-        state, _, error = run(ti, ti.get_template_context(), log=mock.MagicMock())
+        state, _, error = run(
+            ti, ti.get_template_context(), log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+        )
 
         assert killed.get("called") is True
         assert error is None
@@ -9436,7 +9446,9 @@ class TestSigtermTerminatesTask:
 
         ti = create_runtime_ti(task=QuietOperator(task_id="quiet"))
 
-        state, _, error = run(ti, ti.get_template_context(), log=mock.MagicMock())
+        state, _, error = run(
+            ti, ti.get_template_context(), log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+        )
 
         assert ti.task.killed is False
         assert error is None
