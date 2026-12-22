@@ -161,6 +161,11 @@ class TestForeignExpand:
                 "zip\\(\\) fillvalue received a literal of type set",
                 id="fillvalue",
             ),
+            pytest.param(
+                {"x": Zip((A, B), fillvalue=B)},
+                "zip\\(\\) fillvalue received an upstream task output",
+                id="upstream-fillvalue",
+            ),
             pytest.param({"x": Value([datetime.date(2026, 1, 1)])}, "not JSON-serializable", id="literal"),
             pytest.param({"x": Value(5)}, "'x' is a literal of type int", id="literal-not-a-list-or-dict"),
             pytest.param({"x": NestedRefs((A,))}, "nested inside", id="nested-ref"),

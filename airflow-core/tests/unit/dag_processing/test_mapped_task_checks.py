@@ -260,6 +260,38 @@ def test_undeliverable_literal_binding_of_an_unmapped_task_is_rejected():
         check_mapped_tasks(data, DagSerialization.from_dict(data))
 
 
+@pytest.mark.parametrize(
+    ("encoded", "type_name"),
+    [
+        pytest.param({Encoding.TYPE: "datetime", Encoding.VAR: 1767225600.0}, "DateTime", id="datetime"),
+        pytest.param({Encoding.TYPE: "set", Encoding.VAR: [1]}, "set", id="set"),
+    ],
+)
+def test_an_encoded_literal_that_json_cannot_carry_is_rejected(encoded, type_name):
+    data = _serialize_mapped(lambda n: show.partial(y=1).expand(x=[1, 2]))
+    _get_encoded_task(data, "show")["partial_kwargs"]["op_kwargs"][Encoding.VAR]["y"] = encoded
+
+    with pytest.raises(ValueError, match=f"'y' received a literal of type {type_name} that is not JSON"):
+        check_mapped_tasks(data, DagSerialization.from_dict(data))
+
+
+def test_a_mapped_task_group_argument_inside_a_literal_expand_value_is_rejected_as_in_a_python_dag():
+    with DAG("d") as dag:
+
+        @task_group
+        def outer(v):
+            @task_group
+            def inner(w):
+                show(w)
+
+            inner.expand(w=[v])
+
+        outer.expand(v=[1, 2])
+
+    with pytest.raises(ValueError, match="'outer.inner' expand argument 'w' received a literal of type list"):
+        _check(dag)
+
+
 def test_trigger_rule_always_inside_a_mapped_task_group_is_rejected():
     with DAG("d") as dag:
 
@@ -291,7 +323,7 @@ def test_mapped_group_expand_kwargs_reading_a_task_mapped_again_inside_a_shared_
             def reader(x):
                 show.override(task_id="consumer")(x)
 
-            reader.expand_kwargs([inner.expand(w=[v])])
+            reader.expand_kwargs([inner.expand(w=[1, 2])])
 
         outer.expand(v=[1, 2])
 

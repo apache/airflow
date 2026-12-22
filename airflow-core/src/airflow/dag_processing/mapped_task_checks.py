@@ -50,6 +50,7 @@ from airflow._shared.dagnode.mapping.rules import (
 )
 from airflow.serialization.definitions.mappedoperator import is_mapped
 from airflow.serialization.enums import Encoding
+from airflow.serialization.serialized_objects import BaseSerialization
 
 if TYPE_CHECKING:
     from airflow.serialization.definitions.dag import SerializedDAG
@@ -193,7 +194,7 @@ def _read_expand_input(expand_input: dict[str, Any], dag: SerializedDAG) -> Expa
 
 
 def _read_node(value: Any, dag: SerializedDAG) -> Node:
-    return _find_refs(value, dag) or Value(_decode(value))
+    return _find_refs(value, dag) or Value(BaseSerialization.deserialize(value))
 
 
 def _find_refs(value: Any, dag: SerializedDAG) -> Node | None:
@@ -234,14 +235,6 @@ def _read_plain_ref(task_id: str, key: str, dag: SerializedDAG) -> XComRef:
 
 def _get_group_ids(op: Any) -> tuple[str | None, ...]:
     return tuple(group.group_id for group in op.iter_mapped_task_groups())
-
-
-def _decode(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {name: _decode(item) for name, item in _iter_dict_items(value)}
-    if isinstance(value, list):
-        return [_decode(item) for item in value]
-    return value
 
 
 def _iter_mapped_group_inputs(group: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:

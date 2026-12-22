@@ -218,7 +218,9 @@ def check_json_value(node: Node, label: str) -> None:
             "direct upstream output can cross the language boundary, so pass it as its own argument"
         )
     if not isinstance(node, Value):
-        return
+        raise ValueError(
+            f"{label} received an upstream task output; only a value written in the Dag file is allowed here"
+        )
     try:
         json.dumps(node.value, allow_nan=False)
     except (TypeError, ValueError):
