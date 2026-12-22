@@ -108,6 +108,7 @@ API Server, etc.), providing a version-agnostic, stable interface for writing an
 * :class:`airflow.sdk.Label`
 * :class:`airflow.sdk.ObjectStoragePath`
 * :class:`airflow.sdk.Param`
+* :class:`airflow.sdk.StaticOperatorLink`
 * :class:`airflow.sdk.TaskGroup`
 * :class:`airflow.sdk.Variable`
 

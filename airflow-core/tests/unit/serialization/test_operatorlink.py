@@ -24,7 +24,20 @@ from sqlalchemy.engine import Result
 from sqlalchemy.orm import Session
 
 from airflow.models.taskinstancekey import TaskInstanceKey
-from airflow.serialization.definitions.operatorlink import XComOperatorLink
+from airflow.serialization.definitions.operatorlink import (
+    SerializedStaticOperatorLink,
+    SerializedXComOperatorLink,
+)
+
+
+@mock.patch("airflow.serialization.definitions.operatorlink.create_session", autospec=True)
+def test_static_operator_link_returns_url_without_reading_xcom(create_session):
+    link = SerializedStaticOperatorLink(name="Docs", url="https://docs.example.com/operator")
+    ti_key = TaskInstanceKey(dag_id="example", task_id="task", run_id="run", try_number=1, map_index=-1)
+
+    assert link.get_link(None, ti_key=ti_key) == "https://docs.example.com/operator"
+
+    create_session.assert_not_called()
 
 
 @mock.patch("airflow.serialization.definitions.operatorlink.create_session", autospec=True)
@@ -34,7 +47,7 @@ def test_operator_link_lookup_is_bounded(create_session):
     result = mock.create_autospec(Result, instance=True)
     result.first.return_value = SimpleNamespace(value='"https://example.com/task"')
     session.execute.return_value = result
-    link = XComOperatorLink(name="Example", xcom_key="_link_example")
+    link = SerializedXComOperatorLink(name="Example", xcom_key="_link_example")
     ti_key = TaskInstanceKey(dag_id="example", task_id="task", run_id="run", try_number=1, map_index=-1)
 
     assert link.get_link(None, ti_key=ti_key) == "https://example.com/task"
@@ -57,7 +70,7 @@ def test_operator_link_renders_airflow_class_payload(create_session, serde_deser
     }
     result.first.return_value = SimpleNamespace(value=json.dumps(payload))
     session.execute.return_value = result
-    link = XComOperatorLink(name="Example", xcom_key="_link_example")
+    link = SerializedXComOperatorLink(name="Example", xcom_key="_link_example")
     ti_key = TaskInstanceKey(dag_id="example", task_id="task", run_id="run", try_number=1, map_index=-1)
 
     assert link.get_link(None, ti_key=ti_key) == "AssetAlias(name='x', group='asset')"

@@ -66,6 +66,7 @@ from airflow.sdk import (
     BaseOperatorLink,
     Connection,
     ExternalClearTarget,
+    StaticOperatorLink,
     dag as dag_decorator,
     get_current_context,
     task as task_decorator,
@@ -5184,6 +5185,42 @@ class TestRuntimeTaskInstance:
                 log=mock.MagicMock(),
                 state=TaskInstanceState.SUCCESS,
                 context=context,
+            )
+            assert mock_xcom_set.mock_calls == [
+                call(
+                    key="_link_AirflowLink",
+                    value="https://airflow.apache.org",
+                    dag_id=runtime_ti.dag_id,
+                    task_id=runtime_ti.task_id,
+                    run_id=runtime_ti.run_id,
+                    map_index=runtime_ti.map_index,
+                )
+            ]
+
+    def test_finalize_skips_xcom_push_for_static_operator_extra_links(
+        self, create_runtime_ti, mock_supervisor_comms
+    ):
+        """A static link is rendered from the serialized Dag, so finalize() writes no XCom for it."""
+
+        class DocsLink(StaticOperatorLink):
+            name = "docs"
+            static_url = "https://docs.example.com/operator"
+
+        class DummyTestOperator(BaseOperator):
+            operator_extra_links = (DocsLink(), AirflowLink())
+
+            def execute(self, context):
+                pass
+
+        task = DummyTestOperator(task_id="task_with_static_link")
+        runtime_ti = create_runtime_ti(task=task)
+
+        with mock.patch.object(XCom, "_set_xcom_in_db", autospec=True) as mock_xcom_set:
+            finalize(
+                runtime_ti,
+                log=structlog.get_logger(),
+                state=TaskInstanceState.SUCCESS,
+                context=runtime_ti.get_template_context(),
             )
             assert mock_xcom_set.mock_calls == [
                 call(

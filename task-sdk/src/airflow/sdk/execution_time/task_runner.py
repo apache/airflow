@@ -65,6 +65,7 @@ from airflow.sdk.api.datamodels._generated import (
     TIRunContext,
 )
 from airflow.sdk.bases.operator import BaseAsyncOperator, BaseOperator, ExecutorSafeguard
+from airflow.sdk.bases.operatorlink import StaticOperatorLink
 from airflow.sdk.bases.xcom import (
     BaseXCom,
     XComIterable,
@@ -3528,6 +3529,9 @@ def finalize(
     task = ti.task
     # Pushing xcom for each operator extra links defined on the operator only.
     for oe in task.operator_extra_links:
+        if isinstance(oe, StaticOperatorLink):
+            # The URL travels in the serialized Dag, so the API server renders it without an XCom.
+            continue
         try:
             link, xcom_key = oe.get_link(operator=task, ti_key=ti), oe.xcom_key  # type: ignore[arg-type]
             log.debug("Setting xcom for operator extra link", link=link, xcom_key=xcom_key)

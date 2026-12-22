@@ -70,6 +70,7 @@ from airflow.sdk import (
     Asset,
     AssetAlias,
     BaseHook,
+    StaticOperatorLink,
     TaskGroup,
     TriggerRule,
     WeightRule,
@@ -91,7 +92,10 @@ from airflow.serialization.definitions.baseoperator import SerializedBaseOperato
 from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.definitions.mappedoperator import SerializedMappedOperator
 from airflow.serialization.definitions.notset import NOTSET
-from airflow.serialization.definitions.operatorlink import XComOperatorLink
+from airflow.serialization.definitions.operatorlink import (
+    SerializedStaticOperatorLink,
+    SerializedXComOperatorLink,
+)
 from airflow.serialization.definitions.param import SerializedParam
 from airflow.serialization.definitions.xcom_arg import SchedulerPlainXComArg
 from airflow.serialization.encoders import ensure_serialized_asset
@@ -3598,17 +3602,53 @@ def test_mapped_task_with_operator_extra_links_property():
         "_is_mapped": True,
     }
     deserialized_dag = DagSerialization.deserialize_dag(serialized_dag[Encoding.VAR])
-    # operator defined links have to be instances of XComOperatorLink
+    # operator defined links have to be instances of SerializedXComOperatorLink
     assert deserialized_dag.task_dict["task"].operator_extra_links == [
-        XComOperatorLink(name="airflow", xcom_key="_link_AirflowLink2")
+        SerializedXComOperatorLink(name="airflow", xcom_key="_link_AirflowLink2")
     ]
 
     mapped_task = deserialized_dag.task_dict["task"]
     assert mapped_task.operator_extra_link_dict == {
-        "airflow": XComOperatorLink(name="airflow", xcom_key="_link_AirflowLink2")
+        "airflow": SerializedXComOperatorLink(name="airflow", xcom_key="_link_AirflowLink2")
     }
     assert mapped_task.global_operator_extra_link_dict == {"airflow": AirflowLink(), "github": GithubLink()}
     assert mapped_task.extra_links == sorted({"airflow", "github"})
+
+
+@pytest.mark.parametrize("mapped", [False, True], ids=["task", "mapped-task"])
+def test_static_operator_extra_links_survive_serialization(mapped):
+    class DocsLink(StaticOperatorLink):
+        name = "docs"
+        static_url = "https://docs.example.com/operator"
+
+    class _DummyOperator(BaseOperator):
+        operator_extra_links = (DocsLink(), AirflowLink2())
+
+        def __init__(self, inputs, **kwargs):
+            super().__init__(**kwargs)
+            self.inputs = inputs
+
+    with DAG("test-dag", schedule=None, start_date=datetime(2020, 1, 1)) as dag:
+        if mapped:
+            _DummyOperator.partial(task_id="task").expand(inputs=[1, 2])
+        else:
+            _DummyOperator(task_id="task", inputs=[1])
+
+    serialized_dag = OperatorSerialization.serialize(dag)
+    # Every entry stays a plain string: a core that does not know static links reads it as an XCom key and
+    # renders an empty link, instead of failing to deserialize the Dag.
+    assert serialized_dag[Encoding.VAR]["tasks"][0]["__var"]["_operator_extra_links"] == {
+        "docs": "static:https://docs.example.com/operator",
+        "airflow": "_link_AirflowLink2",
+    }
+
+    task = DagSerialization.deserialize_dag(serialized_dag[Encoding.VAR]).task_dict["task"]
+    assert {link.name: link for link in task.operator_extra_links} == {
+        "docs": SerializedStaticOperatorLink(name="docs", url="https://docs.example.com/operator"),
+        "airflow": SerializedXComOperatorLink(name="airflow", xcom_key="_link_AirflowLink2"),
+    }
+    ti = TI(task=task, run_id="test", dag_version_id=None)
+    assert task.get_extra_links(ti, "docs") == "https://docs.example.com/operator"
 
 
 def empty_function(*args, **kwargs):
