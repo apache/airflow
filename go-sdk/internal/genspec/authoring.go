@@ -112,7 +112,7 @@ var dagShape = authoringShape{
 		// [name, param] pairs, and a param holds a JSON Schema of its own.
 		"params": {
 			goType: "[]Param",
-			doc:    "Params are the params of the Dag. A run's conf is validated against them, and the trigger form is built from them. A Dag with a Schedule cannot have a Param with Required set, as in Python, because a scheduled run supplies no conf.",
+			doc:    "Params are the params of the Dag. A run's conf is validated against them, and the trigger form is built from them. A Dag with a Schedule cannot have a Param with Required set, as in Python, because the scheduler creates runs without a conf.",
 		},
 	},
 	inject: map[string]map[string]any{

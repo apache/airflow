@@ -63,7 +63,8 @@ type DagSpec struct {
 
 	// Params are the params of the Dag. A run's conf is validated against them, and
 	// the trigger form is built from them. A Dag with a Schedule cannot have a Param
-	// with Required set, as in Python, because a scheduled run supplies no conf.
+	// with Required set, as in Python, because the scheduler creates runs without a
+	// conf.
 	Params []Param
 
 	// Queue is the queue that each task of the Dag runs on, unless the TaskSpec of

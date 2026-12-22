@@ -156,30 +156,20 @@ var (
 // WeightRule is not a WeightRule constant. An empty TriggerRule or WeightRule is valid and leaves
 // that rule unset. checkTaskSpec also rejects a StartDate or an EndDate that a Python datetime
 // cannot hold, and a PriorityWeight that the priority_weight column of task_instance cannot hold.
-// It also rejects a Param that checkParams rejects. It returns spec with its Params replaced by the
-// copy that checkParams made.
-func checkTaskSpec(spec TaskSpec) (TaskSpec, error) {
+func checkTaskSpec(spec TaskSpec) error {
 	if err := checkRule("TriggerRule", "trigger rule", spec.TriggerRule, triggerRules); err != nil {
-		return TaskSpec{}, err
+		return err
 	}
 	if err := checkRule("WeightRule", "weight rule", spec.WeightRule, weightRules); err != nil {
-		return TaskSpec{}, err
+		return err
 	}
 	if err := checkPriorityWeight(spec.PriorityWeight); err != nil {
-		return TaskSpec{}, err
+		return err
 	}
 	if err := checkTime("airflow.TaskSpec.StartDate", spec.StartDate); err != nil {
-		return TaskSpec{}, err
+		return err
 	}
-	if err := checkTime("airflow.TaskSpec.EndDate", spec.EndDate); err != nil {
-		return TaskSpec{}, err
-	}
-	params, err := checkParams("airflow.TaskSpec.Params", spec.Params)
-	if err != nil {
-		return TaskSpec{}, err
-	}
-	spec.Params = params
-	return spec, nil
+	return checkTime("airflow.TaskSpec.EndDate", spec.EndDate)
 }
 
 // checkTeardownSpec rejects a TaskSpec that Python rejects for whether the task is a teardown.

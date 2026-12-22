@@ -34,8 +34,9 @@ a Dag definition serializes its params, and the worker resolves them for each ta
 ## Decision
 
 1. `DagSpec.Params` and `TaskSpec.Params` take a `[]airflow.Param`. Each `Param` carries its `Name`.
-   A slice keeps the order the trigger form shows, which a map would lose. These two fields are
-   hand-written, and the rest of each spec stays generated.
+   A slice keeps the order the trigger form shows, which a map would lose. The `Param` type is
+   hand-written, and the two `Params` fields are generated into `spec.gen.go` from overrides in
+   `internal/genspec`, like the rest of each spec.
 2. `Required: true` marks a param with no default, which the run's conf must supply. Without it, a nil
    `Value` is a null default. Setting `Required` with a non-nil `Value` panics when the Dag is
    defined, as other invalid specs do.

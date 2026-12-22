@@ -301,7 +301,7 @@ type decider interface {
 }
 
 // precheckTaskParams returns a copy of opts in which each TaskSpec has the Params that checkParams
-// returns, so that checkTaskSpec has no author MarshalJSON left to call, and the error of
+// returns, so that no author MarshalJSON is left to call under the lock, and the error of
 // checkParams for the first TaskSpec that has one. A TaskSpec with such an error has no Params in
 // the copy. It does not change the TaskSpec of the caller.
 func precheckTaskParams(opts []TaskOption) ([]TaskOption, error) {
@@ -440,8 +440,7 @@ func (d *DagRef) addTask(
 	if triggerErr != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, triggerErr))
 	}
-	checkedSpec, err := checkTaskSpec(cfg.spec)
-	if err != nil {
+	if err := checkTaskSpec(cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
 	}
 	if paramsErr != nil {
@@ -450,7 +449,6 @@ func (d *DagRef) addTask(
 	if err := checkTeardownSpec(isTeardown, cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
 	}
-	cfg.spec = checkedSpec
 	if _, exists := d.tasksByID[taskID]; exists {
 		panic(fmt.Sprintf(
 			"%s: Dag %q already has a task %q; "+

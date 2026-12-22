@@ -225,7 +225,8 @@ validates the ``conf`` of every run against them, so a run that breaks a param i
   trigger form shows.
 * ``Value`` is the default. A nil ``Value`` is a null default, which a ``Schema`` that forbids null rejects.
 * ``Required`` marks a param with no default, so the ``conf`` of the run must supply it. It cannot be set together
-  with a ``Value``, and a Dag with a ``Schedule`` cannot have one, because a scheduled run has no ``conf``.
+  with a ``Value``, and a Dag with a ``Schedule`` cannot have one, because the scheduler creates runs without a
+  ``conf``.
 * ``Description`` is the help text of the trigger form.
 * ``Schema`` holds JSON Schema keys, such as ``type``, ``enum`` and ``minimum``, as the keyword arguments of
   Python's ``Param``. It cannot have the top-level keys ``default``, ``description`` or ``source``, which Airflow
