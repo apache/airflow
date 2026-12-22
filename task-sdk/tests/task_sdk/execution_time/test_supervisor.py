@@ -143,6 +143,7 @@ from airflow.sdk.execution_time.comms import (
     PutVariable,
     RescheduleTask,
     ResendLoggingFD,
+    ResolveArgBindings,
     RetryTask,
     SentFDs,
     SetAssetStateStoreByName,
@@ -1997,7 +1998,9 @@ class TestWatchedSubprocess:
         proc._monitor_subprocess()
         assert len(proc._open_sockets) == 0
         mock_socket.close.assert_called_once()
-        proc.selector.close.assert_called_once()
+        # The selector stays open until ``wait()`` ends, so a socket made later can reuse the fd.
+        proc.selector.unregister.assert_called_once_with(mock_socket)
+        proc.selector.close.assert_not_called()
         proc.stdin.close.assert_called_once()
 
     def test_task_runner_starts_in_new_process_group(self, client_with_ti_start):
@@ -2904,6 +2907,7 @@ REQUEST_TEST_CASES = [
                     "uri": "s3://bucket/a",
                     "group": "asset",
                     "extra": None,
+                    "description": None,
                     "type": "AssetResult",
                 }
             ],
@@ -4817,7 +4821,8 @@ class TestHandleRequest:
             assert decoder.validate_python(frame.body) == client_mock.response
 
     def test_registered_message_types(self):
-        expected = set(get_args(get_args(ToSupervisor)[0])) - {UpdateHITLDetail}
+        # Only a Dag definition's runtime sends its Dag, to a language SDK's supervisor.
+        expected = set(get_args(get_args(ToSupervisor)[0])) - {UpdateHITLDetail, ResolveArgBindings}
         assert set(ActivitySubprocess._request_handlers) == expected
         assert {type(case.message) for case in REQUEST_TEST_CASES} == expected
 

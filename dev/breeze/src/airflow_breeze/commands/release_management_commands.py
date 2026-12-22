@@ -115,6 +115,7 @@ from airflow_breeze.global_constants import (
     MULTI_PLATFORM,
     OS_DEPS_IMAGE_DEBIAN_VERSION,
     OS_DEPS_IMAGE_TYPES,
+    PREVIEW_PYTHON_MAJOR_MINOR_VERSIONS,
     SCHEMA_DESTINATION_LOCATIONS,
     UV_VERSION,
     OsDepsImageType,
@@ -226,6 +227,7 @@ if TYPE_CHECKING:
     from typing import TypeAlias
 
     from github import Issue, PullRequest
+    from github.Repository import Repository
     from packaging.version import Version
 
     PullRequestOrIssue: TypeAlias = PullRequest.PullRequest | Issue.Issue
@@ -281,7 +283,15 @@ MY_DIR_PATH = os.path.dirname(__file__)
 SOURCE_DIR_PATH = str(AIRFLOW_ROOT_PATH)
 PR_PATTERN = re.compile(r".*\(#([0-9]+)\)")
 PR_REFERENCE_PATTERN = re.compile(r"#([0-9]+)")
-ISSUE_MATCH_IN_BODY = re.compile(r" #([0-9]+)(?![0-9])")
+# Only references the PR author marked on purpose - a closing keyword or "related", as the PR
+# template asks. Any other "#N" in a PR body is usually a passing mention of another PR.
+ISSUE_REFERENCE = r"(?:https://github\.com/apache/airflow/issues/|(?:apache/airflow)?#)[0-9]+(?![0-9])"
+# The keyword covers the whole list that follows it on the same line, e.g. "related: #1, #2 and #3".
+ISSUE_MATCH_IN_BODY = re.compile(
+    r"(?<![\w/])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|solve[sd]?|related)(?:[ \t]+to)?[ \t:*_]*"
+    rf"({ISSUE_REFERENCE}(?:[ \t]*,?[ \t]*(?:and|&)?[ \t]*{ISSUE_REFERENCE})*)",
+    re.IGNORECASE,
+)
 # Release-management commits (provider documentation / release preparation) are pure
 # release-process noise: they are not user-facing changes and existing providers already
 # exclude them (the release tooling parks them in the changelog's excluded section). Match
@@ -299,6 +309,39 @@ def remove_code_blocks(text: str) -> str:
     text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
     text = re.sub(r"`[^`]+`", "", text)
     return text
+
+
+def find_linked_issue_numbers(body: str) -> list[int]:
+    """Return the numbers of the issues that a PR body closes or marks as related."""
+    return sorted(
+        {
+            int(number)
+            for match in ISSUE_MATCH_IN_BODY.finditer(body)
+            for number in re.findall(r"([0-9]+)(?![0-9/])", match.group(1))
+        }
+    )
+
+
+def get_linked_issues(repo: Repository, pr: PullRequestOrIssue) -> list[Issue.Issue]:
+    """Return the issues that the body of the PR closes or marks as related."""
+    from github import UnknownObjectException
+
+    linked_issues: list[Issue.Issue] = []
+    if not pr.body:
+        return linked_issues
+    for issue_number in find_linked_issue_numbers(remove_code_blocks(pr.body)):
+        console_print(
+            f"Retrieving linked issue #{issue_number}: https://github.com/apache/airflow/issues/{issue_number}"
+        )
+        try:
+            issue = repo.get_issue(issue_number)
+        except UnknownObjectException:
+            console_print(f"Failed to retrieve linked issue #{issue_number}: Unknown Issue")
+            continue
+        # GitHub serves a pull request as an issue too. A linked PR has no reporter to ask for testing.
+        if issue.pull_request is None:
+            linked_issues.append(issue)
+    return linked_issues
 
 
 class VersionedFile(NamedTuple):
@@ -2700,6 +2743,19 @@ def release_prod_images(
     "only by digests not by the tag because we are going to merge several images in multi-platform one.",
     required=True,
 )
+@click.option(
+    "--staged-digests-folder",
+    type=click.Path(dir_okay=True, file_okay=False, writable=True, path_type=Path),
+    envvar="STAGED_DIGESTS_FOLDER",
+    help="Stage the merged images: write their digests to this folder for publish-prod-images and leave "
+    "out the version and latest aliases, which are created when the images are published.",
+)
+@click.option(
+    "--staging-tag-suffix",
+    envvar="STAGING_TAG_SUFFIX",
+    help="Suffix of the tags the images are staged with, unique to the run (e.g. run-123-1). Required "
+    "with --staged-digests-folder.",
+)
 @option_verbose
 def merge_prod_images(
     airflow_version: str,
@@ -2708,7 +2764,12 @@ def merge_prod_images(
     python: str | None,
     skip_latest: bool,
     metadata_folder: Path,
+    staged_digests_folder: Path | None,
+    staging_tag_suffix: str | None,
 ):
+    if staged_digests_folder and not staging_tag_suffix:
+        console_print("[error]--staged-digests-folder needs --staging-tag-suffix.[/]")
+        sys.exit(1)
     perform_environment_checks()
     check_remote_ghcr_io_commands()
     check_docker_buildx_plugin()
@@ -2723,9 +2784,14 @@ def merge_prod_images(
         metadata_files = list(
             metadata_folder.rglob(f"metadata-{airflow_version}-{image_prefix}linux*-{python}.json")
         )
-        image_name = f"{dockerhub_repo}:{image_prefix}{airflow_version}-python{python}"
-        import json
-
+        tag = f"{image_prefix}{airflow_version}-python{python}"
+        # A staged image gets a tag only this run writes, so the digest read back from it is this run's
+        # image. Runs for the same version could otherwise move a shared tag between merge and read.
+        image_name = (
+            f"{dockerhub_repo}:{tag}-{staging_tag_suffix}"
+            if staged_digests_folder
+            else f"{dockerhub_repo}:{tag}"
+        )
         metadata_array = [json.loads(file.read_text()) for file in metadata_files]
         digests_to_merge = [
             dockerhub_repo + "@" + metadata_content["containerimage.digest"]
@@ -2745,6 +2811,113 @@ def merge_prod_images(
             image_name,
         ]
         run_command(imagetool_command)
+        if staged_digests_folder:
+            write_staged_digest(staged_digests_folder, tag, image_name)
+    if staged_digests_folder:
+        return
+    alias_images(
+        airflow_version,
+        dockerhub_repo,
+        python_versions,
+        image_prefix=image_prefix,
+        skip_latest=skip_latest,
+    )
+
+
+def get_staged_digest_file(staged_digests_folder: Path, tag: str) -> Path:
+    return staged_digests_folder / f"staged-{tag}.json"
+
+
+def write_staged_digest(staged_digests_folder: Path, tag: str, image_name: str) -> None:
+    """Record the digest the image of ``tag`` was staged as, under the run-unique ``image_name``."""
+    if get_dry_run():
+        digest = "sha256:dry-run"
+    else:
+        digest = run_command(
+            ["regctl", "image", "digest", image_name], capture_output=True, text=True
+        ).stdout.strip()
+    staged_digests_folder.mkdir(parents=True, exist_ok=True)
+    digest_file = get_staged_digest_file(staged_digests_folder, tag)
+    digest_file.write_text(json.dumps({"tag": tag, "digest": digest}))
+    console_print(f"[info]Staged {image_name} as {digest} in {digest_file}[/]")
+
+
+def read_staged_digest(staged_digests_folder: Path, tag: str) -> str:
+    # The digests of each Python version are downloaded as an artifact of their own, into a subfolder.
+    digest_files = list(staged_digests_folder.rglob(get_staged_digest_file(Path(), tag).name))
+    if len(digest_files) != 1:
+        console_print(
+            f"[error]Expected one staged digest file for {tag} in {staged_digests_folder}, "
+            f"found {len(digest_files)}: {digest_files}[/]"
+        )
+        sys.exit(1)
+    digest = json.loads(digest_files[0].read_text())["digest"]
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and not get_dry_run():
+        console_print(f"[error]The staged digest of {tag} in {digest_files[0]} is not valid: {digest}[/]")
+        sys.exit(1)
+    return digest
+
+
+@release_management_group.command(
+    name="publish-prod-images",
+    help="Publish staged production images to DockerHub, with their aliases (needs DockerHub permissions).",
+)
+@click.option("--airflow-version", required=True, help="Airflow version to release (2.3.0, 2.3.0rc1 etc.)")
+@option_dry_run
+@click.option(
+    "--dockerhub-repo",
+    default=APACHE_AIRFLOW_GITHUB_REPOSITORY,
+    show_default=True,
+    envvar="DOCKERHUB_REPO",
+    help="DockerHub repository for the images",
+)
+@click.option(
+    "--staging-repo",
+    required=True,
+    envvar="STAGING_REPO",
+    help="Repository the images were staged in by merge-prod-images (e.g. ghcr.io/apache/airflow/release-staging)",
+)
+@option_python_no_default
+@click.option(
+    "--skip-latest",
+    is_flag=True,
+    envvar="SKIP_LATEST",
+    help="Whether to skip publishing the latest images (so that 'latest' images are not updated). "
+    "This should only be used if you release image for previous branches. Automatically set when "
+    "rc/alpha/beta images are built.",
+)
+@click.option(
+    "--slim-images",
+    is_flag=True,
+    envvar="SLIM_IMAGES",
+    help="Whether to publish slim images instead of the regular ones.",
+)
+@click.option(
+    "--staged-digests-folder",
+    type=click.Path(exists=True, dir_okay=True, file_okay=False, path_type=Path),
+    envvar="STAGED_DIGESTS_FOLDER",
+    required=True,
+    help="Folder with the digests merge-prod-images staged the images as.",
+)
+@option_verbose
+def publish_prod_images(
+    airflow_version: str,
+    dockerhub_repo: str,
+    staging_repo: str,
+    slim_images: bool,
+    python: str | None,
+    skip_latest: bool,
+    staged_digests_folder: Path,
+):
+    perform_environment_checks()
+    check_regctl_installed()
+    skip_latest = check_skip_latest(airflow_version, skip_latest)
+    python_versions = CURRENT_PYTHON_MAJOR_MINOR_VERSIONS if python is None else [python]
+    image_prefix = "slim-" if slim_images else ""
+    for python in python_versions:
+        tag = f"{image_prefix}{airflow_version}-python{python}"
+        digest = read_staged_digest(staged_digests_folder, tag)
+        alias_image(f"{staging_repo}@{digest}", f"{dockerhub_repo}:{tag}")
     alias_images(
         airflow_version,
         dockerhub_repo,
@@ -2789,6 +2962,12 @@ def get_suffix_from_package_in_dist(dist_files: list[str], package: str) -> str 
     return None
 
 
+COMMENTED_OUT_CHANGES_MARKERS = (
+    ".. Below changes are excluded from the changelog",
+    ".. Review and move the new changes",
+)
+
+
 def get_prs_for_package(provider_id: str, current_release_version: str | None = None) -> list[int]:
     prs: list[int] = []
     seen_prs: set[int] = set()
@@ -2812,8 +2991,8 @@ def get_prs_for_package(provider_id: str, current_release_version: str | None = 
             if len(line) > 1 and all(c == "." for c in line.strip()):
                 # Header for next version reached
                 break
-            if line.startswith(".. Below changes are excluded from the changelog"):
-                # The reminder of PRs is not important skipping it
+            if line.startswith(COMMENTED_OUT_CHANGES_MARKERS):
+                # The rest of the release section is commented out, so it is not in the changelog.
                 break
             if line.lstrip().startswith("*"):
                 for pr_match in PR_REFERENCE_PATTERN.findall(line):
@@ -2909,54 +3088,6 @@ def create_github_issue_url(title: str, body: str, labels: Iterable[str]) -> str
     )
 
 
-def get_commented_out_prs_from_provider_changelogs() -> list[int]:
-    """
-    Returns list of PRs that are commented out in the changelog.
-    :return: list of PR numbers that appear only in comments in changelog.rst files in "providers" dir
-    """
-    commented_prs = set()
-
-    # Get all provider distributions
-    provider_distributions_metadata = get_provider_distributions_metadata()
-
-    for provider_id in provider_distributions_metadata.keys():
-        provider_details = get_provider_details(provider_id)
-        changelog_path = provider_details.changelog_path
-        print(f"[info]Checking changelog {changelog_path} for PRs to be excluded automatically.")
-        if not changelog_path.exists():
-            continue
-
-        changelog_lines = changelog_path.read_text().splitlines()
-        in_excluded_section = False
-
-        for line in changelog_lines:
-            # Check if we're entering an excluded/commented section
-            if line.strip().startswith(
-                ".. Below changes are excluded from the changelog"
-            ) or line.strip().startswith(".. Review and move the new changes"):
-                in_excluded_section = True
-                continue
-            # Check if we're exiting the excluded section (new version header or regular content)
-            # Version headers are lines that contain only dots (like "4.10.1" followed by "......")
-            # Or lines that start with actual content sections like "Misc", "Features", etc.
-            if (
-                in_excluded_section
-                and line
-                and not line.strip().startswith("..")
-                and not line.strip().startswith("*")
-            ):
-                # end excluded section with empty line
-                if line.strip() == "":
-                    in_excluded_section = False
-
-            # Extract PRs from excluded sections
-            if in_excluded_section and line.strip().startswith("*"):
-                for pr_match in PR_REFERENCE_PATTERN.findall(line):
-                    commented_prs.add(int(pr_match))
-
-    return sorted(commented_prs)
-
-
 @release_management_group.command(
     name="generate-issue-content-providers", help="Generates content for issue to test the release."
 )
@@ -3013,11 +3144,6 @@ def generate_issue_content_providers(
             excluded_prs = {int(pr) for pr in excluded_pr_list.split(",")}
         else:
             excluded_prs = set()
-        commented_prs = get_commented_out_prs_from_provider_changelogs()
-        console_print(
-            "[info]Automatically excluding {len(commented_prs)} PRs that are only commented out in changelog:"
-        )
-        excluded_prs.update(commented_prs)
         all_prs: set[int] = set()
         all_retrieved_prs: set[int] = set()
         provider_prs: dict[str, list[int]] = {}
@@ -3096,32 +3222,10 @@ def generate_issue_content_providers(
                         console_print(f"[red]The PR #{pr_number} could not be found[/]")
                 pull_requests[pr_number] = pr_or_issue  # type: ignore[assignment]
 
-                # Retrieve linked issues
-                if pr_number in pull_requests and pull_requests[pr_number].body:
-                    body = " ".join(pull_requests[pr_number].body.splitlines())
-                    linked_issue_numbers = {
-                        int(issue_match.group(1)) for issue_match in ISSUE_MATCH_IN_BODY.finditer(body)
-                    }
-                    for linked_issue_number in linked_issue_numbers:
-                        try:
-                            _ = repo.get_issue(linked_issue_number)
-                        except UnknownObjectException:
-                            progress.console.print(
-                                f"Failed to retrieve linked issue #{linked_issue_number}: is not a issue,"
-                                f"likely a discussion is linked."
-                            )
-                        progress.console.print(
-                            f"Retrieving Linked issue PR#{linked_issue_number}: "
-                            f"https://github.com/apache/airflow/issues/{linked_issue_number}"
-                        )
-                        try:
-                            if pr_number not in linked_issues:
-                                linked_issues[pr_number] = []
-                            linked_issues[pr_number].append(repo.get_issue(linked_issue_number))
-                        except UnknownObjectException:
-                            progress.console.print(
-                                f"Failed to retrieve linked issue #{linked_issue_number}: Unknown Issue"
-                            )
+                if pr_or_issue is not None:
+                    issues_of_pr = get_linked_issues(repo, pr_or_issue)
+                    if issues_of_pr:
+                        linked_issues[pr_number] = issues_of_pr
                 progress.advance(task)
         providers: dict[str, ProviderPRInfo] = {}
         for provider_id in prepared_package_ids:
@@ -4163,6 +4267,16 @@ FILES_TO_COPY_TO_CLIENT_REPO = [
     "test_python_client.py",
     "version.txt",
 ]
+KEEP_EXPLICIT_NONE_FIELDS = (
+    "for _field_name, _field in type(self).model_fields.items():\n"
+    "    _alias = _field.alias or _field_name\n"
+    "    if (\n"
+    "        _field_name in self.model_fields_set\n"
+    "        and _alias not in _dict\n"
+    "        and getattr(self, _field_name) is None\n"
+    "    ):\n"
+    "        _dict[_alias] = None"
+)
 
 
 def _get_python_client_version(version_suffix=None):
@@ -4227,6 +4341,38 @@ def _generate_python_client_sources(python_client_version: str) -> None:
     for file in sorted(PYTHON_CLIENT_TMP_DIR.glob("*")):
         console_print(f"[info]  {file.name}[/]")
     console_print()
+
+
+def _insert_after_model_dump(source: str, statements: str) -> str:
+    injected = ast.parse(statements).body
+
+    class ToDictPatch(ast.NodeTransformer):
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
+            if node.name != "to_dict":
+                return node
+            for idx, stmt in enumerate(node.body):
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and isinstance(stmt.targets[0], ast.Name)
+                    and stmt.targets[0].id == "_dict"
+                    and isinstance(stmt.value, ast.Call)
+                    and isinstance(stmt.value.func, ast.Attribute)
+                    and stmt.value.func.attr == "model_dump"
+                ):
+                    node.body[idx + 1 : idx + 1] = injected
+                    break
+            return node
+
+    tree = ast.parse(source)
+    ToDictPatch().visit(tree)
+    ast.fix_missing_locations(tree)
+    return ast.unparse(tree)
+
+
+def _patch_generated_model(model_file: str, statements: str) -> None:
+    model_path = PYTHON_CLIENT_TMP_DIR / "airflow_client" / "client" / "models" / model_file
+    source = model_path.read_text(encoding="utf-8")
+    model_path.write_text(_insert_after_model_dump(source, statements), encoding="utf-8")
 
 
 def _copy_selected_sources_from_tmp_directory_to_clients_python():
@@ -4450,37 +4596,10 @@ def prepare_python_client(
         ``_ensure_default_python_for_reproducible_client`` at the start of the command, so the
         ``ast.unparse`` re-emit below is reproducible.
         """
-        TRIGGER_MODEL_PATH = PYTHON_CLIENT_TMP_DIR / Path(
-            "airflow_client/client/models/trigger_dag_run_post_body.py"
+        _patch_generated_model(
+            "trigger_dag_run_post_body.py",
+            'if "logical_date" not in _dict:\n    _dict["logical_date"] = None',
         )
-
-        class LogicalDateDictPatch(ast.NodeTransformer):
-            def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
-                if node.name != "to_dict":
-                    return node
-
-                # Inject this:
-                injected = ast.parse('if "logical_date" not in _dict:\n    _dict["logical_date"] = None').body
-
-                for idx, stmt in enumerate(node.body):
-                    if (
-                        isinstance(stmt, ast.Assign)
-                        and isinstance(stmt.targets[0], ast.Name)
-                        and stmt.targets[0].id == "_dict"
-                        and isinstance(stmt.value, ast.Call)
-                        and isinstance(stmt.value.func, ast.Attribute)
-                        and stmt.value.func.attr == "model_dump"
-                    ):
-                        node.body.insert(idx + 1, *injected)
-                        break
-
-                return node
-
-        source = TRIGGER_MODEL_PATH.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        LogicalDateDictPatch().visit(tree)
-        ast.fix_missing_locations(tree)
-        TRIGGER_MODEL_PATH.write_text(ast.unparse(tree), encoding="utf-8")
 
     _generate_python_client_sources(python_client_version=_get_python_client_version())
 
@@ -4489,6 +4608,11 @@ def prepare_python_client(
         patch_trigger_dag_run_post_body()
     except Exception:
         console_print("[warning]Failed to patch trigger_dag_run_post_body.py - skipping this step[/]")
+
+    try:
+        _patch_generated_model("connection_test_body.py", KEEP_EXPLICIT_NONE_FIELDS)
+    except Exception:
+        console_print("[warning]Failed to patch connection_test_body.py - skipping this step[/]")
 
     _copy_selected_sources_from_tmp_directory_to_clients_python()
 
@@ -4917,26 +5041,7 @@ def generate_issue_content(
                         f"[warn]Could not retrieve commits for PR#{pr_number}: {e}, skipping[/]"
                     )
 
-            # GitHub does not have linked issues in PR - but we quite rigorously add Fixes/Closes
-            # Relate so we can find those from the body
-            if pr.body:
-                body = " ".join(pr.body.splitlines())
-                body_without_code_blocks = remove_code_blocks(body)
-                linked_issue_numbers = {
-                    int(issue_match.group(1))
-                    for issue_match in ISSUE_MATCH_IN_BODY.finditer(body_without_code_blocks)
-                }
-                for linked_issue_number in linked_issue_numbers:
-                    progress.console.print(
-                        f"Retrieving Linked issue PR#{linked_issue_number}: "
-                        f"https://github.com/apache/airflow/issue/{linked_issue_number}"
-                    )
-                    try:
-                        linked_issues[pr_number].append(repo.get_issue(linked_issue_number))
-                    except UnknownObjectException:
-                        progress.console.print(
-                            f"Failed to retrieve linked issue #{linked_issue_number}: Unknown Issue"
-                        )
+            linked_issues[pr_number] = get_linked_issues(repo, pr)
             # do not add bot users to the list of users
             if not pr.user.login.endswith("[bot]"):
                 users[pr_number].add(pr.user.login)
@@ -5435,7 +5540,10 @@ def copy_image(source: str, targets: list[str]) -> bool:
 def mirror_base_images(python: str | None):
     # Only main mirrors, so it covers every Python version an active release branch still builds on,
     # not only the ones main itself uses.
-    python_versions = ALL_PYTHON_MAJOR_MINOR_VERSIONS if python is None else [python]
+    preview_versions = [
+        v for v in PREVIEW_PYTHON_MAJOR_MINOR_VERSIONS if v not in ALL_PYTHON_MAJOR_MINOR_VERSIONS
+    ]
+    python_versions = [*ALL_PYTHON_MAJOR_MINOR_VERSIONS, *preview_versions] if python is None else [python]
     failed: list[str] = []
     # Tags this run moved to an image other than the one the builds are pinned to. Only a move counts:
     # a pin that was already behind has had its upgrade triggered by the run that moved the tag.
@@ -5446,15 +5554,23 @@ def mirror_base_images(python: str | None):
     # Every Debian version is mirrored: the CI image and the default PROD image use the first one, the
     # others are still available to build PROD images on.
     for python_version, debian_version in itertools.product(python_versions, ALLOWED_DEBIAN_VERSIONS):
-        tag = get_hardened_python_image_tag(python_version, debian_version)
+        preview = python_version in preview_versions
+        latest = get_latest_hardened_python_patchlevel(python_version, debian_version)
+        if preview:
+            if latest is None:
+                console_print(
+                    f"[warning]Docker publishes no hardened Python {python_version} "
+                    f"{DEBIAN_VERSION_TO_HARDENED_IMAGE_DISTRO[debian_version]} image yet - skipping it.[/]"
+                )
+                continue
+            pinned = latest
+        else:
+            pinned = ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION.get(python_version, python_version)
+        tag = get_hardened_python_image_tag(pinned, debian_version)
         # The floating major/minor tag is what documentation and ad-hoc builds refer to, so that they
         # do not have to be edited on every Python patch release.
-        floating_tag = tag.replace(
-            ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION.get(python_version, python_version), python_version, 1
-        )
+        floating_tag = tag.replace(pinned, python_version, 1)
         copies = [(tag, [floating_tag])]
-        pinned = ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION.get(python_version, python_version)
-        latest = get_latest_hardened_python_patchlevel(python_version, debian_version)
         if latest and latest != pinned:
             copies.append((tag.replace(pinned, latest, 1), []))
         for copy_tag, extra_tags in copies:
@@ -5468,9 +5584,14 @@ def mirror_base_images(python: str | None):
             if digest is None:
                 continue
             # The newer patchlevel too, so its OS-dependencies images are published before its pin.
-            if debian_version == OS_DEPS_IMAGE_DEBIAN_VERSION:
+            # A preview version has no OS-dependencies images and no pin to move past.
+            if debian_version == OS_DEPS_IMAGE_DEBIAN_VERSION and not preview:
                 os_deps_base_image_digests[copy_tag] = digest
-            if digest != previous_digest and digest != HARDENED_PYTHON_IMAGE_DIGESTS.get(copy_tag):
+            if (
+                not preview
+                and digest != previous_digest
+                and digest != HARDENED_PYTHON_IMAGE_DIGESTS.get(copy_tag)
+            ):
                 moved.append(copy_tag)
             # The moving tag is replaced by the next refresh, which would leave the digest an upgrade
             # PR is testing untagged.

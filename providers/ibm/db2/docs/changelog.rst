@@ -26,6 +26,18 @@
 Changelog
 ---------
 
+0.1.1
+.....
+
+Misc
+~~~~
+
+* ``Remove unused provider dependencies (#77289)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+
 0.1.0
 .....
 

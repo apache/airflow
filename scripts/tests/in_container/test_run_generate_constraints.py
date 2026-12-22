@@ -19,10 +19,42 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import run_generate_constraints as m
+from packaging.requirements import Requirement
+
+
+@mock.patch.object(m, "download_latest_constraint_file", autospec=True)
+@mock.patch.object(m, "find_pre_release_provider_pins", autospec=True, return_value={})
+@mock.patch.object(
+    m,
+    "build_pinned_provider_requirements",
+    autospec=True,
+    return_value=["apache-airflow-providers-amazon==9.10.0"],
+)
+@mock.patch.object(m, "run_command", autospec=True, side_effect=RuntimeError("installation captured"))
+def test_pypi_install_keeps_only_extras_compatible_with_pinned_providers(
+    mock_run, mock_requirements, mock_candidates, mock_download, tmp_path
+):
+    config = _config(tmp_path / "latest.txt", tmp_path / "current.txt")
+    config.fail_on_pending_provider_candidates = False
+    config.github_actions = False
+
+    with pytest.raises(RuntimeError, match="installation captured"):
+        m.generate_constraints_pypi_providers(config)
+
+    command = mock_run.call_args.kwargs["cmd"]
+    root = Requirement(next(arg for arg in command if arg.startswith("apache-airflow[")))
+    assert str(root.specifier) == f"=={m.AIRFLOW_VERSION}"
+    assert {"sentry", "aiobotocore"} <= root.extras
+    assert "pandas" not in root.extras
+    assert f"apache-airflow-core[all]=={m.AIRFLOW_CORE_VERSION}" in command
+    assert "apache-airflow-providers-amazon==9.10.0" in command
+    assert not any(arg.startswith("apache-airflow[all]") for arg in command)
 
 
 def _config(
@@ -385,6 +417,26 @@ class TestFindNewestVersionInPypi:
         monkeypatch.setattr(m.requests, "get", lambda url, timeout: _FakeResponse({}, status_code=404))
 
         assert m.find_newest_version_in_pypi("apache-airflow-providers-brand-new", "3.11", True) is None
+
+
+@mock.patch.object(m.requests.Session, "close", autospec=True)
+@mock.patch.object(m.requests.Session, "get", autospec=True)
+@pytest.mark.parametrize("workers", [1, 2])
+def test_provider_lookups_reuse_and_close_the_worker_session(mock_get, mock_close, monkeypatch, workers):
+    monkeypatch.setattr(m, "PYPI_LOOKUP_PARALLELISM", workers)
+    monkeypatch.setattr(m, "get_all_active_provider_distributions", lambda _: ["a", "b"])
+    ready = Barrier(workers, timeout=10)
+
+    def respond(session, url, timeout):
+        ready.wait()
+        return _FakeResponse({"releases": {"1.0": [_file()]}})
+
+    mock_get.side_effect = respond
+    assert m.build_pinned_provider_requirements("3.11", False) == ["a==1.0", "b==1.0"]
+    sessions = {call.args[0] for call in mock_get.call_args_list}
+    assert len(sessions) == workers
+    assert mock_close.call_count == workers
+    mock_close.assert_has_calls([mock.call(session) for session in sessions], any_order=True)
 
 
 class TestBuildPinnedProviderRequirements:

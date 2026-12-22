@@ -45,10 +45,10 @@ interface Report {
 // The request's text is built from the upstream report, so the reviewer sees what they approve.
 // "Approve": `publish` runs. "Reject": `sign_off` still succeeds, and `publish` is skipped.
 const release = new Dag("ts_hitl_release", { queue: QUEUE, tags: ["typescript", "hitl"] });
-const report = release.task(
-  "build_report",
-  async (): Promise<Report> => ({ version: "1.4.0", changes: ["Faster parsing", "New UI"] }),
-)();
+const report = release.task("build_report", async (): Promise<Report> => ({
+  version: "1.4.0",
+  changes: ["Faster parsing", "New UI"],
+}));
 const signOff = release.task(
   "sign_off",
   approval({
@@ -57,8 +57,9 @@ const signOff = release.task(
     body: ({ report }: { report: Report }) =>
       ["Changes in this release:", ...report.changes.map((change) => `- ${change}`)].join("\n"),
   }),
-)({ report });
-signOff.before(release.task("publish", async () => "published")());
+  { report },
+);
+signOff.before(release.task("publish", async () => "published"));
 
 // 2. Choose one or more options.
 //
@@ -71,11 +72,15 @@ const picked = regions.task(
     options: ["us", "eu", "apac"],
     multiple: true,
   }),
-)();
-regions.task("deploy", async ({ choice }: { choice: HITLResult }) => ({
-  deployedTo: choice.chosenOptions,
-  by: choice.respondedByUser?.name,
-}))({ choice: picked });
+);
+regions.task(
+  "deploy",
+  async ({ choice }: { choice: HITLResult }) => ({
+    deployedTo: choice.chosenOptions,
+    by: choice.respondedByUser?.name,
+  }),
+  { choice: picked },
+);
 
 // 3. Fall back to a default when no one answers in time.
 //
@@ -85,16 +90,16 @@ const nightly = new Dag("ts_hitl_timeout", { queue: QUEUE, tags: ["typescript", 
 const autoApproved = nightly.task(
   "auto_approve",
   approval({ subject: "Approve the nightly load?", defaults: "Approve", responseTimeout: 30 }),
-)();
-autoApproved.before(nightly.task("load", async () => "loaded")());
+);
+autoApproved.before(nightly.task("load", async () => "loaded"));
 
 // 4. Fail the run on "Reject".
 //
 // With `failOnReject`, a rejection fails `gate`, so the run shows as failed and `after_gate`
 // does not run. Without it, `gate` would succeed and skip `after_gate` instead.
 const strict = new Dag("ts_hitl_strict", { queue: QUEUE, tags: ["typescript", "hitl"] });
-const gate = strict.task("gate", approval({ subject: "Proceed?", failOnReject: true }))();
-gate.before(strict.task("after_gate", async () => "ran")());
+const gate = strict.task("gate", approval({ subject: "Proceed?", failOnReject: true }));
+gate.before(strict.task("after_gate", async () => "ran"));
 
 // 5. Let only one user answer.
 //
@@ -107,7 +112,7 @@ assigned.task(
     subject: "Approve the payroll export?",
     assignedUsers: [{ id: "op", name: "Operator" }],
   }),
-)();
+);
 
 // 6. Ask for form fields along with the approval.
 //
@@ -128,10 +133,14 @@ const sized = form.task(
       note: { value: "", description: "Why", schema: { type: "string", maxLength: 200 } },
     },
   }),
-)();
-form.task("rollout", async ({ answer }: { answer: HITLResult }) => ({
-  replicas: answer.paramsInput["replicas"],
-  approvedBy: answer.respondedByUser?.name,
-}))({ answer: sized });
+);
+form.task(
+  "rollout",
+  async ({ answer }: { answer: HITLResult }) => ({
+    replicas: answer.paramsInput["replicas"],
+    approvedBy: answer.respondedByUser?.name,
+  }),
+  { answer: sized },
+);
 
 await new Bundle(release, regions, nightly, strict, assigned, form).serve();

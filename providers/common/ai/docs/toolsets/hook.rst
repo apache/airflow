@@ -40,7 +40,10 @@ For each listed method, the introspection engine:
 
 1. Builds a JSON Schema from the method signature (``inspect.signature`` +
    ``get_type_hints``).
-2. Extracts the description from the first paragraph of the docstring.
+2. Extracts the description from the first paragraph of the docstring. When the docstring has
+   a Sphinx ``:return:`` or Google ``Returns:`` section, the description is laid out as
+   ``<summary>`` and ``<returns>`` tags, the same way pydantic-ai describes a function tool,
+   and notes that the result is sent back as text.
 3. Enriches parameter descriptions from Sphinx ``:param:`` or Google
    ``Args:`` blocks.
 
