@@ -1324,6 +1324,42 @@ class TestTIRunState:
                 [{"name": "country", "kind": "template", "value": "x"}]
             )
 
+    def test_arg_bindings_adapter_accepts_every_mapped_kind(self):
+        from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import (
+            KwargsArgBinding,
+            ParamArgBinding,
+            XComSequenceArgBinding,
+            get_arg_bindings_adapter,
+        )
+
+        bindings = get_arg_bindings_adapter().validate_python(
+            [
+                {"name": "totals", "kind": "sequence", "task_id": "transform"},
+                {"name": "row", "kind": "param", "group_arg": {"group_id": "g", "key": "k"}},
+                {"kind": "kwargs"},
+            ]
+        )
+
+        assert [type(b) for b in bindings] == [XComSequenceArgBinding, ParamArgBinding, KwargsArgBinding]
+        assert (bindings[1].group_arg.group_id, bindings[1].group_arg.key) == ("g", "k")
+
+    @pytest.mark.parametrize(
+        ("entry", "is_set"),
+        [
+            pytest.param({"name": "row", "kind": "param"}, False, id="no_default"),
+            pytest.param({"name": "row", "kind": "param", "default": None}, True, id="null_default"),
+            pytest.param({"name": "row", "kind": "param", "default": 0}, True, id="falsy_default"),
+        ],
+    )
+    def test_param_binding_default_is_set_only_when_the_spec_has_one(self, entry, is_set):
+        """A ``null`` default is a default of ``None``, which ``exclude_unset`` must not drop."""
+        from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import get_arg_bindings_adapter
+
+        (binding,) = get_arg_bindings_adapter().validate_python([entry])
+
+        assert ("default" in binding.model_fields_set) is is_set
+        assert binding.model_dump(exclude_unset=True) == entry
+
     def test_arg_bindings_adapter_carries_value_schema_fragments_verbatim(self):
         """The fragment is free-form JSON schema: every keyword the provider generated must
         survive validation untouched -- a typed model would silently strip what it doesn't know."""
