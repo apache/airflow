@@ -21,13 +21,24 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from jsonschema import FormatChecker, validate
 from jsonschema.exceptions import SchemaError, ValidationError
+from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from airflow.sdk.api.datamodels._generated import TaskParam
 from airflow.sdk.definitions._internal.types import NOTSET, is_arg_set
-from airflow.sdk.definitions.param import Param, ParamsDict, merge_conf_and_validate_params
+from airflow.sdk.definitions.param import (
+    Param,
+    ParamsDict,
+    _check_date_time,
+    merge_conf_and_validate_params,
+)
 from airflow.sdk.exceptions import ParamValidationError
+
+# Has no remote resources, so a $ref to another document fails instead of being fetched: the
+# supervisor validates before the task starts, where nothing could stop a fetch that hangs.
+_LOCAL_REFS_ONLY: Registry = Registry()
 
 
 class InvalidTaskParamError(Exception):
@@ -40,7 +51,12 @@ class InvalidTaskParamError(Exception):
 
 
 class _NamedParam(Param):
-    """A :class:`Param` that raises :class:`InvalidTaskParamError`, so a failure carries its name."""
+    """
+    A :class:`Param` that raises :class:`InvalidTaskParamError`, so a failure carries its name.
+
+    It validates as :meth:`Param.resolve` does, but resolves a ``$ref`` only within the param's own
+    schema.
+    """
 
     def __init__(self, name: str, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -48,22 +64,35 @@ class _NamedParam(Param):
 
     def resolve(self, value: Any = NOTSET, suppress_exception: bool = False) -> Any:
         try:
-            return super().resolve(value, suppress_exception)
-        except ParamValidationError as e:
-            cause = e.args[0] if e.args else None
-            if isinstance(cause, ValidationError):
-                problem = f"failed {cause.validator!r}"
-            elif not is_arg_set(self.value if value is NOTSET else value):
-                problem = "has no value"
-            else:
-                problem = "is not valid"
-            raise InvalidTaskParamError(self._name, problem) from None
+            return self._resolve(value)
+        except InvalidTaskParamError:
+            if suppress_exception:
+                return None
+            raise
+
+    def _resolve(self, value: Any) -> Any:
+        try:
+            if value is not NOTSET:
+                self._check_json(value)
+        except ParamValidationError:
+            raise InvalidTaskParamError(self._name, "is not valid") from None
+        final_val = self.value if value is NOTSET else value
+        if not is_arg_set(final_val):
+            raise InvalidTaskParamError(self._name, "has no value")
+        format_checker = FormatChecker()
+        format_checker.checks("date-time")(_check_date_time)
+        try:
+            validate(final_val, self.schema, format_checker=format_checker, registry=_LOCAL_REFS_ONLY)
+        except ValidationError as e:
+            raise InvalidTaskParamError(self._name, f"failed {e.validator!r}") from None
         except SchemaError as e:
             raise InvalidTaskParamError(self._name, f"has an invalid schema: {e.message}") from None
         except Unresolvable:
             raise InvalidTaskParamError(self._name, "has a $ref that cannot be resolved") from None
         except Exception as e:
             raise InvalidTaskParamError(self._name, "could not be validated") from e
+        self.value = final_val
+        return final_val
 
 
 def runtime_receives_params(schema_version: str | None) -> bool:

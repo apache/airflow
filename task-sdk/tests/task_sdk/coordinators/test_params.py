@@ -103,6 +103,24 @@ class TestResolveTaskParams:
         with pytest.raises(InvalidTaskParamError, match="^param 'days' failed 'minimum'$"):
             resolve_task_params(params, None)
 
+    @mock.patch("urllib.request.urlopen", autospec=True)
+    def test_a_remote_ref_is_refused_without_being_fetched(self, mock_urlopen):
+        params = {"region": TaskParam(value="us", json_schema={"$ref": "https://example.com/region.json"})}
+
+        with pytest.raises(
+            InvalidTaskParamError, match=r"^param 'region' has a \$ref that cannot be resolved$"
+        ):
+            resolve_task_params(params, None)
+        mock_urlopen.assert_not_called()
+
+    def test_a_ref_within_the_schema_resolves(self):
+        schema = {"$defs": {"region": {"enum": ["us", "eu"]}}, "$ref": "#/$defs/region"}
+        params = {"region": TaskParam(value="us", json_schema=schema)}
+
+        assert resolve_task_params(params, None)["region"].value == "us"
+        with pytest.raises(InvalidTaskParamError, match="^param 'region' failed 'enum'$"):
+            resolve_task_params({"region": TaskParam(value="ap", json_schema=schema)}, None)
+
     @conf_vars({_OVERRIDES: "True"})
     def test_conf_key_without_a_declared_param_is_kept_without_a_schema(self):
         resolved = resolve_task_params({"region": _params()["region"]}, {"extra": {"a": [1]}})
