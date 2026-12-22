@@ -66,7 +66,8 @@ Changelog
   ``FROM 'data.csv'`` on DuckDB. Generated SQL that used them now fails the task. To let
   one through, name it in ``allowed_functions`` (``allowed_functions=["read_parquet"]``):
   ``LLMSQLQueryOperator`` now takes that parameter, and in ``SQLToolset`` it now applies in
-  read-only mode without ``allowed_tables`` too.
+  read-only mode without ``allowed_tables`` too. These checks need ``sqlglot`` 30.10.0 or
+  newer, which is now the minimum version.
 
 .. warning::
   ``SandboxToolset`` **renders** ``SandboxSpec.env`` **values that contain Jinja markers**
