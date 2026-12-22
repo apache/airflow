@@ -102,9 +102,10 @@ export const EXCLUDED_TASK_FIELDS = {
   multiple_outputs: "TaskFlow (@task) dict-unpacking concern, meaningless outside Python",
   start_from_trigger:
     "deferrable-operator machinery; its start_trigger_args counterpart is an object the spec cannot express",
-  is_setup: "setup/teardown flags carry trigger-rule invariants the SDK does not model yet",
-  is_teardown: "setup/teardown flags carry trigger-rule invariants the SDK does not model yet",
-  on_failure_fail_dagrun: "only valid on teardown tasks, which the SDK does not model yet",
+  is_setup: "written by the serializer for a task declared with setup()",
+  is_teardown: "written by the serializer for a task declared with teardown()",
+  on_failure_fail_dagrun:
+    "only valid on a teardown, so it is an option of teardown() alone (TeardownOptions)",
   returns_dag_result:
     "the SDK does not send dag_result on the return-value XCom push, so the flag would do nothing",
 };

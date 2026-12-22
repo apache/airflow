@@ -1006,12 +1006,17 @@
                     "additionalProperties": false,
                     "properties": {
                         "repository": {
-                            "type": "string"
+                            "description": "The OTel Collector image repository.",
+                            "type": "string",
+                            "default": "otel/opentelemetry-collector-contrib"
                         },
                         "tag": {
-                            "type": "string"
+                            "description": "The OTel Collector image tag.",
+                            "type": "string",
+                            "default": "0.70.0"
                         },
                         "pullPolicy": {
+                            "description": "The OTel Collector image pull policy.",
                             "type": "string",
                             "enum": [
                                 "Always",
@@ -1779,6 +1784,7 @@
                                 "null",
                                 "object"
                             ],
+                            "$ref": "#/definitions/io.k8s.api.apps.v1.DeploymentStrategy",
                             "default": {
                                 "rollingUpdate": {
                                     "maxSurge": "100%",
@@ -5118,7 +5124,7 @@
                 "enabled": {
                     "description": "Whether the create user job should be created.",
                     "type": "boolean",
-                    "default": true
+                    "default": false
                 },
                 "defaultUser": {
                     "description": "Optional default Airflow user information",
@@ -5131,9 +5137,9 @@
                             "default": "Admin"
                         },
                         "username": {
-                            "description": "Default user username.",
+                            "description": "Default user username. Must be set when the job is enabled.",
                             "type": "string",
-                            "default": "admin"
+                            "default": ""
                         },
                         "email": {
                             "description": "Default user email address.",
@@ -5151,9 +5157,9 @@
                             "default": "user"
                         },
                         "password": {
-                            "description": "Default user password.",
+                            "description": "Default user password. Must be set when the job is enabled.",
                             "type": "string",
-                            "default": "admin"
+                            "default": ""
                         }
                     }
                 },
@@ -6547,13 +6553,13 @@
                     }
                 },
                 "env": {
-                    "description": "Add additional env vars to API server. When running behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to specify which IPs are trusted to send X-Forwarded-* headers. Use `\"*\"` for trusted environments, or specify proxy IP ranges for production.",
+                    "description": "Add additional env vars to API server. When running behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to the range of your ingress controller pods, as narrow as you can. Do not use `\"*\"`: clients could then choose their own address.",
                     "type": "array",
                     "default": [],
                     "examples": [
                         {
                             "name": "FORWARDED_ALLOW_IPS",
-                            "value": "*"
+                            "value": "10.244.0.0/16"
                         }
                     ],
                     "items": {

@@ -6607,9 +6607,13 @@ class TestTriggererMessageTypes:
             "DeleteTaskStateStore",
             "ClearTaskStateStore",
             "UpdateDagRunNote",
+            # A language SDK runtime asks its supervisor's Python sidecar to resolve a mapped task.
+            "ResolveArgBindings",
         }
 
         in_task_but_not_in_trigger_runner = {
+            "ArgBindingsFailed",
+            "ArgBindingsResult",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",

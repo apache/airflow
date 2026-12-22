@@ -32,6 +32,7 @@ __all__ = [
     "BaseManagedAgentToolset",
     "DataFusionToolset",
     "HookToolset",
+    "HttpToolset",
     "MCPToolset",
     "ManagedAgentToolset",
     "ObjectStorageToolset",
@@ -56,6 +57,14 @@ def __getattr__(name: str):
 
             raise AirflowOptionalProviderFeatureException(e)
         return SQLToolset
+    if name == "HttpToolset":
+        try:
+            from airflow.providers.common.ai.toolsets.http import HttpToolset
+        except ImportError as e:
+            from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
+
+            raise AirflowOptionalProviderFeatureException(e)
+        return HttpToolset
     if name == "MCPToolset":
         try:
             from airflow.providers.common.ai.toolsets.mcp import MCPToolset
