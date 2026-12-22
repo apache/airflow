@@ -558,6 +558,27 @@ def test_mapped_literal_value_is_unwrapped_and_not_rendered(expand, create_runti
     assert ti.task.arg == "{{ ds }}"  # Constructed with the value, not the wrapper.
 
 
+@pytest.mark.parametrize(
+    "expand",
+    [
+        pytest.param(lambda show: show.expand(x=[literal("{{ ds }}")]), id="expand"),
+        pytest.param(lambda show: show.expand_kwargs([{"x": literal("{{ ds }}")}]), id="expand_kwargs"),
+    ],
+)
+def test_mapped_decorated_literal_value_is_unwrapped_and_not_rendered(expand, create_runtime_ti):
+    with DAG("test_dag"):
+
+        @task_decorator
+        def show(x):
+            pass
+
+        mapped = expand(show)
+
+    ti = create_runtime_ti(task=mapped.operator, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.op_kwargs == {"x": "{{ ds }}"}
+
+
 def test_mapped_literal_value_does_not_stop_same_object_rendering(create_runtime_ti):
     # Equal string constants in one code object are one object, so this is
     # what "{{ ds }}" written twice in a Dag file amounts to.
