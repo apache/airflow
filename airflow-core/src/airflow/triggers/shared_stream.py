@@ -136,8 +136,8 @@ stream others still read (its Dag was paused, or its filter raised and
 the trigger is restarted) does not get the events the others consume
 meanwhile. They are committed, and the subscriber comes back at the
 current position like any late subscriber. In ack mode the manager
-records, per lane, how many events were broadcast while it was away and
-the lowest and highest
+records, per lane, how many events were broadcast while it was away
+(a redelivered event counts again) and the lowest and highest
 :meth:`~SharedStreamProducer.get_event_position`, and logs them as a
 warning when a trigger with the same classpath and kwargs subscribes
 again. The record is in memory only: it is lost when the triggerer
@@ -487,8 +487,9 @@ class SharedStreamProducer(ABC):
         from the stream, so positions in one lane must compare with ``<``
         (e.g. a Kafka offset). Called synchronously during fan-out while such
         a subscriber is away, so it must be cheap and must not block. If it
-        raises, the whole poll is treated as failed. The default returns
-        ``None``, and the log gives only how many events were missed.
+        raises, the error is logged once and the positions are left out. The
+        default returns ``None``, and the log gives only how many events were
+        broadcast.
         """
         return None
 
@@ -541,7 +542,8 @@ class _OutstandingEntry:
 class _MissedEvents:
     """Events of one lane broadcast to the other subscribers while a subscriber was away."""
 
-    count: int = 0
+    # A redelivered event is broadcast, and counted, again.
+    broadcasts: int = 0
     first_position: Any = None
     last_position: Any = None
 
@@ -623,6 +625,7 @@ class _SharedStreamGroup:
         # Set to True by _fail_group; guards against double-broadcast when both
         # the pump's advance failure and _poll's finally reach the terminal path.
         self._terminated: bool = False
+        self._event_position_failed: bool = False
 
     def start(self) -> None:
         """Start the underlying poll loop. Call exactly once per group."""
@@ -883,12 +886,23 @@ class _SharedStreamGroup:
                     self.log.warning("Producer aclose failed", key=self.key, exc_info=exc)
 
     def _record_missed(self, producer: SharedStreamProducer, broker_payload: Any, lane: Hashable) -> None:
-        position = producer.get_event_position(broker_payload)
+        # Failing the poll here would fail it again for every new group while the record exists.
+        position = None
+        if not self._event_position_failed:
+            try:
+                position = producer.get_event_position(broker_payload)
+            except Exception:
+                self._event_position_failed = True
+                self.log.warning(
+                    "get_event_position failed; missed events are logged without positions",
+                    key=self.key,
+                    exc_info=True,
+                )
         for lanes in self._missed.values():
             missed = lanes.get(lane)
             if missed is None:
                 missed = lanes[lane] = _MissedEvents()
-            missed.count += 1
+            missed.broadcasts += 1
             if position is None:
                 continue
             # The broker redelivers held events, so positions do not arrive in order.
@@ -1377,9 +1391,10 @@ class SharedStreamManager:
             group.start()
             self.log.debug("Shared stream group started", key=key)
         identity = self._get_subscriber_identity(trigger) if group._ack_required else None
+        stream = group.subscribe(trigger_id, identity=identity)
         if identity is not None:
             self._log_missed(trigger_id=trigger_id, key=key, identity=identity)
-        return group.subscribe(trigger_id, identity=identity)
+        return stream
 
     def _get_subscriber_identity(self, trigger: BaseEventTrigger) -> Hashable | None:
         # A paused and resumed asset watcher gets a new trigger row, but the same classpath and kwargs.
@@ -1400,7 +1415,7 @@ class SharedStreamManager:
                 key=key,
                 trigger_id=trigger_id,
                 lane=lane,
-                count=missed.count,
+                broadcasts=missed.broadcasts,
                 first_position=missed.first_position,
                 last_position=missed.last_position,
             )

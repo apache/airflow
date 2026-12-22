@@ -456,7 +456,8 @@ not miss events while it is paused needs a stream of its own, for example
 a separate connection with its own consumer group.
 
 The triggerer logs a warning when such a trigger comes back, with the
-number of events it missed per lane. If the producer overrides
+number of events broadcast per lane while it was away; an event the
+broker redelivered is counted again. If the producer overrides
 :meth:`~airflow.triggers.shared_stream.SharedStreamProducer.get_event_position`,
 the warning also gives the lowest and highest position of those events
 (for Kafka, the offsets in each partition). This is kept in the

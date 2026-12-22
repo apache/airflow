@@ -312,7 +312,7 @@ class TestKafkaSharedStreamProducerIntegration:
             manager.subscribe(trigger_id=3, trigger=make_leaving_trigger(), key=key)
 
             missed = [
-                (e["lane"], e["count"], e["first_position"], e["last_position"])
+                (e["lane"], e["broadcasts"], e["first_position"], e["last_position"])
                 for e in caplog
                 if e["event"]
                 == "Shared stream subscriber missed events the other subscribers consumed while it was away"

@@ -3544,7 +3544,7 @@ async def _feed(cls, *positions: int, lane: str = "p0") -> None:
 
 
 def _get_missed_warnings(caplog) -> list[dict]:
-    fields = ("trigger_id", "lane", "count", "first_position", "last_position")
+    fields = ("trigger_id", "lane", "broadcasts", "first_position", "last_position")
     return [{f: e[f] for f in fields} for e in caplog if e["event"] == _MISSED_EVENTS_WARNING]
 
 
@@ -3570,9 +3570,9 @@ async def test_rejoining_subscriber_logs_events_broadcast_while_it_was_away(
                 await _feed(cls, 0)
                 await c2.wait_for(1)
             await manager.unsubscribe(2, key)
-            # Held events come back from the broker after later ones.
-            await _feed(cls, 3, 1, 2)
-            await c1.wait_for(4)
+            # Held events come back from the broker after later ones, and some come back twice.
+            await _feed(cls, 3, 1, 2, 3)
+            await c1.wait_for(5)
             assert _get_missed_warnings(caplog) == []
 
             manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
@@ -3581,7 +3581,7 @@ async def test_rejoining_subscriber_logs_events_broadcast_while_it_was_away(
                 {
                     "trigger_id": 3,
                     "lane": "p0",
-                    "count": 3,
+                    "broadcasts": 4,
                     "first_position": first_position,
                     "last_position": last_position,
                 }
@@ -3608,7 +3608,7 @@ async def test_events_consumed_after_the_last_subscriber_left_are_logged_on_rejo
             manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
 
         assert _get_missed_warnings(caplog) == [
-            {"trigger_id": 3, "lane": "p0", "count": 2, "first_position": 5, "last_position": 6}
+            {"trigger_id": 3, "lane": "p0", "broadcasts": 2, "first_position": 5, "last_position": 6}
         ]
     finally:
         await manager.unsubscribe(3, key)
@@ -3690,6 +3690,7 @@ async def test_fast_path_subscriber_is_not_recorded():
         assert manager._missed[key] == {}
     finally:
         await manager.unsubscribe(1, key)
+    assert key not in manager._missed, "a stream nobody left a record on keeps no entry once it stops"
 
 
 @pytest.mark.asyncio
@@ -3709,4 +3710,60 @@ async def test_subscriber_that_cannot_be_identified_still_subscribes(_mock_hash,
         )
         assert manager._missed[key] == {}
     finally:
+        await manager.unsubscribe(1, key)
+
+
+class _FailingPositionFeedProducer(_FeedProducer):
+    def get_event_position(self, broker_payload):
+        raise KeyError(broker_payload)
+
+
+@pytest.mark.asyncio
+async def test_failing_get_event_position_leaves_positions_out_and_keeps_the_stream(caplog):
+    cls = _make_feed_trigger_class(_FailingPositionFeedProducer)
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+            await manager.unsubscribe(2, key)
+            await _feed(cls, 1, 2)
+            await c1.wait_for(2)
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+            assert c1.error is None
+        assert [e["event"] for e in caplog].count(
+            "get_event_position failed; missed events are logged without positions"
+        ) == 1
+        assert _get_missed_warnings(caplog) == [
+            {"trigger_id": 3, "lane": "p0", "broadcasts": 2, "first_position": None, "last_position": None}
+        ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_rejected_resubscribe_keeps_the_missed_record(caplog):
+    cls = _make_feed_trigger_class()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+            await manager.unsubscribe(2, key)
+            await _feed(cls, 1)
+            await c1.wait_for(1)
+
+            with pytest.raises(RuntimeError, match="already subscribed"):
+                manager.subscribe(trigger_id=1, trigger=cls(region="leaving"), key=key)
+            assert _get_missed_warnings(caplog) == []
+
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert [w["trigger_id"] for w in _get_missed_warnings(caplog)] == [3]
+    finally:
+        await manager.unsubscribe(3, key)
         await manager.unsubscribe(1, key)
