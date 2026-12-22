@@ -151,10 +151,10 @@ def apply_database_override(hook: DbApiHook, database: str | None) -> None:
     """
     if not database:
         return
-    if hook.conn_type == "postgres":
-        hook.database = database
+    if hook.conn_type == "postgres":  # type: ignore[attr-defined]
+        hook.database = database  # type: ignore[attr-defined]
     else:
-        hook.schema = database
+        hook.schema = database  # type: ignore[attr-defined]
 
 
 class ConnectorProtocol(Protocol):

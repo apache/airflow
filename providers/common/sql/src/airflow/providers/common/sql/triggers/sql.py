@@ -366,9 +366,10 @@ class SqlSensorTrigger(SQLExecuteQueryTrigger):
         return hook
 
     def _fetch_records(self, hook: DbApiHook) -> Any:
+        sql = cast("str", self.sql)
         if self.parameters is None:
-            return hook.get_records(self.sql)
-        return hook.get_records(self.sql, self.parameters)
+            return hook.get_records(sql)
+        return hook.get_records(sql, self.parameters)
 
     def _poll(self) -> Any:
         return self._fetch_records(self.get_hook())

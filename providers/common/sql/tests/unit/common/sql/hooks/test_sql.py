@@ -22,7 +22,7 @@ import inspect
 import logging
 import sqlite3
 from contextlib import asynccontextmanager, closing
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, PropertyMock, create_autospec, patch
 
 import pandas as pd
 import polars as pl
@@ -68,6 +68,39 @@ def get_cursor_descriptions(fields: list[str]) -> list[tuple[str]]:
     return [(field,) for field in fields]
 
 
+class _AsyncCursorSpec:
+    """Shape of the async DB-API cursor ``DbApiHook.arun`` talks to (psycopg3-style)."""
+
+    rowcount = -1
+    description = None
+
+    async def execute(self, *args, **kwargs): ...
+
+    def fetchall(self): ...
+
+
+class _AsyncConnectionSpec:
+    """Shape of the async DB-API connection ``DbApiHook.arun`` talks to."""
+
+    autocommit = False
+
+    def cursor(self): ...
+
+    async def commit(self): ...
+
+    async def rollback(self): ...
+
+
+def _make_cursor_mock(rowcount=-1):
+    cur = create_autospec(_AsyncCursorSpec, instance=True)
+    cur.rowcount = rowcount
+    return cur
+
+
+def _make_connection_mock():
+    return create_autospec(_AsyncConnectionSpec, instance=True)
+
+
 def _async_cursor_cm(cur):
     """Return a ``conn.cursor`` replacement that yields ``cur`` from an async context manager."""
 
@@ -80,9 +113,7 @@ def _async_cursor_cm(cur):
 
 def _make_async_cursor(descriptions_per_call, fetchall_results):
     """Cursor mock whose description advances on each async execute call."""
-    cur = MagicMock()
-    cur.rowcount = 2
-    cur.description = None
+    cur = _make_cursor_mock(rowcount=2)
     call_idx = 0
 
     async def _execute(*args, **kwargs):
@@ -388,7 +419,7 @@ class TestDbApiHook:
     def test_overriding_aget_conn_does_not_enable_async_execution(self):
         class AsyncDbApiHook(DbApiHook):
             async def aget_conn(self):
-                return MagicMock()
+                return _make_connection_mock()
 
         hook = mock_db_hook(AsyncDbApiHook)
         assert hook.supports_async_execution is False
@@ -417,10 +448,10 @@ class TestDbApiHook:
     @pytest.mark.asyncio
     async def test_acreate_connection_yields_conn(self):
         hook = mock_db_hook(DbApiHook)
-        mock_conn = MagicMock()
+        mock_conn = _make_connection_mock()
         with (
-            patch.object(hook, "aget_conn", AsyncMock(return_value=mock_conn)),
-            patch.object(hook, "_aclose_conn", AsyncMock()),
+            patch.object(hook, "aget_conn", autospec=True, return_value=mock_conn),
+            patch.object(hook, "_aclose_conn", autospec=True),
         ):
             async with hook._acreate_autocommit_connection() as conn:
                 assert conn is mock_conn
@@ -430,14 +461,14 @@ class TestDbApiHook:
     async def test_aclose_conn_not_implemented_by_default(self):
         hook = mock_db_hook(DbApiHook)
         with pytest.raises(NotImplementedError, match="does not implement _aclose_conn"):
-            await hook._aclose_conn(MagicMock())
+            await hook._aclose_conn(_make_connection_mock())
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
     async def test_aset_autocommit_not_implemented_by_default(self):
         hook = mock_db_hook(DbApiHook)
         with pytest.raises(NotImplementedError, match="does not implement _aset_autocommit"):
-            await hook._aset_autocommit(MagicMock(), True)
+            await hook._aset_autocommit(_make_connection_mock(), True)
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
@@ -445,11 +476,11 @@ class TestDbApiHook:
     async def test_acreate_connection_sets_autocommit_only_when_supported(self, supports_autocommit):
         hook = mock_db_hook(DbApiHook)
         hook.supports_autocommit = supports_autocommit
-        mock_conn = MagicMock()
+        mock_conn = _make_connection_mock()
         with (
-            patch.object(hook, "aget_conn", AsyncMock(return_value=mock_conn)),
-            patch.object(hook, "_aset_autocommit", AsyncMock()) as mock_set,
-            patch.object(hook, "_aclose_conn", AsyncMock()),
+            patch.object(hook, "aget_conn", autospec=True, return_value=mock_conn),
+            patch.object(hook, "_aset_autocommit", autospec=True) as mock_set,
+            patch.object(hook, "_aclose_conn", autospec=True),
         ):
             async with hook._acreate_autocommit_connection(autocommit=True):
                 pass
@@ -462,10 +493,10 @@ class TestDbApiHook:
     @pytest.mark.asyncio
     async def test_acreate_connection_closes_on_error(self):
         hook = mock_db_hook(DbApiHook)
-        mock_conn = MagicMock()
+        mock_conn = _make_connection_mock()
         with (
-            patch.object(hook, "aget_conn", AsyncMock(return_value=mock_conn)),
-            patch.object(hook, "_aclose_conn", AsyncMock()) as mock_close,
+            patch.object(hook, "aget_conn", autospec=True, return_value=mock_conn),
+            patch.object(hook, "_aclose_conn", autospec=True) as mock_close,
         ):
             with pytest.raises(RuntimeError, match="boom"):
                 async with hook._acreate_autocommit_connection():
@@ -476,8 +507,7 @@ class TestDbApiHook:
     @pytest.mark.asyncio
     async def test_arun_command_no_params(self):
         hook = mock_db_hook(DbApiHook)
-        cur = AsyncMock()
-        cur.rowcount = 0
+        cur = _make_cursor_mock(rowcount=0)
         await hook._arun_command(cur, "SELECT 1", None)
         cur.execute.assert_awaited_once_with("SELECT 1")
 
@@ -485,8 +515,7 @@ class TestDbApiHook:
     @pytest.mark.asyncio
     async def test_arun_command_with_params(self):
         hook = mock_db_hook(DbApiHook)
-        cur = AsyncMock()
-        cur.rowcount = 3
+        cur = _make_cursor_mock(rowcount=3)
         await hook._arun_command(cur, "SELECT * FROM t WHERE id=%s", (42,))
         cur.execute.assert_awaited_once_with("SELECT * FROM t WHERE id=%s", (42,))
 
@@ -494,9 +523,8 @@ class TestDbApiHook:
     @pytest.mark.asyncio
     async def test_arun_command_logs_rowcount(self):
         hook = mock_db_hook(DbApiHook)
-        cur = AsyncMock()
-        cur.rowcount = 5
-        mock_log = MagicMock()
+        cur = _make_cursor_mock(rowcount=5)
+        mock_log = create_autospec(logging.Logger, instance=True)
         with patch.object(hook, "_log", mock_log):
             await hook._arun_command(cur, "DELETE FROM t", None)
         mock_log.info.assert_any_call("Rows affected: %s", 5)
@@ -505,9 +533,8 @@ class TestDbApiHook:
     @pytest.mark.asyncio
     async def test_arun_command_skips_rowcount_when_negative(self):
         hook = mock_db_hook(DbApiHook)
-        cur = AsyncMock()
-        cur.rowcount = -1
-        mock_log = MagicMock()
+        cur = _make_cursor_mock(rowcount=-1)
+        mock_log = create_autospec(logging.Logger, instance=True)
         with patch.object(hook, "_log", mock_log):
             await hook._arun_command(cur, "SELECT 1", None)
         assert not any(call.args[0] == "Rows affected: %s" for call in mock_log.info.call_args_list)
@@ -517,14 +544,14 @@ class TestDbApiHook:
     @pytest.mark.parametrize("empty_sql", [[], "", "\n"])
     async def test_arun_empty_sql_raises(self, empty_sql):
         hook = mock_db_hook(DbApiHook)
-        mock_conn = MagicMock()
+        mock_conn = _make_connection_mock()
         mock_conn.autocommit = False
 
         @asynccontextmanager
         async def _conn_cm(autocommit=False):
             yield mock_conn
 
-        mock_conn.cursor = _async_cursor_cm(AsyncMock())
+        mock_conn.cursor = _async_cursor_cm(_make_cursor_mock())
 
         with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
             with pytest.raises(ValueError, match="List of SQL statements is empty"):
@@ -534,11 +561,9 @@ class TestDbApiHook:
     @pytest.mark.asyncio
     async def test_arun_no_handler_returns_none(self):
         hook = mock_db_hook(DbApiHook)
-        cur = AsyncMock()
-        cur.rowcount = 0
-        mock_conn = MagicMock()
+        cur = _make_cursor_mock(rowcount=0)
+        mock_conn = _make_connection_mock()
         mock_conn.autocommit = False
-        mock_conn.commit = MagicMock()
 
         @asynccontextmanager
         async def _conn_cm(autocommit=False):
@@ -676,9 +701,8 @@ class TestDbApiHook:
     ):
         modified = [get_cursor_descriptions(d) for d in cursor_descriptions]
         cur = _make_async_cursor(modified, cursor_results)
-        mock_conn = MagicMock()
+        mock_conn = _make_connection_mock()
         mock_conn.autocommit = False
-        mock_conn.commit = MagicMock()
         hook = mock_db_hook(DbApiHook)
 
         @asynccontextmanager
@@ -703,11 +727,9 @@ class TestDbApiHook:
     @pytest.mark.asyncio
     async def test_arun_commits_on_success(self):
         hook = mock_db_hook(DbApiHook)
-        cur = AsyncMock()
-        cur.rowcount = 0
-        mock_conn = MagicMock()
+        cur = _make_cursor_mock(rowcount=0)
+        mock_conn = _make_connection_mock()
         mock_conn.autocommit = False
-        mock_conn.commit = MagicMock()
 
         @asynccontextmanager
         async def _conn_cm(autocommit=False):
@@ -724,11 +746,10 @@ class TestDbApiHook:
     @pytest.mark.asyncio
     async def test_arun_rollback_on_exception(self):
         hook = mock_db_hook(DbApiHook)
-        cur = AsyncMock()
+        cur = _make_cursor_mock()
         cur.execute.side_effect = RuntimeError("DB error")
-        mock_conn = MagicMock()
+        mock_conn = _make_connection_mock()
         mock_conn.autocommit = False
-        mock_conn.rollback = MagicMock()
 
         @asynccontextmanager
         async def _conn_cm(autocommit=False):
@@ -747,12 +768,10 @@ class TestDbApiHook:
     async def test_arun_awaits_async_handler(self):
         hook = mock_db_hook(DbApiHook)
         rows = [(1, "a"), (2, "b")]
-        cur = AsyncMock()
-        cur.rowcount = 2
+        cur = _make_cursor_mock(rowcount=2)
         cur.description = [("id",), ("name",)]
-        mock_conn = MagicMock()
+        mock_conn = _make_connection_mock()
         mock_conn.autocommit = False
-        mock_conn.commit = MagicMock()
 
         async def async_handler(cursor):
             return rows

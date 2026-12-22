@@ -664,9 +664,11 @@ class TestPostgresHookConnPPG3:
 
     @pytest.mark.asyncio
     async def test_aget_conn(self, mocker):
-        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", new_callable=mock.AsyncMock)
-        mock_register = mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters")
-        mock_connection = mocker.MagicMock()
+        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", autospec=True)
+        mock_register = mocker.patch(
+            "airflow.providers.postgres.hooks.postgres.register_default_adapters", autospec=True
+        )
+        mock_connection = mocker.create_autospec(psycopg.AsyncConnection, instance=True)
         mock_async_connect.return_value = mock_connection
 
         result = await self.db_hook.aget_conn()
@@ -684,8 +686,8 @@ class TestPostgresHookConnPPG3:
     @pytest.mark.asyncio
     async def test_aget_conn_with_cursor(self, mocker):
         self.connection.extra = '{"cursor": "dictcursor"}'
-        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", new_callable=mock.AsyncMock)
-        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters")
+        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", autospec=True)
+        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters", autospec=True)
 
         await self.db_hook.aget_conn()
 
@@ -707,13 +709,13 @@ class TestPostgresHookConnPPG3:
 
     @pytest.mark.asyncio
     async def test_aget_conn_adds_notice_handler_when_enabled(self, mocker):
-        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", new_callable=mock.AsyncMock)
-        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters")
-        mock_connection = mocker.MagicMock()
+        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", autospec=True)
+        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters", autospec=True)
+        mock_connection = mocker.create_autospec(psycopg.AsyncConnection, instance=True)
         mock_async_connect.return_value = mock_connection
 
         hook = PostgresHook(enable_log_db_messages=True)
-        hook.get_connection = mock.Mock(return_value=self.connection)
+        mocker.patch.object(hook, "get_connection", autospec=True, return_value=self.connection)
 
         await hook.aget_conn()
 
@@ -721,9 +723,9 @@ class TestPostgresHookConnPPG3:
 
     @pytest.mark.asyncio
     async def test_aget_conn_no_notice_handler_when_disabled(self, mocker):
-        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", new_callable=mock.AsyncMock)
-        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters")
-        mock_connection = mocker.MagicMock()
+        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", autospec=True)
+        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters", autospec=True)
+        mock_connection = mocker.create_autospec(psycopg.AsyncConnection, instance=True)
         mock_async_connect.return_value = mock_connection
 
         await self.db_hook.aget_conn()
@@ -733,8 +735,8 @@ class TestPostgresHookConnPPG3:
     @pytest.mark.asyncio
     async def test_aget_conn_with_namedtuple_cursor(self, mocker):
         self.connection.extra = '{"cursor": "namedtuplecursor"}'
-        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", new_callable=mock.AsyncMock)
-        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters")
+        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", autospec=True)
+        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters", autospec=True)
 
         await self.db_hook.aget_conn()
 
@@ -750,7 +752,7 @@ class TestPostgresHookConnPPG3:
     @pytest.mark.asyncio
     async def test_aget_conn_with_realdictcursor_raises(self, mocker):
         self.connection.extra = '{"cursor": "realdictcursor"}'
-        mocker.patch("psycopg.AsyncConnection.connect", new_callable=mock.AsyncMock)
+        mocker.patch("psycopg.AsyncConnection.connect", autospec=True)
 
         with pytest.raises(ValueError, match="realdictcursor is not supported with psycopg3"):
             await self.db_hook.aget_conn()
@@ -758,8 +760,8 @@ class TestPostgresHookConnPPG3:
     @pytest.mark.asyncio
     async def test_aget_conn_with_extra(self, mocker):
         self.connection.extra = '{"connect_timeout": 3}'
-        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", new_callable=mock.AsyncMock)
-        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters")
+        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", autospec=True)
+        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters", autospec=True)
 
         await self.db_hook.aget_conn()
 
@@ -774,11 +776,11 @@ class TestPostgresHookConnPPG3:
 
     @pytest.mark.asyncio
     async def test_aget_conn_with_options(self, mocker):
-        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", new_callable=mock.AsyncMock)
-        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters")
+        mock_async_connect = mocker.patch("psycopg.AsyncConnection.connect", autospec=True)
+        mocker.patch("airflow.providers.postgres.hooks.postgres.register_default_adapters", autospec=True)
 
         hook = PostgresHook(options="-c statement_timeout=3000ms")
-        hook.get_connection = mock.Mock(return_value=self.connection)
+        mocker.patch.object(hook, "get_connection", autospec=True, return_value=self.connection)
 
         await hook.aget_conn()
 
@@ -793,8 +795,7 @@ class TestPostgresHookConnPPG3:
 
     @pytest.mark.asyncio
     async def test_aclose_conn_awaits_close(self, mocker):
-        conn = mocker.MagicMock()
-        conn.close = mock.AsyncMock()
+        conn = mocker.create_autospec(psycopg.AsyncConnection, instance=True)
 
         await self.db_hook._aclose_conn(conn)
 
@@ -803,8 +804,7 @@ class TestPostgresHookConnPPG3:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("autocommit", [True, False])
     async def test_aset_autocommit_awaits_set_autocommit(self, mocker, autocommit):
-        conn = mocker.MagicMock()
-        conn.set_autocommit = mock.AsyncMock()
+        conn = mocker.create_autospec(psycopg.AsyncConnection, instance=True)
 
         await self.db_hook._aset_autocommit(conn, autocommit)
 
