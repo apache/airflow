@@ -67,7 +67,8 @@ class AttemptFailureCapability(AbstractCapability[Any]):
     lets the snippet catch it. ``CodeMode`` runs each nested call through the capability hooks, so
     this sees it fail; when the ``run_code`` call ends, retry or result, the first such error that
     :func:`fails_attempt` recognizes is raised instead. The nested call's own pass through the
-    hook raises it as well, which changes nothing: it is the error that call raised.
+    hook raises it as well, which changes nothing: it is the error that call raised. A tool the
+    snippet calls after such an error does not run.
     """
 
     _failures: dict[str, Exception] = field(default_factory=dict[str, Exception], init=False, repr=False)
@@ -99,6 +100,9 @@ class AttemptFailureCapability(AbstractCapability[Any]):
         if ctx.run_id is None:
             # Without an id, runs sharing this instance could not be told apart.
             return await handler(args)
+        if (failure := self._failures.get(ctx.run_id)) is not None:
+            # The attempt is failing already, so a side effect of this call would only repeat on the retry.
+            raise failure
         # CodeMode runs a nested call through the capability hooks too, so this sees each one fail.
         # The record is read, not taken: the ``run_code`` call that holds the nested calls must find it.
         # It stays until the run ends, so a later call in the same run raises the same error; the

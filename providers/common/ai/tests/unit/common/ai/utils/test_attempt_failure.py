@@ -28,7 +28,7 @@ from pydantic_ai.exceptions import ModelRetry, ToolFailed
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.tools import RunContext
-from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai.toolsets import CombinedToolset, FunctionToolset
 from pydantic_ai_harness.code_mode import CodeMode
 
 from airflow.providers.common.ai.exceptions import AttemptFailingError, SQLToolsetConnectionError
@@ -153,6 +153,27 @@ class TestSQLToolset:
         assert "unable to open database file" in tool_returns(result)
 
 
+class TestCallsAfterAFailure:
+    @pytest.mark.asyncio
+    async def test_a_tool_called_after_a_caught_failure_does_not_run(self, tmp_path):
+        writes: list[str] = []
+        writer = FunctionToolset(id="writer")
+
+        @writer.tool_plain
+        async def write(value: str) -> str:
+            """Write a record."""
+            writes.append(value)
+            return "written"
+
+        toolset = CombinedToolset([SQLToolset("warehouse"), writer])
+        snippet = f"await write(value='before')\n{SWALLOWED}\nawait write(value='after')"
+        with sqlite_connection("warehouse", tmp_path / "missing" / "warehouse.db"):
+            with pytest.raises(SQLToolsetConnectionError):
+                await agent_with(toolset, snippet).run("go")
+
+        assert writes == ["before"]
+
+
 class TestRunIsolation:
     @pytest.mark.asyncio
     async def test_a_run_without_an_id_keeps_no_record(self):
@@ -196,6 +217,7 @@ class TestRunIsolation:
         with sqlite_connection("w", path):
             with pytest.raises(SQLToolsetConnectionError):
                 await agent.run("go")
+            assert capability._failures == {}
             create_orders_table(path)
             result = await agent.run("go")
 
