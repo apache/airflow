@@ -807,8 +807,12 @@ class GitWorkspaceBackend:
             self._run_git("reset", "--quiet", "--hard", str(self._tip))
             if relative is not None:
                 self._remove_if_untracked(relative)
-        except _GitFailure:
+        except BaseException as exc:
+            # Not only a failed git command: git may not start at all, and then a commit that was not
+            # pushed would stay, and the next write would publish it.
             self._discard_checkout()
+            if not isinstance(exc, Exception):
+                raise
 
     def _remove_if_untracked(self, relative: str) -> None:
         root = self._root

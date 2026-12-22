@@ -1942,6 +1942,40 @@ class TestAfterAPush:
         assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
         assert not Path(root).exists()
 
+    @pytest.mark.parametrize(
+        ("error", "raised", "message"),
+        [
+            pytest.param(
+                BlockingIOError("Resource temporarily unavailable"),
+                WorkspaceError,
+                "pushes are closed",
+                id="git-does-not-start",
+            ),
+            pytest.param(KeyboardInterrupt("stop"), KeyboardInterrupt, "^stop$", id="interrupt"),
+        ],
+    )
+    def test_a_note_of_a_failed_write_is_not_published_later_when_the_rollback_broke_off(
+        self, backend, remote, error, raised, message
+    ):
+        hook = _add_pre_receive_hook(remote, "echo 'pushes are closed' >&2; exit 1")
+        root = backend._ensure_checkout_sync()
+        real = GitWorkspaceBackend._run_git
+
+        def fail_to_reset(self, *args, **kwargs):
+            if args[:3] == ("reset", "--quiet", "--hard"):
+                raise error
+            return real(self, *args, **kwargs)
+
+        with mock.patch.object(GitWorkspaceBackend, "_run_git", autospec=True, side_effect=fail_to_reset):
+            with pytest.raises(raised, match=message):
+                backend._write_bytes_sync(f"{root}/failed.md", b"failed\n")
+        hook.unlink()
+        backend._write_bytes_sync(f"{backend._ensure_checkout_sync()}/later.md", b"later\n")
+
+        files = _call_git("--git-dir", remote, "ls-tree", "--name-only", "main").split()
+        assert files == ["MEMORY.md", "later.md"]
+        assert _count_commits(remote) == 2
+
     @requires_harness
     def test_two_pushes_that_overlap_on_the_server_both_end_up_there(self, remote, remote_url, tmp_path):
         slow, fast = GitWorkspaceBackend(remote_url), GitWorkspaceBackend(remote_url)
