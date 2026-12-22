@@ -21,16 +21,17 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 from pydantic_ai import Agent, AgentRunResult, ToolOutput
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.exceptions import ModelRetry, ToolFailed, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
-from pydantic_ai.tools import RunContext, ToolDefinition
+from pydantic_ai.tools import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai_harness.code_mode import CodeMode
 
@@ -255,6 +256,7 @@ class _Streamed:
                     if Agent.is_model_request_node(node):
                         async with node.stream(agent_run.ctx) as stream:
                             await consume(agent_run.ctx, stream)
+            assert agent_run.result is not None
             return agent_run.result.output
         return (await agent.run("go", event_stream_handler=consume)).output
 
@@ -333,7 +335,7 @@ class TestRunCodeThatNeverRuns:
 
         assert streamed.fetched == ["a"]
         # Its run kept the failure it raised at the end, so this shows the run had a state of its own.
-        assert streamed.capability._failures == {}
+        assert streamed.capability._failure is None
 
     @pytest.mark.asyncio
     async def test_the_next_snippet_calls_no_tools(self, options):
@@ -419,7 +421,7 @@ class TestRunCodeThatNeverRuns:
 @pytest.mark.asyncio
 async def test_a_cancelled_run_stays_cancelled():
     capability = AttemptFailureCapability()
-    capability._failures["rc"] = SQLToolsetConnectionError("down")
+    capability._failure = SQLToolsetConnectionError("down")
 
     with pytest.raises(asyncio.CancelledError):
         await capability.on_run_error(MagicMock(spec=RunContext), error=asyncio.CancelledError())
@@ -542,62 +544,35 @@ class TestOnlyRunCodeIsGuarded:
 
         assert tool_returns(result) == "recoveredup-dataran"
 
-    @pytest.mark.parametrize(
-        "run_code",
-        [
-            pytest.param(ToolDefinition(name="run_code", tool_kind="code_mode.run_code"), id="by-kind"),
-            pytest.param(
-                ToolDefinition(name="py_run_code", metadata={"code_arg_name": "code"}),
-                id="without-a-kind-as-in-harness-0.35",
-            ),
-        ],
-    )
     @pytest.mark.asyncio
-    async def test_concurrent_run_code_calls_of_one_run_do_not_share_a_failure(self, run_code):
-        """``CodeMode`` marks ``run_code`` sequential, so only calling the hook reaches this."""
-        capability = AttemptFailureCapability()
-        parts = [ToolCallPart(run_code.name, {}, tool_call_id=id_) for id_ in ("bad", "good")]
-        ctx = MagicMock(spec=RunContext, run_id="run", messages=[ModelResponse(parts=parts)])
-        failed, finished = asyncio.Event(), asyncio.Event()
+    async def test_run_code_without_a_kind_is_recognized(self):
+        """pydantic-ai-harness 0.35 gives ``run_code`` no kind; a capability may prefix it as well."""
 
-        async def nested(parent: str, outcome: Exception | str):
-            async def fetch(args):
-                if isinstance(outcome, Exception):
-                    raise outcome
-                return outcome
+        async def drop_kind(ctx, tool_defs):
+            return [replace(tool_def, tool_kind=None) for tool_def in tool_defs]
 
-            return await capability.wrap_tool_execute(
-                ctx,
-                call=ToolCallPart("fetch", {}, tool_call_id=f"{parent}__1"),
-                tool_def=ToolDefinition(name="fetch"),
-                args={},
-                handler=fetch,
-            )
+        class PrefixWithoutKind(AbstractCapability[Any]):
+            def get_ordering(self):
+                return CapabilityOrdering(position="outermost", wraps=[CodeMode])
 
-        async def bad_snippet(args):
-            with pytest.raises(SQLToolsetConnectionError):
-                await nested("bad", SQLToolsetConnectionError("down"))
-            failed.set()
-            await finished.wait()
+            def get_wrapper_toolset(self, toolset):
+                return toolset.prepared(drop_kind).prefixed("py")
 
-        async def good_snippet(args):
-            await failed.wait()
-            return await nested("good", "up-data")
-
-        async def execute(part, handler):
-            try:
-                return await capability.wrap_tool_execute(
-                    ctx, call=part, tool_def=run_code, args={}, handler=handler
-                )
-            finally:
-                finished.set()
-
-        results = await asyncio.gather(
-            execute(parts[0], bad_snippet), execute(parts[1], good_snippet), return_exceptions=True
+        agent = Agent(
+            FunctionModel(call_in_turn(("py_run_code", {"code": "await fetch(name='down')"}))),
+            toolsets=[flaky_toolset({"down": SQLToolsetConnectionError("down")})],
+            capabilities=[
+                PrefixWithoutKind(),
+                _Recover("py_run_code"),
+                CodeMode(),
+                AttemptFailureCapability(),
+            ],
         )
 
-        assert isinstance(results[0], SQLToolsetConnectionError)
-        assert results[1] == "up-data"
+        result = await agent.run("go")
+
+        # Only an error raised from run_code itself, not from the end of the run, can be recovered here.
+        assert tool_returns(result) == "recovered"
 
 
 class TestHookToolset:
