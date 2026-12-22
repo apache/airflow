@@ -2517,6 +2517,28 @@ def clean_dags_dagruns_and_dagbundles():
 
 
 @pytest.fixture
+def clear_asset_partition_rows():
+    """Fixture that cleans the asset partition tables before and after the test."""
+    from tests_common.test_utils.db import clear_db_apdr, clear_db_pakl
+
+    clear_db_apdr()
+    clear_db_pakl()
+    yield
+    clear_db_apdr()
+    clear_db_pakl()
+
+
+@pytest.fixture
+def clear_audit_log_rows():
+    """Delete all ``Log`` rows before and after the test, for tests that assert on audit entries."""
+    from tests_common.test_utils.db import clear_db_logs
+
+    clear_db_logs()
+    yield
+    clear_db_logs()
+
+
+@pytest.fixture
 def clean_executor_loader():
     """Clean the executor_loader state, as it stores global variables in the module, causing side effects for some tests."""
     from airflow.executors.executor_loader import ExecutorLoader
