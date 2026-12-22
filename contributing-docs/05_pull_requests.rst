@@ -250,12 +250,13 @@ and approves them automatically when all of these hold:
 * The PR targets ``main``. PRs to release branches, such as ``v3-4-test``, always wait for a
   maintainer.
 * The PR does not change files that decide which CI jobs run and on which runners: anything under
-  ``.github/workflows/``, ``.github/actions/``, ``dev/breeze/src/`` or ``scripts/ci/prek/``, or
-  ``.github/fork-ci-gate.toml``, ``dev/breeze/pyproject.toml``,
-  ``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``. Changes to the other files CI uses
-  (the rest of ``dev/breeze/`` and ``scripts/ci/``, ``scripts/docker/``, ``scripts/in_container/``,
-  ``Dockerfile*``, ``.pre-commit-config.yaml``, the rest of ``.github/``) are not held, but a one-time comment on the PR
-  points them out to the reviewer.
+  ``.github/``, ``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
+  ``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``. Under ``.github/`` this leaves out
+  the issue and pull request templates, ``CODEOWNERS``, ``SECURITY.md``, agent skills and
+  instructions, and the configuration of GitHub apps, Dependabot and ``zizmor``.
+  Changes to those and to the other files CI uses (the rest of ``dev/breeze/`` and ``scripts/ci/``,
+  ``scripts/docker/``, ``scripts/in_container/``, ``Dockerfile*``, ``.pre-commit-config.yaml``) are
+  not held, but a one-time comment on the PR points them out to the reviewer.
 * The change does not need the full set of tests, does not change dependencies (``pyproject.toml``,
   lock files, ``package.json``, ``go.mod``, Gradle build files) and does not add a new provider.
 * The CI jobs your change selects are estimated to take at most 310 job-minutes, about a quarter of
