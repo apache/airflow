@@ -820,19 +820,19 @@ class TestFromRunCode:
 
     @staticmethod
     def _run(code: str) -> str:
-        """Run ``code`` in one ``run_code`` call; return the content the model then gets for it."""
+        """Run ``code`` in one ``run_code`` call; return the messages of the run as text."""
 
         def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             if len(messages) == 1:
                 return ModelResponse(parts=[ToolCallPart("run_code", {"code": code})])
-            return ModelResponse(parts=[TextPart(str(messages[-1].parts[-1].content))])
+            return ModelResponse(parts=[TextPart("done")])
 
         agent = Agent(
             FunctionModel(model),
             toolsets=[_build_toolset()],
             capabilities=[CodeMode(), AttemptFailureCapability(), MaskingCapability()],
         )
-        return asyncio.run(agent.run("go")).output
+        return str(asyncio.run(agent.run("go")).all_messages())
 
     @pytest.mark.parametrize(
         "code",
