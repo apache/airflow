@@ -1710,6 +1710,9 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         The row is updated, which locks it on PostgreSQL and MySQL and takes the database's write lock on
         SQLite, which has no row locks. Either keeps a delete from landing before the caller has saved its
         changes. Claim it just before writing: the lock stops other writers for as long as it is held.
+
+        On SQLite a reload does not lock the row, so a delete can still land between it and the claim. The
+        claim reports that, but whatever the caller queued meanwhile, such as callback requests, stays queued.
         """
         table = TaskInstance.__table__
         claimed = session.execute(
