@@ -22,7 +22,7 @@ import json
 import re
 import sys
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import create_autospec, patch
 
 import pytest
 import requests
@@ -35,6 +35,8 @@ from pydantic_ai.usage import RunUsage
 from pydantic_ai_harness.code_mode import CodeMode
 from pydantic_core import ValidationError
 from requests import Response
+from urllib3.exceptions import ProtocolError
+from urllib3.response import HTTPResponse
 
 from airflow.providers.common.ai import toolsets
 from airflow.providers.common.ai.toolsets.http import HttpToolset
@@ -819,8 +821,8 @@ class TestFromRunCode:
     """Called from ``CodeMode``'s ``run_code``, a failure lands where it does for a direct call."""
 
     @staticmethod
-    def _run(code: str) -> str:
-        """Run ``code`` in one ``run_code`` call; return the messages of the run as text."""
+    def _run(code: str) -> None:
+        """Run ``code`` in one ``run_code`` call, after which the model answers."""
 
         def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             if len(messages) == 1:
@@ -832,7 +834,7 @@ class TestFromRunCode:
             toolsets=[_build_toolset()],
             capabilities=[CodeMode(), AttemptFailureCapability(), MaskingCapability()],
         )
-        return str(asyncio.run(agent.run("go")).all_messages())
+        asyncio.run(agent.run("go"))
 
     @pytest.mark.parametrize(
         "code",
@@ -859,12 +861,22 @@ class TestFromRunCode:
         with pytest.raises(type(connection_error or send_error)):
             self._run(code)
 
-    @pytest.mark.parametrize("status", [401, 503])
-    @patch(HTTP_HOOK, autospec=True)
-    def test_an_error_status_goes_back_to_the_model(self, hook_cls, status):
-        hook_cls.return_value.run.return_value = _build_response(b"nope", status=status)
+    @patch("requests.Session.send", autospec=True)
+    @patch(f"{HTTP_HOOK}.get_connection", spec=HttpHook.get_connection)
+    def test_a_connection_lost_while_reading_the_body_fails_the_attempt(self, get_connection, send):
+        """With ``stream``, the body is read only after the hook has returned the response."""
+        get_connection.return_value = Connection(
+            conn_id="status_api", conn_type="http", host="example.com", extra=json.dumps({"stream": True})
+        )
+        response = Response()
+        response.status_code = 200
+        response.headers["Content-Type"] = "text/plain"
+        response.raw = create_autospec(HTTPResponse, instance=True)
+        response.raw.stream.side_effect = ProtocolError("connection broken")
+        send.return_value = response
 
-        assert f"HTTP status {status}" in self._run("await get_status()")
+        with pytest.raises(requests.exceptions.ChunkedEncodingError):
+            self._run("await get_status()")
 
 
 class TestConstruction:

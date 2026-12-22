@@ -250,7 +250,13 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
     ) -> Any:
         if self._find_base_tool_name(name) != self._name:
             raise ValueError(f"Unknown tool: {name!r}")
-        return await self.run_blocking(self._get, tool_args or None)
+        try:
+            return await self.run_blocking(self._get, tool_args or None)
+        except ModelRetry:
+            raise
+        except Exception as e:
+            # Called directly, the error fails the attempt; this keeps it doing so from CodeMode's run_code.
+            raise mark_attempt_failing(e)
 
     def _get(self, params: dict[str, Any] | None) -> Any:
         # Built on use, not in __init__, so AgentOperator's rendering of _http_conn_id applies.
@@ -270,19 +276,12 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         extra_options: dict[str, Any] = {"check_response": False, "allow_redirects": False}
         if self._timeout is not None:
             extra_options["timeout"] = self._timeout
-        try:
-            response = hook.run(
-                self._endpoint,
-                data=params,
-                headers=self._headers,
-                extra_options=extra_options,
-            )
-        except Exception as e:
-            # Called directly, the error fails the attempt; this keeps it doing so from CodeMode's run_code.
-            marked = mark_attempt_failing(e)
-            if marked is e:
-                raise
-            raise marked
+        response = hook.run(
+            self._endpoint,
+            data=params,
+            headers=self._headers,
+            extra_options=extra_options,
+        )
         if not 200 <= response.status_code < 300:
             raise ModelRetry(
                 f"The request failed with HTTP status {response.status_code}.\n"
