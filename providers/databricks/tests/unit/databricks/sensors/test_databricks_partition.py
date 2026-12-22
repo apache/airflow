@@ -126,6 +126,32 @@ class TestDatabricksPartitionSensor:
                 prefix="", suffix="", joiner_val="", table_name=""
             )
 
+    @pytest.mark.parametrize(
+        ("values", "expected_list"),
+        [
+            pytest.param(["2023-01-01"], "('2023-01-01')", id="single-value"),
+            pytest.param(["2023-01-01", "2023-01-02"], "('2023-01-01', '2023-01-02')", id="two-values"),
+            pytest.param([1], "(1)", id="single-number"),
+            pytest.param(["O'Brien"], "('O\\'Brien')", id="quote-is-escaped"),
+        ],
+    )
+    @patch(
+        "airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor._sql_sensor",
+        autospec=True,
+    )
+    def test_generate_partition_query_with_list(self, _sql_sensor, values, expected_list):
+        _sql_sensor.return_value = [[[], [], [], [], [], [], [], ["col1"]]]
+
+        query = self.partition_sensor._generate_partition_query(
+            prefix="SELECT 1 FROM t WHERE",
+            suffix="LIMIT 1",
+            joiner_val=" AND ",
+            table_name="t",
+            opts={"col1": values},
+        )
+
+        assert query == f"SELECT 1 FROM t WHERE col1 in {expected_list} LIMIT 1"
+
     @patch(
         "airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor"
         "._check_table_partitions"
