@@ -239,7 +239,11 @@ Draft state and labels:
   that time, is closed with an explanation. You can reopen it after setting up fork CI; reopening
   restarts the 30 days.
 * A maintainer can move a single pull request to project CI with the ``use project ci`` label.
-  Project CI then runs on your next push, or when a maintainer closes and reopens the pull request.
+  On its next run, the monitor checks that the label actor has write permission or higher.
+  It then reruns an eligible gated workflow or approves an eligible workflow awaiting approval.
+  If the actor lacks the required permission, the monitor removes the label and explains that
+  a project committer must apply it. If no eligible workflow is available, a new push or closing
+  and reopening the pull request can start project CI.
 
 Like project CI, fork CI tests your branch merged with the target branch, as the target branch was
 when the run started; a push that conflicts with it fails at once and asks you to rebase. The
@@ -289,8 +293,9 @@ adds ``use project ci`` after review", whatever fork CI does. There is nothing f
 failure only says that the pull request waits for a maintainer. If the pull request is your draft,
 it gets ``needs project ci`` only after you mark it ready for review. If your fork runs CI, its job
 checks still show, for information only. A maintainer reviews the CI change and adds
-``use project ci``, which turns ``CI passed`` to waiting for project CI. Project CI then starts on
-the next push, or when a maintainer closes and reopens the pull request.
+``use project ci``, which turns ``CI passed`` to waiting for project CI. The monitor checks whether the label was added by a user with write access or higher.
+When authorized, it can rerun an eligible gated workflow or approve a waiting workflow.
+Project CI can also start on the next push or when a maintainer closes and reopens the pull request.
 Why: `Trusting a green fork run
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#trusting-a-green-fork-run>`__.
 

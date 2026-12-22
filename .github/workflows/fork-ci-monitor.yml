@@ -247,7 +247,8 @@ jobs:
         run: |
           cp "${RUNNER_TEMP}/fork-ci-monitor/reported.json" reported.json 2>/dev/null || true
           breeze ci fork-ci-reconcile --output-file slack-message.json --reported-file reported.json \
-            --draft-changes-file draft-changes.json
+            --draft-changes-file draft-changes.json \
+            --retained-runs-file "${RUNNER_TEMP}/fork-ci-monitor/retained-runs.json"
           echo "draft-changes=$(jq -c . draft-changes.json)" >> "${GITHUB_OUTPUT}"
       # A dry run reports what it would have done, which must not read as done on Slack.
       - name: "Post to Slack"
