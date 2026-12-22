@@ -82,7 +82,6 @@ from airflow.executors import workloads
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.executors.workloads.callback import (
     DEADLINE_CONTEXT_KEY,
-    HEARTBEAT_SUPPORTED_KEY,
     CallbackFetchMethod,
     CallbackLaunchUnconfirmed,
 )
@@ -2392,8 +2391,6 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 callback.queued_by_job_id = self.job.id
                 if callback.fetch_method == CallbackFetchMethod.IMPORT_PATH:
                     callback.heartbeat_supported = True
-                    # An API server that predates the column reads the capability from the data.
-                    callback.data = {**callback.data, HEARTBEAT_SUPPORTED_KEY: True}
                 session.add(callback)
 
     def _reap_executor_callbacks(self) -> None:
@@ -3252,7 +3249,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             non_fatal=True,
         )
         timers.call_regular_interval(
-            conf.getfloat("scheduler", "task_queued_timeout_check_interval"),
+            conf.getfloat("scheduler", "task_instance_heartbeat_timeout_detection_interval", fallback=10.0),
             self._reap_executor_callbacks,
             non_fatal=True,
         )

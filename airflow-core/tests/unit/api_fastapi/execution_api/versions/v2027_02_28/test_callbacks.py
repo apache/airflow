@@ -56,7 +56,6 @@ def _empty_callback():
 
 @pytest.fixture
 def queued_callback(session):
-    from airflow.executors.workloads.callback import HEARTBEAT_SUPPORTED_KEY
     from airflow.models.callback import CallbackFetchMethod, CallbackState, ExecutorCallback
     from airflow.sdk.definitions.callback import SyncCallback
 
@@ -67,7 +66,7 @@ def queued_callback(session):
         callback_def=SyncCallback(_empty_callback, kwargs={}), fetch_method=CallbackFetchMethod.IMPORT_PATH
     )
     callback.state = CallbackState.QUEUED
-    callback.data[HEARTBEAT_SUPPORTED_KEY] = True
+    callback.heartbeat_supported = True
     session.add(callback)
     session.commit()
     yield callback

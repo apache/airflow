@@ -81,11 +81,7 @@ from airflow.executors.executor_loader import ExecutorLoader
 from airflow.executors.executor_utils import ExecutorName
 from airflow.executors.local_executor import LocalExecutor
 from airflow.executors.workloads import ExecuteTask, WorkloadType
-from airflow.executors.workloads.callback import (
-    DEADLINE_CONTEXT_KEY,
-    HEARTBEAT_SUPPORTED_KEY,
-    CallbackLaunchUnconfirmed,
-)
+from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY, CallbackLaunchUnconfirmed
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.job import EXECUTOR_JOB_TYPE, Job, JobState, run_job
 from airflow.jobs.scheduler_job_runner import (
@@ -1378,7 +1374,7 @@ class TestSchedulerJob:
         assert pending_callback.queued_at == DEFAULT_DATE
         assert pending_callback.queued_by_job_id == 42
         assert pending_callback.heartbeat_supported is True
-        assert pending_callback.data[HEARTBEAT_SUPPORTED_KEY] is True
+        assert "heartbeat_supported" not in pending_callback.data
         assert linked_callback.state == CallbackState.QUEUED
         # The snapshot names a run id the stored id does not belong to, e.g. after SQLite reused the id.
         assert reused_id.state == CallbackState.FAILED
@@ -1394,7 +1390,6 @@ class TestSchedulerJob:
             f"The original Dag run could not be found (Dag {dag_run.dag_id}, run {deleted_run.run_id})"
         )
         assert orphan.heartbeat_supported is None
-        assert HEARTBEAT_SUPPORTED_KEY not in orphan.data
 
         # Other callbacks should remain in their original states
         assert session.get(ExecutorCallback, scheduled_callback.id).state == CallbackState.SCHEDULED
@@ -6333,10 +6328,22 @@ class TestSchedulerJob:
             mock.ANY, 60.0, self.job_runner._asset_partition_wait_monitor.check, non_fatal=True
         )
 
-    @pytest.mark.parametrize("sweep", ["_handle_callbacks_stuck_in_queued", "_reap_executor_callbacks"])
-    @conf_vars({("scheduler", "task_queued_timeout_check_interval"): "123"})
+    @pytest.mark.parametrize(
+        ("sweep", "interval"),
+        [
+            pytest.param("_handle_callbacks_stuck_in_queued", 123.0, id="stuck-in-queued"),
+            # Lost callback workers are detected as often as lost task workers.
+            pytest.param("_reap_executor_callbacks", 7.0, id="lost-workers"),
+        ],
+    )
+    @conf_vars(
+        {
+            ("scheduler", "task_queued_timeout_check_interval"): "123",
+            ("scheduler", "task_instance_heartbeat_timeout_detection_interval"): "7",
+        }
+    )
     @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
-    def test_callback_sweeps_run_on_the_queued_timeout_check_interval(self, call_regular_interval, sweep):
+    def test_callback_sweeps_run_on_their_check_interval(self, call_regular_interval, sweep, interval):
         scheduler_job = Job()
         scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
         self.job_runner = SchedulerJobRunner(
@@ -6346,7 +6353,7 @@ class TestSchedulerJob:
         self.job_runner._run_scheduler_loop()
 
         call_regular_interval.assert_any_call(
-            mock.ANY, 123.0, getattr(self.job_runner, sweep), non_fatal=True
+            mock.ANY, interval, getattr(self.job_runner, sweep), non_fatal=True
         )
 
     @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)

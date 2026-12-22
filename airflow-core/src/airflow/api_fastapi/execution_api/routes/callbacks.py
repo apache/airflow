@@ -38,7 +38,6 @@ from airflow.api_fastapi.execution_api.security import (
     require_auth,
 )
 from airflow.configuration import conf
-from airflow.executors.workloads.callback import HEARTBEAT_SUPPORTED_KEY
 from airflow.models.callback import Callback
 from airflow.utils.state import CallbackState
 
@@ -68,9 +67,7 @@ def _get_callback(callback_id: UUID, *, session: SessionDep, for_update: bool = 
 
 def _is_heartbeat_supported(callback: Callback) -> bool:
     """Return whether the scheduler that queued the callback reaps it when its worker goes silent."""
-    if callback.heartbeat_supported is not None:
-        return callback.heartbeat_supported
-    return bool(callback.data.get(HEARTBEAT_SUPPORTED_KEY))
+    return bool(callback.heartbeat_supported)
 
 
 @router.patch(
