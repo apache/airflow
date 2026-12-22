@@ -67,4 +67,5 @@ def get_provider_info():
                 "to_openlineage_converter": "airflow.providers.huggingface.assets.huggingface.convert_asset_to_openlineage",
             }
         ],
+        "filesystems": ["airflow.providers.huggingface.fs.hf"],
     }
