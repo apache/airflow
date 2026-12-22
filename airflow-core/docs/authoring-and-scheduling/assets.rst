@@ -989,7 +989,8 @@ same downstream Dag run; the fired run's ``partition_key`` is the value passed
 to ``FixedKeyMapper``. To fire when only some segments have arrived, use
 :class:`~airflow.sdk.MinimumCount` as described in `Wait policies`_. A segment that arrives after
 that early Dag run is created goes to a new pending run with the same ``partition_key``. The new
-run has to reach the threshold on its own, so it can combine segments from two rounds.
+run stays pending until it reaches the threshold, so segments from the next round can join it and
+mix the two rounds.
 
 .. code-block:: python
 
