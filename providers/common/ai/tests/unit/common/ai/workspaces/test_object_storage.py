@@ -117,6 +117,7 @@ class _CachingListingStore(_FlatObjectStore):
         super().__init__(*args, **kwargs)
         self.listings: dict[str, list[dict]] = {}
         self.undeletable: set[str] = set()
+        self.upload_times_out = False
 
     def ls(self, path, detail=True, **kwargs):
         path = self._strip_protocol(path)
@@ -127,10 +128,11 @@ class _CachingListingStore(_FlatObjectStore):
 
     def info(self, path, **kwargs):
         path = self._strip_protocol(path)
-        parent = self._parent(path)
-        if parent not in self.listings:
+        try:
+            listing = self.ls(self._parent(path))
+        except FileNotFoundError:
             return super().info(path)
-        for info in self.listings[parent]:
+        for info in listing:
             if info["name"] == path:
                 return info
         raise FileNotFoundError(path)
@@ -144,6 +146,8 @@ class _CachingListingStore(_FlatObjectStore):
     def pipe_file(self, path, value, **kwargs):
         super().pipe_file(path, value)
         self.invalidate_cache(self._parent(self._strip_protocol(path)))
+        if self.upload_times_out:
+            raise TimeoutError(path)
 
     def _rm(self, path):
         if path in self.undeletable:
@@ -277,6 +281,14 @@ class TestConstruction:
             pytest.param("s3://aws_default@bucket/prefix", "credentials", id="connection-id"),
             pytest.param("s3://bucket/prefix?versionId=1", "query or a fragment", id="query"),
             pytest.param("s3://bucket/prefix#part", "query or a fragment", id="fragment"),
+            pytest.param("file:", "absolute directory", id="file-without-a-path"),
+            pytest.param("file://", "absolute directory", id="file-with-an-empty-path"),
+            pytest.param("file:///", "absolute directory", id="file-root"),
+            pytest.param("file:////", "absolute directory", id="file-root-with-extra-slash"),
+            pytest.param("local:///", "absolute directory", id="local-root"),
+            pytest.param("file:relative", "absolute directory", id="file-relative"),
+            pytest.param("file://relative/dir", "absolute directory", id="file-relative-after-slashes"),
+            pytest.param("local://relative", "absolute directory", id="local-relative"),
         ],
     )
     def test_refuses_an_unusable_path(self, path, message):
@@ -538,6 +550,18 @@ class TestCachedListings:
         assert await backend.exists("/workspace/sub")
         assert [entry.name for entry in await backend.list_dir("/workspace/sub")] == children
 
+    @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
+    async def test_listing_is_fresh_after_an_upload_that_failed(self, caching_fs, operation):
+        backend = _build_flat_backend(caching_fs)
+        await backend.write_bytes("/workspace/first.md", b"x")
+        await backend.list_dir("/workspace")
+        caching_fs.upload_times_out = True
+
+        with pytest.raises(TimeoutError):
+            await _run_operation(backend, operation, "/workspace/sub/x")
+
+        assert await backend.exists("/workspace/sub")
+
     async def test_removed_directory_is_gone_after_the_root_was_listed(self, caching_fs):
         backend = _build_flat_backend(caching_fs)
         await backend.write_bytes("/workspace/sub/x.md", b"x")
@@ -561,6 +585,8 @@ class TestCachedListings:
 
     async def test_emptied_parent_is_kept_after_the_root_was_listed(self, caching_fs):
         backend = _build_flat_backend(caching_fs)
+        # A sibling, so that the root still has a listing to cache once ``d`` is emptied.
+        await backend.write_bytes("/workspace/first.md", b"x")
         await backend.write_bytes("/workspace/d/f", b"x")
         await backend.list_dir("/workspace")
 

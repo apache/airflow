@@ -53,26 +53,28 @@ class ObjectStorageWorkspaceBackend:
 
     Tested: local disk (``file://``) and an in-memory store with no directories of its own, which
     stands in for S3. By design it also fits other bucket stores whose fsspec backend infers
-    directories from key prefixes, for example ``s3://`` and ``gs://``; those are untested, and so
-    is Azure (``abfs://container/path`` with ``conn_id``, the account coming from the connection).
-    ADLS with a hierarchical namespace has real directories and is not expected to work. sftp, ftp
-    and hdfs are not supported: the backend does not create their parent directories, and
-    ``remove`` can leave empty directories behind.
+    directories from key prefixes, for example ``s3://`` and ``gs://``; those are untested. Azure
+    (``abfs://container/path`` with ``conn_id``, the account coming from the connection) is tested
+    only against the Azurite emulator. ADLS with a hierarchical namespace has real directories and
+    is not expected to work. sftp, ftp and hdfs are not supported: the backend does not create
+    their parent directories, and ``remove`` can leave empty directories behind.
 
     The workspace is a virtual directory, ``/workspace``, that maps to ``path``. Paths outside it
-    are refused with ``ValueError``. Object stores have no empty directories, so ``make_dir`` on
-    one stores a hidden ``.airflow-workspace-dir`` file in the new directory, and ``remove`` does
-    the same in a directory it would otherwise make disappear, so that directories behave as on
-    local disk. The backend lists that file in no directory and refuses any path with a part of
-    that name. A path part containing ``*``,
-    ``?`` or ``[`` is refused too.
+    are refused with ``ValueError``. Under a ``file://`` root, a symlink that leads outside the
+    root is refused too, and is not listed. So is a path part containing ``*``, ``?`` or ``[``.
+
+    Object stores have no empty directories, so ``make_dir`` on one stores a hidden
+    ``.airflow-workspace-dir`` file in the new directory, and ``remove`` does the same in a
+    directory it would otherwise make disappear, so that directories behave as on local disk.
+    The backend lists that file in no directory and refuses any path with a part of that name.
 
     Nothing is looked up when the object is built, so it can be created in a Dag file. The
     connection is used on the first operation, in the task. ``path`` and ``conn_id`` are not
     templated.
 
     :param path: Root of the workspace, a URL with a scheme such as ``s3://bucket/prefix/``.
-        Credentials do not belong in it; use ``conn_id``.
+        Credentials do not belong in it; use ``conn_id``. A ``file://`` path must name an
+        absolute directory.
     :param conn_id: Airflow connection for the storage, or ``None`` for the default credentials of
         its protocol.
     """
@@ -87,6 +89,14 @@ class ObjectStorageWorkspaceBackend:
             raise ValueError("path must not carry credentials or a connection id; pass conn_id= instead.")
         if parts.query or parts.fragment:
             raise ValueError("path must not have a query or a fragment.")
+        if parts.scheme in ("file", "local") and (
+            parts.netloc or not parts.path.startswith("/") or not parts.path.strip("/")
+        ):
+            raise ValueError(
+                f"a {parts.scheme}:// path must name an absolute directory, such as "
+                f"'file:///var/agent-memory', got {path!r}, which would resolve against the worker's "
+                "current working directory."
+            )
         self._path = path.rstrip("/")
         self._conn_id = conn_id or None
         userinfo = f"{self._conn_id}@" if self._conn_id else ""
@@ -236,12 +246,15 @@ class ObjectStorageWorkspaceBackend:
         if self._get_kind(fs, fs_path, base) == "directory":
             raise IsADirectoryError(path)
         self._check_ancestors(fs, fs_path, base)
-        if isinstance(fs, LocalFileSystem):
-            # Not on an object store: s3fs and gcsfs would create a missing bucket here.
-            fs.makedirs(posixpath.dirname(fs_path), exist_ok=True)
-        self._pipe_file(fs, fs_path, data, base, path)
-        # Everything, not one path: adlfs drops only the listing it is given, not those above it.
-        fs.invalidate_cache()
+        try:
+            if isinstance(fs, LocalFileSystem):
+                # Not on an object store: s3fs and gcsfs would create a missing bucket here.
+                fs.makedirs(posixpath.dirname(fs_path), exist_ok=True)
+            self._pipe_file(fs, fs_path, data, base, path)
+        finally:
+            # Everything, not one path: adlfs drops only the listing it is given, not those above it.
+            # Also after a failure, since the upload may have reached the store.
+            fs.invalidate_cache()
 
     def _stat_sync(self, path: str) -> FileEntry:
         fs, base = self._open()
@@ -285,12 +298,14 @@ class ObjectStorageWorkspaceBackend:
         if self._get_kind(fs, fs_path, base) == "file":
             raise FileExistsError(path)
         self._check_ancestors(fs, fs_path, base)
-        if isinstance(fs, LocalFileSystem):
-            fs.makedirs(fs_path, exist_ok=True)
-        if not fs.isdir(fs_path):
-            # Object stores have no empty directories: leave a hidden object so this one exists.
-            self._pipe_file(fs, f"{fs_path}/{_DIR_MARKER}", b"", base, path)
-        fs.invalidate_cache()
+        try:
+            if isinstance(fs, LocalFileSystem):
+                fs.makedirs(fs_path, exist_ok=True)
+            if not fs.isdir(fs_path):
+                # Object stores have no empty directories: leave a hidden object so this one exists.
+                self._pipe_file(fs, f"{fs_path}/{_DIR_MARKER}", b"", base, path)
+        finally:
+            fs.invalidate_cache()
 
     def _remove_sync(self, path: str) -> None:
         fs, base = self._open()
