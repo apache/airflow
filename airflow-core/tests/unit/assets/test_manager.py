@@ -1129,6 +1129,61 @@ class TestAssetManager:
 
     @pytest.mark.need_serialized_dag
     @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.parametrize("source", ["watcher", "api", "run"])
+    def test_missing_partition_key_audit_names_event_source(self, session, dag_maker, source):
+        """The audit row names the watcher for a watcher's event, the event for a REST API one, else the run."""
+        asset = Asset(name="missing-key-asset")
+        with dag_maker(
+            dag_id="missing-key-consumer",
+            schedule=PartitionedAssetTimetable(assets=asset),
+            session=session,
+        ):
+            EmptyOperator(task_id="t1")
+        session.commit()
+        clear_db_logs()
+
+        asset_model = session.scalar(select(AssetModel).where(AssetModel.name == asset.name))
+        watcher = None
+        if source == "watcher":
+            trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={"token": "hidden"})
+            session.add(trigger)
+            session.flush()
+            asset_model.add_trigger(trigger, "my-watcher")
+            session.flush()
+            [watcher] = trigger.asset_watchers
+
+        event = AssetManager.register_asset_change(
+            asset=asset_model.to_serialized(),
+            source_asset_watcher=watcher,
+            source_is_api=source == "api",
+            session=session,
+        )
+        session.flush()
+
+        extra = session.scalars(select(Log.extra).where(Log.event == "missing partition key")).one()
+        if source == "watcher":
+            assert extra == (
+                "Listening Dags are partition-aware but the asset watcher event has no partition key "
+                f"(listening_dags=['missing-key-consumer'], asset_id={asset_model.id}, "
+                "watcher_name=my-watcher, "
+                "trigger_classpath=airflow.triggers.testing.SuccessTrigger)"
+            )
+        elif source == "api":
+            assert event is not None
+            assert extra == (
+                "Listening Dags are partition-aware but the REST API asset event has no partition key "
+                f"(listening_dags=['missing-key-consumer'], asset_id={asset_model.id}, "
+                f"asset_event_id={event.id})"
+            )
+        else:
+            assert extra == (
+                "Listening Dags are partition-aware but the run has no partition key "
+                f"(listening_dags=['missing-key-consumer'], asset_id={asset_model.id}, "
+                "run_id=None, dag_id=None, task_id=None)"
+            )
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle")
     def test_queue_partitioned_dags_stamps_rollup_fingerprint(self, session, dag_maker):
         """APDR created by _queue_partitioned_dags is stamped with the correct rollup fingerprint."""
         from airflow.sdk import Asset, HourWindow, RollupMapper, StartOfHourMapper
