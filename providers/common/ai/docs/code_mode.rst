@@ -107,11 +107,12 @@ do from ``run_code``, even when the snippet catches them: ``SQLToolsetConnection
 raises, since there infrastructure that is down is not something the model can fix. Airflow
 retries the attempt, and with durable execution the retry runs the failed call again.
 To make your own tool's exception do the same, subclass
-``airflow.providers.common.ai.exceptions.AttemptFailingError``. ``AgentOperator`` and
-``@task.agent`` add the capability that does this when a ``CodeMode`` capability is declared; an
-agent you build yourself with ``Agent(...)`` needs ``AttemptFailureCapability`` in its
-``capabilities``; import it with
-``from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability``.
+``airflow.providers.common.ai.exceptions.AttemptFailingError``. Tools the snippet calls after
+such an error do not run, though calls it already started, such as under ``asyncio.gather``, do
+finish. A call that ``speculate`` starts counts even if the snippet never uses its result. This
+applies to ``AgentOperator``, ``@task.agent`` and any agent built with
+``PydanticAIHook.create_agent``; an agent you build with ``Agent(...)`` needs
+``AttemptFailureCapability`` for it (see :doc:`frameworks/pydantic_ai`).
 
 Importing ``CodeMode`` in the Dag file loads pydantic-ai-harness and Monty each time the file is
 parsed. Keep code mode agents in their own Dag file if the rest of the file does not need them.

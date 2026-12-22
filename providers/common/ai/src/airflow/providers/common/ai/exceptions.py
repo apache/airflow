@@ -94,8 +94,9 @@ class AttemptFailingError(Exception):
     Called directly, any exception but a ``ModelRetry`` fails the attempt. Called from the
     ``run_code`` snippet of a ``CodeMode`` agent, the harness hands the error to the model as a
     retry instead, so the task could succeed on an unreachable database or a dead sandbox.
-    ``AgentOperator`` fails the attempt with an exception that subclasses this one even then,
-    including when the snippet catches it.
+    An agent built with ``PydanticAIHook.create_agent``, as ``AgentOperator`` does, fails the
+    attempt with an exception that subclasses this one even then, including when the snippet
+    catches it.
     """
 
 

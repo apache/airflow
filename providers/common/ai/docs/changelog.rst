@@ -127,10 +127,11 @@ Changelog
     exception. The model used to get these errors back and could work around them in
     code mode; they now fail the attempt, as they already did for a direct tool call.
 
-  ``AgentOperator`` and ``@task.agent`` add the ``AttemptFailureCapability`` that does this
-  whenever the agent uses ``CodeMode``. A pydantic-ai ``Agent`` you build yourself and run
-  outside the operator needs ``AttemptFailureCapability()`` in its ``capabilities`` to get the
-  same behavior.
+  Tools the snippet calls after such an error do not run. ``PydanticAIHook.create_agent`` adds
+  the ``AttemptFailureCapability`` that does this to every agent it builds, which includes those
+  of ``AgentOperator`` and ``@task.agent``. A pydantic-ai ``Agent`` you build with
+  ``Agent(...)`` needs ``AttemptFailureCapability()`` in its ``capabilities`` to get the same
+  behavior.
 
 .. warning::
   **Durable execution is on by default for** ``AgentOperator`` **and** ``@task.agent``

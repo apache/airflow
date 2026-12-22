@@ -90,7 +90,6 @@ from airflow.providers.common.ai.observability import (
 from airflow.providers.common.ai.skills import AgentSkills
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, refuse_none_output
-from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability
 from airflow.providers.common.ai.utils.logging import (
     MODEL_NAME_XCOM_KEY,
     format_usage_for_xcom,
@@ -1352,11 +1351,6 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 )
         if self.cache_prompt:
             capabilities.append(PromptCaching())
-        if _contains_code_mode(capabilities) and not _contains_capability(
-            capabilities, AttemptFailureCapability
-        ):
-            # A tool's attempt-failing error would reach the model as a retry from run_code.
-            capabilities.append(AttemptFailureCapability())
         if self.enable_tool_logging and not _contains_capability(capabilities, ToolLoggingCapability):
             # ToolLoggingCapability's innermost ordering keeps logging inside capability wrappers,
             # including CodeModeToolset where code mode expects the wrapped tools.

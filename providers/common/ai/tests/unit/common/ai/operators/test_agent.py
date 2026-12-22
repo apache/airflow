@@ -117,7 +117,6 @@ from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
-from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability
 from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY, SKILLS_XCOM_KEY
 from airflow.providers.common.ai.utils.prompt_cache import PromptCaching
 from airflow.providers.common.ai.utils.toolset_base import MaskingToolset
@@ -2261,43 +2260,25 @@ class TestAgentOperatorCapabilities:
         )
 
     @pytest.mark.parametrize(
-        ("capabilities", "expected_count"),
-        [
-            pytest.param([_FakeCodeMode()], 1, id="code-mode"),
-            pytest.param([Thinking()], 0, id="no-code-mode"),
-            pytest.param([_FakeCodeMode(), AttemptFailureCapability()], 1, id="declared-by-the-user"),
-        ],
-    )
-    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
-    def test_attempt_failure_capability_only_comes_with_code_mode(
-        self, mock_hook_cls, make_mock_run_result, fake_harness, capabilities, expected_count
-    ):
-        mock_hook_cls.get_hook.return_value.create_agent.return_value = _make_mock_agent(
-            "ok", make_mock_run_result
-        )
-        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=capabilities)
-
-        op.execute(context=_make_context())
-
-        declared = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs["capabilities"]
-        assert sum(isinstance(c, AttemptFailureCapability) for c in declared) == expected_count
-
-    @pytest.mark.parametrize(
         ("database_reachable", "expected_error"),
         [
             pytest.param(False, SQLToolsetConnectionError, id="unreachable-database-fails-the-attempt"),
             pytest.param(True, None, id="reachable-database-succeeds"),
         ],
     )
-    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    @pytest.mark.parametrize(
+        "capability",
+        [
+            pytest.param(CodeMode(), id="code-mode"),
+            pytest.param(lambda ctx: CodeMode(), id="built-by-a-capability-function"),
+        ],
+    )
+    @patch.object(PydanticAIHook, "get_hook", autospec=True)
+    @patch.object(PydanticAIHook, "get_conn", autospec=True)
     def test_code_mode_sql_toolset_failure_fails_the_attempt(
-        self, mock_hook_cls, tmp_path, database_reachable, expected_error
+        self, mock_get_conn, mock_get_hook, tmp_path, capability, database_reachable, expected_error
     ):
-        """
-        The operator itself adds ``AttemptFailureCapability`` when the agent uses real ``CodeMode``.
-
-        The snippet catches the tool error, so only that capability can still fail the attempt.
-        """
+        """The snippet catches the tool error, so the model never has to deal with it."""
         snippet = (
             "try:\n    rows = query(sql='SELECT count(*) FROM orders')\n"
             "except Exception as e:\n    rows = 'ignored: ' + str(e)\nrows"
@@ -2308,9 +2289,8 @@ class TestAgentOperatorCapabilities:
                 return ModelResponse(parts=[TextPart(content="done")])
             return ModelResponse(parts=[ToolCallPart(tool_name="run_code", args={"code": snippet})])
 
-        mock_hook_cls.get_hook.return_value.create_agent.side_effect = lambda **kw: Agent(
-            FunctionModel(model_fn), **kw
-        )
+        mock_get_conn.return_value = FunctionModel(model_fn)
+        mock_get_hook.return_value = PydanticAIHook(llm_conn_id="llm")
         path = tmp_path / "warehouse.db" if database_reachable else tmp_path / "missing" / "warehouse.db"
         if database_reachable:
             create_orders_table(path)
@@ -2319,7 +2299,7 @@ class TestAgentOperatorCapabilities:
             prompt="p",
             llm_conn_id="llm",
             toolsets=[SQLToolset("warehouse")],
-            capabilities=[CodeMode()],
+            capabilities=[capability],
             enable_tool_logging=False,
         )
 
