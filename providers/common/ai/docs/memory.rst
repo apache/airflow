@@ -231,14 +231,16 @@ When a push fails, the backend looks at where the branch is on the remote:
   does not exist yet and ``branch`` moved since the clone, the checkout is dropped instead, and
   the next operation clones the repository again, because ``branch`` can have been rewritten. A
   write whose outcome was not confirmed, for example a push that timed out, can already be on
-  the remote; the next write then finds that the branch moved, the checkout is updated, and a
-  write that has a receipt is recognized as done. For a protected branch, push to another one
-  with ``push_branch``.
+  the remote; the next write then finds that the branch moved and the checkout is updated. The
+  same operation is then recognized as done from its receipt. If the model calls the tool again
+  instead, that is a new operation, and the note can be written twice. For a protected branch,
+  push to another one with ``push_branch``.
 
 Retries and durable execution:
 
 - A write that finished before a task retry is still in the repository, and the retry does
-  not apply it again, because the receipt was pushed with the note. A write that was
+  not apply it again, because the receipt was pushed with the note. That is also so when someone
+  edited or reverted the note in Git since: the edit stays. A write that was
   interrupted before its push is applied again. A write cancelled during its push finishes
   or is rolled back, and is replayed or applied again on the retry.
 

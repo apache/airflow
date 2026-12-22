@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import hashlib
+import json
 import logging
 import os
 import posixpath
@@ -144,11 +146,11 @@ class GitWorkspaceBackend:
     to be rolled back. A write whose outcome was not confirmed, such as a push that timed out, can
     already be on the remote.
 
-    ``FileMemoryStore`` also keeps a ``.memory-operations.json`` file of write receipts, wherever its
-    directory is in the repository; the backend commits it on its own, right after the next change to
-    a file, and pushes both commits together, so a retried write is recognized in a new checkout and
-    the commit of a note can be reverted without the receipts. A write that does not change the file
-    makes no commit.
+    ``FileMemoryStore`` also keeps a ``.memory-operations.json`` file of write receipts, wherever
+    its directory is in the repository; the backend commits it on its own, right after the next
+    change to a file, and pushes both commits together, so a retried write is recognized in a new
+    checkout, also when someone edited the note since, and the commit of a note can be reverted
+    without the receipts. A write that does not change the file makes no commit.
 
     The commit message names the path and, inside a task, the Dag, task, run, map index and try as
     trailers such as ``Airflow-Run-Id``.
@@ -417,6 +419,16 @@ class GitWorkspaceBackend:
             raise OSError(f"not a regular file: {path!r}")
         if os.path.isdir(real):
             raise IsADirectoryError(path)
+        self._replace_file(real, data, root)
+        relative = os.path.relpath(real, root)
+        if os.path.basename(real) == _OPERATIONS_FILE:
+            # A receipt is committed and pushed after the next change to a file, by the write of that file.
+            self._receipt_paths.add(relative)
+            return
+        self._commit_and_push_sync(relative, version=hashlib.sha256(data).hexdigest())
+
+    @staticmethod
+    def _replace_file(real: str, data: bytes, root: str) -> None:
         # Written beside the other git files and moved into place, so a full disk cannot leave a
         # truncated note, and ``git add --all`` never sees the temporary file.
         descriptor, temporary = tempfile.mkstemp(prefix="airflow-write-", dir=os.path.join(root, ".git"))
@@ -430,12 +442,6 @@ class GitWorkspaceBackend:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(temporary)
             raise
-        relative = os.path.relpath(real, root)
-        if os.path.basename(real) == _OPERATIONS_FILE:
-            # A receipt is committed and pushed after the next change to a file, by the write of that file.
-            self._receipt_paths.add(relative)
-            return
-        self._commit_and_push_sync(relative, deleted=False)
 
     @staticmethod
     def _refuse_other_spelling(
@@ -517,7 +523,7 @@ class GitWorkspaceBackend:
             log.debug("Removing %r failed", relative, exc_info=exc)
             error = WorkspaceError(f"Could not remove {relative!r}: {type(exc).__name__}")
         else:
-            self._commit_and_push_sync(relative, deleted=True)
+            self._commit_and_push_sync(relative, version=None)
             return
         # Raised here, not in the handler above, so it carries no chained exception.
         raise error
@@ -833,16 +839,19 @@ class GitWorkspaceBackend:
         Return the checkout to the last state known to match the remote, or drop it if that fails.
 
         ``relative`` is the path being written: a file git would not stage is not tracked, so
-        ``reset --hard`` leaves it behind, and it is removed here.
+        ``reset --hard`` leaves it behind, and it is removed here. So is a file of receipts, which can
+        already say that the write is done, and a retry would then not apply it again.
         """
         if self._repo is None:
             # Already dropped, after a failed update from the remote or a push that cannot succeed from it.
             return
-        self._receipt_paths = set()
+        written, self._receipt_paths = self._receipt_paths, set()
+        if relative is not None:
+            written.add(relative)
         try:
             self._run_git("reset", "--quiet", "--hard", str(self._tip))
-            if relative is not None:
-                self._remove_if_untracked(relative)
+            for path in written:
+                self._remove_if_untracked(path)
         except BaseException as exc:
             # Not only a failed git command: git may not start at all, and then a commit that was not
             # pushed would stay, and the next write would publish it.
@@ -891,11 +900,15 @@ class GitWorkspaceBackend:
             + "\n".join(f"{key}: {_flatten_to_single_line(value)}" for key, value in trailers)
         )
 
-    def _commit_and_push_sync(self, relative: str, *, deleted: bool) -> None:
-        """Commit the change to ``relative`` and the write receipts, and push both, or leave nothing behind."""
+    def _commit_and_push_sync(self, relative: str, *, version: str | None) -> None:
+        """
+        Commit the change to ``relative`` and the write receipts, and push both, or leave nothing behind.
+
+        ``version`` is the SHA-256 of the bytes that were written, or ``None`` if the path was removed.
+        """
         error: Exception | None
         try:
-            error = self._stage_commit_push(relative, deleted=deleted)
+            error = self._stage_commit_push(relative, version=version)
         except BaseException as exc:
             # Whatever went wrong, no staged change or commit may stay for the next write to publish.
             self._rollback(relative)
@@ -913,7 +926,7 @@ class GitWorkspaceBackend:
             # Raised here, not in the handler above, so it carries no chained exception.
             raise error
 
-    def _stage_commit_push(self, relative: str, *, deleted: bool) -> Exception | None:
+    def _stage_commit_push(self, relative: str, *, version: str | None) -> Exception | None:
         """Do the work of ``_commit_and_push_sync``; return the error to raise once the checkout is settled."""
         root = self._root
         if root is None:
@@ -923,7 +936,7 @@ class GitWorkspaceBackend:
             for path in self._receipt_paths
             if path != relative and os.path.lexists(os.path.join(root, path))
         )
-        if deleted:
+        if version is None:
             self._run_git("rm", "-r", "--cached", "--quiet", "--ignore-unmatch", "--", relative)
         else:
             self._run_git("add", "--force", "--all", "--", relative)
@@ -940,11 +953,13 @@ class GitWorkspaceBackend:
                 )
             return None
         self._commit_staged(
-            f"{'Delete' if deleted else 'Update'} agent memory: {_flatten_to_single_line(relative)}"
+            f"{'Delete' if version is None else 'Update'} agent memory: {_flatten_to_single_line(relative)}"
         )
         if receipts:
             # A commit of its own: every write changes the same file of receipts, so with the receipt in
             # the commit of the note, reverting any note but the last one would be a conflict.
+            for path in receipts:
+                self._mark_receipt_done(path, relative, version, root)
             self._run_git("add", "--force", "--all", "--", *receipts)
             if self._run_git("diff", "--cached", "--name-only").strip():
                 self._commit_staged("Record agent memory receipts")
@@ -992,6 +1007,38 @@ class GitWorkspaceBackend:
                     self._discard_checkout()
         self._rollback(relative)
         return WorkspaceError(f"Could not push {relative!r}: {failure}")
+
+    def _mark_receipt_done(self, receipts_path: str, relative: str, version: str | None, root: str) -> None:
+        """
+        Set ``done`` in the receipt of the change to ``relative`` that is about to be pushed.
+
+        ``FileMemoryStore`` does that itself when the write returned, which is after the push. A receipt
+        on the remote that is not done is only recognized while the note still has the content of that
+        write, so a retry after someone edited the note would apply the write again.
+        """
+        file = os.path.join(root, receipts_path)
+        kind = "delete" if version is None else "write"
+        directory = os.path.dirname(receipts_path)
+        try:
+            with open(file, "rb") as content:
+                receipts = json.load(content)
+            pending = [
+                receipt
+                for receipt in receipts
+                if receipt["done"] is False
+                and receipt["kind"] == kind
+                and receipt["version"] == version
+                and os.path.normpath(os.path.join(directory, receipt["path"])) == relative
+            ]
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            # A format this code does not know, so it is pushed as the harness wrote it.
+            log.debug("Reading the receipts in %s failed", receipts_path, exc_info=exc)
+            return
+        if pending:
+            for receipt in pending:
+                receipt["done"] = True
+            # Like the harness writes it: it saves the same content again, which must not leave a change.
+            self._replace_file(file, json.dumps(receipts).encode(), root)
 
     def _commit_staged(self, subject: str) -> None:
         self._run_git(

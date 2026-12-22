@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import gc
+import hashlib
 import json
 import os
 import pickle
@@ -1397,6 +1398,22 @@ class TestHarnessContract:
         # sidecar file, update _OPERATIONS_FILE in workspaces/git.py.
         assert _OPERATIONS_FILE == _OPERATIONS_NAME
 
+    @pytest.mark.anyio
+    async def test_the_receipts_have_the_format_that_the_backend_marks_as_done(self, backend, remote):
+        # If the harness changes the format, update _mark_receipt_done in workspaces/git.py.
+        store = FileMemoryStore(".", workspace=backend)
+
+        written = await store.write(
+            "a.md", NOTE, expected_version=None, operation=MemoryOperation("op-1", "f")
+        )
+        root = await backend.working_dir()
+        assert _get_done_by_operation(remote) == {"op-1": True}
+        assert _call_git("status", "--porcelain", cwd=Path(root)) == ""
+        await store.delete("a.md", expected_version=written.version, operation=MemoryOperation("op-2", "f"))
+
+        assert _get_done_by_operation(remote) == {"op-1": True, "op-2": True}
+        assert _call_git("status", "--porcelain", cwd=Path(root)) == ""
+
 
 def _is_hooks_path_configured(root: str) -> bool:
     found = subprocess.run(
@@ -1429,6 +1446,209 @@ def _kill(pid: int) -> None:
 
 def _get_receipt_prefix(directory: str) -> str:
     return "" if directory == "." else f"{directory}/"
+
+
+def _get_done_by_operation(remote: Path) -> dict[str, bool]:
+    return {receipt["id"]: receipt["done"] for receipt in json.loads(_show(remote, _OPERATIONS_FILE))}
+
+
+async def _append(store: FileMemoryStore, path: str, line: str, operation: MemoryOperation):
+    """Add ``line`` to a note as ``Memory`` does, which first looks whether the operation is done."""
+    done = await store.get_operation(operation)
+    if done is not None:
+        return done
+    current = await store.read(path, max_chars=10_000)
+    return await store.write(
+        path,
+        (current.content if current else "") + line,
+        expected_version=current.version if current else None,
+        operation=operation,
+    )
+
+
+def _build_receipt(**changed) -> dict:
+    """The receipt of a write of ``NOTE`` to ``notes/a.md`` by a store in ``memory``."""
+    return {
+        "id": "op-1",
+        "fingerprint": "fp-1",
+        "kind": "write",
+        "path": "notes/a.md",
+        "expected": None,
+        "version": hashlib.sha256(NOTE.encode()).hexdigest(),
+        "existed": False,
+        "done": False,
+        **changed,
+    }
+
+
+class TestAReceiptIsPushedAsDone:
+    """The receipt of a write says ``done`` on the remote, and no other receipt does."""
+
+    RECEIPTS = f"memory/{_OPERATIONS_FILE}"
+
+    @pytest.mark.parametrize(
+        ("changed", "is_marked"),
+        [
+            pytest.param({}, True, id="this-write"),
+            pytest.param({"done": True}, False, id="done-already"),
+            pytest.param({"kind": "delete"}, False, id="other-kind"),
+            pytest.param({"version": "0" * 64}, False, id="other-content"),
+            pytest.param({"path": "notes/b.md"}, False, id="other-path"),
+        ],
+    )
+    def test_only_the_receipt_of_this_write_is_marked(self, backend, remote, changed, is_marked):
+        root = backend._ensure_checkout_sync()
+        receipts = [_build_receipt(**changed)]
+        # Not the format of the harness, so that writing the file again would show.
+        before = json.dumps(receipts, indent=2)
+        backend._write_bytes_sync(f"{root}/{self.RECEIPTS}", before.encode())
+
+        backend._write_bytes_sync(f"{root}/memory/notes/a.md", NOTE.encode())
+
+        expected = json.dumps([_build_receipt(done=True)]) if is_marked else before
+        assert _show(remote, self.RECEIPTS) == expected
+        assert _call_git("status", "--porcelain", cwd=Path(root)) == ""
+
+    @pytest.mark.parametrize(
+        ("changed", "is_marked"),
+        [
+            pytest.param({"kind": "delete", "version": None}, True, id="this-delete"),
+            pytest.param({"kind": "write", "version": None}, False, id="other-kind"),
+            pytest.param({"kind": "delete"}, False, id="other-content"),
+        ],
+    )
+    def test_only_the_receipt_of_this_delete_is_marked(self, backend, remote, changed, is_marked):
+        root = backend._ensure_checkout_sync()
+        backend._write_bytes_sync(f"{root}/memory/notes/a.md", NOTE.encode())
+        backend._write_bytes_sync(f"{root}/{self.RECEIPTS}", json.dumps([_build_receipt(**changed)]).encode())
+
+        backend._remove_sync(f"{root}/memory/notes/a.md")
+
+        assert json.loads(_show(remote, self.RECEIPTS))[0]["done"] is is_marked
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param("{not json", id="not-json"),
+            pytest.param('{"done": false}', id="not-a-list"),
+            pytest.param('["a", 1]', id="not-objects"),
+            pytest.param('[{"state": "pending"}]', id="other-fields"),
+            pytest.param(json.dumps([_build_receipt(path=None)]), id="path-is-not-text"),
+        ],
+    )
+    def test_receipts_in_an_unknown_format_are_pushed_as_they_are(self, backend, remote, content):
+        root = backend._ensure_checkout_sync()
+        backend._write_bytes_sync(f"{root}/{self.RECEIPTS}", content.encode())
+
+        backend._write_bytes_sync(f"{root}/memory/notes/a.md", NOTE.encode())
+
+        assert _show(remote, self.RECEIPTS) == content
+        assert _show(remote, "memory/notes/a.md") == NOTE.strip()
+
+    def test_a_receipt_that_cannot_be_marked_fails_the_write(self, backend, remote):
+        root = backend._ensure_checkout_sync()
+        tip = _get_tip(remote)
+        backend._write_bytes_sync(f"{root}/{self.RECEIPTS}", json.dumps([_build_receipt()]).encode())
+
+        def refuse_the_receipts(source, target):
+            if target.endswith(_OPERATIONS_FILE):
+                raise OSError("No space left on device")
+            os.replace(source, target)
+
+        with _patch_os_of_the_backend(replace=refuse_the_receipts):
+            with pytest.raises(WorkspaceError, match="OSError"):
+                backend._write_bytes_sync(f"{root}/memory/notes/a.md", NOTE.encode())
+
+        assert _get_head(root) == _get_tip(remote) == tip
+        assert not (Path(root) / "memory/notes/a.md").exists()
+
+    @requires_harness
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("change", ["edit", "revert"])
+    async def test_a_retry_keeps_what_someone_changed_in_git(self, remote, remote_url, tmp_path, change):
+        operation = MemoryOperation("op-1", "fp-1")
+        await _append(
+            FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url)), "MEMORY.md", NOTE, operation
+        )
+        clone = tmp_path / "clone"
+        _call_git("clone", "--quiet", remote, clone)
+        identity = ("-c", "user.name=Reviewer", "-c", "user.email=reviewer@example.com")
+        if change == "edit":
+            _seed(remote, clone, {"MEMORY.md": f"{INITIAL}{NOTE}Checked by a person.\n"})
+        else:
+            _call_git(*identity, "revert", "--no-edit", "HEAD~1", cwd=clone)
+            _call_git("push", "--quiet", "origin", "HEAD:main", cwd=clone)
+        changed = _get_tip(remote)
+
+        again = await _append(
+            FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url)), "MEMORY.md", NOTE, operation
+        )
+
+        assert again.replayed
+        assert _get_tip(remote) == changed
+        expected = f"{INITIAL}{NOTE}Checked by a person." if change == "edit" else INITIAL.strip()
+        assert _show(remote, "MEMORY.md") == expected
+
+    @requires_harness
+    @pytest.mark.anyio
+    async def test_a_retried_delete_keeps_a_file_that_someone_made_again(self, remote, remote_url, tmp_path):
+        operation = MemoryOperation("op-1", "fp-1")
+        store = FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url))
+        existing = await store.read("MEMORY.md", max_chars=1000)
+        await store.delete("MEMORY.md", expected_version=existing.version, operation=operation)
+        clone = tmp_path / "clone"
+        _call_git("clone", "--quiet", remote, clone)
+        _seed(remote, clone, {"MEMORY.md": "Made again.\n"})
+
+        again = await FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url)).get_operation(operation)
+
+        assert again is not None
+        assert again.replayed
+
+    @requires_harness
+    @pytest.mark.anyio
+    async def test_the_receipt_of_a_write_that_failed_before_is_not_marked(self, backend, remote):
+        store = FileMemoryStore(".", workspace=backend)
+        await backend.working_dir()
+
+        def refuse_the_bad_note(source, target):
+            if target.endswith("bad.md"):
+                raise OSError("No space left on device")
+            os.replace(source, target)
+
+        with _patch_os_of_the_backend(replace=refuse_the_bad_note):
+            with pytest.raises(OSError, match="No space left"):
+                await _append(store, "bad.md", NOTE, MemoryOperation("bad", "fp"))
+        await _append(store, "good.md", NOTE, MemoryOperation("good", "fp"))
+
+        assert _get_done_by_operation(remote) == {"bad": False, "good": True}
+
+    @requires_harness
+    @pytest.mark.anyio
+    async def test_a_write_that_was_rolled_back_is_applied_when_it_is_retried(self, backend, remote):
+        operation = MemoryOperation("op-1", "fp-1")
+        store = FileMemoryStore(".", workspace=backend)
+        root = await backend.working_dir()
+        real = GitWorkspaceBackend._run_git
+        done = []
+
+        def fail_to_stage_the_receipts(self, *args, **kwargs):
+            if args[0] == "add" and args[-1] == _OPERATIONS_FILE:
+                done.extend(json.loads((Path(root) / _OPERATIONS_FILE).read_text()))
+                raise git_module._GitFailure("index.lock exists")
+            return real(self, *args, **kwargs)
+
+        with mock.patch.object(
+            GitWorkspaceBackend, "_run_git", autospec=True, side_effect=fail_to_stage_the_receipts
+        ):
+            with pytest.raises(WorkspaceError, match="index.lock exists"):
+                await _append(store, "a.md", NOTE, operation)
+
+        assert [receipt["done"] for receipt in done] == [True]
+        assert not (Path(root) / _OPERATIONS_FILE).exists()
+        again = await _append(store, "a.md", NOTE, operation)
+        assert not again.replayed
+        assert _show(remote, "a.md") == NOTE.strip()
 
 
 @requires_harness
