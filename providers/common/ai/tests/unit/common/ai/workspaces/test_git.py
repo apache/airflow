@@ -2687,8 +2687,9 @@ class TestTimeout:
         monkeypatch.setattr(git_module, "_NETWORK_TIMEOUT", 5.0)
         pid = None
         try:
-            with pytest.raises(WorkspaceError) as caught:
-                await backend.write_bytes(f"{root}/note.md", b"a note\n")
+            with _record_network_commands(backend) as commands:
+                with pytest.raises(WorkspaceError) as caught:
+                    await backend.write_bytes(f"{root}/note.md", b"a note\n")
             pid = _read_hook_pid(pid_file)
             assert pid is not None, f"the hook never started, so nothing was killed: {caught.value}"
             gone = _wait_until_gone(pid)
@@ -2698,6 +2699,7 @@ class TestTimeout:
                 _kill(pid)
 
         assert gone
+        assert commands == ["push"], "the remote was read after a timeout"
         assert _get_head(root) == _get_tip(remote)
         assert not (Path(root) / "note.md").exists()
 
@@ -2748,14 +2750,14 @@ class TestTimeout:
         interrupted = []
 
         class InterruptedPopen(subprocess.Popen):
-            def communicate(self, *args, **kwargs):
+            def wait(self, *args, **kwargs):
                 if not interrupted:
                     interrupted.append(True)
                     # The hook runs until it is killed, so there is no hurry to interrupt it.
                     while _read_hook_pid(pid_file) is None and self.poll() is None:
                         time.sleep(0.05)
                     raise Interrupted
-                return super().communicate(*args, **kwargs)
+                return super().wait(*args, **kwargs)
 
         fake = _ModuleWith(subprocess, Popen=InterruptedPopen)
         try:
@@ -2773,26 +2775,19 @@ class TestTimeout:
         assert gone
         assert _get_head(root) == _get_tip(remote)
 
-    async def test_a_process_that_keeps_the_pipes_open_is_not_waited_for_without_end(
-        self, backend, monkeypatch, tmp_path
+    def test_a_process_that_git_leaves_running_is_not_waited_for(
+        self, backend, remote, monkeypatch, tmp_path
     ):
-        # A process that git started and that has left its process tree cannot be found any more.
         pid_file = tmp_path / "pid"
-        monkeypatch.setattr(git_module, "_KILL_TIMEOUT", 0.5)
-        monkeypatch.setattr(git_module, "_NETWORK_TIMEOUT", 5.0)
+        root = backend._ensure_checkout_sync()
+        # It inherits the output of git, and runs for much longer than git may take.
         _use_git_wrapper(
-            monkeypatch,
-            tmp_path,
-            f"""
-case "$1" in ls-remote)
-    (sh -c 'echo $$ > {pid_file}; exec sleep 90' &)
-    exec sleep 90
-esac
-""",
+            monkeypatch, tmp_path, f"""[ "$1" = push ] && sh -c 'echo $$ > {pid_file}; exec sleep 90' &"""
         )
+        monkeypatch.setattr(git_module, "_NETWORK_TIMEOUT", 30.0)
         try:
-            with pytest.raises(WorkspaceError, match="did not finish in 5 seconds"):
-                await backend.working_dir()
+            with _record_network_commands(backend) as commands:
+                backend._write_bytes_sync(f"{root}/note.md", b"a note\n")
             pid = _read_hook_pid(pid_file)
             assert pid is not None
             still_there = _is_running(pid)
@@ -2802,6 +2797,8 @@ esac
                 _kill(pid)
 
         assert still_there
+        assert commands == ["push"]
+        assert _show(remote, "note.md") == "a note"
 
 
 @pytest.mark.anyio
