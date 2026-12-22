@@ -230,6 +230,12 @@ def _list_files_in_head(remote: Path, ref: str = "main") -> set[str]:
     )
 
 
+def _assert_last_commits(remote: Path, note: str, receipts: str) -> None:
+    """The last commit holds only the receipts, and the one before it only the note."""
+    assert _list_files_in_head(remote, "main~1") == {note}
+    assert _list_files_in_head(remote) == {receipts}
+
+
 def _start_from_merged_and_deleted_branch(
     remote: Path, remote_url: str, tmp_path: Path, *, squash: bool = False
 ) -> tuple[GitWorkspaceBackend, str]:
@@ -299,7 +305,7 @@ class TestGitWorkspaceBackendConformance(WorkspaceBackendSuite):
 @requires_harness
 @pytest.mark.anyio
 class TestOneCommitPerWrite:
-    async def test_a_write_is_one_commit_with_its_receipt(self, backend, remote):
+    async def test_a_write_is_one_commit_and_its_receipt_another(self, backend, remote):
         store = FileMemoryStore(".", workspace=backend)
         existing = await store.read("MEMORY.md", max_chars=1000)
         before = _count_commits(remote)
@@ -312,20 +318,90 @@ class TestOneCommitPerWrite:
                 operation=MemoryOperation("op-1", "fp-1"),
             )
 
-        assert _count_commits(remote) == before + 1
-        assert _list_files_in_head(remote) == {"MEMORY.md", _OPERATIONS_FILE}
+        assert _count_commits(remote) == before + 2
+        _assert_last_commits(remote, "MEMORY.md", _OPERATIONS_FILE)
         assert _show(remote, "MEMORY.md") == NOTE.strip()
-        assert _get_message(remote) == (
-            "Update agent memory: MEMORY.md\n"
+        trailers = (
+            "\n"
             "\n"
             "Airflow-Dag-Id: memory_dag\n"
             "Airflow-Task-Id: remember\n"
             "Airflow-Run-Id: manual__2026-01-01T00:00:00+00:00\n"
             "Airflow-Try-Number: 2"
         )
-        assert _call_git("--git-dir", remote, "log", "-1", "--format=%an <%ae> | %cn <%ce>") == (
-            "Airflow <airflow@localhost> | Airflow <airflow@localhost>"
+        assert _get_message(remote, "main~1") == f"Update agent memory: MEMORY.md{trailers}"
+        assert _get_message(remote) == f"Record agent memory receipts{trailers}"
+        assert (
+            _call_git("--git-dir", remote, "log", "-2", "--format=%an <%ae> | %cn <%ce>").splitlines()
+            == ["Airflow <airflow@localhost> | Airflow <airflow@localhost>"] * 2
         )
+
+    async def test_the_commit_of_any_note_in_a_file_of_its_own_can_be_reverted(
+        self, backend, remote, tmp_path
+    ):
+        store = FileMemoryStore(".", workspace=backend)
+        for name in ("a", "b", "c"):
+            await store.write(
+                f"{name}.md", f"{name}\n", expected_version=None, operation=MemoryOperation(name, name)
+            )
+        receipts = _show(remote, _OPERATIONS_FILE)
+        clone = tmp_path / "clone"
+        _call_git("clone", "--quiet", remote, clone)
+        identity = ("-c", "user.name=Reviewer", "-c", "user.email=reviewer@example.com")
+
+        for name in ("a", "b", "c"):
+            commit = _call_git("log", "--format=%H", "--", f"{name}.md", cwd=clone)
+            _call_git(*identity, "revert", "--no-edit", commit, cwd=clone)
+            assert not (clone / f"{name}.md").exists()
+
+        assert (clone / _OPERATIONS_FILE).read_text() == receipts
+        assert sorted(path.name for path in clone.iterdir()) == [".git", _OPERATIONS_FILE, "MEMORY.md"]
+
+    async def test_a_refused_push_leaves_neither_of_the_two_commits(self, backend, remote):
+        _add_pre_receive_hook(remote, "exit 1")
+        root = await backend.working_dir()
+        tip = _get_tip(remote)
+        store = FileMemoryStore(".", workspace=backend)
+
+        with pytest.raises(WorkspaceError, match="Could not push"):
+            await store.write("a.md", NOTE, expected_version=None, operation=MemoryOperation("op-1", "fp-1"))
+
+        assert _get_tip(remote) == tip
+        assert _get_head(root) == tip
+        assert not (Path(root) / "a.md").exists()
+
+    @pytest.mark.parametrize("command", ["add", "commit"])
+    async def test_a_failure_to_commit_the_receipt_leaves_no_commit_of_the_note(
+        self, backend, remote, command
+    ):
+        root = await backend.working_dir()
+        tip = _get_tip(remote)
+        store = FileMemoryStore(".", workspace=backend)
+        real = GitWorkspaceBackend._run_git
+        heads = []
+
+        def fail_for_the_receipt(self, *args, **kwargs):
+            is_receipt = args[-1] == _OPERATIONS_FILE or args[-1].startswith("Record agent memory receipts")
+            if command in args and is_receipt:
+                heads.append(_get_head(root))
+                raise git_module._GitFailure("index.lock exists")
+            return real(self, *args, **kwargs)
+
+        with mock.patch.object(
+            GitWorkspaceBackend, "_run_git", autospec=True, side_effect=fail_for_the_receipt
+        ):
+            with pytest.raises(WorkspaceError, match="index.lock exists"):
+                await store.write(
+                    "a.md", NOTE, expected_version=None, operation=MemoryOperation("op-1", "fp-1")
+                )
+
+        assert len(heads) == 1
+        assert heads[0] != tip, "the note was not committed yet, so there was nothing to take back"
+        assert _get_head(root) == _get_tip(remote) == tip
+        assert not (Path(root) / "a.md").exists()
+        await backend.write_bytes(f"{root}/later.md", b"later\n")
+        files = _call_git("--git-dir", remote, "ls-tree", "--name-only", "main").split()
+        assert files == ["MEMORY.md", "later.md"]
 
     async def test_map_index_is_a_trailer_only_for_a_mapped_task(self, backend, remote):
         store = FileMemoryStore(".", workspace=backend)
@@ -401,8 +477,8 @@ class TestOneCommitPerWrite:
             "main/MEMORY.md", expected_version=written.version, operation=MemoryOperation("op-2", "fp-2")
         )
 
-        assert _count_commits(remote) == before + 1
-        assert _list_files_in_head(remote) == {"main/MEMORY.md", _OPERATIONS_FILE}
+        assert _count_commits(remote) == before + 2
+        _assert_last_commits(remote, "main/MEMORY.md", _OPERATIONS_FILE)
         assert [receipt["id"] for receipt in json.loads(_show(remote, _OPERATIONS_FILE))] == ["op-1", "op-2"]
 
     async def test_two_deletes_in_a_row_each_commit_their_receipt_with_the_removed_note(
@@ -419,12 +495,12 @@ class TestOneCommitPerWrite:
         await store.delete(
             "main/a.md", expected_version=first.version, operation=MemoryOperation("op-3", "fp-3")
         )
-        assert _list_files_in_head(remote) == {"main/a.md", _OPERATIONS_FILE}
+        _assert_last_commits(remote, "main/a.md", _OPERATIONS_FILE)
         await store.delete(
             "main/b.md", expected_version=second.version, operation=MemoryOperation("op-4", "fp-4")
         )
 
-        assert _list_files_in_head(remote) == {"main/b.md", _OPERATIONS_FILE}
+        _assert_last_commits(remote, "main/b.md", _OPERATIONS_FILE)
         assert [receipt["id"] for receipt in json.loads(_show(remote, _OPERATIONS_FILE))] == [
             "op-1",
             "op-2",
@@ -439,7 +515,7 @@ class TestOneCommitPerWrite:
         assert backend._receipt_paths == {_OPERATIONS_FILE}
         await backend.write_bytes(f"{root}/note.md", b"a note\n")
 
-        assert _list_files_in_head(remote) == {"note.md", _OPERATIONS_FILE}
+        _assert_last_commits(remote, "note.md", _OPERATIONS_FILE)
         assert backend._receipt_paths == set()
 
     async def test_writing_the_same_content_again_makes_no_commit(self, backend, remote):
@@ -530,7 +606,7 @@ class TestMemoryAcrossCheckouts:
             "MEMORY.md", NOTE, expected_version=existing.version, operation=operation
         )
         assert not applied.replayed
-        assert _count_commits(remote) == 2
+        assert _count_commits(remote) == 3
         assert _show(remote, "MEMORY.md") == NOTE.strip()
 
 
@@ -1371,7 +1447,7 @@ class TestReceiptsInNestedDirectories:
             "main/MEMORY.md", NOTE, expected_version=None, operation=MemoryOperation("op-1", "fp-1")
         )
 
-        assert _list_files_in_head(remote) == {f"{prefix}main/MEMORY.md", f"{prefix}{_OPERATIONS_FILE}"}
+        _assert_last_commits(remote, f"{prefix}main/MEMORY.md", f"{prefix}{_OPERATIONS_FILE}")
 
     @pytest.mark.parametrize("directory", [".", "memory"])
     async def test_a_write_in_a_subdirectory_is_replayed_in_a_new_checkout(
@@ -1402,8 +1478,8 @@ class TestReceiptsInNestedDirectories:
             "main/MEMORY.md", expected_version=written.version, operation=MemoryOperation("op-2", "fp-2")
         )
 
-        assert _list_files_in_head(remote) == {"main/MEMORY.md", _OPERATIONS_FILE}
-        assert _get_message(remote).startswith("Delete agent memory: main/MEMORY.md")
+        _assert_last_commits(remote, "main/MEMORY.md", _OPERATIONS_FILE)
+        assert _get_message(remote, "main~1").startswith("Delete agent memory: main/MEMORY.md")
 
     async def test_an_agent_with_memory_commits_its_receipt(self, remote_url, remote):
         agent = Agent(
@@ -1413,7 +1489,7 @@ class TestReceiptsInNestedDirectories:
 
         await agent.run("remember")
 
-        assert _list_files_in_head(remote) == {"main/MEMORY.md", _OPERATIONS_FILE}
+        _assert_last_commits(remote, "main/MEMORY.md", _OPERATIONS_FILE)
 
 
 @pytest.mark.anyio
@@ -1675,7 +1751,7 @@ class TestAPushThatLandedButWasReportedAsFailed:
         again = await store.write("MEMORY.md", NOTE, expected_version=existing.version, operation=operation)
 
         assert again.replayed
-        assert _count_commits(remote) == 2
+        assert _count_commits(remote) == 3
         assert _show(remote, "MEMORY.md").count(NOTE.strip()) == 1
 
 

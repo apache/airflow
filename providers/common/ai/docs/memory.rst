@@ -176,7 +176,8 @@ Keep memory in a Git repository
 :class:`~airflow.providers.common.ai.workspaces.git.GitWorkspaceBackend` keeps the agent's files in
 a Git repository. Pass it to ``FileMemoryStore`` as its ``workspace``. Every note the agent
 writes becomes a commit, so you can read the history, see the diff of each change, and
-revert one. The credentials come from a :doc:`Git connection <apache-airflow-providers-git:connections/git>`.
+revert one (with the limit below). The credentials come from a
+:doc:`Git connection <apache-airflow-providers-git:connections/git>`.
 The store is created in the Dag file and passed to ``AgentOperator``; no connection is
 looked up and nothing is cloned until the task runs:
 
@@ -189,22 +190,27 @@ Import it from ``airflow.providers.common.ai.workspaces.git``.
 
 What ends up in the repository, and when:
 
-- Each write or delete that changes a file is one commit, pushed before the memory tool
-  returns. A write that leaves a file as it was makes no commit. Reading never touches the
-  network after the first operation.
+- Each write or delete that changes a note is one commit, and the write receipts described
+  below are another one. Both are pushed together before the memory tool returns. A write that
+  leaves a file as it was makes no commit. Reading never touches the network after the first
+  operation.
 - The notes are Markdown files in a directory named after the agent, ``main`` unless you
   set ``agent_name`` on ``Memory``.
 - The repository also holds a ``.memory-operations.json`` file, in the directory you gave
   ``FileMemoryStore``: its records of its writes, which keep a write that a retried task repeats
   from being applied twice. It holds operation ids, paths and content hashes, not the notes.
-  It is committed together with the note that the write changes, and you can skip it when
-  you review.
-- The commit message is ``Update agent memory: <path>``, or ``Delete agent memory: <path>``.
-  Inside a task it ends with the trailers ``Airflow-Dag-Id``, ``Airflow-Task-Id``,
-  ``Airflow-Run-Id``, ``Airflow-Try-Number`` and, for a mapped task, ``Airflow-Map-Index``.
-  Filter on them with ``git log --format='%(trailers:key=Airflow-Run-Id)'``. Author and
-  committer are ``Airflow <airflow@localhost>`` unless you set ``author_name`` and
-  ``author_email``.
+  It is committed on its own, right after the note that the write changes, and you can skip those
+  commits when you review.
+- You can take a note back with ``git revert`` on its commit; the receipts are not part of that
+  commit. If the agent added to the same file again later, as it does with ``MEMORY.md``,
+  reverting one of the earlier commits can still be a conflict, because a later commit changed
+  the lines next to it.
+- The commit message is ``Update agent memory: <path>``, or ``Delete agent memory: <path>``,
+  and ``Record agent memory receipts`` for the receipts. Inside a task it ends with the
+  trailers ``Airflow-Dag-Id``, ``Airflow-Task-Id``, ``Airflow-Run-Id``, ``Airflow-Try-Number``
+  and, for a mapped task, ``Airflow-Map-Index``. Filter on them with
+  ``git log --format='%(trailers:key=Airflow-Run-Id)'``. Author and committer are
+  ``Airflow <airflow@localhost>`` unless you set ``author_name`` and ``author_email``.
 
 When a push fails, the backend looks at where the branch is on the remote:
 
@@ -334,7 +340,8 @@ What to watch for
   ``inject_memory=False`` when less-trusted input reaches the agent, so the model reads
   memory only when it calls a tool.
 - A note written by a prompt injection can be reverted in Git: find the commit in the
-  history and revert it. Nothing detects the note for you.
+  history and revert it. That can be a conflict if later notes went to the same file (see
+  :ref:`howto/memory:git`). Nothing detects the note for you.
 - Do not put secrets in prompts to an agent with memory: anything the model sees, it can
   write to the store.
 - Namespaces separate customers in the agent's tools. They are not access control on

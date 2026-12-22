@@ -48,10 +48,10 @@ log = logging.getLogger(__name__)
 
 # The sidecar file pydantic-ai-harness's ``FileMemoryStore`` keeps its write receipts in. It is a private
 # constant of the harness (``_OPERATIONS_NAME``), but the ``FileMemoryStore`` docstring names the file.
-# The backend needs the name to commit a receipt together with the file it describes, which is
-# what keeps a retried write from being applied twice. If the harness renames the file, the new
-# name is treated like any other file: each write becomes up to three commits instead of one, the
-# history gets noisier, and nothing is lost. A test compares this value with the harness's.
+# The backend needs the name to push a receipt together with the file it describes, which is what
+# keeps a retried write from being applied twice. If the harness renames the file, the new name is
+# treated like any other file: each write becomes up to three commits, each with a push of its own,
+# the history gets noisier, and nothing is lost. A test compares this value with the harness's.
 _OPERATIONS_FILE = ".memory-operations.json"
 _REF_PROVIDER = "airflow-git"
 # A git network operation that takes longer than this is killed, so a hung push cannot hold the
@@ -145,9 +145,10 @@ class GitWorkspaceBackend:
     already be on the remote.
 
     ``FileMemoryStore`` also keeps a ``.memory-operations.json`` file of write receipts, wherever its
-    directory is in the repository; the backend commits it together with the next change to a
-    file, so a retried write is recognized in a new checkout. A write that does not change the
-    file makes no commit.
+    directory is in the repository; the backend commits it on its own, right after the next change to
+    a file, and pushes both commits together, so a retried write is recognized in a new checkout and
+    the commit of a note can be reverted without the receipts. A write that does not change the file
+    makes no commit.
 
     The commit message names the path and, inside a task, the Dag, task, run, map index and try as
     trailers such as ``Airflow-Run-Id``.
@@ -431,7 +432,7 @@ class GitWorkspaceBackend:
             raise
         relative = os.path.relpath(real, root)
         if os.path.basename(real) == _OPERATIONS_FILE:
-            # A receipt is committed with the next change to a file, by the write of that file.
+            # A receipt is committed and pushed after the next change to a file, by the write of that file.
             self._receipt_paths.add(relative)
             return
         self._commit_and_push_sync(relative, deleted=False)
@@ -868,8 +869,8 @@ class GitWorkspaceBackend:
             with contextlib.suppress(OSError):
                 os.unlink(target)
 
-    def _build_commit_message(self, relative: str, *, deleted: bool) -> str:
-        subject = f"{'Delete' if deleted else 'Update'} agent memory: {_flatten_to_single_line(relative)}"
+    def _build_commit_message(self, subject: str) -> str:
+        """Add the trailers that name the running task to ``subject``."""
         try:
             ti = get_current_context()["ti"]
         except RuntimeError:
@@ -891,7 +892,7 @@ class GitWorkspaceBackend:
         )
 
     def _commit_and_push_sync(self, relative: str, *, deleted: bool) -> None:
-        """Commit the change to ``relative`` with the write receipts, and push it, or leave nothing behind."""
+        """Commit the change to ``relative`` and the write receipts, and push both, or leave nothing behind."""
         error: Exception | None
         try:
             error = self._stage_commit_push(relative, deleted=deleted)
@@ -922,18 +923,10 @@ class GitWorkspaceBackend:
             for path in self._receipt_paths
             if path != relative and os.path.lexists(os.path.join(root, path))
         )
-        author = {
-            "GIT_AUTHOR_NAME": self._author_name,
-            "GIT_AUTHOR_EMAIL": self._author_email,
-            "GIT_COMMITTER_NAME": self._author_name,
-            "GIT_COMMITTER_EMAIL": self._author_email,
-        }
         if deleted:
             self._run_git("rm", "-r", "--cached", "--quiet", "--ignore-unmatch", "--", relative)
-            if receipts:
-                self._run_git("add", "--force", "--all", "--", *receipts)
         else:
-            self._run_git("add", "--force", "--all", "--", relative, *receipts)
+            self._run_git("add", "--force", "--all", "--", relative)
         if not self._run_git("diff", "--cached", "--name-only", "--", relative).strip():
             # Nothing changed: the receipts stay in the checkout and go with the next real change.
             self._run_git("reset", "--quiet")
@@ -946,17 +939,15 @@ class GitWorkspaceBackend:
                     "as changed instead, so the write was not saved."
                 )
             return None
-        self._run_git(
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "--quiet",
-            "--no-verify",
-            "--cleanup=verbatim",
-            "-m",
-            self._build_commit_message(relative, deleted=deleted),
-            env=author,
+        self._commit_staged(
+            f"{'Delete' if deleted else 'Update'} agent memory: {_flatten_to_single_line(relative)}"
         )
+        if receipts:
+            # A commit of its own: every write changes the same file of receipts, so with the receipt in
+            # the commit of the note, reverting any note but the last one would be a conflict.
+            self._run_git("add", "--force", "--all", "--", *receipts)
+            if self._run_git("diff", "--cached", "--name-only").strip():
+                self._commit_staged("Record agent memory receipts")
         commit = self._run_git("rev-parse", "HEAD").strip()
         target = f"refs/heads/{self._target_branch}"
         try:
@@ -1001,6 +992,24 @@ class GitWorkspaceBackend:
                     self._discard_checkout()
         self._rollback(relative)
         return WorkspaceError(f"Could not push {relative!r}: {failure}")
+
+    def _commit_staged(self, subject: str) -> None:
+        self._run_git(
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "--cleanup=verbatim",
+            "-m",
+            self._build_commit_message(subject),
+            env={
+                "GIT_AUTHOR_NAME": self._author_name,
+                "GIT_AUTHOR_EMAIL": self._author_email,
+                "GIT_COMMITTER_NAME": self._author_name,
+                "GIT_COMMITTER_EMAIL": self._author_email,
+            },
+        )
 
     def _record_pushed_commit(self, commit: str) -> None:
         self._tip = self._remote_tip = commit
