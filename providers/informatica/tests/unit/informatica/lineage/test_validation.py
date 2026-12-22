@@ -166,15 +166,19 @@ def test_resolve_table_refs_wraps_edc_error(hook):
 # ---------------------------------------------------------------------------
 
 
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=True)
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=True, autospec=True
+)
 def test_resolve_lineage_disabled_operator(mock_disabled):
     task = _DummyTask(inlets=["in1"])
-    result = resolve_informatica_lineage(task, "t1", hook=MagicMock())
+    result = resolve_informatica_lineage(task, "t1", hook=MagicMock(spec=InformaticaLineageExtractor))
     assert result == ([], [])
 
 
-@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id")
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False)
+@patch("airflow.providers.informatica.lineage.validation.resolve_uri_to_object_id", autospec=True)
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False, autospec=True
+)
 def test_resolve_lineage_manual_inlets(mock_disabled, mock_resolve):
     mock_resolve.side_effect = lambda hook, uri: uri
     hook = MagicMock(spec=InformaticaLineageExtractor)
@@ -185,14 +189,20 @@ def test_resolve_lineage_manual_inlets(mock_disabled, mock_resolve):
     assert valid_outlets == [("out1", "out1")]
 
 
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True)
-@patch("airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.get_resolver")
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=True, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_task_auto_lineage_disabled",
+    return_value=False,
+    autospec=True,
+)
+@patch("airflow.providers.informatica.lineage.validation.get_resolver", autospec=True)
 def test_resolve_lineage_auto(mock_get_resolver, mock_task_dis, mock_auto, mock_op_dis):
-    mock_resolver = MagicMock()
-    mock_resolver.resolve.return_value = ([TableRef(table="src")], [TableRef(table="dst")])
-    mock_get_resolver.return_value = mock_resolver
+    mock_get_resolver.return_value.resolve.return_value = ([TableRef(table="src")], [TableRef(table="dst")])
     hook = MagicMock(spec=InformaticaLineageExtractor)
     hook.find_object_id.side_effect = lambda c, s, t: f"EDC://{t}"
 
@@ -203,11 +213,15 @@ def test_resolve_lineage_auto(mock_get_resolver, mock_task_dis, mock_auto, mock_
     assert valid_outlets == [("//dst", "EDC://dst")]
 
 
-@patch("airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False)
-@patch("airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=False)
+@patch(
+    "airflow.providers.informatica.lineage.validation.is_operator_disabled", return_value=False, autospec=True
+)
+@patch(
+    "airflow.providers.informatica.lineage.validation.auto_lineage_enabled", return_value=False, autospec=True
+)
 def test_resolve_lineage_no_inlets_no_auto(mock_auto, mock_op_dis):
     task = _DummyTask()
-    result = resolve_informatica_lineage(task, "t1", hook=MagicMock())
+    result = resolve_informatica_lineage(task, "t1", hook=MagicMock(spec=InformaticaLineageExtractor))
     assert result == ([], [])
 
 
@@ -216,7 +230,7 @@ def test_resolve_lineage_no_inlets_no_auto(mock_auto, mock_op_dis):
 # ---------------------------------------------------------------------------
 
 
-@patch("airflow.providers.informatica.lineage.validation.resolve_informatica_lineage")
+@patch("airflow.providers.informatica.lineage.validation.resolve_informatica_lineage", autospec=True)
 def test_validate_pre_execute_success(mock_resolve):
     mock_resolve.return_value = ([("in1", "id_in")], [("out1", "id_out")])
     task = _DummyTask(inlets=["in1"], outlets=["out1"])
@@ -231,7 +245,7 @@ def test_validate_pre_execute_success(mock_resolve):
     assert result == ([("in1", "id_in")], [("out1", "id_out")])
 
 
-@patch("airflow.providers.informatica.lineage.validation.resolve_informatica_lineage")
+@patch("airflow.providers.informatica.lineage.validation.resolve_informatica_lineage", autospec=True)
 def test_validate_pre_execute_raises_on_error(mock_resolve):
     mock_resolve.side_effect = InformaticaLineageResolutionError("not found")
     task = _DummyTask(inlets=["bad"])
@@ -262,7 +276,7 @@ def test_pop_pre_execute_result_returns_none_for_missing_key():
     assert result is None
 
 
-@patch("airflow.providers.informatica.lineage.validation.resolve_informatica_lineage")
+@patch("airflow.providers.informatica.lineage.validation.resolve_informatica_lineage", autospec=True)
 def test_validate_pre_execute_overwrites_duplicate_key(mock_resolve):
     """A second validate call for the same TI overwrites the cached result."""
     task = _DummyTask(inlets=["in1"], outlets=["out1"])
@@ -298,7 +312,7 @@ def test_store_pre_execute_result_evicts_oldest_when_full():
         _pre_execute_cache.clear()
 
 
-@patch("airflow.providers.informatica.lineage.validation.resolve_informatica_lineage")
+@patch("airflow.providers.informatica.lineage.validation.resolve_informatica_lineage", autospec=True)
 def test_validate_pre_execute_uses_ti_key(mock_resolve):
     """Context with 'ti' key (alternative to 'task_instance')."""
     mock_resolve.return_value = ([], [])
