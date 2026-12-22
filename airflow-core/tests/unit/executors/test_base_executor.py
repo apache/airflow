@@ -1722,3 +1722,19 @@ class TestRevokeWorkload:
     def test_revoke_callback_is_opt_in(self):
         with pytest.raises(NotImplementedError):
             BaseExecutor().revoke_callback(callback=ExecutorCallback.__new__(ExecutorCallback))
+
+
+def test_release_callback_drops_it_from_queues_and_running():
+    """The reaper frees the slot of a callback that will get no executor event."""
+    executor = BaseExecutor()
+    queued, sent, other = CallbackKey(id="queued"), CallbackKey(id="sent"), CallbackKey(id="other")
+    executor.executor_queues[WorkloadType.EXECUTE_CALLBACK][queued] = mock.Mock(
+        spec=workloads.ExecuteCallback
+    )
+    executor.running.update({sent, other})
+
+    executor.release_callback(queued)
+    executor.release_callback(sent)
+
+    assert not executor.executor_queues[WorkloadType.EXECUTE_CALLBACK]
+    assert executor.running == {other}

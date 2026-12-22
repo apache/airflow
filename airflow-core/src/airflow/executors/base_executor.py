@@ -86,6 +86,7 @@ if TYPE_CHECKING:
     from airflow.executors.executor_utils import ExecutorName
     from airflow.executors.workloads import ExecutorWorkload
     from airflow.executors.workloads.types import SchedulerWorkload, WorkloadKey, WorkloadState
+    from airflow.models.callback import CallbackKey
     from airflow.models.connection_test import ConnectionTestKey
 
     # Event_buffer dict value type
@@ -644,6 +645,17 @@ class BaseExecutor(LoggingMixin):
     def fail_connection_test(self, key: ConnectionTestKey) -> None:
         """Drop a connection-test workload from in-memory queues (called by the reaper)."""
         self.executor_queues[WorkloadType.TEST_CONNECTION].pop(key, None)
+        self.running.discard(key)
+
+    def release_callback(self, key: CallbackKey) -> None:
+        """
+        Stop tracking a callback the scheduler settled without an executor event.
+
+        Unlike ``revoke_callback`` this does not stop a worker: the callback already has its final
+        state, and its worker may still be finishing, such as uploading its logs. Overrides should
+        also drop any executor-specific tracking of the callback, and should not raise any error.
+        """
+        self.executor_queues[WorkloadType.EXECUTE_CALLBACK].pop(key, None)
         self.running.discard(key)
 
     def _get_metric_name(self, metric_base_name: str) -> str:
