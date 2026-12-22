@@ -1008,17 +1008,13 @@ class MappedOperator(AbstractOperator):
         :param resolved_kwargs: Items returned by ``_expand_mapped_kwargs``
             whose values must not render.
         """
-        # An operator may store an argument under another name, so a resolved
-        # value is also skipped by identity. A partial value can be the same
-        # object, as equal string constants in a Dag file are; skipping that
-        # object would leave the partial value unrendered.
+        # Resolved values are skipped by name, and by identity since an operator
+        # may store an argument under another name. An object a partial value also
+        # holds is left to the name check: equal constants in a Dag file are one object.
         partial_oids = {id(v) for v in self.partial_kwargs.values()}
         seen_oids = {id(v) for v in resolved_kwargs.values()} - partial_oids
-        # Since the operators that extend `BaseOperator` are not subclasses of
-        # `MappedOperator`, we need to call `_do_render_template_fields` from
-        # the unmapped task in order to call the operator method when we override
-        # it to customize the parsing of nested fields. Operators override it
-        # expecting one call for all fields, so all fields render in one call.
+        # Rendered through the unmapped task in one call for all fields, since
+        # operators override _do_render_template_fields expecting that.
         unmapped_task._do_render_template_fields(
             parent=unmapped_task,
             template_fields=[f for f in self.template_fields if f not in resolved_kwargs],

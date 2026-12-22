@@ -344,8 +344,6 @@ class DecoratedExpandInput(ExpandInput):
         return self.delegate.resolve(context)
 
     def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        # The resolved items are items of op_kwargs, not fields, as for
-        # DecoratedMappedOperator.
         op_kwargs, resolved_kwargs = self.delegate.unwrap_item_kwargs(kwargs["op_kwargs"])
         return {"op_kwargs": op_kwargs}, resolved_kwargs
 

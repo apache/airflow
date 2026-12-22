@@ -1699,7 +1699,6 @@ class IndexedTaskUnmapper:
 
         # Rendered against the context the indexed task will execute with (its own ti, task, params
         # and store view), not the parent's: a template must read the same values as execute() does.
-        # The values an upstream returned are data, not templates, as for a mapped task instance.
         self._mapped_operator._render_unmapped_template_fields(
             unmapped_task,
             resolved_kwargs=resolved_kwargs,
