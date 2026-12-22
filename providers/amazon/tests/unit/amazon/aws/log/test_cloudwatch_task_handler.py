@@ -20,9 +20,11 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import logging.config
 import os
 import re
 import textwrap
+import threading
 import time
 from datetime import UTC, datetime as dt, timedelta
 from pathlib import Path
@@ -82,6 +84,7 @@ def _cleanup_cloudwatch_handlers():
     # up to FLUSH_TIMEOUT waiting for an undrainable queue — mock_aws is gone.
     # Closing here while mock_aws is still active drains cleanly.
     yield
+    CloudWatchRemoteLogIO._close_live_handlers()
     for handler_ref in logging._handlerList[:]:
         handler = handler_ref()
         if handler is not None and isinstance(handler, CloudWatchLogHandler):
@@ -1407,6 +1410,142 @@ class TestCloudWatchPerStreamFlush:
         ti = SimpleNamespace(state=State.SUCCESS, try_number=1, end_date=None)
         _, task_logs = subject.stream(rel_path, ti)
         assert sorted(_events(task_logs)) == ["legacy-task", "legacy-trigger"]
+
+    def test_upload_does_not_prevent_handler_rebuild_after_close(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream_a = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
+        stream_b = "triggers/trigger_id=2/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, stream_a, "from-a")
+            subject.upload(stream_a, None)
+
+            closed = subject.handler
+            closed.close()
+            assert closed.shutting_down is True
+
+            self._emit(proc, tmp_path, stream_b, "from-b")
+            subject.upload(stream_b, None)
+
+            assert subject.handler is not closed
+            assert subject.handler.shutting_down is False
+            _, logs = subject.stream(stream_b, None)
+            assert _events(logs) == ["from-b"]
+
+    @pytest.fixture
+    def _restore_logging_state(self):
+        root = logging.getLogger()
+        saved_root = (root.level, list(root.handlers), list(root.filters))
+        manager = logging.Logger.manager
+        saved_disable = manager.disable
+        saved_logger_dict = dict(manager.loggerDict)
+        saved_logger_attrs = {
+            name: (lgr.level, list(lgr.handlers), list(lgr.filters), lgr.propagate, lgr.disabled)
+            for name, lgr in saved_logger_dict.items()
+            if isinstance(lgr, logging.Logger)
+        }
+        saved_handler_list = list(logging._handlerList)
+        saved_handlers = dict(logging._handlers)
+        try:
+            yield
+        finally:
+            root.setLevel(saved_root[0])
+            root.handlers[:] = saved_root[1]
+            root.filters[:] = saved_root[2]
+            manager.disable = saved_disable
+            manager.loggerDict.clear()
+            manager.loggerDict.update(saved_logger_dict)
+            for name, (level, handlers, filters, propagate, disabled) in saved_logger_attrs.items():
+                lgr = manager.loggerDict[name]
+                if isinstance(lgr, logging.Logger):
+                    lgr.setLevel(level)
+                    lgr.handlers[:] = handlers
+                    lgr.filters[:] = filters
+                    lgr.propagate = propagate
+                    lgr.disabled = disabled
+            logging._handlerList[:] = saved_handler_list
+            logging._handlers.clear()
+            logging._handlers.update(saved_handlers)
+
+    def test_dictconfig_reset_keeps_streaming_after_upload(self, tmp_path, _restore_logging_state):
+        subject = self._make_io(tmp_path)
+        stream_a = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
+        stream_b = "triggers/trigger_id=2/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, stream_a, "from-a")
+            subject.upload(stream_a, None)
+
+            handler = subject.handler
+            logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+            assert handler.shutting_down is False
+
+            self._emit(proc, tmp_path, stream_b, "from-b")
+            subject.upload(stream_b, None)
+
+            _, logs = subject.stream(stream_b, None)
+            assert _events(logs) == ["from-b"]
+
+    def test_dictconfig_reset_does_not_block_on_throttled_create_log_stream(
+        self, tmp_path, _restore_logging_state
+    ):
+        subject = self._make_io(tmp_path)
+        stream = "triggers/trigger_id=3/triggerer_job_id=1/trigger.log"
+        in_create = threading.Event()
+        release_create = threading.Event()
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            handler = subject.handler
+            client = handler.cwl_client
+            real_create = client.create_log_stream
+
+            def blocked_create_log_stream(**kwargs):
+                in_create.set()
+                release_create.wait(timeout=5)
+                return real_create(**kwargs)
+
+            with mock.patch.object(
+                client, "create_log_stream", autospec=True, side_effect=blocked_create_log_stream
+            ):
+                try:
+                    self._emit(proc, tmp_path, stream, "queued-while-throttled")
+                    handler.queues[stream].put(handler.FLUSH)
+                    assert in_create.wait(timeout=5)
+
+                    errors: list[BaseException] = []
+
+                    def run_dictconfig() -> None:
+                        try:
+                            logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+                        except BaseException as exc:
+                            errors.append(exc)
+
+                    reset_thread = threading.Thread(target=run_dictconfig, daemon=True)
+                    reset_thread.start()
+                    reset_thread.join(timeout=5)
+
+                    assert not reset_thread.is_alive()
+                    assert not errors
+                    assert handler.shutting_down is False
+                finally:
+                    release_create.set()
+
+    def test_atexit_hook_flushes_queued_logs_without_upload_or_close(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream = "triggers/trigger_id=4/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            for i in range(20):
+                self._emit(proc, tmp_path, stream, f"line-{i}")
+
+            CloudWatchRemoteLogIO._close_live_handlers()
+
+            _, logs = subject.stream(stream, None)
+            assert _events(logs) == [f"line-{i}" for i in range(20)]
 
 
 @pytest.mark.db_test

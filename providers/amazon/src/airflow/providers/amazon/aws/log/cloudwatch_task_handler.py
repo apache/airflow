@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import atexit
 import contextlib
 import copy
 import hashlib
@@ -28,12 +29,13 @@ import re
 import shutil
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from collections.abc import Generator, Iterable
 from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlsplit
 
 import attrs
@@ -162,6 +164,25 @@ _STREAM_NAMES_TTL = 60
 _STREAM_NAMES_MAX_ENTRIES = 1024
 
 
+def _unregister_handler_from_stdlib(handler: logging.Handler) -> None:
+    """
+    Remove a private watchtower handler from stdlib ``logging._handlerList``.
+
+    ``CloudWatchRemoteLogIO`` drives its handler directly from structlog processors rather than
+    attaching it to a stdlib logger. Leaving it in ``logging._handlerList`` causes
+    ``logging.config.dictConfig`` (non-incremental ``configure_logging()``) to call ``flush()``
+    and ``close()`` on it while holding ``logging._lock``, which can block or deadlock when a
+    sender thread is retrying a throttled ``CreateLogStream`` call.
+    """
+    handler_list = getattr(logging, "_handlerList", None)
+    remove_ref = getattr(logging, "_removeHandlerRef", None)
+    if handler_list is None or remove_ref is None:
+        return
+    for wr in handler_list[:]:
+        if wr() is handler:
+            remove_ref(wr)
+
+
 @attrs.define(kw_only=True)
 class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     base_log_folder: Path = attrs.field(converter=Path)
@@ -174,6 +195,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     log_stream_name: str = ""
     log_group: str = attrs.field(init=False, repr=False)
     region_name: str = attrs.field(init=False, repr=False)
+    _live_handlers: ClassVar[weakref.WeakSet[watchtower.CloudWatchLogHandler]] = weakref.WeakSet()
     _cached_handler: watchtower.CloudWatchLogHandler | None = attrs.field(
         init=False, default=None, repr=False
     )
@@ -236,23 +258,27 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
     def _build_handler(self) -> watchtower.CloudWatchLogHandler:
         _json_serialize = conf.getimport("aws", "cloudwatch_task_handler_json_serializer", fallback=None)
-        return watchtower.CloudWatchLogHandler(
+        handler = watchtower.CloudWatchLogHandler(
             log_group_name=self.log_group,
             log_stream_name=self.log_stream_name,
             use_queues=True,
             boto3_client=self.hook.get_conn(),
             json_serialize_default=_json_serialize or json_serialize_legacy,
         )
+        _unregister_handler_from_stdlib(handler)
+        self._live_handlers.add(handler)
+        return handler
 
     @property
     def handler(self) -> watchtower.CloudWatchLogHandler:
         """
-        Return the streaming handler, rebuilding it if dictConfig closed it mid-task.
+        Return the streaming handler, rebuilding it if it was closed externally while the IO is live.
 
-        dictConfig's non-incremental reset closes every handler in ``logging._handlerList``,
-        leaving this one with ``shutting_down=True`` (it then silently drops every record).
-        Rebuild only while the IO is live: once :meth:`close` has run, keep the closed handler
-        so a late record is dropped instead of spawning an orphan handler and background thread.
+        The handler is removed from ``logging._handlerList`` so ``dictConfig`` resets do not close it,
+        but an explicit ``handler.close()`` still leaves ``shutting_down=True`` (silently dropping
+        subsequent records). Rebuild only while the IO is live: once :meth:`close` has run, keep the
+        closed handler so a late record is dropped instead of spawning an orphan handler and background
+        thread.
         """
         if self._cached_handler is None or (not self._closed and self._cached_handler.shutting_down):
             self._cached_handler = self._build_handler()
@@ -294,8 +320,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             level = structlog.stdlib.NAME_TO_LEVEL.get(method_name.lower(), logging.INFO)
             if level < self.log_level:
                 return event
-            # Resolve the handler on every record: configure_logging() may have
-            # closed the one built above, in which case ``handler`` rebuilds it.
+            # Resolve the handler on every record so an externally closed handler is rebuilt while the IO is live.
             handler = self.handler
             # We can't set the log stream name in the above init handler because
             # the log path isn't known at that stage.
@@ -378,7 +403,8 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
         """Upload the given log path to the remote storage."""
         # No batch upload — logs stream in real-time. Flush this path's stream and clean up.
-        self._closed = True
+        # Do not mark the IO closed here: a triggerer shares one IO across all triggers and calls
+        # upload() each time a trigger finishes, so closing on upload() would drop later logs.
         self._flush_stream(path)
         if self.delete_local_copy and self.write_to_cloudwatch:
             base = self.base_log_folder.resolve()
@@ -665,6 +691,13 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             ),
         }
 
+    @classmethod
+    def _close_live_handlers(cls) -> None:
+        """Flush and close all live watchtower handlers at process exit."""
+        for handler in list(cls._live_handlers):
+            with contextlib.suppress(Exception):
+                handler.close()
+
     def _parse_log_event_as_dumped_json(self, event: CloudWatchLogEvent) -> str:
         event_dt = datetime.fromtimestamp(event["timestamp"] / 1000.0, tz=UTC).isoformat()
         event_msg = event["message"]
@@ -676,6 +709,12 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             message = {"timestamp": event_dt, "event": event_msg}
 
         return json.dumps(message)
+
+
+# Watchtower handlers owned by CloudWatchRemoteLogIO are unregistered from stdlib
+# logging._handlerList so dictConfig() resets do not close or block on them.
+# Flush them explicitly on normal process exit via atexit instead.
+atexit.register(CloudWatchRemoteLogIO._close_live_handlers)
 
 
 class CloudwatchTaskHandler(FileTaskHandler, LoggingMixin):
