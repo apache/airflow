@@ -90,6 +90,43 @@ The identifier does not have to be absolute; it can be a scheme-less, relative U
 
 Non-absolute identifiers are considered plain strings that do not carry any semantic meanings to Airflow.
 
+Describing an asset
+-------------------
+
+.. versionadded:: 3.5.0
+
+Give an asset a ``description`` to say what it holds. The asset page in the UI has a button that opens it, rendered as Markdown, and the REST API returns it, so someone who finds the asset in the list can tell what it is without opening the Dag that produces it.
+
+.. code-block:: python
+
+    orders = Asset(
+        "s3://warehouse/orders.parquet",
+        description="One row per order, refreshed hourly from the orders service.",
+    )
+
+On an ``@asset`` function, ``description`` describes both the asset and the Dag created for it:
+
+.. code-block:: python
+
+    @asset(schedule="@hourly", description="One row per order, refreshed hourly from the orders service.")
+    def orders():
+        """Write the orders file..."""
+
+With ``@asset.multi``, ``description`` describes only the Dag, and each outlet carries its own.
+
+Only a description written on an asset in a Dag file is stored. An asset that a task adds at runtime through an ``AssetAlias`` is stored without one.
+
+A task can read the stored description from an asset it looks up, such as ``self.description`` in an ``@asset`` function, and from the asset of an event in ``inlet_events``. The assets in ``triggering_asset_events`` do not carry it.
+
+Like ``extra``, the description does **NOT** affect the identity of an asset, so a Dag that only consumes the asset can name it without repeating the description:
+
+.. code-block:: python
+
+    @dag(schedule=[Asset("s3://warehouse/orders.parquet")])
+    def orders_report(): ...
+
+A definition without a description leaves the stored one as it is. For the same reason, removing ``description`` from every definition does not remove it from the asset; set ``description=""`` to clear it. If definitions of the same asset carry different descriptions, only one of them is stored, and it is not guaranteed which.
+
 Extra information on assets
 ----------------------------
 
@@ -727,7 +764,7 @@ resolve the key to a ``datetime``, that value is also available as
 ``dag_run.partition_date``, so templates can use
 ``{{ partition_date | ds }}``. This covers the ``StartOf*Mapper`` family
 (which decode the key directly), ``IdentityMapper`` (which carries the
-producer's ``partition_date`` through), and composite mappers —
+producer's ``partition_date`` through; an asset watcher event has none), and composite mappers —
 ``RollupMapper``, ``ChainMapper`` and ``FanOutMapper`` — whose effective
 child mapper is temporal (they delegate the anchor to that child).
 Mappers whose key carries no temporal meaning (``ProductMapper``,
@@ -983,11 +1020,14 @@ For categorical partitioning — regions, tenants, experiment variants — compo
 * ``FixedKeyMapper("all_regions")`` collapses every upstream key onto the single
   downstream partition key ``"all_regions"``.
 
-The scheduler holds the downstream Dag run until every declared segment has arrived
-from the upstream producer, then fires once. All the segment events accumulate into
-one ``AssetPartitionDagRun``; the fired run's ``partition_key`` is the value passed
-to ``FixedKeyMapper``. This composition only makes sense under ``WAIT_FOR_ALL``
-semantics (the default).
+By default, the scheduler holds the downstream Dag run until every declared segment has arrived
+from the upstream producer, then fires once. All the segment events count toward the
+same downstream Dag run; the fired run's ``partition_key`` is the value passed
+to ``FixedKeyMapper``. To fire when only some segments have arrived, use
+:class:`~airflow.sdk.MinimumCount` as described in `Wait policies`_. A segment that arrives after
+that early Dag run is created goes to a new pending run with the same ``partition_key``. The new
+run stays pending until it reaches the threshold, so segments from the next round can join it and
+mix the two rounds.
 
 .. code-block:: python
 

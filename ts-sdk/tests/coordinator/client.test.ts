@@ -25,14 +25,13 @@ import type { CommChannel } from "../../src/coordinator/comm-channel.js";
 import type { TaskClient } from "../../src/sdk/client.js";
 import type { GetXComOpts, SetXComOpts } from "../../src/sdk/client-types.js";
 import type { TaskContext } from "../../src/sdk/task.js";
+import { fakeOf } from "../helpers/casts.js";
 
 const RETENTION_ENV_VAR = "AIRFLOW__STATE_STORE__DEFAULT_RETENTION_DAYS";
 
 function fakeComm(frames: { body: unknown; error?: unknown }[]): CommChannel {
-  let i = 0;
-  return {
-    request: async () => frames[i++],
-  } as unknown as CommChannel;
+  const replies = frames.map((frame, id) => ({ id, isResponse: true, ...frame }));
+  return fakeOf<CommChannel>({ request: async () => replies.shift()! });
 }
 
 const FAKE_CTX: TaskContext = {
@@ -78,12 +77,12 @@ const XCOM_CALLS = [
 /** Captures the request bodies sent, answering each one with `reply`. */
 function recordingClient(reply: unknown = null, ctx: TaskContext = FAKE_CTX) {
   const sent: Record<string, unknown>[] = [];
-  const comm = {
+  const comm = fakeOf<CommChannel>({
     request: async (body: Record<string, unknown>) => {
       sent.push(body);
-      return { body: reply };
+      return { id: 0, isResponse: true, body: reply };
     },
-  } as unknown as CommChannel;
+  });
   return { client: createCoordinatorClient(comm, ctx, FAKE_TI_ID), sent };
 }
 
@@ -307,12 +306,12 @@ describe("getXComEntry", () => {
 describe("client is bound to TaskContext", () => {
   it("defaults dag/task/run + map_index from ctx; allows override", async () => {
     const sent: Record<string, unknown>[] = [];
-    const recordingComm = {
+    const recordingComm = fakeOf<CommChannel>({
       request: async (b: Record<string, unknown>) => {
         sent.push(b);
-        return { body: null };
+        return { id: 0, isResponse: true, body: null };
       },
-    } as unknown as CommChannel;
+    });
     const c = createCoordinatorClient(recordingComm, FAKE_CTX, FAKE_TI_ID);
 
     await c.setXCom({ key: "echo", value: 1 });
@@ -342,12 +341,12 @@ describe("client is bound to TaskContext", () => {
 
   it("defaults getXCom dag and run from ctx with snake_case wire names", async () => {
     const sent: Record<string, unknown>[] = [];
-    const recordingComm = {
+    const recordingComm = fakeOf<CommChannel>({
       request: async (b: Record<string, unknown>) => {
         sent.push(b);
-        return { body: { type: "XComResult", key: b.key, value: null } };
+        return { id: 0, isResponse: true, body: { type: "XComResult", key: b.key, value: null } };
       },
-    } as unknown as CommChannel;
+    });
     // A mapped ctx, to prove getXCom does not default to the running task's map index.
     const mappedCtx: TaskContext = { ...FAKE_CTX, mapIndex: 3 };
     const c = createCoordinatorClient(recordingComm, mappedCtx, FAKE_TI_ID);
@@ -367,15 +366,15 @@ describe("client is bound to TaskContext", () => {
 
   it("maps camelCase public XCom options to snake_case supervisor fields", async () => {
     const sent: Record<string, unknown>[] = [];
-    const recordingComm = {
+    const recordingComm = fakeOf<CommChannel>({
       request: async (b: Record<string, unknown>) => {
         sent.push(b);
         // setXCom expects body=null; getXCom expects an XComResult.
         return b.type === "GetXCom"
-          ? { body: { type: "XComResult", key: b.key, value: null } }
-          : { body: null };
+          ? { id: 0, isResponse: true, body: { type: "XComResult", key: b.key, value: null } }
+          : { id: 0, isResponse: true, body: null };
       },
-    } as unknown as CommChannel;
+    });
     // ctx with a real map index, to prove -1 from opts wins over a
     // mapped ctx value (caller is explicitly asking "the non-mapped row").
     const mappedCtx: TaskContext = { ...FAKE_CTX, mapIndex: 3 };
@@ -505,6 +504,14 @@ describe("getConnection", () => {
   it("returns null for missing connections", async () => {
     const c = client([{ body: { type: "ErrorResponse", error: "CONNECTION_NOT_FOUND" } }]);
     expect(await c.getConnection("missing")).toBeNull();
+  });
+
+  it("rejects a connection result without its id and type", async () => {
+    const c = client([{ body: { type: "ConnectionResult", conn_id: "bare" } }]);
+
+    await expect(c.getConnection("bare")).rejects.toThrow(
+      /the supervisor answered without a conn_id and conn_type/,
+    );
   });
 });
 

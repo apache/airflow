@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import warnings
 from unittest import mock
+from unittest.mock import ANY
 
 import boto3
 import pytest
@@ -229,9 +230,9 @@ class TestSFTPToS3Operator:
 class TestSFTPToS3OperatorInit:
     """Unit tests for SFTPToS3Operator.__init__ that do not require an SSH server."""
 
-    @mock.patch.object(SFTPToS3Operator, "_upload_to_s3")
-    @mock.patch("airflow.providers.amazon.aws.transfers.sftp_to_s3.SSHHook")
-    @mock.patch("airflow.providers.amazon.aws.transfers.sftp_to_s3.S3Hook")
+    @mock.patch.object(SFTPToS3Operator, "_upload_to_s3", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.sftp_to_s3.SSHHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.sftp_to_s3.S3Hook", autospec=True)
     def test_execute_prefix_matches_and_replaces_only_leading_prefix(
         self, mock_s3_hook_class, mock_ssh_hook_class, mock_upload_to_s3
     ):
@@ -248,12 +249,13 @@ class TestSFTPToS3OperatorInit:
             s3_filenames="new_",
         )
 
-        with mock.patch.object(operator.log, "warning") as mock_log_warning:
+        with mock.patch.object(operator.log, "warning", autospec=True) as mock_log_warning:
             operator.execute(None)
 
         assert mock_upload_to_s3.call_args_list == [
-            mock.call(sftp_client, mock_s3_hook, "/source/pre_one.txt", "destination/new_one.txt"),
+            mock.call(ANY, sftp_client, mock_s3_hook, "/source/pre_one.txt", "destination/new_one.txt"),
             mock.call(
+                ANY,
                 sftp_client,
                 mock_s3_hook,
                 "/source/pre_again_pre_.txt",

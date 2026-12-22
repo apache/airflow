@@ -192,7 +192,7 @@ const TaskInstanceTooltip = ({
                         bg={`${state}.solid`}
                         border="1px solid"
                         borderColor="border.emphasized"
-                        borderRadius="2px"
+                        borderRadius="xs"
                         height="10px"
                         width="10px"
                       />

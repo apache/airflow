@@ -436,8 +436,8 @@ class TestGetXComEntry(TestXComEndpoint):
             pytest.param(AssetAlias("x"), "AssetAlias(name='x', group='asset')", id="nonjsonable"),
             pytest.param([42, AssetAlias("x")], [42, "AssetAlias(name='x', group='asset')"], id="nested"),
             pytest.param(
-                Asset("s3://bucket/key", extra={"a": 1}),
-                repr(Asset("s3://bucket/key", extra={"a": 1})),
+                Asset("s3://bucket/key", extra={"a": 1}, description="One row per order"),
+                repr(Asset("s3://bucket/key", extra={"a": 1}, description="One row per order")),
                 id="asset",
             ),
         ],

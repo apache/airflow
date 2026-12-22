@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from moto import mock_aws
@@ -52,9 +53,9 @@ class TestNeptuneHook:
     def test_get_cluster_status(self, neptune_hook: NeptuneHook, neptune_cluster_id):
         assert neptune_hook.get_cluster_status(neptune_cluster_id) is not None
 
-    @mock.patch.object(NeptuneHook, "get_waiter")
+    @mock.patch.object(NeptuneHook, "get_waiter", autospec=True)
     def test_wait_for_cluster_instance_availability(
         self, mock_get_waiter, neptune_hook: NeptuneHook, neptune_cluster_id
     ):
         neptune_hook.wait_for_cluster_instance_availability(neptune_cluster_id)
-        mock_get_waiter.assert_called_once_with("db_instance_available")
+        mock_get_waiter.assert_called_once_with(ANY, "db_instance_available")

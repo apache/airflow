@@ -72,6 +72,7 @@ const {
   DAG_RUN_STATE,
   DAG_RUN_STATE_WITHIN_HOURS,
   FAVORITE,
+  HAS_ASSET_SCHEDULE,
   HAS_IMPORT_ERRORS,
   LAST_DAG_RUN_STATE,
   NAME_PATTERN,
@@ -154,6 +155,8 @@ const OPEN_FOLDER_TOGGLE_PROPS = {
   width: "52px",
 } as const;
 
+const getNonEmptyParam = (value: string | null) => (value === null || value === "" ? undefined : value);
+
 export const DagsList = () => {
   const { t: translate } = useTranslation();
 
@@ -170,6 +173,7 @@ export const DagsList = () => {
   const pausedState = pausedStateFromSearchParams(searchParams) ?? pausedDefault;
   const { paused, schedulingState } = pausedStateToQuery(pausedState);
   const showFavorites = searchParams.get(FAVORITE);
+  const assetSchedule = searchParams.get(HAS_ASSET_SCHEDULE);
   const importErrors = searchParams.get(HAS_IMPORT_ERRORS);
 
   const lastDagRunState = searchParams.get(LAST_DAG_RUN_STATE) as DagRunState;
@@ -183,8 +187,8 @@ export const DagsList = () => {
   const owners = searchParams.getAll(OWNERS).filter((value) => value !== "");
   const teams = searchParams.getAll(TEAMS);
   const timetableType = searchParams.getAll(TIMETABLE_TYPE).filter((value) => value !== "");
-  const selectedFolder = searchParams.get(DAG_FOLDER) ?? undefined;
-  const selectedBundle = searchParams.get(DAG_BUNDLE) ?? undefined;
+  const selectedFolder = getNonEmptyParam(searchParams.get(DAG_FOLDER));
+  const selectedBundle = getNonEmptyParam(searchParams.get(DAG_BUNDLE));
 
   const { folders, isLoading: foldersLoading } = useDagFolders();
   const [showFolders, setShowFolders] = useLocalStorage<boolean>(DAGS_LIST_SHOW_FOLDERS_KEY, true);
@@ -241,6 +245,7 @@ export const DagsList = () => {
   };
 
   let isFavorite = undefined;
+  let hasAssetSchedule = undefined;
   let hasImportErrors = undefined;
   let pendingHitl = undefined;
 
@@ -248,6 +253,12 @@ export const DagsList = () => {
     isFavorite = true;
   } else if (showFavorites === "false") {
     isFavorite = false;
+  }
+
+  if (assetSchedule === "true") {
+    hasAssetSchedule = true;
+  } else if (assetSchedule === "false") {
+    hasAssetSchedule = false;
   }
 
   if (importErrors === "true") {
@@ -270,6 +281,7 @@ export const DagsList = () => {
     dagRunState,
     dagRunStateWithinHours: dagRunState ? withinHours : undefined,
     excludeStale: hasImportErrors !== true,
+    hasAssetSchedule,
     hasImportErrors,
     isFavorite,
     lastDagRunState,
@@ -408,7 +420,9 @@ export const DagsList = () => {
                       </HStack>
                     </VStack>
                   }
-                  headingExtra={<DagImportErrors bundleName={selectedBundle} iconOnly />}
+                  headingExtra={
+                    <DagImportErrors bundleName={selectedBundle} folder={selectedFolder} iconOnly />
+                  }
                   initialState={tableURLState}
                   isLoading={isLoading}
                   modelName="common:dag"
