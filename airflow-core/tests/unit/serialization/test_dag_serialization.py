@@ -2767,6 +2767,22 @@ class TestStringifiedDAGs:
         assert param.description == "hello"
         assert param.schema == {"type": "string"}
 
+    @pytest.mark.parametrize(
+        "default",
+        [
+            pytest.param([1, {"val": 3}], id="dict-after-a-scalar"),
+            pytest.param([{"a": 1}, None], id="dict-before-none"),
+            pytest.param([[{"a": 1}]], id="dict-in-a-nested-list"),
+            pytest.param([(1, 2), "x"], id="tuple-before-a-string"),
+            pytest.param([{"a": 1}], id="only-dicts"),
+            pytest.param({"a": [1, {"b": 2}]}, id="list-in-a-dict"),
+        ],
+    )
+    def test_params_round_trip_a_default_holding_encoded_values(self, default):
+        encoded = BaseSerialization._serialize_param(Param(default))
+
+        assert BaseSerialization._deserialize_param(encoded).value == default
+
     @pytest.mark.db_test
     def test_not_templateable_fields_in_serialized_dag(self):
         """

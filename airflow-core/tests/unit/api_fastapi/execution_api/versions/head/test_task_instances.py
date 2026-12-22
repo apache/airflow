@@ -1462,6 +1462,25 @@ class TestTIRunState:
         assert response.status_code == 200
         assert response.json()["params"]["window"]["value"] == [1, 7]
 
+    def test_ti_run_sends_a_list_default_that_mixes_dicts_with_other_values(self, client, dag_maker):
+        with dag_maker(
+            "test_stub_mixed_list_param", serialized=True, params={"rows": Param([1, {"val": 3}])}
+        ):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["params"]["rows"]["value"] == [1, {"val": 3}]
+
     def test_ti_run_sends_no_params_for_a_python_task(self, client, dag_maker):
         with dag_maker("test_python_task_params", serialized=True, params={"region": Param("us")}):
 
