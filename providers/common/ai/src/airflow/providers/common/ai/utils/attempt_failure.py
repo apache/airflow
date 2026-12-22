@@ -79,16 +79,6 @@ def _is_run_code(tool_def: ToolDefinition) -> bool:
     return tool_def.name.endswith("run_code") and "code_arg_name" in (tool_def.metadata or {})
 
 
-def _get_model_call_ids(ctx: RunContext[Any]) -> set[str]:
-    """Return the ids of the tool calls in the model's latest response."""
-    response = next((m for m in reversed(ctx.messages) if isinstance(m, ModelResponse)), None)
-    return (
-        {part.tool_call_id for part in response.parts if isinstance(part, ToolCallPart)}
-        if response
-        else set()
-    )
-
-
 def _is_nested_in_run_code(ctx: RunContext[Any], call: ToolCallPart) -> bool:
     """
     Whether a ``run_code`` snippet made ``call``, as opposed to the model directly.
@@ -101,7 +91,8 @@ def _is_nested_in_run_code(ctx: RunContext[Any], call: ToolCallPart) -> bool:
     if _NESTED_CALL_ID.fullmatch(call.tool_call_id) is None:
         return False
     # A provider can give a direct call an id of that form too, but then the model's response holds it.
-    return call.tool_call_id not in _get_model_call_ids(ctx)
+    response = next((m for m in reversed(ctx.messages) if isinstance(m, ModelResponse)), None)
+    return response is None or call.tool_call_id not in {part.tool_call_id for part in response.tool_calls}
 
 
 @dataclass
