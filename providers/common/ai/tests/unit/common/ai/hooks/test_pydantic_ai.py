@@ -2013,31 +2013,33 @@ class _NoInitProvider:
     """Stand-in for a provider class without a constructor of its own."""
 
 
-class TestPydanticAIHookProviderKwargs:
-    @staticmethod
-    def _build(registry, provider_cls, *, hook_cls=PydanticAIHook, **conn_fields):
-        registry.add("primary", **conn_fields)
-        with (
-            patch(
-                "airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class",
-                autospec=True,
-                return_value=provider_cls,
-            ),
-            patch(
-                "airflow.providers.common.ai.hooks.pydantic_ai.infer_model",
-                autospec=True,
-                side_effect=_call_provider_factory,
-            ),
-        ):
-            hook_cls(llm_conn_id="primary").get_conn()
+def _get_conn_with_provider(registry, provider_cls, *, hook_cls=PydanticAIHook, **conn_fields):
+    """Run ``get_conn`` with *provider_cls* as the provider class, and return the ``infer_model`` mock."""
+    registry.add("primary", hook_class=hook_cls, **conn_fields)
+    with (
+        patch(
+            "airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class",
+            autospec=True,
+            return_value=provider_cls,
+        ),
+        patch(
+            "airflow.providers.common.ai.hooks.pydantic_ai.infer_model",
+            autospec=True,
+            side_effect=_call_provider_factory,
+        ) as mock_infer_model,
+    ):
+        hook_cls(llm_conn_id="primary").get_conn()
+    return mock_infer_model
 
+
+class TestPydanticAIHookProviderKwargs:
     @pytest.mark.parametrize(
         ("alias", "host"),
         [("api_base", "https://gw.example.com"), ("api_host", "gw.example.com")],
     )
     def test_host_is_renamed_to_accepted_alias(self, registry, alias, host):
         provider_cls = _make_recording_provider(alias, "api_key")
-        self._build(
+        _get_conn_with_provider(
             registry,
             provider_cls,
             password="sk-key",
@@ -2048,13 +2050,15 @@ class TestPydanticAIHookProviderKwargs:
 
     def test_password_is_renamed_to_token(self, registry):
         provider_cls = _make_recording_provider("token")
-        self._build(registry, provider_cls, password="sk-key", extra={"model": "openai:gpt-5.6-sol"})
+        _get_conn_with_provider(
+            registry, provider_cls, password="sk-key", extra={"model": "openai:gpt-5.6-sol"}
+        )
         assert provider_cls.built == [{"token": "sk-key"}]
 
     def test_host_without_target_is_rejected(self, registry):
         provider_cls = _make_recording_provider("api_key")
         with pytest.raises(ValueError, match="no parameter for the Host") as exc_info:
-            self._build(
+            _get_conn_with_provider(
                 registry,
                 provider_cls,
                 password="sk-secret",
@@ -2071,7 +2075,7 @@ class TestPydanticAIHookProviderKwargs:
     def test_url_host_is_rejected_for_api_host_provider(self, registry, host):
         provider_cls = _make_recording_provider("api_host", "api_key")
         with pytest.raises(ValueError, match="not a URL") as exc_info:
-            self._build(
+            _get_conn_with_provider(
                 registry,
                 provider_cls,
                 password="sk-key",
@@ -2086,7 +2090,9 @@ class TestPydanticAIHookProviderKwargs:
     @pytest.mark.parametrize("host", ["api.x.ai", "api.x.ai:443", "dns:///api.x.ai:443"])
     def test_non_url_host_is_passed_as_api_host(self, registry, host):
         provider_cls = _make_recording_provider("api_host", "api_key")
-        self._build(registry, provider_cls, password="sk-key", host=host, extra={"model": "xai:grok"})
+        _get_conn_with_provider(
+            registry, provider_cls, password="sk-key", host=host, extra={"model": "xai:grok"}
+        )
         assert provider_cls.built == [{"api_key": "sk-key", "api_host": host}]
 
     @pytest.mark.parametrize(
@@ -2118,7 +2124,7 @@ class TestPydanticAIHookProviderKwargs:
 
     def test_extra_base_url_is_ignored_without_password_and_host(self, registry):
         provider_cls = _make_recording_provider("base_url")
-        self._build(
+        _get_conn_with_provider(
             registry,
             provider_cls,
             extra={"model": "openai:gpt-5.6-sol", "base_url": "https://from-extra.example.com"},
@@ -2142,7 +2148,7 @@ class TestPydanticAIHookProviderKwargs:
     )
     def test_only_allowlisted_extra_keys_are_passed(self, registry, extra_keys, expected):
         provider_cls = _make_recording_provider("api_key", "account")
-        self._build(
+        _get_conn_with_provider(
             registry,
             provider_cls,
             password="sk-key",
@@ -2152,18 +2158,20 @@ class TestPydanticAIHookProviderKwargs:
 
     def test_extra_without_allowlisted_keys_keeps_environment_auth(self, registry):
         provider_cls = _make_recording_provider("account")
-        self._build(registry, provider_cls, extra={"model": "openai:gpt-5.6-sol", "note": "x"})
+        _get_conn_with_provider(registry, provider_cls, extra={"model": "openai:gpt-5.6-sol", "note": "x"})
         assert provider_cls.built == []
 
     def test_allowlisted_extra_key_alone_builds_the_provider(self, registry):
         provider_cls = _make_recording_provider("account")
-        self._build(registry, provider_cls, extra={"model": "openai:gpt-5.6-sol", "account": "acme"})
+        _get_conn_with_provider(
+            registry, provider_cls, extra={"model": "openai:gpt-5.6-sol", "account": "acme"}
+        )
         assert provider_cls.built == [{"account": "acme"}]
 
     def test_rejected_extra_key_raises(self, registry):
         provider_cls = _make_recording_provider("api_key")
         with pytest.raises(ValueError, match="Could not build provider") as exc_info:
-            self._build(
+            _get_conn_with_provider(
                 registry,
                 provider_cls,
                 password="sk-key",
@@ -2194,7 +2202,7 @@ class TestPydanticAIHookProviderKwargs:
         self, registry, params, password, extra_keys, expected
     ):
         provider_cls = _make_recording_provider(*params)
-        self._build(
+        _get_conn_with_provider(
             registry,
             provider_cls,
             password=password,
@@ -2205,7 +2213,7 @@ class TestPydanticAIHookProviderKwargs:
 
     def test_class_without_own_init_rejects_host(self, registry):
         with pytest.raises(ValueError, match="no parameter for the Host"):
-            self._build(
+            _get_conn_with_provider(
                 registry,
                 _NoInitProvider,
                 host="https://gw.example.com",
@@ -2214,7 +2222,7 @@ class TestPydanticAIHookProviderKwargs:
 
     def test_class_without_own_init_rejects_password(self, registry):
         with pytest.raises(ValueError, match="Could not build provider") as exc_info:
-            self._build(
+            _get_conn_with_provider(
                 registry,
                 _NoInitProvider,
                 password="sk-key",
@@ -2225,12 +2233,14 @@ class TestPydanticAIHookProviderKwargs:
     def test_password_without_target_is_rejected(self, registry):
         provider_cls = _make_recording_provider("base_url")
         with pytest.raises(ValueError, match="Could not build provider") as exc_info:
-            self._build(registry, provider_cls, password="sk-key", extra={"model": "openai:gpt-5.6-sol"})
+            _get_conn_with_provider(
+                registry, provider_cls, password="sk-key", extra={"model": "openai:gpt-5.6-sol"}
+            )
         assert "api_key" in str(exc_info.value)
 
     def test_var_keyword_provider_keeps_host_name(self, registry):
         provider_cls = _make_recording_provider(var_keyword=True)
-        self._build(
+        _get_conn_with_provider(
             registry,
             provider_cls,
             password="sk-key",
@@ -2246,7 +2256,7 @@ class TestPydanticAIHookProviderKwargs:
             autospec=True,
             side_effect=ValueError("no signature found"),
         ):
-            self._build(
+            _get_conn_with_provider(
                 registry,
                 provider_cls,
                 password="sk-key",
@@ -2262,7 +2272,7 @@ class TestPydanticAIHookProviderKwargs:
             def __init__(self, base_url=None, /, *, api_base=None):
                 _PositionalOnly.built.append({"api_base": api_base})
 
-        self._build(
+        _get_conn_with_provider(
             registry,
             _PositionalOnly,
             host="https://gw.example.com",
@@ -2273,7 +2283,7 @@ class TestPydanticAIHookProviderKwargs:
     def test_renamed_fields_are_logged_without_values(self, registry, caplog):
         provider_cls = _make_recording_provider("api_key", "api_base")
         with caplog.at_level(logging.INFO):
-            self._build(
+            _get_conn_with_provider(
                 registry,
                 provider_cls,
                 password="sk-secret",
@@ -2289,7 +2299,7 @@ class TestPydanticAIHookProviderKwargs:
     def test_unchanged_fields_are_not_logged_as_adapted(self, registry, caplog):
         provider_cls = _make_recording_provider("api_key", "base_url")
         with caplog.at_level(logging.INFO):
-            self._build(
+            _get_conn_with_provider(
                 registry,
                 provider_cls,
                 password="sk-key",
@@ -2333,7 +2343,7 @@ class TestPydanticAIHookProviderKwargs:
 
         provider_cls = _make_recording_provider("api_base", "token")
         with pytest.raises(ValueError, match="Could not build provider") as exc_info:
-            self._build(
+            _get_conn_with_provider(
                 registry,
                 provider_cls,
                 hook_cls=_VendorHook,
@@ -2342,6 +2352,67 @@ class TestPydanticAIHookProviderKwargs:
                 extra={"model": "openai:gpt-5.6-sol"},
             )
         assert "(fields passed: base_url, api_key)" in str(exc_info.value)
+
+
+class TestPydanticAIHookRequestRetries:
+    @pytest.mark.parametrize(
+        ("model", "conn_fields"),
+        [
+            pytest.param("google:gemini-2.5-flash", {"password": "gla-key"}, id="google"),
+            pytest.param("google:gemini-2.5-flash", {}, id="google-env-key"),
+            pytest.param("google-cloud:gemini-2.5-flash", {"password": "express-key"}, id="google-cloud"),
+        ],
+    )
+    def test_real_google_provider_retries_twice(self, registry, monkeypatch, model, conn_fields):
+        pytest.importorskip("google.genai")
+        monkeypatch.setenv("GOOGLE_API_KEY", "env-key")
+        registry.add("primary", extra={"model": model}, **conn_fields)
+
+        built = PydanticAIHook(llm_conn_id="primary").get_conn()
+
+        assert built.client._api_client._http_options.retry_options.attempts == 3
+
+    def test_google_decisions_retries_twice(self, registry):
+        """Uses a stand-in class: the oldest supported pydantic-ai has no ``google-decisions`` provider."""
+        genai_types = pytest.importorskip("google.genai.types")
+        provider_cls = _make_recording_provider("api_key", "base_url", "retry_options")
+        _get_conn_with_provider(
+            registry, provider_cls, password="gla-key", extra={"model": "google-decisions:gemini-2.5-flash"}
+        )
+        assert provider_cls.built == [
+            {"api_key": "gla-key", "retry_options": genai_types.HttpRetryOptions(attempts=3)}
+        ]
+
+    def test_retry_options_from_subclass_win(self, registry):
+        pytest.importorskip("google.genai")
+        own_retry_options = object()
+
+        class _SubclassHook(PydanticAIHook):
+            def _get_provider_kwargs(self, api_key, base_url, extra):
+                return {"api_key": api_key, "retry_options": own_retry_options}
+
+        provider_cls = _make_recording_provider("api_key", "base_url", "retry_options")
+        _get_conn_with_provider(
+            registry,
+            provider_cls,
+            hook_cls=_SubclassHook,
+            password="gla-key",
+            extra={"model": "google:gemini-2.5-flash"},
+        )
+        assert provider_cls.built == [{"api_key": "gla-key", "retry_options": own_retry_options}]
+
+    @pytest.mark.parametrize("model", ["openai:gpt-5.6-sol", "google-interactions:gemini-2.5-flash"])
+    def test_provider_with_its_own_retries_is_left_alone(self, registry, model):
+        provider_cls = _make_recording_provider("api_key", "base_url", "retry_options")
+        _get_conn_with_provider(registry, provider_cls, password="sk-key", extra={"model": model})
+        assert provider_cls.built == [{"api_key": "sk-key"}]
+
+    @pytest.mark.parametrize("model", ["openai:gpt-5.6-sol", "gateway/google-cloud:gemini-2.5-flash"])
+    def test_without_credentials_uses_default_resolution(self, registry, model):
+        """A ``gateway/`` model built by the factory would be a direct Google one and skip the gateway."""
+        provider_cls = _make_recording_provider("api_key", "base_url", "retry_options")
+        mock_infer_model = _get_conn_with_provider(registry, provider_cls, extra={"model": model})
+        mock_infer_model.assert_called_once_with(model)
 
 
 class TestPydanticAIHookEnsureModelReady:
@@ -2931,8 +3002,14 @@ class TestPydanticAIVertexHook:
         assert result == {}
 
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
-    def test_get_conn_falls_back_to_adc(self, mock_infer_model):
+    @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class", autospec=True)
+    def test_get_conn_falls_back_to_adc(self, mock_infer_provider_class, mock_infer_model):
+        genai_types = pytest.importorskip("google.genai.types")
         mock_infer_model.return_value = MagicMock(spec=Model)
+        provider_cls = _make_recording_provider(
+            "api_key", "credentials", "project", "location", "retry_options"
+        )
+        mock_infer_provider_class.return_value = provider_cls
         hook = PydanticAIVertexHook(llm_conn_id="vertex_test")
         conn = Connection(
             conn_id="vertex_test",
@@ -2942,11 +3019,15 @@ class TestPydanticAIVertexHook:
         with patch.object(hook, "get_connection", return_value=conn):
             hook.get_conn()
 
-        mock_infer_model.assert_called_once_with("google-cloud:gemini-2.5-flash")
+        mock_infer_model.assert_called_once()
+        factory = mock_infer_model.call_args.kwargs["provider_factory"]
+        factory("google-cloud")
+        assert provider_cls.built == [{"retry_options": genai_types.HttpRetryOptions(attempts=3)}]
 
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class", autospec=True)
     def test_get_conn_uses_explicit_project(self, mock_infer_provider_class, mock_infer_model):
+        genai_types = pytest.importorskip("google.genai.types")
         mock_infer_model.return_value = MagicMock(spec=Model)
         mock_provider_cls = MagicMock(return_value=MagicMock())
         mock_infer_provider_class.return_value = mock_provider_cls
@@ -2968,7 +3049,11 @@ class TestPydanticAIVertexHook:
 
         factory = mock_infer_model.call_args[1]["provider_factory"]
         factory("google-cloud")
-        mock_provider_cls.assert_called_with(project="my-project", location="europe-west4")
+        mock_provider_cls.assert_called_with(
+            project="my-project",
+            location="europe-west4",
+            retry_options=genai_types.HttpRetryOptions(attempts=3),
+        )
 
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
     @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class", autospec=True)
@@ -2981,9 +3066,9 @@ class TestPydanticAIVertexHook:
         The stand-in below has the exact keyword-only signature of the real
         ``GoogleCloudProvider.__init__`` (verified against the installed pydantic-ai) so
         it raises ``TypeError`` on an unexpected ``vertexai`` kwarg exactly like the real
-        class would -- the real class itself needs the optional ``google-genai``
-        dependency, which isn't part of this provider's test environment.
+        class would.
         """
+        pytest.importorskip("google.genai")
 
         class FakeGoogleCloudProvider:
             def __init__(
