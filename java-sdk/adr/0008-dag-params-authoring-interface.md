@@ -48,13 +48,15 @@ serialization writes empty params today, so a Dag definition gets no trigger for
    `context.ti.getParams(Class<T>)`, the same way `DagRun.getConf` binds conf. Both work in a stub
    TaskHandler too. The SDK does not implement this decision: a task cannot read its params, and the
    examples below show the API decided here.
-5. A param name is not empty or blank. `DagDef.param`, `TaskRef.param` and the `@Airflow.Params` path reject one
-   with an `IllegalArgumentException`.
-6. A Dag with a schedule cannot have a required param, as in Python: a scheduled run has no conf, so every run
-   would fail validation. Serializing such a Dag fails, and the Dag shows as an import error. Python also
-   rejects, when the Dag has a schedule, a default that does not match its schema. The SDK does not, because it
-   has no JSON Schema validator. Airflow checks the params when it creates a run: the scheduler logs
-   "Failed creating DagRun" and creates none, and a manual trigger without a valid value is refused with a 400.
+5. A param name is not empty, as in the Go and TypeScript SDKs, although Python allows one. `DagDef.param`,
+   `TaskRef.param` and the `@Airflow.Params` path reject one with an `IllegalArgumentException`. A blank name is
+   accepted, as in Python.
+6. A Dag with a schedule cannot have a required param, as in Python: the scheduler creates runs without a conf,
+   so every scheduled run would fail validation. Serializing such a Dag fails, and the Dag shows as an import
+   error. Python also rejects, when the Dag has a schedule, a default that does not match its schema. The SDK
+   does not, because it has no JSON Schema validator. Airflow checks the params when it creates a run: the
+   scheduler logs "Failed creating DagRun" and creates none, and a manual trigger without a valid value is
+   refused with a 400.
 
 ## Signature
 

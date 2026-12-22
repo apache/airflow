@@ -353,15 +353,16 @@ params instead of the Dag's. A task inside a task group or a loop is named by it
       return Map.of("dry_run", Param.of(false));
     }
 
-A param name cannot be empty or blank. A default is a string, number, boolean, list, map or ``null``, and
-``Param.of`` rejects anything else. A number is a ``Byte``, ``Short``, ``Integer``, ``Long``, ``Float`` or
-``Double``, or a ``BigInteger`` within the range of a ``Long``. A ``BigDecimal``, as Python's ``Decimal``, is
-rejected: pass a ``Double`` or a ``String``. A param name can be declared once.
+A param name cannot be empty, which Python allows. A default is a string, number, boolean, list, map or
+``null``, and ``Param.of`` rejects anything else. A number is a ``Byte``, ``Short``, ``Integer``, ``Long``,
+``Float`` or ``Double``, or a ``BigInteger`` within the range of a ``Long``. A ``BigDecimal``, as Python's
+``Decimal``, is rejected: pass a ``Double`` or a ``String``. A param name can be declared once.
 
 The ``schema`` is the JSON schema that a run's ``conf`` value is validated against. It cannot have the top-level
 keys ``default``, ``description`` or ``source``, and ``schema`` rejects them. The server reads those as the
-param's own default, description and source, and a schema that carried them would be ambiguous. Set the default
-and the description with ``Param.of`` and ``description`` instead.
+param's own default, description and source, and a schema that carried them would be ambiguous. ``schema`` also
+rejects a top-level ``self`` key, which makes the Dag fail to load. Set the default and the description with
+``Param.of`` and ``description`` instead.
 
 The trigger form lists the params in the order they are declared, and the order is part of what the Dag version's
 hash is made of. A ``LinkedHashMap`` or a ``SortedMap`` that an ``@Airflow.Params`` method returns keeps its
@@ -369,12 +370,12 @@ order, so use a ``LinkedHashMap`` to choose it. Any other map, such as ``Map.of`
 iterates in an order that changes from one JVM run to the next, so the params of such a map are sorted by name.
 Otherwise the Dag would get a new version on every parse. A map with one param needs no order.
 
-Params follow these rules, which Python's ``DAG`` applies too:
+Params follow these rules:
 
-* **A Dag with a schedule cannot have a required param.** A scheduled run has no ``conf``, so a required
-  param would fail the validation of every run. The SDK rejects such a Dag when it serializes it, and the error
-  shows up in Airflow as an import error, with a message that names the params, like any other error that stops
-  a Dag from parsing. Give the param a default, or remove the schedule.
+* **A Dag with a schedule cannot have a required param.** The scheduler creates runs without a ``conf``, so a
+  required param would fail the validation of every run. The SDK rejects such a Dag when it serializes it, and
+  the error shows up in Airflow as an import error, with a message that names the params, like any other error
+  that stops a Dag from parsing. Give the param a default, or remove the schedule.
 * **The SDK does not check a default against its schema.** Python's ``DAG`` rejects a Dag with a schedule whose
   default does not match its schema, such as ``Param.of("x").schema(Map.of("type", "integer"))``. The Java SDK has
   no JSON Schema validator, so it rejects only a required param. Airflow checks the params when it creates a run:
@@ -1429,5 +1430,6 @@ Limitations
 * **Some CLI commands do not take a Dag declared in Java.** ``airflow dags test``, ``tasks test`` and
   ``tasks render`` refuse it, and ``airflow dags reserialize`` skips it.
 * **A task cannot read its params.** Params validate the conf of a run and build the trigger form, and the
-  Java SDK has no call that gives a task their values. Read the conf with ``getConf``.
+  Java SDK has no call that gives a task their values. Read the conf with ``getConf``. The conf holds only the
+  values the run was triggered with, so a run created without one, such as a scheduled run, has no defaults there.
 * **One JVM per task instance.** Tasks cannot share in-process state; use XComs or an external store.

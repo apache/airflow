@@ -748,7 +748,7 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |   * hash depends on that order. A `LinkedHashMap` or a `SortedMap` keeps its
             |   * order, so use a `LinkedHashMap` to choose it. Any other map, such as
             |   * `Map.of`, iterates in an order that changes from one JVM run to the next, so
-            |   * its params are sorted by name instead. A param name cannot be empty or blank.
+            |   * its params are sorted by name instead. A param name cannot be empty.
             |   *
             |   * A Dag with a schedule cannot have a `Param.required()` param, as in Python:
             |   * serializing it fails, and Airflow shows an import error. The SDK does not

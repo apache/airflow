@@ -160,7 +160,7 @@ class ConditionRef private constructor(
    * @param name Param name.
    * @param param Default value, description and schema of the param.
    * @return This condition, for chaining.
-   * @throws IllegalArgumentException if [name] is empty or blank, or the task already has a param with that name.
+   * @throws IllegalArgumentException if [name] is empty, or the task already has a param with that name.
    *
    * @see Param
    */

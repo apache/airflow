@@ -247,24 +247,28 @@ internal class ParamTest {
   }
 
   @Test
-  @DisplayName("Should reject an empty or blank param name")
-  fun shouldRejectBlankName() {
+  @DisplayName("Should reject an empty param name, and accept a blank one as Python does")
+  fun shouldRejectEmptyName() {
     val dag = DagDef("d")
     val task = dag.task<Any?>("t", NoOp::class.java)
     dag.task<Any?>("u", NoOp::class.java)
 
-    listOf("", " ", "\t").forEach { name ->
-      assertThrows(IllegalArgumentException::class.java) { dag.param(name, Param.of(1)) }
-      assertThrows(IllegalArgumentException::class.java) { task.param(name, Param.of(1)) }
-      assertThrows(IllegalArgumentException::class.java) { Refs.dagParams(dag, mapOf(name to Param.of(1))) }
-      assertThrows(IllegalArgumentException::class.java) { Refs.taskParams(dag, "u", mapOf(name to Param.of(1))) }
-    }
+    assertThrows(IllegalArgumentException::class.java) { dag.param("", Param.of(1)) }
+    assertThrows(IllegalArgumentException::class.java) { task.param("", Param.of(1)) }
+    assertThrows(IllegalArgumentException::class.java) { Refs.dagParams(dag, mapOf("" to Param.of(1))) }
+    assertThrows(IllegalArgumentException::class.java) { Refs.taskParams(dag, "u", mapOf("" to Param.of(1))) }
     val tasks = dag.tasks
     assertTrue(dag.params.isEmpty())
     assertTrue(tasks.getValue("t").params.isEmpty())
     assertTrue(tasks.getValue("u").params.isEmpty())
+
+    dag.param(" ", Param.of(1))
+    task.param("\t", Param.of(2))
+    assertEquals(listOf(" "), dag.params.keys.toList())
+    val blankTask = dag.tasks.getValue("t")
+    assertEquals(listOf("\t"), blankTask.params.keys.toList())
     assertEquals(
-      "A param of Dag 'd' needs a name, but got an empty or blank one",
+      "A param of Dag 'd' needs a name, but got an empty one",
       assertThrows(IllegalArgumentException::class.java) { dag.param("", Param.of(1)) }.message,
     )
   }
@@ -442,7 +446,7 @@ internal class ParamTest {
     assertEquals(mapOf("plain" to 1, "ref" to 2, "hasRows" to 3, "pickPath" to 4), defaults)
     listOf<(String, Param) -> Any>(def::param, ref::param, condition::param, switch::param).forEach { declare ->
       assertThrows(IllegalArgumentException::class.java) { declare("a", Param.of(0)) }
-      assertThrows(IllegalArgumentException::class.java) { declare(" ", Param.of(0)) }
+      assertThrows(IllegalArgumentException::class.java) { declare("", Param.of(0)) }
     }
     assertEquals(
       "Task 'plain' already has a param named: a",

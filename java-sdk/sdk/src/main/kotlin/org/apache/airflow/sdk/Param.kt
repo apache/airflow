@@ -171,10 +171,10 @@ private fun jsonMap(
 }
 
 /**
- * Rejects an empty or blank param [name], which could not be a key of a run's conf. [owner] names the Dag or
- * task that declares it, such as `Dag 'report'`.
+ * Rejects an empty param [name], as the Go and TypeScript SDKs do, although Python allows one. A blank name is
+ * accepted, as in Python. [owner] names the Dag or task that declares it, such as `Dag 'report'`.
  */
 internal fun requireParamName(
   owner: String,
   name: String,
-) = require(name.isNotBlank()) { "A param of $owner needs a name, but got an empty or blank one" }
+) = require(name.isNotEmpty()) { "A param of $owner needs a name, but got an empty one" }

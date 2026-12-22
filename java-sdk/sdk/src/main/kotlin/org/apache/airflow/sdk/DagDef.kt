@@ -125,7 +125,7 @@ class DagDef(
    * @param name Param name, which is the key of the run's conf that it validates.
    * @param param Default value, description and schema of the param.
    * @return This Dag, for chaining.
-   * @throws IllegalArgumentException if [name] is empty or blank, or the Dag already has a param with that name.
+   * @throws IllegalArgumentException if [name] is empty, or the Dag already has a param with that name.
    *
    * @see Param
    */
@@ -646,7 +646,7 @@ class TaskDef(
    * @param name Param name.
    * @param param Default value, description and schema of the param.
    * @return This task definition, for chaining.
-   * @throws IllegalArgumentException if [name] is empty or blank, or the task already has a param with that name.
+   * @throws IllegalArgumentException if [name] is empty, or the task already has a param with that name.
    *
    * @see Param
    */
