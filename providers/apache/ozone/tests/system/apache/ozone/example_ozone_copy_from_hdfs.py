@@ -46,7 +46,8 @@ from airflow.providers.apache.ozone.operators.ozone import (
 )
 from airflow.providers.apache.ozone.sensors.ozone import OzoneKeySensor
 from airflow.providers.apache.ozone.transfers.hdfs_to_ozone import HdfsToOzoneOperator
-from airflow.providers.apache.ozone.version_compat import AIRFLOW_V_3_0_PLUS, timezone
+
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, timezone
 
 if AIRFLOW_V_3_0_PLUS:
     from airflow.providers.standard.operators.bash import BashOperator
@@ -138,3 +139,8 @@ with DAG(
 
     delay_trigger_file_creation >> create_trigger_file
     [check_trigger, create_trigger_file] >> set_bucket_quota >> copy_hdfs_to_ozone
+
+from tests_common.test_utils.system_tests import get_test_run  # noqa: E402
+
+# Needed to run the example Dag with pytest (see: contributing-docs/testing/system_tests.rst)
+test_run = get_test_run(dag)

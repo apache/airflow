@@ -25,6 +25,18 @@ from __future__ import annotations
 
 import functools
 
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    BaseHook,
+    BaseOperator,
+    BaseSensorOperator,
+    Connection,
+    Context,
+    mask_secret,
+    redact,
+    timezone,
+)
+
 
 @functools.cache
 def get_base_airflow_version_tuple() -> tuple[int, int, int]:
@@ -37,40 +49,9 @@ def get_base_airflow_version_tuple() -> tuple[int, int, int]:
 
 
 AIRFLOW_V_3_0_PLUS = get_base_airflow_version_tuple() >= (3, 0, 0)
-# airflow.sdk.timezone, airflow.sdk.bases.hook and airflow.sdk._shared.secrets_masker
-# arrived in 3.1. Airflow 3.0 still exposes them from the pre-move locations
-AIRFLOW_V_3_1_PLUS = get_base_airflow_version_tuple() >= (3, 1, 0)
-
-if AIRFLOW_V_3_1_PLUS:
-    from airflow.sdk import Connection, timezone
-    from airflow.sdk._shared.secrets_masker import mask_secret, redact
-    from airflow.sdk.bases.hook import BaseHook
-    from airflow.sdk.bases.operator import BaseOperator
-    from airflow.sdk.bases.sensor import BaseSensorOperator
-    from airflow.sdk.definitions.context import Context
-    from airflow.sdk.exceptions import AirflowException
-elif AIRFLOW_V_3_0_PLUS:
-    from airflow.exceptions import AirflowException  # type: ignore[no-redef]
-    from airflow.hooks.base import BaseHook  # type: ignore[attr-defined,no-redef]
-    from airflow.sdk import Connection  # type: ignore[no-redef]
-    from airflow.sdk.bases.operator import BaseOperator  # type: ignore[no-redef]
-    from airflow.sdk.bases.sensor import BaseSensorOperator  # type: ignore[no-redef]
-    from airflow.sdk.definitions.context import Context  # type: ignore[no-redef]
-    from airflow.sdk.execution_time.secrets_masker import mask_secret, redact  # type: ignore[attr-defined,no-redef]
-    from airflow.utils import timezone  # type: ignore[attr-defined,no-redef] # noqa: TID251
-else:
-    from airflow.exceptions import AirflowException
-    from airflow.hooks.base import BaseHook  # type: ignore[attr-defined,no-redef]
-    from airflow.models import BaseOperator
-    from airflow.models.connection import Connection  # type: ignore[assignment]
-    from airflow.sensors.base import BaseSensorOperator  # type: ignore[no-redef]
-    from airflow.utils import timezone  # type: ignore[attr-defined,no-redef] # noqa: TID251
-    from airflow.utils.context import Context  # type: ignore[attr-defined,no-redef]
-    from airflow.utils.log.secrets_masker import mask_secret, redact  # type: ignore[no-redef]
 
 __all__ = [
     "AIRFLOW_V_3_0_PLUS",
-    "AIRFLOW_V_3_1_PLUS",
     "AirflowException",
     "BaseHook",
     "BaseOperator",

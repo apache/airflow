@@ -46,7 +46,8 @@ from airflow.providers.apache.ozone.operators.ozone import (
     OzoneMoveOperator,
 )
 from airflow.providers.apache.ozone.transfers.ozone_backup import OzoneBackupOperator
-from airflow.providers.apache.ozone.version_compat import AIRFLOW_V_3_0_PLUS, timezone
+
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, timezone
 
 if AIRFLOW_V_3_0_PLUS:
     from airflow.providers.standard.operators.bash import BashOperator
@@ -200,3 +201,8 @@ with DAG(
     processing_group >> create_archive_dir >> archive_files
     archive_files >> backup_archive
     backup_archive >> cleanup_landing_zone
+
+from tests_common.test_utils.system_tests import get_test_run  # noqa: E402
+
+# Needed to run the example Dag with pytest (see: contributing-docs/testing/system_tests.rst)
+test_run = get_test_run(dag)

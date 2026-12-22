@@ -46,7 +46,8 @@ from airflow.providers.apache.ozone.operators.ozone import (
 )
 from airflow.providers.apache.ozone.sensors.ozone import OzoneKeySensor
 from airflow.providers.apache.ozone.utils.errors import OzoneProviderError
-from airflow.providers.apache.ozone.version_compat import AIRFLOW_V_3_0_PLUS, timezone
+
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, timezone
 
 if AIRFLOW_V_3_0_PLUS:
     from airflow.providers.standard.operators.python import PythonOperator
@@ -167,3 +168,8 @@ with DAG(
     )
 
     check_ozone_auth >> create_vol >> create_bucket_native >> fs_mkdir >> fs_put >> wait_fs_file
+
+from tests_common.test_utils.system_tests import get_test_run  # noqa: E402
+
+# Needed to run the example Dag with pytest (see: contributing-docs/testing/system_tests.rst)
+test_run = get_test_run(dag)
