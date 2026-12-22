@@ -256,12 +256,14 @@ defined. So does a task directly downstream of a setup that is not a teardown an
 ``all_success``, which Python's ``validate_setup_teardown`` rejects too; the Go SDK checks it when the bundle
 registers the Dag. A group holds setups and teardowns, and is never one. An edge out of a group leaves from its last
 tasks that are not teardowns, so the group's teardown runs beside the tasks that follow the group. A group has none
-when each of its last tasks is a teardown that follows only setups, as when each setup leads only to its teardown;
-the edge then leaves from the tasks before the group, or before a group that holds it. With none there either,
-registration panics if the edge leads to a task that is not a teardown, where Python fails with a cycle error; an edge
-that leads only to teardowns draws nothing, and Python accepts it too. A loop body cannot hold a setup or a teardown,
-and ``Loop`` panics on one. A task from ``airflow.TriggerDagRun`` can be a setup or a teardown; a condition from
-``dag.If`` or a switch from ``dag.Switch`` cannot.
+when each of its last tasks is a teardown that follows only setups, as when each setup leads only to its teardown. The
+edge then leaves from the tasks before the group; for a group inside another, it tries the last tasks of the group
+that holds it next, then the tasks before that group, and so on up. If it still finds none, registration panics,
+whatever the edge leads to. Python leaves from the last tasks of the whole Dag instead, which fails with a cycle error
+when the edge leads to one of them and otherwise draws edges from unrelated tasks, so the tasks after the group do not
+wait for the group either way. A loop body cannot hold a setup or a teardown, and ``Loop`` panics on one. A task from
+``airflow.TriggerDagRun`` can be a setup or a teardown; a condition from ``dag.If`` or a switch from ``dag.Switch``
+cannot.
 
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~

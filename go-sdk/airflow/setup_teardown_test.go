@@ -245,8 +245,8 @@ func TestRegisterRejectsAnEdgeOutOfAGroupOfASetupAndItsTeardown(t *testing.T) {
 	assert.Equal(t,
 		`airflow.BundleRef.Register: Dag "etl": the edge from task group "job" to task "finish" `+
 			`leaves from no task: each last task of the group is a teardown that follows only setups, `+
-			`and no task is upstream of the group. Add a task after the setups that is not a teardown, `+
-			`or an upstream to the group`,
+			`and no task is found upstream of the group or in a group that holds it. Add a task after `+
+			`the setups that is not a teardown, or an upstream to the group`,
 		panicMessage(t, func() { Bundle().Register(dag) }),
 	)
 	assert.False(t, dag.registered)
@@ -268,28 +268,33 @@ func TestRegisterRejectsAnEdgeOutOfAGroupWhoseTaskLeadsOnlyToASetup(t *testing.T
 		`the edge from task group "job" to task "finish" leaves from no task`)
 }
 
-func TestAnEdgeOutOfAGroupOfASetupAndItsTeardownToTeardownsDrawsNothing(t *testing.T) {
-	// Python accepts both Dags: a teardown is never a leaf of its root group, so no task comes to
-	// depend on itself.
-	t.Run("task", func(t *testing.T) {
-		dag := Dag("etl")
-		job := dag.TaskGroup("job")
-		job.Teardown(deleteCluster, Inputs(job.Setup(createCluster)))
-		cleaned := dag.Teardown(loopCleanup)
-		job.Before(cleaned)
-		Bundle().Register(dag)
-		assert.Empty(t, cleaned.upstreams)
-	})
-	t.Run("group", func(t *testing.T) {
-		dag := Dag("etl")
-		job := dag.TaskGroup("job")
-		job.Teardown(deleteCluster, Inputs(job.Setup(createCluster)))
-		after := dag.TaskGroup("after")
-		cleaned := after.Teardown(loopCleanup)
-		job.Before(after)
-		Bundle().Register(dag)
-		assert.Empty(t, cleaned.upstreams)
-	})
+func TestRegisterRejectsAnEdgeOutOfAGroupWithNoLastTaskWhateverItLeadsTo(t *testing.T) {
+	// Python accepts these Dags, but leaves from the last tasks of the whole Dag, so nothing after
+	// the group waits for it. Go rejects them like the edge to a plain task.
+	for name, build := range map[string]func(d *DagRef, job *TaskGroupRef){
+		"teardown": func(d *DagRef, job *TaskGroupRef) { job.Before(d.Teardown(loopCleanup)) },
+		"group of a teardown": func(d *DagRef, job *TaskGroupRef) {
+			after := d.TaskGroup("after")
+			after.Teardown(loopCleanup)
+			job.Before(after)
+		},
+		"setup with its own teardown": func(d *DagRef, job *TaskGroupRef) {
+			created := d.Setup(createCluster)
+			d.Teardown(deleteCluster, Inputs(created))
+			job.Before(created)
+		},
+		"empty group": func(d *DagRef, job *TaskGroupRef) { job.Before(d.TaskGroup("after")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dag := Dag("etl")
+			job := dag.TaskGroup("job")
+			job.Teardown(deleteCluster, Inputs(job.Setup(createCluster)))
+			build(dag, job)
+			assert.Contains(t, panicMessage(t, func() { Bundle().Register(dag) }),
+				`the edge from task group "job" to `)
+			assert.False(t, dag.registered)
+		})
+	}
 }
 
 func TestAnEdgeOutOfAGroupOfASetupAndItsTeardownLeavesFromTheTaskBeforeIt(t *testing.T) {
@@ -374,6 +379,19 @@ func TestGroupLeavesVisitATeardownReachedTwiceOnce(t *testing.T) {
 	Bundle().Register(dag)
 
 	assert.Equal(t, []string{"job.runQuery"}, taskIDs(reported.upstreams))
+}
+
+func TestRegisterRejectsAnEdgeOutOfANestedGroupThatFindsNoTaskAfterClimbing(t *testing.T) {
+	dag := Dag("etl")
+	outer := dag.TaskGroup("outer")
+	inner := outer.TaskGroup("inner")
+	inner.Teardown(deleteCluster, Inputs(inner.Setup(createCluster)))
+	inner.Before(dag.Task(finish))
+
+	// Neither group has a last task, and nothing runs before either of them.
+	assert.Contains(t, panicMessage(t, func() { Bundle().Register(dag) }),
+		`the edge from task group "outer.inner" to task "finish" leaves from no task`)
+	assert.False(t, dag.registered)
 }
 
 func TestAnEdgeOutOfANestedGroupWithNoLastTaskStepsOverItsParent(t *testing.T) {
