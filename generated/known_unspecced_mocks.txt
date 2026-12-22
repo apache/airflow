@@ -246,7 +246,7 @@ providers/amazon/tests/unit/amazon/aws/datafusion/test_object_storage.py::5
 providers/amazon/tests/unit/amazon/aws/executors/aws_lambda/docker/test_app.py::12
 providers/amazon/tests/unit/amazon/aws/executors/aws_lambda/test_lambda_executor.py::24
 providers/amazon/tests/unit/amazon/aws/executors/batch/test_batch_executor.py::10
-providers/amazon/tests/unit/amazon/aws/executors/ecs/test_ecs_executor.py::11
+providers/amazon/tests/unit/amazon/aws/executors/ecs/test_ecs_executor.py::12
 providers/amazon/tests/unit/amazon/aws/executors/eks/test__client_factory.py::1
 providers/amazon/tests/unit/amazon/aws/executors/eks/test_eks_executor.py::3
 providers/amazon/tests/unit/amazon/aws/executors/utils/test_exponential_backoff_retry.py::6

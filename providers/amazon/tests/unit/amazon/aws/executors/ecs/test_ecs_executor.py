@@ -1673,7 +1673,7 @@ class TestRunTaskThrottling:
         assert delays == [2, 4, 8, 16, 32, 4]
         assert mock_executor.pending_workloads[0].attempt_number == 2
 
-    @mock.patch.object(ecs_executor, "Stats", autospec=True)
+    @mock.patch.object(ecs_executor, "Stats")
     def test_run_task_duration_is_timed(self, stats_mock, mock_executor):
         mock_executor.execute_async(TaskInstanceKey("dag", "task", "run", 1, -1), ["airflow", "tasks", "run"])
 
