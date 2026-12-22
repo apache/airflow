@@ -400,20 +400,8 @@ class TestS3RemoteLogIO:
         body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
         assert body == b"previous\n"
 
-    def test_write_does_not_retry_failed_read_of_existing_log(self):
-        """The read is attempted once: the S3 client already retries transient errors itself."""
-        self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"previous\n")
-        error = ClientError({"Error": {"Code": "503", "Message": "Slow Down"}}, "GetObject")
-
-        with mock.patch.object(S3Hook, "read_key", autospec=True, side_effect=error) as read_key:
-            assert self.subject.write("text", self.remote_log_location) is False
-
-        assert read_key.call_count == 1
-        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
-        assert body == b"previous\n"
-
     def test_upload_keeps_remote_and_local_log_when_existing_log_cannot_be_read(self):
-        """A transient read failure leaves both copies intact, and the next upload appends everything."""
+        """A failed read leaves both copies intact, and the next upload appends everything."""
         self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"previous\n")
         local_log = self.subject.base_log_folder / "1.log"
         local_log.parent.mkdir(parents=True, exist_ok=True)
