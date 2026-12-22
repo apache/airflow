@@ -1894,6 +1894,39 @@ class TestSchedulerJob:
         assert states == {handled: State.FAILED, changed[0].task_id: newer_values["state"]}
         assert [call.args[0].ti.task_id for call in send_callback.call_args_list] == [handled]
 
+    def test_process_executor_events_releases_a_task_cleared_after_an_earlier_failure(
+        self, dag_maker, session, mocker
+    ):
+        """A running task cleared while the batch commits an earlier failure is released, not failed."""
+        with dag_maker(dag_id="executor_event_cleared_ti", fileloc="/test_path1/"):
+            EmptyOperator(task_id="first", on_failure_callback=lambda context: None)
+            EmptyOperator(task_id="second", on_failure_callback=lambda context: None)
+        dr = dag_maker.create_dagrun()
+        executor = MockExecutor(do_update=False)
+        scheduler_job = Job()
+        session.add(scheduler_job)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(scheduler_job, executors=[executor])
+        for ti in dr.task_instances:
+            ti.state = State.RUNNING
+            ti.try_number = 1
+            ti.queued_by_job_id = scheduler_job.id
+            executor.event_buffer[TaskInstanceUuid(ti.id)] = State.FAILED, None
+        session.commit()
+        send_callback = mocker.patch.object(executor, "send_callback", autospec=True)
+
+        def clear(other, running):
+            running.state = State.RESTARTING
+
+        with _change_running_ti_after_commit(session, dr.dag_id, clear) as cleared:
+            self.job_runner._process_executor_events(executor=executor, session=session)
+        session.commit()
+
+        session.expire_all()
+        handled = "second" if cleared[0].task_id == "first" else "first"
+        assert _attempt_states(cleared[0], session) == [(1, State.FAILED, None), (2, None, True)]
+        assert [call.args[0].ti.task_id for call in send_callback.call_args_list] == [handled]
+
     def test_process_executor_events_locks_the_task_instance_it_fails(self, dag_maker, session, mocker):
         """The commit after one failure releases the batch's row locks, so each failure locks its own row."""
         with dag_maker(dag_id="executor_event_locked_ti", fileloc="/test_path1/"):

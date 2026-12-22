@@ -2678,13 +2678,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
 
             if ti.state == TaskInstanceState.RESTARTING:
-                # A finished workload releases the clear regardless of its exit status or scheduler ownership.
-                dag = scheduler_dag_bag.get_dag_for_run(dag_run=ti.dag_run, session=session)
-                ti.task = None
-                if dag is not None:
-                    with suppress(TaskNotFound):
-                        ti.task = dag.get_task(ti.task_id)
-                ti.complete_restart(session=session)
+                cls._complete_restart_of_finished_workload(
+                    ti, scheduler_dag_bag=scheduler_dag_bag, session=session
+                )
                 continue
 
             # There are multiple scenarios why the same TI with the same try_number looks queued or
@@ -2703,12 +2699,17 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
             if cls._is_killed_externally(ti, state, executor=executor, job_id=job_id):
                 # An earlier failure in this batch committed and released the batch's row locks, so lock the
-                # row again. Whether it still needs failing is decided again on the row as it is now: it may
-                # have finished, or been queued again, meanwhile.
+                # row again. What to do with it is decided again on the row as it is now: it may have been
+                # cleared, finished, or queued again, meanwhile.
                 if not ti.refresh_from_db(session=session, lock_for_update=True):
                     cls.logger().warning(
                         "Task instance no longer exists, skipping its failure handling",
                         task_instance_key=ti.key,
+                    )
+                    continue
+                if ti.state == TaskInstanceState.RESTARTING:
+                    cls._complete_restart_of_finished_workload(
+                        ti, scheduler_dag_bag=scheduler_dag_bag, session=session
                     )
                     continue
                 if not cls._is_killed_externally(ti, state, executor=executor, job_id=job_id):
@@ -2846,6 +2847,19 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     )
         cls._emit_executor_events_batch_metrics(num_events - num_requeued)
         return len(event_buffer)
+
+    @staticmethod
+    def _complete_restart_of_finished_workload(
+        ti: TI, *, scheduler_dag_bag: DBDagBag, session: Session
+    ) -> None:
+        """Release a cleared task instance whose workload the executor reported as finished."""
+        # A finished workload releases the clear regardless of its exit status or scheduler ownership.
+        dag = scheduler_dag_bag.get_dag_for_run(dag_run=ti.dag_run, session=session)
+        ti.task = None
+        if dag is not None:
+            with suppress(TaskNotFound):
+                ti.task = dag.get_task(ti.task_id)
+        ti.complete_restart(session=session)
 
     @staticmethod
     def _is_killed_externally(
