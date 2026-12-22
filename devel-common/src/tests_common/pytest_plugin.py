@@ -2530,13 +2530,7 @@ def clear_asset_partition_rows():
 
 @pytest.fixture
 def clear_audit_log_rows():
-    """
-    Isolate ``Log`` rows for tests that assert on audit entries.
-
-    The partition-cap audit rows are written through an independent, self-committing session, so
-    they escape the test session's rollback in both directions: leftovers from earlier tests
-    would be counted here, and rows written here would leak into later ones.
-    """
+    """Delete all ``Log`` rows before and after the test, for tests that assert on audit entries."""
     from tests_common.test_utils.db import clear_db_logs
 
     clear_db_logs()

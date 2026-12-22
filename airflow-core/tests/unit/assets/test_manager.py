@@ -711,7 +711,7 @@ class TestAssetManager:
         assert recovered.id == first.id
         assert recovered.partition_date == date_2
 
-    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_carry_partition_date_failure_degrades_to_none(self, session, dag_maker, mock_task_instance):
         """A mapper whose carry_partition_date raises must not abort the write.
 
@@ -781,7 +781,7 @@ class TestAssetManager:
         assert {apdr.pending_partition_key for apdr in apdrs} == {"key-1" if allow_reuse else None}
 
     @pytest.mark.backend("postgres", "mysql")
-    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_concurrent_events_from_different_assets_share_one_pending_apdr(self, dag_maker, session):
         """Events from two producer assets racing on one partition key accumulate on one APDR.
 
@@ -844,7 +844,7 @@ class TestAssetManager:
         assert logged_events == 2
 
     @pytest.mark.backend("postgres", "mysql")
-    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_concurrent_events_updating_one_pending_apdr_both_register(self, dag_maker, session):
         """Two writers that lock one pending APDR and then both update it must not deadlock.
 
@@ -983,7 +983,7 @@ class TestAssetManager:
             == 1
         )
 
-    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_queue_dagruns_creates_apdrs_in_dag_id_order(self, session, dag_maker):
         """Partitioned consumers get their APDRs in dag_id order whatever order the set iterates in."""
         asset = Asset(name="ordered-asset")
@@ -1039,7 +1039,7 @@ class TestAssetManager:
             ),
         ],
     )
-    @pytest.mark.usefixtures("clear_asset_partition_rows", "clear_audit_log_rows")
+    @pytest.mark.usefixtures("clear_asset_partition_rows")
     @mock.patch.object(IdentityMapper, "to_downstream", autospec=True, return_value=["k-3", "k-2", "k-1"])
     def test_partition_fanout_creates_apdrs_in_key_order(
         self, mock_to_downstream, session, dag_maker, consumer_dag_ids, expected
@@ -1093,7 +1093,7 @@ class TestAssetManager:
         assert apdr.pending_partition_key is None
 
     @pytest.mark.need_serialized_dag
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_audit_log_rows")
     @pytest.mark.parametrize("source", ["watcher", "api", "run"])
     def test_missing_partition_key_audit_names_event_source(self, session, dag_maker, source):
         """The audit row names the watcher for a watcher's event, the event for a REST API one, else the run."""
@@ -1105,7 +1105,6 @@ class TestAssetManager:
         ):
             EmptyOperator(task_id="t1")
         session.commit()
-        clear_db_logs()
 
         asset_model = session.scalar(select(AssetModel).where(AssetModel.name == asset.name))
         watcher = None
@@ -1148,7 +1147,7 @@ class TestAssetManager:
             )
 
     @pytest.mark.need_serialized_dag
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_queue_partitioned_dags_stamps_rollup_fingerprint(self, session, dag_maker):
         """APDR created by _queue_partitioned_dags is stamped with the correct rollup fingerprint."""
         from airflow.sdk import Asset, HourWindow, RollupMapper, StartOfHourMapper

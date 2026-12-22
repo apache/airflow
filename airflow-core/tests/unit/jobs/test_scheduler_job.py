@@ -17705,9 +17705,8 @@ def test_partitioned_dag_with_invalid_params_keeps_its_apdr_pending(dag_maker: D
 
 
 @pytest.mark.need_serialized_dag
-@pytest.mark.usefixtures("clear_asset_partition_rows")
+@pytest.mark.usefixtures("clear_asset_partition_rows", "clear_audit_log_rows")
 def test_partitioned_dag_run_with_invalid_mapping(dag_maker: DagMaker, session: Session):
-    session.execute(delete(Log))
     asset_1 = Asset(name="asset-1")
     with dag_maker(
         dag_id="asset-event-consumer",
