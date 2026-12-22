@@ -176,6 +176,10 @@ class KafkaSharedStreamProducer(SharedStreamProducer):
         """Order commits per (topic, partition)."""
         return broker_payload.topic, broker_payload.partition
 
+    def get_event_position(self, broker_payload: KafkaBrokerPayload) -> int:
+        """Return the message's offset within its (topic, partition)."""
+        return broker_payload.offset
+
     async def advance(self, batch: Sequence[AdvanceItem]) -> None:
         """
         Commit one partition's resolved prefix; hold and seek back the first held offset.

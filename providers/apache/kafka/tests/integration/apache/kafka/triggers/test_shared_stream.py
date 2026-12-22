@@ -20,6 +20,7 @@ import asyncio
 import json
 import time
 import uuid
+from contextlib import suppress
 
 import pytest
 from confluent_kafka import Consumer, Producer, TopicPartition
@@ -30,8 +31,11 @@ if not AIRFLOW_V_3_3_PLUS:
     pytest.skip("Kafka shared-stream triggers need Airflow 3.3+", allow_module_level=True)
 
 from airflow.models import Connection
-from airflow.providers.apache.kafka.triggers.shared_stream import KafkaSharedStreamProducer
-from airflow.triggers.shared_stream import AdvanceItem, AdvanceOutcome
+from airflow.providers.apache.kafka.triggers.shared_stream import (
+    KafkaSharedStreamProducer,
+    KafkaSharedStreamTrigger,
+)
+from airflow.triggers.shared_stream import AdvanceItem, AdvanceOutcome, SharedStreamManager
 
 BROKER = "broker:29092"
 
@@ -52,6 +56,24 @@ def _poll_one(consumer: Consumer, timeout: float):
         if message is not None and message.error() is None:
             return message
     return None
+
+
+async def _wait_until(condition, timeout: float = 30) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "condition not met in time"
+        await asyncio.sleep(0.1)
+
+
+async def _collect_into(stream, values: list) -> None:
+    async for value in stream:
+        values.append(value)
+
+
+async def _cancel(task: asyncio.Task) -> None:
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
 
 
 async def _take(stream, n: int) -> list:
@@ -257,3 +279,46 @@ class TestKafkaSharedStreamProducerIntegration:
             assert committed[0].offset == 1
         finally:
             verifier.close()
+
+    @pytest.mark.asyncio
+    async def test_watcher_coming_back_logs_offsets_committed_while_it_was_away(self, caplog):
+        topic = f"shared-stream-it-away-{uuid.uuid4().hex[:8]}"
+        _produce(topic, [b"m0"])
+        staying = KafkaSharedStreamTrigger(topics=[topic], kafka_config_id=self.conn_id, poll_timeout=1)
+        key = staying.shared_stream_key()
+
+        def make_leaving_trigger():
+            # A different poll_timeout makes it a separate trigger on the same consumer.
+            return KafkaSharedStreamTrigger(topics=[topic], kafka_config_id=self.conn_id, poll_timeout=0.5)
+
+        manager = SharedStreamManager()
+        staying_values: list = []
+        leaving_values: list = []
+        staying_task = asyncio.create_task(
+            _collect_into(manager.subscribe(trigger_id=1, trigger=staying, key=key), staying_values)
+        )
+        leaving_task = asyncio.create_task(
+            _collect_into(
+                manager.subscribe(trigger_id=2, trigger=make_leaving_trigger(), key=key), leaving_values
+            )
+        )
+        try:
+            await _wait_until(lambda: staying_values == [b"m0"] and leaving_values == [b"m0"])
+            await _cancel(leaving_task)
+            await manager.unsubscribe(2, key)
+
+            _produce(topic, [b"m1", b"m2", b"m3"])
+            await _wait_until(lambda: len(staying_values) == 4)
+            manager.subscribe(trigger_id=3, trigger=make_leaving_trigger(), key=key)
+
+            missed = [
+                (e["lane"], e["count"], e["first_position"], e["last_position"])
+                for e in caplog
+                if e["event"]
+                == "Shared stream subscriber missed events the other subscribers consumed while it was away"
+            ]
+            assert missed == [((topic, 0), 3, 1, 3)]
+        finally:
+            await _cancel(staying_task)
+            await manager.unsubscribe(3, key)
+            await manager.unsubscribe(1, key)

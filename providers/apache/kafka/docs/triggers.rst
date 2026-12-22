@@ -64,6 +64,13 @@ The same message can still reach a trigger more than once, for example when the 
 trigger events but before committing the offset. In that case the watched asset gets more than one asset event for
 the message.
 
+Triggers that share a consumer also share its committed offsets. When the Dag of one of them is paused, or its
+trigger fails and is restarted, the other triggers keep committing, so that trigger never gets the messages sent in the
+meantime: it comes back at the current offset. The triggerer then logs a warning with the number of missed messages
+and their first and last offset in each partition. A trigger alone on its topics has no one committing for it, so it
+gets the messages sent while it was away. To give a Dag that behaviour while other Dags watch the same topics, use a
+``kafka_config_id`` of its own whose connection sets a different ``group.id``.
+
 .. code-block:: python
 
     from airflow.providers.apache.kafka.triggers.shared_stream import KafkaSharedStreamTrigger
