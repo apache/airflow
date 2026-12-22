@@ -1004,6 +1004,58 @@ class TestBranches:
         assert not await reading_main.exists(f"{await reading_main.working_dir()}/proposal.md")
 
 
+def _can_choose_object_format(directory: Path) -> bool:
+    made = subprocess.run(
+        ["git", "init", "--quiet", "--bare", "--object-format=sha256", directory / "probe.git"],
+        capture_output=True,
+        check=False,
+    )
+    return made.returncode == 0
+
+
+@pytest.mark.anyio
+class TestObjectFormat:
+    @pytest.mark.parametrize(
+        ("remote_format", "worker_default"),
+        [
+            pytest.param("sha256", "sha1", id="sha256-remote"),
+            pytest.param("sha1", "sha256", id="sha1-remote-and-a-sha256-worker"),
+        ],
+    )
+    async def test_the_checkout_uses_the_format_of_the_remote(
+        self, tmp_path, monkeypatch, remote_format, worker_default
+    ):
+        if not _can_choose_object_format(tmp_path):
+            pytest.skip("this git cannot create a SHA-256 repository")
+        bare, seed = tmp_path / "remote.git", tmp_path / "seed"
+        option = f"--object-format={remote_format}"
+        _call_git("init", "--quiet", "--bare", "--initial-branch=main", option, bare)
+        _call_git("init", "--quiet", "--initial-branch=main", option, seed)
+        _call_git("remote", "add", "origin", bare, cwd=seed)
+        _seed(bare, seed, {"MEMORY.md": INITIAL})
+        monkeypatch.setenv("GIT_DEFAULT_HASH", worker_default)
+        backend = GitWorkspaceBackend(f"file://{bare}")
+        root = await backend.working_dir()
+
+        await backend.write_bytes(f"{root}/note.md", b"a note\n")
+
+        assert _call_git("rev-parse", "--show-object-format", cwd=Path(root)) == remote_format
+        again = GitWorkspaceBackend(f"file://{bare}")
+        assert await again.read_bytes(f"{await again.working_dir()}/note.md") == b"a note\n"
+
+
+@pytest.mark.anyio
+class TestTheWorkingDirectoryOfTheWorker:
+    async def test_the_settings_of_a_repository_there_are_not_used(self, remote_url, tmp_path, monkeypatch):
+        elsewhere = tmp_path / "elsewhere"
+        _call_git("init", "--quiet", elsewhere)
+        _call_git("config", "url.file:///nonexistent/.insteadOf", remote_url, cwd=elsewhere)
+        monkeypatch.chdir(elsewhere)
+        backend = GitWorkspaceBackend(remote_url)
+
+        assert await backend.exists(f"{await backend.working_dir()}/MEMORY.md")
+
+
 class TestConstruction:
     @requires_git_provider
     def test_building_one_does_no_io(self, remote_url):
@@ -1977,7 +2029,7 @@ esac
         root = await backend.working_dir()
         await backend.write_bytes(f"{root}/note.md", b"a note\n")
 
-        # git init has no credentials to show: it runs before the backend talks to the remote.
+        # GitPython runs git init, which has no credentials to show.
         lines = [line.split() for line in seen.read_text().splitlines() if not line.startswith("init ")]
         assert {"ls-remote", "fetch", "push", "add"} <= {command for command, *_ in lines}
         assert {tuple(environment) for _, *environment in lines} == {("1", "C", "C")}
@@ -2174,6 +2226,8 @@ class TestFurtherChecks:
 
         with pytest.raises(git_module._GitFailure, match="git executable was not found"):
             backend._run_network_git("ls-remote", cwd=str(tmp_path))
+        with pytest.raises(WorkspaceError, match="git executable was not found"):
+            backend._ensure_checkout_sync()
 
     def test_a_working_directory_that_is_gone_is_not_reported_as_a_missing_git(self, backend, tmp_path):
         with pytest.raises(FileNotFoundError, match="gone"):

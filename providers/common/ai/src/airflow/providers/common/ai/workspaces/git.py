@@ -91,6 +91,13 @@ class _GitFailure(Exception):
         self.timed_out = timed_out
 
 
+class _GitMissing(_GitFailure):
+    """The git executable could not be started, so no command ran."""
+
+    def __init__(self) -> None:
+        super().__init__(_GIT_MISSING)
+
+
 def _flatten_to_single_line(value: object) -> str:
     return str(value).replace("\r", " ").replace("\n", " ")
 
@@ -509,20 +516,25 @@ class GitWorkspaceBackend:
                 text = text.replace(hook.auth_token, "***")
         return text
 
-    def _run_git(self, *args: str, env: Mapping[str, str] | None = None) -> str:
+    def _run_git(self, *args: str, env: Mapping[str, str] | None = None, cwd: str | None = None) -> str:
+        """Run a local git command, in the checkout unless ``cwd`` is given."""
         try:
             from git import Git, GitCommandError, GitCommandNotFound
         except ImportError as exc:
             raise ValueError(_IMPORT_FAILED.format(exc=exc)) from exc
-        if self._repo is None:
+        if cwd is not None:
+            runner = Git(cwd)
+        elif self._repo is not None:
+            runner = self._repo.git
+        else:
             raise RuntimeError("The checkout does not exist yet.")
         try:
-            return self._repo.git.execute(
+            return runner.execute(
                 [Git.GIT_PYTHON_GIT_EXECUTABLE, *args],
                 env={**_GIT_ENV, **(env or {})},
             )
-        except GitCommandNotFound:
-            failure = _GitFailure(_GIT_MISSING)
+        except (GitCommandNotFound, PermissionError):
+            failure: _GitFailure = _GitMissing()
         except GitCommandError as exc:
             # Built outside the ``except`` block, so the raised failure carries no chained error
             # whose text has not been through ``_scrub``.
@@ -578,6 +590,18 @@ class GitWorkspaceBackend:
                 env={**os.environ, "LC_ALL": "C", "LANGUAGE": "C", **_GIT_ENV, **env},
             )
 
+    def _get_remote_heads(self, remote: str, *branches: str, cwd: str | None = None) -> dict[str, str]:
+        """Return the commit of each of ``branches`` that exists in ``remote``."""
+        wanted = {f"refs/heads/{branch}": branch for branch in branches}
+        listing = self._run_network_git("ls-remote", "--heads", remote, *wanted, cwd=cwd)
+        heads = {}
+        for line in listing.split("\n"):
+            commit, _, ref = line.partition("\t")
+            # git compares the end of the names, so other branches can be listed too.
+            if ref in wanted:
+                heads[wanted[ref]] = commit
+        return heads
+
     def _run_with_time_limit(self, command: list[str], *, cwd: str, env: Mapping[str, str]) -> str:
         """Run ``command`` and return its output; stop it and its child processes after ``_NETWORK_TIMEOUT``."""
         try:
@@ -597,7 +621,7 @@ class GitWorkspaceBackend:
                 raise
             process = None
         if process is None:
-            raise _GitFailure(_GIT_MISSING)
+            raise _GitMissing()
         try:
             output, errors = process.communicate(timeout=_NETWORK_TIMEOUT)
         except BaseException as exc:
@@ -680,10 +704,27 @@ class GitWorkspaceBackend:
         hooks = os.path.join(base_dir, "hooks")
         os.mkdir(checkout)
         os.mkdir(hooks)
+        for branch in {self._branch, self._target_branch}:
+            try:
+                self._run_git("check-ref-format", f"refs/heads/{branch}", cwd=base_dir)
+            except _GitMissing:
+                raise
+            except _GitFailure:
+                raise ValueError(f"{branch!r} is not a valid branch name.") from None
+        # Not in the working directory of the worker, which can be a repository with its own settings.
+        heads = self._get_remote_heads(self._repo_url, self._branch, self._target_branch, cwd=base_dir)
+        if self._branch not in heads:
+            raise ValueError(
+                f"Branch {self._branch!r} does not exist in {self._repo_url}. Create it first; "
+                "GitWorkspaceBackend does not create branches."
+            )
+        # A checkout cannot fetch from a repository with another object format. Both are named, because
+        # the default of the worker can be either. A SHA-256 id has 64 hex digits.
+        object_format = "sha256" if len(heads[self._branch]) == 64 else "sha1"
         try:
-            self._repo = Repo.init(checkout)
+            self._repo = Repo.init(checkout, object_format=object_format)
         except GitCommandNotFound:
-            raise _GitFailure(_GIT_MISSING) from None
+            raise _GitMissing() from None
         os.makedirs(os.path.join(checkout, ".git", "info"), exist_ok=True)
         with open(os.path.join(checkout, ".git", "info", "attributes"), "w", encoding="utf-8") as attributes:
             attributes.write(_INFO_ATTRIBUTES)
@@ -692,20 +733,7 @@ class GitWorkspaceBackend:
         # stages it, and add a second file instead of updating the tracked one.
         self._run_git("config", "core.precomposeunicode", "false")
         self._run_git("remote", "add", "origin", self._repo_url)
-        for branch in {self._branch, self._push_branch} - {None}:
-            try:
-                self._run_git("check-ref-format", f"refs/heads/{branch}")
-            except _GitFailure:
-                raise ValueError(f"{branch!r} is not a valid branch name.") from None
-        wanted = [f"refs/heads/{branch}" for branch in (self._branch, self._push_branch) if branch]
-        listing = self._run_network_git("ls-remote", "--heads", "origin", *wanted)
-        found = {line.split("\t", 1)[1] for line in listing.splitlines() if "\t" in line}
-        if f"refs/heads/{self._branch}" not in found:
-            raise ValueError(
-                f"Branch {self._branch!r} does not exist in {self._repo_url}. Create it first; "
-                "GitWorkspaceBackend does not create branches."
-            )
-        start = self._target_branch if f"refs/heads/{self._target_branch}" in found else self._branch
+        start = self._target_branch if self._target_branch in heads else self._branch
         self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{start}")
         self._run_git("checkout", "--quiet", "-B", self._target_branch, "FETCH_HEAD")
         self._tip = self._run_git("rev-parse", "HEAD").strip()
