@@ -24,10 +24,12 @@ import pytest
 
 from airflow.providers.common.compat.openlineage.facet import Dataset
 from airflow.providers.common.io.transfer_stats import (
+    COUNT_FIELDS,
     SCHEMA_VERSION,
     XCOM_KEY,
     TransferStats,
     build_lineage,
+    build_transfer_stats,
     dump_streams,
     load_streams,
     publish_metrics,
@@ -96,6 +98,77 @@ def test_from_dict_ignores_fields_it_does_not_know():
     stats = TransferStats.from_dict({"stream": "orders", "rows_read": 3, "added_in_v2": "x"})
 
     assert stats == TransferStats(stream="orders", rows_read=3)
+
+
+def test_build_transfer_stats_adds_what_the_operator_knows():
+    stats = build_transfer_stats(
+        {"rows_read": 1200, "rows_written": 1200},
+        status="success",
+        source_uri="s3://key:secret@bucket/orders.csv",
+        destination_uri="postgres://db:5432/app",
+        started_at="2026-12-22T10:00:00+00:00",
+        ended_at="2026-12-22T10:00:02+00:00",
+        duration_s=2.0,
+        stream="orders",
+        cursor_field="updated_at",
+        cursor_value="2026-12-21",
+    )
+
+    assert stats == TransferStats(
+        stream="orders",
+        source_uri="s3://bucket/orders.csv",
+        destination_uri="postgres://db:5432/app",
+        rows_read=1200,
+        rows_written=1200,
+        started_at="2026-12-22T10:00:00+00:00",
+        ended_at="2026-12-22T10:00:02+00:00",
+        duration_s=2.0,
+        cursor_field="updated_at",
+        cursor_value="2026-12-21",
+        status="success",
+    )
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        pytest.param(None, {}, id="none"),
+        pytest.param({}, {}, id="empty"),
+        pytest.param({"rows_written": 0}, {"rows_written": 0}, id="zero-is-kept"),
+        pytest.param(
+            {"rows_read": 10, "bytes_written": 512}, {"rows_read": 10, "bytes_written": 512}, id="partial"
+        ),
+    ],
+)
+def test_build_transfer_stats_keeps_missing_counts_unknown(counts, expected):
+    stats = build_transfer_stats(counts, status="success")
+
+    assert {name: getattr(stats, name) for name in COUNT_FIELDS} == {
+        name: expected.get(name) for name in COUNT_FIELDS
+    }
+
+
+@pytest.mark.parametrize("counts", [None, {"rows_written": 5}, {"row_count": 5}, {"rows_written": -1}])
+def test_build_transfer_stats_drops_the_counts_of_a_failed_transfer(counts):
+    stats = build_transfer_stats(counts, status="failed", duration_s=1.5)
+
+    assert stats == TransferStats(status="failed", duration_s=1.5)
+
+
+@pytest.mark.parametrize(
+    ("counts", "match"),
+    [
+        ({"row_count": 1}, r"counts has unknown names: \['row_count'\]"),
+        ({"rows_written": 1, "status": "success"}, r"counts has unknown names: \['status'\]"),
+        ({"rows_written": -1}, "rows_written must be a non-negative int"),
+        ({"rows_written": True}, "rows_written must be a non-negative int"),
+        ({"bytes_read": 1.5}, "bytes_read must be a non-negative int"),
+        ({"files_written": "3"}, "files_written must be a non-negative int"),
+    ],
+)
+def test_build_transfer_stats_rejects_invalid_counts(counts, match):
+    with pytest.raises(ValueError, match=match):
+        build_transfer_stats(counts, status="success")
 
 
 def test_streams_round_trip_through_json():
