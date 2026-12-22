@@ -1151,6 +1151,49 @@ class TestCheckoutLifetime:
 
         assert list(scratch.iterdir()) == []
 
+    def test_the_checkout_is_removed_when_a_forked_task_process_exits(self, remote_url, scratch, tmp_path):
+        report = tmp_path / "report"
+        # The order of a Celery worker: the parent has used weakref.finalize, and the task process it
+        # forks clears the exit hooks it inherited before it runs the task.
+        script = f"""
+import atexit, os, sys, tempfile, weakref
+from pathlib import Path
+from airflow.providers.common.ai.workspaces.git import GitWorkspaceBackend
+
+class Parent: ...
+parent = Parent()
+weakref.finalize(parent, lambda: None)
+pid = os.fork()
+if pid == 0:
+    status = 1
+    try:
+        atexit._clear()
+        tempfile.tempdir = {str(scratch)!r}
+        backend = GitWorkspaceBackend({remote_url!r})
+        Path({str(report)!r}).write_text(backend._ensure_checkout_sync())
+        atexit._run_exitfuncs()
+        status = 0
+    finally:
+        os._exit(status)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+"""
+
+        subprocess.run([sys.executable, "-c", script], check=True, timeout=120)
+
+        assert Path(report.read_text()).parent.parent == Path(os.path.realpath(scratch))
+        assert list(scratch.iterdir()) == []
+
+    def test_a_dropped_checkout_leaves_no_exit_hook(self, backend, scratch):
+        with mock.patch.object(git_module, "atexit", autospec=True) as exit_hooks:
+            backend._ensure_checkout_sync()
+            finalizer = backend._finalizer
+            exit_hooks.register.assert_called_once_with(finalizer)
+
+            backend._discard_checkout()
+
+        exit_hooks.unregister.assert_called_once_with(finalizer)
+        assert list(scratch.iterdir()) == []
+
 
 @requires_harness
 class TestHarnessContract:

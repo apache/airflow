@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import logging
 import os
@@ -673,6 +674,9 @@ class GitWorkspaceBackend:
             return self._root
         base_dir = tempfile.mkdtemp(prefix="airflow-agent-memory-")
         self._finalizer = weakref.finalize(self, shutil.rmtree, base_dir, ignore_errors=True)
+        # weakref registers its own exit hook once per process. A forked task process drops the hooks it
+        # inherited, and weakref does not register again if the parent had used it.
+        atexit.register(self._finalizer)
         try:
             self._root = self._create_checkout(base_dir)
         except BaseException as exc:
@@ -770,6 +774,7 @@ class GitWorkspaceBackend:
 
     def _discard_checkout(self) -> None:
         if self._finalizer is not None:
+            atexit.unregister(self._finalizer)
             self._finalizer()
         self._finalizer = None
         self._root = self._repo = self._tip = None
