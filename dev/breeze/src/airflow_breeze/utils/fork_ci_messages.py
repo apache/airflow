@@ -417,8 +417,8 @@ TURNS = {
         "review and add `use project ci`",
         author="{project_ci_reason} Nothing to do: a maintainer reviews this pull request and moves it to "
         f"project CI with the `use project ci` label. {_FORK_JOB_CHECKS_FOR_INFORMATION}",
-        maintainers="Review this pull request. If it is fine, add the `use project ci` label, then close and "
-        "reopen it: the label alone starts nothing.",
+        maintainers="Review this pull request. If it is fine, add the `use project ci` label. "
+        "The monitor checks authorization and starts eligible project CI on its next run.",
     ),
     TurnCase("needs_project_ci", author_draft=True): Turn(
         Owner.AUTHOR,
@@ -433,9 +433,9 @@ TURNS = {
         Owner.NOBODY,
         "moved to project CI",
         author="A maintainer moved this pull request to project CI with the `use project ci` label, so its "
-        "CI runs in apache/airflow. Your next push starts it.",
-        maintainers="If project CI has not started for `{sha}`, close and reopen this pull request: the "
-        "label alone starts nothing.",
+        "CI runs in apache/airflow. The monitor starts eligible project CI without another push.",
+        maintainers="The monitor starts eligible project CI. If the original run is unavailable, "
+        "a new push or closing and reopening the pull request can start it.",
         runs_in_fork=False,
     ),
     TurnCase("ungated"): Turn(
@@ -900,3 +900,12 @@ def split_job_counts(description: str) -> tuple[str, JobCounts | None]:
     if match is None:
         return description, None
     return description[: match.start()], JobCounts(int(match[1]), int(match[2] or 0))
+
+
+def unauthorized_project_ci_label_comment() -> str:
+    return (
+        f"**{Owner.MAINTAINERS.value}: authorize project CI**\n\n"
+        "The `use project ci` label was removed because its latest actor does not "
+        "have write permission or higher. A project committer must apply the label "
+        "to authorize project CI." + FOOTER
+    )
