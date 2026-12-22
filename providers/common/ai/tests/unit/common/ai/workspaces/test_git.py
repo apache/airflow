@@ -2816,6 +2816,34 @@ class TestTimeout:
         assert gone
         assert _get_head(root) == _get_tip(remote)
 
+    def test_a_git_that_does_not_die_is_not_waited_for_without_end(self, backend, monkeypatch, tmp_path):
+        backend._ensure_checkout_sync()
+        monkeypatch.setattr(git_module, "_NETWORK_TIMEOUT", 0.1)
+        monkeypatch.setattr(git_module, "_KILL_TIMEOUT", 0.1)
+        started = []
+
+        class Unkillable(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                started.append(self)
+
+            def kill(self):
+                """Has no effect yet, as on a process in an uninterruptible sleep."""
+
+        fake = _ModuleWith(subprocess, Popen=Unkillable)
+        try:
+            with mock.patch.object(git_module, "subprocess", fake):
+                with pytest.raises(git_module._GitFailure, match="did not finish") as caught:
+                    backend._run_with_time_limit(["sleep", "30"], cwd=str(tmp_path), env=dict(os.environ))
+            still_there = started[0].poll() is None
+        finally:
+            for process in started:
+                subprocess.Popen.kill(process)
+                process.wait()
+
+        assert caught.value.timed_out
+        assert still_there
+
     def test_a_process_that_git_leaves_running_is_not_waited_for(
         self, backend, remote, monkeypatch, tmp_path
     ):

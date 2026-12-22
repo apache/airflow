@@ -57,6 +57,9 @@ _REF_PROVIDER = "airflow-git"
 # A git network operation that takes longer than this is killed, so a hung push cannot hold the
 # process-wide lock of ``AirflowToolset.run_blocking`` forever.
 _NETWORK_TIMEOUT = 300.0
+# How long to wait for a killed git command to be gone. In an uninterruptible sleep, such as on a dead
+# network file system, it stays for longer.
+_KILL_TIMEOUT = 10.0
 # The longest wait before a refused writer reads the remote again. The wait is random, so that writers
 # that were refused together do not all push again at the same moment.
 _MAX_RESYNC_WAIT = 0.5
@@ -681,7 +684,8 @@ class GitWorkspaceBackend:
         for child in children:
             with contextlib.suppress(psutil.Error):
                 child.kill()
-        process.wait()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=_KILL_TIMEOUT)
 
     def _ensure_checkout_sync(self) -> str:
         if self._root is not None:
