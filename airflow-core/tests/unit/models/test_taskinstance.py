@@ -3006,18 +3006,12 @@ class TestTaskInstance:
         session.commit()
 
     @pytest.mark.backend("sqlite")
-    @pytest.mark.parametrize(
-        ("retries", "handled_state"),
-        [
-            pytest.param(0, State.FAILED, id="no_retries"),
-            pytest.param(1, State.UP_FOR_RETRY, id="retries_left"),
-        ],
-    )
-    def test_handle_failure_holds_the_sqlite_write_lock_until_the_failure_is_saved(
-        self, dag_maker, session, mocker, retries, handled_state
+    @pytest.mark.parametrize("retries", [0, 1], ids=["no_retries", "retries_left"])
+    def test_handle_failure_skips_a_task_instance_deleted_while_its_listeners_run(
+        self, dag_maker, session, mocker, retries
     ):
-        """SQLite has no row locks, so a delete must not land between the reload and the write."""
-        with dag_maker(dag_id="test_handle_failure_sqlite_write_lock"):
+        """The listeners run without SQLite's write lock, so a delete that lands meanwhile is skipped."""
+        with dag_maker(dag_id="test_handle_failure_deleted_during_listeners"):
             task = EmptyOperator(task_id="mytask", retries=retries)
         dr = dag_maker.create_dagrun()
         ti = dr.get_task_instance(task.task_id, session=session)
@@ -3030,13 +3024,44 @@ class TestTaskInstance:
         def delete_while_failing(failing, error):
             deleted_meanwhile.append(_delete_task_instances_from_another_connection(session, dag_id))
 
-        # The failure listeners run after the reload and before the first write.
         mocker.patch.object(TaskInstance, "notify_failure", autospec=True, side_effect=delete_while_failing)
+
+        assert ti.handle_failure("boom", session=session) is ti
+        session.commit()
+
+        assert deleted_meanwhile == [True]
+        remaining = session.scalars(
+            select(TI).where(TI.dag_id == dag_id).execution_options(include_all_attempts=True)
+        ).all()
+        assert remaining == []
+
+    @pytest.mark.backend("sqlite")
+    def test_handle_failure_holds_the_sqlite_write_lock_from_the_claim_until_the_commit(
+        self, dag_maker, session, mocker
+    ):
+        """SQLite has no row locks, so claiming the row must keep a delete out until the failure is saved."""
+        with dag_maker(dag_id="test_handle_failure_sqlite_write_lock"):
+            task = EmptyOperator(task_id="mytask")
+        dr = dag_maker.create_dagrun()
+        ti = dr.get_task_instance(task.task_id, session=session)
+        ti.state = State.RUNNING
+        ti.try_number = 1
+        session.commit()
+        dag_id = ti.dag_id
+        deleted_meanwhile: list[bool] = []
+
+        def delete_before_saving(task_instance):
+            deleted_meanwhile.append(_delete_task_instances_from_another_connection(session, dag_id))
+
+        # The state is logged after the row is claimed and before it is saved.
+        mocker.patch(
+            "airflow.models.taskinstance._log_state", autospec=True, side_effect=delete_before_saving
+        )
 
         ti.handle_failure("boom", session=session)
 
         assert deleted_meanwhile == [False]
-        assert session.scalars(select(TI.state).where(TI.dag_id == dag_id)).all() == [handled_state]
+        assert session.scalars(select(TI.state).where(TI.dag_id == dag_id)).all() == [State.FAILED]
         assert _delete_task_instances_from_another_connection(session, dag_id) is True
 
     def test_handle_failure_skips_a_deleted_task_instance(self, dag_maker, session):

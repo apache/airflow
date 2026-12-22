@@ -145,7 +145,6 @@ from airflow.utils.sqlalchemy import (
     ExtendedJSON,
     UtcDateTime,
     compact_uuid_default,
-    get_dialect_name,
     with_row_locks,
 )
 from airflow.utils.state import DagRunState, State, TaskInstanceState
@@ -1657,8 +1656,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :param session: SQLAlchemy ORM Session
         :param lock_for_update: if True, indicates that the database should
             lock the TaskInstance (issuing a FOR UPDATE clause) until the
-            session is committed. SQLite has no row locks, so it takes the
-            database's write lock instead.
+            session is committed.
         :param keep_local_changes: Force all attributes to the values from the database if False (the default),
             or if True don't overwrite locally set attributes
         :return: False if the task instance no longer exists in the database, in which case none of its
@@ -1675,13 +1673,6 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
         if lock_for_update:
             query = query.with_for_update()
-            if get_dialect_name(session) == "sqlite":
-                # SQLite ignores FOR UPDATE. A write holds its write lock until the session commits, so no other
-                # connection can delete the row before the caller has saved its changes.
-                table = TaskInstance.__table__
-                session.execute(
-                    update(table).where(table.c.id == self.id).values(updated_at=table.c.updated_at)
-                )
 
         source = session.execute(query).mappings().one_or_none()
         if source:
@@ -1702,14 +1693,31 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                     set_committed_value(self, "dag_run", dr)
             return True
 
-        # The row is gone, so a pending change would be flushed as an update matching no row and
-        # raise StaleDataError.
-        target_state = inspect(self)
+        self._discard_changes_of_deleted_row()
+        return False
+
+    def _discard_changes_of_deleted_row(self) -> None:
+        """Forget the pending changes of a task instance whose row is gone, and its state."""
+        # A pending change would be flushed as an update matching no row and raise StaleDataError.
+        target_state: Any = inspect(self)
         for attr_name in target_state.mapper.columns.keys():
             if target_state.attrs[attr_name].history.has_changes():
                 set_committed_value(self, attr_name, getattr(self, attr_name))
         set_committed_value(self, "state", None)
-        return False
+
+    def _claim_row(self, *, session: Session) -> bool:
+        """
+        Lock this task instance's row until the session commits, and report whether it still exists.
+
+        The row is updated, which locks it on PostgreSQL and MySQL and takes the database's write lock on
+        SQLite, which has no row locks. Either keeps a delete from landing before the caller has saved its
+        changes. Claim it just before writing: the lock stops other writers for as long as it is held.
+        """
+        table = TaskInstance.__table__
+        claimed = session.execute(
+            update(table).where(table.c.id == self.id).values(updated_at=timezone.utcnow())
+        )
+        return bool(getattr(claimed, "rowcount", 0))
 
     def refresh_from_task(
         self, task: Operator, pool_override: str | None = None, *, dag_run: DagRun | None = None
@@ -3084,6 +3092,14 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             ti.state = State.UP_FOR_RETRY
 
         ti.notify_failure(error)
+        # Claimed after the listeners, which can take a while, so the lock is held only while the failure
+        # is written.
+        if not test_mode and not ti._claim_row(session=session):
+            ti._discard_changes_of_deleted_row()
+            cls.logger().warning(
+                "Task instance no longer exists, skipping its failure handling", task_instance_key=ti.key
+            )
+            return None
         if allocate_next_try and not test_mode:
             ti = ti.prepare_db_for_next_try(session)
 
