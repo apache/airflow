@@ -843,20 +843,37 @@ class TestCallbackExecutionTimeout:
         service.assert_called_once_with(proc, max_wait_time=0.25)
 
     @patch("airflow.sdk.execution_time.callback_supervisor.os.killpg", autospec=True)
-    @patch("airflow.sdk.execution_time.callback_supervisor.os.getpgid", autospec=True)
     @patch.object(CallbackSubprocess, "kill", autospec=True)
-    def test_kills_remaining_descendants_after_the_child_exits(
-        self, kill, getpgid, killpg, callback_subprocess
-    ):
+    def test_kills_remaining_descendants_after_the_child_exits(self, kill, killpg, callback_subprocess):
         proc = callback_subprocess
         proc._new_process_group = True
-        getpgid.return_value = proc.pid
         kill.side_effect = lambda child, *args, **kwargs: setattr(child, "_exit_code", -signal.SIGTERM)
 
         proc._terminate_callback()
 
         kill.assert_called_once_with(proc, signal.SIGTERM, escalation_delay=5.0, force=True)
         killpg.assert_called_once_with(proc.pid, signal.SIGKILL)
+
+    @patch("airflow.sdk.execution_time.callback_supervisor.os.killpg", autospec=True)
+    @patch("airflow.sdk.execution_time.callback_supervisor.os.getpgid", autospec=True)
+    @patch.object(CallbackSubprocess, "_service_subprocess", autospec=True)
+    def test_heartbeat_loss_after_the_child_was_reaped_kills_its_descendants(
+        self, service, getpgid, killpg, callback_subprocess
+    ):
+        # A descendant still holds the child's sockets after the child was reaped.
+        proc = callback_subprocess
+        proc._new_process_group = True
+        proc._exit_code = 0
+        proc._open_sockets[proc.stdin] = "stdout"
+        proc.heartbeat = create_autospec(_CallbackHeartbeat, instance=True)
+        proc.heartbeat.renew_if_due.side_effect = TimeoutError("Lost the callback worker heartbeat")
+        getpgid.side_effect = ProcessLookupError
+
+        with pytest.raises(TimeoutError, match="Lost the callback worker heartbeat"):
+            proc._monitor_subprocess()
+
+        killpg.assert_called_once_with(proc.pid, signal.SIGKILL)
+        service.assert_not_called()
 
     def test_timeout_zero_does_not_kill(self, callback_subprocess, mocker):
         """When timeout=0, no kill is issued regardless of how long the subprocess runs."""

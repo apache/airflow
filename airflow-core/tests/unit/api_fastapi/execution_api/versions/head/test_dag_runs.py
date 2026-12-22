@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 from unittest import mock
+from uuid import uuid4
 
 import pytest
 import time_machine
@@ -26,7 +27,12 @@ from fastapi import Request
 from sqlalchemy import select, update
 
 from airflow._shared.timezones import timezone
-from airflow.api_fastapi.execution_api.datamodels.token import TIClaims, TIToken
+from airflow.api_fastapi.execution_api.datamodels.token import (
+    CallbackClaims,
+    CallbackExecutionToken,
+    TIClaims,
+    TIToken,
+)
 from airflow.api_fastapi.execution_api.security import require_auth
 from airflow.models import DagModel
 from airflow.models.asset import AssetActive, AssetEvent, AssetModel
@@ -344,6 +350,43 @@ class TestDagRunTrigger:
         assert response.status_code == 204
         child_run = session.scalars(select(DagRun).where(DagRun.run_id == child_run_id)).one()
         assert child_run.triggering_user_name == parent_triggering_user_name
+
+    @pytest.mark.parametrize(
+        ("claimed_run_id", "expected"), [pytest.param("parent_run", "alice"), pytest.param(None, None)]
+    )
+    def test_trigger_dag_run_from_a_callback_inherits_its_run_triggering_user_name(
+        self, client, exec_app, session, dag_maker, claimed_run_id, expected
+    ):
+        """A callback has no task instance: its signed run identifies the parent run."""
+        parent_dag_id = "parent_dag_of_callback"
+        child_dag_id = "child_dag_of_callback"
+        child_run_id = "child_run"
+
+        with dag_maker(dag_id=parent_dag_id, session=session, serialized=True):
+            EmptyOperator(task_id="task")
+        dag_maker.create_dagrun(run_id="parent_run", triggering_user_name="alice")
+        with dag_maker(dag_id=child_dag_id, session=session, serialized=True):
+            EmptyOperator(task_id="child_task")
+        session.commit()
+
+        async def auth_as_callback(request: Request) -> CallbackExecutionToken:
+            return CallbackExecutionToken(
+                id=uuid4(),
+                claims=CallbackClaims(typ="callback", dag_id=parent_dag_id, run_id=claimed_run_id),
+            )
+
+        exec_app.dependency_overrides[require_auth] = auth_as_callback
+        try:
+            response = client.post(
+                f"/execution/dag-runs/{child_dag_id}/{child_run_id}",
+                json={"logical_date": timezone.datetime(2025, 2, 20).isoformat()},
+            )
+        finally:
+            exec_app.dependency_overrides.pop(require_auth, None)
+
+        assert response.status_code == 204
+        child_run = session.scalars(select(DagRun).where(DagRun.run_id == child_run_id)).one()
+        assert child_run.triggering_user_name == expected
 
     def test_trigger_dag_run_value_error(self, client, session, dag_maker):
         """Test that error is raised when a DAG Run has ValueError."""
