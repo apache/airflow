@@ -31,9 +31,11 @@ from bisect import bisect_right, insort
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache, partial
 from itertools import groupby
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import UUID
 
@@ -77,10 +79,19 @@ from airflow.callbacks.callback_requests import (
 )
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleUsageTrackingManager
+from airflow.dag_processing.importer_routing import get_claiming_importer
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
 from airflow.exceptions import DagNotFound, ParamValidationError, TaskNotFound, UnknownExecutorException
 from airflow.executors import workloads
 from airflow.executors.executor_loader import ExecutorLoader
+from airflow.executors.workloads.base import BundleInfo
+from airflow.executors.workloads.callback import (
+    EXECUTION_TIMEOUT_KEY,
+    HEARTBEAT_SUPPORTED_KEY,
+    TRY_NUMBER_KEY,
+    CallbackFetchMethod,
+    CallbackLaunchUnconfirmed,
+)
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.asset_partition_warnings import AssetPartitionWaitMonitor
 from airflow.jobs.base_job_runner import BaseJobRunner
@@ -164,6 +175,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.selectable import Exists, Subquery
 
     from airflow._shared.logging.types import Logger
+    from airflow.callbacks.callback_requests import CallbackRequest
     from airflow.executors.base_executor import BaseExecutor
     from airflow.executors.executor_utils import ExecutorName
     from airflow.executors.workloads.types import SchedulerWorkload
@@ -266,6 +278,24 @@ rows on every selection.
 
 :meta private:
 """
+
+EXECUTOR_CALLBACK_REAPER_BATCH_SIZE = 500
+"""Executor callbacks the reaper settles per transaction."""
+
+MAX_CALLBACK_REAPER_BATCHES_PER_CALL = 10
+"""Maximum reaper batches per check interval, so a backlog cannot delay scheduler heartbeats."""
+
+CALLBACK_REAPER_TIME_BUDGET = 1.0
+"""Seconds the synchronous scheduler timer can spend settling callbacks before yielding."""
+
+ROUTED_CALLBACK_HAND_BACK_BATCH_SIZE = 500
+"""Callbacks waiting to be routed that a scheduler with routing off hands back per transaction."""
+
+MAX_ROUTED_CALLBACK_HAND_BACK_BATCHES_PER_CALL = 10
+"""Maximum hand-back batches per check interval, so a backlog cannot delay scheduler heartbeats."""
+
+MAX_ROUTED_CALLBACK_TRIES = 3
+"""Tries at getting a routed callback started, counting failures to route it and starts it missed."""
 
 
 def _eager_load_dag_run_for_validation() -> tuple[LoaderOption, LoaderOption]:
@@ -853,6 +883,23 @@ class _PartitionRing:
         self._pass_oldest = next_oldest
 
 
+@dataclass(frozen=True)
+class _CallbackTarget:
+    """Where a Dag processor callback is routed, and what its workload is made from."""
+
+    request: CallbackRequest
+    executor: BaseExecutor
+    executor_name: str | None
+    queue: str | None
+    executor_config: dict | None
+    dag_run: DagRun
+    dag_rel_path: Path
+
+
+class _UnroutableCallbackError(Exception):
+    """A Dag processor callback no executor can run, whatever the free slots."""
+
+
 class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
     """
     SchedulerJobRunner runs for a specific time interval and schedules jobs that are ready to run.
@@ -913,6 +960,22 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         )
         self._parallelism = conf.getint("core", "parallelism")
         self._multi_team = conf.getboolean("core", "multi_team")
+        self._route_dag_processor_callbacks_enabled = conf.getboolean(
+            "callbacks", "route_dag_processor_callbacks"
+        )
+        self._routed_callback_execution_timeout = conf.getint(
+            "callbacks", "routed_callback_execution_timeout"
+        )
+        self._max_routed_callbacks_per_loop = conf.getint("callbacks", "max_routed_callbacks_per_loop")
+        if self._route_dag_processor_callbacks_enabled:
+            if self._max_routed_callbacks_per_loop < 1:
+                raise ValueError("[callbacks] max_routed_callbacks_per_loop must be at least 1")
+            if self._routed_callback_execution_timeout < 1:
+                raise ValueError("[callbacks] routed_callback_execution_timeout must be at least 1 second")
+        # Where the next scan of callbacks waiting to be routed resumes.
+        self._callback_sweep_cursor: UUID | None = None
+        # The executor each callback left waiting for a free slot would run on.
+        self._waiting_callback_executors: dict[UUID, BaseExecutor] = {}
         self._dag_tags_in_metrics = conf.getboolean("metrics", "dag_tags_in_metrics", fallback=False)
         self._max_partition_dag_runs_per_loop = MAX_PARTITION_DAG_RUNS_PER_LOOP
         # Edge-triggers the "partition Dag run cap reached" audit Log rows: the dag_ids whose row
@@ -929,6 +992,16 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         self.executors: list[BaseExecutor] = executors if executors else ExecutorLoader.init_executors()
         self.executor: BaseExecutor = self.executors[0]
+        if self._route_dag_processor_callbacks_enabled:
+            unsupported = {
+                type(executor).__name__ for executor in self.executors if not executor.can_route_callbacks
+            }
+            if unsupported:
+                raise ValueError(
+                    "[callbacks] route_dag_processor_callbacks needs every executor to run and revoke "
+                    f"callbacks, but {', '.join(sorted(unsupported))} cannot. Install an executor version "
+                    "that supports routed Dag callbacks."
+                )
 
         # Daemon thread per check, not a pool: only one check is ever in flight per executor, and a
         # hung check can't block process exit the way a pool worker would.
@@ -2359,26 +2432,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     # Can't happen since we queried ExecutorCallback, but satisfies mypy.
                     continue
 
-                # TODO: Add dagrun_id as a proper ORM foreign key on the callback table instead of storing in data dict.
-                #       This would eliminate this reconstruction step. For now, all ExecutorCallbacks
-                #       are expected to have dag_run_id set in their data dict (e.g., by Deadline.handle_miss).
-                if not isinstance(callback.data, dict) or "dag_run_id" not in callback.data:
-                    self.log.error(
-                        "ExecutorCallback %s is missing required 'dag_run_id' in data dict. "
-                        "This indicates a bug in callback creation. Skipping callback.",
-                        callback.id,
-                    )
-                    continue
-
-                dag_run_id = callback.data["dag_run_id"]
-                dag_run = session.get(DagRun, dag_run_id)
-
+                dag_run = callback.get_dag_run(session=session)
                 if dag_run is None:
-                    self.log.warning(
-                        "Could not find DagRun with id=%s for callback %s. DagRun may have been deleted.",
-                        dag_run_id,
-                        callback.id,
-                    )
+                    callback.state = CallbackState.FAILED
+                    callback.output = "The original Dag run could not be found"
+                    self.log.warning("Failing callback %s: %s", callback.id, callback.output)
                     continue
 
                 workload = workloads.ExecuteCallback.make(
@@ -2391,7 +2449,431 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 callback.state = CallbackState.QUEUED
                 callback.queued_at = timezone.utcnow()
                 callback.queued_by_job_id = self.job.id
+                if callback.fetch_method == CallbackFetchMethod.IMPORT_PATH:
+                    callback.heartbeat_supported = True
+                    # An API server that predates the column reads the capability from the data.
+                    callback.data = {**callback.data, HEARTBEAT_SUPPORTED_KEY: True}
                 session.add(callback)
+
+    def _reap_executor_callbacks(self) -> None:
+        """Fail running executor callbacks whose worker went silent, and free settled callbacks' slots."""
+        now = timezone.utcnow()
+        stop_at = time.monotonic() + CALLBACK_REAPER_TIME_BUDGET
+        for _ in range(MAX_CALLBACK_REAPER_BATCHES_PER_CALL):
+            with create_session() as session:
+                batch_size = self._fail_silent_callback_batch(now=now, stop_at=stop_at, session=session)
+            if batch_size < EXECUTOR_CALLBACK_REAPER_BATCH_SIZE or time.monotonic() >= stop_at:
+                break
+        with create_session() as session:
+            self._release_settled_callbacks(session=session)
+
+    def _fail_silent_callback_batch(
+        self, *, now: datetime, session: Session, stop_at: float = float("inf")
+    ) -> int:
+        """
+        Fail a batch of running executor callbacks whose worker missed its heartbeat or report deadline.
+
+        Any scheduler can fail them: the scheduler whose executor holds the callback frees its slot
+        in ``_release_settled_callbacks``. Callbacks still queued are left to
+        ``_handle_callbacks_stuck_in_queued``.
+
+        :return: The number of callbacks selected, which is less than a full batch when none remain.
+        """
+        stmt = (
+            select(ExecutorCallback)
+            .where(
+                ExecutorCallback.state == CallbackState.RUNNING,
+                ExecutorCallback.state_deadline <= now,
+            )
+            .order_by(ExecutorCallback.state_deadline, ExecutorCallback.id)
+            .limit(EXECUTOR_CALLBACK_REAPER_BATCH_SIZE)
+        )
+        callbacks = session.scalars(
+            with_row_locks(stmt, session, of=ExecutorCallback, skip_locked=True)
+        ).all()
+        for index, callback in enumerate(callbacks):
+            if index and time.monotonic() >= stop_at:
+                return index
+            deadline = cast("datetime", callback.state_deadline)
+            description = str(callback)
+            dag_id = callback.get_dag_id()
+            if callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE:
+                reason = (
+                    f"No worker result by {deadline.isoformat()} "
+                    "([callbacks] routed_callback_execution_timeout plus a reporting grace period)"
+                )
+            else:
+                reason = f"No worker heartbeat by {deadline.isoformat()} ([scheduler] task_instance_heartbeat_timeout)"
+            updated = cast(
+                "CursorResult",
+                session.execute(
+                    update(Callback)
+                    .where(
+                        Callback.id == callback.id,
+                        Callback.state == CallbackState.RUNNING,
+                        # A worker can renew its lease after our read when row locking is disabled.
+                        Callback.state_deadline <= now,
+                    )
+                    .values(state=CallbackState.FAILED, state_deadline=None, output=reason)
+                    .execution_options(synchronize_session=False)
+                ),
+            )
+            session.expire(callback)
+            if not updated.rowcount:
+                continue
+            self.log.warning("Failing executor callback %s: %s", description, reason)
+            stats.incr(
+                "scheduler.executor_callbacks.reaped",
+                tags=prune_dict({"team_name": resolve_team_name(dag_id, session=session)}),
+            )
+        return len(callbacks)
+
+    def _release_settled_callbacks(self, *, session: Session) -> None:
+        """
+        Free the executor slots this scheduler still holds for callbacks no longer queued or running.
+
+        A callback the reaper failed, on this scheduler or another, gets no executor event when its
+        worker is lost, so its executor would otherwise keep its slot for good.
+        """
+        held: dict[CallbackKey, list[BaseExecutor]] = defaultdict(list)
+        for executor in self.executors:
+            for key in {
+                *executor.running,
+                *executor.executor_queues[workloads.WorkloadType.EXECUTE_CALLBACK],
+            }:
+                if isinstance(key, CallbackKey):
+                    held[key].append(executor)
+        if not held:
+            return
+
+        active = set(
+            session.scalars(
+                select(Callback.id).where(
+                    Callback.id.in_([UUID(key.id) for key in held]),
+                    Callback.state.in_((CallbackState.QUEUED, CallbackState.RUNNING)),
+                )
+            )
+        )
+        for key, executors in held.items():
+            if UUID(key.id) in active:
+                continue
+            for executor in executors:
+                executor.release_callback(key)
+
+    def _route_dag_processor_callbacks(self, *, session: Session) -> None:
+        """
+        Queue Dag processor callbacks on executors.
+
+        With routing on, callback sinks store Dag processor callbacks as executor callbacks waiting
+        SCHEDULED (see ``ExecutorCallback.from_dag_processor_request``). A routed callback is marked
+        QUEUED in the transaction that queues it. One that no executor can run is failed with the
+        reason, and one that fails to route is tried again in a later loop, up to
+        ``MAX_ROUTED_CALLBACK_TRIES``.
+
+        Each scheduler admits callbacks per loop into at most half its free logical slots and half
+        each of its executor instances' free slots, rounded down, with at least one when a slot is
+        free. This leaves local capacity for tasks when more than one slot is free; it does not
+        reserve shared workers or limit callback concurrency across schedulers. Executors send
+        callbacks first, and one left waiting in an executor for a slot would age toward
+        ``[scheduler] task_queued_timeout``. Callbacks that could be routed but find no free slot wait
+        for a later loop, while those no executor can run are failed without waiting for one.
+        """
+        free_slots = self._parallelism - sum(executor.slots_occupied for executor in self.executors)
+        budget = min(self._max_routed_callbacks_per_loop, max(1, free_slots // 2)) if free_slots > 0 else 0
+        executor_budgets = {
+            executor: max(1, executor.slots_available // 2) if executor.slots_available > 0 else 0
+            for executor in self.executors
+        }
+        now = timezone.utcnow()
+        examined: set[UUID] = set()
+        if budget > 0:
+            # Oldest first, so callbacks are routed in the order they were requested.
+            oldest = self._select_waiting_callbacks(session=session)
+            for callback in oldest:
+                examined.add(callback.id)
+                if executor := self._settle_waiting_callback(
+                    callback,
+                    now=now,
+                    can_queue=budget > 0,
+                    executor_budgets=executor_budgets,
+                    session=session,
+                ):
+                    budget -= 1
+                    executor_budgets[executor] -= 1
+            if len(oldest) < self._max_routed_callbacks_per_loop:
+                # That was every waiting callback no other scheduler is locking.
+                return
+
+        # After a full oldest window, or none for lack of a free slot, the next window is checked too,
+        # resuming after the last one checked, so callbacks waiting for a slot don't keep the rest from
+        # being routed or failed.
+        swept = self._select_waiting_callbacks(
+            session=session, after=self._callback_sweep_cursor, exclude=examined
+        )
+        self._callback_sweep_cursor = (
+            swept[-1].id if len(swept) == self._max_routed_callbacks_per_loop else None
+        )
+        for callback in swept:
+            if executor := self._settle_waiting_callback(
+                callback,
+                now=now,
+                can_queue=budget > 0,
+                executor_budgets=executor_budgets,
+                session=session,
+            ):
+                budget -= 1
+                executor_budgets[executor] -= 1
+
+    def _select_waiting_callbacks(
+        self, *, session: Session, after: UUID | None = None, exclude: set[UUID] | None = None
+    ) -> Sequence[ExecutorCallback]:
+        query = (
+            select(ExecutorCallback)
+            .where(
+                ExecutorCallback.type == CallbackType.EXECUTOR,
+                ExecutorCallback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE,
+                ExecutorCallback.state == CallbackState.SCHEDULED,
+            )
+            .order_by(ExecutorCallback.id)
+            .limit(self._max_routed_callbacks_per_loop)
+        )
+        if after is not None:
+            query = query.where(ExecutorCallback.id > after)
+        if exclude:
+            query = query.where(ExecutorCallback.id.not_in(exclude))
+        return session.scalars(with_row_locks(query, session, of=ExecutorCallback, skip_locked=True)).all()
+
+    def _settle_waiting_callback(
+        self,
+        callback: ExecutorCallback,
+        *,
+        now: datetime,
+        can_queue: bool,
+        executor_budgets: dict[BaseExecutor, int],
+        session: Session,
+    ) -> BaseExecutor | None:
+        """
+        Route a waiting callback, fail it if no executor can run it, or leave it waiting.
+
+        A callback left waiting is only looked up again once its executor has a free slot: waiting costs
+        no queries, and the callback is queued by its current Dag run and team.
+
+        :return: The executor it was queued on, or ``None`` if it wasn't queued.
+        """
+
+        def has_free_slot(executor: BaseExecutor) -> bool:
+            return can_queue and executor_budgets[executor] > 0 and executor.slots_available > 0
+
+        try:
+            executor = self._waiting_callback_executors.pop(callback.id, None)
+            if executor is not None and not has_free_slot(executor):
+                self._waiting_callback_executors[callback.id] = executor
+                return None
+            with session.begin_nested():
+                target = self._get_callback_target(callback, session=session)
+                if has_free_slot(target.executor):
+                    self._queue_routed_callback(callback, target, now=now, session=session)
+                    return target.executor
+            self._waiting_callback_executors[callback.id] = target.executor
+        except _UnroutableCallbackError as e:
+            self.log.warning("Failing callback %s, which no executor can run: %s", callback.id, e)
+            callback.state = CallbackState.FAILED
+            callback.output = str(e)
+        except Exception as e:
+            self.log.exception("Failed to route callback %s", callback.id)
+            try_number = callback.data.get(TRY_NUMBER_KEY, 1)
+            if try_number < MAX_ROUTED_CALLBACK_TRIES:
+                callback.data = {**callback.data, TRY_NUMBER_KEY: try_number + 1}
+            else:
+                callback.state = CallbackState.FAILED
+                callback.output = f"Could not be routed in {try_number} tries: {e}"
+        return None
+
+    def _get_callback_target(self, callback: ExecutorCallback, *, session: Session) -> _CallbackTarget:
+        """
+        Return where a waiting Dag processor callback runs.
+
+        :raises _UnroutableCallbackError: If no executor can run it.
+        """
+        request = callback.get_callback_request()
+        if request is None:
+            raise _UnroutableCallbackError("It stores no callback request")
+        executor_name: str | None = None
+        queue: str | None = None
+        executor_config: dict | None = None
+        dag_id, run_id, started_ti_id = request.get_routing_info()
+        if started_ti_id is not None:
+            executor_name, queue, executor_config = self._get_task_executor_settings(
+                started_ti_id, session=session
+            )
+
+        if callback.has_dag_run_reference:
+            dag_run = callback.get_dag_run(session=session)
+        else:
+            dag_run = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id))
+        if dag_run is None:
+            raise _UnroutableCallbackError(f"Dag run {run_id} of {dag_id} not found")
+        serialized_dag = self.scheduler_dag_bag.get_dag_for_run(dag_run, session=session)
+        if serialized_dag is None or not serialized_dag.relative_fileloc:
+            raise _UnroutableCallbackError(f"No serialized Dag found for Dag run {run_id} of {dag_id}")
+        # Versioned bundles retain the original file. A live bundle only has its current path.
+        dag_rel_path = (
+            request.filepath if request.bundle_version is not None else serialized_dag.relative_fileloc
+        )
+        if get_claiming_importer(str(dag_rel_path), request.bundle_name) is not None:
+            raise _UnroutableCallbackError("Callbacks of Lang-SDK Dags are not supported")
+
+        team_name = (
+            self._get_team_names_for_dag_ids([dag_id], session).get(dag_id) if self._multi_team else None
+        )
+        executor = self._resolve_executor(executor_name, team_name)
+        if executor is None or not executor.can_route_callbacks:
+            raise _UnroutableCallbackError(
+                f"No executor {executor_name or 'default'} able to run callbacks is configured for "
+                f"Dag {dag_id}"
+            )
+        return _CallbackTarget(
+            request=request,
+            executor=executor,
+            executor_name=executor_name,
+            queue=queue,
+            executor_config=executor_config,
+            dag_run=dag_run,
+            dag_rel_path=Path(dag_rel_path),
+        )
+
+    def _queue_routed_callback(
+        self, callback: ExecutorCallback, target: _CallbackTarget, *, now: datetime, session: Session
+    ) -> None:
+        callback.set_dag_run(target.dag_run)
+        data = {
+            **callback.data,
+            "dag_id": target.dag_run.dag_id,
+            "dag_run_id": target.dag_run.id,
+            EXECUTION_TIMEOUT_KEY: self._routed_callback_execution_timeout,
+        }
+        if target.executor_name:
+            data["executor"] = target.executor_name
+        if target.queue:
+            data["queue"] = target.queue
+        callback.data = data
+        callback.state = CallbackState.QUEUED
+        # ``_handle_callbacks_stuck_in_queued`` routes it again if it doesn't start in time.
+        callback.queued_at = now
+        callback.queued_by_job_id = self.job.id
+        # Written before the workload is queued: one queued for a row that then failed to save would
+        # still reach a worker.
+        session.flush()
+
+        request = target.request
+        workload = workloads.ExecuteCallback.make(
+            callback=callback,
+            dag_run=target.dag_run,
+            dag_rel_path=target.dag_rel_path,
+            generator=target.executor.jwt_generator,
+            bundle_info=BundleInfo(
+                name=request.bundle_name, version=request.bundle_version, version_data=request.version_data
+            ),
+            executor_config=target.executor_config,
+        )
+        target.executor.queue_workload(workload, session=session)
+        self.log.info("Routed callback %s to %s", callback, target.executor)
+
+    @classmethod
+    def _replace_unstarted_callback(
+        cls, callback: ExecutorCallback, reason: str, *, session: Session
+    ) -> bool:
+        """
+        Fail a routed callback that never started, and store a new one waiting to be routed in its place.
+
+        The new callback has its own ID, so the token issued for this one can never start it. After
+        ``MAX_ROUTED_CALLBACK_TRIES`` the callback is only failed. The caller expires ``callback``.
+
+        :return: Whether it was still queued and was settled.
+        """
+        callback_id = callback.id
+        try_number = callback.data.get(TRY_NUMBER_KEY, 1)
+        # Routing refuses callbacks without a request, so a routed one always has one.
+        request = callback.get_callback_request()
+        replace = request is not None and try_number < MAX_ROUTED_CALLBACK_TRIES
+        output = (
+            f"{reason}; routed again as a new callback"
+            if replace
+            else f"{reason}; not routed again after {try_number} tries"
+        )
+        # The worker can start the callback through ``/run`` between the caller's read and this write.
+        updated = cast(
+            "CursorResult",
+            session.execute(
+                update(Callback)
+                .where(
+                    Callback.id == callback_id,
+                    Callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE,
+                    Callback.state == CallbackState.QUEUED,
+                )
+                .values(state=CallbackState.FAILED, state_deadline=None, output=output)
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        if not updated.rowcount:
+            return False
+        if request is None or not replace:
+            cls.logger().warning("Failing routed callback %s: %s", callback_id, output)
+            return True
+        replacement = ExecutorCallback.from_dag_processor_request(request)
+        replacement.dag_run_id = callback.dag_run_id
+        replacement.has_dag_run_reference = callback.has_dag_run_reference
+        replacement.data[TRY_NUMBER_KEY] = try_number + 1
+        session.add(replacement)
+        session.flush()
+        cls.logger().warning(
+            "Replacing routed callback %s, which never started, with %s: %s",
+            callback_id,
+            replacement.id,
+            reason,
+        )
+        return True
+
+    @staticmethod
+    def _hand_back_waiting_callbacks() -> None:
+        """
+        Hand callbacks stored for routing back to the Dag processor, a committed batch at a time.
+
+        At most ``MAX_ROUTED_CALLBACK_HAND_BACK_BATCHES_PER_CALL`` batches: the next call goes on with
+        the rest, so a backlog doesn't keep the scheduler loop from heartbeating.
+        """
+        for _ in range(MAX_ROUTED_CALLBACK_HAND_BACK_BATCHES_PER_CALL):
+            with create_session() as session:
+                waiting_ids = session.scalars(
+                    select(Callback.id)
+                    .where(
+                        Callback.type == CallbackType.EXECUTOR,
+                        Callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE,
+                        Callback.state == CallbackState.SCHEDULED,
+                    )
+                    .limit(ROUTED_CALLBACK_HAND_BACK_BATCH_SIZE)
+                ).all()
+                if waiting_ids:
+                    session.execute(
+                        update(Callback)
+                        .where(Callback.id.in_(waiting_ids), Callback.state == CallbackState.SCHEDULED)
+                        .values(type=CallbackType.DAG_PROCESSOR, state=None)
+                        .execution_options(synchronize_session=False)
+                    )
+            if len(waiting_ids) < ROUTED_CALLBACK_HAND_BACK_BATCH_SIZE:
+                return
+
+    @staticmethod
+    def _get_task_executor_settings(
+        ti_id: UUID, *, session: Session
+    ) -> tuple[str | None, str | None, dict | None]:
+        """Return executor settings of a task attempt, or ``None`` for the team's defaults."""
+        ti = session.execute(
+            select(TI.executor, TI.queue, TI.executor_config)
+            .where(TI.id == ti_id)
+            .execution_options(include_all_attempts=True)
+        ).one_or_none()
+        return (ti.executor, ti.queue, ti.executor_config) if ti is not None else (None, None, None)
 
     @staticmethod
     def _process_task_event_logs(log_records: deque[Log], session: Session):
@@ -2536,10 +3018,32 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     state,
                 )
                 continue
+            if (
+                state == CallbackState.FAILED
+                and callback.state == CallbackState.QUEUED
+                and callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
+                and isinstance(callback, ExecutorCallback)
+            ):
+                # Its executor failed it before any worker started it, and ``/run`` starts only queued
+                # callbacks, so it can still be routed again.
+                reason = "Its executor failed it before it started"
+                cls._replace_unstarted_callback(
+                    callback, f"{reason}: {info}" if info else reason, session=session
+                )
+                session.expire(callback)
+                continue
 
-            new_values: dict[str, Any] = {"state": state}
+            new_values: dict[str, Any] = {"state": state, "state_deadline": None}
             if state == CallbackState.FAILED:
                 new_values["output"] = str(info) if info else "Execution failed"
+
+            in_flight: ColumnElement[bool] = Callback.state.in_((CallbackState.QUEUED, CallbackState.RUNNING))
+            if isinstance(info, CallbackLaunchUnconfirmed):
+                # The executor may have lost the launch response of a worker that did start. One with a
+                # heartbeat keeps running, and the reaper fails it if it goes silent.
+                in_flight = and_(
+                    in_flight, or_(Callback.state == CallbackState.QUEUED, Callback.state_deadline.is_(None))
+                )
 
             # The QUEUED/RUNNING check above reads an ORM snapshot, and the supervisor can report a
             # terminal state through the API before this write lands. Repeating it here stops a
@@ -2548,10 +3052,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 "CursorResult",
                 session.execute(
                     update(Callback)
-                    .where(
-                        Callback.id == callback_uuid,
-                        Callback.state.in_((CallbackState.QUEUED, CallbackState.RUNNING)),
-                    )
+                    .where(Callback.id == callback_uuid, in_flight)
                     .values(**new_values)
                     .execution_options(synchronize_session=False)
                 ),
@@ -2561,8 +3062,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
             if not updated.rowcount:
                 cls.logger().info(
-                    "Callback %s reached a terminal state before its executor event (%s) was handled; "
-                    "keeping the reported result",
+                    "Callback %s no longer accepts this executor event (%s); keeping its state",
                     callback_id,
                     state,
                 )
@@ -2721,6 +3221,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
 
             if ti_queued and not ti_requeued:
+                task_started = ti.has_run_on_worker
                 team_name = (
                     DagModel.get_team_name(ti.dag_id, session=session)
                     if conf.getboolean("core", "multi_team")
@@ -2772,7 +3273,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     if not _ensure_ti_has_dag_version_id(ti, session, cls.logger()):
                         continue
                     request = TaskCallbackRequest(
-                        filepath=ti.dag_model.relative_fileloc or "",
+                        filepath=dag.relative_fileloc or ti.dag_model.relative_fileloc or "",
                         bundle_name=_bundle_name,
                         bundle_version=_bundle_version,
                         version_data=_version_data,
@@ -2785,6 +3286,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                             if ti.is_eligible_to_retry()
                             else TaskInstanceState.FAILED
                         ),
+                        task_started=task_started,
                         context_from_server=TIRunContext(
                             dag_run=DRDataModel.model_validate(ti.dag_run, from_attributes=True),
                             max_tries=ti.max_tries,
@@ -2808,7 +3310,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     if not _ensure_ti_has_dag_version_id(ti, session, cls.logger()):
                         continue
                     email_request = EmailRequest(
-                        filepath=ti.dag_model.relative_fileloc or "",
+                        filepath=dag.relative_fileloc or ti.dag_model.relative_fileloc or "",
                         bundle_name=_email_bundle_name,
                         bundle_version=_email_bundle_version,
                         version_data=_email_version_data,
@@ -2817,6 +3319,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         ),
                         msg=msg,
                         email_type="retry" if ti.is_eligible_to_retry() else "failure",
+                        task_started=task_started,
                         context_from_server=TIRunContext(
                             dag_run=DRDataModel.model_validate(ti.dag_run, from_attributes=True),
                             max_tries=ti.max_tries,
@@ -2924,12 +3427,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # for a normal return or SystemExit (^C, SIGTERM), FAILED if the loop raised.
         executor_jobs_state = JobState.SUCCESS
         try:
-            callback_sink: DatabaseCallbackSink
+            from airflow.callbacks.database_callback_sink import get_callback_sink
 
-            from airflow.callbacks.database_callback_sink import DatabaseCallbackSink
-
-            self.log.debug("Using DatabaseCallbackSink as callback sink.")
-            callback_sink = DatabaseCallbackSink()
+            callback_sink = get_callback_sink()
 
             for executor in self.executors:
                 executor.job_id = self.job.id
@@ -3143,6 +3643,31 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self._handle_callbacks_stuck_in_queued,
             non_fatal=True,
         )
+        timers.call_regular_interval(
+            conf.getfloat("scheduler", "task_queued_timeout_check_interval"),
+            self._reap_executor_callbacks,
+            non_fatal=True,
+        )
+        if self._route_dag_processor_callbacks_enabled:
+            # Forgets callbacks other schedulers settled, and has the rest wait on their current team's
+            # executor.
+            timers.call_regular_interval(
+                conf.getfloat("scheduler", "task_queued_timeout_check_interval"),
+                self._waiting_callback_executors.clear,
+            )
+        else:
+            # The loop doesn't look for callbacks to route then. Ones stored while routing was on, or by
+            # a component that still has it on, are handed back at startup and then on this interval.
+            try:
+                self._hand_back_waiting_callbacks()
+            except Exception:
+                # Not worth failing startup for: the timer tries again.
+                self.log.exception("Failed to hand back waiting callbacks")
+            timers.call_regular_interval(
+                conf.getfloat("scheduler", "task_queued_timeout_check_interval"),
+                self._hand_back_waiting_callbacks,
+                non_fatal=True,
+            )
 
         timers.call_regular_interval(
             conf.getfloat("scheduler", "parsing_cleanup_interval"),
@@ -3193,6 +3718,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # are picked up each iteration without requiring a scheduler restart.
             self._dag_id_to_team_name = {}
             with stats.timer("scheduler.scheduler_loop_duration") as timer:
+                if self._route_dag_processor_callbacks_enabled:
+                    with create_session() as session:
+                        # Ahead of the tasks that would take the free executor slots.
+                        self._route_dag_processor_callbacks(session=session)
+
                 with create_session() as session:
                     # This will schedule for as many executors as possible.
                     num_queued_tis = self._do_scheduling(session)
@@ -5056,7 +5586,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         """
         Handle executor callbacks queued for longer than `task_queued_timeout`.
 
-        Each callback is revoked from its executor and failed. Unlike tasks they are not requeued.
+        Each callback is revoked from its executor and failed. A routed Dag processor callback is
+        replaced by a new one waiting to be routed, up to ``MAX_ROUTED_CALLBACK_TRIES``; other
+        callbacks are not retried.
         """
         callbacks_stuck_in_queued = self._get_callbacks_stuck_in_queued(session)
         for executor, stuck_callbacks in self._executor_to_workloads(
@@ -5070,20 +5602,25 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     )
                     # The supervisor may have started the callback after it was selected. The savepoint undoes the
                     # failure if the executor cannot revoke.
+                    is_routed = callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
                     with session.begin_nested():
-                        updated = cast(
-                            "CursorResult",
-                            session.execute(
-                                update(Callback)
-                                .where(Callback.id == callback_id, Callback.state == CallbackState.QUEUED)
-                                .values(state=CallbackState.FAILED, output=output)
-                                .execution_options(synchronize_session=False)
-                            ),
-                        )
-                        if updated.rowcount:
+                        if is_routed:
+                            settled = self._replace_unstarted_callback(callback, output, session=session)
+                        else:
+                            updated = cast(
+                                "CursorResult",
+                                session.execute(
+                                    update(Callback)
+                                    .where(Callback.id == callback_id, Callback.state == CallbackState.QUEUED)
+                                    .values(state=CallbackState.FAILED, output=output)
+                                    .execution_options(synchronize_session=False)
+                                ),
+                            )
+                            settled = bool(updated.rowcount)
+                        if settled:
                             executor.revoke_workload(callback)
                     session.expire(callback)
-                    if updated.rowcount:
+                    if settled and not is_routed:
                         self.log.info("Callback stuck in queued; marked failed. callback_id=%s", callback_id)
             except NotImplementedError:
                 continue
@@ -5102,6 +5639,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         """Query db for executor callbacks that are stuck in queued."""
         return session.scalars(
             select(ExecutorCallback).where(
+                ExecutorCallback.type == CallbackType.EXECUTOR,
                 ExecutorCallback.state == CallbackState.QUEUED,
                 ExecutorCallback.queued_at
                 < (timezone.utcnow() - timedelta(seconds=self._task_queued_timeout)),
@@ -5164,7 +5702,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     # inside a loop.  If backfilling fails we simply skip the callback.
                     if _ensure_ti_has_dag_version_id(ti, session, self.log):
                         request = TaskCallbackRequest(
-                            filepath=ti.dag_model.relative_fileloc or "",
+                            filepath=dag.relative_fileloc or ti.dag_model.relative_fileloc or "",
                             bundle_name=_stuck_bundle_name,
                             bundle_version=_stuck_bundle_version,
                             version_data=_stuck_version_data,
@@ -5172,6 +5710,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                                 ti, model=TIDataModel, map_index=coordinates.public_map_index(ti)
                             ),
                             msg=msg,
+                            task_started=ti.has_run_on_worker,
                             context_from_server=TIRunContext(
                                 dag_run=ti.dag_run,
                                 max_tries=ti.max_tries,
@@ -5741,6 +6280,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # of silently skipping it, and so email/callback gating below can check the real task
             # definition. Unlike that path, there's no executor-reported state to fall back to here,
             # so a load failure still falls through to fail the TI below, just without task context.
+            dag = None
             try:
                 dag = self.scheduler_dag_bag.get_dag_for_run(dag_run=ti.dag_run, session=session)
                 if not dag:
@@ -5795,6 +6335,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 else:
                     callback_map_index = coordinates.public_map_index(ti)
             if callback_map_index is not None:
+                callback_filepath = (
+                    (dag.relative_fileloc if dag else None) or ti.dag_model.relative_fileloc or ""
+                )
                 context_from_server = TIRunContext(
                     dag_run=DRDataModel.model_validate(ti.dag_run, from_attributes=True),
                     max_tries=ti.max_tries,
@@ -5803,7 +6346,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     xcom_keys_to_clear=[],
                 )
                 request = TaskCallbackRequest(
-                    filepath=ti.dag_model.relative_fileloc or "",
+                    filepath=callback_filepath,
                     bundle_name=bundle_name,
                     bundle_version=bundle_version,
                     version_data=version_data,
@@ -5820,7 +6363,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 if task is not None and task.email and (task.email_on_failure or task.email_on_retry):
                     self.executor.send_callback(
                         EmailRequest(
-                            filepath=ti.dag_model.relative_fileloc or "",
+                            filepath=callback_filepath,
                             bundle_name=bundle_name,
                             bundle_version=bundle_version,
                             version_data=version_data,
@@ -6324,8 +6867,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         else:
             team_name = None
 
+        return self._resolve_executor(workload.get_executor_name(), team_name)
+
+    def _resolve_executor(self, executor_name: str | None, team_name: str | None) -> BaseExecutor | None:
         executor: BaseExecutor | None
-        executor_name = workload.get_executor_name()
         if executor_name is None and not team_name:
             # No team and no executor named on the workload, so it's always the global default.
             executor = self.executor
@@ -6345,9 +6890,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 executor = executors_by_name[resolved_name]
 
         if executor is not None:
-            self.log.debug(
-                "Found executor %s for task or callback %s (team: %s)", executor.name, workload, team_name
-            )
+            self.log.debug("Found executor %s for team %s", executor.name, team_name)
         else:
             # This case should not happen unless some (as of now unknown) edge case occurs or direct DB
             # modification, since the DAG parser will validate the tasks in the DAG and ensure the executor
@@ -6356,7 +6899,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # ourselves here and the user should get some feedback about that.
             self.log.warning(
                 "Executor, %s, was not found but a Task or Callback was configured to use it",
-                workload.get_executor_name(),
+                executor_name,
             )
 
         return executor

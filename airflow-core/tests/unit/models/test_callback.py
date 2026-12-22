@@ -23,10 +23,11 @@ from unittest.mock import patch
 
 import pytest
 import structlog
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from uuid6 import uuid7
 
 from airflow._shared.module_loading import accepts_context
+from airflow._shared.timezones import timezone
 from airflow.callbacks.callback_requests import DagCallbackRequest
 from airflow.executors.workloads.callback import (
     CALLBACK_KWARGS_ENCODING_KEY,
@@ -39,10 +40,13 @@ from airflow.models.callback import (
     CallbackFetchMethod,
     CallbackState,
     CallbackType,
+    DagAttributeExecutorCallback,
     DagProcessorCallback,
     ExecutorCallback,
     TriggererCallback,
 )
+from airflow.models.dagrun import DagRun
+from airflow.models.deadline import Deadline
 from airflow.sdk import serde
 from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
@@ -305,6 +309,121 @@ class TestCallback:
             assert "team_name" not in metric_info["tags"]
 
 
+class TestCallbackDagRun:
+    @pytest.fixture
+    def dag_run(self, dag_maker):
+        with dag_maker(dag_id="callback_dag_run"):
+            pass
+        return dag_maker.create_dagrun()
+
+    @staticmethod
+    def make_callback(dag_run=None, **data):
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+        callback.data.update(data)
+        if dag_run is not None:
+            callback.set_dag_run(dag_run)
+        return callback
+
+    def test_set_dag_run_links_the_run(self, session, dag_run):
+        callback = self.make_callback(dag_run)
+        session.add(callback)
+        session.flush()
+
+        assert callback.dag_run_id == dag_run.id
+        assert callback.has_dag_run_reference is True
+        assert callback.get_dag_run(session=session) == dag_run
+
+    def test_get_dag_run_is_none_once_the_linked_run_is_deleted(self, session, dag_run):
+        callback = self.make_callback(dag_run, dag_run_id=str(dag_run.id))
+        session.add(callback)
+        session.flush()
+        callback.dag_run_id = None
+
+        assert callback.get_dag_run(session=session) is None
+
+    @pytest.mark.parametrize("data", [{}, {"dag_run_id": "not-a-number"}], ids=["missing", "not-an-id"])
+    def test_get_dag_run_is_none_without_a_usable_reference(self, session, data):
+        assert self.make_callback(**data).get_dag_run(session=session) is None
+
+    def test_get_dag_run_resolves_a_legacy_row_through_its_stored_request(self, session, dag_run):
+        request = DagCallbackRequest(
+            dag_id=dag_run.dag_id,
+            run_id=dag_run.run_id,
+            filepath="dag.py",
+            bundle_name="testing",
+            bundle_version=None,
+        )
+        callback = DagProcessorCallback(priority_weight=1, callback=request)
+        callback.data["dag_run_id"] = str(dag_run.id)
+
+        assert callback.get_dag_run(session=session) == dag_run
+
+    def test_get_dag_run_ignores_a_legacy_row_whose_run_id_was_reused(self, session, dag_run):
+        request = DagCallbackRequest(
+            dag_id=dag_run.dag_id,
+            run_id="another-run",
+            filepath="dag.py",
+            bundle_name="testing",
+            bundle_version=None,
+        )
+        callback = DagProcessorCallback(priority_weight=1, callback=request)
+        callback.data["dag_run_id"] = str(dag_run.id)
+
+        assert callback.get_dag_run(session=session) is None
+
+    def test_get_dag_run_resolves_a_legacy_deadline_from_its_context_snapshot(self, session, dag_run):
+        callback = self.make_callback(
+            dag_run_id=str(dag_run.id),
+            kwargs={"context": {"dag_run": {"dag_id": dag_run.dag_id, "dag_run_id": dag_run.run_id}}},
+        )
+
+        assert callback.get_dag_run(session=session) == dag_run
+
+    def test_get_dag_run_resolves_a_legacy_deadline_through_its_deadline_row(self, session, dag_run):
+        deadline = Deadline(
+            deadline_time=timezone.utcnow(),
+            callback=SyncCallback(sync_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        )
+        callback = deadline.callback
+        callback.data["dag_run_id"] = str(dag_run.id)
+        session.add(deadline)
+        session.flush()
+
+        assert callback.get_dag_run(session=session) == dag_run
+
+    def test_deleting_the_dag_run_keeps_the_callback_but_unlinks_it(self, session, dag_run):
+        callback = self.make_callback(dag_run)
+        session.add(callback)
+        session.commit()
+
+        session.execute(delete(DagRun).where(DagRun.id == dag_run.id))
+        session.commit()
+        session.expire_all()
+
+        stored = session.get_one(Callback, callback.id)
+        assert stored.dag_run_id is None
+        assert stored.has_dag_run_reference is True
+        assert stored.get_dag_run(session=session) is None
+
+
+class TestGetCallbackRequest:
+    def test_is_none_for_a_callback_without_a_stored_request(self):
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+
+        assert callback.get_callback_request() is None
+
+    def test_reads_the_request_stored_by_serialize(self):
+        request = DagCallbackRequest(
+            dag_id="test_dag", bundle_name="testing", bundle_version="v1", filepath="dag.py", run_id="r"
+        )
+        callback = Callback()
+        callback.data = request.serialize()
+
+        assert callback.get_callback_request() == request
+
+
 class TestTriggererCallback:
     def test_polymorphic_serde(self, session):
         """Test that TriggererCallback can be serialized and deserialized"""
@@ -526,8 +645,12 @@ class TestExecutorCallback:
 
         assert callback.key == CallbackDTO.model_validate(callback, from_attributes=True).key
 
+    def test_rejects_dag_attribute_fetch_for_an_import_path_definition(self):
+        with pytest.raises(ValueError, match="DagAttributeExecutorCallback"):
+            ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.DAG_ATTRIBUTE)
+
     def test_queue(self, session):
-        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.DAG_ATTRIBUTE)
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
         assert callback.state == CallbackState.SCHEDULED
 
         callback.queue(session=session)
@@ -578,6 +701,62 @@ class TestExecutorCallback:
             CALLBACK_KWARGS_ENCODING_KEY not in callback.get_metric_info(CallbackState.SUCCESS, "ok")["tags"]
         )
 
+    @pytest.mark.parametrize(
+        ("heartbeat_timeout", "expected_deadline_offset"),
+        [
+            pytest.param(None, None, id="unmonitored"),
+            pytest.param(timedelta(seconds=300), timedelta(seconds=300), id="monitored"),
+        ],
+    )
+    def test_try_start_claims_a_queued_callback(self, session, heartbeat_timeout, expected_deadline_offset):
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+        callback.state = CallbackState.QUEUED
+        session.add(callback)
+        session.commit()
+        started = timezone.datetime(2026, 10, 22, 12, 0, 0)
+        worker = {"hostname": "worker-1", "pid": 4242}
+
+        assert callback.try_start(
+            started, started_by=worker, heartbeat_timeout=heartbeat_timeout, session=session
+        )
+        session.commit()
+        session.expire_all()
+
+        stored = session.get_one(Callback, callback.id)
+        assert stored.state == CallbackState.RUNNING
+        assert stored.started_at == started
+        assert stored.state_deadline == (
+            started + expected_deadline_offset if expected_deadline_offset else None
+        )
+        assert stored.started_by == worker
+
+    @pytest.mark.parametrize("state", [CallbackState.RUNNING, CallbackState.FAILED, CallbackState.SUCCESS])
+    def test_try_start_leaves_a_callback_that_is_no_longer_queued(self, session, state):
+        """The scheduler can fail a callback stuck in queued between a worker's read and its claim."""
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+        callback.state = CallbackState.QUEUED
+        session.add(callback)
+        session.commit()
+        with create_session(scoped=False) as scheduler_session:
+            scheduler_session.get_one(Callback, callback.id).state = state
+
+        assert not callback.try_start(
+            timezone.utcnow(),
+            started_by={"hostname": "worker-1", "pid": 4242},
+            heartbeat_timeout=timedelta(seconds=300),
+            session=session,
+        )
+        session.commit()
+        session.expire_all()
+
+        stored = session.get_one(Callback, callback.id)
+        assert (stored.state, stored.started_at, stored.state_deadline, stored.started_by) == (
+            state,
+            None,
+            None,
+            None,
+        )
+
     def test_session_get_requires_uuid_not_str(self, session):
         """Filtering the UUID id column with a plain str breaks on SQLite, so
         callers must wrap with ``UUID(...)`` before querying."""
@@ -613,6 +792,98 @@ class TestDagProcessorCallback:
         assert retrieved.bundle_name == "testing"
         assert retrieved.priority_weight == 11
         assert retrieved.state is None
+
+    def test_get_callback_request_without_a_stored_request_raises(self):
+        callback = DagProcessorCallback(
+            priority_weight=1,
+            callback=DagCallbackRequest(
+                dag_id="test_dag", bundle_name="testing", bundle_version=None, filepath="dag.py", run_id="r"
+            ),
+        )
+        callback.data = {}
+
+        with pytest.raises(ValueError, match="stores no callback request"):
+            callback.get_callback_request()
+
+
+def _make_dag_callback_request(**kwargs) -> DagCallbackRequest:
+    return DagCallbackRequest(
+        **{
+            "dag_id": "test_dag",
+            "run_id": "r",
+            "filepath": "dag.py",
+            "bundle_name": "testing",
+            "bundle_version": None,
+            **kwargs,
+        }
+    )
+
+
+class TestDagAttributeExecutorCallback:
+    def test_loads_as_its_own_class_but_stores_the_executor_type(self, session):
+        request = _make_dag_callback_request(bundle_version="v1")
+        callback = DagAttributeExecutorCallback(request)
+        import_path_callback = ExecutorCallback(
+            TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH
+        )
+        session.add_all([callback, import_path_callback])
+        session.commit()
+
+        session.expunge_all()
+        stored = session.get_one(Callback, callback.id)
+        assert isinstance(stored, DagAttributeExecutorCallback)
+        # Schedulers from before Dag-attribute executor callbacks read the stored type.
+        assert (
+            session.scalar(select(Callback.type).where(Callback.id == callback.id)) == CallbackType.EXECUTOR
+        )
+        assert stored.state == CallbackState.SCHEDULED
+        assert stored.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
+        assert stored.bundle_name == "testing"
+        assert stored.get_callback_request() == request
+        assert type(session.get_one(Callback, import_path_callback.id)) is ExecutorCallback
+
+    @pytest.mark.parametrize(
+        ("fetch_method", "report_window"),
+        [
+            (CallbackFetchMethod.DAG_ATTRIBUTE, timedelta(seconds=450)),
+            (CallbackFetchMethod.IMPORT_PATH, None),
+        ],
+    )
+    def test_claiming_holds_a_dag_attribute_callback_to_its_report_window(
+        self, session, fetch_method, report_window
+    ):
+        if fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE:
+            callback = DagAttributeExecutorCallback(_make_dag_callback_request())
+        else:
+            callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=fetch_method)
+        started = timezone.datetime(2026, 10, 22, 12, 0, 0)
+        callback.state = CallbackState.QUEUED
+        callback.data["execution_timeout"] = 300
+        session.add(callback)
+        session.commit()
+
+        assert callback.try_start(
+            started, started_by={"hostname": "worker-1", "pid": 4242}, heartbeat_timeout=None, session=session
+        )
+        session.commit()
+        session.expire_all()
+
+        stored = session.get_one(Callback, callback.id)
+        assert stored.started_at == started
+        assert stored.state_deadline == (started + report_window if report_window else None)
+
+    def test_dag_id_falls_back_to_the_request(self):
+        callback = DagAttributeExecutorCallback(_make_dag_callback_request(dag_id="from_request"))
+
+        assert callback.get_dag_id() == "from_request"
+        callback.data["dag_id"] = "stamped"
+        assert callback.get_dag_id() == "stamped"
+
+    def test_repr_names_its_request_and_executor(self):
+        callback = DagAttributeExecutorCallback(_make_dag_callback_request())
+        callback.data["executor"] = "CeleryExecutor"
+
+        assert repr(callback) == "DagCallbackRequest for Dag test_dag on CeleryExecutor executor"
 
 
 class TestAcceptsContext:

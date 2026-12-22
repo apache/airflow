@@ -154,6 +154,74 @@ class TestCallbackRequest:
         assert unpinned.version_data is None
         assert DagCallbackRequest.from_json(unpinned.to_json()).version_data is None
 
+    def test_serialize_stores_the_class_name_and_json(self):
+        request = DagCallbackRequest(
+            filepath="filepath",
+            dag_id="fake_dag",
+            run_id="fake_run",
+            bundle_name="testing",
+            bundle_version=None,
+        )
+
+        assert request.serialize() == {"req_class": "DagCallbackRequest", "req_data": request.to_json()}
+
+    def test_routing_info_of_a_dag_callback_names_the_run(self):
+        request = DagCallbackRequest(
+            filepath="filepath",
+            dag_id="fake_dag",
+            run_id="fake_run",
+            bundle_name="testing",
+            bundle_version=None,
+        )
+
+        assert request.get_routing_info() == ("fake_dag", "fake_run", None)
+
+    def test_routing_info_of_a_task_callback_and_email_names_the_run_and_attempt(self, create_task_instance):
+        ti = task_instance_to_runtime(create_task_instance(), model=TIDataModel, map_index=-1)
+        task_request = TaskCallbackRequest(
+            filepath="filepath", ti=ti, bundle_name="testing", bundle_version=None
+        )
+        email_request = EmailRequest(
+            filepath="filepath",
+            ti=ti,
+            email_type="failure",
+            context_from_server=TIRunContext.model_construct(),
+            bundle_name="testing",
+            bundle_version=None,
+        )
+
+        expected = (ti.dag_id, ti.run_id, ti.id)
+        assert task_request.get_routing_info() == expected
+        assert email_request.get_routing_info() == expected
+
+    @pytest.mark.parametrize("task_started", [True, False])
+    def test_routing_info_names_the_attempt_only_if_it_ran_on_a_worker(
+        self, create_task_instance, task_started
+    ):
+        """Callbacks of an attempt that never started avoid its executor settings."""
+        ti = task_instance_to_runtime(create_task_instance(), model=TIDataModel, map_index=-1)
+        requests = [
+            TaskCallbackRequest(
+                filepath="filepath",
+                ti=ti,
+                bundle_name="testing",
+                bundle_version=None,
+                task_started=task_started,
+            ),
+            EmailRequest(
+                filepath="filepath",
+                ti=ti,
+                email_type="failure",
+                context_from_server=TIRunContext.model_construct(),
+                bundle_name="testing",
+                bundle_version=None,
+                task_started=task_started,
+            ),
+        ]
+
+        expected = (ti.dag_id, ti.run_id, ti.id if task_started else None)
+        assert [request.get_routing_info() for request in requests] == [expected, expected]
+
 
 class TestDagRunContext:
     def test_dagrun_context_creation(self):

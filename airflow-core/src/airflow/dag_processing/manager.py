@@ -90,6 +90,7 @@ from airflow.dag_processing.requested_work import (
 )
 from airflow.dag_processing.timeouts import API_SEND_BUDGET_SECONDS, get_job_heartbeat_timeout
 from airflow.models.asset import remove_references_to_deleted_dags
+from airflow.models.callback import CallbackType
 from airflow.models.dag import DagModel
 from airflow.models.dagbag import DagPriorityParsingRequest
 from airflow.models.dagbundle import DagBundleModel
@@ -991,6 +992,7 @@ class DagFileProcessorManager(LoggingMixin):
             query: Select[DbCallbackRequest] = with_row_locks(
                 select(DbCallbackRequest)
                 .where(
+                    DbCallbackRequest.type == CallbackType.DAG_PROCESSOR,
                     DbCallbackRequest.bundle_name.in_(bundle_names),
                     get_available_work_filter(DbCallbackRequest.processor_job_id),
                 )

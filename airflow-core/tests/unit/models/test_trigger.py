@@ -50,6 +50,7 @@ from airflow.triggers.base import (
     AssetTriggerEvent,
     BaseEventTrigger,
     BaseTrigger,
+    StartTriggerArgs,
     TaskFailedEvent,
     TaskSkippedEvent,
     TaskSuccessEvent,
@@ -1086,6 +1087,8 @@ def test_submit_event_task_end_callback_includes_version_data(mock_send, session
     task_instance.dag_run.bundle_version = "some_hash"
     task_instance.dag_version.bundle_version = "some_hash"
     task_instance.dag_version.version_data = version_data
+    original_fileloc = task_instance.dag_model.relative_fileloc
+    task_instance.dag_model.relative_fileloc = "current.py"
     session.commit()
 
     Trigger.submit_event(trigger.id, TaskSuccessEvent(), session=session)
@@ -1093,8 +1096,62 @@ def test_submit_event_task_end_callback_includes_version_data(mock_send, session
 
     mock_send.assert_called_once()
     request = mock_send.call_args.kwargs["callback"]
+    assert request.filepath == original_fileloc
     assert request.bundle_version == "some_hash"
     assert request.version_data == version_data
+
+
+@pytest.mark.parametrize(
+    ("rescheduled", "resumed", "expected_started"),
+    [(False, False, False), (False, True, True), (True, False, True)],
+    ids=["direct-deferral", "resumed-on-worker", "previous-worker-run-in-same-try"],
+)
+@time_machine.travel("2026-10-22 12:00:00+00:00", tick=False)
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send", autospec=True)
+def test_submit_event_callback_records_whether_a_trigger_started_attempt_ran_on_a_worker(
+    mock_send, session, create_task_instance, rescheduled, resumed, expected_started
+):
+    task_instance = create_task_instance(
+        session=session,
+        logical_date=timezone.utcnow(),
+        start_from_trigger=True,
+        start_trigger_args=StartTriggerArgs(trigger_cls="does.not.matter", next_method="execute_complete"),
+    )
+    if rescheduled:
+        # A reschedule keeps the attempt, and the heartbeat of its run on a worker.
+        task_instance.state = TaskInstanceState.UP_FOR_RESCHEDULE
+        task_instance.pid = 4242
+        task_instance.start_date = timezone.utcnow() - datetime.timedelta(minutes=2)
+        task_instance.last_heartbeat_at = timezone.utcnow() - datetime.timedelta(minutes=1)
+    assert task_instance.defer_task(session=session)
+    if resumed:
+        task_instance.pid = 4343
+    session.commit()
+
+    Trigger.submit_event(task_instance.trigger_id, TaskFailedEvent(), session=session)
+
+    mock_send.assert_called_once()
+    assert mock_send.call_args.kwargs["callback"].task_started is expected_started
+
+
+@pytest.mark.parametrize("routing", [False, True])
+@patch("airflow.callbacks.database_callback_sink.ExecutorCallbackSink.send", autospec=True)
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send", autospec=True)
+def test_submit_event_callback_uses_the_routing_sink_when_routing_is_on(
+    mock_db_send, mock_routing_send, session, create_task_instance, routing
+):
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    task_instance = create_task_instance(session=session, state=State.DEFERRED)
+    task_instance.trigger_id = trigger.id
+    session.commit()
+
+    with conf_vars({("callbacks", "route_dag_processor_callbacks"): str(routing)}):
+        Trigger.submit_event(trigger.id, TaskFailedEvent(), session=session)
+
+    (used, unused) = (mock_routing_send, mock_db_send) if routing else (mock_db_send, mock_routing_send)
+    used.assert_called_once()
+    unused.assert_not_called()
 
 
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
@@ -1120,6 +1177,42 @@ def test_submit_event_task_end_callback_uses_run_bundle_after_code_only_update(
 
     mock_send.assert_called_once()
     assert mock_send.call_args.kwargs["callback"].bundle_version == "v1-sha"
+
+
+@pytest.mark.parametrize(
+    ("retries", "expected_state"),
+    [
+        (0, TaskInstanceState.FAILED),
+        (1, TaskInstanceState.UP_FOR_RETRY),
+    ],
+)
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send", autospec=True)
+def test_submit_failure_event_callback_uses_file_from_pinned_run(
+    mock_send, session, create_task_instance, retries, expected_state
+):
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    task_instance = create_task_instance(
+        session=session,
+        state=State.DEFERRED,
+        relative_fileloc="original.py",
+        bundle_version="v1",
+        default_args={"retries": retries},
+    )
+    task_instance.trigger_id = trigger.id
+    task_instance.try_number = 1
+    task_instance.max_tries = retries
+    task_instance.dag_model.relative_fileloc = "moved.py"
+    session.commit()
+
+    Trigger.submit_event(trigger.id, TaskFailedEvent(), session=session)
+
+    mock_send.assert_called_once()
+    request = mock_send.call_args.kwargs["callback"]
+    assert request.filepath == "original.py"
+    assert request.bundle_version == "v1"
+    assert request.task_callback_type == expected_state
+    assert session.scalar(select(TaskInstance)).state == expected_state
 
 
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
