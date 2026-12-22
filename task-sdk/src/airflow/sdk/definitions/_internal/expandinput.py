@@ -305,13 +305,14 @@ class ExpandInput(ABC, ResolveMixin):
     def resolve(self, context: Mapping[str, Any]) -> Any:
         raise NotImplementedError()
 
-    def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
+    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], set[str]]:
         """
-        Return the ids of the values in an item's ``kwargs`` that were resolved at run time.
+        Unwrap ``literal()`` values in one item's ``kwargs``.
 
-        ``.iterate()`` renders an indexed task without them, so a value an upstream returned is
-        never taken for a template. ``.expand()`` skips resolved values by key instead; see
-        :meth:`resolve`.
+        Both ``.expand()`` and ``.iterate()`` build an operator from the unwrapped kwargs, and
+        render it without the returned keys, whose values are already resolved.
+
+        :return: The unwrapped kwargs, and the keys among them whose values must not render.
         """
         raise NotImplementedError()
 
@@ -342,8 +343,11 @@ class DecoratedExpandInput(ExpandInput):
     def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[str]]:
         return self.delegate.resolve(context)
 
-    def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
-        return self.delegate.get_resolved_oids(kwargs["op_kwargs"])
+    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], set[str]]:
+        # The resolved keys are keys of op_kwargs, not field names, as for
+        # DecoratedMappedOperator.
+        op_kwargs, resolved_keys = self.delegate.unwrap_item_kwargs(kwargs["op_kwargs"])
+        return {"op_kwargs": op_kwargs}, resolved_keys
 
 
 @attrs.define(kw_only=True)
@@ -457,12 +461,11 @@ class DictOfListsExpandInput(ExpandInput):
         all_lengths = self._get_map_lengths(sized_resolved)
 
         data = {k: self._expand_mapped_field(k, v, map_index, all_lengths) for k, v in resolved.items()}
-        parse_time_keys = {k for k, _ in self._iter_parse_time_resolved_kwargs()}
-        return _unwrap_literal_values(data, (k for k in data if k not in parse_time_keys))
+        return self.unwrap_item_kwargs(data)
 
-    def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
-        literal_keys = {k for k, _ in self._iter_parse_time_resolved_kwargs()}
-        return {id(v) for k, v in kwargs.items() if k not in literal_keys}
+    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], set[str]]:
+        parse_time_keys = {k for k, _ in self._iter_parse_time_resolved_kwargs()}
+        return _unwrap_literal_values(kwargs, (k for k in kwargs if k not in parse_time_keys))
 
 
 def _unwrap_literal_values(
@@ -558,11 +561,10 @@ class ListOfDictsExpandInput(ExpandInput):
             mapping = mappings[map_index]
 
         mapping = _validate_kwargs_mapping(mapping, "expand_kwargs")
-        return _unwrap_literal_values(mapping, ())
+        return self.unwrap_item_kwargs(mapping)
 
-    def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
-        # filter out parse time resolved values from the resolved_oids
-        return {id(v) for v in kwargs.values() if not _is_parse_time_mappable(v)}
+    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], set[str]]:
+        return _unwrap_literal_values(kwargs, ())
 
 
 EXPAND_INPUT_EMPTY = DictOfListsExpandInput({})  # Sentinel value.
