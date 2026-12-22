@@ -33,6 +33,7 @@ from botocore.exceptions import (
 )
 
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
+from airflow.providers.amazon.version_compat import AIRFLOW_V_3_5_PLUS
 from airflow.providers.common.compat.triggers import BaseEventTrigger
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
@@ -60,12 +61,15 @@ _SAVE_DELAY_SECONDS = 10
 _THROTTLING_ERROR_CODES = frozenset({"SlowDown", "Throttling", "ThrottlingException", "RequestTimeout"})
 
 # Airflow 3.3.0 to 3.4.x refuse the store for a trigger shared by several assets with a
-# ValueError containing this text. Any other ValueError from the store is a real failure.
+# ValueError containing this text. Any other ValueError from the store, and any error on 3.5.0+,
+# is a real failure.
 _LEGACY_MULTI_ASSET_ERROR = "concrete inlets and outlets"
 
 
 def _is_legacy_multi_asset_error(error: Exception) -> bool:
-    return isinstance(error, ValueError) and _LEGACY_MULTI_ASSET_ERROR in str(error)
+    return (
+        not AIRFLOW_V_3_5_PLUS and isinstance(error, ValueError) and _LEGACY_MULTI_ASSET_ERROR in str(error)
+    )
 
 
 def _get_status_code(error: ClientError) -> int:

@@ -540,6 +540,7 @@ class TestS3KeyUpdateTrigger:
         "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
         new_callable=async_mock.AsyncMock,
     )
+    @async_mock.patch("airflow.providers.amazon.aws.triggers.s3.AIRFLOW_V_3_5_PLUS", False)
     @pytest.mark.parametrize("supports_async", [True, False], ids=["async", "sync_fallback"])
     async def test_keeps_the_watermark_in_memory_for_multiple_assets(
         self, mock_head, mock_get_async_conn, supports_async
@@ -812,6 +813,27 @@ class TestS3KeyUpdateTrigger:
         assert payloads == []
         assert store.aget.await_count == 2
         trigger._log.warning.assert_called_once()
+
+    @pytest.mark.asyncio
+    @async_mock.patch(
+        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
+        new_callable=async_mock.AsyncMock,
+    )
+    @async_mock.patch("airflow.providers.amazon.aws.triggers.s3.AIRFLOW_V_3_5_PLUS", True)
+    async def test_retries_the_multi_asset_error_on_airflow_3_5(self, mock_head, mock_get_async_conn):
+        """Airflow 3.5.0+ supports a trigger shared by several assets, so the error is a real failure."""
+        self._conn(mock_get_async_conn)
+        mock_head.return_value = _head('"bbb"')
+        store = _store()
+        store.aget.side_effect = [LEGACY_MULTI_ASSET_ERROR, '"bbb"']
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
+        trigger.asset_state_store = store
+        trigger._log = async_mock.MagicMock(spec=logging.Logger)
+
+        payloads = await _collect(trigger, 1, timeout=0.2)
+
+        assert payloads == []
+        assert store.aget.await_count == 2
 
     @pytest.mark.asyncio
     @async_mock.patch(
