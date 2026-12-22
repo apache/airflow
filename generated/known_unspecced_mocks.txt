@@ -289,7 +289,7 @@ providers/amazon/tests/unit/amazon/aws/hooks/test_s3.py::107
 providers/amazon/tests/unit/amazon/aws/hooks/test_s3_tables.py::6
 providers/amazon/tests/unit/amazon/aws/hooks/test_sagemaker.py::90
 providers/amazon/tests/unit/amazon/aws/hooks/test_sagemaker_unified_studio.py::13
-providers/amazon/tests/unit/amazon/aws/hooks/test_sagemaker_unified_studio_notebook.py::21
+providers/amazon/tests/unit/amazon/aws/hooks/test_sagemaker_unified_studio_notebook.py::15
 providers/amazon/tests/unit/amazon/aws/hooks/test_ses.py::2
 providers/amazon/tests/unit/amazon/aws/hooks/test_sns.py::2
 providers/amazon/tests/unit/amazon/aws/hooks/test_sqs.py::2

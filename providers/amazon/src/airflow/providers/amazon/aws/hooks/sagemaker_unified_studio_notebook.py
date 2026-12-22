@@ -22,13 +22,12 @@ from __future__ import annotations
 import json
 import logging
 import math
-import time
 import uuid
 from functools import cached_property
 from typing import Any
 from urllib.parse import urlparse
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, WaiterError
 
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
@@ -191,61 +190,30 @@ class SageMakerUnifiedStudioNotebookHook(AwsBaseHook):
         run_timeout = (timeout_configuration or {}).get("runTimeoutInMinutes", TWELVE_HOURS_IN_MINUTES)
         waiter_max_attempts = max(1, math.ceil(run_timeout * 60 / waiter_delay))
 
-        for _attempt in range(waiter_max_attempts):
-            response = self.get_notebook_run(notebook_run_id, domain_identifier=domain_identifier)
-            status = response.get("status", "")
-            error_message = response.get("errorMessage", "")
-
-            ret = self._handle_status(notebook_run_id, status, error_message, waiter_delay)
-            if ret:
-                return ret
-            time.sleep(waiter_delay)
-
-        error_message = "Execution timed out"
-        self.log.error("Notebook run %s failed with error: %s", notebook_run_id, error_message)
-        raise RuntimeError(error_message)
-
-    def _handle_status(
-        self, notebook_run_id: str, status: str, error_message: str, waiter_delay: int = 10
-    ) -> dict | None:
-        """
-        Evaluate the current notebook run status and return or raise accordingly.
-
-        :param notebook_run_id: The ID of the notebook run.
-        :param status: The current status string.
-        :param error_message: Error message from the API response, if any.
-        :param waiter_delay: Interval in seconds between polls (for logging).
-        :return: A dict with Status and NotebookRunId on success, None if still in progress.
-        :raises RuntimeError: If the run has failed.
-        """
-        in_progress_statuses = NOTEBOOK_RUN_IN_PROGRESS_STATES
-        finished_statuses = NOTEBOOK_RUN_SUCCESS_STATES
-        failure_statuses = NOTEBOOK_RUN_FAILURE_STATES
-
-        if status in in_progress_statuses:
-            self.log.info(
-                "Notebook run %s is still in progress with status: %s, "
-                "will check for a terminal status again in %ss",
-                notebook_run_id,
-                status,
-                waiter_delay,
+        self._validate_api_availability()
+        waiter = self.get_waiter("notebook_run_complete")
+        try:
+            waiter.wait(
+                domainIdentifier=domain_identifier,
+                identifier=notebook_run_id,
+                WaiterConfig={"Delay": waiter_delay, "MaxAttempts": waiter_max_attempts},
             )
-            return None
-
-        execution_message = f"Exiting notebook run {notebook_run_id}. Status: {status}"
-
-        if status in finished_statuses:
-            self.log.info(execution_message)
-            return {"Status": status, "NotebookRunId": notebook_run_id}
-
-        if status in failure_statuses:
+        except WaiterError as e:
+            if "Error" in e.last_response:
+                raise ClientError(e.last_response, "GetNotebookRun") from e
+            status = e.last_response.get("status")
+            if status in NOTEBOOK_RUN_FAILURE_STATES:
+                error_message = e.last_response.get("error", {}).get("message", "")
+                self.log.error("Notebook run %s failed with error: %s", notebook_run_id, error_message)
+                if error_message == "":
+                    error_message = f"Exiting notebook run {notebook_run_id}. Status: {status}"
+                raise RuntimeError(error_message) from e
+            error_message = f"Execution timed out {e}"
             self.log.error("Notebook run %s failed with error: %s", notebook_run_id, error_message)
-        else:
-            self.log.error("Notebook run %s reached unexpected status: %s", notebook_run_id, status)
+            raise RuntimeError(error_message) from e
 
-        if error_message == "":
-            error_message = execution_message
-        raise RuntimeError(error_message)
+        self.log.info("Exiting notebook run %s. Status: SUCCEEDED", notebook_run_id)
+        return {"Status": "SUCCEEDED", "NotebookRunId": notebook_run_id}
 
     def get_project_s3_path(self, domain_identifier: str, project_id: str) -> tuple[str, str]:
         """

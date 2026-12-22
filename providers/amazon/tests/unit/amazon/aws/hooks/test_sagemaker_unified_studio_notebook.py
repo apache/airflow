@@ -19,9 +19,12 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import boto3
 import pytest
+from botocore.exceptions import ClientError
 
 from airflow.providers.amazon.aws.hooks.sagemaker_unified_studio_notebook import (
+    NOTEBOOK_RUN_IN_PROGRESS_STATES,
     SageMakerUnifiedStudioNotebookHook,
 )
 
@@ -125,113 +128,106 @@ class TestSageMakerUnifiedStudioNotebookHook:
             identifier=NOTEBOOK_RUN_ID,
         )
 
-    # --- _handle_status ---
-
-    def test_handle_status_in_progress(self):
-        """In-progress statuses return None."""
-        for status in ("QUEUED", "STARTING", "RUNNING", "STOPPING"):
-            result = self.hook._handle_status(NOTEBOOK_RUN_ID, status, "")
-            assert result is None
-
-    def test_handle_status_succeeded(self):
-        """SUCCEEDED status returns success dict."""
-        result = self.hook._handle_status(NOTEBOOK_RUN_ID, "SUCCEEDED", "")
-        assert result == {"Status": "SUCCEEDED", "NotebookRunId": NOTEBOOK_RUN_ID}
-
-    def test_handle_status_stopped(self):
-        """STOPPED is a terminal non-success status and raises RuntimeError."""
-        with pytest.raises(RuntimeError):
-            self.hook._handle_status(NOTEBOOK_RUN_ID, "STOPPED", "")
-
-    def test_handle_status_failed_with_error_message(self):
-        """FAILED status with error message raises RuntimeError with that message."""
-        with pytest.raises(RuntimeError, match="Something went wrong"):
-            self.hook._handle_status(NOTEBOOK_RUN_ID, "FAILED", "Something went wrong")
-
-    def test_handle_status_failed_empty_error_message(self):
-        """FAILED status with empty error message raises RuntimeError with status info."""
-        with pytest.raises(RuntimeError, match=f"Exiting notebook run {NOTEBOOK_RUN_ID}. Status: FAILED"):
-            self.hook._handle_status(NOTEBOOK_RUN_ID, "FAILED", "")
-
-    def test_handle_status_unexpected(self):
-        """Unexpected status raises RuntimeError."""
-        with pytest.raises(RuntimeError, match=f"Exiting notebook run {NOTEBOOK_RUN_ID}. Status: UNKNOWN"):
-            self.hook._handle_status(NOTEBOOK_RUN_ID, "UNKNOWN", "")
-
     # --- wait_for_notebook_run ---
 
-    @patch(f"{HOOK_MODULE}.time.sleep")
-    def test_wait_for_notebook_run_immediate_success(self, mock_sleep):
-        """Run completes on first poll."""
-        self.mock_client.get_notebook_run.return_value = {"status": "SUCCEEDED"}
+    @pytest.fixture
+    def waiter_client(self, monkeypatch):
+        client = boto3.client("datazone", region_name="us-east-1")
+        monkeypatch.setattr(SageMakerUnifiedStudioNotebookHook, "conn", client)
+        # The client is created at test time, so the patch cannot be a decorator.
+        with patch.object(client, "get_notebook_run", autospec=True) as mock_get_notebook_run:
+            yield mock_get_notebook_run
 
-        result = self.hook.wait_for_notebook_run(NOTEBOOK_RUN_ID, domain_identifier=DOMAIN_ID, waiter_delay=5)
+    @pytest.mark.parametrize(
+        ("timeout_configuration", "max_attempts"),
+        [
+            pytest.param(None, 8640, id="default"),
+            pytest.param({}, 8640, id="empty"),
+            pytest.param({"runTimeoutInMinutes": 1}, 12, id="custom"),
+        ],
+    )
+    @patch.object(SageMakerUnifiedStudioNotebookHook, "get_waiter", autospec=True)
+    def test_wait_for_notebook_run_waiter_config(self, mock_get_waiter, timeout_configuration, max_attempts):
+        result = self.hook.wait_for_notebook_run(
+            NOTEBOOK_RUN_ID,
+            domain_identifier=DOMAIN_ID,
+            waiter_delay=5,
+            timeout_configuration=timeout_configuration,
+        )
 
         assert result == {"Status": "SUCCEEDED", "NotebookRunId": NOTEBOOK_RUN_ID}
-        mock_sleep.assert_not_called()
+        mock_get_waiter.assert_called_once_with(self.hook, "notebook_run_complete")
+        mock_get_waiter.return_value.wait.assert_called_once_with(
+            domainIdentifier=DOMAIN_ID,
+            identifier=NOTEBOOK_RUN_ID,
+            WaiterConfig={"Delay": 5, "MaxAttempts": max_attempts},
+        )
 
-    @patch(f"{HOOK_MODULE}.time.sleep")
-    def test_wait_for_notebook_run_polls_then_succeeds(self, mock_sleep):
-        """Run is in progress for a few polls then completes."""
-        self.mock_client.get_notebook_run.side_effect = [
-            {"status": "QUEUED"},
-            {"status": "STARTING"},
-            {"status": "RUNNING"},
-            {"status": "SUCCEEDED"},
-        ]
+    @pytest.mark.parametrize("status", sorted(NOTEBOOK_RUN_IN_PROGRESS_STATES))
+    @patch("botocore.waiter.time.sleep", autospec=True)
+    def test_wait_for_notebook_run_polls_then_succeeds(self, mock_sleep, status, waiter_client):
+        waiter_client.side_effect = [{"status": status}, {"status": "SUCCEEDED"}]
+        hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
 
-        result = self.hook.wait_for_notebook_run(NOTEBOOK_RUN_ID, domain_identifier=DOMAIN_ID, waiter_delay=5)
+        result = hook.wait_for_notebook_run(NOTEBOOK_RUN_ID, domain_identifier=DOMAIN_ID, waiter_delay=5)
 
         assert result == {"Status": "SUCCEEDED", "NotebookRunId": NOTEBOOK_RUN_ID}
-        assert mock_sleep.call_count == 3
+        assert waiter_client.call_count == 2
+        mock_sleep.assert_called_once_with(5)
 
-    @patch(f"{HOOK_MODULE}.time.sleep")
-    def test_wait_for_notebook_run_fails(self, mock_sleep):
-        """Run fails with an error message."""
-        self.mock_client.get_notebook_run.return_value = {
-            "status": "FAILED",
-            "errorMessage": "Notebook crashed",
-        }
+    @pytest.mark.parametrize(
+        ("response", "expected_message"),
+        [
+            pytest.param(
+                {"status": "FAILED", "error": {"message": "Notebook crashed"}},
+                "Notebook crashed",
+                id="failed",
+            ),
+            pytest.param(
+                {"status": "STOPPED"},
+                f"Exiting notebook run {NOTEBOOK_RUN_ID}. Status: STOPPED",
+                id="stopped",
+            ),
+        ],
+    )
+    @patch("botocore.waiter.time.sleep", autospec=True)
+    def test_wait_for_notebook_run_fails(self, mock_sleep, response, expected_message, waiter_client):
+        waiter_client.return_value = response
+        hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
 
-        with pytest.raises(RuntimeError, match="Notebook crashed"):
-            self.hook.wait_for_notebook_run(NOTEBOOK_RUN_ID, domain_identifier=DOMAIN_ID, waiter_delay=5)
+        with pytest.raises(RuntimeError, match=f"^{expected_message}$"):
+            hook.wait_for_notebook_run(NOTEBOOK_RUN_ID, domain_identifier=DOMAIN_ID, waiter_delay=5)
 
-    @patch(f"{HOOK_MODULE}.time.sleep")
-    def test_wait_for_notebook_run_timeout(self, mock_sleep):
-        """Run times out after max attempts."""
-        self.mock_client.get_notebook_run.return_value = {"status": "RUNNING"}
+    @patch("botocore.waiter.time.sleep", autospec=True)
+    def test_wait_for_notebook_run_client_error(self, mock_sleep, waiter_client):
+        error_response = {"Error": {"Code": "ResourceNotFoundException", "Message": "Run not found"}}
+        waiter_client.side_effect = ClientError(error_response, "GetNotebookRun")
+        hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
 
-        with pytest.raises(RuntimeError, match="Execution timed out"):
-            self.hook.wait_for_notebook_run(
+        with pytest.raises(ClientError) as client_error:
+            hook.wait_for_notebook_run(NOTEBOOK_RUN_ID, domain_identifier=DOMAIN_ID, waiter_delay=5)
+
+        assert client_error.value.response["Error"]["Code"] == "ResourceNotFoundException"
+        assert client_error.value.operation_name == "GetNotebookRun"
+
+    @pytest.mark.parametrize("status", ["RUNNING", "UNKNOWN"])
+    @patch("botocore.waiter.time.sleep", autospec=True)
+    def test_wait_for_notebook_run_timeout(self, mock_sleep, status, waiter_client):
+        waiter_client.return_value = {"status": status}
+        hook = SageMakerUnifiedStudioNotebookHook(aws_conn_id=None)
+
+        with pytest.raises(
+            RuntimeError,
+            match="^Execution timed out Waiter notebook_run_complete failed: Max attempts exceeded",
+        ):
+            hook.wait_for_notebook_run(
                 NOTEBOOK_RUN_ID,
                 domain_identifier=DOMAIN_ID,
                 waiter_delay=5,
                 timeout_configuration={"runTimeoutInMinutes": 1},
             )
 
-        assert self.mock_client.get_notebook_run.call_count == 12
-
-    @patch(f"{HOOK_MODULE}.time.sleep")
-    def test_wait_for_notebook_run_default_timeout(self, mock_sleep):
-        """Default waiter_max_attempts derived from 12-hour timeout."""
-        self.mock_client.get_notebook_run.return_value = {"status": "SUCCEEDED"}
-
-        result = self.hook.wait_for_notebook_run(
-            NOTEBOOK_RUN_ID, domain_identifier=DOMAIN_ID, waiter_delay=10
-        )
-
-        assert result == {"Status": "SUCCEEDED", "NotebookRunId": NOTEBOOK_RUN_ID}
-
-    @patch(f"{HOOK_MODULE}.time.sleep")
-    def test_wait_for_notebook_run_empty_timeout_configuration(self, mock_sleep):
-        """Empty timeout_configuration falls back to default 12-hour timeout."""
-        self.mock_client.get_notebook_run.return_value = {"status": "SUCCEEDED"}
-
-        result = self.hook.wait_for_notebook_run(
-            NOTEBOOK_RUN_ID, domain_identifier=DOMAIN_ID, waiter_delay=10, timeout_configuration={}
-        )
-
-        assert result == {"Status": "SUCCEEDED", "NotebookRunId": NOTEBOOK_RUN_ID}
+        assert waiter_client.call_count == 12
 
     # --- _validate_api_availability ---
 
