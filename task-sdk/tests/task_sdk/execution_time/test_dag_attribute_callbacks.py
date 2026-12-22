@@ -39,6 +39,7 @@ from airflow.sdk.api.datamodels._generated import (
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
 from airflow.sdk.definitions.context import CallbackSource
 from airflow.sdk.execution_time.dag_attribute_callbacks import run_dag_attribute_callbacks
+from airflow.sdk.importers import DagImporterRegistry
 
 from tests_common.test_utils.config import conf_vars
 
@@ -380,6 +381,42 @@ class TestLoadingTheDag:
             "airflow.sdk.execution_time.task_runner._find_native_dag_importer",
             autospec=True,
             return_value=importer,
+        ):
+            (error,) = self._run("test_dag")
+
+        assert "native Lang-SDK Dag parsed by my.Coordinator" in error
+
+    def test_parses_with_the_bundle_importer_registry(self, bundle):
+        # A reloaded bundle configuration whose importers cannot read the file.
+        with mock.patch(
+            "airflow.sdk.execution_time.bundles.get_bundle_importer_registry",
+            autospec=True,
+            return_value=DagImporterRegistry(register_defaults=False),
+        ) as get_registry:
+            (error,) = self._run("test_dag")
+
+        get_registry.assert_called_once_with("test-bundle")
+        assert error.startswith("ValueError: Dag 'test_dag' was not found in")
+
+    def test_finds_native_importers_in_the_bundle_importer_registry(self, bundle):
+        bundle_registry = DagImporterRegistry(register_defaults=True)
+        importer = mock.Mock(spec=CoordinatorDagImporter, coordinator_classpath="my.Coordinator")
+
+        # Only the bundle's registry knows the coordinator importer that claims the file.
+        def find_importer(path, bundle_name, *, registry=None):
+            return importer if registry is bundle_registry else None
+
+        with (
+            mock.patch(
+                "airflow.sdk.execution_time.bundles.get_bundle_importer_registry",
+                autospec=True,
+                return_value=bundle_registry,
+            ),
+            mock.patch(
+                "airflow.sdk.execution_time.task_runner._find_native_dag_importer",
+                autospec=True,
+                side_effect=find_importer,
+            ),
         ):
             (error,) = self._run("test_dag")
 

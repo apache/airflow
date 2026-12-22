@@ -903,15 +903,12 @@ class CallbackSubprocess(WatchedSubprocess):
     def _terminate_callback(self) -> None:
         # kill() stops escalating when the child exits. Descendants may still be in its process
         # group (e.g. a helper ignoring SIGTERM); finish that group when the callback loses ownership.
-        pgid = None
-        if self._new_process_group:
-            with suppress(ProcessLookupError):
-                if os.getpgid(self.pid) == self.pid:
-                    pgid = self.pid
+        # start() made the group id the child's pid, which is not reused while the group has members,
+        # so the group is found even after the child was reaped.
         self.kill(signal.SIGTERM, escalation_delay=5.0, force=True)
-        if pgid is not None:
-            with suppress(ProcessLookupError):
-                os.killpg(pgid, signal.SIGKILL)
+        if self._new_process_group:
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.pid, signal.SIGKILL)
 
     def _monitor_subprocess(self):
         """

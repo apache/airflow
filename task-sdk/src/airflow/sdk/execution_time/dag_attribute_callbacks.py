@@ -88,20 +88,19 @@ def _get_dag_id(context: CallbackContext) -> str:
 
 
 def _load_dag(dag_id: str, dag_path: Path, bundle_path: Path, bundle_name: str) -> DAG:
-    from airflow.dag_processing.dagbag import BundleDagBag  # noqa: SDK002
-    from airflow.sdk.execution_time.task_runner import _find_native_dag_importer
+    from airflow.sdk.execution_time.bundles import get_bundle_importer_registry
+    from airflow.sdk.execution_time.task_runner import _find_native_dag_importer, parse_bundle_dag_file
 
-    if (importer := _find_native_dag_importer(os.fspath(dag_path), bundle_name)) is not None:
+    importer_registry = get_bundle_importer_registry(bundle_name)
+    if (
+        importer := _find_native_dag_importer(os.fspath(dag_path), bundle_name, registry=importer_registry)
+    ) is not None:
         raise ValueError(
             f"Dag {dag_id!r} is a native Lang-SDK Dag parsed by {importer.coordinator_classpath}, "
             "whose callbacks do not run in Python"
         )
-    bag = BundleDagBag(
-        dag_folder=os.fspath(dag_path),
-        safe_mode=False,
-        load_op_links=False,
-        bundle_path=bundle_path,
-        bundle_name=bundle_name,
+    bag = parse_bundle_dag_file(
+        os.fspath(dag_path), bundle_path, bundle_name, importer_registry=importer_registry
     )
     if (dag := bag.dags.get(dag_id)) is None:
         raise ValueError(f"Dag {dag_id!r} was not found in {dag_path}")
