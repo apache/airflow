@@ -44,8 +44,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# The sidecar file pydantic-ai-harness's ``FileStore`` keeps its write receipts in. It is a private
-# constant of the harness (``_OPERATIONS_NAME``), but the ``FileStore`` docstring names the file.
+# The sidecar file pydantic-ai-harness's ``FileMemoryStore`` keeps its write receipts in. It is a private
+# constant of the harness (``_OPERATIONS_NAME``), but the ``FileMemoryStore`` docstring names the file.
 # The backend needs the name to commit a receipt together with the file it describes, which is
 # what keeps a retried write from being applied twice. If the harness renames the file, the new
 # name is treated like any other file: each write becomes up to three commits instead of one, the
@@ -73,10 +73,10 @@ _REJECTED_NON_FAST_FORWARD = re.compile(
 # _ensure_checkout_sync passes only a plain ValueError through, and reduces any other exception to its
 # type name, which would drop the hint about the extra.
 _IMPORT_FAILED = (
-    "GitWorkspace needs GitPython and a git executable on the PATH, and importing GitPython failed: {exc}. "
+    "GitWorkspaceBackend needs GitPython and a git executable on the PATH, and importing GitPython failed: {exc}. "
     "Install the 'memory-git' extra: pip install 'apache-airflow-providers-common-ai[memory-git]'."
 )
-_GIT_MISSING = "The git executable was not found on this worker; GitWorkspace needs git 2.31 or newer."
+_GIT_MISSING = "The git executable was not found on this worker; GitWorkspaceBackend needs git 2.31 or newer."
 _EXTRA_HINT = "Install the 'memory-git' extra: pip install 'apache-airflow-providers-common-ai[memory-git]'."
 
 
@@ -92,7 +92,7 @@ def _flatten_to_single_line(value: object) -> str:
     return str(value).replace("\r", " ").replace("\n", " ")
 
 
-class GitWorkspace:
+class GitWorkspaceBackend:
     """
     Keep an agent's workspace files in a Git repository, one commit for each change.
 
@@ -120,7 +120,7 @@ class GitWorkspace:
     while a write is in progress waits for it to finish or to be rolled back. A write whose outcome
     was not confirmed, such as a push that timed out, can already be on the remote.
 
-    ``FileStore`` also keeps a ``.memory-operations.json`` file of write receipts, wherever its
+    ``FileMemoryStore`` also keeps a ``.memory-operations.json`` file of write receipts, wherever its
     directory is in the repository; the backend commits it together with the next change to a
     file, so a retried write is recognized in a new checkout. A write that does not change the
     file makes no commit.
@@ -131,7 +131,7 @@ class GitWorkspace:
     Paths with a part that starts with ``.git`` (in any letter case) are refused with
     ``ValueError``, and such entries are not listed. So are paths outside the checkout, including
     those that reach outside through a symbolic link. The hooks of the repository are never run.
-    Use one ``GitWorkspace`` for one ``FileStore``. Empty directories are not tracked by Git, so
+    Use one ``GitWorkspaceBackend`` for one ``FileMemoryStore``. Empty directories are not tracked by Git, so
     one made with ``make_dir`` alone is gone the next time the repository is cloned. A write that
     fails can likewise leave the empty directories it made in the checkout, until the checkout is gone.
 
@@ -196,7 +196,7 @@ class GitWorkspace:
         # The commit the checkout is known to share with the remote: where a failed push rolls back to.
         self._tip: str | None = None
         self._finalizer: weakref.finalize | None = None
-        # Where FileStore keeps its receipts: at its own directory, not next to each note.
+        # Where FileMemoryStore keeps its receipts: at its own directory, not next to each note.
         self._receipt_paths: set[str] = set()
 
     def __getstate__(self) -> dict[str, Any]:
@@ -212,7 +212,7 @@ class GitWorkspace:
         }
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        GitWorkspace.__init__(
+        GitWorkspaceBackend.__init__(
             self,
             state["repo_url"],
             branch=state["branch"],
@@ -369,7 +369,7 @@ class GitWorkspace:
         return Path(self._check_path(path, self._ensure_checkout_sync())).exists()
 
     def _resolve_realpath_sync(self, path: str) -> str:
-        # Only the spelling is checked here: FileStore judges where the resolved path ends up.
+        # Only the spelling is checked here: FileMemoryStore judges where the resolved path ends up.
         return os.path.realpath(self._check_path(path, self._ensure_checkout_sync(), resolve=False))
 
     # ------------------------------------------------------------------
@@ -540,7 +540,7 @@ class GitWorkspace:
                 from airflow.providers.git.hooks.git import GitHook
             except ImportError as exc:
                 raise ValueError(
-                    f"GitWorkspace with conn_id requires the git provider. {_EXTRA_HINT}"
+                    f"GitWorkspaceBackend with conn_id requires the git provider. {_EXTRA_HINT}"
                 ) from exc
             try:
                 self._hook = GitHook(git_conn_id=self._conn_id, repo_url=self._repo_url)
@@ -621,7 +621,7 @@ class GitWorkspace:
         if f"refs/heads/{self._branch}" not in found:
             raise ValueError(
                 f"Branch {self._branch!r} does not exist in {self._repo_url}. Create it first; "
-                "GitWorkspace does not create branches."
+                "GitWorkspaceBackend does not create branches."
             )
         start = self._target_branch if f"refs/heads/{self._target_branch}" in found else self._branch
         self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{start}")

@@ -141,7 +141,7 @@ dependencies = [
 # names. pydantic-ai-harness 0.69.0 pins pydantic-ai-slim==2.69.0, which is this provider's slim floor.
 # It is pre-1.0, so it stays an opt-in extra.
 "memory" = ["pydantic-ai-harness>=0.69.0"]
-# Agent memory kept in a Git repository, for GitWorkspace. It adds the git provider, which brings
+# Agent memory kept in a Git repository, for GitWorkspaceBackend. It adds the git provider, which brings
 # GitHook and GitPython. 1.0.0 is the first release of the provider that hands a token to git
 # through a credential helper instead of putting it in the repository url, so the token never
 # reaches .git/config or an error message. That helper needs git 2.31 or newer on the worker.

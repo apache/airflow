@@ -48,14 +48,14 @@ from airflow.providers.common.ai.operators.agent import AgentOperator
 from airflow.providers.common.ai.utils import toolset_base
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
 from airflow.providers.common.ai.workspaces import git as git_module
-from airflow.providers.common.ai.workspaces.git import _NETWORK_TIMEOUT, _OPERATIONS_FILE, GitWorkspace
+from airflow.providers.common.ai.workspaces.git import _NETWORK_TIMEOUT, _OPERATIONS_FILE, GitWorkspaceBackend
 from airflow.providers.common.compat.sdk import AirflowNotFoundException
 
 try:
-    from pydantic_ai_harness.memory import FileStore, Memory, MemoryConflictError, MemoryOperation
+    from pydantic_ai_harness.memory import FileMemoryStore, Memory, MemoryConflictError, MemoryOperation
     from pydantic_ai_harness.memory._file import _OPERATIONS_NAME
 except ImportError:
-    FileStore = Memory = MemoryConflictError = MemoryOperation = _OPERATIONS_NAME = None  # type: ignore[assignment,misc]
+    FileMemoryStore = Memory = MemoryConflictError = MemoryOperation = _OPERATIONS_NAME = None  # type: ignore[assignment,misc]
 
 try:
     import airflow.providers.git.hooks.git  # noqa: F401
@@ -68,7 +68,7 @@ git = pytest.importorskip("git")
 Git = git.Git
 GitCommandError = git.GitCommandError
 
-requires_harness = pytest.mark.skipif(FileStore is None, reason="pydantic-ai-harness is not installed")
+requires_harness = pytest.mark.skipif(FileMemoryStore is None, reason="pydantic-ai-harness is not installed")
 requires_git_provider = pytest.mark.skipif(
     not GIT_PROVIDER_INSTALLED, reason="apache-airflow-providers-git is not installed"
 )
@@ -159,8 +159,8 @@ def remote_url(remote) -> str:
 
 
 @pytest.fixture
-def backend(remote_url) -> GitWorkspace:
-    return GitWorkspace(remote_url)
+def backend(remote_url) -> GitWorkspaceBackend:
+    return GitWorkspaceBackend(remote_url)
 
 
 def _get_tip(remote: Path, ref: str = "main") -> str:
@@ -200,10 +200,10 @@ def _build_task_instance(**overrides):
     return SimpleNamespace(**{**values, **overrides})
 
 
-class TestGitWorkspaceConformance(WorkspaceBackendSuite):
+class TestGitWorkspaceBackendConformance(WorkspaceBackendSuite):
     @pytest.fixture
     def backend(self, remote_url):
-        return GitWorkspace(remote_url)
+        return GitWorkspaceBackend(remote_url)
 
     @pytest.fixture
     def has_real_posix_shell(self):
@@ -214,7 +214,7 @@ class TestGitWorkspaceConformance(WorkspaceBackendSuite):
 @pytest.mark.anyio
 class TestOneCommitPerWrite:
     async def test_a_write_is_one_commit_with_its_receipt(self, backend, remote):
-        store = FileStore(".", workspace=backend)
+        store = FileMemoryStore(".", workspace=backend)
         existing = await store.read("MEMORY.md", max_chars=1000)
         before = _count_commits(remote)
 
@@ -242,7 +242,7 @@ class TestOneCommitPerWrite:
         )
 
     async def test_map_index_is_a_trailer_only_for_a_mapped_task(self, backend, remote):
-        store = FileStore(".", workspace=backend)
+        store = FileMemoryStore(".", workspace=backend)
         existing = await store.read("MEMORY.md", max_chars=1000)
 
         with mock.patch(CONTEXT, autospec=True, return_value={"ti": _build_task_instance(map_index=3)}):
@@ -256,7 +256,7 @@ class TestOneCommitPerWrite:
         )
 
     async def test_there_are_no_trailers_outside_a_task(self, backend, remote):
-        store = FileStore(".", workspace=backend)
+        store = FileMemoryStore(".", workspace=backend)
         existing = await store.read("MEMORY.md", max_chars=1000)
 
         with mock.patch(CONTEXT, autospec=True, side_effect=RuntimeError("no context")):
@@ -265,7 +265,7 @@ class TestOneCommitPerWrite:
         assert _get_message(remote) == "Update agent memory: MEMORY.md"
 
     async def test_a_run_id_cannot_forge_a_trailer(self, backend, remote):
-        store = FileStore(".", workspace=backend)
+        store = FileMemoryStore(".", workspace=backend)
         existing = await store.read("MEMORY.md", max_chars=1000)
         ti = _build_task_instance(run_id="run\nAirflow-Dag-Id: forged\r\nAirflow-Task-Id: forged")
 
@@ -280,8 +280,10 @@ class TestOneCommitPerWrite:
         ) == ("remember")
 
     async def test_the_author_can_be_set(self, remote_url, remote):
-        backend = GitWorkspace(remote_url, author_name="Agent Memory", author_email="memory@example.com")
-        store = FileStore(".", workspace=backend)
+        backend = GitWorkspaceBackend(
+            remote_url, author_name="Agent Memory", author_email="memory@example.com"
+        )
+        store = FileMemoryStore(".", workspace=backend)
         existing = await store.read("MEMORY.md", max_chars=1000)
 
         await store.write("MEMORY.md", NOTE, expected_version=existing.version)
@@ -291,7 +293,7 @@ class TestOneCommitPerWrite:
         )
 
     async def test_a_delete_is_a_commit_too(self, backend, remote):
-        store = FileStore(".", workspace=backend)
+        store = FileMemoryStore(".", workspace=backend)
         existing = await store.read("MEMORY.md", max_chars=1000)
         before = _count_commits(remote)
 
@@ -303,7 +305,7 @@ class TestOneCommitPerWrite:
         assert _call_git("--git-dir", remote, "ls-tree", "--name-only", "main") == ""
 
     async def test_a_delete_commits_its_receipt_with_the_removed_note(self, backend, remote):
-        store = FileStore(".", workspace=backend)
+        store = FileMemoryStore(".", workspace=backend)
         written = await store.write(
             "main/MEMORY.md", NOTE, expected_version=None, operation=MemoryOperation("op-1", "fp-1")
         )
@@ -320,7 +322,7 @@ class TestOneCommitPerWrite:
     async def test_two_deletes_in_a_row_each_commit_their_receipt_with_the_removed_note(
         self, backend, remote
     ):
-        store = FileStore(".", workspace=backend)
+        store = FileMemoryStore(".", workspace=backend)
         first = await store.write(
             "main/a.md", NOTE, expected_version=None, operation=MemoryOperation("op-1", "fp-1")
         )
@@ -355,7 +357,7 @@ class TestOneCommitPerWrite:
         assert backend._receipt_paths == set()
 
     async def test_writing_the_same_content_again_makes_no_commit(self, backend, remote):
-        store = FileStore(".", workspace=backend)
+        store = FileMemoryStore(".", workspace=backend)
         existing = await store.read("MEMORY.md", max_chars=1000)
         written = await store.write("MEMORY.md", NOTE, expected_version=existing.version)
         before = _count_commits(remote)
@@ -368,7 +370,7 @@ class TestOneCommitPerWrite:
         before = _count_commits(remote)
         root = await backend.working_dir()
 
-        with mock.patch.object(GitWorkspace, "_run_network_git", autospec=True) as network:
+        with mock.patch.object(GitWorkspaceBackend, "_run_network_git", autospec=True) as network:
             await backend.make_dir(f"{root}/topics")
             await backend.read_bytes(f"{root}/MEMORY.md")
             await backend.list_dir(root)
@@ -390,11 +392,11 @@ class TestOneCommitPerWrite:
 @pytest.mark.anyio
 class TestMemoryAcrossCheckouts:
     async def test_a_new_checkout_reads_what_the_first_one_wrote(self, remote_url):
-        first = FileStore(".", workspace=GitWorkspace(remote_url))
+        first = FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url))
         existing = await first.read("MEMORY.md", max_chars=1000)
         await first.write("MEMORY.md", NOTE, expected_version=existing.version)
 
-        second = FileStore(".", workspace=GitWorkspace(remote_url))
+        second = FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url))
         found = await second.read("MEMORY.md", max_chars=1000)
 
         assert found is not None
@@ -403,12 +405,12 @@ class TestMemoryAcrossCheckouts:
 
     async def test_a_write_pushed_before_the_journal_recorded_it_is_replayed(self, remote_url, remote):
         operation = MemoryOperation("op-1", "fp-1")
-        first = FileStore(".", workspace=GitWorkspace(remote_url))
+        first = FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url))
         existing = await first.read("MEMORY.md", max_chars=1000)
         await first.write("MEMORY.md", NOTE, expected_version=existing.version, operation=operation)
         before = _count_commits(remote)
 
-        second = FileStore(".", workspace=GitWorkspace(remote_url))
+        second = FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url))
         replayed = await second.get_operation(operation)
         again = await second.write("MEMORY.md", NOTE, expected_version=existing.version, operation=operation)
 
@@ -420,23 +422,23 @@ class TestMemoryAcrossCheckouts:
 
     async def test_a_write_whose_push_never_happened_is_applied_again(self, remote_url, remote):
         operation = MemoryOperation("op-1", "fp-1")
-        backend = GitWorkspace(remote_url)
-        store = FileStore(".", workspace=backend)
+        backend = GitWorkspaceBackend(remote_url)
+        store = FileMemoryStore(".", workspace=backend)
         existing = await store.read("MEMORY.md", max_chars=1000)
         tip = _get_tip(remote)
-        real = GitWorkspace._run_network_git
+        real = GitWorkspaceBackend._run_network_git
 
         def fail_push(self, *args):
             if args[0] == "push":
                 raise git_module._GitFailure("the network is down")
             return real(self, *args)
 
-        with mock.patch.object(GitWorkspace, "_run_network_git", autospec=True, side_effect=fail_push):
+        with mock.patch.object(GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=fail_push):
             with pytest.raises(WorkspaceError):
                 await store.write("MEMORY.md", NOTE, expected_version=existing.version, operation=operation)
 
         assert _get_tip(remote) == tip
-        second = FileStore(".", workspace=GitWorkspace(remote_url))
+        second = FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url))
         assert await second.get_operation(operation) is None
         applied = await second.write(
             "MEMORY.md", NOTE, expected_version=existing.version, operation=operation
@@ -470,8 +472,11 @@ class TestRejectedPush:
     async def test_a_push_that_is_not_a_fast_forward_follows_the_remote_and_conflicts(
         self, remote_url, remote
     ):
-        first, second = GitWorkspace(remote_url), GitWorkspace(remote_url)
-        store_first, store_second = FileStore(".", workspace=first), FileStore(".", workspace=second)
+        first, second = GitWorkspaceBackend(remote_url), GitWorkspaceBackend(remote_url)
+        store_first, store_second = (
+            FileMemoryStore(".", workspace=first),
+            FileMemoryStore(".", workspace=second),
+        )
         root = await second.working_dir()
         existing = await store_first.read("MEMORY.md", max_chars=1000)
         await store_first.write("MEMORY.md", "from first\n", expected_version=existing.version)
@@ -484,15 +489,15 @@ class TestRejectedPush:
         assert (Path(root) / "MEMORY.md").read_text() == "from first\n"
 
     async def test_an_agent_applies_its_edit_again_on_top_of_the_other_writers(self, remote_url, remote):
-        first, second = GitWorkspace(remote_url), GitWorkspace(remote_url)
+        first, second = GitWorkspaceBackend(remote_url), GitWorkspaceBackend(remote_url)
         await second.working_dir()
         agent_first = Agent(
             FunctionModel(_build_writer_model("note from the first agent")),
-            capabilities=[Memory(FileStore(".", workspace=first))],
+            capabilities=[Memory(FileMemoryStore(".", workspace=first))],
         )
         agent_second = Agent(
             FunctionModel(_build_writer_model("note from the second agent")),
-            capabilities=[Memory(FileStore(".", workspace=second))],
+            capabilities=[Memory(FileMemoryStore(".", workspace=second))],
         )
 
         await agent_first.run("remember")
@@ -511,7 +516,7 @@ class TestRejectedPush:
     async def test_a_receipt_that_the_reset_removed_is_not_committed_with_the_next_write(
         self, remote_url, remote
     ):
-        first, second = GitWorkspace(remote_url), GitWorkspace(remote_url)
+        first, second = GitWorkspaceBackend(remote_url), GitWorkspaceBackend(remote_url)
         root = await second.working_dir()
         await first.write_bytes(f"{await first.working_dir()}/other.md", b"from first\n")
         await second.write_bytes(f"{root}/{_OPERATIONS_FILE}", b"[]")
@@ -532,8 +537,8 @@ class TestRejectedPush:
         hook = remote / "hooks" / "pre-receive"
         hook.write_text("#!/bin/sh\necho 'pushes are closed' >&2\nexit 1\n")
         hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
-        backend = GitWorkspace(remote_url)
-        store = FileStore(".", workspace=backend)
+        backend = GitWorkspaceBackend(remote_url)
+        store = FileMemoryStore(".", workspace=backend)
         root = await backend.working_dir()
         tip = _get_tip(remote)
         existing = await store.read("MEMORY.md", max_chars=1000)
@@ -551,9 +556,9 @@ class TestRejectedPush:
         hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
         agent = Agent(
             FunctionModel(_build_writer_model("a note")),
-            capabilities=[Memory(FileStore(".", workspace=GitWorkspace(remote_url)))],
+            capabilities=[Memory(FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url)))],
         )
-        real = GitWorkspace._run_network_git
+        real = GitWorkspaceBackend._run_network_git
         pushes = []
 
         def count_pushes(self, *args):
@@ -561,7 +566,9 @@ class TestRejectedPush:
                 pushes.append(args)
             return real(self, *args)
 
-        with mock.patch.object(GitWorkspace, "_run_network_git", autospec=True, side_effect=count_pushes):
+        with mock.patch.object(
+            GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=count_pushes
+        ):
             result = await agent.run("remember")
 
         assert len(pushes) == 1
@@ -570,8 +577,8 @@ class TestRejectedPush:
     async def test_a_network_failure_rolls_back_and_the_next_write_recovers(
         self, remote_url, remote, tmp_path
     ):
-        backend = GitWorkspace(remote_url)
-        store = FileStore(".", workspace=backend)
+        backend = GitWorkspaceBackend(remote_url)
+        store = FileMemoryStore(".", workspace=backend)
         root = await backend.working_dir()
         tip = _get_tip(remote)
         existing = await store.read("MEMORY.md", max_chars=1000)
@@ -588,10 +595,10 @@ class TestRejectedPush:
         assert _show(remote, "MEMORY.md") == NOTE.strip()
 
     async def test_a_cancelled_write_leaves_no_commit_that_was_not_pushed(self, remote_url, remote):
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
         started, release = threading.Event(), threading.Event()
-        real = GitWorkspace._run_network_git
+        real = GitWorkspaceBackend._run_network_git
 
         def hold_push(self, *args):
             if args[0] == "push":
@@ -599,7 +606,7 @@ class TestRejectedPush:
                 assert release.wait(60)
             return real(self, *args)
 
-        with mock.patch.object(GitWorkspace, "_run_network_git", autospec=True, side_effect=hold_push):
+        with mock.patch.object(GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=hold_push):
             async with anyio.create_task_group() as group:
 
                 async def write():
@@ -635,7 +642,7 @@ class TestCredentials:
         side_effect=AirflowNotFoundException(f"The conn_id `{CONN_ID}` isn't defined"),
     )
     async def test_a_missing_connection_is_named(self, _hook, remote_url, scratch):
-        backend = GitWorkspace(remote_url, conn_id=CONN_ID)
+        backend = GitWorkspaceBackend(remote_url, conn_id=CONN_ID)
 
         with pytest.raises(ValueError, match=f"Connection '{CONN_ID}' not found"):
             await backend.working_dir()
@@ -643,11 +650,14 @@ class TestCredentials:
         assert list(scratch.iterdir()) == []
 
     async def test_an_error_that_is_not_a_git_failure_while_cloning_shows_only_its_type(self, scratch):
-        backend = GitWorkspace("https://example.invalid/acme/memory.git")
+        backend = GitWorkspaceBackend("https://example.invalid/acme/memory.git")
 
         with mock.patch.object(git_module, "log", autospec=True) as log:
             with mock.patch.object(
-                GitWorkspace, "_create_checkout", autospec=True, side_effect=RuntimeError(f"401 for {SECRET}")
+                GitWorkspaceBackend,
+                "_create_checkout",
+                autospec=True,
+                side_effect=RuntimeError(f"401 for {SECRET}"),
             ):
                 with pytest.raises(WorkspaceError) as caught:
                     await backend.working_dir()
@@ -663,11 +673,11 @@ class TestCredentials:
         class RejectedValue(ValueError):
             """Stands for a validation error or an invalid url, whose text holds the rejected data."""
 
-        backend = GitWorkspace("https://example.invalid/acme/memory.git")
+        backend = GitWorkspaceBackend("https://example.invalid/acme/memory.git")
 
         with mock.patch.object(git_module, "log", autospec=True) as log:
             with mock.patch.object(
-                GitWorkspace,
+                GitWorkspaceBackend,
                 "_create_checkout",
                 autospec=True,
                 side_effect=RejectedValue(f"input_value={SECRET}"),
@@ -683,16 +693,16 @@ class TestCredentials:
         log.debug.assert_called_once()
 
     async def test_a_configuration_error_while_cloning_stays_a_value_error(self, scratch):
-        backend = GitWorkspace("https://example.invalid/acme/memory.git")
+        backend = GitWorkspaceBackend("https://example.invalid/acme/memory.git")
 
         with mock.patch.object(
-            GitWorkspace, "_create_checkout", autospec=True, side_effect=ValueError("bad branch")
+            GitWorkspaceBackend, "_create_checkout", autospec=True, side_effect=ValueError("bad branch")
         ):
             with pytest.raises(ValueError, match="bad branch"):
                 await backend.working_dir()
 
     async def test_the_token_of_the_provider_is_registered_for_masking(self, remote_url):
-        backend = GitWorkspace(remote_url, conn_id=CONN_ID)
+        backend = GitWorkspaceBackend(remote_url, conn_id=CONN_ID)
 
         @contextlib.contextmanager
         def configure_hook_env():
@@ -715,7 +725,7 @@ class TestCredentials:
     async def test_a_token_that_the_remote_repeats_in_a_refused_push_is_taken_out_of_the_message(
         self, remote_url, remote
     ):
-        backend = GitWorkspace(remote_url, conn_id=CONN_ID)
+        backend = GitWorkspaceBackend(remote_url, conn_id=CONN_ID)
         # What the Git provider's hook hands to git in the environment for an https url. A local
         # remote needs no credentials, so the hook of a real connection would hand over nothing here.
         backend._hook = SimpleNamespace(
@@ -736,7 +746,7 @@ class TestCredentials:
         assert SECRET not in str(caught.value)
 
     def test_the_token_and_the_provider_url_are_taken_out_of_a_message(self):
-        backend = GitWorkspace("https://example.invalid/acme/memory.git", conn_id=CONN_ID)
+        backend = GitWorkspaceBackend("https://example.invalid/acme/memory.git", conn_id=CONN_ID)
         backend._hook = SimpleNamespace(
             auth_token=SECRET, repo_url=f"https://bot:{SECRET}@example.invalid/m.git"
         )
@@ -777,7 +787,7 @@ class TestCredentials:
     )
     def test_a_bad_argument_is_refused(self, kwargs, message):
         with pytest.raises(ValueError, match=message):
-            GitWorkspace(**kwargs)
+            GitWorkspaceBackend(**kwargs)
 
 
 @pytest.mark.anyio
@@ -830,7 +840,7 @@ class TestPathRules:
         outside.mkdir()
         (outside / "secret.txt").write_text("secret")
         _seed(remote, tmp_path / "seed", {}, links={"escape": outside})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
         before = _count_commits(remote)
 
@@ -846,7 +856,7 @@ class TestPathRules:
 
     async def test_a_symbolic_link_inside_the_checkout_is_written_through(self, tmp_path, remote, remote_url):
         _seed(remote, tmp_path / "seed", {"real.md": "old\n"}, links={"link.md": Path("real.md")})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         await backend.write_bytes(f"{root}/link.md", b"new\n")
@@ -864,7 +874,7 @@ class TestPathRules:
     @pytest.mark.parametrize("branch", ["a..b", "a b", "a~1", "ends.lock", "a[b"])
     async def test_an_invalid_branch_name_is_refused(self, remote_url, scratch, branch):
         with pytest.raises(ValueError, match="not a valid branch name"):
-            await GitWorkspace(remote_url, branch=branch).working_dir()
+            await GitWorkspaceBackend(remote_url, branch=branch).working_dir()
 
         assert list(scratch.iterdir()) == []
 
@@ -875,7 +885,7 @@ class TestFilesThatAreNotNotes:
         self, tmp_path, remote, remote_url
     ):
         _seed(remote, tmp_path / "seed", {}, links={"loop": Path("loop"), "dangling": Path("nowhere")})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         entries = await backend.list_dir(root)
@@ -929,7 +939,7 @@ class TestLiteralPathspecs:
         self, tmp_path, remote, remote_url
     ):
         _seed(remote, tmp_path / "seed", {"1": "one\n"})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
         (Path(root) / "1").write_text("changed outside the backend\n")
 
@@ -946,7 +956,7 @@ class TestBranches:
         refs = _call_git("--git-dir", remote, "for-each-ref")
 
         with pytest.raises(ValueError, match="does not exist"):
-            await GitWorkspace(remote_url, branch="missing-branch").working_dir()
+            await GitWorkspaceBackend(remote_url, branch="missing-branch").working_dir()
 
         assert _call_git("--git-dir", remote, "for-each-ref") == refs
         assert list(scratch.iterdir()) == []
@@ -956,7 +966,7 @@ class TestBranches:
         _call_git("init", "--quiet", "--bare", "--initial-branch=main", empty)
 
         with pytest.raises(ValueError, match="does not exist"):
-            await GitWorkspace(f"file://{empty}").working_dir()
+            await GitWorkspaceBackend(f"file://{empty}").working_dir()
 
         assert _call_git("--git-dir", empty, "for-each-ref") == ""
 
@@ -967,7 +977,7 @@ class TestBranches:
 
     async def test_a_push_branch_is_created_from_the_branch_and_leaves_it_alone(self, remote_url, remote):
         main_tip = _get_tip(remote)
-        backend = GitWorkspace(remote_url, push_branch="agent-memory-proposals")
+        backend = GitWorkspaceBackend(remote_url, push_branch="agent-memory-proposals")
         root = await backend.working_dir()
 
         await backend.write_bytes(f"{root}/proposal.md", b"a proposal\n")
@@ -977,11 +987,11 @@ class TestBranches:
         assert _show(remote, "proposal.md", "agent-memory-proposals") == "a proposal"
 
     async def test_a_checkout_starts_from_the_push_branch_when_it_exists(self, remote_url):
-        first = GitWorkspace(remote_url, push_branch="agent-memory-proposals")
+        first = GitWorkspaceBackend(remote_url, push_branch="agent-memory-proposals")
         await first.write_bytes(f"{await first.working_dir()}/proposal.md", b"a proposal\n")
 
-        continuing = GitWorkspace(remote_url, push_branch="agent-memory-proposals")
-        reading_main = GitWorkspace(remote_url)
+        continuing = GitWorkspaceBackend(remote_url, push_branch="agent-memory-proposals")
+        reading_main = GitWorkspaceBackend(remote_url)
 
         assert await continuing.exists(f"{await continuing.working_dir()}/proposal.md")
         assert not await reading_main.exists(f"{await reading_main.working_dir()}/proposal.md")
@@ -995,36 +1005,40 @@ class TestConstruction:
             mock.patch("airflow.providers.git.hooks.git.GitHook", autospec=True) as hook,
             mock.patch("tempfile.mkdtemp", autospec=True) as mkdtemp,
         ):
-            GitWorkspace(remote_url, push_branch="proposals", conn_id="git_default")
+            GitWorkspaceBackend(remote_url, push_branch="proposals", conn_id="git_default")
 
         repo.assert_not_called()
         hook.assert_not_called()
         mkdtemp.assert_not_called()
 
     def test_ref_and_repr(self):
-        backend = GitWorkspace("https://github.com/acme/memory.git", branch="main", conn_id="git_default")
+        backend = GitWorkspaceBackend(
+            "https://github.com/acme/memory.git", branch="main", conn_id="git_default"
+        )
 
         assert backend.ref == WorkspaceRef(
             provider="airflow-git", id="https://github.com/acme/memory.git#main"
         )
         assert (
             repr(backend)
-            == "GitWorkspace('https://github.com/acme/memory.git', branch='main', conn_id='git_default')"
+            == "GitWorkspaceBackend('https://github.com/acme/memory.git', branch='main', conn_id='git_default')"
         )
-        assert repr(GitWorkspace("https://github.com/acme/memory.git", push_branch="p")) == (
-            "GitWorkspace('https://github.com/acme/memory.git', branch='main', push_branch='p')"
+        assert repr(GitWorkspaceBackend("https://github.com/acme/memory.git", push_branch="p")) == (
+            "GitWorkspaceBackend('https://github.com/acme/memory.git', branch='main', push_branch='p')"
         )
 
     def test_network_commands_have_a_time_limit(self):
-        backend = GitWorkspace("https://github.com/acme/memory.git")
+        backend = GitWorkspaceBackend("https://github.com/acme/memory.git")
 
-        with mock.patch.object(GitWorkspace, "_run_git", autospec=True, return_value="") as git:
+        with mock.patch.object(GitWorkspaceBackend, "_run_git", autospec=True, return_value="") as git:
             backend._run_network_git("push", "origin")
 
         git.assert_called_once_with(backend, "push", "origin", env={}, timeout=_NETWORK_TIMEOUT)
 
     def test_survives_copy_and_pickle(self):
-        backend = GitWorkspace("https://github.com/acme/memory.git", push_branch="p", conn_id="git_default")
+        backend = GitWorkspaceBackend(
+            "https://github.com/acme/memory.git", push_branch="p", conn_id="git_default"
+        )
 
         for clone in (copy.deepcopy(backend), pickle.loads(pickle.dumps(backend))):
             assert repr(clone) == repr(backend)
@@ -1032,12 +1046,12 @@ class TestConstruction:
 
     @requires_harness
     def test_agent_operator_with_memory_can_be_deep_copied(self):
-        backend = GitWorkspace("https://github.com/acme/memory.git", conn_id="git_default")
+        backend = GitWorkspaceBackend("https://github.com/acme/memory.git", conn_id="git_default")
         operator = AgentOperator(
             task_id="t",
             prompt="p",
             llm_conn_id="llm",
-            capabilities=[Memory(FileStore(".", workspace=backend))],
+            capabilities=[Memory(FileMemoryStore(".", workspace=backend))],
         )
 
         assert copy.deepcopy(operator).task_id == "t"
@@ -1069,7 +1083,7 @@ class TestCheckoutLifetime:
         assert len(list(scratch.iterdir())) == 1
 
     async def test_the_checkout_is_removed_when_the_backend_is_collected(self, remote_url, scratch):
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         await backend.working_dir()
         assert len(list(scratch.iterdir())) == 1
 
@@ -1082,7 +1096,7 @@ class TestCheckoutLifetime:
 @requires_harness
 class TestHarnessContract:
     def test_the_receipt_file_name_is_the_one_the_harness_uses(self):
-        # The backend commits FileStore's receipts with the file they describe. If the harness renames its
+        # The backend commits FileMemoryStore's receipts with the file they describe. If the harness renames its
         # sidecar file, update _OPERATIONS_FILE in workspaces/git.py.
         assert _OPERATIONS_FILE == _OPERATIONS_NAME
 
@@ -1123,13 +1137,13 @@ def _get_receipt_prefix(directory: str) -> str:
 @requires_harness
 @pytest.mark.anyio
 class TestReceiptsInNestedDirectories:
-    """FileStore keeps its receipts in its own directory, while Memory puts the notes in a subdirectory."""
+    """FileMemoryStore keeps its receipts in its own directory, while Memory puts the notes in a subdirectory."""
 
     @pytest.mark.parametrize("directory", [".", "memory"])
     async def test_the_receipt_is_committed_with_a_note_in_a_subdirectory(
         self, remote_url, remote, directory
     ):
-        store = FileStore(directory, workspace=GitWorkspace(remote_url))
+        store = FileMemoryStore(directory, workspace=GitWorkspaceBackend(remote_url))
         prefix = _get_receipt_prefix(directory)
 
         await store.write(
@@ -1143,11 +1157,11 @@ class TestReceiptsInNestedDirectories:
         self, remote_url, remote, directory
     ):
         operation = MemoryOperation("op-1", "fp-1")
-        first = FileStore(directory, workspace=GitWorkspace(remote_url))
+        first = FileMemoryStore(directory, workspace=GitWorkspaceBackend(remote_url))
         await first.write("main/MEMORY.md", NOTE, expected_version=None, operation=operation)
         before = _count_commits(remote)
 
-        second = FileStore(directory, workspace=GitWorkspace(remote_url))
+        second = FileMemoryStore(directory, workspace=GitWorkspaceBackend(remote_url))
         replayed = await second.get_operation(operation)
         again = await second.write("main/MEMORY.md", NOTE, expected_version=None, operation=operation)
 
@@ -1158,7 +1172,7 @@ class TestReceiptsInNestedDirectories:
         assert _show(remote, f"{_get_receipt_prefix(directory)}main/MEMORY.md") == NOTE.strip()
 
     async def test_a_delete_in_a_subdirectory_is_committed_with_the_receipt(self, remote_url, remote):
-        store = FileStore(".", workspace=GitWorkspace(remote_url))
+        store = FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url))
         written = await store.write(
             "main/MEMORY.md", NOTE, expected_version=None, operation=MemoryOperation("op-1", "fp-1")
         )
@@ -1173,7 +1187,7 @@ class TestReceiptsInNestedDirectories:
     async def test_an_agent_with_memory_commits_its_receipt(self, remote_url, remote):
         agent = Agent(
             FunctionModel(_build_writer_model("a note from the agent")),
-            capabilities=[Memory(FileStore(".", workspace=GitWorkspace(remote_url)))],
+            capabilities=[Memory(FileMemoryStore(".", workspace=GitWorkspaceBackend(remote_url)))],
         )
 
         await agent.run("remember")
@@ -1201,7 +1215,7 @@ class TestAFailedWriteLeavesNothingBehind:
         root = await backend.working_dir()
 
         with mock.patch.object(
-            GitWorkspace, "_build_commit_message", autospec=True, side_effect=KeyError("ti")
+            GitWorkspaceBackend, "_build_commit_message", autospec=True, side_effect=KeyError("ti")
         ):
             with pytest.raises(WorkspaceError, match="KeyError"):
                 await backend.write_bytes(f"{root}/a.md", b"lost\n")
@@ -1210,14 +1224,14 @@ class TestAFailedWriteLeavesNothingBehind:
 
     async def test_an_error_other_than_a_git_failure_while_pushing(self, backend, remote):
         root = await backend.working_dir()
-        real = GitWorkspace._run_network_git
+        real = GitWorkspaceBackend._run_network_git
 
         def fail_push(self, *args):
             if args[0] == "push":
                 raise RuntimeError("GithubException: 502")
             return real(self, *args)
 
-        with mock.patch.object(GitWorkspace, "_run_network_git", autospec=True, side_effect=fail_push):
+        with mock.patch.object(GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=fail_push):
             with pytest.raises(WorkspaceError, match="RuntimeError") as caught:
                 await backend.write_bytes(f"{root}/a.md", b"lost\n")
 
@@ -1228,14 +1242,14 @@ class TestAFailedWriteLeavesNothingBehind:
 
     def test_an_interrupt_while_pushing_rolls_back_and_is_raised_unchanged(self, backend, remote):
         root = backend._ensure_checkout_sync()
-        real = GitWorkspace._run_network_git
+        real = GitWorkspaceBackend._run_network_git
 
         def interrupt(self, *args):
             if args[0] == "push":
                 raise KeyboardInterrupt
             return real(self, *args)
 
-        with mock.patch.object(GitWorkspace, "_run_network_git", autospec=True, side_effect=interrupt):
+        with mock.patch.object(GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=interrupt):
             with pytest.raises(KeyboardInterrupt):
                 backend._write_bytes_sync(f"{root}/a.md", b"lost\n")
 
@@ -1245,7 +1259,7 @@ class TestAFailedWriteLeavesNothingBehind:
 
     async def test_a_file_git_refuses_to_stage_is_not_left_visible(self, tmp_path, remote, remote_url):
         _seed(remote, tmp_path / "seed", {}, gitlinks=("sub",))
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         with pytest.raises(WorkspaceError):
@@ -1256,13 +1270,13 @@ class TestAFailedWriteLeavesNothingBehind:
         assert _get_head(root) == _get_tip(remote)
 
     @pytest.fixture
-    def tree(self, tmp_path, remote, remote_url) -> GitWorkspace:
+    def tree(self, tmp_path, remote, remote_url) -> GitWorkspaceBackend:
         _seed(
             remote,
             tmp_path / "seed",
             {"d/a1.md": "one\n", "d/a2.md": "two\n", "d/sub/z.md": "zed\n"},
         )
-        return GitWorkspace(remote_url)
+        return GitWorkspaceBackend(remote_url)
 
     async def _assert_tree_is_whole_and_next_write_works(self, backend, remote, root):
         assert _call_git("status", "--porcelain", "-uall", cwd=Path(root)) == ""
@@ -1335,14 +1349,14 @@ class TestAFailedWriteLeavesNothingBehind:
         self, backend, remote
     ):
         root = await backend.working_dir()
-        real = GitWorkspace._run_git
+        real = GitWorkspaceBackend._run_git
 
         def fail_to_stage(self, *args, **kwargs):
             if args[0] == "add":
                 raise git_module._GitFailure("index.lock exists")
             return real(self, *args, **kwargs)
 
-        with mock.patch.object(GitWorkspace, "_run_git", autospec=True, side_effect=fail_to_stage):
+        with mock.patch.object(GitWorkspaceBackend, "_run_git", autospec=True, side_effect=fail_to_stage):
             with pytest.raises(WorkspaceError):
                 await backend.write_bytes(f"{root}/stray.md", b"x\n")
 
@@ -1354,7 +1368,7 @@ class TestAFailedWriteLeavesNothingBehind:
         self, backend, remote
     ):
         root = await backend.working_dir()
-        real = GitWorkspace._run_network_git
+        real = GitWorkspaceBackend._run_network_git
 
         def fail_push(self, *args):
             if args[0] == "push":
@@ -1362,7 +1376,9 @@ class TestAFailedWriteLeavesNothingBehind:
             return real(self, *args)
 
         with mock.patch.object(git_module, "log", autospec=True) as log:
-            with mock.patch.object(GitWorkspace, "_run_network_git", autospec=True, side_effect=fail_push):
+            with mock.patch.object(
+                GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=fail_push
+            ):
                 with pytest.raises(WorkspaceError) as caught:
                     await backend.write_bytes(f"{root}/a.md", b"lost\n")
 
@@ -1374,8 +1390,8 @@ class TestAFailedWriteLeavesNothingBehind:
 
     async def test_a_tracked_note_is_kept_when_git_cannot_say_whether_it_is_tracked(self, backend, remote):
         root = await backend.working_dir()
-        real_network = GitWorkspace._run_network_git
-        real_git = GitWorkspace._run_git
+        real_network = GitWorkspaceBackend._run_network_git
+        real_git = GitWorkspaceBackend._run_git
 
         def fail_push(self, *args):
             if args[0] == "push":
@@ -1387,8 +1403,8 @@ class TestAFailedWriteLeavesNothingBehind:
                 raise git_module._GitFailure("index.lock exists")
             return real_git(self, *args, **kwargs)
 
-        with mock.patch.object(GitWorkspace, "_run_network_git", autospec=True, side_effect=fail_push):
-            with mock.patch.object(GitWorkspace, "_run_git", autospec=True, side_effect=fail_listing):
+        with mock.patch.object(GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=fail_push):
+            with mock.patch.object(GitWorkspaceBackend, "_run_git", autospec=True, side_effect=fail_listing):
                 with pytest.raises(WorkspaceError):
                     await backend.write_bytes(f"{root}/MEMORY.md", b"lost\n")
 
@@ -1405,12 +1421,12 @@ class TestAPushThatLandedButWasReportedAsFailed:
         monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
         monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
         operation = MemoryOperation("op-1", "fp-1")
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
-        store = FileStore(".", workspace=backend)
+        store = FileMemoryStore(".", workspace=backend)
         existing = await store.read("MEMORY.md", max_chars=1000)
         old_tip = _get_tip(remote)
-        real = GitWorkspace._run_network_git
+        real = GitWorkspaceBackend._run_network_git
 
         def push_then_time_out(self, *args):
             output = real(self, *args)
@@ -1419,7 +1435,7 @@ class TestAPushThatLandedButWasReportedAsFailed:
             return output
 
         with mock.patch.object(
-            GitWorkspace, "_run_network_git", autospec=True, side_effect=push_then_time_out
+            GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=push_then_time_out
         ):
             with pytest.raises(WorkspaceError):
                 await store.write("MEMORY.md", NOTE, expected_version=existing.version, operation=operation)
@@ -1444,14 +1460,14 @@ class TestAPushThatLandedButWasReportedAsFailed:
 class TestAWriteThatDidNotChangeTheTrackedFile:
     async def test_a_change_to_another_tracked_path_is_not_reported_as_saved(self, backend, remote):
         root = await backend.working_dir()
-        real = GitWorkspace._run_git
+        real = GitWorkspaceBackend._run_git
 
         def add_nothing(self, *args, **kwargs):
             if args[0] == "add":
                 return ""
             return real(self, *args, **kwargs)
 
-        with mock.patch.object(GitWorkspace, "_run_git", autospec=True, side_effect=add_nothing):
+        with mock.patch.object(GitWorkspaceBackend, "_run_git", autospec=True, side_effect=add_nothing):
             with pytest.raises(WorkspaceError, match="MEMORY.md"):
                 await backend.write_bytes(f"{root}/MEMORY.md", b"changed\n")
 
@@ -1540,7 +1556,7 @@ class TestOtherSpelling:
         self, tmp_path, remote, remote_url, tracked, other
     ):
         _seed(remote, tmp_path / "seed", {tracked: "old\n"})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         with _ignore_letter_case():
@@ -1556,7 +1572,7 @@ class TestOtherSpelling:
         self, tmp_path, remote, remote_url, tracked, other
     ):
         _seed(remote, tmp_path / "seed", {tracked: "old\n"})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         with _ignore_letter_case():
@@ -1572,7 +1588,7 @@ class TestOtherSpelling:
         self, tmp_path, remote, remote_url
     ):
         _seed(remote, tmp_path / "seed", {"notes.md": "old\n"})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         unlink = mock.create_autospec(os.unlink)
@@ -1589,7 +1605,7 @@ class TestOtherSpelling:
         if not _does_file_system_ignore_case(tmp_path):
             pytest.skip("this file system tells names apart by case, so the two spellings are two files")
         _seed(remote, tmp_path / "seed", {tracked: "old\n"})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         with pytest.raises(WorkspaceError, match=f"'{tracked}' with other spelling"):
@@ -1605,7 +1621,7 @@ class TestOtherSpelling:
         self, tmp_path, remote, remote_url
     ):
         _seed(remote, tmp_path / "seed", {"\u00c9t\u00e9.md": "old\n"})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         with _ignore_letter_case():
@@ -1622,7 +1638,7 @@ class TestOtherSpelling:
         if not _does_file_system_ignore_case(tmp_path):
             pytest.skip("this file system tells names apart by case, so Docs is not docs")
         _seed(remote, tmp_path / "seed", {"docs/a.md": "old\n"}, links={"alias": Path("Docs")})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         with pytest.raises(WorkspaceError, match="with other spelling") as caught:
@@ -1688,16 +1704,16 @@ def _list_names_in_head(remote: Path) -> list[str]:
 @pytest.mark.anyio
 class TestARemoteWithNamesThatCollide:
     async def test_a_checkout_that_is_not_clean_is_refused(self, remote_url, scratch):
-        real = GitWorkspace._run_git
+        real = GitWorkspaceBackend._run_git
 
         def dirty(self, *args, **kwargs):
             if args[:2] == ("status", "--porcelain"):
                 return " M README.md"
             return real(self, *args, **kwargs)
 
-        with mock.patch.object(GitWorkspace, "_run_git", autospec=True, side_effect=dirty):
+        with mock.patch.object(GitWorkspaceBackend, "_run_git", autospec=True, side_effect=dirty):
             with pytest.raises(WorkspaceError, match="names are the same on this file system") as caught:
-                await GitWorkspace(remote_url).working_dir()
+                await GitWorkspaceBackend(remote_url).working_dir()
 
         assert "README.md" not in str(caught.value)
         assert caught.value.__cause__ is None
@@ -1719,7 +1735,7 @@ class TestARemoteWithNamesThatCollide:
         before = _get_tip(remote)
 
         with pytest.raises(WorkspaceError, match="names are the same on this file system"):
-            await GitWorkspace(remote_url).working_dir()
+            await GitWorkspaceBackend(remote_url).working_dir()
 
         assert _get_tip(remote) == before
         assert {"README.md", "readme.md"} <= set(_list_names_in_head(remote))
@@ -1739,7 +1755,7 @@ class TestARemoteWithNamesThatCollide:
             _patch_os_of_the_backend(listdir=hide_lower),
             pytest.raises(WorkspaceError, match="names are the same on this file system"),
         ):
-            await GitWorkspace(remote_url).working_dir()
+            await GitWorkspaceBackend(remote_url).working_dir()
 
         assert list(scratch.iterdir()) == []
 
@@ -1751,7 +1767,7 @@ class TestARemoteWithNamesThatCollide:
         listdir = mock.create_autospec(os.listdir, side_effect=os.listdir)
         with _patch_os_of_the_backend(listdir=listdir):
             for name in ("a.md", "b.md"):
-                GitWorkspace._refuse_other_spelling(f"{root}/{name}", root, name, listings)
+                GitWorkspaceBackend._refuse_other_spelling(f"{root}/{name}", root, name, listings)
 
         assert listdir.call_count == 1
 
@@ -1775,7 +1791,7 @@ class TestARemoteWithNamesThatCollide:
         before = _get_tip(remote)
 
         with pytest.raises(WorkspaceError, match="names are the same on this file system"):
-            await GitWorkspace(remote_url).working_dir()
+            await GitWorkspaceBackend(remote_url).working_dir()
 
         assert _get_tip(remote) == before
         assert {composed, decomposed} <= set(_list_names_in_head(remote))
@@ -1791,7 +1807,7 @@ class TestADecomposedName:
             pytest.skip("this file system turns a decomposed name into a composed one")
         decomposed = unicodedata.normalize("NFD", "\u00e9t\u00e9.md")
         _seed_names(remote, tmp_path / "seed-names", {decomposed: "old\n"})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         await backend.write_bytes(f"{root}/{decomposed}", b"new\n")
@@ -1825,7 +1841,7 @@ class TestWhatTheRemoteCannotChange:
         script.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
         worker_config(f'[filter "evil"]\n\tclean = {script}\n\tsmudge = {script}\n')
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         await backend.write_bytes(f"{root}/note.md", b"a note\n")
@@ -1837,10 +1853,10 @@ class TestWhatTheRemoteCannotChange:
         self, tmp_path, remote, remote_url
     ):
         _seed(remote, tmp_path / "seed", {".gitattributes": "* text eol=crlf\n"})
-        first = GitWorkspace(remote_url)
+        first = GitWorkspaceBackend(remote_url)
         await first.write_bytes(f"{await first.working_dir()}/note.md", b"one\ntwo\n")
 
-        second = GitWorkspace(remote_url)
+        second = GitWorkspaceBackend(remote_url)
 
         assert await second.read_bytes(f"{await second.working_dir()}/note.md") == b"one\ntwo\n"
 
@@ -1848,7 +1864,7 @@ class TestWhatTheRemoteCannotChange:
         self, remote, remote_url, worker_config
     ):
         worker_config("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent/gpg\n")
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
 
         await backend.write_bytes(f"{root}/note.md", b"a note\n")
@@ -1864,14 +1880,16 @@ class TestNoVerifyCoversTheCommitAndPushHooks:
     """
 
     async def test_no_hook_runs_even_if_the_hooks_path_were_not_set(self, backend, remote, tmp_path):
-        real = GitWorkspace._run_git
+        real = GitWorkspaceBackend._run_git
 
         def without_hooks_path(self, *args, **kwargs):
             if args[:2] == ("config", "core.hooksPath"):
                 return ""
             return real(self, *args, **kwargs)
 
-        with mock.patch.object(GitWorkspace, "_run_git", autospec=True, side_effect=without_hooks_path):
+        with mock.patch.object(
+            GitWorkspaceBackend, "_run_git", autospec=True, side_effect=without_hooks_path
+        ):
             root = await backend.working_dir()
             hooks = Path(root) / ".git" / "hooks"
             hooks.mkdir(exist_ok=True)
@@ -1907,7 +1925,7 @@ class TestFurtherCredentialChecks:
     ):
         monkeypatch.delenv("AIRFLOW_GIT_TOKEN", raising=False)
         monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
-        backend = GitWorkspace("https://example.invalid/acme/memory.git", conn_id=CONN_ID)
+        backend = GitWorkspaceBackend("https://example.invalid/acme/memory.git", conn_id=CONN_ID)
         real = Git.execute
         seen = {}
 
@@ -1968,7 +1986,7 @@ class TestTimeout:
         # so a watchdog that did not kill it would be noticed, and a regression cannot hang CI for long.
         hook.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 90\n")
         hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
         # The timer counts from the start of git, so it must be long enough for the hook to have started.
         # The hook starts within a fraction of a second; 20 s is far above that, and still well below
@@ -1995,7 +2013,7 @@ class TestTimeout:
 class TestFurtherChecks:
     async def test_a_symbolic_link_into_the_git_directory_is_refused(self, tmp_path, remote, remote_url):
         _seed(remote, tmp_path / "seed", {}, links={"x": Path(".git"), "y": Path(".GIT")})
-        backend = GitWorkspace(remote_url)
+        backend = GitWorkspaceBackend(remote_url)
         root = await backend.working_dir()
         config = (Path(root) / ".git" / "config").read_text()
 
@@ -2009,21 +2027,21 @@ class TestFurtherChecks:
         monkeypatch.setattr(Git, "GIT_PYTHON_GIT_EXECUTABLE", "/nonexistent/git")
 
         with pytest.raises(WorkspaceError, match="git executable was not found"):
-            await GitWorkspace(remote_url).working_dir()
+            await GitWorkspaceBackend(remote_url).working_dir()
 
         assert list(scratch.iterdir()) == []
 
     async def test_a_connection_without_the_git_provider_points_at_the_extra(self, remote_url, scratch):
         with mock.patch.dict(sys.modules, {"airflow.providers.git.hooks.git": None}):
             with pytest.raises(ValueError, match="memory-git"):
-                await GitWorkspace(remote_url, conn_id=CONN_ID).working_dir()
+                await GitWorkspaceBackend(remote_url, conn_id=CONN_ID).working_dir()
 
         assert list(scratch.iterdir()) == []
 
     async def test_a_failed_import_of_gitpython_mentions_the_git_executable(self, remote_url, scratch):
         with mock.patch.dict(sys.modules, {"git": None}):
             with pytest.raises(ValueError, match="git executable"):
-                await GitWorkspace(remote_url).working_dir()
+                await GitWorkspaceBackend(remote_url).working_dir()
 
         assert list(scratch.iterdir()) == []
 
@@ -2082,7 +2100,7 @@ def _pause_a_failing_write(point: str, root: str, *, push_succeeds: bool = False
     committed and on disk, and the push has not finished.
     """
     paused, release = threading.Event(), threading.Event()
-    real_git, real_network = GitWorkspace._run_git, GitWorkspace._run_network_git
+    real_git, real_network = GitWorkspaceBackend._run_git, GitWorkspaceBackend._run_network_git
 
     def run_git(self, *args, **kwargs):
         if point == "rollback" and args[:3] == ("reset", "--quiet", "--hard"):
@@ -2101,8 +2119,10 @@ def _pause_a_failing_write(point: str, root: str, *, push_succeeds: bool = False
         return real_network(self, *args)
 
     with (
-        mock.patch.object(GitWorkspace, "_run_git", autospec=True, side_effect=run_git),
-        mock.patch.object(GitWorkspace, "_run_network_git", autospec=True, side_effect=run_network_git),
+        mock.patch.object(GitWorkspaceBackend, "_run_git", autospec=True, side_effect=run_git),
+        mock.patch.object(
+            GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=run_network_git
+        ),
     ):
         try:
             yield paused, release

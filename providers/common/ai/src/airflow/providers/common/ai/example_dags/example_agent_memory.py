@@ -51,9 +51,9 @@ except ImportError:
     ObjectStorageWorkspaceBackend = None  # type: ignore[assignment,misc]
 
 try:
-    from airflow.providers.common.ai.workspaces.git import GitWorkspace
+    from airflow.providers.common.ai.workspaces.git import GitWorkspaceBackend
 except ImportError:
-    GitWorkspace = None  # type: ignore[assignment,misc]
+    GitWorkspaceBackend = None  # type: ignore[assignment,misc]
 
 try:
     import asyncpg
@@ -186,7 +186,7 @@ if Memory is not None and FileMemoryStore is not None and ObjectStorageWorkspace
 
 
 # [START howto_agent_memory_git]
-if Memory is not None and GitWorkspace is not None:
+if Memory is not None and FileMemoryStore is not None and GitWorkspaceBackend is not None:
 
     @dag(schedule="@daily", catchup=False, tags=["example"])
     def example_agent_memory_git():
@@ -202,9 +202,11 @@ if Memory is not None and GitWorkspace is not None:
             # it wrote and when, and revert it. The branch must already exist.
             capabilities=[
                 Memory(
-                    FileStore(
+                    FileMemoryStore(
                         ".",
-                        workspace=GitWorkspace(MEMORY_GIT_URL, branch="main", conn_id=MEMORY_GIT_CONN_ID),
+                        workspace=GitWorkspaceBackend(
+                            MEMORY_GIT_URL, branch="main", conn_id=MEMORY_GIT_CONN_ID
+                        ),
                     )
                 )
             ],

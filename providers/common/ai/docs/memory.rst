@@ -87,7 +87,7 @@ the worker's local disk is not there for the next run:
       - Tasks run on several machines, one task at a time writes the memory, and you want
         the storage credentials to come from an Airflow connection. It can be built in the
         Dag file.
-    * - ``FileMemoryStore(".", workspace=GitWorkspace(repo_url, branch=..., conn_id=...))``
+    * - ``FileMemoryStore(".", workspace=GitWorkspaceBackend(repo_url, branch=..., conn_id=...))``
       - You want every note to have history, a diff and an author, and to review or revert
         what the agent wrote. It can be built in the Dag file.
     * - ``InMemoryMemoryStore()``
@@ -170,10 +170,10 @@ Keep memory in a Git repository
 
 .. note::
 
-    ``GitWorkspace`` is experimental; see :doc:`stability`.
+    ``GitWorkspaceBackend`` is experimental; see :doc:`stability`.
 
-:class:`~airflow.providers.common.ai.workspaces.git.GitWorkspace` keeps the agent's files in
-a Git repository. Pass it to ``FileStore`` as its ``workspace``. Every note the agent
+:class:`~airflow.providers.common.ai.workspaces.git.GitWorkspaceBackend` keeps the agent's files in
+a Git repository. Pass it to ``FileMemoryStore`` as its ``workspace``. Every note the agent
 writes becomes a commit, so you can read the history, see the diff of each change, and
 revert one. The credentials come from a :doc:`Git connection <apache-airflow-providers-git:connections/git>`.
 The store is created in the Dag file and passed to ``AgentOperator``; no connection is
@@ -194,7 +194,7 @@ What ends up in the repository, and when:
 - The notes are Markdown files in a directory named after the agent, ``main`` unless you
   set ``agent_name`` on ``Memory``.
 - The repository also holds a ``.memory-operations.json`` file, in the directory you gave
-  ``FileStore``: its records of its writes, which keep a write that a retried task repeats
+  ``FileMemoryStore``: its records of its writes, which keep a write that a retried task repeats
   from being applied twice. It holds operation ids, paths and content hashes, not the notes.
   It is committed together with the note that the write changes, and you can skip it when
   you review.
@@ -229,7 +229,7 @@ Retries and durable execution:
 
 ``push_branch`` and review:
 
-- ``GitWorkspace(url, branch="main", push_branch="agent-memory-proposals")`` reads from
+- ``GitWorkspaceBackend(url, branch="main", push_branch="agent-memory-proposals")`` reads from
   ``main`` and pushes every write to ``agent-memory-proposals``, creating it from ``main`` on
   the first write. The branch ``main`` is not changed, so you review the notes in a pull
   request from ``agent-memory-proposals`` into ``main``.
@@ -265,7 +265,7 @@ Requirements and limits:
   on a log that others can read.
 - Git does not keep empty directories, so a directory that only ``make_dir`` created is
   gone the next time the repository is cloned. The memory files are not affected.
-- Use one ``GitWorkspace`` for one ``FileStore``: two stores sharing a backend can have an
+- Use one ``GitWorkspaceBackend`` for one ``FileMemoryStore``: two stores sharing a backend can have an
   operation interrupted by the other's reset to the remote.
 - The checkout is shallow, in a temporary directory of the worker. It is removed when the
   process exits; if the task is killed, it can stay behind. Every task that does not
@@ -276,7 +276,7 @@ Requirements and limits:
   retries, and the tool then asks the model to try again.
 - A command that talks to the remote is stopped after 300 seconds. Until then it holds the
   lock that serializes the blocking calls of this provider's toolsets, so the blocking calls
-  of other toolsets in the same process wait for it. So do the reads of every ``GitWorkspace``:
+  of other toolsets in the same process wait for it. So do the reads of every ``GitWorkspaceBackend``:
   a read made while a write is being committed and pushed waits for the write to finish or to
   be rolled back, and sees the files from before it or after it, never part way. One write holds
   the lock for up to about 600 seconds: a push, and, if the remote refuses it as not a
@@ -328,9 +328,9 @@ What to watch for
   the database: anyone with the connection's credentials can read every namespace.
 - Write each ``FileMemoryStore`` directory from one place at a time. ``FileMemoryStore`` serializes its
   own operations, so two stores, or two processes, writing one directory can drop updates.
-  With ``GitWorkspace``, two tasks that push to the same branch do not drop each other's
+  With ``GitWorkspaceBackend``, two tasks that push to the same branch do not drop each other's
   notes: the later push is refused and its edit is applied again on top of the other one,
-  up to the retry limit (see :ref:`howto/memory:git`). Within one process, ``GitWorkspace``
+  up to the retry limit (see :ref:`howto/memory:git`). Within one process, ``GitWorkspaceBackend``
   reads wait for a write in progress (see :ref:`howto/memory:git`).
   With any other workspace, mapped tasks that write one directory can lose write receipts
   even with different namespaces, because the receipts for the whole directory are kept in
