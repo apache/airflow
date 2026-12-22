@@ -221,7 +221,7 @@ class DataflowJobStatusTrigger(BaseTrigger):
     """
     Trigger that monitors if a Dataflow job has reached any of the expected statuses.
 
-    :param job_id: ID of the job. Required if ``job_name`` is not given.
+    :param job_id: ID of the job. Pass None when using ``job_name``.
     :param expected_statuses: The expected state(s) of the operation.
         See: https://cloud.google.com/dataflow/docs/reference/rest/v1b3/projects.jobs#Job.JobState
     :param project_id: Required. The Google Cloud project ID in which the job was started.
@@ -253,8 +253,12 @@ class DataflowJobStatusTrigger(BaseTrigger):
         job_name: str | None = None,
     ):
         super().__init__()
-        if (job_id is None) == (job_name is None) or job_name == "":
+        if job_name == "":
+            raise ValueError("job_name must be a non-empty string.")
+
+        if (job_id is None) == (job_name is None):
             raise ValueError("Exactly one of job_id or job_name should be provided.")
+
         self.job_id = job_id
         self.job_name = job_name
         self.expected_statuses = expected_statuses

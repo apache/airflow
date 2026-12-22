@@ -109,12 +109,12 @@ class DataflowJobStatusSensor(BaseSensorOperator):
         self.poll_interval = poll_interval
 
     def poke(self, context: Context) -> bool:
-        if self.job_name == "":
+        if self.job_id is None and not self.job_name:
             raise ValueError("job_name must be a non-empty string.")
 
         self.log.info(
             "Waiting for job %s to be in one of the states: %s.",
-            self.job_id or self.job_name,
+            self.job_id if self.job_id is not None else self.job_name,
             ", ".join(self.expected_statuses),
         )
 

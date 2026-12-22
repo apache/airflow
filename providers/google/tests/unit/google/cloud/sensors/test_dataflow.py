@@ -182,11 +182,13 @@ class TestDataflowJobStatusSensor:
     def test_poke_raises_for_empty_job_name(self):
         task = DataflowJobStatusSensor(
             task_id=TEST_TASK_ID,
-            job_name="",
+            job_name="test-job-name",
             expected_statuses=DataflowJobStatus.JOB_STATE_DONE,
             location=TEST_LOCATION,
             project_id=TEST_PROJECT_ID,
         )
+
+        task.job_name = ""
 
         with pytest.raises(ValueError, match="job_name must be a non-empty string"):
             task.poke(mock.MagicMock())
