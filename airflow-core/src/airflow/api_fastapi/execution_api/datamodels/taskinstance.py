@@ -599,7 +599,8 @@ class TIRunContext(BaseModel):
     The params of a stub (foreign-runtime) task, in order: the Dag's params with the task's own on top.
 
     From the API server, they are as the serialized Dag stores them. The supervisor replaces each value with
-    the resolved one before the runtime sees them. ``None`` for a regular task and for a stub with no params.
+    the resolved one before the runtime sees them. ``None`` for a regular task, and empty for a stub with no
+    params.
     """
 
     multi_team: bool = False

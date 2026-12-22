@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskParam, TaskParamSource
@@ -83,26 +84,38 @@ def get_execution_timeout(task: SerializedOperator) -> float | None:
     return task.execution_timeout.total_seconds()
 
 
-def get_params(task: SerializedOperator) -> dict[str, TaskParam] | None:
+def client_supports_params() -> bool:
+    """Whether the request's negotiated API version can receive ``params``."""
+    from airflow.api_fastapi.execution_api.versions.v2027_02_28 import AddParamsToTIRunContext
+
+    return AddParamsToTIRunContext.is_applied
+
+
+def get_params(task: SerializedOperator) -> dict[str, TaskParam]:
     """
-    Return the params of *task* as its serialized Dag stores them, or ``None`` if it has none.
+    Return the params of *task* as its serialized Dag stores them, empty if it has none.
 
     A required param, which has no default, is sent with ``required`` set and no value. Nothing is
     merged or validated here: the worker does that, since only it reads ``dag_run_conf_overrides_params``.
+    A stub with no params still gets an empty map, so the worker still applies the Dag run conf.
 
-    :raises pydantic.ValidationError: A default or schema is not JSON, which a Python stub can have.
+    :raises TypeError: A stored default or schema is not JSON.
+    :raises pydantic.ValidationError: A stored param is not valid.
     """
-    if not task.params:
-        return None
-    return {name: _to_task_param(param) for name, param in task.params.items()}
+    return {name: _to_task_param(param) for name, param in (task.params or {}).items()}
+
+
+def _to_json(value: Any) -> Any:
+    """Return *value* as plain JSON, since the serialized Dag keeps tuples, which ``JsonValue`` rejects."""
+    return json.loads(json.dumps(value))
 
 
 def _to_task_param(param: SerializedParam) -> TaskParam:
     required = not is_arg_set(param.value)
     return TaskParam(
-        **({} if required else {"value": param.value}),
+        **({} if required else {"value": _to_json(param.value)}),
         required=required,
         description=param.description,
-        json_schema=param.schema,
+        json_schema=_to_json(param.schema),
         source=TaskParamSource(param.source) if param.source else None,
     )

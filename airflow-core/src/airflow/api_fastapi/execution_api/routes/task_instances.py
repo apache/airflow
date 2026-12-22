@@ -91,6 +91,7 @@ from airflow.api_fastapi.execution_api.security import (
 from airflow.api_fastapi.execution_api.services.dag_runs import get_dag_run_for_context
 from airflow.api_fastapi.execution_api.services.task_instances import (
     client_supports_arg_bindings,
+    client_supports_params,
     get_arg_bindings,
     get_execution_timeout,
     get_params,
@@ -404,24 +405,23 @@ def ti_run(
             if (execution_timeout := get_execution_timeout(serialized_task)) is not None:
                 context.execution_timeout = execution_timeout
 
-            try:
-                params = get_params(serialized_task)
-            except ValidationError:
-                log.exception(
-                    "Serialized params failed validation",
-                    dag_id=ti.dag_id,
-                    task_id=ti.task_id,
-                    dag_version_id=ti.dag_version_id,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail={
-                        "reason": "invalid_params",
-                        "message": "The serialized params of this stub task are not JSON-serializable.",
-                    },
-                )
-            if params is not None:
-                context.params = params
+            if client_supports_params():
+                try:
+                    context.params = get_params(serialized_task)
+                except (TypeError, ValidationError):
+                    log.exception(
+                        "Serialized params failed validation",
+                        dag_id=ti.dag_id,
+                        task_id=ti.task_id,
+                        dag_version_id=ti.dag_version_id,
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail={
+                            "reason": "invalid_params",
+                            "message": "The serialized params of this stub task are not valid.",
+                        },
+                    )
 
         # Only set if they are non-null
         if ti.next_method:

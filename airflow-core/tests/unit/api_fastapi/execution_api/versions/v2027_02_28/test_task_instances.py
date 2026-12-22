@@ -18,9 +18,11 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest import mock
 
 import pytest
 
+from airflow.api_fastapi.execution_api.routes import task_instances as task_instances_route
 from airflow.sdk import Param, task
 from airflow.utils.state import State
 
@@ -132,6 +134,17 @@ class TestParamsBackwardCompat:
         response = old_ver_client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)
         assert response.status_code == 200
         assert "params" not in response.json()
+
+    def test_old_version_does_not_build_params(self, old_ver_client, stub_ti):
+        """A stored param the API server cannot send does not fail a client that never reads it."""
+        with mock.patch.object(
+            task_instances_route, "get_params", autospec=True, side_effect=TypeError("not JSON")
+        ) as get_params:
+            response = old_ver_client.patch(
+                f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY
+            )
+        assert response.status_code == 200
+        get_params.assert_not_called()
 
     def test_head_version_includes_params(self, client, stub_ti):
         response = client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)

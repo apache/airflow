@@ -1404,7 +1404,8 @@ class TestTIRunState:
             },
         }
 
-    def test_ti_run_sends_no_params_for_a_stub_task_without_any(self, client, dag_maker):
+    def test_ti_run_sends_empty_params_for_a_stub_task_without_any(self, client, dag_maker):
+        """The worker still applies the Dag run conf, as it does for a Python task."""
         with dag_maker("test_stub_without_params", serialized=True):
 
             @task.stub
@@ -1419,7 +1420,24 @@ class TestTIRunState:
         response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
 
         assert response.status_code == 200
-        assert "params" not in response.json()
+        assert response.json()["params"] == {}
+
+    def test_ti_run_sends_a_tuple_default_as_a_list(self, client, dag_maker):
+        with dag_maker("test_stub_tuple_param", serialized=True, params={"window": Param((1, 7))}):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["params"]["window"]["value"] == [1, 7]
 
     def test_ti_run_sends_no_params_for_a_python_task(self, client, dag_maker):
         with dag_maker("test_python_task_params", serialized=True, params={"region": Param("us")}):
@@ -1439,7 +1457,7 @@ class TestTIRunState:
         assert "params" not in response.json()
 
     def test_ti_run_reports_params_that_are_not_json(self, client, dag_maker):
-        """A Python stub can carry a default the wire cannot, which fails with a structured error."""
+        """A stored default that is not JSON, which Dag parsing rejects, fails with a structured error."""
         with dag_maker("test_unserializable_params", serialized=True):
 
             @task.stub
@@ -1454,7 +1472,7 @@ class TestTIRunState:
             is_stub=True,
             arg_bindings=None,
             execution_timeout=None,
-            params=SerializedParamsDict({"when": SerializedParam(datetime(2024, 1, 1))}),
+            params=SerializedParamsDict({"when": SerializedParam(object())}),
         )
 
         with mock.patch.object(

@@ -86,8 +86,12 @@ class AddAssetDescriptionField(VersionChange):
     instructions_to_migrate_to_previous_version = (schema(AssetResponse).field("description").didnt_exist,)
 
 
-class AddParamsToTIRunContext(VersionChange):
-    """Add ``params`` so a language SDK task gets the params of its serialized Dag."""
+class AddParamsToTIRunContext(VersionChangeWithSideEffects):
+    """
+    Add ``params`` so a language SDK task gets the params of its serialized Dag.
+
+    The API server builds them only for a client on this version or later.
+    """
 
     description = __doc__
     instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("params").didnt_exist,)
