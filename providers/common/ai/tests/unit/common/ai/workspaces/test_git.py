@@ -1280,6 +1280,26 @@ assert os.path.exists(root), "the forked process removed the checkout"
 
         assert list(scratch.iterdir()) == []
 
+    def test_a_checkout_that_is_made_again_keeps_its_path(self, backend, scratch):
+        root = backend._ensure_checkout_sync()
+
+        backend._discard_checkout()
+
+        assert backend._read_bytes_sync(f"{root}/MEMORY.md") == INITIAL.encode()
+        del backend
+        gc.collect()
+        assert list(scratch.iterdir()) == []
+
+    def test_a_path_that_someone_else_took_is_not_used_again(self, backend):
+        root = Path(backend._ensure_checkout_sync())
+        backend._discard_checkout()
+        root.parent.mkdir()
+
+        new_root = Path(backend._ensure_checkout_sync())
+
+        assert new_root.parent != root.parent
+        assert list(root.parent.iterdir()) == []
+
     def test_a_dropped_checkout_leaves_no_exit_hook(self, backend, scratch):
         with mock.patch.object(git_module, "atexit", autospec=True) as exit_hooks:
             backend._ensure_checkout_sync()

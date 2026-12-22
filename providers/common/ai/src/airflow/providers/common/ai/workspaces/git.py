@@ -210,6 +210,8 @@ class GitWorkspaceBackend:
 
     def _init_runtime_state(self) -> None:
         self._root: str | None = None
+        # Kept when the checkout is dropped, so that the next one gets the same path.
+        self._base_dir: str | None = None
         self._repo: Repo | None = None
         self._hook: Any = None
         # The commit the checkout is known to share with the remote: where a failed push rolls back to.
@@ -683,7 +685,7 @@ class GitWorkspaceBackend:
     def _ensure_checkout_sync(self) -> str:
         if self._root is not None:
             return self._root
-        base_dir = tempfile.mkdtemp(prefix="airflow-agent-memory-")
+        self._base_dir = base_dir = self._make_base_dir()
         self._finalizer = weakref.finalize(self, _remove_own_directory, base_dir, os.getpid())
         # weakref registers its own exit hook once per process. A forked task process drops the hooks it
         # inherited, and weakref does not register again if the parent had used it.
@@ -707,6 +709,16 @@ class GitWorkspaceBackend:
             return self._root
         # Raised here, not in the handler above, so it carries no chained exception.
         raise WorkspaceError(failure)
+
+    def _make_base_dir(self) -> str:
+        """Make the directory that holds the checkout, at the path of the dropped one if there was one."""
+        if self._base_dir is not None:
+            # An operation that got the path of the old checkout and waits for its turn can go on. If the
+            # path is taken, such as by a process that this one was forked from, it is left alone.
+            with contextlib.suppress(OSError):
+                os.mkdir(self._base_dir, 0o700)
+                return self._base_dir
+        return tempfile.mkdtemp(prefix="airflow-agent-memory-")
 
     def _create_checkout(self, base_dir: str) -> str:
         try:
