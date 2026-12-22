@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import copy
 from unittest import mock
 
 import pytest
@@ -24,6 +25,7 @@ import pytest
 from airflow.sdk.api.datamodels._generated import TaskParam, TaskParamSource
 from airflow.sdk.coordinators._params import (
     InvalidTaskParamError,
+    _NamedParam,
     resolve_task_params,
     runtime_receives_params,
 )
@@ -117,6 +119,32 @@ class TestResolveTaskParams:
         ):
             resolve_task_params(params, conf)
         mock_urlopen.assert_not_called()
+
+    @mock.patch("urllib.request.urlopen", autospec=True)
+    def test_a_copied_param_still_refuses_a_remote_ref(self, mock_urlopen):
+        param = _NamedParam("region", "us", schema={"$ref": "https://example.com/region.json"})
+
+        copied = copy.copy(param)
+
+        assert type(copied) is _NamedParam
+        with pytest.raises(
+            InvalidTaskParamError, match=r"^param 'region' has a \$ref that cannot be resolved$"
+        ):
+            copied.resolve()
+        mock_urlopen.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "schema",
+        [pytest.param({"type": 12}, id="invalid-schema"), pytest.param({"$ref": "#/missing"}, id="bad-ref")],
+    )
+    def test_suppress_exception_still_raises_where_param_does(self, schema):
+        with pytest.raises(InvalidTaskParamError, match="^param 'region' "):
+            _NamedParam("region", "us", schema=schema).resolve(suppress_exception=True)
+
+    def test_suppress_exception_returns_none_for_a_value_that_fails_the_schema(self):
+        param = _NamedParam("region", "ap", schema={"enum": ["us", "eu"]})
+
+        assert param.resolve(suppress_exception=True) is None
 
     def test_a_ref_within_the_schema_resolves(self):
         schema = {"$defs": {"region": {"enum": ["us", "eu"]}}, "$ref": "#/$defs/region"}

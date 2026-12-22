@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from jsonschema.exceptions import SchemaError, ValidationError
+from jsonschema.exceptions import SchemaError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
@@ -54,13 +54,21 @@ class _NamedParam(Param):
         super().__init__(*args, **kwargs)
         self._name = name
 
+    def __copy__(self) -> _NamedParam:
+        return _NamedParam(self._name, self.value, self.description, schema=self.schema, source=self.source)
+
     def resolve(self, value: Any = NOTSET, suppress_exception: bool = False) -> Any:
+        """
+        Resolve like :meth:`Param.resolve`, raising :class:`InvalidTaskParamError` instead.
+
+        With ``suppress_exception``, this still raises wherever :meth:`Param.resolve` does: for a value
+        that is not JSON, a schema that is not valid, or a ``$ref`` that cannot be resolved.
+        """
         try:
             return super().resolve(value, suppress_exception)
         except ParamValidationError as e:
-            cause = e.args[0] if e.args else None
-            if isinstance(cause, ValidationError):
-                problem = f"failed {cause.validator!r}"
+            if e.validator is not None:
+                problem = f"failed {e.validator!r}"
             elif not is_arg_set(self.value if value is NOTSET else value):
                 problem = "has no value"
             else:

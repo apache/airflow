@@ -140,7 +140,8 @@ class Param:
         except ValidationError as err:
             if suppress_exception:
                 return None
-            raise ParamValidationError(err) from None
+            validator = err.validator if isinstance(err.validator, str) else None
+            raise ParamValidationError(err, validator=validator) from None
         self.value = final_val
         return final_val
 
