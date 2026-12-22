@@ -362,9 +362,9 @@ mark it inactive once by running, in the ``dag-processor`` container of a remain
    env -u AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST airflow dags reserialize --bundle-name <bundle>
 
 with a bundle that set parses. ``airflow dags reserialize`` first marks every bundle that is not in its
-configuration as inactive, then serializes the Dags of the given bundle again. Unsetting the variable makes it
-use ``airflow.cfg``, which lists the bundles of every Dag processor; without that, it would also mark the
-bundles of the other sets as inactive.
+configuration as inactive, then serializes the Dags of the given bundle again. ``env -u`` removes the variable,
+so it uses ``airflow.cfg``, which lists the bundles of every Dag processor; with the variable, it would also mark
+the bundles of the other sets as inactive.
 
 The scheduler then marks the Dags of the inactive bundle as stale, every ``scheduler.parsing_cleanup_interval``.
 Before Airflow 3.3.1, the Dag processors mark a removed bundle as inactive themselves.
