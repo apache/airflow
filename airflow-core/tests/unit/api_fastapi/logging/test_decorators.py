@@ -607,6 +607,7 @@ class TestActionLoggingResourceTeamName:
                 id="connection-test",
             ),
             pytest.param("post_pool", {"name": "team_pool", "slots": 1}, PoolBody, id="pool"),
+            pytest.param("post_pool", {"pool": "team_pool", "slots": 1}, PoolBody, id="pool-by-field-name"),
             pytest.param("post_variable", {"key": "team_var", "value": "v"}, VariableBody, id="variable"),
         ],
     )
@@ -624,6 +625,20 @@ class TestActionLoggingResourceTeamName:
         _run_log_action(event, request)
 
         assert session.scalar(select(Log).order_by(Log.id.desc())).team_name == "payments"
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_a_create_naming_an_existing_resource_without_a_team_takes_no_team(self, session):
+        session.add(Pool(pool="shared_pool", slots=1, include_deferred=False, team_name=None))
+        session.commit()
+        request = _request(
+            path_params={},
+            body={"name": "shared_pool", "slots": 1, "team_name": "other_team"},
+            body_model=PoolBody,
+        )
+
+        _run_log_action("post_pool", request)
+
+        assert session.scalar(select(Log).order_by(Log.id.desc())).team_name is None
 
 
 class TestActionLoggingDagScope:

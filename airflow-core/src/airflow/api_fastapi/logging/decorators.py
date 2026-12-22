@@ -27,6 +27,7 @@ import pendulum
 from fastapi import Request
 from fastapi.dependencies.models import Dependant
 from pendulum.parsing.exceptions import ParserError
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from airflow._shared.secrets_masker import secrets_masker
@@ -50,9 +51,9 @@ logger = logging.getLogger(__name__)
 
 # The body field a create names its resource with, keyed by the body model that declares it, and the
 # ``TEAM_SCOPED_RESOURCES`` entry that resource is looked up through.
-BODY_NAMED_RESOURCES = {
+BODY_NAMED_RESOURCES: dict[type[BaseModel], tuple[str, str]] = {
     ConnectionBody: ("connection_id", "connection_id"),
-    PoolBody: ("name", "pool_name"),
+    PoolBody: ("pool", "pool_name"),
     VariableBody: ("key", "variable_key"),
 }
 
@@ -220,12 +221,24 @@ def _get_declared_body_fields(body: dict, route) -> dict:
     with a 422 must not scope the row. A route declaring no body, or a body that is not a model,
     declares no field.
     """
-    model_fields = getattr(_get_body_model(route), "model_fields", None) or {}
-    declared = {
-        field.validation_alias if isinstance(field.validation_alias, str) else field.alias or name
-        for name, field in model_fields.items()
-    }
+    body_model = _get_body_model(route)
+    if not (isinstance(body_model, type) and issubclass(body_model, BaseModel)):
+        return {}
+    declared = {key for name in body_model.model_fields for key in _get_body_field_keys(body_model, name)}
     return {key: value for key, value in body.items() if key in declared}
+
+
+def _get_body_field_keys(body_model: type[BaseModel], name: str) -> tuple[str, ...]:
+    """
+    Return the keys a request body can send the ``name`` field of ``body_model`` under, in the order it reads them.
+
+    The alias comes first; with ``populate_by_name`` the field's own name is accepted too.
+    """
+    field = body_model.model_fields[name]
+    alias = field.validation_alias if isinstance(field.validation_alias, str) else field.alias or name
+    if alias != name and body_model.model_config.get("populate_by_name"):
+        return alias, name
+    return (alias,)
 
 
 def _get_declared_query_params(request: Request, route) -> dict:
@@ -268,14 +281,19 @@ async def _resolve_team_name(
             return await session.scalar(select(team_column).where(resource_column == resource_id))
     named = next(
         (
-            field_and_param
-            for model, field_and_param in BODY_NAMED_RESOURCES.items()
+            (model, field, param)
+            for model, (field, param) in BODY_NAMED_RESOURCES.items()
             if isinstance(body_model, type) and issubclass(body_model, model)
         ),
         None,
     )
-    if named and isinstance(resource_id := body.get(named[0]), str) and conf.getboolean("core", "multi_team"):
-        team_column, resource_column = TEAM_SCOPED_RESOURCES[named[1]]
+    resource_id = (
+        next((body[key] for key in _get_body_field_keys(named[0], named[1]) if key in body), None)
+        if named
+        else None
+    )
+    if named and isinstance(resource_id, str) and conf.getboolean("core", "multi_team"):
+        team_column, resource_column = TEAM_SCOPED_RESOURCES[named[2]]
         existing = (
             await session.execute(select(team_column).where(resource_column == resource_id).limit(1))
         ).first()
