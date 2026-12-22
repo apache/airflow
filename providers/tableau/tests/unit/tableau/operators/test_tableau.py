@@ -28,6 +28,7 @@ from tableauserverclient import (
     SubscriptionItem,
     Target,
     UserItem,
+    WorkbookItem,
 )
 
 from airflow.providers.common.compat.sdk import (
@@ -326,6 +327,45 @@ class TestTableauOperator:
         )
 
         assert operator._get_resource_id(hook) == "thing-id"
+
+    @pytest.mark.parametrize(
+        ("resource", "method", "items"),
+        [
+            ("projects", "delete", [ProjectItem("thing"), ProjectItem("other"), ProjectItem("thing")]),
+            ("users", "remove", [UserItem("thing"), UserItem("other"), UserItem("thing")]),
+        ],
+    )
+    @patch("airflow.providers.tableau.operators.tableau.TableauHook", autospec=True)
+    def test_delete_and_remove_fail_for_several_matches(self, mock_tableau_hook, resource, method, items):
+        for number, item in enumerate(items, start=1):
+            item._id = f"id-{number}"
+        server = Server("http://tableau")
+        hook = mock_tableau_hook.return_value.__enter__.return_value
+        hook.server = server
+        hook.get_all.return_value = iter(items)
+        operator = TableauOperator(
+            resource=resource, method=method, find="thing", match_with="name", task_id="t"
+        )
+
+        with patch.object(getattr(server, resource), method, autospec=True) as mock_client_method:
+            with pytest.raises(ValueError, match="id-1, id-3"):
+                operator.execute(context={})
+
+        mock_client_method.assert_not_called()
+
+    def test_refresh_uses_the_first_match(self):
+        items = [WorkbookItem("project-id", name="thing"), WorkbookItem("project-id", name="thing")]
+        items[0]._id = "id-1"
+        items[1]._id = "id-2"
+        resources = iter(items)
+        hook = Mock(spec=TableauHook)
+        hook.get_all.return_value = resources
+        operator = TableauOperator(
+            resource="workbooks", method="refresh", find="thing", match_with="name", task_id="t"
+        )
+
+        assert operator._get_resource_id(hook) == "id-1"
+        assert next(resources) is items[1]
 
     @pytest.mark.parametrize(
         ("resource", "method"),

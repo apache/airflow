@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
 from tableauserverclient import JobItem, ServerResponseError
@@ -68,7 +68,8 @@ class TableauOperator(BaseOperator):
     :param resource: The name of the resource to use.
     :param method: The name of the resource's method to execute.
     :param find: The reference of resource that will receive the action.
-    :param match_with: The resource field name to be matched with find parameter.
+    :param match_with: The resource field name to be matched with find parameter. If several resources
+        match, ``delete`` and ``remove`` fail and the other methods use the first one.
     :param site_id: The id of the site where the workbook belongs to.
     :param blocking_refresh: By default will be blocking means it will wait until it has finished.
     :param check_interval: time in seconds that the job should wait in
@@ -220,7 +221,17 @@ class TableauOperator(BaseOperator):
         if self.match_with == "id":
             return self.find
 
-        for resource in tableau_hook.get_all(resource_name=self.resource):
+        resources: Iterable = tableau_hook.get_all(resource_name=self.resource)
+        if self.method in ("delete", "remove"):
+            resources = list(resources)
+            ids = [resource.id for resource in resources if getattr(resource, self.match_with) == self.find]
+            if len(ids) > 1:
+                raise ValueError(
+                    f"Found {len(ids)} {self.resource} with {self.match_with} {self.find}, "
+                    f"use one of these ids instead: {', '.join(ids)}"
+                )
+
+        for resource in resources:
             if getattr(resource, self.match_with) == self.find:
                 resource_id = resource.id
                 self.log.info("Found matching with id %s", resource_id)
