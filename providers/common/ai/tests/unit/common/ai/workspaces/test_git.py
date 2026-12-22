@@ -1280,7 +1280,9 @@ assert os.path.exists(root), "the forked process removed the checkout"
 
         assert list(scratch.iterdir()) == []
 
-    def test_a_checkout_that_is_made_again_keeps_its_path(self, backend, scratch):
+    def test_a_checkout_that_is_made_again_keeps_its_path(self, remote_url, scratch):
+        # Not the ``backend`` fixture: pytest keeps a reference to it, so it is not collected.
+        backend = GitWorkspaceBackend(remote_url)
         root = backend._ensure_checkout_sync()
 
         backend._discard_checkout()
