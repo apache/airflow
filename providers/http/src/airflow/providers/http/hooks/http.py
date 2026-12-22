@@ -195,17 +195,22 @@ def _parse_retry_after(value: str | None) -> float | None:
     return max((retry_at - datetime.now(UTC)).total_seconds(), 0.0)
 
 
+# Errors raised when a connection to a host cannot be opened. For SRV lookups, these fail over to the
+# next target instead of being retried on the same one.
+_SRV_FAILOVER_ERRORS = (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError)
+
+
 def _retryable_error_async(exception: BaseException) -> bool:
     """
-    Determine whether an exception may successful on a subsequent attempt.
+    Determine whether an exception may succeed on a subsequent attempt.
 
     It considers the following to be retryable:
-    - requests_exceptions.ConnectionError
-    - requests_exceptions.Timeout
-    - anything with a status code >= 500
-
-    Most retryable errors are covered by status code >= 500.
+    - connection errors (``aiohttp.ClientConnectionError``, e.g. connection refused or server disconnected)
+    - timeouts (``TimeoutError``)
+    - responses with a status code >= 500
     """
+    if isinstance(exception, (aiohttp.ClientConnectionError, TimeoutError)):
+        return True
     if not isinstance(exception, ClientResponseError):
         return False
     if exception.status == 429:
@@ -695,8 +700,9 @@ class AsyncHttpSession(LoggingMixin):
                     merged_headers,
                     extra_options,
                     connection_header_names=connection_header_names,
+                    can_fail_over=target_number < len(base_urls),
                 )
-            except (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError):
+            except _SRV_FAILOVER_ERRORS:
                 if target_number == len(base_urls):
                     raise
                 self.log.warning("Could not connect to %s, failing over to the next SRV target", url)
@@ -712,8 +718,20 @@ class AsyncHttpSession(LoggingMixin):
         extra_options: dict[str, Any],
         *,
         connection_header_names: set[str],
+        can_fail_over: bool = False,
     ) -> ClientResponse:
+        """
+        Send the request, retrying errors that may succeed on a later attempt.
+
+        :param can_fail_over: Whether another SRV target is left to try. If so, errors raised while
+            opening the connection are not retried here, so the caller can fail over at once.
+        """
         from tenacity import AsyncRetrying, stop_after_attempt, wait_fixed
+
+        def should_retry(exception: BaseException) -> bool:
+            if can_fail_over and isinstance(exception, _SRV_FAILOVER_ERRORS):
+                return False
+            return _retryable_error_async(exception)
 
         check_response = extra_options.pop("check_response", True)
         unsupported_options = _AIOHTTP_UNSUPPORTED_EXTRA_OPTIONS & extra_options.keys()
@@ -741,7 +759,7 @@ class AsyncHttpSession(LoggingMixin):
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(self.retry_limit),
             wait=wait_fixed(self.retry_delay),
-            retry=retry_if_exception(_retryable_error_async),
+            retry=retry_if_exception(should_retry),
             reraise=True,
         ):
             with attempt:
