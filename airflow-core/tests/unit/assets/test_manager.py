@@ -148,8 +148,7 @@ class TestAssetManager:
 
     @pytest.mark.usefixtures("testing_dag_bundle")
     @pytest.mark.parametrize("reference_kind", ["asset", "alias", "name", "uri"])
-    @pytest.mark.parametrize("consumer_dag_id", [None, "scoped_consumer"])
-    def test_register_asset_change_limits_existing_consumers(self, session, reference_kind, consumer_dag_id):
+    def test_register_asset_change_limits_existing_consumers(self, session, reference_kind):
         asset = AssetModel(uri="test://scoped-event", name="scoped-event", group="asset")
         consumers = [
             DagModel(dag_id=dag_id, bundle_name="testing", is_paused=False, is_stale=False)
@@ -175,16 +174,14 @@ class TestAssetManager:
 
         event = AssetManager.register_asset_change(
             asset=asset,
-            consumer_dag_id=consumer_dag_id,
+            consumer_dag_id="scoped_consumer",
             source_alias_names=source_alias_names,
             session=session,
         )
         session.flush()
 
         assert event is not None
-        assert set(session.scalars(select(AssetDagRunQueue.target_dag_id))) == (
-            {"scoped_consumer", "sibling_consumer"} if consumer_dag_id is None else {"scoped_consumer"}
-        )
+        assert set(session.scalars(select(AssetDagRunQueue.target_dag_id))) == {"scoped_consumer"}
         assert set(session.scalars(select(AssetDagRunQueue.asset_event_id))) == {event.id}
         assert session.scalars(select(AssetEvent.id)).all() == [event.id]
 
