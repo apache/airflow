@@ -18,15 +18,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from importlib import import_module
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
 from uuid import UUID
 
 import structlog
 import uuid6
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid, and_, case, select, update
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 # Re-exporting as _accepts_context for backward compatibility
@@ -40,9 +40,13 @@ from airflow.configuration import conf
 from airflow.executors.workloads import BaseWorkload
 from airflow.executors.workloads.callback import (
     CALLBACK_KWARGS_ENCODING_KEY,
+    CALLBACK_REQUEST_DATA_KEY,
     DEADLINE_CONTEXT_KEY,
+    EXECUTION_TIMEOUT_KEY,
     SERDE_KWARGS_ENCODING,
+    STARTED_BY_KEY,
     CallbackFetchMethod,
+    get_callback_report_window,
 )
 from airflow.models import Base
 from airflow.models.base import StringID
@@ -63,9 +67,11 @@ class CallbackKey:
 
 
 if TYPE_CHECKING:
+    from sqlalchemy import CursorResult
     from sqlalchemy.orm import Session
 
     from airflow.callbacks.callback_requests import CallbackRequest
+    from airflow.models.dagrun import DagRun
     from airflow.triggers.base import TriggerEvent
 
 log = structlog.get_logger(__name__)
@@ -129,24 +135,42 @@ class Callback(Base, BaseWorkload):
     __tablename__ = "callback"
     id: Mapped[UUID] = mapped_column(Uuid(), primary_key=True, default=uuid6.uuid7)
 
-    # This is used by SQLAlchemy to be able to deserialize DB rows to subclasses
-    __mapper_args__ = {
-        "polymorphic_identity": "callback",
-        "polymorphic_on": "type",
-    }
     type: Mapped[str] = mapped_column(String(20), nullable=False)
 
     # Method used to fetch the callback, of type: CallbackFetchMethod
     fetch_method: Mapped[str] = mapped_column(String(20), nullable=False)
 
+    # Used by SQLAlchemy to deserialize DB rows to subclasses. Keep the stored type readable by older
+    # schedulers: the fetch method distinguishes the two executor callback classes. A query on a
+    # subclass filters on this expression, which no index covers, so it must also filter on ``type``.
+    __mapper_args__ = {
+        "polymorphic_identity": "callback",
+        "polymorphic_on": case(
+            (
+                and_(type == CallbackType.EXECUTOR, fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE),
+                "dag_attribute_executor",
+            ),
+            else_=type,
+        ),
+    }
+
     # Used by subclasses to store information about how to run the callback
     data: Mapped[dict] = mapped_column(ExtendedJSON, nullable=False)
+
+    dag_run_id: Mapped[int | None] = mapped_column(ForeignKey("dag_run.id", ondelete="SET NULL"))
+    # Distinguishes a deleted run from a row written by an older scheduler with only a JSON reference.
+    has_dag_run_reference: Mapped[bool | None]
+    heartbeat_supported: Mapped[bool | None]
 
     # Used to route dag-processor callbacks to filter by bundle name.
     bundle_name: Mapped[str | None] = mapped_column(StringID(), nullable=True)
 
     # State of the Callback of type: CallbackState. Can be null for instances of DagProcessorCallback.
     state: Mapped[str | None] = mapped_column(String(10))
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    # The latest time to hear from the worker of a running callback, or for a Dag-attribute callback
+    # to report its outcome; ``None`` when it is not monitored.
+    state_deadline: Mapped[datetime | None] = mapped_column(UtcDateTime)
     processor_job_id: Mapped[int | None] = mapped_column(
         ForeignKey("job.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -176,6 +200,16 @@ class Callback(Base, BaseWorkload):
             postgresql_where=trigger_id.is_not(None),
             sqlite_where=trigger_id.is_not(None),
         ),
+        Index("idx_callback_dag_run_id", "dag_run_id"),
+        # Every scheduler loop looks callbacks up by type and state, and routed ones by fetch method too.
+        Index("idx_callback_type_state_fetch_method", "type", "state", "fetch_method", "id"),
+        Index(
+            "idx_callback_state_deadline",
+            "state",
+            "state_deadline",
+            postgresql_where=state_deadline.is_not(None),
+            sqlite_where=state_deadline.is_not(None),
+        ),
     )
 
     def __init__(self, priority_weight: int = 1, prefix: str = "", **kwargs):
@@ -186,6 +220,8 @@ class Callback(Base, BaseWorkload):
         :param prefix: Optional prefix for metric names
         :param kwargs: Additional data emitted in metric tags
         """
+        # SQLAlchemy can't derive the type from an expression discriminator.
+        self.type = self.__mapper__.polymorphic_identity
         self.state = CallbackState.SCHEDULED
         self.priority_weight = priority_weight
         self.data = kwargs  # kwargs can be used to include additional info in metric tags
@@ -235,9 +271,103 @@ class Callback(Base, BaseWorkload):
         """Return the DAG ID for scheduler routing."""
         return self.data.get("dag_id")
 
+    def set_dag_run(self, dag_run: DagRun) -> None:
+        self.dag_run_id = dag_run.id
+        self.has_dag_run_reference = True
+
+    def get_dag_run(self, *, session: Session) -> DagRun | None:
+        """Resolve the original run even if SQLite has reused its integer primary key."""
+        from airflow.models.dagrun import DagRun
+
+        if self.dag_run_id is not None:
+            return session.get(DagRun, self.dag_run_id)
+        if self.has_dag_run_reference:
+            return None
+
+        # Rows enqueued by an older scheduler have only the serialized run identity.
+        try:
+            dag_run_id = int(self.data["dag_run_id"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        request = self.get_callback_request()
+        if request is None:
+            # Deadline callbacks queued before Airflow 3.5 carry a snapshot of their Dag run.
+            run = ((self.data.get("kwargs") or {}).get("context") or {}).get("dag_run") or {}
+            dag_id, run_id = run.get("dag_id"), run.get("dag_run_id")
+            if not dag_id or not run_id:
+                # A deadline row still links a legacy callback to its run via foreign keys.
+                from airflow.models.deadline import Deadline
+
+                return session.scalar(
+                    select(DagRun)
+                    .join(Deadline, Deadline.dagrun_id == DagRun.id)
+                    .where(Deadline.callback_id == self.id, DagRun.id == dag_run_id)
+                )
+        else:
+            dag_id, run_id, _ = request.get_routing_info()
+        return session.scalar(
+            select(DagRun).where(DagRun.id == dag_run_id, DagRun.dag_id == dag_id, DagRun.run_id == run_id)
+        )
+
     def get_executor_name(self) -> str | None:
         """Return the executor name for scheduler routing."""
         return self.data.get("executor")
+
+    @property
+    def started_by(self) -> dict[str, Any] | None:
+        """Return the worker process that exchanged the callback's token, if it identified itself."""
+        return self.data.get(STARTED_BY_KEY)
+
+    def try_start(
+        self,
+        when: datetime,
+        *,
+        started_by: dict[str, Any] | None,
+        heartbeat_timeout: timedelta | None,
+        session: Session,
+    ) -> bool:
+        """
+        Move a queued callback to running, unless something else settled it first.
+
+        The scheduler can fail a callback stuck in queued at the same moment, so the claim is a
+        conditional update rather than a read followed by a write.
+
+        A Dag-attribute callback with an execution timeout has until its report window ends to report
+        its outcome; other callbacks are monitored only while their worker heartbeats.
+        """
+        timeout = (
+            self.data.get(EXECUTION_TIMEOUT_KEY)
+            if self.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
+            else None
+        )
+        report_window = (
+            timedelta(seconds=get_callback_report_window(timeout)) if timeout else heartbeat_timeout
+        )
+        claimed = cast(
+            "CursorResult",
+            session.execute(
+                update(Callback)
+                .where(Callback.id == self.id, Callback.state == CallbackState.QUEUED)
+                .values(
+                    state=CallbackState.RUNNING,
+                    started_at=when,
+                    state_deadline=when + report_window if report_window else None,
+                    data={**self.data, STARTED_BY_KEY: started_by},
+                )
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        if not claimed.rowcount:
+            return False
+        session.expire(self)
+        return True
+
+    def get_callback_request(self) -> CallbackRequest | None:
+        """Return the Dag processor callback request this callback stores, or ``None`` if it has none."""
+        if (req_class := self.data.get("req_class")) is None:
+            return None
+        request_class = getattr(import_module("airflow.callbacks.callback_requests"), req_class)
+        return request_class.from_json(self.data[CALLBACK_REQUEST_DATA_KEY])
 
     @staticmethod
     def create_from_sdk_def(callback_def: CallbackDefinitionProtocol, **kwargs) -> Callback:
@@ -341,6 +471,8 @@ class ExecutorCallback(Callback):
         """
         from airflow.serialization.encoders import encode_stored_callback_kwargs
 
+        if fetch_method != CallbackFetchMethod.IMPORT_PATH:
+            raise ValueError("Use DagAttributeExecutorCallback for a Dag-attribute request")
         super().__init__(**kwargs)
         self.fetch_method = fetch_method
         self.data |= callback_def.serialize()
@@ -361,6 +493,33 @@ class ExecutorCallback(Callback):
         )
 
 
+class DagAttributeExecutorCallback(ExecutorCallback):
+    """A Dag processor callback request that runs on an executor."""
+
+    __mapper_args__ = {"polymorphic_identity": "dag_attribute_executor"}
+
+    def __init__(self, request: CallbackRequest):
+        Callback.__init__(self)
+        # Stored as an executor callback: the polymorphic identity is only derived when loading.
+        self.type = CallbackType.EXECUTOR
+        self.fetch_method = CallbackFetchMethod.DAG_ATTRIBUTE
+        self.bundle_name = request.bundle_name
+        self.data |= request.serialize()
+
+    def get_dag_id(self) -> str | None:
+        if dag_id := super().get_dag_id():
+            return dag_id
+        if (request := self.get_callback_request()) is None:
+            return None
+        return request.get_routing_info()[0]
+
+    def __repr__(self):
+        return (
+            f"{self.data.get('req_class')} for Dag {self.get_dag_id()} "
+            f"on {self.data.get('executor') or 'default'} executor"
+        )
+
+
 class DagProcessorCallback(Callback):
     """Used to store Dag Processor's callback requests in the DB."""
 
@@ -373,11 +532,9 @@ class DagProcessorCallback(Callback):
         self.fetch_method = CallbackFetchMethod.DAG_ATTRIBUTE
         self.state = None
         self.bundle_name = callback.bundle_name
-        self.data |= {"req_class": callback.__class__.__name__, "req_data": callback.to_json()}
+        self.data |= callback.serialize()
 
     def get_callback_request(self) -> CallbackRequest:
-        module = import_module("airflow.callbacks.callback_requests")
-        callback_request_class = getattr(module, self.data["req_class"])
-        # Get the function (from the instance) that we need to call
-        from_json = getattr(callback_request_class, "from_json")
-        return from_json(self.data["req_data"])
+        if (request := super().get_callback_request()) is None:
+            raise ValueError(f"Dag processor callback {self.id} stores no callback request")
+        return request

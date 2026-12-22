@@ -5688,6 +5688,20 @@ class TestDagRunHandleDagCallback:
         assert callback.context_from_server is not None
         assert callback.context_from_server.last_ti is None
 
+    def test_produce_dag_callback_uses_the_file_of_the_run_version(self, dag_maker, session):
+        """A Dag file moved after the run was created must not redirect the callback to the new path."""
+        with dag_maker("test_dag", session=session, relative_fileloc="original.py") as dag:
+            BashOperator(task_id="test_task", bash_command="echo 1")
+
+        dr = dag_maker.create_dagrun()
+        dr.dag_model = DagModel.get_dagmodel(dag.dag_id, session=session)
+        dr.dag_model.relative_fileloc = "moved.py"
+
+        callback = dr.produce_dag_callback(dag=dag_maker.serialized_dag, success=False, session=session)
+
+        assert callback is not None
+        assert callback.filepath == "original.py"
+
     def test_execute_dag_callbacks_without_dag_version(self, dag_maker, session):
         """The execute=True path must also carry a TI with dag_version_id=None into the context."""
         context_received = None

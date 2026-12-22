@@ -19,8 +19,12 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import pickle
+import time
+import uuid
 from datetime import UTC, datetime
+from threading import Event
 from typing import TYPE_CHECKING
 from unittest import mock
 
@@ -35,13 +39,16 @@ from uuid6 import uuid7
 
 from airflow.sdk import timezone
 from airflow.sdk.api.client import (
+    API_CALLBACK_RUN_READ_TIMEOUT,
     API_RETRIES,
     API_RETRY_WAIT_MAX,
     API_RETRY_WAIT_MIN,
+    API_TIMEOUT,
     Client,
     RemoteValidationError,
     ServerResponseError,
     _callback_run_stop,
+    callback_request_budget,
 )
 from airflow.sdk.api.datamodels._generated import (
     AssetEventsResponse,
@@ -49,6 +56,7 @@ from airflow.sdk.api.datamodels._generated import (
     AssetStateStoreResponse,
     CallbackTerminalState,
     ConnectionResponse,
+    DagCallbackContext,
     DagResponse,
     DagRunState,
     DagRunStateResponse,
@@ -57,6 +65,7 @@ from airflow.sdk.api.datamodels._generated import (
     HITLDetailResponse,
     HITLUser,
     LoopDecisionPayload,
+    PrevSuccessfulDagRunResponse,
     TaskStateStoreResponse,
     TerminalTIState,
     VariableResponse,
@@ -110,6 +119,47 @@ def ca_file(tmp_path):
 
 
 class TestClient:
+    @pytest.mark.parametrize("cancelled", [False, True], ids=["expired", "cancelled"])
+    def test_abandoned_callback_requests_cannot_retry(self, cancelled):
+        event = Event()
+        if cancelled:
+            event.set()
+        deadline = time.monotonic() + (60 if cancelled else -1)
+        transport = mock.Mock(spec=httpx2.MockTransport)
+        client = make_client(transport)
+        budget = callback_request_budget.set((deadline, event))
+        try:
+            with pytest.raises(TimeoutError, match="stopped waiting"):
+                client.variables.get("key")
+        finally:
+            callback_request_budget.reset(budget)
+        transport.handle_request.assert_not_called()
+
+    @mock.patch("airflow.sdk.api.client.time", autospec=True)
+    def test_callback_request_uses_the_remaining_transport_budget(self, clock):
+        clock.monotonic.return_value = 100.0
+
+        def respond(request: httpx2.Request):
+            assert request.extensions["timeout"] == {"connect": 2.0, "read": 3.0, "write": 0.0, "pool": 3.0}
+            return httpx2.Response(200, json={"key": "key", "value": "value"})
+
+        client = make_client(httpx2.MockTransport(respond))
+        client.timeout = httpx2.Timeout(connect=2.0, read=10.0, write=0.0, pool=None)
+        budget = callback_request_budget.set((103.0, Event()))
+        try:
+            assert client.variables.get("key").value == "value"
+        finally:
+            callback_request_budget.reset(budget)
+
+    def test_late_response_cannot_replace_a_concurrently_refreshed_token(self):
+        client = Client(base_url="test://server", token="original")
+        request = httpx2.Request(
+            "GET", "test://server/variables/key", headers={"Authorization": "Bearer original"}
+        )
+        for token in ("heartbeat-token", "late-token"):
+            client._update_auth(httpx2.Response(200, request=request, headers={"Refreshed-API-Token": token}))
+        assert client.auth.token == "heartbeat-token"
+
     @pytest.mark.parametrize(
         ("path", "json_response"),
         [
@@ -2849,24 +2899,128 @@ class TestAssetStateOperations:
 
 
 class TestCallbackOperations:
+    @pytest.mark.parametrize("remaining", [API_CALLBACK_RUN_READ_TIMEOUT + 1, API_TIMEOUT + 1, 1.0])
+    @mock.patch("airflow.sdk.api.client.time", autospec=True)
+    def test_run_preserves_transport_timeouts_within_the_callback_budget(self, clock, remaining):
+        clock.monotonic.return_value = 100.0
+
+        def respond(request: httpx2.Request):
+            assert request.extensions["timeout"] == {
+                "connect": min(API_TIMEOUT, remaining),
+                "read": min(API_CALLBACK_RUN_READ_TIMEOUT, remaining),
+                "write": min(API_TIMEOUT, remaining),
+                "pool": min(API_TIMEOUT, remaining),
+            }
+            return httpx2.Response(204)
+
+        client = make_client(httpx2.MockTransport(respond))
+        budget = callback_request_budget.set((100.0 + remaining, Event()))
+        try:
+            client.callbacks.run(uuid7())
+        finally:
+            callback_request_budget.reset(budget)
+
+    def test_get_previous_successful_dagrun_asks_the_callback_endpoint(self):
+        callback_id = uuid7()
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            assert request.method == "GET"
+            assert request.url.path == f"/callbacks/{callback_id}/previous-successful-dagrun"
+            return httpx2.Response(status_code=200, json={"start_date": "2025-01-18T00:30:00Z"})
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        previous = client.callbacks.get_previous_successful_dagrun(callback_id)
+
+        assert previous == PrevSuccessfulDagRunResponse(start_date=datetime(2025, 1, 18, 0, 30, tzinfo=UTC))
+
+    def test_get_context_returns_the_callback_context(self):
+        callback_id = uuid7()
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            assert request.method == "GET"
+            assert request.url.path == f"/callbacks/{callback_id}/context"
+            return httpx2.Response(
+                status_code=200,
+                json={
+                    "context": {
+                        "type": "DagCallback",
+                        "dag_id": "test_dag",
+                        "run_id": "test_run",
+                        "is_failure_callback": False,
+                    }
+                },
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        context = client.callbacks.get_context(callback_id).context
+
+        assert context == DagCallbackContext(
+            type="DagCallback", dag_id="test_dag", run_id="test_run", is_failure_callback=False
+        )
+
     TOKEN_ALREADY_USED = "Callback token already used, possibly by an earlier attempt of this exchange"
 
-    def test_run_exchanges_token(self):
+    @mock.patch("tenacity.nap.time.sleep", autospec=True)
+    @mock.patch("airflow.sdk.api.client.get_hostname", autospec=True, return_value="worker-1")
+    def test_run_exchanges_token(self, _hostname, _sleep):
+        """Retries of one exchange identify the same attempt; another exchange is a new attempt."""
         callback_id = uuid7()
+        bodies = []
 
         def handle_request(request: httpx2.Request) -> httpx2.Response:
             assert request.method == "PATCH"
             assert request.url.path == f"/callbacks/{callback_id}/run"
-            return httpx2.Response(
-                status_code=204,
-                headers={"Refreshed-API-Token": "execution-token"},
-            )
+            assert request.headers["Prefer"] == "callback-heartbeat"
+            bodies.append(json.loads(request.read()))
+            if len(bodies) == 1:
+                return httpx2.Response(status_code=500)
+            return httpx2.Response(status_code=204, headers={"Refreshed-API-Token": "execution-token"})
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
-        client.callbacks.run(callback_id)
+        assert client.callbacks.run(callback_id) is None
+        assert client.callbacks.run(callback_id) is None
 
         assert client.auth is not None
         assert client.auth.token == "execution-token"
+        first_attempt, retried, second_attempt = bodies
+        assert first_attempt == {"hostname": "worker-1", "pid": os.getpid(), "attempt_id": mock.ANY}
+        assert uuid.UUID(first_attempt["attempt_id"])
+        assert retried == first_attempt
+        assert second_attempt["attempt_id"] != first_attempt["attempt_id"]
+
+    def test_run_returns_the_heartbeat_timeout_the_server_enabled(self):
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                status_code=204,
+                headers={
+                    "Refreshed-API-Token": "execution-token",
+                    "Airflow-Callback-Heartbeat-Timeout": "300",
+                },
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        assert client.callbacks.run(uuid7()) == 300
+
+    @pytest.mark.parametrize(("budget", "expected_timeout"), [(1, 1), (10, 5)])
+    @mock.patch("airflow.sdk.api.client.API_TIMEOUT", 5)
+    def test_heartbeat_observes_its_remaining_budget_and_never_retries(self, budget, expected_timeout):
+        callback_id = uuid7()
+        requests = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            requests.append(request)
+            return httpx2.Response(503)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        with pytest.raises(httpx2.HTTPStatusError) as err:
+            client.callbacks.heartbeat(callback_id, timeout=budget)
+
+        assert err.value.response.status_code == 503
+        [request] = requests
+        assert request.method == "PUT"
+        assert request.url.path == f"/callbacks/{callback_id}/heartbeat"
+        assert set(request.extensions["timeout"].values()) == {expected_timeout}
 
     @pytest.mark.parametrize(
         "connect_error",
