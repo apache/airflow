@@ -146,6 +146,7 @@ if TYPE_CHECKING:
     from pydantic_ai import Agent
     from pydantic_ai.capabilities import AgentCapability
     from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models import ModelRequestContext
     from pydantic_ai.output import OutputSpec
     from pydantic_ai.toolsets import ToolsetFunc
     from pydantic_ai.usage import UsageLimits
@@ -463,6 +464,58 @@ class _ReviewAnswer(TypedDict):
 
 
 _REVIEW_ANSWERS_ADAPTER: TypeAdapter[list[_ReviewAnswer]] = TypeAdapter(list[_ReviewAnswer])
+
+
+class _LiveMessages(AbstractCapability[Any]):
+    """
+    Keeps the message list of the operator's own agent run, as of its last model request.
+
+    ``capture_run_messages`` keeps only the first run started inside it, so a capability that runs
+    an agent of its own in ``before_run`` or ``wrap_run`` takes the capture from this run. A model
+    request of this agent is never made by that inner agent, so the list read here is always this run's.
+    """
+
+    def __init__(self) -> None:
+        self.messages: Sequence[ModelMessage] = ()
+
+    @classmethod
+    def get_serialization_name(cls) -> str | None:
+        return None
+
+    async def before_model_request(
+        self, ctx: RunContext[Any], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        # A history processor can replace the list, so each request overwrites it.
+        self.messages = ctx.messages
+        return request_context
+
+
+class _FailedRunMessages:
+    """The transcript the operator's own run got to, for ``failed_message_history``."""
+
+    def __init__(self, run_id: str | None, live: _LiveMessages | None) -> None:
+        self._run_id = run_id
+        self._live = live
+        self._captured: list[ModelMessage] = []
+
+    @contextmanager
+    def capture(self) -> Iterator[None]:
+        if self._live is None:
+            yield
+            return
+        with capture_run_messages() as self._captured:
+            yield
+
+    def get_messages(self) -> list[ModelMessage]:
+        if self._live is None:
+            return []
+        if self._live.messages:
+            return list(self._live.messages)
+        # A run that raises before any model request, such as an approved tool that fails on resume,
+        # has only the capture. It counts when it holds this run's messages, not another agent's.
+        if self._run_id is not None and any(message.run_id == self._run_id for message in self._captured):
+            return list(self._captured)
+        return []
 
 
 @dataclass
@@ -955,6 +1008,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         self._messages_under_review: list[ModelMessage] = []
         # The agent _record_review_feedback built for the next regeneration, until it takes it.
         self._regeneration_agent: Agent[object, Any] | None = None
+        # The recorder of the agent _build_agent built last, which is the one about to run.
+        self._live_messages: _LiveMessages | None = None
 
         # Checked ahead of the combination rules below. When Airflow is older than 3.1, its version
         # is the real blocker, and reporting a combination error first would send the
@@ -1325,6 +1380,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 )
         if self.cache_prompt:
             capabilities.append(PromptCaching())
+        self._live_messages = _LiveMessages() if self.emit_message_history else None
+        if self._live_messages is not None:
+            capabilities.append(self._live_messages)
         if self.enable_tool_logging and not _contains_capability(capabilities, ToolLoggingCapability):
             # ToolLoggingCapability's innermost ordering keeps logging inside capability wrappers,
             # including CodeModeToolset where code mode expects the wrapped tools.
@@ -1551,9 +1609,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             except Exception:
                 self.log.warning("Failed to push usage XCom for the failed run", exc_info=True)
 
-    def _capture_failed_run_messages(self) -> AbstractContextManager[list[ModelMessage]]:
-        """Collect the run's messages while it runs, when ``emit_message_history`` asks for the transcript."""
-        return capture_run_messages() if self.emit_message_history else nullcontext([])
+    def _new_failed_run_messages(self, run_id: str | None) -> _FailedRunMessages:
+        """Record the messages of the run about to start, when ``emit_message_history`` asks for them."""
+        return _FailedRunMessages(run_id, self._live_messages)
 
     def _run_agent_tracked(
         self,
@@ -1586,9 +1644,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         run_kwargs: dict[str, Any],
     ) -> Any:
         """Run ``self.prompt`` via ``_run_agent_tracked``, reporting usage-at-failure on any raise."""
-        messages: list[ModelMessage] = []
+        failed_run = self._new_failed_run_messages(run_kwargs["run_id"])
         try:
-            with self._journal_scope(), self._capture_failed_run_messages() as messages:
+            with self._journal_scope(), failed_run.capture():
                 result, _ = self._run_agent_tracked(agent, self.prompt, run_usage=run_usage, **run_kwargs)
             return result
         except BaseException as error:
@@ -1597,7 +1655,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             else:
                 if not _is_awaiting_input(error):
                     self._report_failed_run(
-                        context, run_usage, run_id=run_kwargs["run_id"], messages=messages
+                        context, run_usage, run_id=run_kwargs["run_id"], messages=failed_run.get_messages()
                     )
                 elif error.method_name == _DURABLE_APPROVAL_RESUME:
                     # The durable run paused for approval. Its usage so far, known only now that the run
@@ -2099,9 +2157,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         agent = self._build_agent()
         self._run_identity_attrs = self._span_attributes(ti)
         stamp_identity_on_agent_spans(agent, self._run_identity_attrs)
-        messages: list[ModelMessage] = []
+        resumed_run_id = f"{ti.id}-resumed-{self._approval_pause_number}"
+        failed_run = self._new_failed_run_messages(resumed_run_id)
         try:
-            with self._capture_failed_run_messages() as messages:
+            with failed_run.capture():
                 # The full transcript, not a trimmed one: pydantic-ai reads its last request to skip
                 # the calls that already ran in the paused step. No new prompt: it would land after
                 # the tool results as a second user turn.
@@ -2117,10 +2176,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                     # pydantic-ai refuses a run_id already in the history, so each resume of the try
                     # gets its own; the task-instance id stays the prefix, so the resumed run still
                     # joins back to the task.
-                    run_id=f"{ti.id}-resumed-{self._approval_pause_number}",
+                    run_id=resumed_run_id,
                 )
         except BaseException:
-            self._report_failed_run(context, run_usage, messages=messages)
+            self._report_failed_run(context, run_usage, messages=failed_run.get_messages())
             raise
         return self._complete_run(
             context, result, attempt_usage=subtract_run_usage(run_usage, self._run_usage_base)

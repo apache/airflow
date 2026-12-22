@@ -742,6 +742,26 @@ class TestResume:
             assert "refunded order 1" in pushed["failed_message_history"]
             assert "message_history" not in pushed
 
+    def test_an_approved_tool_that_raises_on_resume_pushes_the_transcript_it_got_to(self):
+        shop, store = _Shop(), _FakeTaskStateStore()
+        paused = _pause(
+            _operator(_lookup_and_refund, [shop.toolset()], emit_message_history=True), _context(store)
+        )
+
+        def refund(order_id: int) -> str:
+            raise RuntimeError("refund service down")
+
+        failing = FunctionToolset(tools=[refund]).approval_required(lambda ctx, tool_def, args: True)
+        ctx = _context(store)
+        with pytest.raises(RuntimeError, match="refund service down"):
+            _operator(_lookup_and_refund, [failing], emit_message_history=True).resume_after_tool_approval(
+                ctx, **paused.kwargs, event=APPROVE
+            )
+
+        pushed = {c.kwargs["key"]: c.kwargs["value"] for c in ctx["task_instance"].xcom_push.call_args_list}
+        assert "c-refund" in pushed["failed_message_history"]
+        assert "message_history" not in pushed
+
     @staticmethod
     def _seed_earlier_attempts_spend(store: _FakeTaskStateStore, requests: int) -> None:
         store.data[USAGE_BUDGET_KEY] = {

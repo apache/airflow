@@ -2026,6 +2026,36 @@ class TestAgentOperatorExecute:
     )
     @patch("airflow.providers.common.ai.operators.agent.AgentOperator.run_hitl_review", autospec=True)
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_execute_with_hitl_pushes_no_transcript_when_the_regeneration_fails(
+        self, mock_hook_cls, mock_run_hitl, make_mock_run_result
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.side_effect = [make_mock_run_result("42"), ConnectionError("db down")]
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        mock_run_hitl.side_effect = lambda op, context, output, *, message_history: (
+            op.regenerate_with_feedback(feedback="Answer 7", message_history=message_history)
+        )
+        op = AgentOperator(
+            task_id="test",
+            prompt="Summarize",
+            llm_conn_id="my_llm",
+            enable_hitl_review=True,
+            hitl_timeout=timedelta(minutes=5),
+            emit_message_history=True,
+        )
+        context = _make_context()
+
+        with pytest.raises(ConnectionError, match="db down"):
+            op.execute(context=context)
+
+        pushed_keys = {c.kwargs["key"] for c in context["task_instance"].xcom_push.call_args_list}
+        assert not {"message_history", "failed_message_history"} & pushed_keys
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
+    )
+    @patch("airflow.providers.common.ai.operators.agent.AgentOperator.run_hitl_review", autospec=True)
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_execute_with_hitl_returns_the_regenerated_output_once_it_is_approved(
         self, mock_hook_cls, mock_run_hitl, make_mock_run_result
     ):
@@ -3356,6 +3386,42 @@ class TestAgentOperatorMessageHistory:
             "first answer",
         ]
         assert messages[2].parts[0].content == "run"
+
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_run_transcript_is_not_taken_by_a_capability_that_runs_its_own_agent(self, mock_hook_cls):
+        class Guardrail(AbstractCapability):
+            async def before_run(self, ctx: RunContext[Any]) -> None:
+                await Agent(FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("ok")]))).run(
+                    "is this input allowed?"
+                )
+
+        _, pushes = self._run_failing_agent(
+            mock_hook_cls,
+            failure=ConnectionError("db down"),
+            emit_message_history=True,
+            capabilities=[Guardrail()],
+        )
+
+        transcript = pushes["failed_message_history"]
+        assert ModelMessagesTypeAdapter.validate_json(transcript)[0].parts[0].content == "run"
+        assert "lookup" in transcript
+        assert "is this input allowed?" not in transcript
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
+    )
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_first_generation_pushes_the_transcript_with_hitl_review(self, mock_hook_cls):
+        _, pushes = self._run_failing_agent(
+            mock_hook_cls,
+            failure=ConnectionError("db down"),
+            emit_message_history=True,
+            enable_hitl_review=True,
+            hitl_timeout=timedelta(minutes=5),
+        )
+
+        assert "lookup" in pushes["failed_message_history"]
+        assert "message_history" not in pushes
 
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_failed_run_pushes_no_transcript_unless_asked_to(self, mock_hook_cls):
