@@ -22,6 +22,7 @@ import json
 import time
 from collections import deque
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -38,14 +39,14 @@ from airflow.providers.common.compat.triggers import BaseEventTrigger
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     from aiobotocore.client import AioBaseClient
 
-# Prefix of the asset state store key holding the last-reported ETag (for a watched prefix, a
-# map of object key to ETag); the full key is
+# Prefix of the asset state store key holding the last-reported ETag (for a watched prefix, the
+# cutoff time and the ETag of each object modified since); the full key is
 # suffixed per watched object so several watchers on one asset do not overwrite each other.
 _WATERMARK_KEY_PREFIX = "s3_key_update_etag"
+
+_DEFAULT_MAX_UPLOAD_DURATION = 3600
 
 # Minimum time between yielding an event and saving the state that marks it reported. The
 # triggerer writes a yielded event to the database on a later pass of its loop, about a second
@@ -344,6 +345,16 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
       objects already there without firing. Deleting an object does not fire; uploading it
       again does. Folder objects (keys ending with ``/``) are ignored.
 
+      Only objects whose ``LastModified`` is at most ``max_upload_duration`` older than the
+      newest object seen are compared, so an object that shows up already dated more than
+      ``max_upload_duration`` before the newest one is missed. S3 dates a multipart upload from
+      when it started, and a copy made by a tool or service that keeps the source's date, which
+      S3 Replication may do, can also arrive old: set ``max_upload_duration`` above the longest
+      upload or copy delay into the prefix. The trigger does not remember the ``ETag`` of an
+      object that left that window, so rewriting it later fires even when the ``ETag`` is
+      unchanged, for example a copy in place to change its metadata, and the event's
+      ``previous_etag`` is ``None``.
+
     What the trigger last reported is saved in the asset state store at the first poll at least
     10 seconds after the event, so a triggerer restart does not fire again for an object already
     reported. A restart before that save fires the event again; an event is only lost if the
@@ -353,12 +364,12 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
     object, and a prefix records its objects again, so an upload made while the triggerer was
     down does not fire.
 
-    For a prefix the stored state holds the key and ``ETag`` of every object under it, about
-    100 bytes per object, and every poll lists the whole prefix. Past roughly 600 objects the
-    state exceeds the default ``[state_store] max_value_storage_bytes`` of 64 KB and each save
-    logs a warning; MySQL rejects it past 16 MB, after which the trigger keeps its state in
-    memory and logs a warning on every poll. For a large prefix configure
-    ``[workers] state_store_backend`` to store the state outside the database, or send S3 event
+    For a prefix the stored state holds the key and ``ETag`` of each object modified within
+    ``max_upload_duration`` of the newest one, about 100 bytes per object, so its size depends on
+    how often objects change, not on how many there are. Past roughly 600 such objects it exceeds
+    the default ``[state_store] max_value_storage_bytes`` of 64 KB and each save logs a warning;
+    configure ``[workers] state_store_backend`` to store it outside the database. Every poll
+    still lists the whole prefix, one request per 1,000 objects; for a large prefix send S3 event
     notifications to SQS and watch the queue instead.
 
     Errors from the asset state store are logged and retried after ``poke_interval``.
@@ -383,6 +394,9 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         client. Default: ``None``.
     :param last_seen_etag: Optional. ETag already reported. Leave unset to treat the current
         object as the first event. Only valid for a single key. Default: ``None``.
+    :param max_upload_duration: Optional. Seconds before the newest object's ``LastModified``
+        that are still compared. Set it above the longest upload into the prefix. Only valid for
+        a prefix. Default: ``None``, meaning 3600.
     :param hook_params: Optional. Additional parameters passed to the hook. Default: ``None``.
     """
 
@@ -398,10 +412,15 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         botocore_config: dict | None = None,
         last_seen_etag: str | None = None,
         hook_params: dict | None = None,
+        max_upload_duration: float | None = None,
     ) -> None:
         super().__init__()
         if last_seen_etag is not None and bucket_key.endswith("/"):
             raise ValueError("last_seen_etag cannot be set when bucket_key is a prefix ending with '/'")
+        if max_upload_duration is not None and not bucket_key.endswith("/"):
+            raise ValueError(
+                "max_upload_duration can only be set when bucket_key is a prefix ending with '/'"
+            )
         self.bucket_name = bucket_name
         self.bucket_key = bucket_key
         self.aws_conn_id = aws_conn_id
@@ -411,8 +430,9 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         self.botocore_config = botocore_config
         self.last_seen_etag = last_seen_etag
         self.hook_params = hook_params or {}
+        self.max_upload_duration = max_upload_duration
         self._watermark_warning_logged = False
-        self._pending_saves: deque[tuple[float, str | dict[str, str]]] = deque()
+        self._pending_saves: deque[tuple[float, str | dict[str, Any]]] = deque()
         self._bucket_checked = False
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
@@ -429,6 +449,7 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
                 "botocore_config": self.botocore_config,
                 "last_seen_etag": self.last_seen_etag,
                 "hook_params": self.hook_params,
+                "max_upload_duration": self.max_upload_duration,
             },
         )
 
@@ -442,19 +463,26 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
             **self.hook_params,
         )
 
+    @property
+    def _upload_window(self) -> timedelta:
+        if self.max_upload_duration is None:
+            return timedelta(seconds=_DEFAULT_MAX_UPLOAD_DURATION)
+        return timedelta(seconds=self.max_upload_duration)
+
     @cached_property
     def _watermark_key(self) -> str:
-        identity = json.dumps(
-            {
-                "bucket_name": self.bucket_name,
-                "bucket_key": self.bucket_key,
-                "aws_conn_id": self.aws_conn_id,
-                "region_name": self.region_name,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode()
-        return f"{_WATERMARK_KEY_PREFIX}:{hashlib.sha256(identity).hexdigest()}"
+        identity: dict[str, Any] = {
+            "bucket_name": self.bucket_name,
+            "bucket_key": self.bucket_key,
+            "aws_conn_id": self.aws_conn_id,
+            "region_name": self.region_name,
+        }
+        if self.bucket_key.endswith("/"):
+            # The window changes what the stored cutoff means, so watchers with different windows
+            # must not share it.
+            identity["max_upload_duration"] = self._upload_window.total_seconds()
+        encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+        return f"{_WATERMARK_KEY_PREFIX}:{hashlib.sha256(encoded).hexdigest()}"
 
     def _log_watermark_warning_once(self, message: str) -> None:
         if self._watermark_warning_logged:
@@ -490,7 +518,7 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
                 self._log_store_failure("Reading", error)
                 await asyncio.sleep(self.poke_interval)
 
-    async def _save_watermark(self, value: str | dict[str, str]) -> bool:
+    async def _save_watermark(self, value: str | dict[str, Any]) -> bool:
         """Save ``value``; return False if the store failed and the save should be retried."""
         store = getattr(self, "asset_state_store", None)
         if store is None:
@@ -531,7 +559,7 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
             type(stored).__name__,
         )
 
-    def _queue_save(self, value: str | dict[str, str]) -> None:
+    def _queue_save(self, value: str | dict[str, Any]) -> None:
         self._pending_saves.append((time.monotonic(), value))
 
     async def _save_settled_state(self) -> None:
@@ -639,56 +667,93 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
                 raise
         self._bucket_checked = True
 
-    async def _list_objects(self, client: AioBaseClient) -> dict[str, dict[str, Any]]:
+    async def _list_objects(self, client: AioBaseClient, since: datetime | None) -> list[dict[str, Any]]:
+        """List the objects last modified at or after ``since``, keeping only the fields used."""
         params: dict[str, Any] = {"Bucket": self.bucket_name, "Prefix": self.bucket_key}
         if self.hook._requester_pays:
             params["RequestPayer"] = "requester"
-        objects: dict[str, dict[str, Any]] = {}
+        objects: list[dict[str, Any]] = []
         async for page in client.get_paginator("list_objects_v2").paginate(**params):
             for obj in page.get("Contents", []):
                 # The S3 console creates a zero-byte object, ending with "/", for each folder.
-                if not obj["Key"].endswith("/"):
-                    objects[obj["Key"]] = obj
+                if obj["Key"].endswith("/") or (since is not None and obj["LastModified"] < since):
+                    continue
+                objects.append({field: obj[field] for field in ("Key", "ETag", "LastModified", "Size")})
         return objects
+
+    def _read_prefix_state(self, stored: Any) -> tuple[datetime | None, dict[str, str]] | None:
+        if stored is None:
+            return None
+        if isinstance(stored, dict) and stored.keys() == {"since", "recent"}:
+            since, recent = stored["since"], stored["recent"]
+            if (
+                (since is None or isinstance(since, str))
+                and isinstance(recent, dict)
+                and all(isinstance(key, str) and isinstance(etag, str) for key, etag in recent.items())
+            ):
+                try:
+                    parsed = datetime.fromisoformat(since) if since is not None else None
+                except ValueError:
+                    parsed = None
+                else:
+                    # S3 dates are timezone-aware, and a naive one cannot be compared with them.
+                    if parsed is None or parsed.tzinfo is not None:
+                        return parsed, recent
+        self._log_invalid_state(stored)
+        return None
+
+    @staticmethod
+    def _build_prefix_state(since: datetime | None, recent: dict[str, str]) -> dict[str, Any]:
+        return {"since": since.isoformat() if since is not None else None, "recent": recent}
 
     async def _watch_prefix(self, client: AioBaseClient) -> AsyncIterator[TriggerEvent]:
         # A prefix can already hold many objects, so the first run records them instead of
         # firing once per object.
-        stored = await self._load_watermark()
-        seen: dict[str, str] | None = None
-        if isinstance(stored, dict) and all(
-            isinstance(key, str) and isinstance(etag, str) for key, etag in stored.items()
-        ):
-            seen = stored
-        elif stored is not None:
-            self._log_invalid_state(stored)
+        window = self._upload_window
+        # Objects last modified before ``since`` are not compared; ``recent`` holds the ETag of
+        # every listed object modified since, and is None until the first listing.
+        since: datetime | None = None
+        recent: dict[str, str] | None = None
+        if (state := self._read_prefix_state(await self._load_watermark())) is not None:
+            since, recent = state
+        saved = self._build_prefix_state(since, recent) if recent is not None else None
 
         while True:
             await self._save_settled_state()
             try:
-                objects = await self._list_objects(client)
+                candidates = await self._list_objects(client, since)
             except (ClientError, BotoCoreError) as error:
                 if not _is_transient_error(error):
                     raise
                 self._log_poll_failure(error)
                 await asyncio.sleep(self.poke_interval)
                 continue
-            current = {key: obj["ETag"] for key, obj in objects.items()}
-            if current != seen:
-                previous, seen = seen, current
-                self._queue_save(current)
-                if previous is not None:
-                    changed = sorted(
-                        (obj for key, obj in objects.items() if previous.get(key) != obj["ETag"]),
-                        key=lambda obj: (obj["LastModified"], obj["Key"]),
+            previous = recent
+            if candidates:
+                # Only S3's own timestamps move the cutoff, so the triggerer's clock does not matter.
+                cutoff = max(obj["LastModified"] for obj in candidates) - window
+                since = cutoff if since is None else max(since, cutoff)
+            current = {
+                obj["Key"]: obj["ETag"] for obj in candidates if since is None or obj["LastModified"] >= since
+            }
+            recent = current
+            # since can move on while recent stays the same, and a restart must not compare again
+            # an object that this poll already reported.
+            if (new_state := self._build_prefix_state(since, current)) != saved:
+                saved = new_state
+                self._queue_save(new_state)
+            if previous is not None:
+                changed = sorted(
+                    (obj for obj in candidates if previous.get(obj["Key"]) != obj["ETag"]),
+                    key=lambda obj: (obj["LastModified"], obj["Key"]),
+                )
+                for obj in changed:
+                    yield self._build_event(
+                        obj["Key"],
+                        obj["ETag"],
+                        previous.get(obj["Key"]),
+                        obj["LastModified"],
+                        obj["Size"],
                     )
-                    for obj in changed:
-                        yield self._build_event(
-                            obj["Key"],
-                            obj["ETag"],
-                            previous.get(obj["Key"]),
-                            obj["LastModified"],
-                            obj["Size"],
-                        )
 
             await asyncio.sleep(self.poke_interval)

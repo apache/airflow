@@ -20,7 +20,7 @@ import asyncio
 import itertools
 import logging
 from contextlib import aclosing, suppress
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from unittest import mock as async_mock
 
 import pytest
@@ -384,7 +384,15 @@ class TestS3KeyUpdateTrigger:
             "botocore_config": {"retries": {"max_attempts": 3}},
             "last_seen_etag": '"aaa"',
             "hook_params": {"transfer_config_args": {"use_threads": False}},
+            "max_upload_duration": None,
         }
+        assert S3KeyUpdateTrigger(**kwargs).serialize() == (classpath, kwargs)
+
+    def test_serialize_round_trip_for_prefix(self, mock_get_async_conn):
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", max_upload_duration=600)
+        classpath, kwargs = trigger.serialize()
+
+        assert kwargs["max_upload_duration"] == 600
         assert S3KeyUpdateTrigger(**kwargs).serialize() == (classpath, kwargs)
 
     @pytest.mark.asyncio
@@ -874,7 +882,7 @@ class TestS3KeyUpdateTrigger:
         assert trigger._watermark_key != S3KeyUpdateTrigger(**other_kwargs)._watermark_key
 
 
-def _obj(key, etag, last_modified=datetime(2026, 10, 5, 12, 0, 0), size=1):
+def _obj(key, etag, last_modified=datetime(2026, 10, 5, 12, 0, 0, tzinfo=UTC), size=1):
     return {"Key": key, "ETag": etag, "LastModified": last_modified, "Size": size}
 
 
@@ -912,10 +920,120 @@ class TestS3KeyUpdateTriggerPrefix:
         with pytest.raises(ValueError, match="last_seen_etag"):
             S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", last_seen_etag='"aaa"')
 
+    def test_rejects_max_upload_duration_for_a_single_key(self, mock_get_async_conn):
+        with pytest.raises(ValueError, match="max_upload_duration"):
+            S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", max_upload_duration=600)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("max_upload_duration", "expected"),
+        [
+            pytest.param(None, ["dir/late.csv", "dir/new.csv"], id="default-hour"),
+            pytest.param(600, ["dir/new.csv"], id="ten-minutes"),
+        ],
+    )
+    async def test_skips_objects_older_than_the_window(
+        self, mock_get_async_conn, max_upload_duration, expected
+    ):
+        """An object dated more than max_upload_duration before the newest one is not compared."""
+        noon = datetime(2026, 10, 5, 12, 0, 0, tzinfo=UTC)
+        self._conn(
+            mock_get_async_conn,
+            [_obj("dir/a.csv", '"a1"', last_modified=noon)],
+            [
+                _obj("dir/a.csv", '"a1"', last_modified=noon),
+                # A multipart upload started at 11:30 and finished after the first listing.
+                _obj("dir/late.csv", '"l1"', last_modified=noon - timedelta(minutes=30)),
+                _obj("dir/stale.csv", '"s1"', last_modified=noon - timedelta(hours=2)),
+                _obj("dir/new.csv", '"n1"', last_modified=noon + timedelta(minutes=5)),
+            ],
+        )
+        trigger = S3KeyUpdateTrigger(
+            bucket_name="b", bucket_key="dir/", poke_interval=0.01, max_upload_duration=max_upload_duration
+        )
+
+        payloads = await _collect(trigger, 3, timeout=0.3)
+
+        assert [p["bucket_key"] for p in payloads] == expected
+
+    @pytest.mark.asyncio
+    async def test_saves_a_cutoff_that_moved_without_changing_recent(self, mock_get_async_conn):
+        """A restart must not compare again an object reported before the cutoff moved past it."""
+        noon = datetime(2026, 10, 5, 12, 0, 0, tzinfo=UTC)
+        self._conn(
+            mock_get_async_conn,
+            [_obj("dir/a.csv", '"a1"', last_modified=noon)],
+            [
+                # Copied in place: same ETag, newer LastModified.
+                _obj("dir/a.csv", '"a1"', last_modified=noon + timedelta(hours=1)),
+                _obj("dir/late.csv", '"l1"', last_modified=noon - timedelta(minutes=30)),
+            ],
+        )
+        store = _store()
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
+        trigger.asset_state_store = store
+
+        payloads = await _collect(trigger, 2, timeout=0.3)
+
+        assert [p["bucket_key"] for p in payloads] == ["dir/late.csv"]
+        assert [c.args[1] for c in store.aset.call_args_list] == [
+            {"since": "2026-10-05T11:00:00+00:00", "recent": {"dir/a.csv": '"a1"'}},
+            {"since": "2026-10-05T12:00:00+00:00", "recent": {"dir/a.csv": '"a1"'}},
+        ]
+
+    def test_watermark_key_depends_on_the_window(self, mock_get_async_conn):
+        def build_key(**kwargs):
+            return S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", **kwargs)._watermark_key
+
+        assert build_key(max_upload_duration=600) != build_key(max_upload_duration=7200)
+        assert build_key() == build_key(max_upload_duration=3600)
+
+    @pytest.mark.asyncio
+    async def test_fires_for_a_rewrite_after_the_object_left_the_window(self, mock_get_async_conn):
+        """The ETag of an object outside the window is not kept, so even a copy in place fires."""
+        noon = datetime(2026, 10, 5, 12, 0, 0, tzinfo=UTC)
+        self._conn(
+            mock_get_async_conn,
+            [
+                _obj("dir/old.csv", '"o1"', last_modified=noon - timedelta(days=30)),
+                _obj("dir/a.csv", '"a1"', last_modified=noon),
+            ],
+            [
+                _obj("dir/old.csv", '"o1"', last_modified=noon + timedelta(minutes=5)),
+                _obj("dir/a.csv", '"a1"', last_modified=noon),
+            ],
+        )
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
+
+        payloads = await _collect(trigger, 2, timeout=0.3)
+
+        assert [(p["bucket_key"], p["previous_etag"]) for p in payloads] == [("dir/old.csv", None)]
+
+    @pytest.mark.asyncio
+    async def test_stores_only_objects_within_the_window(self, mock_get_async_conn):
+        noon = datetime(2026, 10, 5, 12, 0, 0, tzinfo=UTC)
+        self._conn(
+            mock_get_async_conn,
+            [
+                _obj("dir/old.csv", '"o1"', last_modified=noon - timedelta(days=30)),
+                _obj("dir/a.csv", '"a1"', last_modified=noon),
+            ],
+        )
+        store = _store()
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
+        trigger.asset_state_store = store
+
+        await _collect(trigger, 1, timeout=0.1)
+
+        assert store.aset.call_args_list[0].args == (
+            trigger._watermark_key,
+            {"since": "2026-10-05T11:00:00+00:00", "recent": {"dir/a.csv": '"a1"'}},
+        )
+
     @pytest.mark.asyncio
     async def test_records_existing_objects_then_fires_per_new_or_updated_object(self, mock_get_async_conn):
         """The first listing only sets the baseline; later changes fire oldest first."""
-        later = datetime(2026, 10, 5, 13, 0, 0)
+        later = datetime(2026, 10, 5, 13, 0, 0, tzinfo=UTC)
         client = self._conn(
             mock_get_async_conn,
             [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')],
@@ -936,7 +1054,7 @@ class TestS3KeyUpdateTriggerPrefix:
                 "bucket_key": "dir/sub/c.csv",
                 "etag": '"c1"',
                 "previous_etag": None,
-                "last_modified": "2026-10-05T12:00:00",
+                "last_modified": "2026-10-05T12:00:00+00:00",
                 "size": 1,
             },
             {
@@ -944,7 +1062,7 @@ class TestS3KeyUpdateTriggerPrefix:
                 "bucket_key": "dir/b.csv",
                 "etag": '"b2"',
                 "previous_etag": '"b1"',
-                "last_modified": "2026-10-05T13:00:00",
+                "last_modified": "2026-10-05T13:00:00+00:00",
                 "size": 7,
             },
         ]
@@ -989,7 +1107,8 @@ class TestS3KeyUpdateTriggerPrefix:
             [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')],
             [_obj("dir/b.csv", '"b1"')],
         )
-        store = _store({"dir/a.csv": '"a1"'}, supports_async=supports_async)
+        since = "2026-10-05T11:00:00+00:00"
+        store = _store({"since": since, "recent": {"dir/a.csv": '"a1"'}}, supports_async=supports_async)
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
         trigger.asset_state_store = store
 
@@ -999,15 +1118,15 @@ class TestS3KeyUpdateTriggerPrefix:
         key = trigger._watermark_key
         set_method = store.aset if supports_async else store.set
         assert [c.args for c in set_method.call_args_list] == [
-            (key, {"dir/a.csv": '"a1"', "dir/b.csv": '"b1"'}),
-            (key, {"dir/b.csv": '"b1"'}),
+            (key, {"since": since, "recent": {"dir/a.csv": '"a1"', "dir/b.csv": '"b1"'}}),
+            (key, {"since": since, "recent": {"dir/b.csv": '"b1"'}}),
         ]
 
     @pytest.mark.asyncio
     async def test_saves_the_map_only_after_the_sleep(self, mock_get_async_conn):
         """The map must not be stored before the triggerer has had a poll interval to persist the batch."""
         self._conn(mock_get_async_conn, [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')])
-        store = _store({})
+        store = _store({"since": None, "recent": {}})
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=60)
         trigger.asset_state_store = store
 
@@ -1045,11 +1164,21 @@ class TestS3KeyUpdateTriggerPrefix:
             await _collect(trigger, 1)
 
     @pytest.mark.asyncio
-    async def test_ignores_invalid_stored_state(self, mock_get_async_conn):
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            pytest.param('{"dir/a.csv": "x"}', id="string"),
+            pytest.param({"dir/a.csv": '"x"'}, id="key-map"),
+            pytest.param({"since": "not a date", "recent": {}}, id="bad-since"),
+            pytest.param({"since": "2026-10-05T11:00:00", "recent": {}}, id="naive-since"),
+            pytest.param({"since": None, "recent": {"dir/a.csv": 1}}, id="bad-etag"),
+        ],
+    )
+    async def test_ignores_invalid_stored_state(self, mock_get_async_conn, stored):
         """A value the trigger did not write records the current objects as a new baseline."""
         self._conn(mock_get_async_conn, [_obj("dir/a.csv", '"a1"')], [_obj("dir/b.csv", '"b1"')])
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
-        trigger.asset_state_store = _store('{"dir/a.csv": "x"}')
+        trigger.asset_state_store = _store(stored)
         trigger._log = async_mock.MagicMock(spec=logging.Logger)
 
         payloads = await _collect(trigger, 1)
