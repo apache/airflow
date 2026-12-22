@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from fastapi import Depends, HTTPException, Response, status
-from sqlalchemy import select
+from sqlalchemy import false, select
 
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
@@ -81,21 +81,29 @@ def get_dag_source(
     # ``(relative_fileloc, bundle_name)`` -- the same keying
     # ``import_error.py`` uses for its equivalent check -- and redact the
     # response when any co-located Dag is not in the caller's readable set.
+    # Stored source for a stale Dag (e.g. import error or deleted file) or a
+    # historical DagVersion may still define siblings that are now marked stale,
+    # so only exclude stale Dags when the requested Dag is active and on its
+    # latest version. Always include the requested dag_id so authorization is
+    # never skipped.
     content = dag_version.dag_code.source_code
     dag_model = dag_version.dag_model
     if dag_model is not None and dag_model.relative_fileloc:
-        file_dag_ids = set(
-            session.scalars(
-                select(DagModel.dag_id).where(
-                    DagModel.relative_fileloc == dag_model.relative_fileloc,
-                    DagModel.bundle_name == dag_model.bundle_name,
-                )
-            ).all()
+        include_stale = dag_model.is_stale
+        if version_number is not None and not include_stale:
+            latest_version = DagVersion.get_latest_version(dag_id, session=session)
+            include_stale = latest_version is None or dag_version.id != latest_version.id
+
+        query = select(DagModel.dag_id).where(
+            DagModel.relative_fileloc == dag_model.relative_fileloc,
+            DagModel.bundle_name == dag_model.bundle_name,
         )
-        if file_dag_ids:
-            readable_dag_ids = get_auth_manager().get_authorized_dag_ids(user=user)
-            if not file_dag_ids.issubset(readable_dag_ids):
-                content = REDACTED_FILE_CONTENT
+        if not include_stale:
+            query = query.where(DagModel.is_stale == false())
+        file_dag_ids = set(session.scalars(query).all()) | {dag_id}
+        readable_dag_ids = get_auth_manager().get_authorized_dag_ids(user=user)
+        if not file_dag_ids.issubset(readable_dag_ids):
+            content = REDACTED_FILE_CONTENT
 
     dag_source_model = DAGSourceResponse(
         dag_id=dag_id,
