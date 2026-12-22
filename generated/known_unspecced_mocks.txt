@@ -479,7 +479,7 @@ providers/amazon/tests/unit/amazon/aws/waiters/test_kinesis_analytics.py::2
 providers/amazon/tests/unit/amazon/aws/waiters/test_neptune.py::1
 providers/amazon/tests/unit/amazon/aws/waiters/test_opensearch_serverless.py::1
 providers/amazon/tests/unit/amazon/aws/waiters/test_quicksight.py::1
-providers/anthropic/tests/unit/anthropic/hooks/test_anthropic.py::65
+providers/anthropic/tests/unit/anthropic/hooks/test_anthropic.py::64
 providers/anthropic/tests/unit/anthropic/operators/test_agent.py::27
 providers/anthropic/tests/unit/anthropic/operators/test_batch.py::13
 providers/anthropic/tests/unit/anthropic/sensors/test_batch.py::5
