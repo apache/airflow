@@ -48,7 +48,7 @@ from airflow.providers.common.ai.operators.agent import AgentOperator
 from airflow.providers.common.ai.utils import toolset_base
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
 from airflow.providers.common.ai.workspaces import git as git_module
-from airflow.providers.common.ai.workspaces.git import _NETWORK_TIMEOUT, _OPERATIONS_FILE, GitWorkspaceBackend
+from airflow.providers.common.ai.workspaces.git import _OPERATIONS_FILE, GitWorkspaceBackend
 from airflow.providers.common.compat.sdk import AirflowNotFoundException
 
 try:
@@ -66,7 +66,6 @@ except ImportError:
 
 git = pytest.importorskip("git")
 Git = git.Git
-GitCommandError = git.GitCommandError
 
 requires_harness = pytest.mark.skipif(FileMemoryStore is None, reason="pydantic-ai-harness is not installed")
 requires_git_provider = pytest.mark.skipif(
@@ -161,6 +160,21 @@ def remote_url(remote) -> str:
 @pytest.fixture
 def backend(remote_url) -> GitWorkspaceBackend:
     return GitWorkspaceBackend(remote_url)
+
+
+def _use_git_wrapper(monkeypatch, directory: Path, body: str) -> None:
+    """Make the backend run a shell script that does ``body`` and then becomes the real git."""
+    wrapper = directory / "git-wrapper"
+    wrapper.write_text(f'#!/bin/sh\n{body}\nexec {shutil.which("git")} "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setattr(Git, "GIT_PYTHON_GIT_EXECUTABLE", str(wrapper))
+
+
+def _add_pre_receive_hook(remote: Path, body: str) -> Path:
+    hook = remote / "hooks" / "pre-receive"
+    hook.write_text(f"#!/bin/sh\n{body}\n")
+    hook.chmod(0o755)
+    return hook
 
 
 def _get_tip(remote: Path, ref: str = "main") -> str:
@@ -428,10 +442,10 @@ class TestMemoryAcrossCheckouts:
         tip = _get_tip(remote)
         real = GitWorkspaceBackend._run_network_git
 
-        def fail_push(self, *args):
+        def fail_push(self, *args, **kwargs):
             if args[0] == "push":
                 raise git_module._GitFailure("the network is down")
-            return real(self, *args)
+            return real(self, *args, **kwargs)
 
         with mock.patch.object(GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=fail_push):
             with pytest.raises(WorkspaceError):
@@ -543,12 +557,15 @@ class TestRejectedPush:
         tip = _get_tip(remote)
         existing = await store.read("MEMORY.md", max_chars=1000)
 
-        with pytest.raises(WorkspaceError):
+        with pytest.raises(WorkspaceError) as caught:
             await store.write("MEMORY.md", NOTE, expected_version=existing.version)
 
         assert _get_tip(remote) == tip
         assert _get_head(root) == tip
         assert (Path(root) / "MEMORY.md").read_text() == INITIAL
+        # The reason of the refusal is on git's stdout, and what the hook said is on its stderr.
+        assert "[remote rejected] (pre-receive hook declined)" in str(caught.value)
+        assert "pushes are closed" in str(caught.value)
 
     async def test_an_agent_sees_a_failed_tool_and_does_not_retry_sixteen_times(self, remote_url, remote):
         hook = remote / "hooks" / "pre-receive"
@@ -561,10 +578,10 @@ class TestRejectedPush:
         real = GitWorkspaceBackend._run_network_git
         pushes = []
 
-        def count_pushes(self, *args):
+        def count_pushes(self, *args, **kwargs):
             if args[0] == "push":
                 pushes.append(args)
-            return real(self, *args)
+            return real(self, *args, **kwargs)
 
         with mock.patch.object(
             GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=count_pushes
@@ -600,11 +617,11 @@ class TestRejectedPush:
         started, release = threading.Event(), threading.Event()
         real = GitWorkspaceBackend._run_network_git
 
-        def hold_push(self, *args):
+        def hold_push(self, *args, **kwargs):
             if args[0] == "push":
                 started.set()
                 assert release.wait(60)
-            return real(self, *args)
+            return real(self, *args, **kwargs)
 
         with mock.patch.object(GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=hold_push):
             async with anyio.create_task_group() as group:
@@ -1017,14 +1034,6 @@ class TestConstruction:
             "GitWorkspaceBackend('https://github.com/acme/memory.git', branch='main', push_branch='p')"
         )
 
-    def test_network_commands_have_a_time_limit(self):
-        backend = GitWorkspaceBackend("https://github.com/acme/memory.git")
-
-        with mock.patch.object(GitWorkspaceBackend, "_run_git", autospec=True, return_value="") as git:
-            backend._run_network_git("push", "origin")
-
-        git.assert_called_once_with(backend, "push", "origin", env={}, timeout=_NETWORK_TIMEOUT)
-
     def test_survives_copy_and_pickle(self):
         backend = GitWorkspaceBackend(
             "https://github.com/acme/memory.git",
@@ -1224,10 +1233,10 @@ class TestAFailedWriteLeavesNothingBehind:
         root = await backend.working_dir()
         real = GitWorkspaceBackend._run_network_git
 
-        def fail_push(self, *args):
+        def fail_push(self, *args, **kwargs):
             if args[0] == "push":
                 raise RuntimeError("GithubException: 502")
-            return real(self, *args)
+            return real(self, *args, **kwargs)
 
         with mock.patch.object(GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=fail_push):
             with pytest.raises(WorkspaceError, match="RuntimeError") as caught:
@@ -1242,10 +1251,10 @@ class TestAFailedWriteLeavesNothingBehind:
         root = backend._ensure_checkout_sync()
         real = GitWorkspaceBackend._run_network_git
 
-        def interrupt(self, *args):
+        def interrupt(self, *args, **kwargs):
             if args[0] == "push":
                 raise KeyboardInterrupt
-            return real(self, *args)
+            return real(self, *args, **kwargs)
 
         with mock.patch.object(GitWorkspaceBackend, "_run_network_git", autospec=True, side_effect=interrupt):
             with pytest.raises(KeyboardInterrupt):
@@ -1368,10 +1377,10 @@ class TestAFailedWriteLeavesNothingBehind:
         root = await backend.working_dir()
         real = GitWorkspaceBackend._run_network_git
 
-        def fail_push(self, *args):
+        def fail_push(self, *args, **kwargs):
             if args[0] == "push":
                 raise RuntimeError(f"401 for token {SECRET}")
-            return real(self, *args)
+            return real(self, *args, **kwargs)
 
         with mock.patch.object(git_module, "log", autospec=True) as log:
             with mock.patch.object(
@@ -1391,10 +1400,10 @@ class TestAFailedWriteLeavesNothingBehind:
         real_network = GitWorkspaceBackend._run_network_git
         real_git = GitWorkspaceBackend._run_git
 
-        def fail_push(self, *args):
+        def fail_push(self, *args, **kwargs):
             if args[0] == "push":
                 raise RuntimeError("boom")
-            return real_network(self, *args)
+            return real_network(self, *args, **kwargs)
 
         def fail_listing(self, *args, **kwargs):
             if args[0] == "ls-files":
@@ -1426,8 +1435,8 @@ class TestAPushThatLandedButWasReportedAsFailed:
         old_tip = _get_tip(remote)
         real = GitWorkspaceBackend._run_network_git
 
-        def push_then_time_out(self, *args):
-            output = real(self, *args)
+        def push_then_time_out(self, *args, **kwargs):
+            output = real(self, *args, **kwargs)
             if args[0] == "push":
                 raise git_module._GitFailure("timed out")
             return output
@@ -1919,60 +1928,59 @@ class TestFurtherCredentialChecks:
 
     @requires_git_provider
     async def test_a_git_error_that_names_the_token_is_scrubbed_and_the_environment_restored(
-        self, connection, monkeypatch, scratch
+        self, connection, monkeypatch, scratch, tmp_path
     ):
         monkeypatch.delenv("AIRFLOW_GIT_TOKEN", raising=False)
         monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
         backend = GitWorkspaceBackend("https://example.invalid/acme/memory.git", conn_id=CONN_ID)
-        real = Git.execute
-        seen = {}
+        seen = tmp_path / "seen"
+        _use_git_wrapper(
+            monkeypatch,
+            tmp_path,
+            f"""
+case "$1" in ls-remote)
+    printf '%s\\n' "$AIRFLOW_GIT_TOKEN" "$GIT_CONFIG_COUNT" "$*" > {seen}
+    echo "$AIRFLOW_GIT_TOKEN"
+    echo "fatal: unable to access 'https://bot:$AIRFLOW_GIT_TOKEN@example.invalid/acme/memory.git/'" >&2
+    exit 128
+esac
+""",
+        )
 
-        def fail_on_the_network(self, command, **kwargs):
-            if "ls-remote" not in command:
-                return real(self, command, **kwargs)
-            seen["token_in_environ"] = os.environ.get("AIRFLOW_GIT_TOKEN")
-            seen["config_count_in_environ"] = os.environ.get("GIT_CONFIG_COUNT")
-            seen["argv"] = " ".join(command)
-            raise GitCommandError(
-                command,
-                128,
-                stderr=f"fatal: unable to access 'https://bot:{SECRET}@example.invalid/acme/memory.git/': {SECRET}",
-                stdout=f"{SECRET}",
-            )
-
-        with mock.patch.object(Git, "execute", autospec=True, side_effect=fail_on_the_network):
-            with pytest.raises(WorkspaceError) as caught:
-                await backend.working_dir()
+        with pytest.raises(WorkspaceError) as caught:
+            await backend.working_dir()
 
         error = caught.value
         while error is not None:
             assert SECRET not in str(error)
             error = error.__cause__ or error.__context__
         assert "example.invalid" in str(caught.value)
+        assert "stdout: ***" in str(caught.value)
         assert list(scratch.iterdir()) == []
         # The token is handed to git in the environment while the command runs, never in its arguments.
-        assert seen["token_in_environ"] == SECRET
-        assert seen["config_count_in_environ"] is not None
-        assert SECRET not in seen["argv"]
+        token, config_count, arguments = seen.read_text().splitlines()
+        assert token == SECRET
+        assert config_count
+        assert SECRET not in arguments
         assert "AIRFLOW_GIT_TOKEN" not in os.environ
         assert "GIT_CONFIG_COUNT" not in os.environ
 
-    async def test_every_git_command_asks_for_redacted_traces(self, backend):
-        real = Git.execute
-        environments = []
+    async def test_every_git_command_asks_for_redacted_traces_and_messages_in_english(
+        self, backend, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("GIT_TRACE_REDACT", "0")
+        monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+        monkeypatch.setenv("LANGUAGE", "de")
+        seen = tmp_path / "seen"
+        _use_git_wrapper(monkeypatch, tmp_path, f'echo "$1 $GIT_TRACE_REDACT $LC_ALL $LANGUAGE" >> {seen}')
 
-        def spy(self, command, **kwargs):
-            if "env" in kwargs:
-                environments.append(kwargs["env"])
-            return real(self, command, **kwargs)
+        root = await backend.working_dir()
+        await backend.write_bytes(f"{root}/note.md", b"a note\n")
 
-        with mock.patch.object(Git, "execute", autospec=True, side_effect=spy):
-            root = await backend.working_dir()
-            await backend.write_bytes(f"{root}/note.md", b"a note\n")
-
-        assert git_module._GIT_ENV["GIT_TRACE_REDACT"] == "1"
-        assert environments
-        assert all(env["GIT_TRACE_REDACT"] == "1" for env in environments)
+        # git init has no credentials to show: it runs before the backend talks to the remote.
+        lines = [line.split() for line in seen.read_text().splitlines() if not line.startswith("init ")]
+        assert {"ls-remote", "fetch", "push", "add"} <= {command for command, *_ in lines}
+        assert {tuple(environment) for _, *environment in lines} == {("1", "C", "C")}
 
 
 @pytest.mark.anyio
@@ -2005,6 +2013,108 @@ class TestTimeout:
         assert gone
         assert _get_head(root) == _get_tip(remote)
         assert not (Path(root) / "note.md").exists()
+
+    async def test_the_child_processes_are_stopped_on_a_worker_without_ps_and_pgrep(
+        self, remote_url, remote, monkeypatch, tmp_path
+    ):
+        hook_pid, child_pid, finished = (tmp_path / name for name in ("hook.pid", "child.pid", "finished"))
+        # The hook ends by itself, so a regression makes the write wait for it but does not hang.
+        _add_pre_receive_hook(
+            remote,
+            f"echo $$ > {hook_pid}\n{shutil.which('sleep')} 25 &\necho $! > {child_pid}\nwait\n"
+            f"echo > {finished}",
+        )
+        only_git = tmp_path / "bin"
+        only_git.mkdir()
+        (only_git / "git").write_text(f'#!/bin/sh\nexec {shutil.which("git")} "$@"\n')
+        (only_git / "git").chmod(0o755)
+        monkeypatch.setenv("PATH", str(only_git))
+        assert shutil.which("ps") is None
+        assert shutil.which("pgrep") is None
+        backend = GitWorkspaceBackend(remote_url)
+        root = await backend.working_dir()
+        monkeypatch.setattr(git_module, "_NETWORK_TIMEOUT", 5.0)
+        try:
+            with pytest.raises(WorkspaceError) as caught:
+                await backend.write_bytes(f"{root}/note.md", b"a note\n")
+            hook_finished = finished.exists()
+            pids = [_read_hook_pid(hook_pid), _read_hook_pid(child_pid)]
+            assert None not in pids, "the hook never started, so nothing was stopped"
+            gone = [_wait_until_gone(pid) for pid in pids]
+        finally:
+            for pid in (_read_hook_pid(hook_pid), _read_hook_pid(child_pid)):
+                if pid is not None:
+                    _kill(pid)
+
+        assert not hook_finished
+        assert gone == [True, True]
+        assert "did not finish in 5 seconds" in str(caught.value)
+        assert _get_head(root) == _get_tip(remote)
+
+    def test_an_interrupt_stops_the_child_processes_and_is_raised_unchanged(self, backend, remote, tmp_path):
+        class Interrupted(BaseException):
+            pass
+
+        pid_file = tmp_path / "hook.pid"
+        _add_pre_receive_hook(remote, f"echo $$ > {pid_file}\nexec sleep 90")
+        root = backend._ensure_checkout_sync()
+        interrupted = []
+
+        class InterruptedPopen(subprocess.Popen):
+            def communicate(self, *args, **kwargs):
+                if not interrupted:
+                    interrupted.append(True)
+                    # The hook runs until it is killed, so there is no hurry to interrupt it.
+                    while _read_hook_pid(pid_file) is None and self.poll() is None:
+                        time.sleep(0.05)
+                    raise Interrupted
+                return super().communicate(*args, **kwargs)
+
+        fake = _ModuleWith(subprocess, Popen=InterruptedPopen)
+        try:
+            with mock.patch.object(git_module, "subprocess", fake):
+                with pytest.raises(Interrupted):
+                    backend._write_bytes_sync(f"{root}/note.md", b"a note\n")
+            pid = _read_hook_pid(pid_file)
+            assert pid is not None, "the hook never started, so nothing was stopped"
+            gone = _wait_until_gone(pid)
+        finally:
+            pid = _read_hook_pid(pid_file)
+            if pid is not None:
+                _kill(pid)
+
+        assert gone
+        assert _get_head(root) == _get_tip(remote)
+
+    async def test_a_process_that_keeps_the_pipes_open_is_not_waited_for_without_end(
+        self, backend, monkeypatch, tmp_path
+    ):
+        # A process that git started and that has left its process tree cannot be found any more.
+        pid_file = tmp_path / "pid"
+        monkeypatch.setattr(git_module, "_KILL_TIMEOUT", 0.5)
+        monkeypatch.setattr(git_module, "_NETWORK_TIMEOUT", 5.0)
+        _use_git_wrapper(
+            monkeypatch,
+            tmp_path,
+            f"""
+case "$1" in ls-remote)
+    (sh -c 'echo $$ > {pid_file}; exec sleep 90' &)
+    exec sleep 90
+esac
+""",
+        )
+        try:
+            with pytest.raises(WorkspaceError, match="did not finish in 5 seconds"):
+                await backend.working_dir()
+            pid = _read_hook_pid(pid_file)
+            assert pid is not None
+            still_there = _is_running(pid)
+        finally:
+            pid = _read_hook_pid(pid_file)
+            if pid is not None:
+                _kill(pid)
+
+        assert still_there
 
 
 @pytest.mark.anyio
@@ -2042,6 +2152,32 @@ class TestFurtherChecks:
                 await GitWorkspaceBackend(remote_url).working_dir()
 
         assert list(scratch.iterdir()) == []
+
+    async def test_a_missing_psutil_is_reported_before_git_talks_to_the_remote(
+        self, remote_url, scratch, monkeypatch, tmp_path
+    ):
+        seen = tmp_path / "seen"
+        _use_git_wrapper(monkeypatch, tmp_path, f'echo "$1" >> {seen}')
+
+        with mock.patch.dict(sys.modules, {"psutil": None}):
+            with pytest.raises(ValueError, match="needs psutil.*memory-git"):
+                await GitWorkspaceBackend(remote_url).working_dir()
+
+        assert "ls-remote" not in seen.read_text().split()
+        assert list(scratch.iterdir()) == []
+
+    def test_a_git_executable_that_cannot_be_run_is_reported_as_missing(self, backend, monkeypatch, tmp_path):
+        not_executable = tmp_path / "git"
+        not_executable.write_text("#!/bin/sh\n")
+        not_executable.chmod(0o644)
+        monkeypatch.setattr(Git, "GIT_PYTHON_GIT_EXECUTABLE", str(not_executable))
+
+        with pytest.raises(git_module._GitFailure, match="git executable was not found"):
+            backend._run_network_git("ls-remote", cwd=str(tmp_path))
+
+    def test_a_working_directory_that_is_gone_is_not_reported_as_a_missing_git(self, backend, tmp_path):
+        with pytest.raises(FileNotFoundError, match="gone"):
+            backend._run_network_git("ls-remote", cwd=str(tmp_path / "gone"))
 
     async def test_a_write_leaves_no_temporary_file_for_git_to_pick_up(self, backend, remote):
         root = await backend.working_dir()
@@ -2107,14 +2243,14 @@ def _pause_a_failing_write(point: str, root: str, *, push_succeeds: bool = False
             assert release.wait(60)
         return real_git(self, *args, **kwargs)
 
-    def run_network_git(self, *args):
+    def run_network_git(self, *args, **kwargs):
         if args[0] == "push":
             if point == "push":
                 paused.set()
                 assert release.wait(60)
             if not push_succeeds:
                 raise git_module._GitFailure("the network is down")
-        return real_network(self, *args)
+        return real_network(self, *args, **kwargs)
 
     with (
         mock.patch.object(GitWorkspaceBackend, "_run_git", autospec=True, side_effect=run_git),

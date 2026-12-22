@@ -25,6 +25,7 @@ import posixpath
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import weakref
 from pathlib import Path
@@ -54,6 +55,8 @@ _REF_PROVIDER = "airflow-git"
 # A git network operation that takes longer than this is killed, so a hung push cannot hold the
 # process-wide lock of ``AirflowToolset.run_blocking`` forever.
 _NETWORK_TIMEOUT = 300.0
+# How long to wait for the output of a killed git command, in case a process that was not found holds its pipes.
+_KILL_TIMEOUT = 10.0
 _DEFAULT_AUTHOR_NAME = "Airflow"
 _DEFAULT_AUTHOR_EMAIL = "airflow@localhost"
 # ``GIT_LITERAL_PATHSPECS`` makes ``git add`` and ``git rm`` take a file name literally, so a name
@@ -82,9 +85,10 @@ _EXTRA_HINT = "Install the 'memory-git' extra: pip install 'apache-airflow-provi
 class _GitFailure(Exception):
     """A failed git command, with the text of the error already stripped of credentials."""
 
-    def __init__(self, message: str, stdout: str = "") -> None:
+    def __init__(self, message: str, stdout: str = "", *, timed_out: bool = False) -> None:
         super().__init__(message)
         self.stdout = stdout
+        self.timed_out = timed_out
 
 
 def _flatten_to_single_line(value: object) -> str:
@@ -505,7 +509,7 @@ class GitWorkspaceBackend:
                 text = text.replace(hook.auth_token, "***")
         return text
 
-    def _run_git(self, *args: str, env: Mapping[str, str] | None = None, timeout: float | None = None) -> str:
+    def _run_git(self, *args: str, env: Mapping[str, str] | None = None) -> str:
         try:
             from git import Git, GitCommandError, GitCommandNotFound
         except ImportError as exc:
@@ -516,7 +520,6 @@ class GitWorkspaceBackend:
             return self._repo.git.execute(
                 [Git.GIT_PYTHON_GIT_EXECUTABLE, *args],
                 env={**_GIT_ENV, **(env or {})},
-                kill_after_timeout=timeout,
             )
         except GitCommandNotFound:
             failure = _GitFailure(_GIT_MISSING)
@@ -553,9 +556,93 @@ class GitWorkspaceBackend:
                 mask_secret(self._hook.auth_token)
             yield dict(self._hook.env)
 
-    def _run_network_git(self, *args: str) -> str:
+    def _run_network_git(self, *args: str, cwd: str | None = None) -> str:
+        """Run a git command that talks to the remote, in the checkout unless ``cwd`` is given."""
+        try:
+            # Before git starts, so that there is always something to stop it with.
+            import psutil  # noqa: F401
+        except ImportError as exc:
+            raise ValueError(
+                f"GitWorkspaceBackend needs psutil to stop a git command that hangs. {_EXTRA_HINT}"
+            ) from exc
+        from git import Git
+
+        if cwd is None:
+            if self._repo is None:
+                raise RuntimeError("The checkout does not exist yet.")
+            cwd = str(self._repo.working_dir)
         with self._get_network_env() as env:
-            return self._run_git(*args, env=env, timeout=_NETWORK_TIMEOUT)
+            return self._run_with_time_limit(
+                [Git.GIT_PYTHON_GIT_EXECUTABLE or "git", *args],
+                cwd=cwd,
+                env={**os.environ, "LC_ALL": "C", "LANGUAGE": "C", **_GIT_ENV, **env},
+            )
+
+    def _run_with_time_limit(self, command: list[str], *, cwd: str, env: Mapping[str, str]) -> str:
+        """Run ``command`` and return its output; stop it and its child processes after ``_NETWORK_TIMEOUT``."""
+        try:
+            # Not in a session or process group of its own: the supervisor stops a task by signalling
+            # the process group of the task, and git would then stay behind on the worker.
+            process = subprocess.Popen(
+                command,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        except (FileNotFoundError, PermissionError) as exc:
+            # A working directory that is gone raises the same error, with its own name in it.
+            if exc.filename != command[0]:
+                raise
+            process = None
+        if process is None:
+            raise _GitFailure(_GIT_MISSING)
+        try:
+            output, errors = process.communicate(timeout=_NETWORK_TIMEOUT)
+        except BaseException as exc:
+            self._stop_process_tree(process)
+            if not isinstance(exc, subprocess.TimeoutExpired):
+                raise
+            failure = _GitFailure(
+                self._scrub(
+                    f"{' '.join(command)} did not finish in {_NETWORK_TIMEOUT:g} seconds and was stopped"
+                ),
+                timed_out=True,
+            )
+        else:
+            stdout = output.decode("utf-8", errors="replace")
+            if process.returncode == 0:
+                return stdout
+            # ``git push --porcelain`` gives the reason of a refusal on stdout, and the remote's own
+            # message on stderr.
+            details = [f"{' '.join(command)} failed with exit code {process.returncode}"]
+            for name, text in (("stdout", stdout), ("stderr", errors.decode("utf-8", errors="replace"))):
+                if text.strip():
+                    details.append(f"{name}: {text.strip()}")
+            failure = _GitFailure(self._scrub("\n".join(details)), self._scrub(stdout))
+        # Raised here, not in the handler above, so it carries no chained exception.
+        raise failure
+
+    @staticmethod
+    def _stop_process_tree(process: subprocess.Popen[bytes]) -> None:
+        import psutil
+
+        # Listed before any of them is killed: a process whose parent is gone is no longer found.
+        # git runs its transport (git-remote-https, ssh) as a child, which would keep the pipes open.
+        children: list[psutil.Process] = []
+        with contextlib.suppress(psutil.Error):
+            children = psutil.Process(process.pid).children(recursive=True)
+        process.kill()
+        for child in children:
+            with contextlib.suppress(psutil.Error):
+                child.kill()
+        try:
+            process.communicate(timeout=_KILL_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None:
+                    pipe.close()
 
     def _ensure_checkout_sync(self) -> str:
         if self._root is not None:

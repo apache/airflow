@@ -281,9 +281,8 @@ Requirements and limits:
   be rolled back, and sees the files from before it or after it, never part way. One write holds
   the lock for up to about 600 seconds: a push, and, if the remote refuses it as not a
   fast-forward, the fetch that follows. A read also waits behind any other write or blocking
-  call that holds the lock first, so it can wait longer. The command and its child processes are
-  killed with the help of ``ps`` or ``pgrep``; on a worker image without them, a hung
-  transport process could outlive the command. That case is untested.
+  call that holds the lock first, so it can wait longer. The backend stops the command and its child
+  processes itself, so the worker image needs neither ``ps`` nor ``pgrep``.
 - While a command that talks to the remote runs, the connection's token is in the
   environment variables of the worker process, because the Git provider puts it there. A
   process that another thread of the same worker starts in that time, such as an MCP server

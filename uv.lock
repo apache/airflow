@@ -4846,6 +4846,7 @@ memory = [
 memory-git = [
     { name = "apache-airflow-providers-git" },
     { name = "gitpython" },
+    { name = "psutil" },
     { name = "pydantic-ai-harness" },
 ]
 modal = [
@@ -4963,6 +4964,7 @@ requires-dist = [
     { name = "opensandbox", marker = "extra == 'opensandbox'", specifier = ">=1.1.0" },
     { name = "openshell", marker = "extra == 'openshell'", specifier = ">=0.1.2,<0.2" },
     { name = "protobuf", marker = "extra == 'openshell'", specifier = ">=6.31.1" },
+    { name = "psutil", marker = "extra == 'memory-git'", specifier = ">=5.8.0" },
     { name = "pyarrow", marker = "python_full_version >= '3.14' and extra == 'parquet'", specifier = ">=22.0.0" },
     { name = "pyarrow", marker = "python_full_version < '3.14' and extra == 'parquet'", specifier = ">=18.0.0" },
     { name = "pydantic-ai-harness", marker = "extra == 'memory'", specifier = ">=0.69.0" },
