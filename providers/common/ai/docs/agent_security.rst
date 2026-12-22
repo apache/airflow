@@ -161,7 +161,8 @@ No single layer is sufficient on its own. They work together.
      - Rejects ``COPY`` and every function sqlglot cannot type (the channel for
        ``pg_read_file`` / ``query_to_xml`` / ``dblink``) unless named in
        ``allowed_functions``, and every table-valued function, including one under
-       ``LATERAL``, even when named there. Fail-closed, but only as exact as the SQL
+       ``LATERAL``, even when named there (recognized column generators under
+       ``LATERAL`` are the exception). Fail-closed, but only as exact as the SQL
        parser. Not a
        security boundary -- always pair it with least-privilege database grants. See
        :ref:`allowed-tables-enforcement` below.
@@ -234,17 +235,20 @@ When ``allowed_tables`` is set it governs every tool, not just discovery:
   ``otherdb.public.orders`` is refused. Table names are compared ignoring ASCII case only, while a
   reference names a CTE only when spelled in the same case (see :ref:`sql-toolset-name-matching`).
 - Constructs the list cannot describe are rejected outright while it is active:
-  table-valued functions (``dblink``), including one under ``LATERAL`` other than a
-  subquery or a column generator such as ``UNNEST``, ``TABLE('name')`` row sources, the
-  ``TABLE <name>`` shorthand, ``x IN <name>`` with a bare name, ``SHOW``, dynamic SQL (``EXEC``), ``COPY``
+  table-valued functions (``dblink``), ``TABLE('name')`` row sources, the ``TABLE <name>``
+  shorthand, ``x IN <name>`` with a bare name, ``SHOW``, dynamic SQL (``EXEC``), ``COPY``
   (file/program I/O), and **comments and Unicode escapes** (``U&"..."``), even with
   ``allow_writes=True`` -- because parser-vs-engine differences hide in them (MySQL
   executes ``/*! ... */`` while sqlglot and other engines ignore it, and PostgreSQL
   decodes ``U&"n\0065xtval"`` to ``nextval`` while whether sqlglot does depends on its
   release and the dialect). With
   ``allow_writes=False`` these are rejected whether or not ``allowed_tables`` is set.
-- After ``LATERAL`` or ``APPLY``, only subqueries and recognized column generators
-  such as ``unnest`` are accepted while ``allowed_tables`` is set.
+  While ``allowed_tables`` is set, anything after ``LATERAL`` or ``APPLY`` other than a
+  subquery or a column generator such as ``UNNEST``, including a plain table, is rejected.
+  After ``LATERAL``, ``split_to_table`` and ``strtok_split_to_table`` also count as column
+  generators, but only on Snowflake, and ``stack`` only on Hive, Spark and Databricks; a
+  sqlglot release that does not recognize one of them also needs it in
+  ``allowed_functions``.
 - **Any function sqlglot does not recognize is rejected (fail-closed).** A function
   whose string argument reaches data outside the table graph --
   ``pg_read_file('/etc/passwd')`` (a file), ``query_to_xml('SELECT * FROM other_table', ...)``
@@ -266,7 +270,8 @@ When ``allowed_tables`` is set it governs every tool, not just discovery:
 
   Listing a function only permits calling it on values. Used as a table source, in
   ``FROM`` or under ``LATERAL``, it is still refused, because the tables it reads cannot
-  be checked against the list.
+  be checked against the list. The only exception is the dialect-specific generators
+  above, and only under ``LATERAL``.
 
 So ``SELECT * FROM secrets`` with ``allowed_tables=["orders"]`` is refused, and
 the rejection is handed back to the agent so it can re-target an allowed table.

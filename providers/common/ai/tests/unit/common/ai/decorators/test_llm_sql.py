@@ -65,8 +65,6 @@ class TestLLMSQLDecoratedOperator:
             db_conn_id=db_conn_id,
             table_names=["users"],
             schema_context=schema_context,
-            # Without db_conn_id, checking the SQL against table_names needs a dialect.
-            dialect="postgres",
         )
         def build_query():
             return "Get user IDs"

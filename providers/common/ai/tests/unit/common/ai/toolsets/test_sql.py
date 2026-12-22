@@ -1892,6 +1892,41 @@ class TestSQLToolsetAllowedTablesQueryEnforcement:
         assert "cannot be checked against allowed_tables" in exc_info.value.message
         ts._hook.run.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("dialect_name", "function"),
+        [
+            ("snowflake", "split_to_table"),
+            ("snowflake", "strtok_split_to_table"),
+            ("databricks", "stack"),
+            ("hive", "stack"),
+            ("spark", "stack"),
+        ],
+    )
+    def test_query_allows_generator_the_dialect_has(self, dialect_name, function):
+        ts = SQLToolset("c", allowed_tables=["orders"], allowed_functions=[function])
+        ts._hook = _make_mock_db_hook(records=[(1,)], last_description=[("id",)])
+        ts._hook.dialect_name = dialect_name
+        sql = f"SELECT * FROM orders o, LATERAL {function}(o.a, ',') s"
+
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, sql)
+
+    @pytest.mark.parametrize("function", ["split_to_table", "strtok_split_to_table", "stack"])
+    def test_query_blocks_generator_the_dialect_lacks(self, function):
+        ts = SQLToolset("pg_default", allowed_tables=["orders"], allowed_functions=[function])
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = "postgresql"
+
+        with pytest.raises(ModelRetry, match="cannot be checked against allowed_tables"):
+            _run_query(ts, f"SELECT * FROM orders o, LATERAL {function}(o.a, ',') s")
+
+        ts._hook.run.assert_not_called()
+
+    def test_non_string_allowed_functions_rejected_at_construction(self):
+        with pytest.raises(TypeError, match="allowed_functions entries must be strings, got 1"):
+            SQLToolset("pg", allowed_tables=["orders"], allowed_functions=[1])
+
     def test_query_blocks_show_when_allowlist_active(self):
         ts = SQLToolset("sf_default", allowed_tables=["orders"])
         ts._hook = _make_mock_db_hook()
