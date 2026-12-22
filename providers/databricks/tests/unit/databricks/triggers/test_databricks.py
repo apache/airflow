@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import threading
 from unittest import mock
 
 import pytest
@@ -644,6 +645,43 @@ class TestDatabricksSQLStatementExecutionTrigger:
     async def test_on_kill_cancels_statement(self, mock_cancel_sql_statement):
         await self.trigger.on_kill()
         mock_cancel_sql_statement.assert_called_once_with(STATEMENT_ID)
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.databricks.triggers.databricks.time.time")
+    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.cancel_sql_statement")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_sql_statement_state")
+    async def test_run_timeout_cancels_statement_off_the_event_loop(
+        self, mock_a_get_sql_statement_state, mock_cancel_sql_statement, mock_sleep, mock_time
+    ):
+        """The cancel request is a blocking HTTP call, so it must not run on the triggerer's event loop."""
+        mock_a_get_sql_statement_state.return_value = SQLStatementState(state="RUNNING")
+        mock_time.side_effect = [self.end_time - 1, self.end_time + 1]
+        loop_thread = threading.get_ident()
+        cancel_threads = []
+        mock_cancel_sql_statement.side_effect = lambda _: cancel_threads.append(threading.get_ident())
+
+        events = [event async for event in self.trigger.run()]
+
+        mock_cancel_sql_statement.assert_called_once_with(STATEMENT_ID)
+        assert cancel_threads != [loop_thread]
+        assert [event.payload["error"]["error_code"] for event in events] == ["TIMEOUT"]
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.cancel_sql_statement")
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_sql_statement_state")
+    async def test_run_timeout_when_end_time_already_passed(
+        self, mock_a_get_sql_statement_state, mock_cancel_sql_statement
+    ):
+        """A trigger can start after its deadline, for example after a triggerer restart."""
+        mock_a_get_sql_statement_state.return_value = SQLStatementState(state="CANCELED")
+        self.trigger.end_time = 0
+
+        events = [event async for event in self.trigger.run()]
+
+        mock_cancel_sql_statement.assert_called_once_with(STATEMENT_ID)
+        assert [event.payload["error"]["error_code"] for event in events] == ["TIMEOUT"]
+        assert events[0].payload["state"] == SQLStatementState(state="CANCELED").to_json()
 
 
 WAREHOUSE_ID = "wh-1"
