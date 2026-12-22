@@ -1865,6 +1865,53 @@ class TestAfterAPush:
         files = _call_git("--git-dir", remote, "ls-tree", "--name-only", "proposals").split()
         assert files == ["MEMORY.md", "a.md"]
 
+    @requires_harness
+    def test_a_push_branch_that_is_deleted_just_before_the_fetch_starts_again_from_branch(
+        self, remote, remote_url
+    ):
+        backend, other = (GitWorkspaceBackend(remote_url, push_branch="proposals") for _ in range(2))
+        other_root = other._ensure_checkout_sync()
+        other._write_bytes_sync(f"{other_root}/first.md", b"first\n")
+        root = backend._ensure_checkout_sync()
+        other._write_bytes_sync(f"{other_root}/second.md", b"second\n")
+
+        def fetch_after_the_deletion(call):
+            if commands.count("fetch") == 1:
+                _call_git("--git-dir", remote, "update-ref", "-d", "refs/heads/proposals")
+            return call()
+
+        with _record_network_commands(backend, fetch=fetch_after_the_deletion) as commands:
+            with pytest.raises(MemoryConflictError, match="'proposals' is gone .* again from 'main'"):
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == ["push", "ls_remote", "fetch", "ls_remote", "fetch"]
+        _assert_settled(backend, root, tip=_get_tip(remote), remote_tip=None)
+        backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+        files = _call_git("--git-dir", remote, "ls-tree", "--name-only", "proposals").split()
+        assert files == ["MEMORY.md", "a.md"]
+
+    @pytest.mark.parametrize(
+        ("timed_out", "expected"),
+        [
+            pytest.param(False, ["push", "ls_remote", "fetch", "ls_remote"], id="failed"),
+            pytest.param(True, ["push", "ls_remote", "fetch"], id="timed-out"),
+        ],
+    )
+    def test_a_fetch_that_failed_while_push_branch_exists_drops_the_checkout(
+        self, remote, remote_url, timed_out, expected
+    ):
+        backend, other = (GitWorkspaceBackend(remote_url, push_branch="proposals") for _ in range(2))
+        root = backend._ensure_checkout_sync()
+        other._write_bytes_sync(f"{other._ensure_checkout_sync()}/other.md", b"other\n")
+        failure = git_module._GitFailure("the fetch failed", timed_out=timed_out)
+
+        with _record_network_commands(backend, fetch=_fail_with(failure)) as commands:
+            with pytest.raises(WorkspaceError, match="Could not update .*: the fetch failed"):
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert commands == expected
+        assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
+
     def test_a_deleted_branch_without_a_push_branch_is_an_error(self, backend, remote):
         root = backend._ensure_checkout_sync()
         _call_git("--git-dir", remote, "update-ref", "-d", "refs/heads/main")

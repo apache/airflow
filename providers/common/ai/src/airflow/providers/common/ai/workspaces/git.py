@@ -980,12 +980,19 @@ class GitWorkspaceBackend:
 
     def _resync_after_rejection(self, relative: str, source: str) -> Exception:
         """
-        Take the state of the branch ``source`` from the remote.
+        Take the state of the branch ``source`` from the remote, or of ``branch`` if ``source`` is gone.
 
         Return the ``MemoryConflictError`` to raise, or a failure after the checkout was dropped.
         """
         try:
-            self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{source}")
+            try:
+                self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{source}")
+            except _GitFailure as exc:
+                if exc.timed_out or source == self._branch or self._get_remote_tip() is not None:
+                    raise
+                # push_branch was deleted after the branch was looked up.
+                source = self._branch
+                self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{source}")
             self._run_git("reset", "--quiet", "--hard", "FETCH_HEAD")
             # Not the commit that ls-remote showed: the branch can have moved again since.
             self._tip = self._run_git("rev-parse", "HEAD").strip()
