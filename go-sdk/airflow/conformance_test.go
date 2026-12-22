@@ -126,6 +126,9 @@ type conformanceTask struct {
 	Branch        *conformanceBranch `yaml:"branch"`
 	TriggerDagRun yaml.Node          `yaml:"trigger_dag_run"`
 	Spec          yaml.Node          `yaml:"spec"`
+	// IsSetup is set for a task that Setup adds, and IsTeardown for one that Teardown adds.
+	IsSetup    bool `yaml:"is_setup"`
+	IsTeardown bool `yaml:"is_teardown"`
 }
 
 // conformanceBranch makes a task a condition, when it has Then, or a switch, when it has Cases.
@@ -217,11 +220,30 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 			fullID = task.Group + "." + task.TaskID
 		}
 		taskGroups[fullID] = task.Group
+		require.False(t, task.IsSetup && task.IsTeardown,
+			"%s: is_setup and is_teardown cannot both be set", label)
+		if task.IsSetup || task.IsTeardown {
+			require.Nil(
+				t,
+				task.Branch,
+				"%s: a setup or a teardown cannot be combined with branch",
+				label,
+			)
+		}
+		add := func(fn any, opts ...airflow.TaskOption) *airflow.TaskRef {
+			switch {
+			case task.IsSetup:
+				return adder.Setup(fn, opts...)
+			case task.IsTeardown:
+				return adder.Teardown(fn, opts...)
+			}
+			return adder.Task(fn, opts...)
+		}
 		switch {
 		case task.TriggerDagRun.Kind != 0:
 			// A task that triggers a Dag takes no Inputs.
 			trigger := conformanceTriggerDagRun(t, task.TriggerDagRun, label)
-			tasks[fullID] = adder.Task(airflow.TriggerDagRun(trigger), taskSpec)
+			tasks[fullID] = add(airflow.TriggerDagRun(trigger), taskSpec)
 		case task.Branch != nil && len(task.Branch.Cases) > 0:
 			fn := conformanceTaskFunction(params, reflect.TypeFor[*airflow.TaskRef]())
 			deciders = append(deciders, conformanceDecider{
@@ -234,7 +256,7 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 			})
 		default:
 			fn := conformanceTaskFunction(params, reflect.TypeFor[any]())
-			tasks[fullID] = adder.Task(fn, opts...)
+			tasks[fullID] = add(fn, opts...)
 		}
 	}
 
@@ -295,6 +317,8 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 // conformanceAdder is what a Dag and a task group both offer for adding a task.
 type conformanceAdder interface {
 	Task(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
+	Setup(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
+	Teardown(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
 	If(fn any, opts ...airflow.TaskOption) *airflow.IfRef
 	Switch(fn any, opts ...airflow.TaskOption) *airflow.SwitchRef
 }
