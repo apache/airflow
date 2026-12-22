@@ -25,7 +25,7 @@ from unittest.mock import MagicMock, call
 
 import pytest
 from google.cloud.bigquery import DEFAULT_RETRY, LoadJob, Table
-from google.cloud.exceptions import Conflict
+from google.cloud.exceptions import Conflict, Forbidden
 from sqlalchemy import select
 
 from airflow import DAG
@@ -432,6 +432,28 @@ class TestGCSToBigQueryOperator:
         get_table.assert_called_once_with(TEST_EXPLICIT_DEST)
         query = hook.return_value.insert_job.call_args.kwargs["configuration"]["query"]["query"]
         assert query == f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM `{TEST_EXPLICIT_DEST}`{expected_filter}"
+
+    @mock.patch(GCS_TO_BQ_PATH.format("BigQueryHook"), autospec=True)
+    def test_max_value_is_returned_when_table_lookup_is_forbidden(self, hook):
+        hook.return_value.split_tablename.return_value = (PROJECT_ID, DATASET, TABLE)
+        hook.return_value.get_job.return_value.result.return_value = ("1",)
+        hook.return_value.get_client.return_value.get_table.side_effect = Forbidden("bigquery.tables.get")
+        operator = GCSToBigQueryOperator(
+            task_id=TASK_ID,
+            bucket=TEST_BUCKET,
+            source_objects=TEST_SOURCE_OBJECTS,
+            destination_project_dataset_table=TEST_EXPLICIT_DEST,
+            max_id_key=MAX_ID_KEY,
+            deferrable=True,
+        )
+
+        result = operator.execute_complete(
+            context={}, event={"status": "success", "message": "done", "job_id": REAL_JOB_ID}
+        )
+
+        assert result == "1"
+        query = hook.return_value.insert_job.call_args.kwargs["configuration"]["query"]["query"]
+        assert query == f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM `{TEST_EXPLICIT_DEST}`"
 
     @mock.patch(GCS_TO_BQ_PATH.format("BigQueryHook"))
     def test_max_value_should_throw_ex_when_query_returns_no_rows(self, hook):
