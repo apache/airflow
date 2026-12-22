@@ -1774,12 +1774,9 @@ class TestAfterAPush:
         assert type(caught.value) is WorkspaceError
         assert commands == ["push", "ls_remote", "ls_remote"]
         fake_time.sleep.assert_called_once()
-        if push_branch is None:
-            _assert_settled(backend, root, tip=tip, remote_tip=tip)
-        else:
-            assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
+        _assert_settled(backend, root, tip=tip, remote_tip=None if push_branch else tip)
         hook.unlink()
-        backend._write_bytes_sync(f"{backend._ensure_checkout_sync()}/a.md", b"a\n")
+        backend._write_bytes_sync(f"{root}/a.md", b"a\n")
         assert _show(remote, "a.md", push_branch or "main") == "a"
 
     @requires_harness
@@ -1814,6 +1811,7 @@ class TestAfterAPush:
                 backend._write_bytes_sync(f"{root}/a.md", b"a\n")
 
         assert commands == ["push", "ls_remote", "ls_remote"]
+        assert (backend._root, backend._tip, backend._remote_tip) == (None, None, None)
         backend._write_bytes_sync(f"{backend._ensure_checkout_sync()}/a.md", b"a\n")
         assert _get_tip(remote, "proposals~1") == _get_tip(remote)
 

@@ -130,18 +130,19 @@ class GitWorkspaceBackend:
     backend never creates it. The checkout is removed when this object is garbage collected or the
     interpreter exits. ``repo_url``, ``branch``, ``push_branch`` and ``conn_id`` are not templated.
 
-    After a push that failed, the backend looks at where the branch is on the remote. If someone else
-    moved it, nothing is merged: the backend resets its checkout to the remote and raises
-    ``MemoryConflictError``, which the memory tools answer by reading the file again and applying the
-    edit again. If ``push_branch`` was deleted, the same happens with the state of ``branch``. If the
-    checkout cannot be updated, it is dropped, ``WorkspaceError`` is raised, and the next operation
-    clones again. If the commit is on the remote, the write succeeded. If the branch did not move, as
-    with branch protection or a connection that broke, or if the remote cannot be read, the checkout
-    is rolled back to the last state known to match the remote, or dropped if ``push_branch`` does not
-    exist yet, and ``WorkspaceError`` is raised. After a failed or cancelled write or delete
-    the checkout holds no commit that was not pushed and no uncommitted change to a note. A read made
-    while a write is in progress waits for it to finish or to be rolled back. A write whose outcome
-    was not confirmed, such as a push that timed out, can already be on the remote.
+    After a push that failed, the backend looks at where the branch is on the remote. If someone
+    else moved it, nothing is merged: the backend resets its checkout to the remote and raises
+    ``MemoryConflictError``, which the memory tools answer by reading the file again and applying
+    the edit again. If ``push_branch`` was deleted, the same happens with the state of ``branch``.
+    If the checkout cannot be updated, it is dropped, ``WorkspaceError`` is raised, and the next
+    operation clones again. If the commit is on the remote, the write succeeded. If the branch did
+    not move, as with branch protection or a connection that broke, or if the remote cannot be read,
+    the checkout is rolled back to the last state known to match the remote, or dropped if
+    ``push_branch`` does not exist yet and ``branch`` moved, and ``WorkspaceError`` is raised. After
+    a failed or cancelled write or delete the checkout holds no commit that was not pushed and no
+    uncommitted change to a note. A read made while a write is in progress waits for it to finish or
+    to be rolled back. A write whose outcome was not confirmed, such as a push that timed out, can
+    already be on the remote.
 
     ``FileMemoryStore`` also keeps a ``.memory-operations.json`` file of write receipts, wherever its
     directory is in the repository; the backend commits it together with the next change to a
@@ -621,9 +622,10 @@ class GitWorkspaceBackend:
                 heads[wanted[ref]] = commit
         return heads
 
-    def _get_remote_tip(self) -> str | None:
-        """Return the commit of the target branch on the remote now, or ``None`` if there is no such branch."""
-        return self._get_remote_heads("origin", self._target_branch).get(self._target_branch)
+    def _get_remote_tips(self) -> tuple[str | None, str | None]:
+        """Return the commits of the target branch and of ``branch`` on the remote now, ``None`` for a missing one."""
+        heads = self._get_remote_heads("origin", self._target_branch, self._branch)
+        return heads.get(self._target_branch), heads.get(self._branch)
 
     def _run_with_time_limit(self, command: list[str], *, cwd: str, env: Mapping[str, str]) -> str:
         """Run ``command`` and return its output; stop it and its child processes after ``_NETWORK_TIMEOUT``."""
@@ -965,12 +967,12 @@ class GitWorkspaceBackend:
         # after a timeout: a remote that hangs would hold the lock for another _NETWORK_TIMEOUT.
         if not failure.timed_out:
             try:
-                remote_tip = self._get_remote_tip()
+                remote_tip, branch_tip = self._get_remote_tips()
                 if remote_tip != commit:
                     time.sleep(random.uniform(0, _MAX_RESYNC_WAIT))
                     if remote_tip == self._remote_tip:
                         # A push can be refused because another one holds the branch and is about to move it.
-                        remote_tip = self._get_remote_tip()
+                        remote_tip, branch_tip = self._get_remote_tips()
             except Exception as exc:
                 log.debug("Reading %s after a failed push failed", target, exc_info=exc)
             else:
@@ -981,9 +983,9 @@ class GitWorkspaceBackend:
                     # A push_branch that is gone was merged or given up, so its commits are not used again.
                     source = self._branch if remote_tip is None else self._target_branch
                     return self._resync_after_rejection(relative, source)
-                if remote_tip is None:
-                    # push_branch does not exist yet, so nothing tells whether branch was rewritten since
-                    # the clone. Then every push from this shallow checkout is refused.
+                if remote_tip is None and branch_tip != self._tip:
+                    # push_branch does not exist yet, and branch is not where this checkout started. If it
+                    # was rewritten, every push from this shallow checkout is refused.
                     self._discard_checkout()
         self._rollback(relative)
         return WorkspaceError(f"Could not push {relative!r}: {failure}")
@@ -1008,7 +1010,7 @@ class GitWorkspaceBackend:
             try:
                 self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{source}")
             except _GitFailure as exc:
-                if exc.timed_out or source == self._branch or self._get_remote_tip() is not None:
+                if exc.timed_out or source == self._branch or self._get_remote_tips()[0] is not None:
                     raise
                 # push_branch was deleted after the branch was looked up.
                 source = self._branch

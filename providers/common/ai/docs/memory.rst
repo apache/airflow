@@ -219,14 +219,15 @@ When a push fails, the backend looks at where the branch is on the remote:
 - If the branch did not move, the backend waits a moment and looks once more, because the push
   of another writer can be about to finish. If the branch still did not move, or if the backend
   cannot read the remote, the write fails and the memory tool reports that it could not update
-  the file. The remote can have refused the push, for example with a ``pre-receive`` hook, or the
-  connection can have broken for a short time. The checkout goes back to the last state known to
-  match the remote: it never keeps a commit that was not pushed. While ``push_branch`` does not
-  exist yet, the checkout is dropped instead, and the next operation clones the repository again,
-  because ``branch`` can have been rewritten. A write whose outcome was not confirmed, for
-  example a push that timed out, can already be on the remote; the next write then finds that
-  the branch moved, the checkout is updated, and a write that has a receipt is recognized as
-  done. For a protected branch, push to another one with ``push_branch``.
+  the file. The remote can have refused the push, for example with a ``pre-receive`` hook, or
+  the connection can have broken for a short time. The checkout goes back to the last state
+  known to match the remote: it never keeps a commit that was not pushed. If ``push_branch``
+  does not exist yet and ``branch`` moved since the clone, the checkout is dropped instead, and
+  the next operation clones the repository again, because ``branch`` can have been rewritten. A
+  write whose outcome was not confirmed, for example a push that timed out, can already be on
+  the remote; the next write then finds that the branch moved, the checkout is updated, and a
+  write that has a receipt is recognized as done. For a protected branch, push to another one
+  with ``push_branch``.
 
 Retries and durable execution:
 
