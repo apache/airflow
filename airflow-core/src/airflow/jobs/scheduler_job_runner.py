@@ -2678,9 +2678,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
 
             if ti.state == TaskInstanceState.RESTARTING:
-                cls._complete_restart_of_finished_workload(
-                    ti, scheduler_dag_bag=scheduler_dag_bag, session=session
-                )
+                # A finished workload releases the clear regardless of its exit status or scheduler ownership.
+                dag = scheduler_dag_bag.get_dag_for_run(dag_run=ti.dag_run, session=session)
+                ti.task = None
+                if dag is not None:
+                    with suppress(TaskNotFound):
+                        ti.task = dag.get_task(ti.task_id)
+                ti.complete_restart(session=session)
                 continue
 
             # There are multiple scenarios why the same TI with the same try_number looks queued or
@@ -2708,9 +2712,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     )
                     continue
                 if ti.state == TaskInstanceState.RESTARTING:
-                    cls._complete_restart_of_finished_workload(
-                        ti, scheduler_dag_bag=scheduler_dag_bag, session=session
-                    )
+                    # Cleared meanwhile: its restart is completed when the event is processed again, with the Dag
+                    # run of a mapped task locked before the task instance, in the order that clearing locks them.
+                    executor.event_buffer.setdefault(buffer_key, (state, info))
+                    num_requeued += 1
                     continue
                 if not cls._is_killed_externally(ti, state, executor=executor, job_id=job_id):
                     cls.logger().info("Task instance %s is %s now; not failing it", ti, ti.state)
@@ -2847,19 +2852,6 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     )
         cls._emit_executor_events_batch_metrics(num_events - num_requeued)
         return len(event_buffer)
-
-    @staticmethod
-    def _complete_restart_of_finished_workload(
-        ti: TI, *, scheduler_dag_bag: DBDagBag, session: Session
-    ) -> None:
-        """Release a cleared task instance whose workload the executor reported as finished."""
-        # A finished workload releases the clear regardless of its exit status or scheduler ownership.
-        dag = scheduler_dag_bag.get_dag_for_run(dag_run=ti.dag_run, session=session)
-        ti.task = None
-        if dag is not None:
-            with suppress(TaskNotFound):
-                ti.task = dag.get_task(ti.task_id)
-        ti.complete_restart(session=session)
 
     @staticmethod
     def _is_killed_externally(

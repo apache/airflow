@@ -1894,10 +1894,10 @@ class TestSchedulerJob:
         assert states == {handled: State.FAILED, changed[0].task_id: newer_values["state"]}
         assert [call.args[0].ti.task_id for call in send_callback.call_args_list] == [handled]
 
-    def test_process_executor_events_releases_a_task_cleared_after_an_earlier_failure(
+    def test_process_executor_events_requeues_the_event_of_a_task_cleared_after_an_earlier_failure(
         self, dag_maker, session, mocker
     ):
-        """A running task cleared while the batch commits an earlier failure is released, not failed."""
+        """A running task cleared while the batch commits an earlier failure is released by a second pass."""
         with dag_maker(dag_id="executor_event_cleared_ti", fileloc="/test_path1/"):
             EmptyOperator(task_id="first", on_failure_callback=lambda context: None)
             EmptyOperator(task_id="second", on_failure_callback=lambda context: None)
@@ -1907,11 +1907,13 @@ class TestSchedulerJob:
         session.add(scheduler_job)
         session.flush()
         self.job_runner = SchedulerJobRunner(scheduler_job, executors=[executor])
+        event_keys = {}
         for ti in dr.task_instances:
             ti.state = State.RUNNING
             ti.try_number = 1
             ti.queued_by_job_id = scheduler_job.id
-            executor.event_buffer[TaskInstanceUuid(ti.id)] = State.FAILED, None
+            event_keys[ti.task_id] = TaskInstanceUuid(ti.id)
+            executor.event_buffer[event_keys[ti.task_id]] = State.FAILED, None
         session.commit()
         send_callback = mocker.patch.object(executor, "send_callback", autospec=True)
 
@@ -1923,7 +1925,15 @@ class TestSchedulerJob:
         session.commit()
 
         session.expire_all()
+        assert executor.event_buffer == {event_keys[cleared[0].task_id]: (State.FAILED, None)}
+        assert _attempt_states(cleared[0], session) == [(1, State.RESTARTING, True)]
+
+        self.job_runner._process_executor_events(executor=executor, session=session)
+        session.commit()
+
+        session.expire_all()
         handled = "second" if cleared[0].task_id == "first" else "first"
+        assert not executor.event_buffer
         assert _attempt_states(cleared[0], session) == [(1, State.FAILED, None), (2, None, True)]
         assert [call.args[0].ti.task_id for call in send_callback.call_args_list] == [handled]
 
