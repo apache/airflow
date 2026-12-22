@@ -458,6 +458,52 @@ class TestAzureDataLakeStorageV2Hook:
 
         file_client.delete_file.assert_called_once_with(**CREATED_FILE)
 
+    @pytest.fixture(
+        params=[
+            pytest.param(("upload_file", "dir/file.jsonl"), id="upload_file"),
+            pytest.param(("upload_file_to_directory", "dir", "file.jsonl"), id="upload_file_to_directory"),
+            pytest.param(
+                ("upload_file_to_directory", "/dir/", "file.jsonl"), id="upload_file_to_directory-slashes"
+            ),
+        ]
+    )
+    def upload_local_file(self, request, tmp_path):
+        """Call one of the methods that write a local file, with ``dir/file.jsonl`` as the target."""
+        method, *target = request.param
+        local_file = tmp_path / "file.jsonl"
+        local_file.write_bytes(b"data")
+
+        def upload(**kwargs):
+            hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
+            getattr(hook, method)(self.file_system_name, *target, str(local_file), **kwargs)
+
+        return upload
+
+    def test_upload_local_file_creates_the_file_when_it_is_absent(self, file_client, upload_local_file):
+        uploaded = {}
+
+        def upload_data(data, **kwargs):
+            uploaded.update(content=data.read(), options=kwargs)
+
+        file_client.upload_data.side_effect = upload_data
+
+        upload_local_file(metadata={"source": "test"}, chunk_size=2)
+
+        file_client.create_file.assert_called_once_with(
+            metadata={"source": "test"}, match_condition=MatchConditions.IfMissing
+        )
+        assert uploaded == {"content": b"data", "options": {"chunk_size": 2, **CREATED_FILE}}
+
+    def test_upload_local_file_deletes_the_file_it_created_when_the_upload_fails(
+        self, file_client, upload_local_file
+    ):
+        file_client.upload_data.side_effect = ServiceRequestError("The upload failed.")
+
+        with pytest.raises(ServiceRequestError, match="The upload failed."):
+            upload_local_file()
+
+        file_client.delete_file.assert_called_once_with(**CREATED_FILE)
+
     @staticmethod
     def async_service_client():
         """An async DataLakeServiceClient mock whose file client records the upload."""
