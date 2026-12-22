@@ -103,14 +103,19 @@ class TestResolveTaskParams:
         with pytest.raises(InvalidTaskParamError, match="^param 'days' failed 'minimum'$"):
             resolve_task_params(params, None)
 
+    @pytest.mark.parametrize(
+        "conf",
+        [pytest.param(None, id="no-conf"), pytest.param({"region": "eu"}, id="conf-overrides")],
+    )
+    @conf_vars({_OVERRIDES: "True"})
     @mock.patch("urllib.request.urlopen", autospec=True)
-    def test_a_remote_ref_is_refused_without_being_fetched(self, mock_urlopen):
+    def test_a_remote_ref_is_refused_without_being_fetched(self, mock_urlopen, conf):
         params = {"region": TaskParam(value="us", json_schema={"$ref": "https://example.com/region.json"})}
 
         with pytest.raises(
             InvalidTaskParamError, match=r"^param 'region' has a \$ref that cannot be resolved$"
         ):
-            resolve_task_params(params, None)
+            resolve_task_params(params, conf)
         mock_urlopen.assert_not_called()
 
     def test_a_ref_within_the_schema_resolves(self):

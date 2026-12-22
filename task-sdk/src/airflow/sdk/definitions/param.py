@@ -31,6 +31,8 @@ from airflow.sdk.exceptions import ParamValidationError, RemovedInAirflow4Warnin
 from airflow.sdk.log import mask_secret
 
 if TYPE_CHECKING:
+    from referencing import Registry
+
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.dag import DAG
     from airflow.sdk.types import Operator
@@ -67,6 +69,9 @@ class Param:
     __version__: ClassVar[int] = 1
 
     CLASS_IDENTIFIER = "__class"
+
+    # Where a $ref in the schema resolves; None keeps jsonschema's default, which also fetches remote ones.
+    _schema_registry: ClassVar[Registry | None] = None
 
     def __init__(
         self,
@@ -129,6 +134,7 @@ class Param:
                 final_val,
                 self.schema,
                 format_checker=format_checker,
+                **({} if self._schema_registry is None else {"registry": self._schema_registry}),
             )
 
         except ValidationError as err:
