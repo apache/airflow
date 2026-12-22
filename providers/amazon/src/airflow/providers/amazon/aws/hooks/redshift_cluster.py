@@ -193,8 +193,9 @@ class RedshiftHook(AwsBaseHook):
             response = self.conn.describe_cluster_snapshots(
                 SnapshotIdentifier=snapshot_identifier,
             )
-            snapshot = response.get("Snapshots")[0]
-            snapshot_status: str = snapshot.get("Status")
-            return snapshot_status
+            snapshots = response.get("Snapshots")
+            if not snapshots:
+                return None
+            return snapshots[0].get("Status")
         except self.conn.exceptions.ClusterSnapshotNotFoundFault:
             return None
