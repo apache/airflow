@@ -627,6 +627,18 @@ class GitWorkspaceBackend:
         heads = self._get_remote_heads("origin", self._target_branch, self._branch)
         return heads.get(self._target_branch), heads.get(self._branch)
 
+    def _fetch_head_of(self, source: str) -> str:
+        """Fetch the last commit of ``source``, or of ``branch`` if ``source`` is gone; return which one it was."""
+        try:
+            self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{source}")
+        except _GitFailure as exc:
+            if exc.timed_out or source == self._branch or self._get_remote_tips()[0] is not None:
+                raise
+            # push_branch was deleted after it was looked up.
+            source = self._branch
+            self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{source}")
+        return source
+
     def _run_with_time_limit(self, command: list[str], *, cwd: str, env: Mapping[str, str]) -> str:
         """Run ``command`` and return its output; stop it and its child processes after ``_NETWORK_TIMEOUT``."""
         # Files, not pipes: a process that git leaves behind can keep a pipe open long after git is done.
@@ -772,7 +784,7 @@ class GitWorkspaceBackend:
         self._run_git("config", "core.precomposeunicode", "false")
         self._run_git("remote", "add", "origin", self._repo_url)
         start = self._target_branch if self._target_branch in heads else self._branch
-        self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{start}")
+        start = self._fetch_head_of(start)
         self._run_git("checkout", "--quiet", "-B", self._target_branch, "FETCH_HEAD")
         self._tip = self._run_git("rev-parse", "HEAD").strip()
         self._remote_tip = self._tip if start == self._target_branch else None
@@ -1007,14 +1019,7 @@ class GitWorkspaceBackend:
         Return the ``MemoryConflictError`` to raise, or a failure after the checkout was dropped.
         """
         try:
-            try:
-                self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{source}")
-            except _GitFailure as exc:
-                if exc.timed_out or source == self._branch or self._get_remote_tips()[0] is not None:
-                    raise
-                # push_branch was deleted after the branch was looked up.
-                source = self._branch
-                self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{source}")
+            source = self._fetch_head_of(source)
             self._run_git("reset", "--quiet", "--hard", "FETCH_HEAD")
             # Not the commit that ls-remote showed: the branch can have moved again since.
             self._tip = self._run_git("rev-parse", "HEAD").strip()

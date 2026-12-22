@@ -1718,6 +1718,25 @@ class TestCheckoutState:
         root = backend._ensure_checkout_sync()
         _assert_settled(backend, root, tip=_get_tip(remote), remote_tip=_get_tip(remote))
 
+    def test_a_push_branch_that_is_deleted_during_the_clone_starts_from_branch(self, remote, remote_url):
+        other = GitWorkspaceBackend(remote_url, push_branch="proposals")
+        other._write_bytes_sync(f"{other._ensure_checkout_sync()}/first.md", b"first\n")
+        backend = GitWorkspaceBackend(remote_url, push_branch="proposals")
+
+        def fetch_after_the_deletion(call):
+            if commands.count("fetch") == 1:
+                _call_git("--git-dir", remote, "update-ref", "-d", "refs/heads/proposals")
+            return call()
+
+        with _record_network_commands(backend, fetch=fetch_after_the_deletion) as commands:
+            root = backend._ensure_checkout_sync()
+
+        assert commands == ["ls_remote", "fetch", "ls_remote", "fetch"]
+        _assert_settled(backend, root, tip=_get_tip(remote), remote_tip=None)
+        assert not (Path(root) / "first.md").exists()
+        backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+        assert _get_tip(remote, "proposals~1") == _get_tip(remote)
+
     def test_an_interrupted_clone_is_dropped_and_the_interrupt_is_raised_unchanged(self, backend, scratch):
         interrupt = KeyboardInterrupt()
         with _record_network_commands(backend, fetch=_fail_with(interrupt)) as commands:
