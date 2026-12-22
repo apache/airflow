@@ -42,7 +42,9 @@ func newParamsDag() *airflow.DagRef {
 		},
 	})
 	dag.Task(declared, airflow.TaskSpec{
-		Params: []airflow.Param{{Name: "dry_run", Value: false, Schema: map[string]any{"type": "boolean"}}},
+		Params: []airflow.Param{
+			{Name: "dry_run", Value: false, Schema: map[string]any{"type": "boolean"}},
+		},
 	})
 	return dag
 }

@@ -93,7 +93,8 @@ type DagRef struct {
 //   - a Param in Params is Required, and the Dag has a Schedule
 //
 // Dag does not check a Param's Value against its Schema. Python does for a Dag with a Schedule, so
-// a Value that its Schema rejects is accepted here, and every scheduled run of the Dag fails.
+// a Value that its Schema rejects is accepted here. Airflow then creates no scheduled run of the
+// Dag and logs the error, and refuses a manual trigger that supplies no valid value.
 func Dag(dagID string, spec ...DagSpec) *DagRef {
 	if len(spec) > 1 {
 		panic(fmt.Sprintf(
@@ -235,8 +236,8 @@ type TaskRef struct {
 //   - the TaskSpec sets WeightRule to a value that is not a WeightRule constant
 //   - the year of the StartDate or the EndDate of the TaskSpec in UTC is not from 1 to 9999
 //   - the TaskSpec sets PriorityWeight outside the 32-bit range, from -2147483648 to 2147483647
-//   - a Param in the Params of the TaskSpec has no Name, has the Name of an earlier Param, sets both
-//     Required and a Value, or has a Value or a Schema that JSON cannot hold
+//   - a Param in the Params of the TaskSpec has no Name, has the Name of an earlier Param, sets
+//     both Required and a Value, or has a Value or a Schema that JSON cannot hold
 //   - the inputs passed to Inputs do not match the parameters of fn after the Context
 //   - the task_id, with the group_ids that prefix it, is longer than 250 characters, or holds a
 //     character other than a letter, a digit, an underscore, a dash or a dot, as Python's
@@ -258,6 +259,37 @@ type decider interface {
 	bind(task *TaskRef)
 }
 
+// precheckTaskParams returns a copy of opts in which each TaskSpec has the Params that checkParams
+// returns, so that checkTaskSpec has no author MarshalJSON left to call, and the error of
+// checkParams for the first TaskSpec that has one. A TaskSpec with such an error has no Params in
+// the copy. It does not change the TaskSpec of the caller.
+func precheckTaskParams(opts []TaskOption) ([]TaskOption, error) {
+	var firstErr error
+	out := make([]TaskOption, len(opts))
+	for i, opt := range opts {
+		out[i] = opt
+		var spec TaskSpec
+		switch opt := opt.(type) {
+		case TaskSpec:
+			spec = opt
+		case *TaskSpec:
+			if opt == nil {
+				continue
+			}
+			spec = *opt
+		default:
+			continue
+		}
+		params, err := checkParams("airflow.TaskSpec.Params", spec.Params)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		spec.Params = params
+		out[i] = spec
+	}
+	return out, firstErr
+}
+
 // addTask adds a task for Task, If and Switch, of the Dag or of a task group. method names the
 // caller in panic messages. group is the task group that the task is added through, and nil for a
 // task of the Dag itself. decider is the IfRef or the SwitchRef of the task, and nil when Task
@@ -275,6 +307,9 @@ func (d *DagRef) addTask(
 		copied, err := copyTriggerDagRunSpec(trigger.spec)
 		triggerSpec, triggerErr = &copied, err
 	}
+	// The same goes for the Params of a TaskSpec: checking them marshals each Value. paramsErr is
+	// reported where the other checks of the TaskSpec report, so that their order does not change.
+	opts, paramsErr := precheckTaskParams(opts)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -365,6 +400,9 @@ func (d *DagRef) addTask(
 	checkedSpec, err := checkTaskSpec(cfg.spec)
 	if err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
+	}
+	if paramsErr != nil {
+		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, paramsErr))
 	}
 	cfg.spec = checkedSpec
 	if _, exists := d.tasksByID[taskID]; exists {

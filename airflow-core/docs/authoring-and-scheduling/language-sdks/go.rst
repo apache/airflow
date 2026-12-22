@@ -229,15 +229,15 @@ validates the ``conf`` of every run against them, so a run that breaks a param i
 * ``Description`` is the help text of the trigger form.
 * ``Schema`` holds JSON Schema keys, such as ``type``, ``enum`` and ``minimum``, as the keyword arguments of
   Python's ``Param``. It cannot have the top-level keys ``default``, ``description`` or ``source``, which Airflow
-  reads as those of the param, so set them on the ``Param``.
+  reads as those of the param, so set them on the ``Param``. It cannot have a top-level ``self`` key either, which
+  Airflow cannot load.
 
 A task's params are the Dag's params with its own added on top, and a task param with the name of a Dag param
 replaces it for that task. ``Value`` and ``Schema`` must be JSON that Go can encode. Python checks every default
 against its ``Schema`` when it defines a Dag with a ``Schedule``, and rejects the Dag if one fails. Go does not
-check a default against its ``Schema`` when it defines the Dag, so such a Dag is accepted, and every run fails
-that does not override the default, which is every scheduled run.
-
-A task cannot read the resolved params.
+check a default against its ``Schema`` when it defines the Dag, so such a Dag is accepted. Airflow validates the
+params when it creates a run: for a default that does not match its ``Schema``, the scheduler logs
+``Failed creating DagRun`` and creates no run, and a manual trigger without a valid value is refused with a 400.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -977,4 +977,5 @@ Limitations
   Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in Go.** ``airflow dags test``, ``tasks test`` and
   ``tasks render`` refuse it, and ``airflow dags reserialize`` skips it.
+* **A task cannot read its params.** The SDK serializes them, but a task cannot read the resolved values.
 * **One process per task instance.** Tasks cannot share in-process state; use XComs or an external store.

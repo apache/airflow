@@ -28,8 +28,8 @@ Proposed.
 ## Context
 
 Under [`airflow-core/adr/lang-sdk/0018`](../../airflow-core/adr/lang-sdk/0018-task-execution-context-across-lang-sdks.md),
-a Dag definition serializes its params, and the worker resolves them for each task. Go Dag
-serialization writes `"params": []` today, and the generated `DagSpec` has no params field.
+a Dag definition serializes its params, and the worker resolves them for each task. The generated
+`DagSpec` has no params field.
 
 ## Decision
 
@@ -41,7 +41,8 @@ serialization writes `"params": []` today, and the generated `DagSpec` has no pa
    defined, as other invalid specs do.
 3. A task reads the resolved values from `actx.TaskInstance().Params`, or decodes them with
    `UnmarshalParams`, the same way `DagRun.UnmarshalConf` decodes conf. Both work in a stub
-   TaskHandler too.
+   TaskHandler too. The SDK does not implement this decision: a task cannot read its params, and the
+   examples below show the API decided here.
 
 ## Signature
 

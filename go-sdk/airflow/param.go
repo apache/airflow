@@ -34,7 +34,8 @@ import (
 //
 // Go does not check a Value against its Schema when it defines the Dag. Python does, for a Dag that
 // has a Schedule, and rejects a Value that its Schema rejects. Go rejects only a Required param
-// there, so a scheduled Dag whose Value fails its Schema is accepted, and every scheduled run fails.
+// there, so a scheduled Dag whose Value fails its Schema is accepted. Airflow then creates no
+// scheduled run and logs the error, and refuses a manual trigger that supplies no valid value.
 //
 //	airflow.DagSpec{Params: []airflow.Param{
 //		{Name: "region", Value: "us", Schema: map[string]any{"enum": []string{"us", "eu"}}},
@@ -56,7 +57,8 @@ type Param struct {
 	// Schema holds JSON Schema keys, such as "type", "enum" and "minimum", that the value of the
 	// param has to match. Python takes the same keys as the keyword arguments of Param. A nil
 	// Schema accepts every value. It cannot have the keys "default", "description" or "source",
-	// which Airflow reads as those of the param, so set them on the Param.
+	// which Airflow reads as those of the param, so set them on the Param. It cannot have the key
+	// "self" either, which Airflow cannot load.
 	Schema map[string]any
 }
 
@@ -71,10 +73,11 @@ const (
 	paramSourceTask = "task"
 )
 
-// paramSchemaReservedKeys are the keys that a Schema cannot have. When Airflow loads a serialized Dag it
-// builds each param from default, description and source and the keys of the schema as keyword
-// arguments of the same call, so a schema key with one of these names fails to load the Dag.
-var paramSchemaReservedKeys = []string{"default", "description", "source"}
+// paramSchemaReservedKeys are the keys that a Schema cannot have. When Airflow loads a serialized
+// Dag it builds each param from default, description and source and the keys of the schema as
+// keyword arguments of the same call, so a schema key with one of these names fails to load the
+// Dag. So does "self", which is the first argument of that call.
+var paramSchemaReservedKeys = []string{"default", "description", "source", "self"}
 
 // checkParams returns a copy of params that shares nothing with it, in which each Value and each
 // Schema is the JSON that Python's serializer would read from it. It returns an error for a Param
@@ -96,7 +99,10 @@ func checkParams(field string, params []Param) ([]Param, error) {
 		}
 		where = fmt.Sprintf("%s[%d] %q", field, i, param.Name)
 		if seen[param.Name] {
-			return nil, fmt.Errorf("%s has the Name of an earlier Param; a name is used once", where)
+			return nil, fmt.Errorf(
+				"%s has the Name of an earlier Param; a name is used once",
+				where,
+			)
 		}
 		seen[param.Name] = true
 		if param.Required && param.Value != nil && isTypedNil(param.Value) {
@@ -121,6 +127,13 @@ func checkParams(field string, params []Param) ([]Param, error) {
 		checked[i].Schema = nil
 		for _, key := range paramSchemaReservedKeys {
 			if _, ok := param.Schema[key]; ok {
+				if key == "self" {
+					return nil, fmt.Errorf(
+						"%s: Schema has the key \"self\", which Airflow cannot load as a top-level "+
+							"key of a Schema; drop it or nest it",
+						where,
+					)
+				}
 				return nil, fmt.Errorf(
 					"%s: Schema has the key %q, which Airflow reads as the %s of the param; "+
 						"set it on the Param instead",
@@ -139,11 +152,12 @@ func checkParams(field string, params []Param) ([]Param, error) {
 	return checked, nil
 }
 
-// isTypedNil reports whether value is a nil pointer, map, slice, func or channel held in an interface.
+// isTypedNil reports whether value is a nil pointer, map, slice, func or channel held in an
+// interface.
 func isTypedNil(value any) bool {
 	rv := reflect.ValueOf(value)
 	switch rv.Kind() {
-	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
 		return rv.IsNil()
 	}
 	return false

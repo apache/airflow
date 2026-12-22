@@ -18,9 +18,11 @@
 package airflow
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,7 +42,10 @@ func TestSerializeWritesTheParamsOfADagAsPythonWritesThem(t *testing.T) {
 			{Name: "owner", Required: true, Schema: map[string]any{"type": "string"}},
 			{Name: "note"},
 			{Name: "ratio", Value: 1.0},
-			{Name: "filters", Value: map[string]any{"tags": []string{"a"}, "nested": map[string]any{"k": 1}}},
+			{
+				Name:  "filters",
+				Value: map[string]any{"tags": []string{"a"}, "nested": map[string]any{"k": 1}},
+			},
 		},
 	})
 	dag.Task(ping)
@@ -190,7 +195,11 @@ func TestDagAndTaskShareNoParamValueWithTheCaller(t *testing.T) {
 		"default": {"__type": "dict", "__var": {"tags": ["a"]}},
 		"schema": {"__type": "dict", "__var": {"enum": ["a", "b"]}}}]]`
 	assertJSON(t, strings.Replace(want, "SOURCE", "null", 1), got["params"])
-	assertJSON(t, strings.Replace(want, "SOURCE", `"task"`, 1), serializedTask(t, got, "ping")["params"])
+	assertJSON(
+		t,
+		strings.Replace(want, "SOURCE", `"task"`, 1),
+		serializedTask(t, got, "ping")["params"],
+	)
 }
 
 type unserializable struct{ F func() }
@@ -243,7 +252,9 @@ func TestDagRejectsParamsThatPythonOrAirflowRejects(t *testing.T) {
 		},
 		{
 			name: "a Schema that JSON cannot hold",
-			spec: DagSpec{Params: []Param{{Name: "a", Schema: map[string]any{"x": make(chan int)}}}},
+			spec: DagSpec{
+				Params: []Param{{Name: "a", Schema: map[string]any{"x": make(chan int)}}},
+			},
 			want: `airflow.DagSpec.Params[0] "a": Schema is not JSON-serializable: ` +
 				"json: unsupported type: chan int",
 		},
@@ -266,6 +277,12 @@ func TestDagRejectsParamsThatPythonOrAirflowRejects(t *testing.T) {
 				"as the source of the param; set it on the Param instead",
 		},
 		{
+			name: "a Schema with a self key",
+			spec: DagSpec{Params: []Param{{Name: "a", Schema: map[string]any{"self": 1}}}},
+			want: `airflow.DagSpec.Params[0] "a": Schema has the key "self", which Airflow cannot ` +
+				"load as a top-level key of a Schema; drop it or nest it",
+		},
+		{
 			name: "a Required Param with a Schedule",
 			spec: DagSpec{Schedule: "@daily", Params: []Param{{Name: "a", Required: true}}},
 			want: `airflow.DagSpec.Params has "a", which is Required, and the Dag has Schedule "@daily"; ` +
@@ -286,8 +303,10 @@ func TestDagTakesASchemaWithNestedDefaultAndDescriptionKeys(t *testing.T) {
 	// Only the top level of a Schema is read as keyword arguments.
 	assert.NotPanics(t, func() {
 		Dag("etl", DagSpec{Params: []Param{{Name: "a", Schema: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{"x": map[string]any{"type": "integer", "default": 1, "description": "x"}},
+			"type": "object",
+			"properties": map[string]any{
+				"x": map[string]any{"type": "integer", "default": 1, "description": "x"},
+			},
 		}}}})
 	})
 }
@@ -299,6 +318,57 @@ func TestDagTakesARequiredParamWithoutASchedule(t *testing.T) {
 	assert.NotPanics(t, func() {
 		Dag("etl", DagSpec{Schedule: "@daily", Params: []Param{{Name: "owner", Value: "x"}}})
 	})
+}
+
+func TestDagRejectsARequiredParamUnderEveryScheduleThatSchedules(t *testing.T) {
+	// Python's NullTimetable, which is no Schedule, is the only timetable that does not schedule.
+	for _, schedule := range []string{"@once", "@continuous", "@hourly", "0 0 * * *"} {
+		t.Run(schedule, func(t *testing.T) {
+			assert.PanicsWithValue(
+				t,
+				`airflow.Dag: Dag "etl": airflow.DagSpec.Params has "a", which is Required, and the Dag `+
+					fmt.Sprintf(
+						"has Schedule %q; ",
+						schedule,
+					)+
+					"a scheduled run has no conf to supply it, so give the param a Value or drop the Schedule",
+				func() {
+					Dag("etl", DagSpec{
+						Schedule:      schedule,
+						MaxActiveRuns: 1,
+						Params:        []Param{{Name: "a", Required: true}},
+					})
+				},
+			)
+		})
+	}
+}
+
+func pong(Context) error { return nil }
+
+// callsDag is a Param Value whose MarshalJSON adds a task to the Dag, as an author's method that
+// reaches back into the Dag could.
+type callsDag struct{ dag *DagRef }
+
+func (c callsDag) MarshalJSON() ([]byte, error) {
+	c.dag.Task(pong)
+	return []byte(`1`), nil
+}
+
+func TestTaskChecksParamsWithoutHoldingTheDagLock(t *testing.T) {
+	dag := Dag("etl")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dag.Task(ping, TaskSpec{Params: []Param{{Name: "a", Value: callsDag{dag}}}})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Task deadlocked: it holds the lock of the Dag while it marshals a Param Value")
+	}
+	assert.NotNil(t, dag.tasksByID["ping"])
+	assert.NotNil(t, dag.tasksByID["pong"])
 }
 
 func TestTaskRejectsParamsThatPythonOrAirflowRejects(t *testing.T) {
