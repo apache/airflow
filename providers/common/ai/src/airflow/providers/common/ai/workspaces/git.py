@@ -150,10 +150,11 @@ class GitWorkspaceBackend:
 
     Paths with a part that starts with ``.git`` (in any letter case) are refused with
     ``ValueError``, and such entries are not listed. So are paths outside the checkout, including
-    those that reach outside through a symbolic link. The hooks of the repository are never run.
-    Use one ``GitWorkspaceBackend`` for one ``FileMemoryStore``. Empty directories are not tracked by Git, so
-    one made with ``make_dir`` alone is gone the next time the repository is cloned. A write that
-    fails can likewise leave the empty directories it made in the checkout, until the checkout is gone.
+    those that reach outside through a symbolic link. The hooks of the repository are never run. Use
+    one ``GitWorkspaceBackend`` for one ``FileMemoryStore``. Empty directories are not tracked by
+    Git, so one made with ``make_dir`` alone is gone the next time the repository is cloned. A write
+    that fails can likewise leave the empty directories it made in the checkout, until the checkout
+    is gone.
 
     The worker needs ``git`` 2.31 or newer, and the ``memory-git`` extra of this provider.
 

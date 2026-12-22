@@ -253,10 +253,10 @@ Requirements and limits:
 - ``branch`` must exist in the repository, and the connection's token or key needs the right
   to push to the repository. The backend never creates a branch, and refuses an empty
   repository.
-- Use an ``https://`` URL with a token, or an SSH URL with a key, on the connection; the
-  URL must not carry credentials, so an ``https://`` URL with a user name, such as
-  ``https://user@host/repo.git``, is refused too. SSH and GitHub App connections use the Git provider's own
-  handling and have no end-to-end test here.
+- Use an ``https://`` URL with a token, or an SSH URL with a key, on the connection; the URL
+  must not carry credentials, so an ``https://`` URL with a user name, such as
+  ``https://user@host/repo.git``, is refused too. SSH and GitHub App connections use the Git
+  provider's own handling and have no end-to-end test here.
 - A path with a part that starts with ``.git``, in any letter case, such as ``.git``,
   ``.gitignore`` or ``.gitattributes``, is refused and not listed. A path that leads outside
   the checkout, through a symbolic link as well, is refused. Hooks in the repository are
@@ -275,26 +275,27 @@ Requirements and limits:
   on a log that others can read.
 - Git does not keep empty directories, so a directory that only ``make_dir`` created is
   gone the next time the repository is cloned. The memory files are not affected.
-- Use one ``GitWorkspaceBackend`` for one ``FileMemoryStore``: two stores sharing a backend can have an
-  operation interrupted by the other's reset to the remote.
+- Use one ``GitWorkspaceBackend`` for one ``FileMemoryStore``: two stores sharing a backend can
+  have an operation interrupted by the other's reset to the remote.
 - The checkout is shallow, in a temporary directory of the worker. It is removed when the
   process exits; if the task is killed, it can stay behind. Every task that does not
   share the process makes its own clone.
 - The checkout is not refreshed while the task runs. A note that someone else pushed during
   the task is not read until a write of yours is refused and the checkout is updated.
 - Every push can take a second or two. After a push that failed, the backend waits for a random
-  time of up to half a second before it updates its checkout or looks at the branch once more, so
-  that writers that were refused together do not all push again at once. High contention on one branch can
-  still use up the retries, and the tool then asks the model to try again.
-- A command that talks to the remote is stopped after 300 seconds. Until then it holds the
-  lock that serializes the blocking calls of this provider's toolsets, so the blocking calls
-  of other toolsets in the same process wait for it. So do the reads of every ``GitWorkspaceBackend``:
-  a read made while a write is being committed and pushed waits for the write to finish or to
-  be rolled back, and sees the files from before it or after it, never part way. One write holds
-  the lock for up to about 1800 seconds: a push, and, if it fails, the command that reads where
-  the branch is, up to three times, and a fetch, up to two times, each with a limit of 300 seconds. A read also waits behind any other write or blocking
-  call that holds the lock first, so it can wait longer. The backend stops the command and its child
-  processes itself, so the worker image needs neither ``ps`` nor ``pgrep``.
+  time of up to half a second before it updates its checkout or looks at the branch once more,
+  so that writers that were refused together do not all push again at once. High contention on
+  one branch can still use up the retries, and the tool then asks the model to try again.
+- A command that talks to the remote is stopped after 300 seconds. Until then it holds the lock
+  that serializes the blocking calls of this provider's toolsets, so the blocking calls of
+  other toolsets in the same process wait for it. So do the reads of every
+  ``GitWorkspaceBackend``: a read made while a write is being committed and pushed waits for
+  the write to finish or to be rolled back, and sees the files from before it or after it,
+  never part way. One write holds the lock for up to about 1800 seconds: a push, and, if it
+  fails, the command that reads where the branch is, up to three times, and a fetch, up to two
+  times, each with a limit of 300 seconds. A read also waits behind any other write or blocking
+  call that holds the lock first, so it can wait longer. The backend stops the command and its
+  child processes itself, so the worker image needs neither ``ps`` nor ``pgrep``.
 - While a command that talks to the remote runs, the connection's token is in the
   environment variables of the worker process, because the Git provider puts it there. A
   process that another thread of the same worker starts in that time, such as an MCP server
