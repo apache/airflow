@@ -123,8 +123,8 @@ The LlamaIndex Dags share the ``data_filings_10k`` table. Each chunk carries its
 and the analysis Dag searches only the sub-question's company, so index a ticker before
 analyzing it. List one ticker per company: GOOG and GOOGL, for example, share one 10-K, and the
 index Dag fails when both are listed. Every chunk of a filing also carries the
-``document_id`` the spec builds from its domain and document type and the filer's CIK, the form
-type and the fiscal period end, such as ``US Financials/10-K/0000320193/10-K/2025-09-27``:
+``document_id`` the spec builds from its domain and document type, the filer's CIK and the fiscal
+period end, such as ``US Financials/10-K/0000320193/2025-09-27``:
 indexing the filing again replaces its chunks, and the next year's filing is added beside it. The index Dag
 fetches each company's latest 10-K; set its ``filings_per_company`` param to fetch more, such as
 3 for the latest three fiscal years, so a question about an earlier year has a filing to search
