@@ -76,6 +76,7 @@ from airflow.executors.executor_loader import ExecutorLoader
 from airflow.executors.executor_utils import ExecutorName
 from airflow.executors.local_executor import LocalExecutor
 from airflow.executors.workloads import ExecuteTask, WorkloadType
+from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.job import EXECUTOR_JOB_TYPE, Job, JobState, run_job
 from airflow.jobs.scheduler_job_runner import (
@@ -1324,11 +1325,34 @@ class TestSchedulerJob:
         scheduled_callback = create_callback_in_state(CallbackState.SCHEDULED)
         pending_callback = create_callback_in_state(CallbackState.PENDING)
         queued_callback = create_callback_in_state(CallbackState.QUEUED)
+        reused_id = create_callback_in_state(CallbackState.PENDING)
+        reused_id.data["kwargs"]["context"]["dag_run"]["dag_run_id"] = "another-run"
+        linked_callback = create_callback_in_state(CallbackState.PENDING)
+        linked_callback.set_dag_run(dag_run)
+        deleted_run = dag_maker.create_dagrun(
+            run_id="deleted_run", logical_date=DEFAULT_DATE + timedelta(days=1)
+        )
         orphan = create_callback_in_state(CallbackState.PENDING)
-        orphan.data["kwargs"]["context"]["dag_run"]["dag_run_id"] = "deleted-run"
+        orphan.set_dag_run(deleted_run)
+        orphan.data["dag_run_id"] = deleted_run.id
+        orphan.data[DEADLINE_CONTEXT_KEY] = {"run_id": deleted_run.run_id}
+        orphan.data["kwargs"]["context"]["dag_run"]["dag_run_id"] = deleted_run.run_id
         running_callback = create_callback_in_state(CallbackState.RUNNING)
-        session.add_all([scheduled_callback, pending_callback, queued_callback, running_callback, orphan])
+        session.add_all(
+            [
+                scheduled_callback,
+                pending_callback,
+                queued_callback,
+                running_callback,
+                reused_id,
+                linked_callback,
+                orphan,
+            ]
+        )
         session.flush()
+        session.execute(delete(DagRun).where(DagRun.id == deleted_run.id))
+        session.expire(orphan)
+        assert orphan.dag_run_id is None
 
         scheduler_job = Job()
         scheduler_job.id = 42
@@ -1342,8 +1366,15 @@ class TestSchedulerJob:
         assert session.get(ExecutorCallback, pending_callback.id).state == CallbackState.QUEUED
         assert pending_callback.queued_at == DEFAULT_DATE
         assert pending_callback.queued_by_job_id == 42
+        assert linked_callback.state == CallbackState.QUEUED
+        # The snapshot names a run id the stored id does not belong to, e.g. after SQLite reused the id.
+        assert reused_id.state == CallbackState.FAILED
+        assert reused_id.output == f"The original Dag run could not be found (Dag {dag_run.dag_id})"
+        # The run was deleted after the callback was linked to it.
         assert orphan.state == CallbackState.FAILED
-        assert orphan.output == "The original Dag run could not be found"
+        assert orphan.output == (
+            f"The original Dag run could not be found (Dag {dag_run.dag_id}, run {deleted_run.run_id})"
+        )
 
         # Other callbacks should remain in their original states
         assert session.get(ExecutorCallback, scheduled_callback.id).state == CallbackState.SCHEDULED

@@ -79,7 +79,7 @@ def downgrade():
     # tokens can't start them then, since ``/run`` starts only queued callbacks.
     op.execute(
         callback.update()
-        .where(routed, callback.c.state.in_(["scheduled", "queued"]))
+        .where(routed, callback.c.state.in_(["pending", "scheduled", "queued"]))
         .values(type="dag_processor", state=None)
     )
     op.execute(

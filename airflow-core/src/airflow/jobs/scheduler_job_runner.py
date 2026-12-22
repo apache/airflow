@@ -80,6 +80,7 @@ from airflow.dag_processing.maintenance import cleanup_processor_metadata
 from airflow.exceptions import DagNotFound, ParamValidationError, TaskNotFound, UnknownExecutorException
 from airflow.executors import workloads
 from airflow.executors.executor_loader import ExecutorLoader
+from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.asset_partition_warnings import AssetPartitionWaitMonitor
 from airflow.jobs.base_job_runner import BaseJobRunner
@@ -2356,7 +2357,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 dag_run = callback.get_dag_run(session=session)
                 if dag_run is None:
                     callback.state = CallbackState.FAILED
-                    callback.output = "The original Dag run could not be found"
+                    run_id = (callback.data.get(DEADLINE_CONTEXT_KEY) or {}).get("run_id")
+                    callback.output = f"The original Dag run could not be found (Dag {callback.get_dag_id()}"
+                    callback.output += f", run {run_id})" if run_id else ")"
                     self.log.warning("Failing callback %s: %s", callback.id, callback.output)
                     continue
 
