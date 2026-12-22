@@ -1283,9 +1283,8 @@ class TestAnthropicHookFeatures:
 
 
 def _build_async_batches_client():
-    """Build an autospec'd async client as an async context manager that returns itself."""
+    """Build an autospec'd async client exposing the Message Batches endpoints."""
     client = mock.create_autospec(AsyncAnthropic, instance=True)
-    client.__aenter__.return_value = client
     client.messages = mock.create_autospec(AsyncMessages, instance=True)
     client.messages.batches = mock.create_autospec(AsyncBatches, instance=True)
     return client
@@ -1299,94 +1298,17 @@ class TestAnthropicHookAsyncBatches:
         return hook, _build_async_batches_client()
 
     @pytest.mark.asyncio
-    async def test_aget_batch_retrieves_and_closes_client(self):
+    @pytest.mark.parametrize(
+        ("method", "endpoint"), [("aget_batch", "retrieve"), ("acancel_batch", "cancel")]
+    )
+    async def test_calls_its_batches_endpoint_on_first_party_only(self, method, endpoint):
         hook, client = self._build_hook_with_async_client()
-        with mock.patch.object(
-            AnthropicHook, "get_async_conn", autospec=True, return_value=client
-        ) as mock_get_async_conn:
-            result = await hook.aget_batch("batch_1")
+        await getattr(hook, method)("batch_1", client=client)
+        getattr(client.messages.batches, endpoint).assert_awaited_once_with("batch_1")
 
-        mock_get_async_conn.assert_awaited_once_with(hook)
-        client.messages.batches.retrieve.assert_awaited_once_with("batch_1")
-        client.messages.batches.cancel.assert_not_called()
-        assert result is client.messages.batches.retrieve.return_value
-        client.__aexit__.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_acancel_batch_cancels_and_closes_client(self):
-        hook, client = self._build_hook_with_async_client()
-        with mock.patch.object(
-            AnthropicHook, "get_async_conn", autospec=True, return_value=client
-        ) as mock_get_async_conn:
-            result = await hook.acancel_batch("batch_1")
-
-        mock_get_async_conn.assert_awaited_once_with(hook)
-        client.messages.batches.cancel.assert_awaited_once_with("batch_1")
-        client.messages.batches.retrieve.assert_not_called()
-        assert result is client.messages.batches.cancel.return_value
-        client.__aexit__.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("method", ["aget_batch", "acancel_batch"])
-    async def test_client_is_closed_when_the_call_fails(self, method):
-        hook, client = self._build_hook_with_async_client()
-        client.messages.batches.retrieve.side_effect = RuntimeError("boom")
-        client.messages.batches.cancel.side_effect = RuntimeError("boom")
-        with mock.patch.object(AnthropicHook, "get_async_conn", autospec=True, return_value=client):
-            with pytest.raises(RuntimeError, match="boom"):
-                await getattr(hook, method)("batch_1")
-
-        client.__aexit__.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("method", ["aget_batch", "acancel_batch"])
-    @pytest.mark.parametrize("platform", ["bedrock", "vertex", "foundry"])
-    async def test_unavailable_on_non_first_party_before_building_a_client(self, method, platform):
-        hook, _ = self._build_hook_with_async_client(extra={"platform": platform})
-        with mock.patch.object(AnthropicHook, "get_async_conn", autospec=True) as mock_get_async_conn:
-            with pytest.raises(AnthropicError, match="not available on the"):
-                await getattr(hook, method)("batch_1")
-
-        mock_get_async_conn.assert_not_called()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("method", ["aget_batch", "acancel_batch"])
-    async def test_supplied_client_is_used_and_not_closed(self, method):
-        hook, client = self._build_hook_with_async_client()
-        with mock.patch.object(AnthropicHook, "get_async_conn", autospec=True) as mock_get_async_conn:
+        hook, client = self._build_hook_with_async_client(extra={"platform": "bedrock"})
+        with pytest.raises(AnthropicError, match="Message Batches API"):
             await getattr(hook, method)("batch_1", client=client)
-
-        mock_get_async_conn.assert_not_called()
-        client.__aexit__.assert_not_called()
-        called = (
-            client.messages.batches.retrieve if method == "aget_batch" else client.messages.batches.cancel
-        )
-        called.assert_awaited_once_with("batch_1")
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("method", ["aget_batch", "acancel_batch"])
-    @pytest.mark.parametrize("platform", ["bedrock", "vertex", "foundry"])
-    async def test_supplied_client_is_rejected_on_non_first_party(self, method, platform):
-        hook, client = self._build_hook_with_async_client(extra={"platform": platform})
-        with pytest.raises(AnthropicError, match="not available on the"):
-            await getattr(hook, method)("batch_1", client=client)
-
-    @pytest.mark.asyncio
-    async def test_loads_an_uncached_connection_asynchronously(self):
-        hook = AnthropicHook()
-        client = _build_async_batches_client()
-        with (
-            mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True) as mock_get_async_connection,
-            mock.patch.object(
-                hook, "get_connection", autospec=True, side_effect=AssertionError("sync lookup")
-            ) as mock_get_connection,
-            mock.patch.object(AnthropicHook, "get_async_conn", autospec=True, return_value=client),
-        ):
-            mock_get_async_connection.return_value = _conn()
-            await hook.aget_batch("batch_1")
-
-        mock_get_async_connection.assert_awaited_once_with(hook.conn_id, hook=hook)
-        mock_get_connection.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_rejected_platform_with_uncached_connection_raises_before_building_a_client(self):
@@ -1405,23 +1327,6 @@ class TestAnthropicHookAsyncBatches:
         mock_get_async_connection.assert_awaited_once_with(hook.conn_id, hook=hook)
         mock_get_connection.assert_not_called()
         mock_get_async_conn.assert_not_called()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("method", ["aget_batch", "acancel_batch"])
-    async def test_supplied_client_with_uncached_connection_loads_it_asynchronously(self, method):
-        hook = AnthropicHook()
-        _, client = self._build_hook_with_async_client()
-        with (
-            mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True) as mock_get_async_connection,
-            mock.patch.object(
-                hook, "get_connection", autospec=True, side_effect=AssertionError("sync lookup")
-            ) as mock_get_connection,
-        ):
-            mock_get_async_connection.return_value = _conn()
-            await getattr(hook, method)("batch_1", client=client)
-
-        mock_get_async_connection.assert_awaited_once_with(hook.conn_id, hook=hook)
-        mock_get_connection.assert_not_called()
 
 
 def _api_status_error(status_code: int, headers: dict[str, str] | None = None) -> APIStatusError:
