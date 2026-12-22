@@ -348,8 +348,8 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
     assert mock_run.call_count == 1
     assert (
         "The go SDK wrote the Dags ['d'], but it supports "
-        "['branch', 'derived_gate_names', 'edge_labels', 'group_options', 'literal_inputs', 'loops', 'switch', "
-        "'trigger_dag_run'] "
+        "['branch', 'derived_gate_names', 'edge_labels', 'group_options', 'literal_inputs', 'loops', "
+        "'setup_teardown', 'switch', 'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
     ) in capsys.readouterr().err
 

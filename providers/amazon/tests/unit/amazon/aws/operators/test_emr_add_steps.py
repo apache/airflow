@@ -243,6 +243,7 @@ class TestEmrAddStepsOperator:
         with patch(
             "airflow.providers.amazon.aws.hooks.emr.EmrHook.get_cluster_id_by_name",
             return_value=expected_job_flow_id,
+            autospec=True,
         ):
             operator.execute(mock_context)
 
@@ -260,7 +261,9 @@ class TestEmrAddStepsOperator:
         )
 
         with patch(
-            "airflow.providers.amazon.aws.hooks.emr.EmrHook.get_cluster_id_by_name", return_value=None
+            "airflow.providers.amazon.aws.hooks.emr.EmrHook.get_cluster_id_by_name",
+            return_value=None,
+            autospec=True,
         ):
             error_match = rf"No cluster found for name: {cluster_name}"
             with pytest.raises(AirflowException, match=error_match):
@@ -277,11 +280,12 @@ class TestEmrAddStepsOperator:
         )
 
         with patch(
-            "airflow.providers.amazon.aws.hooks.emr.EmrHook.add_job_flow_steps"
+            "airflow.providers.amazon.aws.hooks.emr.EmrHook.add_job_flow_steps", autospec=True
         ) as mock_add_job_flow_steps:
             operator.execute(_build_context())
 
         mock_add_job_flow_steps.assert_called_once_with(
+            ANY,
             job_flow_id=job_flow_id,
             steps=[],
             wait_for_completion=False,
@@ -297,9 +301,9 @@ class TestEmrAddStepsOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @patch("airflow.providers.amazon.aws.operators.emr.get_log_uri")
+    @patch("airflow.providers.amazon.aws.operators.emr.get_log_uri", autospec=True)
     @patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.wait_for_steps", autospec=True)
-    @patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.add_job_flow_steps")
+    @patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.add_job_flow_steps", autospec=True)
     def test_emr_add_steps_wait_combinations(
         self, mock_add_job_flow_steps, mock_wait_for_steps, mock_get_log_uri, wait_for_completion, deferrable
     ):

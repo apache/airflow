@@ -38,10 +38,10 @@ from tests_common.test_utils.asserts import assert_equal_ignore_multiple_spaces
 
 
 class TestS3ToRedshiftTransfer:
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection")
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run", autospec=True)
     def test_execute(self, mock_run, mock_session, mock_connection, mock_hook):
         access_key = "aws_access_key_id"
         secret_key = "aws_secret_access_key"
@@ -78,17 +78,17 @@ class TestS3ToRedshiftTransfer:
                         'aws_access_key_id=aws_access_key_id;aws_secret_access_key=aws_secret_access_key'
                         ;
                      """
-        actual_copy_query = mock_run.call_args.args[0]
+        actual_copy_query = mock_run.call_args.args[1]
 
         assert mock_run.call_count == 1
         assert access_key in actual_copy_query
         assert secret_key in actual_copy_query
         assert_equal_ignore_multiple_spaces(actual_copy_query, expected_copy_query)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection")
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run", autospec=True)
     def test_execute_with_column_list(self, mock_run, mock_session, mock_connection, mock_hook):
         access_key = "aws_access_key_id"
         secret_key = "aws_secret_access_key"
@@ -127,17 +127,17 @@ class TestS3ToRedshiftTransfer:
                         'aws_access_key_id=aws_access_key_id;aws_secret_access_key=aws_secret_access_key'
                         ;
                      """
-        actual_copy_query = mock_run.call_args.args[0]
+        actual_copy_query = mock_run.call_args.args[1]
 
         assert mock_run.call_count == 1
         assert access_key in actual_copy_query
         assert secret_key in actual_copy_query
         assert_equal_ignore_multiple_spaces(actual_copy_query, expected_copy_query)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection")
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run", autospec=True)
     def test_replace(self, mock_run, mock_session, mock_connection, mock_hook):
         access_key = "aws_access_key_id"
         secret_key = "aws_secret_access_key"
@@ -182,14 +182,14 @@ class TestS3ToRedshiftTransfer:
                     {copy_statement}
                     COMMIT
                     """
-        assert_equal_ignore_multiple_spaces("\n".join(mock_run.call_args.args[0]), transaction)
+        assert_equal_ignore_multiple_spaces("\n".join(mock_run.call_args.args[1]), transaction)
 
         assert mock_run.call_count == 1
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection")
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run", autospec=True)
     def test_upsert(self, mock_run, mock_session, mock_connection, mock_hook):
         access_key = "aws_access_key_id"
         secret_key = "aws_secret_access_key"
@@ -237,14 +237,14 @@ class TestS3ToRedshiftTransfer:
                     INSERT INTO {schema}.{table} SELECT * FROM #{table};
                     COMMIT
                     """
-        assert_equal_ignore_multiple_spaces("\n".join(mock_run.call_args.args[0]), transaction)
+        assert_equal_ignore_multiple_spaces("\n".join(mock_run.call_args.args[1]), transaction)
 
         assert mock_run.call_count == 1
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection")
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run", autospec=True)
     def test_execute_sts_token(self, mock_run, mock_session, mock_connection, mock_hook):
         access_key = "ASIA_aws_access_key_id"
         secret_key = "aws_secret_access_key"
@@ -282,7 +282,7 @@ class TestS3ToRedshiftTransfer:
                             'aws_access_key_id=ASIA_aws_access_key_id;aws_secret_access_key=aws_secret_access_key;token=aws_secret_token'
                             ;
                          """
-        actual_copy_query = mock_run.call_args.args[0]
+        actual_copy_query = mock_run.call_args.args[1]
 
         assert access_key in actual_copy_query
         assert secret_key in actual_copy_query
@@ -290,10 +290,10 @@ class TestS3ToRedshiftTransfer:
         assert mock_run.call_count == 1
         assert_equal_ignore_multiple_spaces(actual_copy_query, expected_copy_query)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection")
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run", autospec=True)
     def test_execute_role_arn(self, mock_run, mock_session, mock_connection, mock_hook):
         access_key = "ASIA_aws_access_key_id"
         secret_key = "aws_secret_access_key"
@@ -333,16 +333,16 @@ class TestS3ToRedshiftTransfer:
                             'aws_iam_role=arn:aws:iam::112233445566:role/myRole'
                             ;
                          """
-        actual_copy_query = mock_run.call_args.args[0]
+        actual_copy_query = mock_run.call_args.args[1]
 
         assert extra["role_arn"] in actual_copy_query
         assert mock_run.call_count == 1
         assert_equal_ignore_multiple_spaces(actual_copy_query, expected_copy_query)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection")
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run", autospec=True)
     def test_different_region(self, mock_run, mock_session, mock_connection, mock_hook):
         access_key = "aws_access_key_id"
         secret_key = "aws_secret_access_key"
@@ -381,7 +381,7 @@ class TestS3ToRedshiftTransfer:
                         region 'eu-central-1'
                         ;
                      """
-        actual_copy_query = mock_run.call_args.args[0]
+        actual_copy_query = mock_run.call_args.args[1]
 
         assert access_key in actual_copy_query
         assert secret_key in actual_copy_query
@@ -421,10 +421,10 @@ class TestS3ToRedshiftTransfer:
         with pytest.raises(AirflowException, match=f"Cannot include param '{param}'"):
             op.execute({})
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
-    @mock.patch("airflow.models.connection.Connection")
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection")
+    @mock.patch("airflow.models.connection.Connection", autospec=True)
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_using_redshift_data_api(self, mock_rs, mock_run, mock_session, mock_connection, mock_hook):
         """
@@ -506,9 +506,11 @@ class TestS3ToRedshiftTransfer:
         assert secret_key in actual_copy_query
         assert_equal_ignore_multiple_spaces(actual_copy_query, expected_copy_query)
 
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run")
-    @mock.patch("airflow.providers.amazon.aws.utils.openlineage.get_facets_from_redshift_table")
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.utils.openlineage.get_facets_from_redshift_table", autospec=True
+    )
     def test_get_openlineage_facets_on_complete_default(
         self, mock_get_facets, mock_run, mock_session, create_connection_without_db
     ):
@@ -577,9 +579,11 @@ class TestS3ToRedshiftTransfer:
         assert lineage.outputs[0].facets == mock_facets
         assert lineage.inputs[0].facets == {}
 
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run")
-    @mock.patch("airflow.providers.amazon.aws.utils.openlineage.get_facets_from_redshift_table")
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.utils.openlineage.get_facets_from_redshift_table", autospec=True
+    )
     def test_get_openlineage_facets_on_complete_replace(
         self, mock_get_facets, mock_run, mock_session, create_connection_without_db
     ):
@@ -650,15 +654,17 @@ class TestS3ToRedshiftTransfer:
         }
         assert lineage.inputs[0].facets == {}
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection")
     @mock.patch("airflow.models.connection.Connection.get_connection_from_secrets")
-    @mock.patch("boto3.session.Session")
+    @mock.patch("boto3.session.Session", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     @mock.patch(
         "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.region_name",
         new_callable=mock.PropertyMock,
     )
-    @mock.patch("airflow.providers.amazon.aws.utils.openlineage.get_facets_from_redshift_table")
+    @mock.patch(
+        "airflow.providers.amazon.aws.utils.openlineage.get_facets_from_redshift_table", autospec=True
+    )
     def test_get_openlineage_facets_on_complete_using_redshift_data_api(
         self, mock_get_facets, mock_rs_region, mock_rs, mock_session, mock_connection, mock_hook
     ):
@@ -733,14 +739,16 @@ class TestS3ToRedshiftTransfer:
         }
         assert lineage.inputs[0].facets == {}
 
-    @mock.patch("boto3.session.Session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run")
+    @mock.patch("boto3.session.Session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.run", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     @mock.patch(
         "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.region_name",
         new_callable=mock.PropertyMock,
     )
-    @mock.patch("airflow.providers.amazon.aws.utils.openlineage.get_facets_from_redshift_table")
+    @mock.patch(
+        "airflow.providers.amazon.aws.utils.openlineage.get_facets_from_redshift_table", autospec=True
+    )
     def test_get_openlineage_facets_on_complete_data_and_sql_hooks_aligned(
         self, mock_get_facets, mock_rs_region, mock_rs, mock_run, mock_session, create_connection_without_db
     ):

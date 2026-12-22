@@ -124,7 +124,7 @@ func (d *DagRef) addSwitch(
 		))
 	}
 	switchRef := &SwitchRef{}
-	d.addTask(method, group, fn, opts, switchRef)
+	d.addTask(method, group, fn, opts, switchRef, false, false)
 	return switchRef
 }
 

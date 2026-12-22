@@ -2429,17 +2429,8 @@ class TestDeleteDagDatasetQueuedEvents(TestQueuedEventEndpoint):
         assert response.json()["detail"] == "Queue event with dag_id: `dag` was not found"
 
 
+@pytest.mark.usefixtures("clear_asset_partition_rows")
 class TestDeletePartitionedQueuedEvents(TestQueuedEventEndpoint):
-    @pytest.fixture(autouse=True)
-    def clear_partitioned_queue(self, session):
-        session.execute(delete(PartitionedAssetKeyLog))
-        session.execute(delete(AssetPartitionDagRun))
-        session.commit()
-        yield
-        session.execute(delete(PartitionedAssetKeyLog))
-        session.execute(delete(AssetPartitionDagRun))
-        session.commit()
-
     @staticmethod
     def _queue_partition(
         session,

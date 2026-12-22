@@ -249,6 +249,54 @@ export interface TaskGroupRef extends Node {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): TaskRef<TReturn>;
+  /** Declare a setup task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. */
+  setup<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
+  setup<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    inputs: TaskArgs<NoInfer<TArgs>>[0],
+    options: TaskOptions,
+  ): TaskRef<TResult>;
+  /** Declare a setup task in this group, with the arguments of `task`; its id is prefixed the same way. */
+  setup<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
+  /** Declare a setup task whose id is the handler's function name, prefixed the same way. */
+  setup<TArgs extends object | void = void, TReturn = unknown>(
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
+  /** Declare a teardown task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. */
+  teardown<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    ...args: TeardownArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
+  teardown<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    inputs: TeardownArgs<NoInfer<TArgs>>[0],
+    options: TeardownOptions,
+  ): TaskRef<TResult>;
+  /**
+   * Declare a teardown task in this group, with the arguments of `task` and its {@link TeardownOptions};
+   * its id is prefixed the same way. A group's last tasks that are not teardowns are what an edge out
+   * of the group leaves from, so the teardown runs beside what follows the group.
+   */
+  teardown<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    ...args: TeardownArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
+  /** Declare a teardown task whose id is the handler's function name, prefixed the same way. */
+  teardown<TArgs extends object | void = void, TReturn = unknown>(
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    ...args: TeardownArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
   /** Nest a group inside this one. */
   taskGroup(groupId: string, options?: TaskGroupOptions): TaskGroupRef;
   /** Declare a condition in this group; its id is prefixed as a task's is. */
@@ -667,6 +715,17 @@ export type TaskInputs<TArgs> = {
 export type TaskOptions = TaskSpec;
 
 /**
+ * The options of a teardown: a task's, without `triggerRule`, plus `onFailureFailDagrun`.
+ *
+ * A teardown always runs with the `all_done_setup_success` rule, so it has no `triggerRule` of its own.
+ * `onFailureFailDagrun` is the teardown's alone: it is not a {@link TaskOptions} field.
+ */
+export type TeardownOptions = Omit<TaskOptions, "triggerRule"> & {
+  /** Fail the Dag run when this teardown fails. */
+  readonly onFailureFailDagrun?: boolean;
+};
+
+/**
  * A placed condition: name the task each outcome runs, in either order. `whenTrue` is required and
  * `whenFalse` is optional, as Go's `Then` and `Else` are.
  *
@@ -704,6 +763,14 @@ export type TaskArgs<TArgs extends object | void> = [TArgs] extends [void]
   : [inputs: TaskInputs<TArgs>, options?: TaskOptions];
 
 /**
+ * The arguments after a teardown's handler: its inputs, then its {@link TeardownOptions}, as
+ * {@link TaskArgs} are for a task.
+ */
+export type TeardownArgs<TArgs extends object | void> = [TArgs] extends [void]
+  ? [inputs?: undefined, options?: TeardownOptions]
+  : [inputs: TaskInputs<TArgs>, options?: TeardownOptions];
+
+/**
  * A placed multi-way branch: name each task the decider chooses between.
  *
  * ```ts
@@ -718,10 +785,19 @@ export interface Branch extends Node {
   after(...upstream: readonly Node[]): Branch;
 }
 
+/** What `setup()` or `teardown()` declares, which the task record keeps as `isSetup` or `isTeardown`. */
+type SetupOrTeardown = "setup" | "teardown";
+
 /** Per-task record a Dag retains: the reference, what runs it, and its spec. */
 export type TaskRecord = {
   readonly task: TaskRef;
   readonly spec: TaskSpec;
+  /** Set by `setup()`, as Python sets `is_setup`; absent for any other task. */
+  readonly isSetup?: boolean;
+  /** Set by `teardown()`, as Python sets `is_teardown`; absent for any other task. */
+  readonly isTeardown?: boolean;
+  /** Set on a teardown by its `onFailureFailDagrun`. */
+  readonly onFailureFailDagrun?: boolean;
   /** Whether this task decides which of its downstream tasks to skip. */
   readonly canSkipDownstream?: boolean;
 } & TaskBody;
@@ -946,6 +1022,93 @@ export class Dag {
   }
 
   /**
+   * Declare and place a setup task: a task that prepares what others use, and writes `is_setup`.
+   *
+   * It takes the arguments of {@link Dag.task}. Pair it with a teardown by drawing an edge from the
+   * setup to the teardown, by data or with `after`; the teardown's setups are the setup tasks
+   * upstream of it. As in Python, a task after a setup has to keep the `all_success` trigger rule
+   * unless it is a teardown; serializing the Dag throws otherwise.
+   *
+   * ```ts
+   * const createCluster = dag.setup("create_cluster", async (): Promise<string> => startCluster());
+   * ```
+   *
+   * An operator such as `triggerDagRun(spec)` can be a setup too, as in Python's `as_setup`.
+   */
+  setup<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
+  setup<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    inputs: TaskArgs<NoInfer<TArgs>>[0],
+    options: TaskOptions,
+  ): TaskRef<TResult>;
+  /** Declare and place a setup task that runs a handler. */
+  setup<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
+  /** Declare and place a setup task whose id is the handler's function name. */
+  setup<TArgs extends object | void = void, TReturn = unknown>(
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
+  setup(
+    taskIdOrBody: string | ((args: never) => unknown) | Operator<never, unknown>,
+    ...args: readonly unknown[]
+  ): TaskRef {
+    return this.#addTask(undefined, taskIdOrBody, args, "dag.setup", "setup");
+  }
+
+  /**
+   * Declare and place a teardown task: a task that cleans up after the tasks between it and its
+   * setups. It writes `is_teardown` and the `all_done_setup_success` trigger rule.
+   *
+   * It takes the arguments of {@link Dag.task}, with {@link TeardownOptions} for its options:
+   * `onFailureFailDagrun` fails the Dag run when the teardown fails, and `triggerRule` is not
+   * accepted.
+   *
+   * ```ts
+   * const deleteCluster = dag.teardown("delete_cluster", stopCluster, { clusterId }, {
+   *   onFailureFailDagrun: true,
+   * });
+   * deleteCluster.after(queried);
+   * ```
+   *
+   * An operator such as `triggerDagRun(spec)` can be a teardown too, as in Python's `as_teardown`.
+   */
+  teardown<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    ...args: TeardownArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
+  teardown<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    inputs: TeardownArgs<NoInfer<TArgs>>[0],
+    options: TeardownOptions,
+  ): TaskRef<TResult>;
+  /** Declare and place a teardown task that runs a handler. */
+  teardown<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    ...args: TeardownArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
+  /** Declare and place a teardown task whose id is the handler's function name. */
+  teardown<TArgs extends object | void = void, TReturn = unknown>(
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    ...args: TeardownArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
+  teardown(
+    taskIdOrBody: string | ((args: never) => unknown) | Operator<never, unknown>,
+    ...args: readonly unknown[]
+  ): TaskRef {
+    return this.#addTask(undefined, taskIdOrBody, args, "dag.teardown", "teardown");
+  }
+
+  /**
    * Declare a task whose boolean picks a branch; the side not taken is skipped.
    *
    * ```ts
@@ -1053,13 +1216,14 @@ export class Dag {
           "which needs a handler to decide the branch with",
       );
     }
-    const { task, spec, fn: inner } = record;
+    const inner = record.fn;
     const wrapped: TaskFunction = async (args) => {
       const { skip, result } = await decide(await inner(args as never));
       if (skip.length > 0) await skipTasks(getClient() as CoordinatorClient, skip);
       return result;
     };
-    this.#tasks.set(taskId, { task, spec, canSkipDownstream: true, fn: wrapped });
+    // Keeps every other field of the record, so nothing #addTask set is lost.
+    this.#tasks.set(taskId, { ...record, canSkipDownstream: true, fn: wrapped });
   }
 
   /**
@@ -1175,6 +1339,7 @@ export class Dag {
     taskIdOrBody: unknown,
     rest: readonly unknown[],
     method = "dag.task",
+    role?: SetupOrTeardown,
   ): TaskRef {
     const idGiven = typeof taskIdOrBody === "string";
     const body = idGiven ? rest[0] : taskIdOrBody;
@@ -1205,7 +1370,7 @@ export class Dag {
     if (declared === undefined && operator?.requiresTaskId) {
       throw new Error(
         `A ${operator.label ?? operator.operatorName} task of Dag "${this.dagId}" has no taskId; ` +
-          `name it with ${operator.taskIdExample ?? 'dag.task("my_task", operator)'}`,
+          `name it with ${(operator.taskIdExample ?? 'dag.task("my_task", operator)').replace(/^dag\.task\(/, `${method}(`)}`,
       );
     }
     if (declared === undefined) {
@@ -1249,11 +1414,14 @@ export class Dag {
     // packed without tsc, and its options would be taken for inputs and dropped without a word.
     if (operator === undefined && handler.length === 0 && isPlainRecord(inputs)) {
       const keys = Object.keys(inputs);
-      if (keys.length > 0 && keys.every((key) => TASK_SPEC_KEYS.has(key))) {
+      if (
+        keys.length > 0 &&
+        keys.every((key) => TASK_SPEC_KEYS.has(key) || key === "onFailureFailDagrun")
+      ) {
         throw new Error(
           `Task "${taskId}" of Dag "${this.dagId}" takes no inputs but was given its options ` +
             `(${keys.join(", ")}) in their place; a task's options follow its inputs: ` +
-            `dag.task("${declared}", handler, undefined, { ${keys[0]}: ... })`,
+            `${method}("${declared}", handler, undefined, { ${keys[0]}: ... })`,
         );
       }
     }
@@ -1279,7 +1447,8 @@ export class Dag {
           `${operator.label ?? operator.operatorName} task, which takes no inputs`,
       );
     }
-    const spec = this.#taskSpecOf(taskId, options);
+    const { rest: ownOptions, onFailureFailDagrun } = this.#splitRoleOptions(taskId, options, role);
+    const spec = this.#taskSpecOf(taskId, ownOptions);
     if (
       operator?.executionTimeoutAlternative !== undefined &&
       spec.executionTimeout !== undefined
@@ -1303,10 +1472,62 @@ export class Dag {
     this.#tasks.set(taskId, {
       task,
       ...runs,
-      spec: freezeSpec(spec, () => `The spec for Dag "${this.dagId}" task "${taskId}"`),
+      spec: freezeSpec(
+        // Python's `as_teardown` sets the rule, and nothing else may.
+        role === "teardown" ? { ...spec, triggerRule: "all_done_setup_success" } : spec,
+        () => `The spec for Dag "${this.dagId}" task "${taskId}"`,
+      ),
+      ...(role === "setup" && { isSetup: true }),
+      ...(role === "teardown" && { isTeardown: true }),
+      ...(onFailureFailDagrun !== undefined && { onFailureFailDagrun }),
     });
     this.#inputs.set(taskId, recorded);
     return task;
+  }
+
+  /**
+   * Take `onFailureFailDagrun` out of the options, and reject `true` on a task that is not a
+   * teardown, as Python's `on_failure_fail_dagrun` setter does. `false` and `undefined` are accepted
+   * and ignored there, as in Python. A teardown's `triggerRule` is rejected too, as Python's
+   * `@teardown` decorator rejects it: the rule of a teardown is not configurable.
+   *
+   * TypeScript already says so for either, but plain JavaScript and a cast reach here.
+   */
+  #splitRoleOptions(
+    taskId: string,
+    options: TaskOptions,
+    role: SetupOrTeardown | undefined,
+  ): { rest: TaskOptions; onFailureFailDagrun?: boolean } {
+    const value: unknown = options;
+    if (!isPlainRecord(value)) return { rest: options };
+    if (role === "teardown" && Object.hasOwn(value, "triggerRule")) {
+      throw new Error(
+        `Teardown "${taskId}" of Dag "${this.dagId}" sets triggerRule; the trigger rule of a ` +
+          "teardown is not configurable",
+      );
+    }
+    if (!Object.hasOwn(value, "onFailureFailDagrun")) return { rest: options };
+    if (role !== "teardown") {
+      const { onFailureFailDagrun: ignored, ...rest } = value;
+      if (ignored === true) {
+        throw new Error(
+          `Cannot set onFailureFailDagrun for task "${taskId}" of Dag "${this.dagId}" because it ` +
+            "is not a teardown task",
+        );
+      }
+      return { rest: rest as TaskOptions };
+    }
+    const { onFailureFailDagrun, ...rest } = value;
+    if (onFailureFailDagrun !== undefined && typeof onFailureFailDagrun !== "boolean") {
+      throw new Error(
+        `onFailureFailDagrun of teardown "${taskId}" of Dag "${this.dagId}" must be a boolean, ` +
+          `got ${describeValue(onFailureFailDagrun)}`,
+      );
+    }
+    return {
+      rest: rest as TaskOptions,
+      ...(onFailureFailDagrun !== undefined && { onFailureFailDagrun }),
+    };
   }
 
   // TypeScript is bypassable — from plain JavaScript, or an `as TaskSpec` cast
@@ -1446,6 +1667,10 @@ export class Dag {
       groupId,
       task: (taskIdOrBody: unknown, ...args: readonly unknown[]) =>
         this.#addTask(groupId, taskIdOrBody, args, `taskGroup("${groupId}").task`),
+      setup: (taskIdOrBody: unknown, ...args: readonly unknown[]) =>
+        this.#addTask(groupId, taskIdOrBody, args, `taskGroup("${groupId}").setup`, "setup"),
+      teardown: (taskIdOrBody: unknown, ...args: readonly unknown[]) =>
+        this.#addTask(groupId, taskIdOrBody, args, `taskGroup("${groupId}").teardown`, "teardown"),
       taskGroup: (childId: string, options?: TaskGroupOptions) =>
         this.#addGroup(groupId, childId, options),
       if: (taskIdOrHandler: unknown, ...args: readonly unknown[]) =>
@@ -1663,6 +1888,26 @@ export class Dag {
           `"${downstream}" would run "${downstream}" after one iteration rather than after the ` +
           `loop; order the loop itself through the reference loop() returned for "${loop}"`,
       );
+    }
+    // ADR-0023 rejects a setup or teardown in a loop body; Python has no rule for it. This runs
+    // first, since such a body also fails the check on how it ends, which hides the reason.
+    for (const { groupId: loopId } of this.#loops.values()) {
+      const pending = [loopId];
+      for (let groupId = pending.pop(); groupId !== undefined; groupId = pending.pop()) {
+        const group = this.#groups.get(groupId);
+        if (group === undefined) continue;
+        for (const taskId of group.taskIds) {
+          const record = this.#tasks.get(taskId);
+          const role = record?.isSetup ? "setup" : record?.isTeardown ? "teardown" : undefined;
+          if (role !== undefined) {
+            throw new Error(
+              `The body of loop "${loopId}" of Dag "${this.dagId}" holds ${role} task "${taskId}"; ` +
+                "a loop body cannot hold a setup or teardown task",
+            );
+          }
+        }
+        pending.push(...group.childGroupIds);
+      }
     }
     const { loopTerminals, downstreamTaskIds } = buildDagGraph(this);
     for (const { groupId, gateTaskId } of this.#loops.values()) {

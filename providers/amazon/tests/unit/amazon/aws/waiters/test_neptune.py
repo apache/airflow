@@ -40,7 +40,7 @@ class TestCustomNeptuneWaiters:
 
     @pytest.fixture
     def mock_describe_clusters(self):
-        with mock.patch.object(self.client, "describe_db_clusters") as m:
+        with mock.patch.object(self.client, "describe_db_clusters", autospec=True) as m:
             yield m
 
     @staticmethod
