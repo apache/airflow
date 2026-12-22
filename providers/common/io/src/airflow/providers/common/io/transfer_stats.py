@@ -67,8 +67,9 @@ class TransferStats:
     What one stream of a transfer knows about itself.
 
     A count of ``None`` means the transfer does not know it, never zero. ``rows_written``
-    is the rows sent and accepted, not the rows that changed in the destination. Credentials
-    are stripped from ``source_uri`` and ``destination_uri``.
+    is the rows sent and accepted, as the engine reports them where it does, not the rows
+    that changed in the destination: a row that replaced an existing one counts once.
+    Credentials are stripped from ``source_uri`` and ``destination_uri``.
     """
 
     stream: str | None = None

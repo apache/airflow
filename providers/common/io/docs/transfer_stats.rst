@@ -26,10 +26,26 @@ A count is ``None`` when the transfer does not know it. ``0`` means nothing was 
 are stripped from ``source_uri`` and ``destination_uri`` when the instance is created.
 
 ``rows_written`` counts the rows the transfer sent and the destination accepted, not the rows that
-changed there. A load that replaces existing rows counts each replaced row once, like a new one.
+changed there:
+
+* Where the engine reports the rows it loaded, such as the result of a ``COPY`` or of a load job,
+  ``rows_written`` is that number.
+* A load with ``replace=True`` counts a row that replaced an existing one once, like a new row, even
+  where the engine reports it as two changed rows.
 
 ``requeried_fields`` names the counts that were not taken from the transfer itself but from a
 query afterwards, such as a ``COUNT(*)`` on the destination table.
+
+Counts from a hook
+------------------
+
+A hook returns only the counts it knows, or ``None`` when it knows none, as a
+:class:`~airflow.providers.common.io.transfer_stats.TransferCounts` dict such as
+``{"rows_written": 1200}``. A count it leaves out is unknown, never ``0``. The operator adds what
+the hook does not know, the URIs, timing and status, with
+:func:`~airflow.providers.common.io.transfer_stats.build_transfer_stats`, which rejects names that
+are not counts. A failed transfer has no counts, so it is published with its status and timing
+only.
 
 Publishing
 ----------
