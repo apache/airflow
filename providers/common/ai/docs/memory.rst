@@ -239,7 +239,9 @@ Retries and durable execution:
 - When ``push_branch`` already exists, the checkout starts from it, so later runs see the
   notes that are not merged yet. Delete the branch after you merge it, for example with
   your host's option to delete the head branch; the next run then starts from ``main``
-  again and sees your edits.
+  again and sees your edits. If the branch is deleted while a task is running, the next write of
+  that task starts again from ``main`` too. That is also so when the branch was deleted without a
+  merge: the notes that were not merged do not come back.
 
 Requirements and limits:
 

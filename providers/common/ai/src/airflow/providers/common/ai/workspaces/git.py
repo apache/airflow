@@ -126,13 +126,13 @@ class GitWorkspaceBackend:
     After a push that failed, the backend looks at where the branch is on the remote. If someone else
     moved it, nothing is merged: the backend resets its checkout to the remote and raises
     ``MemoryConflictError``, which the memory tools answer by reading the file again and applying the
-    edit again. If the commit is on the remote, the write succeeded. If the branch did not move, as
-    with branch protection, or if the remote cannot be read, the checkout is rolled back to the last
-    state known to match the remote and ``WorkspaceError`` is raised. After a failed or cancelled
-    write or delete the checkout holds no commit that was not pushed and no uncommitted change to a
-    note. A read made while a write is in progress waits for it to finish or to be rolled back. A
-    write whose outcome was not confirmed, such as a push that timed out, can already be on the
-    remote.
+    edit again. If ``push_branch`` was deleted, the same happens with the state of ``branch``. If the
+    commit is on the remote, the write succeeded. If the branch did not move, as with branch
+    protection, or if the remote cannot be read, the checkout is rolled back to the last state known
+    to match the remote and ``WorkspaceError`` is raised. After a failed or cancelled write or delete
+    the checkout holds no commit that was not pushed and no uncommitted change to a note. A read made
+    while a write is in progress waits for it to finish or to be rolled back. A write whose outcome
+    was not confirmed, such as a push that timed out, can already be on the remote.
 
     ``FileMemoryStore`` also keeps a ``.memory-operations.json`` file of write receipts, wherever its
     directory is in the repository; the backend commits it together with the next change to a
@@ -156,7 +156,8 @@ class GitWorkspaceBackend:
     :param branch: Branch to read from. It must exist.
     :param push_branch: Branch to push to, or ``None`` to push to ``branch``. When it exists in the
         repository, the checkout starts from it instead of from ``branch``; otherwise the first push
-        creates it from ``branch``.
+        creates it from ``branch``. When it is deleted while the task runs, the next write starts
+        again from ``branch``, and notes that were not merged are not restored.
     :param conn_id: Airflow ``git`` connection for the credentials, or ``None`` to rely on the git
         configuration of the worker.
     :param author_name: Name of the author and committer of every commit.
@@ -942,8 +943,10 @@ class GitWorkspaceBackend:
                 if remote_tip == commit:
                     self._record_pushed_commit(commit)
                     return None
-                if remote_tip is not None and remote_tip != self._remote_tip:
-                    return self._resync_after_rejection(relative)
+                if remote_tip != self._remote_tip:
+                    # A push_branch that is gone was merged or given up, so its commits are not used again.
+                    source = self._branch if remote_tip is None else self._target_branch
+                    return self._resync_after_rejection(relative, source)
         self._rollback(relative)
         return WorkspaceError(f"Could not push {relative!r}: {failure}")
 
@@ -957,23 +960,32 @@ class GitWorkspaceBackend:
         changed = [entry[3:] for entry in listing.split("\0") if len(entry) > 3]
         return sorted(path for path in changed if path not in self._receipt_paths)
 
-    def _resync_after_rejection(self, relative: str) -> Exception:
-        """Take the remote's newer state; return the ``MemoryConflictError`` to raise, or a failure after a rollback."""
+    def _resync_after_rejection(self, relative: str, source: str) -> Exception:
+        """
+        Take the state of the branch ``source`` from the remote.
+
+        Return the ``MemoryConflictError`` to raise, or a failure after a rollback.
+        """
         time.sleep(random.uniform(0, _MAX_RESYNC_WAIT))
         try:
-            self._run_network_git(
-                "fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{self._target_branch}"
-            )
+            self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{source}")
             self._run_git("reset", "--quiet", "--hard", "FETCH_HEAD")
             # Not the commit that ls-remote showed: the branch can have moved again since.
-            self._tip = self._remote_tip = self._run_git("rev-parse", "HEAD").strip()
+            self._tip = self._run_git("rev-parse", "HEAD").strip()
+            self._remote_tip = self._tip if source == self._target_branch else None
             self._receipt_paths = set()
         except _GitFailure as exc:
             failure = exc
         else:
-            message = (
-                f"{relative!r} was pushed to by someone else first; the checkout now follows the remote."
-            )
+            if source == self._target_branch:
+                message = (
+                    f"{relative!r} was pushed to by someone else first; the checkout now follows the remote."
+                )
+            else:
+                message = (
+                    f"{relative!r} was not pushed: the branch {self._target_branch!r} is gone from the "
+                    f"remote; the checkout now starts again from {source!r}."
+                )
             try:
                 from pydantic_ai_harness.memory import MemoryConflictError
             except ImportError:

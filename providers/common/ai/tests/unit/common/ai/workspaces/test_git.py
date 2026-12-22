@@ -1774,19 +1774,58 @@ class TestAfterAPush:
         assert commands == ["push"]
         _assert_settled(backend, root, tip=tip, remote_tip=tip)
 
-    def test_a_deleted_push_branch_is_not_created_again_from_the_old_checkout(
-        self, remote, remote_url, tmp_path
+    @requires_harness
+    @pytest.mark.parametrize("squash", [True, False], ids=["squash-merge", "merge-commit"])
+    def test_a_push_branch_that_was_merged_and_deleted_starts_again_from_branch(
+        self, remote, remote_url, tmp_path, squash
     ):
-        backend, root = _start_from_merged_and_deleted_branch(remote, remote_url, tmp_path)
-        tip = backend._tip
+        backend, root = _start_from_merged_and_deleted_branch(remote, remote_url, tmp_path, squash=squash)
+        main = _get_tip(remote)
 
         with _record_network_commands(backend) as commands:
-            with pytest.raises(WorkspaceError, match="Could not push"):
+            with pytest.raises(MemoryConflictError, match="'proposals' is gone .* again from 'main'"):
+                backend._write_bytes_sync(f"{root}/MEMORY.md", b"proposed\nnew line\n")
+
+        assert commands == ["push", "ls_remote", "fetch"]
+        assert "refs/heads/proposals" not in _call_git("--git-dir", remote, "for-each-ref")
+        _assert_settled(backend, root, tip=main, remote_tip=None)
+        assert backend._read_bytes_sync(f"{root}/MEMORY.md") == b"reviewed\n"
+        with _record_network_commands(backend) as commands:
+            backend._write_bytes_sync(f"{root}/MEMORY.md", b"reviewed\nnew line\n")
+            backend._write_bytes_sync(f"{root}/other.md", b"other\n")
+        assert commands == ["push", "push"]
+        assert _get_tip(remote, "proposals~2") == main
+        assert _show(remote, "MEMORY.md", "proposals") == "reviewed\nnew line"
+        assert _get_tip(remote) == main
+
+    @requires_harness
+    def test_a_push_branch_that_this_task_created_starts_again_when_it_is_deleted(self, remote, remote_url):
+        backend = GitWorkspaceBackend(remote_url, push_branch="proposals")
+        root = backend._ensure_checkout_sync()
+        backend._write_bytes_sync(f"{root}/rejected.md", b"rejected\n")
+        _call_git("--git-dir", remote, "update-ref", "-d", "refs/heads/proposals")
+
+        with _record_network_commands(backend) as commands:
+            with pytest.raises(MemoryConflictError, match="is gone"):
                 backend._write_bytes_sync(f"{root}/a.md", b"a\n")
 
-        assert commands == ["push", "ls_remote"]
-        assert "proposals" not in _call_git("--git-dir", remote, "for-each-ref")
-        _assert_settled(backend, root, tip=tip, remote_tip=tip)
+        assert commands == ["push", "ls_remote", "fetch"]
+        _assert_settled(backend, root, tip=_get_tip(remote), remote_tip=None)
+        backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+        files = _call_git("--git-dir", remote, "ls-tree", "--name-only", "proposals").split()
+        assert files == ["MEMORY.md", "a.md"]
+
+    def test_a_deleted_branch_without_a_push_branch_is_an_error(self, backend, remote):
+        root = backend._ensure_checkout_sync()
+        _call_git("--git-dir", remote, "update-ref", "-d", "refs/heads/main")
+
+        with _record_network_commands(backend) as commands:
+            with pytest.raises(WorkspaceError, match="Could not update from the remote") as caught:
+                backend._write_bytes_sync(f"{root}/a.md", b"a\n")
+
+        assert type(caught.value) is WorkspaceError
+        assert commands == ["push", "ls_remote", "fetch"]
+        assert _call_git("--git-dir", remote, "for-each-ref") == ""
 
     @requires_harness
     def test_two_pushes_that_overlap_on_the_server_both_end_up_there(self, remote, remote_url, tmp_path):
@@ -1866,7 +1905,7 @@ class TestAfterAPush:
         first._write_bytes_sync(f"{first_root}/first.md", b"first\n")
 
         with _record_network_commands(second) as commands:
-            with pytest.raises(MemoryConflictError):
+            with pytest.raises(MemoryConflictError, match="pushed to by someone else first"):
                 second._write_bytes_sync(f"{root}/second.md", b"second\n")
 
         assert commands == ["push", "ls_remote", "fetch"]
