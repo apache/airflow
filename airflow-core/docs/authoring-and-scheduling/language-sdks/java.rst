@@ -547,8 +547,9 @@ with ``until``, from a class that implements ``UntilTask``:
 
 ``context.loop()`` gives a body task or the gate its iteration, ``getPrevious(Metrics.class)`` the previous
 iteration's result, and a gate's ``getResult(Metrics.class)`` this iteration's. A task outside the loop reads every
-iteration with ``client.getXComSequence(Metrics.class, "refine.evaluate")``. See :ref:`loops-and-mapped-tasks` for
-when to use a loop.
+iteration with ``client.getXComSequence(Metrics.class, "refine.evaluate")``. An ``XComSequence`` fetches one value
+per ``get(offset)`` call, and every value in one call with ``toList()``. See :ref:`loops-and-mapped-tasks` for when to
+use a loop.
 
 The gate is a task like any other, except that registration refuses a gate that sets ``trigger_rule``,
 ``depends_on_past``, ``start_date`` or ``end_date``: each would change when the gate runs, and it has to run after
