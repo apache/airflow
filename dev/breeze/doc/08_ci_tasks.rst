@@ -223,14 +223,15 @@ Moving a pull request between project CI and fork CI
 A maintainer moves a single pull request to project CI with the ``use project ci`` label, and back
 to fork CI with ``use fork ci`` (AIP-120). The fork CI monitor reacts to the labels only on its next
 run, so a fork ``CI passed`` success posted before ``use project ci`` was added still lets the pull
-request merge until then, and the label alone does not start project CI. ``use-project-ci`` does both
-in order, with your own ``gh`` credentials: it sets a fork ``CI passed`` success on the head commit
-to ``pending`` first, then adds ``use project ci`` (removing ``use fork ci``), and closes and reopens
-the pull request to start project CI (``--no-restart`` leaves that to the author's next push). A
-``CI passed`` failure that asks for ``use project ci`` is set to ``pending`` too, and a success that
-project CI earned is kept. If a monitor run that had not seen the label posts the fork success back,
-the command withholds it again right after adding the label; one posted later is withheld by the
-monitor's next run.
+request merge until then, and project CI starts only then, if there is a run the monitor can re-run
+or approve. ``use-project-ci`` does both at once and in order, with your own ``gh`` credentials: it
+sets a fork ``CI passed`` success on the head commit to ``pending`` first, then adds
+``use project ci`` (removing ``use fork ci``), and closes and reopens the pull request to start project CI
+(``--no-restart`` leaves that to the monitor or the author's next push). A ``CI passed`` failure
+that asks for ``use project ci`` is set to ``pending`` too, and a success that project CI earned is
+kept. If a monitor run that had not seen the label posts the fork success back, the command
+withholds it again right after adding the label; one posted later is withheld by the monitor's next
+run.
 
 .. code-block:: bash
 

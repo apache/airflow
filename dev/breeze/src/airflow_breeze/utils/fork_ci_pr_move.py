@@ -77,8 +77,8 @@ def move_to_project_ci(client: GitHubClient, pr_number: int, *, restart: bool = 
     seen the label posted it back in between. Such a run can still post it after that second check; the
     monitor's next run then withholds it. The status and its description are those the monitor writes
     when it releases the pull request. A success that project CI earned is kept. Closing and reopening
-    starts project CI, which the label does not, and the monitor deleted the gated runs there would be
-    to re-run.
+    starts project CI at once. The monitor starts it for the label only on its next run, and only when
+    there is a gated run to re-run or a held one to approve.
 
     :return: what was done, for the maintainer.
     """

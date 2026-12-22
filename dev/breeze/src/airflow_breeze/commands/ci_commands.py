@@ -1741,6 +1741,12 @@ def set_milestone(
     "this run's items. Without it every item is reported on every run.",
 )
 @click.option(
+    "--retained-runs-file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    envvar="RETAINED_RUNS_FILE",
+    help="Persistent record of retained gate-only workflow runs.",
+)
+@click.option(
     "--draft-changes-file",
     type=click.Path(dir_okay=False, path_type=Path),
     envvar="DRAFT_CHANGES_FILE",
@@ -1770,6 +1776,7 @@ def fork_ci_reconcile(
     config_path: Path | None,
     output_file: Path,
     reported_file: Path | None,
+    retained_runs_file: Path | None,
     draft_changes_file: Path | None,
     run_url: str,
     pull_requests: tuple[int, ...],
@@ -1791,6 +1798,7 @@ def fork_ci_reconcile(
         output_file=output_file,
         workflows_dir=AIRFLOW_ROOT_PATH / ".github" / "workflows",
         reported_file=reported_file,
+        retained_runs_file=retained_runs_file,
         draft_changes_file=draft_changes_file,
         pull_requests=pull_requests,
     )
@@ -1826,8 +1834,8 @@ def _move_pull_request(move, pr_number: int, github_repository: str) -> None:
     "--restart/--no-restart",
     default=True,
     show_default=True,
-    help="Close and reopen the pull request to start project CI, which the label does not. Without "
-    "it, project CI runs on the author's next push.",
+    help="Close and reopen the pull request to start project CI at once. Without it, the fork CI "
+    "monitor starts it on its next run if it can, otherwise the author's next push does.",
 )
 @option_github_repository
 @option_verbose

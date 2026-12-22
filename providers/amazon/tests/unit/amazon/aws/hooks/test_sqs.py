@@ -185,7 +185,7 @@ class TestAsyncSqsHook:
 
     @pytest.fixture
     def mock_get_async_conn(self, mock_async_client):
-        with mock.patch.object(SqsHook, "get_async_conn") as mocked_conn:
+        with mock.patch.object(SqsHook, "get_async_conn", autospec=True) as mocked_conn:
             mocked_conn.return_value = mock_async_client
             mocked_conn.return_value.__aenter__.return_value = mock_async_client
             yield mocked_conn

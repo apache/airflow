@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
@@ -86,7 +86,7 @@ class TestSageMakerNotebookSensor:
         assert result is False
         mock_hook_instance.get_execution_status.assert_called_once_with(execution_id="test_execution_id")
 
-    @patch.object(SageMakerNotebookSensor, "poke", return_value=True)
+    @patch.object(SageMakerNotebookSensor, "poke", return_value=True, autospec=True)
     def test_execute_calls_poke(self, mock_poke):
         # Create the sensor
         sensor = SageMakerNotebookSensor(
@@ -99,4 +99,4 @@ class TestSageMakerNotebookSensor:
         sensor.execute(context=context)
 
         # Assert that the poke method was called
-        mock_poke.assert_called_once_with(context)
+        mock_poke.assert_called_once_with(ANY, context)

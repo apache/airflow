@@ -47,6 +47,8 @@ import type {
   TaskInput,
   TaskInputs,
   TaskOptions,
+  TeardownArgs,
+  TeardownOptions,
   TaskRef,
   TaskSpec,
   TaskStateStore,
@@ -415,7 +417,17 @@ describe("public API", () => {
     // A group is a scope and an edge endpoint, and nests the same way at
     // every depth.
     expectTypeOf<Extract<keyof TaskGroupRef, string>>().toEqualTypeOf<
-      "dagId" | "groupId" | "task" | "taskGroup" | "if" | "switch" | "loop" | "before" | "after"
+      | "dagId"
+      | "groupId"
+      | "task"
+      | "setup"
+      | "teardown"
+      | "taskGroup"
+      | "if"
+      | "switch"
+      | "loop"
+      | "before"
+      | "after"
     >();
     expectTypeOf<TaskGroupRef["groupId"]>().toEqualTypeOf<string>();
     expectTypeOf<TaskGroupRef["taskGroup"]>().toEqualTypeOf<
@@ -459,6 +471,38 @@ describe("public API", () => {
     expectTypeOf<TaskArgs<{ rows: number }>>().toEqualTypeOf<
       [inputs: { rows: TaskRef | number }, options?: TaskOptions]
     >();
+    // A teardown takes a task's options without the trigger rule, plus onFailureFailDagrun.
+    expectTypeOf<TeardownOptions>().toEqualTypeOf<
+      Omit<TaskOptions, "triggerRule"> & { readonly onFailureFailDagrun?: boolean }
+    >();
+    expectTypeOf<TeardownArgs<void>>().toEqualTypeOf<
+      [inputs?: undefined, options?: TeardownOptions]
+    >();
+    // setup and teardown return what task does, on a Dag and on a group.
+    const declareRoleIn = (scope: Dag | TaskGroupRef) => scope.setup("s", async () => 1);
+    expectTypeOf(declareRoleIn).returns.toEqualTypeOf<TaskRef<number>>();
+    const typedRoles = new Dag("typed_roles");
+    expectTypeOf(typedRoles.teardown("t", async () => "x")).toEqualTypeOf<TaskRef<string>>();
+    // An operator can be a setup or a teardown, as Python's as_setup and as_teardown allow.
+    typedRoles.setup(sdk.triggerDagRun({ dagId: "start" }), undefined, { taskId: "start" });
+    typedRoles.taskGroup("g").teardown(sdk.triggerDagRun({ dagId: "stop" }), undefined, {
+      taskId: "stop",
+      onFailureFailDagrun: true,
+    });
+    // Never called: it only has to type-check, and each line below is rejected.
+    const rejected = () => {
+      // @ts-expect-error onFailureFailDagrun is a teardown option, not a task option
+      typedRoles.task("bad_task", async () => {}, undefined, { onFailureFailDagrun: true });
+      // @ts-expect-error onFailureFailDagrun is a teardown option, not a setup option
+      typedRoles.setup("bad_setup", async () => {}, undefined, { onFailureFailDagrun: true });
+      // @ts-expect-error the trigger rule of a teardown is not configurable
+      typedRoles.teardown("bad_teardown", async () => {}, undefined, { triggerRule: "all_done" });
+      // @ts-expect-error nor is it for an operator teardown
+      typedRoles.teardown(sdk.triggerDagRun({ dagId: "x" }), undefined, {
+        triggerRule: "all_done",
+      });
+    };
+    expect(rejected).toBeTypeOf("function");
     expectTypeOf<ConstructorParameters<typeof Dag>>().toEqualTypeOf<[string, DagSpec?]>();
     // Overloaded, so the two forms are checked by calling them rather than by
     // matching one signature.

@@ -72,7 +72,7 @@ class TestSsmHook:
         else:
             assert self.hook.get_parameter_value(param_name) == expected_result
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.ssm.mask_secret")
+    @mock.patch("airflow.providers.amazon.aws.hooks.ssm.mask_secret", autospec=True)
     def test_get_parameter_masking(self, mock_masker: mock.MagicMock):
         self.hook.get_parameter_value(EXISTING_PARAM_NAME)
         if self.param_type == "SecureString":

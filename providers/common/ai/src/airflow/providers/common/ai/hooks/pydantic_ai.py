@@ -90,6 +90,12 @@ _UNSET: Any = object()
 FALLBACK_CONN_IDS_EXTRA_KEY = "fallback_conn_ids"
 MODEL_PROVIDER_EXTRA_KEY = "model_provider"
 
+# google-genai sends a request once unless its client gets retry options, while the OpenAI and
+# Anthropic SDKs retry a failed request twice by default. Google providers get the same default.
+# ``google-interactions`` is not listed: it already retries on its own.
+_DEFAULT_REQUEST_RETRIES = 2
+_PROVIDERS_WITHOUT_DEFAULT_RETRIES = frozenset({"google", "google-cloud", "google-decisions"})
+
 # The only Extra keys sent to the provider class (``account`` is Snowflake's); any other key is ignored.
 _PROVIDER_EXTRA_KEYS = frozenset({"account"})
 
@@ -480,6 +486,12 @@ class PydanticAIHook(BaseHook):
            and wrapped in a ``provider_factory``.
         2. **Default resolution** — delegates to pydantic-ai ``infer_model``
            which reads standard env vars (``OPENAI_API_KEY``, ``AWS_PROFILE``, …).
+           A Google model still goes through a ``provider_factory``, with no
+           credentials, so that it gets its ``retry_options``.
+
+        A Google model retries a failed request twice by default, as the OpenAI and
+        Anthropic SDKs do on their own. ``max_retries`` in ``ModelSettings`` changes
+        the number for these three.
 
         A bare ``model_id`` (one with no recognized platform prefix) is qualified with
         this connection's own platform before either of the above -- see the class
@@ -492,8 +504,9 @@ class PydanticAIHook(BaseHook):
 
         Two costs of that wrapping are worth knowing before configuring a long
         chain.  A ``timeout`` in ``ModelSettings`` is applied by pydantic-ai to
-        every model in the chain rather than to the chain as a whole, so the
-        worst-case wait is the timeout multiplied by the number of connections.
+        every attempt at every model in the chain rather than to the chain as a
+        whole, so the worst-case wait is the timeout multiplied by the number of
+        connections, and by three for each one whose requests are retried twice.
         And there is no circuit breaker: every call retries the primary first,
         so during an outage each task instance pays the primary's timeout again.
         Keep the primary's timeout short to bound both.
@@ -710,16 +723,18 @@ class PydanticAIHook(BaseHook):
         base_url: str | None = conn.host or None
 
         provider_kwargs = self._get_provider_kwargs(api_key, base_url, extra)
-        if provider_kwargs:
+        # The part before ``:`` keeps a ``gateway/`` prefix, so a gateway model is not built as a direct one.
+        if provider_kwargs or model_name.partition(":")[0] in _PROVIDERS_WITHOUT_DEFAULT_RETRIES:
             _kwargs = provider_kwargs  # capture for closure
-            # Batch polling builds a model per call; the first line says it, the rest would only repeat it.
-            log_credentials = self.log.debug if self._logged_explicit_credentials else self.log.info
-            log_credentials(
-                "Using explicit credentials for provider with model '%s': %s",
-                model_name,
-                list(provider_kwargs),
-            )
-            self._logged_explicit_credentials = True
+            if provider_kwargs:
+                # Batch polling builds a model per call; the first line says it, the rest would only repeat it.
+                log_credentials = self.log.debug if self._logged_explicit_credentials else self.log.info
+                log_credentials(
+                    "Using explicit credentials for provider with model '%s': %s",
+                    model_name,
+                    list(provider_kwargs),
+                )
+                self._logged_explicit_credentials = True
 
             def _provider_factory(pname: str) -> Any:
                 if (
@@ -742,7 +757,7 @@ class PydanticAIHook(BaseHook):
                     log_adapted("Passing connection fields to provider '%s' as: %s", pname, ", ".join(kwargs))
                     self._logged_adapted_fields = True
                 try:
-                    return provider_cls(**kwargs)
+                    return provider_cls(**{**self._get_retry_kwargs(pname), **kwargs})
                 except TypeError as e:
                     raise ValueError(
                         f"Could not build provider '{pname}' from the fields on connection "
@@ -753,6 +768,20 @@ class PydanticAIHook(BaseHook):
             return infer_model(model_name, provider_factory=_provider_factory)
 
         return infer_model(model_name)
+
+    @staticmethod
+    def _get_retry_kwargs(provider_name: str) -> dict[str, Any]:
+        """
+        Return the default ``retry_options`` for a Google provider, or an empty dict for any other.
+
+        ``max_retries`` in the ``ModelSettings`` of a request replaces the number of retries, and a
+        ``retry_options`` that :meth:`_get_provider_kwargs` returns wins over these.
+        """
+        if provider_name not in _PROVIDERS_WITHOUT_DEFAULT_RETRIES:
+            return {}
+        from google.genai.types import HttpRetryOptions  # lazy: optional dep
+
+        return {"retry_options": HttpRetryOptions(attempts=_DEFAULT_REQUEST_RETRIES + 1)}
 
     def _build_missing_model_error(self) -> ValueError:
         return ValueError(

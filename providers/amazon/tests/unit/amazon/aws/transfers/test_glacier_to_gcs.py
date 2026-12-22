@@ -32,9 +32,9 @@ VAULT_NAME = "airflow"
 
 
 class TestGlacierToGCSOperator:
-    @mock.patch("airflow.providers.amazon.aws.transfers.glacier_to_gcs.GlacierHook")
-    @mock.patch("airflow.providers.amazon.aws.transfers.glacier_to_gcs.GCSHook")
-    @mock.patch("airflow.providers.amazon.aws.transfers.glacier_to_gcs.tempfile")
+    @mock.patch("airflow.providers.amazon.aws.transfers.glacier_to_gcs.GlacierHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.glacier_to_gcs.GCSHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.glacier_to_gcs.tempfile", autospec=True)
     def test_execute(self, mock_temp, hook_gcs_mock, hook_aws_mock):
         op = GlacierToGCSOperator(
             aws_conn_id=AWS_CONN_ID,

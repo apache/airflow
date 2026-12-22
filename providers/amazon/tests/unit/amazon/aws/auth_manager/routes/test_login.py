@@ -151,9 +151,12 @@ def no_plugins():
 def test_client():
     with conf_vars(BASE_CONF):
         with (
-            patch.object(OneLogin_Saml2_IdPMetadataParser, "parse_remote") as mock_parse_remote,
+            patch.object(
+                OneLogin_Saml2_IdPMetadataParser, "parse_remote", autospec=True
+            ) as mock_parse_remote,
             patch(
-                "airflow.providers.amazon.aws.auth_manager.avp.facade.AwsAuthManagerAmazonVerifiedPermissionsFacade.is_policy_store_schema_up_to_date"
+                "airflow.providers.amazon.aws.auth_manager.avp.facade.AwsAuthManagerAmazonVerifiedPermissionsFacade.is_policy_store_schema_up_to_date",
+                autospec=True,
             ) as mock_is_policy_store_schema_up_to_date,
         ):
             mock_is_policy_store_schema_up_to_date.return_value = True
@@ -185,12 +188,15 @@ def get_login_callback_response(
     """
     with conf_vars({**BASE_CONF, **(extra_conf or {})}):
         with (
-            patch.object(OneLogin_Saml2_IdPMetadataParser, "parse_remote") as mock_parse_remote,
+            patch.object(
+                OneLogin_Saml2_IdPMetadataParser, "parse_remote", autospec=True
+            ) as mock_parse_remote,
             patch(
-                "airflow.providers.amazon.aws.auth_manager.routes.login._init_saml_auth"
+                "airflow.providers.amazon.aws.auth_manager.routes.login._init_saml_auth", autospec=True
             ) as mock_init_saml_auth,
             patch(
-                "airflow.providers.amazon.aws.auth_manager.avp.facade.AwsAuthManagerAmazonVerifiedPermissionsFacade.is_policy_store_schema_up_to_date"
+                "airflow.providers.amazon.aws.auth_manager.avp.facade.AwsAuthManagerAmazonVerifiedPermissionsFacade.is_policy_store_schema_up_to_date",
+                autospec=True,
             ) as mock_is_policy_store_schema_up_to_date,
         ):
             mock_is_policy_store_schema_up_to_date.return_value = True
@@ -589,7 +595,11 @@ class TestLoginRouter:
         mock_request.base_url.scheme = req_scheme
         mock_request.query_params = {}
         with conf_vars({("api", "base_url"): base_url}):
-            with patch("airflow.providers.amazon.aws.auth_manager.routes.login._read_form", return_value={}):
+            with patch(
+                "airflow.providers.amazon.aws.auth_manager.routes.login._read_form",
+                return_value={},
+                autospec=True,
+            ):
                 data = _prepare_request(mock_request)
 
         assert data["https"] == expected_https
