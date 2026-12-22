@@ -321,10 +321,11 @@ the call. What counts differs by toolset:
 - ``AgentSkillsToolset`` counts a failed call to a skills tool, such as a resource name
   that does not exist.
 - ``SandboxToolset`` counts invalid arguments, a sandbox error such as a missing path or a
-  file over the read limit, and a ``timeout_seconds`` that is not greater than 0. A command
-  that exits non-zero or times out is returned as output and does not use the budget. An
-  error the model cannot fix, such as a sandbox that cannot be provisioned, fails the task
-  straight away.
+  file over the read limit, and a ``timeout_seconds`` that is not a positive finite number.
+  A command that exits non-zero or times out is returned as output and does not use the
+  budget. An error the model cannot fix fails the task straight away, for example a sandbox
+  that cannot be provisioned, or an attached sandbox that stops while a command runs.
+  See :ref:`sandbox-lifecycle`.
 
 Apart from ``SandboxToolset``, these toolsets allow as many corrections as the agent's tool
 retry budget, pydantic-ai's ``retries`` (one by default), the same way pydantic-ai's own
