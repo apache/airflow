@@ -396,16 +396,22 @@ class TimetableSchedule(BaseModel):
 Schedule = str | None | TimetableSchedule
 
 
+def _check_dag_doc_md(value: Any) -> Any:
+    """Reject a marker other than ``$f`` as the Dag's ``doc_md``."""
+    if (key := _get_marker_key(value)) is not None and key not in FileRef._marker_keys:
+        raise ValueError(f"the Dag's doc_md is a string or a $f, not {key}")
+    return value
+
+
 def _dag_doc_md_discriminator(v: Any) -> str:
     """Route the Dag's ``doc_md``: a ``$f`` reads it from a file, anything else must be a string."""
-    if (key := _get_marker_key(v)) is not None and key not in FileRef._marker_keys:
-        raise ValueError(f"the Dag's doc_md is a string or a $f, not {key}")
     return _get_marker_tag(v, (FileRef,)) or _LITERAL_TAG
 
 
 DagDocMd = Annotated[
-    Annotated[StrictStr, Tag(_LITERAL_TAG)] | Annotated[FileRef, Tag(FileRef._marker_keys[0])],
+    Annotated[FileRef, Tag(FileRef._marker_keys[0])] | Annotated[StrictStr, Tag(_LITERAL_TAG)],
     Discriminator(_dag_doc_md_discriminator),
+    BeforeValidator(_check_dag_doc_md),
 ]
 """The Dag's ``doc_md``: the Markdown as written, or a ``$f`` that reads it from a file."""
 
