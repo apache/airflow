@@ -18,6 +18,7 @@
 package airflow
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -169,6 +170,18 @@ func checkTaskSpec(spec TaskSpec) error {
 		return err
 	}
 	return checkTime("airflow.TaskSpec.EndDate", spec.EndDate)
+}
+
+// checkFailFastTriggerRule mirrors FailFastDagInvalidTriggerRule in Python.
+func checkFailFastTriggerRule(failFast bool, rule TriggerRule) error {
+	if !failFast {
+		return nil
+	}
+	switch rule {
+	case "", TriggerRuleAllSuccess, TriggerRuleAllDoneSetupSuccess:
+		return nil
+	}
+	return errors.New("A 'fail_fast' dag can only have TriggerRule.ALL_SUCCESS trigger rule")
 }
 
 func checkRule[T ~string](field, kind string, value T, valid []T) error {
