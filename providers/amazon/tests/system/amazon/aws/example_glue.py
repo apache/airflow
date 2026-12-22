@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from botocore.client import BaseClient
 
 from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
+from airflow.providers.amazon.aws.operators.glue_catalog import GlueCatalogCreateDatabaseOperator
 from airflow.providers.amazon.aws.operators.glue_crawler import (
     GlueCrawlerCreateOperator,
     GlueCrawlerDeleteOperator,
@@ -116,7 +117,7 @@ with DAG(
         "Description": "Glue crawler created by the Amazon provider system test",
         "Role": role_arn,
         "DatabaseName": glue_db_name,
-        "Targets": {"S3Targets": [{"Path": f"{bucket_name}/input"}]},
+        "Targets": {"S3Targets": [{"Path": f"s3://{bucket_name}/input/"}]},
     }
     updated_crawler_description = "Glue crawler updated by the Amazon provider system test"
     updated_glue_crawler_config = {
@@ -127,6 +128,11 @@ with DAG(
     create_bucket = S3CreateBucketOperator(
         task_id="create_bucket",
         bucket_name=bucket_name,
+    )
+
+    create_database = GlueCatalogCreateDatabaseOperator(
+        task_id="create_database",
+        database_name=glue_db_name,
     )
 
     upload_csv = S3CreateObjectOperator(
@@ -229,7 +235,6 @@ with DAG(
         [
             # Format: ('log group name', 'log stream prefix')
             ("/aws-glue/crawlers", glue_crawler_name),
-            ("/aws-glue/jobs/logs-v2", submit_glue_job.output),
             ("/aws-glue/jobs/error", submit_glue_job.output),
             ("/aws-glue/jobs/output", submit_glue_job.output),
         ],
@@ -240,6 +245,7 @@ with DAG(
         # TEST SETUP
         test_context,
         create_bucket,
+        create_database,
         upload_csv,
         upload_script,
         # TEST BODY

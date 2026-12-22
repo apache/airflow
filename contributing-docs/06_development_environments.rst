@@ -34,8 +34,9 @@ in `07_local_virtualenv.rst <07_local_virtualenv.rst>`__.
 Benefits:
 
 -   Packages are installed locally. No container environment is required.
--   You can benefit from local debugging within your IDE. You can follow the `Local and remote debugging in IDE <07_local_virtualenv.rst#local-and-remote-debugging-in-ide>`__
-    to set up your local virtualenv and connect your IDE with the environment.
+-   You can benefit from local debugging within your IDE. You can follow the `IDE integration guides <quick-start-ide/README.rst>`__
+    to set up your local virtualenv and connect your IDE with the environment, or
+    `Debugging Airflow Components <20_debugging_airflow_components.rst>`__ for remote debugging with Breeze.
 -   With the virtualenv in your IDE, you can benefit from auto completion and running tests directly from the IDE.
 
 Limitations:

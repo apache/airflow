@@ -19,8 +19,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import IO, TYPE_CHECKING, Any, AnyStr
 
+from azure.core.exceptions import ResourceNotFoundError
+
 from airflow.providers.common.compat.sdk import BaseOperator
-from airflow.providers.microsoft.azure.hooks.data_lake import AzureDataLakeHook, AzureDataLakeStorageV2Hook
+from airflow.providers.microsoft.azure.hooks.data_lake import AzureDataLakeStorageV2Hook
 
 if TYPE_CHECKING:
     from airflow.sdk import Context
@@ -86,13 +88,17 @@ class ADLSDeleteOperator(BaseOperator):
         For more information on how to use this operator, take a look at the guide:
         :ref:`howto/operator:ADLSDeleteOperator`
 
+    :param file_system_name: Name of the file system (container) in ADLS Gen2.
     :param path: A directory or file to remove
-    :param recursive: Whether to loop into directories in the location and remove the files
-    :param ignore_not_found: Whether to raise error if file to delete is not found
-    :param azure_data_lake_conn_id: Reference to the :ref:`Azure Data Lake connection<howto/connection:azure_data_lake>`.
+    :param recursive: Whether to remove a directory with everything in it. If False, only a file or an
+        empty directory is removed.
+    :param ignore_not_found: Whether to ignore a path that does not exist. A file system that does not
+        exist always raises.
+    :param azure_data_lake_conn_id: Reference to the :ref:`ADLS Gen2 connection <howto/connection:adls>`.
     """
 
     template_fields: Sequence[str] = (
+        "file_system_name",
         "path",
         "azure_data_lake_conn_id",
     )
@@ -101,6 +107,7 @@ class ADLSDeleteOperator(BaseOperator):
     def __init__(
         self,
         *,
+        file_system_name: str,
         path: str,
         recursive: bool = False,
         ignore_not_found: bool = True,
@@ -108,14 +115,26 @@ class ADLSDeleteOperator(BaseOperator):
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
+        self.file_system_name = file_system_name
         self.path = path
         self.recursive = recursive
         self.ignore_not_found = ignore_not_found
         self.azure_data_lake_conn_id = azure_data_lake_conn_id
 
-    def execute(self, context: Context) -> Any:
-        hook = AzureDataLakeHook(azure_data_lake_conn_id=self.azure_data_lake_conn_id)
-        return hook.remove(path=self.path, recursive=self.recursive, ignore_not_found=self.ignore_not_found)
+    def execute(self, context: Context) -> None:
+        file_system = AzureDataLakeStorageV2Hook(adls_conn_id=self.azure_data_lake_conn_id).get_file_system(
+            self.file_system_name
+        )
+        try:
+            if self.recursive:
+                file_system.get_directory_client(self.path).delete_directory()
+            else:
+                file_system.get_file_client(self.path).delete_file()
+        except ResourceNotFoundError as e:
+            # The same exception covers a missing file system, which would hide a wrong file_system_name.
+            if not self.ignore_not_found or getattr(e, "error_code", None) != "PathNotFound":
+                raise
+            self.log.info("%s not found in file system %s", self.path, self.file_system_name)
 
 
 class ADLSListOperator(BaseOperator):
