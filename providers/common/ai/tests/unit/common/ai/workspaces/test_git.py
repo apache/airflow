@@ -1027,10 +1027,15 @@ class TestConstruction:
 
     def test_survives_copy_and_pickle(self):
         backend = GitWorkspaceBackend(
-            "https://github.com/acme/memory.git", push_branch="p", conn_id="git_default"
+            "https://github.com/acme/memory.git",
+            push_branch="p",
+            conn_id="git_default",
+            author_name="Agent Memory",
+            author_email="memory@example.com",
         )
 
         for clone in (copy.deepcopy(backend), pickle.loads(pickle.dumps(backend))):
+            assert clone.__getstate__() == backend.__getstate__()
             assert repr(clone) == repr(backend)
             assert clone.ref == backend.ref
 
