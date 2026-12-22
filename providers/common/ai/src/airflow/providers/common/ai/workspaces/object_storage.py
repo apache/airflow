@@ -60,8 +60,10 @@ class ObjectStorageWorkspaceBackend:
 
     The workspace is a virtual directory, ``/workspace``, that maps to ``path``. Paths outside it
     are refused with ``ValueError``. Object stores have no empty directories, so ``make_dir`` on
-    one stores a hidden ``.airflow-workspace-dir`` file in the new directory; the backend lists it
-    in no directory and refuses any path with a part of that name. A path part containing ``*``,
+    one stores a hidden ``.airflow-workspace-dir`` file in the new directory, and ``remove`` does
+    the same in a directory it would otherwise make disappear, so that directories behave as on
+    local disk. The backend lists that file in no directory and refuses any path with a part of
+    that name. A path part containing ``*``,
     ``?`` or ``[`` is refused too. The backend does not resolve symlinks, so a symlink under a
     ``file://`` root can point outside it.
 
@@ -235,6 +237,8 @@ class ObjectStorageWorkspaceBackend:
             # Not on an object store: s3fs and gcsfs would create a missing bucket here.
             fs.makedirs(posixpath.dirname(fs_path), exist_ok=True)
         self._pipe_file(fs, fs_path, data, base, path)
+        # Everything, not one path: adlfs drops only the listing it is given, not those above it.
+        fs.invalidate_cache()
 
     def _stat_sync(self, path: str) -> FileEntry:
         fs, base = self._open()
@@ -281,6 +285,7 @@ class ObjectStorageWorkspaceBackend:
         if not fs.isdir(fs_path):
             # Object stores have no empty directories: leave a hidden object so this one exists.
             self._pipe_file(fs, f"{fs_path}/{_DIR_MARKER}", b"", base, path)
+        fs.invalidate_cache()
 
     def _remove_sync(self, path: str) -> None:
         fs, base = self._open()
@@ -290,16 +295,24 @@ class ObjectStorageWorkspaceBackend:
         kind = self._get_kind(fs, fs_path, base)
         if kind is None:
             raise FileNotFoundError(path)
-        if kind == "directory" and isinstance(fs, LocalFileSystem):
-            # LocalFileSystem.rm takes the path literally.
-            fs.rm(fs_path, recursive=True)
-        elif kind == "directory":
-            # fs.rm(recursive=True) expands wildcards in the path, which could delete keys outside
-            # the root, so list the keys under it and delete them one by one.
-            for key in fs.find(fs_path):
-                fs.rm_file(key)
-        else:
-            fs.rm_file(fs_path)
+        try:
+            if kind == "directory" and isinstance(fs, LocalFileSystem):
+                # LocalFileSystem.rm takes the path literally.
+                fs.rm(fs_path, recursive=True)
+            elif kind == "directory":
+                # fs.rm(recursive=True) expands wildcards in the path, which could delete keys
+                # outside the root, so list the keys under it and delete them one by one.
+                for key in fs.find(fs_path):
+                    fs.rm_file(key)
+            else:
+                fs.rm_file(fs_path)
+        finally:
+            fs.invalidate_cache()
+        parent = posixpath.dirname(fs_path)
+        # Only after the cache is dropped: a cached listing would still show the parent.
+        if parent != base and not isinstance(fs, LocalFileSystem) and not fs.isdir(parent):
+            self._pipe_file(fs, f"{parent}/{_DIR_MARKER}", b"", base, path)
+            fs.invalidate_cache()
 
     def _exists_sync(self, path: str) -> bool:
         fs, base = self._open()

@@ -129,10 +129,10 @@ nothing is read from storage, and no connection is looked up, until the task run
     :end-before: [END howto_agent_memory_object_storage]
 
 In storage the notebook is Markdown files under the path you gave, plus a write-receipt
-file that ``FileMemoryStore`` keeps its write records in. On object stores, a directory the
-backend had to create empty also holds a hidden ``.airflow-workspace-dir`` file, since
-object stores have no empty directories. The agent never sees it: it is not listed, and
-the backend refuses any path with a part of that name.
+file that ``FileMemoryStore`` keeps its write records in. Object stores have no empty
+directories, so a directory that was created empty, or whose last file was removed, holds a
+hidden ``.airflow-workspace-dir`` file and stays, as it would on local disk. The agent never
+sees that file: it is not listed, and the backend refuses any path with a part of that name.
 
 - ``s3://`` needs ``apache-airflow-providers-amazon[s3fs]``, and ``gs://`` needs the Google
   provider. Tested: local disk and an in-memory store with no directories of its own, which

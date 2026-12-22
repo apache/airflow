@@ -105,6 +105,53 @@ class _AdlfsPermissionDeniedStore(_FlatObjectStore):
         raise PermissionError(path)
 
 
+class _CachingListingStore(_FlatObjectStore):
+    """
+    A flat store that caches listings the way adlfs does.
+
+    ``info`` answers from the cached listing of the parent, and a change or ``invalidate_cache(path)``
+    drops the listing of one directory only, leaving those above it as they were.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.listings: dict[str, list[dict]] = {}
+        self.undeletable: set[str] = set()
+
+    def ls(self, path, detail=True, **kwargs):
+        path = self._strip_protocol(path)
+        if path not in self.listings:
+            self.listings[path] = super().ls(path, detail=True)
+        infos = self.listings[path]
+        return infos if detail else [info["name"] for info in infos]
+
+    def info(self, path, **kwargs):
+        path = self._strip_protocol(path)
+        parent = self._parent(path)
+        if parent not in self.listings:
+            return super().info(path)
+        for info in self.listings[parent]:
+            if info["name"] == path:
+                return info
+        raise FileNotFoundError(path)
+
+    def invalidate_cache(self, path=None):
+        if path is None:
+            self.listings.clear()
+        else:
+            self.listings.pop(self._strip_protocol(path), None)
+
+    def pipe_file(self, path, value, **kwargs):
+        super().pipe_file(path, value)
+        self.invalidate_cache(self._parent(self._strip_protocol(path)))
+
+    def _rm(self, path):
+        if path in self.undeletable:
+            raise PermissionError(path)
+        super()._rm(path)
+        self.invalidate_cache(self._parent(self._strip_protocol(path)))
+
+
 @pytest.fixture
 def anyio_backend():
     # Without this, older anyio versions also parametrize every test with trio, which the test env lacks.
@@ -121,6 +168,11 @@ def _register(monkeypatch, fs):
 @pytest.fixture
 def flat_fs(monkeypatch):
     return _register(monkeypatch, _FlatObjectStore(global_store=False, skip_instance_cache=True))
+
+
+@pytest.fixture
+def caching_fs(monkeypatch):
+    return _register(monkeypatch, _CachingListingStore(global_store=False, skip_instance_cache=True))
 
 
 @pytest.fixture
@@ -405,6 +457,75 @@ class TestRemoveStaysInsideTheRoot:
         await flat_backend.remove("/workspace/d")
 
         assert flat_fs.find(f"/bucket-{flat_fs.conn_id}") == []
+
+
+@pytest.mark.anyio
+class TestRemoveKeepsTheParentDirectory:
+    @pytest.mark.parametrize(
+        ("written", "removed"),
+        [
+            pytest.param("d/f", "d/f", id="its-only-file"),
+            pytest.param("d/e/f", "d/e", id="its-only-directory"),
+        ],
+    )
+    async def test_parent_stays_as_an_empty_directory(self, make_backend, written, removed):
+        backend = make_backend()
+        await backend.write_bytes(f"/workspace/{written}", b"x")
+
+        await backend.remove(f"/workspace/{removed}")
+
+        assert (await backend.stat("/workspace/d")).is_dir
+        assert await backend.list_dir("/workspace/d") == []
+
+
+@pytest.mark.anyio
+class TestCachedListings:
+    @pytest.mark.parametrize(
+        ("operation", "children"),
+        [
+            pytest.param("write_bytes", ["x.md"], id="write"),
+            pytest.param("make_dir", [], id="make-dir"),
+        ],
+    )
+    async def test_new_directory_is_seen_after_the_root_was_listed(self, caching_fs, operation, children):
+        backend = _build_flat_backend(caching_fs)
+        await backend.write_bytes("/workspace/first.md", b"x")
+        await backend.list_dir("/workspace")
+
+        await _run_operation(backend, operation, "/workspace/sub" + ("/x.md" if children else ""))
+
+        assert await backend.exists("/workspace/sub")
+        assert [entry.name for entry in await backend.list_dir("/workspace/sub")] == children
+
+    async def test_removed_directory_is_gone_after_the_root_was_listed(self, caching_fs):
+        backend = _build_flat_backend(caching_fs)
+        await backend.write_bytes("/workspace/sub/x.md", b"x")
+        await backend.list_dir("/workspace")
+
+        await backend.remove("/workspace/sub")
+
+        assert not await backend.exists("/workspace/sub")
+
+    async def test_listing_is_fresh_after_a_remove_that_failed_part_way(self, caching_fs):
+        backend = _build_flat_backend(caching_fs)
+        await backend.write_bytes("/workspace/sub/a/f", b"x")
+        await backend.write_bytes("/workspace/sub/b/f", b"x")
+        caching_fs.undeletable.add(f"/bucket-{caching_fs.conn_id}/memory/sub/b/f")
+        await backend.list_dir("/workspace/sub")
+
+        with pytest.raises(PermissionError):
+            await backend.remove("/workspace/sub")
+
+        assert [entry.name for entry in await backend.list_dir("/workspace/sub")] == ["b"]
+
+    async def test_emptied_parent_is_kept_after_the_root_was_listed(self, caching_fs):
+        backend = _build_flat_backend(caching_fs)
+        await backend.write_bytes("/workspace/d/f", b"x")
+        await backend.list_dir("/workspace")
+
+        await backend.remove("/workspace/d/f")
+
+        assert await backend.list_dir("/workspace/d") == []
 
 
 @pytest.mark.anyio
