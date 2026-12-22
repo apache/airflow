@@ -299,7 +299,7 @@ to label the branches of ``dag.if`` or ``dag.switch`` (see below):
 .. code-block:: typescript
 
     const rowCheck = dag.if("has_rows", hasRows, { total });
-    rowCheck.then(loaded).else(reportedEmpty);
+    rowCheck.whenTrue(loaded).whenFalse(reportedEmpty);
     rowCheck.before(Label.of("rows found").on(loaded), Label.of("no rows").on(reportedEmpty));
 
 Task groups
@@ -347,12 +347,13 @@ Conditional branching
       return total > 0;
     }
 
-    dag.if("has_rows", hasRows, { total }).then(loaded).else(reportedEmpty);
+    dag.if("has_rows", hasRows, { total }).whenTrue(loaded).whenFalse(reportedEmpty);
 
 As with ``dag.task``, the task id comes first, as in ``dag.if("has_rows", hasRows, { total })``, or is the
 handler's name when it is left out. The inputs follow the handler, and an optional last argument takes task
-options. The compiler checks that the handler returns a boolean. ``else`` is optional: without it, the
-``then`` task is skipped when the condition is false.
+options. The compiler checks that the handler returns a boolean. ``whenTrue`` and ``whenFalse`` can be
+called in either order. ``whenTrue`` is required, and a condition without it fails when the Dag is read;
+``whenFalse`` is optional: without it, the ``whenTrue`` task is skipped when the condition is false.
 
 The tasks a condition guards take no input from it. To use a value the condition computed, read it with
 ``getClient().getXCom``.

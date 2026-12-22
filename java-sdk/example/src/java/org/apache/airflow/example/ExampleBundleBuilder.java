@@ -40,7 +40,9 @@ public class ExampleBundleBuilder {
         .register(XComCastingExample.class)
         .register(org.apache.airflow.example.nativedag.AnnotationExample.class)
         .register(org.apache.airflow.example.nativedag.InterfaceExample.build())
-        .register(org.apache.airflow.example.nativedag.TargetExample.build());
+        .register(org.apache.airflow.example.nativedag.TargetExample.build())
+        .register(org.apache.airflow.example.nativedag.LoopExample.class)
+        .register(org.apache.airflow.example.nativedag.CappedLoopExample.class);
   }
 
   public static void main(String[] args) {
