@@ -48,6 +48,7 @@ from airflow.providers.edge3 import __version__ as edge_provider_version
 from airflow.providers.edge3.cli.api_client import (
     API_RETRY_WAIT_MAX,
     API_RETRY_WAIT_MIN,
+    get_client_timeout,
     is_recoverable_error,
     jobs_fetch,
     jobs_set_state,
@@ -204,17 +205,12 @@ class EdgeWorker:
         self.hb_interval = self.conf.getint("edge", "heartbeat_interval")
         self.drain_timeout_sec = self.conf.getint("edge", "drain_timeout_sec")
         self.drain_kill_grace_sec = self.conf.getint("edge", "drain_kill_grace_sec")
-        self.api_operation_timeout = float(
-            self.conf.get("edge", "api_operation_timeout", fallback="30.0") or ""
-        )
-        self.api_outage_timeout = float(self.conf.get("edge", "api_outage_timeout", fallback="0.0") or "")
-        if (
-            not math.isfinite(self.api_operation_timeout)
-            or self.api_operation_timeout <= 0
-            or not math.isfinite(self.api_outage_timeout)
-            or self.api_outage_timeout < 0
-        ):
-            raise ValueError("Edge API operation timeout must be positive and outage timeout nonnegative")
+        self.api_operation_timeout = self._get_timeout_option("api_operation_timeout", "30.0")
+        if self.api_operation_timeout == 0:
+            raise ValueError("[edge] api_operation_timeout must be greater than zero")
+        self.api_outage_timeout = self._get_timeout_option("api_outage_timeout", "0.0")
+        # Reports an invalid [edge] api_request_timeout here instead of at the first request.
+        get_client_timeout(limit_response_time=True)
         self.base_log_folder: str = (
             self.conf.get("logging", "base_log_folder", fallback="NOT AVAILABLE") or ""
         )
@@ -240,6 +236,16 @@ class EdgeWorker:
                     "Failed to import extended sysinfo function %s, skipping it.",
                     extended_sysinfo_func_path,
                 )
+
+    def _get_timeout_option(self, option: str, fallback: str) -> float:
+        value = self.conf.get("edge", option, fallback=fallback)
+        try:
+            seconds = float(value or "")
+        except ValueError:
+            seconds = math.nan
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError(f"[edge] {option} must be a nonnegative number of seconds, not {value!r}")
+        return seconds
 
     @cached_property
     def _execution_api_server_url(self) -> str | None:

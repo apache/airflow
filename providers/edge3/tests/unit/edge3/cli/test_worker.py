@@ -44,6 +44,7 @@ from yarl import URL
 from airflow.cli import cli_parser
 from airflow.providers.common.compat.sdk import timezone
 from airflow.providers.edge3.cli import edge_command
+from airflow.providers.edge3.cli.api_client import get_client_timeout
 from airflow.providers.edge3.cli.dataclasses import Job, JobReport, MaintenanceMarker, WorkerStatus
 from airflow.providers.edge3.cli.signalling import SIG_STATUS
 from airflow.providers.edge3.cli.worker import EdgeWorker
@@ -260,7 +261,17 @@ class TestEdgeWorker:
 
     @pytest.mark.parametrize(
         ("operation_timeout", "outage_timeout"),
-        [("0", "0"), ("-1", "0"), ("1", "-1"), ("nan", "0"), ("inf", "0"), ("1", "nan"), ("1", "inf")],
+        [
+            ("0", "0"),
+            ("-1", "0"),
+            ("1", "-1"),
+            ("nan", "0"),
+            ("inf", "0"),
+            ("1", "nan"),
+            ("1", "inf"),
+            ("", "0"),
+            ("1", "soon"),
+        ],
     )
     def test_worker_rejects_invalid_recovery_timeouts(self, tmp_path, operation_timeout, outage_timeout):
         with conf_vars(
@@ -269,7 +280,13 @@ class TestEdgeWorker:
                 ("edge", "api_outage_timeout"): outage_timeout,
             }
         ):
-            with pytest.raises(ValueError, match="timeout"):
+            with pytest.raises(ValueError, match=r"\[edge\] api_(operation|outage)_timeout must be"):
+                EdgeWorker(str(tmp_path / "worker.pid"), "worker", None, 1)
+
+    def test_worker_rejects_invalid_request_timeout_at_startup(self, tmp_path):
+        get_client_timeout.cache_clear()
+        with conf_vars({("edge", "api_request_timeout"): "0"}):
+            with pytest.raises(ValueError, match="api_request_timeout"):
                 EdgeWorker(str(tmp_path / "worker.pid"), "worker", None, 1)
 
     @pytest.mark.parametrize("failure_count", [1, 2])

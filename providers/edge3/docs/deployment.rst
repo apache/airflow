@@ -27,8 +27,12 @@ launched. Their concurrency slots remain occupied until process exit, and comple
 reports are retained in memory until the Edge API acknowledges them. Acquisition
 resumes after communication and required state reporting recover.
 
-``[edge] api_request_timeout`` limits each HTTP request, while
-``[edge] api_operation_timeout`` limits a worker operation including retry waits.
+``[edge] api_request_timeout`` limits each heartbeat and job-state request. For job
+fetches, log uploads and the worker registration it limits only the time to connect.
+``[edge] api_operation_timeout`` limits a worker operation including retry waits, except
+for the registration, which uses all its retries.
+A job fetch is retried only if the Edge API did not process it, because each processed
+fetch can claim a job.
 These settings control communication responsiveness; they do not extend a task's
 lifetime during an outage. ``[edge] api_outage_timeout`` can make an outage longer
 than the configured number of seconds trigger drain. Its default of zero disables

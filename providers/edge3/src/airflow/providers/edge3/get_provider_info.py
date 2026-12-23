@@ -110,7 +110,7 @@ def get_provider_info():
                         "default": "30",
                     },
                     "api_request_timeout": {
-                        "description": "Maximum seconds for one Edge API HTTP request, including reading the response.\nMust be greater than zero. Requests may be retried within the worker operation timeout.\n",
+                        "description": "Maximum seconds for one worker heartbeat or job state request to the Edge API, including\nreading the response. For job fetches, log uploads and the worker registration it limits\nonly the time to connect, because repeating them after a slow response has side effects.\nMust be greater than zero. Requests may be retried within the worker operation timeout.\n",
                         "version_added": "5.3.0",
                         "type": "float",
                         "example": "10.0",
