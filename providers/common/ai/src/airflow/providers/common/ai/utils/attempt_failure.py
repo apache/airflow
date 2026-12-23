@@ -30,6 +30,8 @@ from airflow.providers.common.ai.exceptions import AttemptFailingError
 from airflow.providers.common.compat.sdk import AirflowFailException
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from pydantic_ai._run_context import RunContext
     from pydantic_ai.agent import AgentRunResult
     from pydantic_ai.capabilities.abstract import ValidatedToolArgs, WrapToolExecuteHandler
@@ -96,26 +98,69 @@ def _is_nested_in_run_code(ctx: RunContext[Any], call: ToolCallPart) -> bool:
 
 
 @dataclass
+class _NestedFailures:
+    """The attempt-failing errors of one run's nested calls, by ``tool_call_id``."""
+
+    errors: dict[str, Exception] = field(default_factory=dict)
+    # Ids whose tool ran and failed. A call that was skipped has an error here too, but is not one.
+    failed: set[str] = field(default_factory=set)
+
+    def record(self, call_id: str, error: Exception) -> None:
+        self.errors[call_id] = error
+        self.failed.add(call_id)
+
+    def find_blocking(self, call_id: str) -> Exception | None:
+        """Return the error that stops ``call_id`` from running, if any. A retry of a failed call runs."""
+        if call_id in self.failed:
+            return None
+        return _pick(e for i, e in self.errors.items() if i != call_id)
+
+    def find(self) -> Exception | None:
+        return _pick(self.errors.values())
+
+    def discard(self, call_id: str) -> None:
+        self.errors.pop(call_id, None)
+        self.failed.discard(call_id)
+
+    def take(self) -> Exception | None:
+        """Return the error to raise, and forget all of them."""
+        error = self.find()
+        self.errors.clear()
+        self.failed.clear()
+        return error
+
+
+def _pick(errors: Iterable[Exception]) -> Exception | None:
+    """Return the one of ``errors`` to raise: the earliest recorded."""
+    return next(iter(errors), None)
+
+
+@dataclass
 class AttemptFailureCapability(AbstractCapability[Any]):
     """
     Fail the attempt with the error of a tool called from ``CodeMode``'s ``run_code``.
 
     ``CodeMode`` hands the model an uncaught error of a nested tool call as a ``ModelRetry``, and
     lets the snippet catch it. ``CodeMode`` runs each nested call through the capability hooks, so
-    this sees it fail; when the ``run_code`` call ends, retry or result, the first such error that
-    :func:`fails_attempt` recognizes is raised instead. ``eager`` and ``speculate`` start calls
-    before ``run_code`` does, and since the tool did run, its error counts even if the snippet does
-    not use the call or never runs: the next ``run_code`` call to end raises it, or else the end of
-    the run does. A tool a snippet calls after such an error does not run. A tool the model calls
-    directly is left alone.
+    this sees it fail; when the ``run_code`` call ends, retry or result, the earliest such error
+    that :func:`fails_attempt` recognizes is raised instead. A capability of yours recovers the
+    call by running it again from ``wrap_tool_execute``, where the last run of the tool is what
+    counts. One that answers a failed call from that hook without running the tool again, with
+    another value or a ``ModelRetry``, does not recover it, and the attempt still fails.
+    ``eager`` and ``speculate`` start calls before ``run_code`` does, and since the tool did run,
+    its error counts even if the snippet does not use the call or never runs: the next
+    ``run_code`` call to end raises it, or else the end of the run does. While such an error
+    stands, no other tool a snippet calls runs, and a call skipped for that fails the attempt too,
+    unless it is run again after the first one is recovered. A tool the model calls directly is
+    left alone.
 
     :meth:`~airflow.providers.common.ai.hooks.pydantic_ai.PydanticAIHook.create_agent` adds it to
     every agent it builds, so add it yourself only to an agent you build with ``Agent(...)``.
     """
 
-    # The run's first failure until something raises it. One is enough: CodeMode marks run_code sequential,
-    # so no two run_code calls of a run overlap.
-    _failure: Exception | None = field(default=None, init=False, repr=False)
+    # CodeMode marks run_code sequential, so no two run_code calls of a run overlap, and the one that
+    # ends can take every record.
+    _failures: _NestedFailures = field(default_factory=_NestedFailures, init=False, repr=False)
 
     @classmethod
     def get_serialization_name(cls) -> str | None:
@@ -129,21 +174,21 @@ class AttemptFailureCapability(AbstractCapability[Any]):
     async def for_run(self, ctx: RunContext[Any]) -> AbstractCapability[Any]:
         """Return a copy that holds the state of this run."""
         run_copy = copy.copy(self)
-        run_copy._failure = None
+        run_copy._failures = _NestedFailures()
         return run_copy
 
     async def after_run(self, ctx: RunContext[Any], *, result: AgentRunResult[Any]) -> AgentRunResult[Any]:
-        """Fail a run that would succeed although no ``run_code`` call raised the recorded error."""
-        if self._failure is not None:
-            raise self._failure
+        """Fail a run that would succeed although no ``run_code`` call raised a recorded error."""
+        if (failure := self._failures.find()) is not None:
+            raise failure
         return result
 
     async def on_run_error(self, ctx: RunContext[Any], *, error: BaseException) -> AgentRunResult[Any]:
-        """Raise the recorded error in place of ``error``, unless ``error`` fails the attempt itself."""
+        """Raise a recorded error in place of ``error``, unless ``error`` fails the attempt itself."""
         # Here and not in wrap_run: pydantic-ai raises the original error over one wrap_run replaces it with.
         if isinstance(error, Exception) and not fails_attempt(error):
             # Taken, so a capability that recovers the run from it does not get it again from after_run.
-            if (failure := self._take_failure()) is not None:
+            if (failure := self._failures.take()) is not None:
                 raise failure from error
         raise error
 
@@ -161,25 +206,27 @@ class AttemptFailureCapability(AbstractCapability[Any]):
             try:
                 result = await handler(args)
             except Exception:
-                if (failure := self._take_failure()) is None:
+                if (failure := self._failures.take()) is None:
                     raise
             else:
-                if (failure := self._take_failure()) is None:
+                if (failure := self._failures.take()) is None:
                     return result
             # Raised outside the except block, so the retry CodeMode made of it is not chained on.
             raise failure
         if not _is_nested_in_run_code(ctx, call):
             return await handler(args)
-        if self._failure is not None:
+        if (failure := self._failures.find_blocking(call.tool_call_id)) is not None:
             # The attempt is failing already, so a side effect of this call would only repeat on the retry.
-            raise self._failure
+            # Kept for this call too: it did not run, even if the other one is recovered later.
+            self._failures.errors[call.tool_call_id] = failure
+            raise failure
         try:
-            return await handler(args)
+            result = await handler(args)
         except Exception as e:
-            if self._failure is None and fails_attempt(e):
-                self._failure = e
+            if fails_attempt(e):
+                self._failures.record(call.tool_call_id, e)
+            else:
+                self._failures.discard(call.tool_call_id)
             raise
-
-    def _take_failure(self) -> Exception | None:
-        failure, self._failure = self._failure, None
-        return failure
+        self._failures.discard(call.tool_call_id)
+        return result
