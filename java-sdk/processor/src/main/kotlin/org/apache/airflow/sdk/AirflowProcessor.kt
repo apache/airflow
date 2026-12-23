@@ -402,9 +402,9 @@ class AirflowProcessor : AbstractProcessor() {
   }
 
   /**
-   * Rejects an [Airflow.Params] method the generated builder cannot call to get a `Map<String, Param>`, naming
-   * the method as the culprit. A return type that is assignable to it, such as `LinkedHashMap<String, Param>`,
-   * is fine.
+   * Rejects an [Airflow.Params] method the generated builder cannot call to get a `Map<String, Param>`, such as
+   * one that throws a checked exception, naming the method as the culprit. A return type that is assignable to
+   * it, such as `LinkedHashMap<String, Param>`, is fine.
    */
   private fun checkParamsMethod(method: ExecutableElement) {
     val name = method.simpleName
@@ -416,6 +416,14 @@ class AirflowProcessor : AbstractProcessor() {
     }
     if (method.parameters.isNotEmpty()) {
       throw ElementError("@Airflow.Params method '$name' must take no parameters", method)
+    }
+    val checked = method.thrownTypes.filterNot { isUnchecked(it) }
+    if (checked.isNotEmpty()) {
+      throw ElementError(
+        "@Airflow.Params method '$name' must not throw checked exceptions, because the generated builder calls it " +
+          "where they cannot be thrown: ${checked.joinToString()}",
+        method,
+      )
     }
     with(processingEnv) {
       val params = elementUtils.getTypeElement(PARAM_TYPE.canonicalName()).asType()

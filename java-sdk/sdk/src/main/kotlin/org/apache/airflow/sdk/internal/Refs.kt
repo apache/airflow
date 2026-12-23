@@ -96,7 +96,7 @@ object Refs {
   /**
    * Declares the params of [dag] that an `@Airflow.Params` method returned, in the order [declarationOrder] gives.
    *
-   * @throws IllegalArgumentException if the method returned null, a null param, or a blank name.
+   * @throws IllegalArgumentException if the method returned null, a null param, or an empty name.
    */
   @JvmStatic
   fun dagParams(
@@ -113,7 +113,7 @@ object Refs {
    * Declares the params of the task [taskId] that an `@Airflow.Params(task = ...)` method returned, in the order
    * [declarationOrder] gives.
    *
-   * @throws IllegalArgumentException if the method returned null, a null param or a blank name, or [dag] has no
+   * @throws IllegalArgumentException if the method returned null, a null param or an empty name, or [dag] has no
    *    such task.
    */
   @JvmStatic

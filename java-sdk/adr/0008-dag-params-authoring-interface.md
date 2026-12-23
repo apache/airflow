@@ -34,6 +34,7 @@ serialization writes empty params today, so a Dag definition gets no trigger for
 1. `Param` is an immutable value: `Param.of(value)` or `Param.required()`, then `.description(...)` and
    `.schema(Map<String, Object>)`. The schema is an ordinary `Map`, not a JSON string. `Param.required()` has no
    default, so a run fails validation unless its conf sets the param, as a Python `Param` with no default does.
+   Airflow checks the conf against the Dag's params only, so this holds for a param of the Dag.
 2. Interface style: `DagDef.param(name, Param)` and `TaskRef.param(name, Param)`.
 3. Annotation style: attribute values have to be compile-time constants, so a `Map` can't go in
    one. Instead, `@Airflow.Params` marks a static method that returns `Map<String, Param>`, and the

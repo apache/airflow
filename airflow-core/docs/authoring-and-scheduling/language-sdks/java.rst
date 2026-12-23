@@ -325,7 +325,8 @@ its ``conf``. ``description`` and ``schema`` return a new ``Param``, and ``schem
 
 ``DagDef.param`` declares them with the interface, and so do ``param`` on a task's handle (``TaskRef``,
 ``TaskDef``, ``ConditionRef`` and ``SwitchRef``). A param of a task overrides the Dag's param of the same name
-for that task:
+for that task. Airflow checks the ``conf`` against the Dag's params only, so a run that leaves out a required
+param of a task is still created:
 
 .. code-block:: java
 

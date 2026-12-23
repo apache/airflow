@@ -101,8 +101,9 @@ class Param private constructor(
     fun of(value: Any?): Param = Param(false, jsonValue(value, "default"), null, emptyMap())
 
     /**
-     * A param with no default, which a run has to set in its conf. A run whose conf leaves it out fails
-     * validation, as a Python `Param` with no default does.
+     * A param with no default, which a run has to set in its conf. For a param of the Dag, a run whose conf
+     * leaves it out fails validation, as a Python `Param` with no default does. Airflow checks the conf against
+     * the Dag's params only, so a run that leaves out a required param of a task is still created.
      */
     @JvmStatic
     fun required(): Param = Param(true, null, null, emptyMap())

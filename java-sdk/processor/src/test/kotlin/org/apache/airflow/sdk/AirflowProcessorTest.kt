@@ -3691,6 +3691,9 @@ class AirflowProcessorTest {
       "private static Map<String, Param> p() { return Map.of(); }" to "must be static and not private",
       "Map<String, Param> p() { return Map.of(); }" to "must be static and not private",
       "static Map<String, Param> p(int x) { return Map.of(); }" to "must take no parameters",
+      "static Map<String, Param> p() throws java.io.IOException { return Map.of(); }" to
+        "must not throw checked exceptions, because the generated builder calls it where they cannot be thrown: " +
+        "java.io.IOException",
       "static Map<String, String> p() { return Map.of(); }" to "must return Map<String, Param>",
       "static Param p() { return Param.required(); }" to "must return Map<String, Param>",
       "static Map<String, Param> p() { return Map.of(); } " +
@@ -3699,6 +3702,9 @@ class AirflowProcessorTest {
     ).forEach { (method, message) ->
       assertThat(dagWithParams("@Airflow.Params $method")).hadErrorContaining(message)
     }
+    assertThat(
+      dagWithParams("@Airflow.Params static Map<String, Param> p() throws IllegalStateException { return Map.of(); }"),
+    ).succeeded()
 
     assertThat(dagWithParams("@Airflow.Params(task = \"nope\") static Map<String, Param> p() { return Map.of(); }"))
       .hadErrorContaining("@Airflow.Params method 'p' names task 'nope', but Dag class TestExample declares no such task")
