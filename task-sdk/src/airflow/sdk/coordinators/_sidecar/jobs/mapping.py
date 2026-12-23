@@ -242,16 +242,14 @@ def bind_call_arguments(task: Any, context: Context) -> tuple[inspect.BoundArgum
     A key that is no parameter fails the bind, and a mapped task's expand input fails with the
     errors Python raises, in the order Python raises them.
 
-    The call is checked against *task*'s callable, so only a stub's own defaults count.
+    The call is checked against *task*'s callable, so only a stub's own defaults count. A mapped task is
+    unmapped first, as a Python task is, so its constructor fills parameters from ``default_args``.
     """
     if task.is_mapped:
         mapped, _ = task._expand_mapped_kwargs(context)
-        unmapped = task._get_unmap_kwargs(mapped, strict=task._disallow_kwargs_override)
-        op_args, op_kwargs = unmapped["op_args"], unmapped["op_kwargs"]
-    else:
-        op_args, op_kwargs = task.op_args, task.op_kwargs
-    args = [resolve_value(value, context) for value in op_args]
-    kwargs = {name: resolve_value(value, context) for name, value in op_kwargs.items()}
+        task = task.unmap(mapped)
+    args = [resolve_value(value, context) for value in task.op_args]
+    kwargs = {name: resolve_value(value, context) for name, value in task.op_kwargs.items()}
     bound = inspect.signature(task.python_callable).bind_partial(*args, **kwargs)
     given = set(bound.arguments)
     bound.apply_defaults()

@@ -350,8 +350,26 @@ def test_a_parameter_with_no_value_fails(mock_supervisor_comms, make_ti_context)
 
         operator = load.expand_kwargs(rows()).operator
 
-    with pytest.raises(ArgResolutionError, match="'path' has no value at this map index"):
+    with pytest.raises(TypeError, match="missing a required argument: 'path'"):
         _resolve(make_ti_context, operator, 0, [_PATH])
+
+
+def test_a_mapped_task_takes_a_parameter_from_default_args(mock_supervisor_comms, make_ti_context):
+    _responder(mock_supervisor_comms, rows=[{"path": "a.csv"}])
+    with DAG("d", default_args={"bucket": "dag_bucket"}):
+
+        @task
+        def rows():
+            return []
+
+        @task
+        def load(path, bucket="func_bucket"): ...
+
+        operator = load.expand_kwargs(rows()).operator
+
+    resolved = _resolve(make_ti_context, operator, 0, [_PATH, {**_BUCKET, "default": "func_bucket"}])
+
+    assert resolved[1] == {"name": "bucket", "kind": "literal", "value": "dag_bucket"}
 
 
 def test_a_value_that_is_not_json_fails(make_ti_context):
