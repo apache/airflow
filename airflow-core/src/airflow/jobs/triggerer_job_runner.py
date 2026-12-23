@@ -90,6 +90,7 @@ from airflow.sdk.bases.xcom import _current_trigger_ti
 from airflow.sdk.definitions.asset import Asset
 from airflow.sdk.execution_time import supervisor
 from airflow.sdk.execution_time.comms import (
+    MASKED_VALUES_KWARG,
     AssetStateStoreResult,
     ClearAssetStateStoreByName,
     ClearAssetStateStoreByUri,
@@ -166,6 +167,7 @@ from airflow.sdk.execution_time.supervisor import WatchedSubprocess, make_buffer
 
 # _serialize_rendered_fields is reused so core cannot drift from the worker's redaction.
 from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance, _serialize_rendered_fields
+from airflow.sdk.log import amask_secret  # noqa: SDK001
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.triggers.base import BaseEventTrigger, BaseTrigger, DiscrimatedTriggerEvent, TriggerEvent
 from airflow.triggers.callback import PAYLOAD_BODY_KEY, PAYLOAD_STATUS_KEY, CallbackTrigger
@@ -2409,10 +2411,14 @@ class TriggerRunner:
 
                 # Decrypt and clean trigger kwargs before for execution
                 # Note: We only clean up serialization artifacts (__var, __type keys) here,
-                # not in `_decrypt_kwargs` because it is used during hash comparison in
+                # not in `_deserialize_kwargs` because it is used during hash comparison in
                 # add_asset_trigger_references and could lead to adverse effects like hash mismatches
                 # that could cause None values in collections.
-                kw = Trigger._decrypt_kwargs(workload.encrypted_kwargs)
+                serialized_kwargs = Trigger._decrypt_serialized_kwargs(workload.encrypted_kwargs)
+                # Before any object is created from the kwargs, because that can log them.
+                if masked_values := serialized_kwargs.pop(MASKED_VALUES_KWARG, None):
+                    await amask_secret(masked_values)
+                kw = Trigger._deserialize_kwargs(serialized_kwargs)
                 deserialised_kwargs = {k: smart_decode_trigger_kwargs(v) for k, v in kw.items()}
 
                 if ti := workload.ti:

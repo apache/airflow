@@ -147,6 +147,15 @@ def redact(
     return _secrets_masker().redact(value, name, max_depth, replacement=replacement)
 
 
+def find_masked_values(value: JsonValue) -> list[str]:
+    """
+    Return the masked values that occur in the strings and numbers of ``value``, sorted.
+
+    Use it to tell another process, which has not registered them, what to mask in ``value``.
+    """
+    return sorted(_secrets_masker().find_masked_values(value))
+
+
 @overload
 def merge(new_value: str, old_value: str, name: str | None = None, max_depth: int | None = None) -> str: ...
 
@@ -628,6 +637,24 @@ class SecretsMasker(logging.Filter):
             # keep matching camelCase keys such as ``mySensitiveKey``.
             return any(s in normalized or s in split for s in self.sensitive_variables_fields)
         return False
+
+    def find_masked_values(self, value: JsonValue) -> set[str]:
+        """Return the masked values that occur in the strings and numbers of ``value``."""
+        if not self.replacer:
+            return set()
+        if isinstance(value, (str, int, float)):
+            text = str(value)
+            if not self.replacer.search(text):
+                return set()
+            # Try each pattern, because the replacer finds only the longest of the values that overlap.
+            return {match.group() for pattern in self.patterns if (match := re.search(pattern, text))}
+        if isinstance(value, dict):
+            return set[str]().union(
+                *(self.find_masked_values(item) for pair in value.items() for item in pair)
+            )
+        if isinstance(value, (list, tuple)):
+            return set[str]().union(*(self.find_masked_values(item) for item in value))
+        return set()
 
     def add_mask(self, secret: JsonValue, name: str | None = None):
         """Add a new secret to be masked to this filter instance."""

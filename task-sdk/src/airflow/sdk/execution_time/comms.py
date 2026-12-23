@@ -1066,6 +1066,15 @@ class SucceedTask(TISuccessStatePayload):
     type: Literal["SucceedTask"] = "SucceedTask"
 
 
+MASKED_VALUES_KWARG = "__masked_values__"
+"""
+Key in the ``trigger_kwargs`` of a deferral for the masked values that the other kwargs contain.
+
+It travels with the kwargs because they are stored encrypted. The triggerer registers the values, and takes
+the key out before it creates the trigger.
+"""
+
+
 class DeferTask(TIDeferredStatePayload):
     """Update a task instance state to deferred."""
 

@@ -110,6 +110,7 @@ from airflow.sdk.exceptions import (
 from airflow.sdk.execution_time.bundles import get_bundle_importer_registry, initialize_ti_bundle
 from airflow.sdk.execution_time.callback_runner import create_executable_runner
 from airflow.sdk.execution_time.comms import (
+    MASKED_VALUES_KWARG,
     AwaitInputTask,
     CommsDecoder,
     DagResult,
@@ -2441,6 +2442,7 @@ def _defer_task(
     ):
         queue = ti.queue
 
+    from airflow.sdk._shared.secrets_masker import find_masked_values
     from airflow.sdk.serde import serialize as serde_serialize
 
     trigger_kwargs = serde_serialize(trigger_kwargs)
@@ -2449,6 +2451,10 @@ def _defer_task(
     if TYPE_CHECKING:
         assert isinstance(next_kwargs, dict)
         assert isinstance(trigger_kwargs, dict)
+
+    # The triggerer has not read the connections and variables this task has, so tell it what to mask.
+    if masked_values := find_masked_values(trigger_kwargs):
+        trigger_kwargs = {**trigger_kwargs, MASKED_VALUES_KWARG: masked_values}
 
     msg = DeferTask(
         classpath=classpath,

@@ -253,22 +253,27 @@ class Trigger(Base):
     @staticmethod
     def _decrypt_kwargs(encrypted_kwargs: str) -> dict[str, Any]:
         """Decrypt the kwargs of the trigger."""
+        return Trigger._deserialize_kwargs(Trigger._decrypt_serialized_kwargs(encrypted_kwargs))
+
+    @staticmethod
+    def _decrypt_serialized_kwargs(encrypted_kwargs: str) -> dict[str, Any]:
+        """Decrypt the kwargs of the trigger without creating the objects in them."""
         import json
 
         from airflow.crypto import get_fernet
-        from airflow.sdk.serde import deserialize
 
         # Plaintext JSON comes from running without a fernet key, the offline 2.9 migration,
         # or task deferrals in older Airflow 3 releases.
         if encrypted_kwargs.startswith("{"):
-            decrypted_kwargs = json.loads(encrypted_kwargs)
-        else:
-            decrypted_kwargs = json.loads(
-                get_fernet().decrypt(encrypted_kwargs.encode("utf-8")).decode("utf-8")
-            )
+            return json.loads(encrypted_kwargs)
+        return json.loads(get_fernet().decrypt(encrypted_kwargs.encode("utf-8")).decode("utf-8"))
+
+    @staticmethod
+    def _deserialize_kwargs(serialized_kwargs: dict[str, Any]) -> dict[str, Any]:
+        from airflow.sdk.serde import deserialize
 
         try:
-            result = deserialize(decrypted_kwargs)
+            result = deserialize(serialized_kwargs)
             if TYPE_CHECKING:
                 assert isinstance(result, dict)
             return result
@@ -276,7 +281,7 @@ class Trigger(Base):
             # Backward compatibility: fall back to BaseSerialization for old format
             from airflow.serialization.serialized_objects import BaseSerialization
 
-            return BaseSerialization.deserialize(decrypted_kwargs)
+            return BaseSerialization.deserialize(serialized_kwargs)
 
     def rotate_fernet_key(self):
         """Encrypts data with a new key. See: :ref:`security/fernet`."""
