@@ -938,7 +938,7 @@ providers/google/tests/unit/google/cloud/transfers/test_s3_to_gcs.py::51
 providers/google/tests/unit/google/cloud/transfers/test_salesforce_to_gcs.py::3
 providers/google/tests/unit/google/cloud/transfers/test_sftp_to_gcs.py::28
 providers/google/tests/unit/google/cloud/transfers/test_sheets_to_gcs.py::17
-providers/google/tests/unit/google/cloud/transfers/test_sql_to_gcs.py::21
+providers/google/tests/unit/google/cloud/transfers/test_sql_to_gcs.py::20
 providers/google/tests/unit/google/cloud/transfers/test_trino_to_gcs.py::14
 providers/google/tests/unit/google/cloud/triggers/test_bigquery.py::97
 providers/google/tests/unit/google/cloud/triggers/test_bigquery_dts.py::9

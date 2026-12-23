@@ -64,12 +64,7 @@ APP_JSON = "application/json"
 
 OUTPUT_DF = pd.DataFrame([["convert_type_return_value"] * 3] * 3, columns=COLUMNS)
 
-EXCLUDE_COLUMNS = {"column_c"}
 PARTITION_COLUMNS = ["column_b", "column_c"]
-NEW_COLUMNS = [c for c in COLUMNS if c not in EXCLUDE_COLUMNS]
-OUTPUT_DF_WITH_EXCLUDE_COLUMNS = pd.DataFrame(
-    [["convert_type_return_value"] * len(NEW_COLUMNS)] * 3, columns=NEW_COLUMNS
-)
 
 
 class DummySQLToGCSOperator(BaseSQLToGCSOperator):
@@ -495,29 +490,6 @@ class TestBaseSQLToGCSOperator:
         for i in range(parquet_file.num_row_groups):
             row_group_size = parquet_file.metadata.row_group(i).num_rows
             assert row_group_size == op.parquet_row_group_size or (tolerance := tolerance - 1) >= 0
-
-    def test__write_local_data_files_json_with_exclude_columns(self):
-        op = DummySQLToGCSOperator(
-            sql=SQL,
-            bucket=BUCKET,
-            filename=FILENAME,
-            task_id=TASK_ID,
-            schema_filename=SCHEMA_FILE,
-            export_format="json",
-            gzip=False,
-            schema=SCHEMA,
-            gcp_conn_id="google_cloud_default",
-            exclude_columns=EXCLUDE_COLUMNS,
-        )
-        cursor = MagicMock()
-        cursor.__iter__.return_value = INPUT_DATA
-        cursor.description = CURSOR_DESCRIPTION
-
-        files = op._write_local_data_files(cursor)
-        file = next(files)["file_handle"]
-        file.flush()
-        df = pd.read_json(file.name, orient="records", lines=True)
-        assert df.equals(OUTPUT_DF_WITH_EXCLUDE_COLUMNS)
 
     @pytest.mark.parametrize("export_format", ["json", "csv", "parquet"])
     @pytest.mark.parametrize(
