@@ -37,7 +37,6 @@ import type {
   LoopRef,
   Node,
   Param,
-  Params,
   SetXComOpts,
   TaskClient,
   Registerable,
@@ -556,10 +555,10 @@ describe("public API", () => {
   });
 
   it("takes params as a value or required: true, and never both or neither", () => {
-    expectTypeOf<DagSpec["params"]>().toEqualTypeOf<Params | undefined>();
-    expectTypeOf<TaskSpec["params"]>().toEqualTypeOf<Params | undefined>();
+    expectTypeOf<DagSpec["params"]>().toEqualTypeOf<Readonly<Record<string, Param>> | undefined>();
+    expectTypeOf<TaskSpec["params"]>().toEqualTypeOf<Readonly<Record<string, Param>> | undefined>();
     // `null` is a default like any other.
-    const params: Params = {
+    const params: Readonly<Record<string, Param>> = {
       region: { value: "us", schema: { enum: ["us", "eu"] } },
       note: { value: null, description: "Optional note" },
       owner: { required: true, schema: { type: "string" } },

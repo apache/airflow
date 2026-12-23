@@ -29,13 +29,15 @@ import { isPlainRecord } from "./plain-record.js";
  *
  * Give it a `value`, its default, or `required: true` when the run's `conf` has to supply it. A
  * `value` of `null` is a default like any other, so a run that leaves the param out passes when the
- * `schema` allows null. Airflow checks the `conf` against the Dag's params only, so a run that leaves
- * out a `required: true` param of a task is still created.
+ * `schema` allows null. Airflow checks a run's `conf` against the Dag's params only, so a run that
+ * leaves out a `required: true` param of a task is still created, and the worker then fails that task
+ * before it starts with "Invalid params".
  *
  * The `value` is not checked against the `schema` when the Dag is defined, because the SDK has no
- * JSON Schema validator. Airflow validates the params when it creates a run, so for a default that
- * does not match its schema the scheduler logs "Failed creating DagRun" and creates no run, and a
- * manual trigger that does not give a valid value is refused with a 400. A Dag with a schedule
+ * JSON Schema validator. Airflow validates the Dag's params when it creates a run, so for a default
+ * that does not match its schema the scheduler logs "Failed creating DagRun" and creates no run, and
+ * a manual trigger that does not give a valid value is refused with a 400. For a task's param, the
+ * run is created, and the worker fails the task before it starts. A Dag with a schedule
  * cannot have a param with `required: true`; only a Dag with no schedule can.
  */
 export type Param = {
@@ -50,18 +52,16 @@ export type Param = {
 );
 
 /**
- * The params of a Dag or a task, by name. A param name cannot be empty, which Python allows. A name
- * of `__proto__` has to be a computed key, `["__proto__"]: ...`, as a literal one sets the
- * prototype. The params keep the order of the object's keys, in which JavaScript puts the names that
- * look like an array index, such as `"10"`, first.
+ * The params of a Dag or a task, by name. Not exported: the public API spells it
+ * `Readonly<Record<string, Param>>`, as HITL spells its params.
  */
 export type Params = Readonly<Record<string, Param>>;
 
 const PARAM_KEYS: ReadonlySet<string> = new Set(["value", "description", "schema", "required"]);
 
 // The server builds a param as `SerializedParam(default=..., description=..., source=..., **schema)`,
-// so a schema key with one of these names makes the Dag fail to load. `self` is the first argument
-// of that constructor, so it fails the same way.
+// so a schema key with one of these names makes the Dag fail to load. A `self` key collides with the
+// receiver of `SerializedParam.__init__` and fails with "got multiple values for argument 'self'".
 const RESERVED_SCHEMA_KEYS: ReadonlySet<string> = new Set([
   "default",
   "description",
@@ -75,8 +75,9 @@ const RESERVED_SCHEMA_KEYS: ReadonlySet<string> = new Set([
  * nor `required: true` or both, a `description` that is not a string, or a `value` or `schema`
  * that is not plain JSON.
  *
- * TypeScript already says so, but a plain-JavaScript author or an `as Params` cast lands here, and
- * the last point before the scheduler is a poor place to find out.
+ * TypeScript already says so, but a plain-JavaScript author or an
+ * `as Readonly<Record<string, Param>>` cast lands here, and the last point before the scheduler is a
+ * poor place to find out.
  */
 export function checkParams(params: unknown, owner: string): Params {
   if (params === undefined) return Object.freeze({});

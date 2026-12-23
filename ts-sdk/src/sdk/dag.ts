@@ -37,7 +37,7 @@ import { createLoopGate } from "./loop-gate.js";
 import type { XComSequence } from "./xcom-sequence.js";
 import { getCurrentModuleSource } from "./module-source.js";
 import { isOperator, isOwnOperator, type Operator } from "./operator.js";
-import { checkParams, type Params } from "./param.js";
+import { checkParams, type Param, type Params } from "./param.js";
 import { isPlainRecord } from "./plain-record.js";
 import { getClient, type TaskFunction } from "./task.js";
 
@@ -145,11 +145,16 @@ export interface DagSpec extends GeneratedDagFields {
    * A Dag with a `schedule`, `"@once"` and `"@continuous"` included, cannot have a param with no
    * default (`required: true`), as in Python: the `Dag` throws. Only a Dag with no schedule can. The
    * defaults are not checked against their schemas here, as Python does for a scheduled Dag, because
-   * the SDK has no JSON Schema validator. Airflow validates the params when it creates a run, so for
-   * a default that does not match its schema the scheduler logs "Failed creating DagRun" and creates
-   * no run, and a manual trigger that does not give a valid value is refused with a 400.
+   * the SDK has no JSON Schema validator. Airflow validates the Dag's params when it creates a run,
+   * so for a default that does not match its schema the scheduler logs "Failed creating DagRun" and
+   * creates no run, and a manual trigger that does not give a valid value is refused with a 400.
+   *
+   * A param name cannot be empty, which Python allows. A name of `__proto__` has to be a computed
+   * key, `["__proto__"]: ...`, as a literal one sets the prototype. The params keep the order of the
+   * object's keys, in which JavaScript puts the names that look like an array index, such as `"10"`,
+   * first.
    */
-  readonly params?: Params;
+  readonly params?: Readonly<Record<string, Param>>;
 }
 
 /**
@@ -174,9 +179,9 @@ export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "wei
   readonly taskId?: string;
   /**
    * The task's own params, by name, added on top of the Dag's. A task's param of the same name
-   * replaces the Dag's for that task.
+   * replaces the Dag's for that task. Names follow the same rules as in `DagSpec.params`.
    */
-  readonly params?: Params;
+  readonly params?: Readonly<Record<string, Param>>;
 }
 
 // Carries a reference's return type without carrying a value. Not exported, so
@@ -987,10 +992,14 @@ export class Dag {
   }
 
   constructor(dagId: string, spec: DagSpec = {}) {
-    validateDagSpec(dagId, spec);
+    const params = validateDagSpec(dagId, spec);
     brand(this, "Dag");
     this.dagId = dagId;
-    this.spec = freezeSpec(spec, () => `The spec for Dag "${dagId}"`);
+    // The checked copy of the params is what gets recorded, as for a task's spec.
+    this.spec = freezeSpec(
+      spec.params === undefined ? spec : { ...spec, params },
+      () => `The spec for Dag "${dagId}"`,
+    );
     // `airflow-ts-pack` tags each author-owned source file with its own path
     // right before its non-import statements run, so this is the file the
     // author wrote `new Dag(...)` in — even though esbuild has since inlined
@@ -2398,7 +2407,8 @@ function readFunctionName(handler: unknown): string | undefined {
   return typeof name === "string" && name.length > 0 ? name : undefined;
 }
 
-function validateDagSpec(dagId: string, spec: DagSpec): void {
+/** Checks a Dag's spec, and returns its checked params. */
+function validateDagSpec(dagId: string, spec: DagSpec): Params {
   const value: unknown = spec;
   if (!isPlainRecord(value)) {
     throw new Error(`spec for Dag "${dagId}" must be an object`);
@@ -2410,13 +2420,20 @@ function validateDagSpec(dagId: string, spec: DagSpec): void {
   }
   rejectBlankQueue(value["queue"], `Dag "${dagId}"`);
   const params = checkParams(value["params"], `Dag "${dagId}"`);
-  // As Python's DAG does, but only for a missing default: the defaults are not checked against
-  // their schemas here. A null schedule is the only one that never runs, so only it is exempt.
-  const scheduled = value["schedule"] !== undefined && value["schedule"] !== null;
+  rejectRequiredParamsOnSchedule(dagId, value["schedule"], params);
+  return params;
+}
+
+/**
+ * Rejects a param with no default on a scheduled Dag, as Python's DAG does. Defaults are not checked
+ * against their schemas. A null schedule never runs, so only it is exempt.
+ */
+function rejectRequiredParamsOnSchedule(dagId: string, schedule: unknown, params: Params): void {
+  if (schedule === undefined || schedule === null) return;
   const required = Object.entries(params)
     .filter(([, param]) => "required" in param)
     .map(([name]) => `"${name}"`);
-  if (scheduled && required.length > 0) {
+  if (required.length > 0) {
     throw new Error(
       `Dag "${dagId}" is not allowed to set a schedule, as ${required.join(", ")} ` +
         `${required.length === 1 ? "is a required param" : "are required params"} without a ` +

@@ -26,8 +26,9 @@ Proposed.
 ## Context
 
 Under [`airflow-core/adr/lang-sdk/0018`](../../airflow-core/adr/lang-sdk/0018-task-execution-context-across-lang-sdks.md),
-a Dag definition serializes its params, and the worker resolves them for each task. TypeScript Dag
-serialization writes `params: []` today, so a Dag definition gets no trigger form and no validation.
+a Dag definition serializes its params, and the worker resolves them for each task. Without an
+authoring interface, TypeScript Dag serialization writes `params: []`, so a Dag definition gets no
+trigger form and no validation.
 
 ## Decision
 
@@ -35,18 +36,20 @@ serialization writes `params: []` today, so a Dag definition gets no trigger for
    as `HITLParam`, and its name matches Python's `Param` class. `DagSpec.params` and
    `TaskSpec.params` take a record of them. A param has either a `value`, where `null` is a default
    like any other, or `required: true`, which means the run's conf must supply it. Airflow checks the
-   conf against the Dag's params only, so this holds for a param of the Dag. The type rejects a param
-   with neither or both.
+   conf against the Dag's params when it creates a run, and the worker fails a task before it starts
+   when the conf leaves out a required param of that task. The type rejects a param with neither or both.
 2. A task reads the resolved values from `getContext().ti.params`. `getParams<T>()` returns the same
    object typed as `T`, the way `getLoop()` returns the loop context. Both work in a stub
-   TaskHandler too. The SDK does not implement this decision: a task cannot read its params, because
-   that needs the coordinator support described in `airflow-core/adr/lang-sdk/0018`. The Signature
-   and Example below show the interface decided here, not what the SDK provides today.
+   TaskHandler too. The SDK does not implement this decision: the worker sends the resolved params to
+   the runtime in the run context, as `airflow-core/adr/lang-sdk/0018` describes, but the SDK does not
+   hand them to the task, so a task cannot read its params. The Signature and Example below show the
+   interface decided here, not what the SDK provides.
 3. A Dag with a schedule cannot have a param with no default, as in Python, so `new Dag` throws;
    only a Dag with no schedule can. The SDK does not check a default against its schema, since it
-   has no JSON Schema validator: Airflow validates the params when it creates a run, so for such a
-   default the scheduler logs "Failed creating DagRun" and creates no run, and a manual trigger
-   that does not give a valid value is refused with a 400. A param name cannot be empty, which
+   has no JSON Schema validator: Airflow validates the Dag's params when it creates a run, so for
+   such a default the scheduler logs "Failed creating DagRun" and creates no run, and a manual
+   trigger that does not give a valid value is refused with a 400. For a task's param, the run is
+   created and the worker fails the task before it starts. A param name cannot be empty, which
    Python allows.
 
 ## Signature
@@ -66,13 +69,12 @@ export type Param = {
   /** No default: the run's conf must supply it. */
   | { readonly required: true; readonly value?: never }
 );
-export type Params = Readonly<Record<string, Param>>;
 
 export interface DagSpec extends GeneratedDagFields {
-  readonly params?: Params;
+  readonly params?: Readonly<Record<string, Param>>;
 }
 export interface TaskSpec extends GeneratedTaskFields {
-  readonly params?: Params;
+  readonly params?: Readonly<Record<string, Param>>;
 }
 export interface TaskInstance {
   readonly params: Readonly<Record<string, JsonValue>>;
@@ -103,11 +105,11 @@ const dag = new Dag("report", {
 
 dag.task(
   "report",
-  async () => {
+  async ({ title }: { title: string }) => {
     const { region, days } = getParams<ReportParams>();
-    console.log(`Reporting ${days} days for ${region}`);
+    console.log(`${title}: ${days} days for ${region}`);
   },
-  undefined,
+  { title: "Weekly report" },
   { params: { dryRun: { value: false } } },
 );
 ```

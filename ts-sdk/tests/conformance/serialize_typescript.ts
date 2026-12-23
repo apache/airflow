@@ -41,7 +41,7 @@ import {
   Label,
   type DagSpec,
   type LoopRef,
-  type Params,
+  type Param,
   type TaskGroupOptions,
   type TaskGroupRef,
   type TaskRef,
@@ -120,7 +120,7 @@ const GROUP_NAMES = new Map([
  * the trigger form shows them. `required: true` leaves out the default, and a param with neither a
  * default nor `required` has a null one, as serialize_python.py builds them.
  */
-function toParams(entries: readonly Record<string, unknown>[]): Params {
+function toParams(entries: readonly Record<string, unknown>[]): Readonly<Record<string, Param>> {
   const params: Record<string, unknown> = {};
   for (const entry of entries) {
     params[entry["name"] as string] = {
@@ -129,7 +129,7 @@ function toParams(entries: readonly Record<string, unknown>[]): Params {
       ...(entry["schema"] !== undefined && { schema: entry["schema"] }),
     };
   }
-  return params as Params;
+  return params as Readonly<Record<string, Param>>;
 }
 
 function toAuthoringSpec(

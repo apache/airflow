@@ -279,7 +279,7 @@ Airflow builds the trigger form from the Dag's params and validates the ``conf``
 run with ``region: "asia"`` or without ``owner`` is refused with a ``400``. A task's own ``params`` are added
 on top of the Dag's, and a task's param replaces a Dag param of the same name for that task. Airflow checks the
 ``conf`` against the Dag's params only, so a run that leaves out a ``required: true`` param of a task is still
-created.
+created. The worker then fails that task before it starts, with ``Invalid params``.
 
 A param is a ``value`` or ``required: true``, never both and never neither, and the ``value`` and the
 ``schema`` have to be JSON. Neither can hold ``undefined``, such as an optional ``minimum`` that was not set,
@@ -296,9 +296,10 @@ A Dag with a ``schedule`` cannot have a param with no default, as in Python: ``n
 ``required: true`` param, because the scheduler creates runs without a ``conf``.
 
 The SDK does not check a default against its schema when the Dag is defined, because it has no JSON Schema
-validator. Airflow validates the params when it creates a run. For a default that does not match its schema,
-the scheduler logs "Failed creating DagRun" and creates no run, and a manual trigger that does not give a
-valid value is refused with a 400. Check the defaults against their schemas yourself.
+validator. Airflow validates the Dag's params when it creates a run. For a default that does not match its
+schema, the scheduler logs "Failed creating DagRun" and creates no run, and a manual trigger that does not give
+a valid value is refused with a 400. For a task's param, the run is created, and the worker fails the task
+before it starts, with ``Invalid params``. Check the defaults against their schemas yourself.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -1052,8 +1053,8 @@ Limitations
 * **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables and dynamic task
   mapping have no TypeScript form. Declare such a Dag in Python, and implement its tasks in TypeScript with
   :func:`@task.stub <airflow.sdk.task.stub>`.
-* **A task cannot read its params.** A Dag declared in TypeScript can declare params, but a task has no way to
-  read the resolved values. Read what the task needs from ``conf`` instead. ``conf`` holds only the values the
+* **A task cannot read its params.** The worker sends a task's resolved params to the runtime, but the SDK does
+  not pass them to the task. Read what the task needs from ``conf`` instead. ``conf`` holds only the values the
   run was triggered with, so a run created without one, such as a scheduled run, has no defaults there.
 * **Cluster policies do not apply to Dags declared in TypeScript.** ``dag_policy`` and ``task_policy`` do not
   run when the Dag processor reads them.
