@@ -54,8 +54,6 @@ ti
     logicalDate        timestamp   nullable
     dataIntervalStart  timestamp   nullable
     dataIntervalEnd    timestamp   nullable
-    partitionKey       string      nullable
-    partitionDate      timestamp   nullable
     conf               map         empty when the run has no conf
     startDate          timestamp   nullable
     clearNumber        int
@@ -108,10 +106,10 @@ TaskHandler gets its params the same way.
 | `var`, `conn` | Existing client methods for variables and connections |
 | `expanded_ti_count` | [ADR-0016](0016-mapped-tasks-across-lang-sdks.md) |
 | `loop` | [ADR-0017](0017-task-loops-across-lang-sdks.md) |
-| `inlets`, `outlets`, `inlet_events`, `outlet_events`, `triggering_asset_events` | ADR-0019 (assets) |
+| `inlets`, `outlets`, `inlet_events`, `outlet_events`, `triggering_asset_events`, `asset_state_store` | ADR-0019 (assets) |
 | `exception`, `reason`, `callback`, `deadline` | ADR-0020 (callbacks) |
 | `task_reschedule_count` | ADR-0028 (sensors) |
-| `task_state_store`, `asset_state_store` | Not supported yet, left to a later ADR |
+| `task_state_store` | Not supported yet, left to a later ADR |
 | `ds`, `ds_nodash`, `ts`, `ts_nodash`, `ts_nodash_with_tz`, `task_instance_key_str`, `macros` | Not supported. They are Jinja helpers; format `logicalDate` with the language's own tools |
 | `dag`, `task`, `templates_dict`, `map_index_template`, `test_mode` | Not supported. They are Python objects or belong to Python operators |
 
