@@ -25,11 +25,11 @@ Proposed.
 
 ## Context
 
-A Dag deployed to several environments, such as development, staging, and production, often differs between them only in a few values: a bucket name, a connection ID, a region. In a Python Dag file, top-level code reads them from `os.environ`. A YAML document cannot run code, so it needs another way to read them.
+A Dag deployed to several environments, such as development, staging, and production, often differs between them only in a few values: a bucket name, a connection id, a region. In a Python Dag file, top-level code reads them from `os.environ`. A YAML document cannot run code, so it needs another way to read them.
 
 DagFactory supports this, and its Dags rely on it widely. It runs `os.path.expandvars` over the raw file text before loading it as YAML, so:
 
-- a variable can appear anywhere, including inside a string (`s3://${BUCKET}/raw`), a key, a task ID, or the Dag ID (`etl_${ENV}`);
+- a variable can appear anywhere, including inside a string (`s3://${BUCKET}/raw`), a key, a task id, or the Dag id (`etl_${ENV}`);
 - the result is typed by YAML afterwards, so `retries: ${RETRIES}` becomes an integer and a value of `on` becomes `true` (YAML 1.1);
 - a variable that is not set is left in the text as written, without an error;
 - a variable's value is parsed as YAML text, so it can inject structure into the document.
@@ -45,7 +45,7 @@ tasks:
       region: {$envsub: "${REGION:-us-east-1}"}
 ```
 
-**The substitution happens at parse time, and its result can be stored in the serialized Dag.** This is the main difference from templating with `$t`, which renders when the task runs. It is deliberate: DagFactory substitutes when the file is parsed, and its Dags depend on that, for example to give a Dag ID per environment. It also has security implications, which Decisions 5 and 11 address.
+**The substitution happens at parse time, and its result can be stored in the serialized Dag.** This is the main difference from templating with `$t`, which renders when the task runs. It is deliberate: DagFactory substitutes when the file is parsed, and its Dags depend on that, for example to give a Dag id per environment. It also has security implications, which Decisions 5 and 11 address.
 
 ## Decision
 
@@ -72,7 +72,7 @@ tasks:
    - The serialized Dag holds the substituted value, not the reference, wherever the value reaches it: a Dag- or task-level key that serialization keeps, a field the operator templates, or a mapped task's arguments. There it is stored in the metadata database, kept in each Dag version, and sent to every component that reads the serialized Dag, including the API server, which shows it in the UI and the API to anyone who can view the Dag. An argument serialization does not keep, such as a plain `bash_command` on an unmapped `uses:` task, is not stored. Which arguments are kept is a detail of serialization that can change, so a document cannot rely on a value staying out of it.
    - The choice is deliberate to match DagFactory.
    - It is evaluated before anything that uses its value, such as merging `extends` and checking task references, so a substituted string works wherever the same string written in the document would.
-   - The environment is the one of the process that parses the file: the Dag processor, a worker that parses the file to run a task or a callback, and any other component that parses Dag files. The variables a document reads must have the same values in all of them. Otherwise, the Dag a worker builds can differ from the one the scheduler planned.
+   - The environment is the one of the process that parses the file: the Dag processor, a worker that parses the file to run a task or a callback, and any other component that parses Dag files. The variables a document reads must have the same values in all of them. Otherwise, the Dag a worker builds can differ from the one the scheduler planned. A different `dag_id` or task id means the worker cannot find the task it was sent to run, and the task fails. A different argument means the task runs with a value other than the one the serialized Dag shows.
 
 6. **The result is a literal.**
    - A variable's value is never parsed as YAML, so it cannot inject structure.
@@ -90,7 +90,7 @@ tasks:
    - Under `run:`, the string is passed as a string. A handler parameter of another type, such as an `int` in Go, fails when the task runs. The handler takes a string and converts it itself.
 
 8. **`$envsub` is recognized wherever the document's grammar reads a value, except where it cannot be.**
-   - This covers an argument under `with:` or `run:` or a value nested in one, `dag_id`, string operands and options of other markers (Decision 9), and more. For example, `dag_id: {$envsub: "etl_${ENV}"}` gives one Dag ID per environment.
+   - This covers an argument under `with:` or `run:` or a value nested in one, `dag_id`, string operands and options of other markers (Decision 9), and more. For example, `dag_id: {$envsub: "etl_${ENV}"}` gives one Dag id per environment.
    - The exceptions are where a marker cannot be read. `$schema` selects the format version before any marker is read. A mapping key, such as a template name, cannot be a marker. The operand of `$const` is literal by definition, so `{$const: {$envsub: ...}}` is a literal mapping. The operand of `$arg` names a binding in the document, so an `$envsub` in it is an error, as [ADR-0005](0005-task-groups.md) Decision 7 already says.
    - It also covers the value of any Dag- or task-level key and of a timetable's `with:`, or a value nested in one, such as `schedule`, `tags`, `owner`, or `retries`. These places otherwise take their values without markers. There, `$envsub` and `$const` are the only markers recognized. The others keep their current treatment, and recognizing `$import` there is still left to the format version change [ADR-0002](0002-python-values-and-callables.md) defers. The exceptions are the `on_*_callback` keys, which take only `$import` or a list of it (ADR-0002 Decisions 7 and 9); an `$envsub` there may appear only inside the `$import`'s `args` or `kwargs`. `inlets` and `outlets` are not supported yet, and the decision that adds them says what markers they take. This amends ADR-0002 Decision 7, which says the other Dag- and task-level keys take their values without markers.
    - It also covers a group's `group:` id and its display arguments (`tooltip`, `group_display_name`, `doc_md`, `ui_color`, `ui_fgcolor` and `prefix_group_id`), as for a task's `id` and its task-level keys: `$envsub` and `$const` are recognized there. This amends [ADR-0005](0005-task-groups.md) Decision 5, which rejects a marker in a display argument because a task's task-level arguments rejected one.
@@ -99,7 +99,7 @@ tasks:
    - In the arguments of a called `$import`, `$envsub` is allowed anywhere, as `$const` and `$f` are. This adds `$envsub` to the list in [ADR-0002](0002-python-values-and-callables.md), Decision 8.
    - `$t` over `$envsub` is a template built from the environment. The substitution happens at parse time, the serialized Dag holds the result as the template, and it renders when the task runs. It follows the rules of `$t`: it is allowed only on a templated field, and not under `run:`. A variable's value becomes part of the template, so Jinja syntax in it, such as `{{`, is rendered; a value without Jinja syntax renders to itself.
    - `$f` over `$envsub` reads a file whose path is built from the environment. Like any `$f`, the file is read when the Dag is built.
-   - Likewise, an `$envsub` can give the task ID of `$x` or the import path of `$import`.
+   - Likewise, an `$envsub` can give the task id of `$x` or the import path of `$import`.
    - `$envsub` is not a source to expand over ([ADR-0001](0001-task-mapping-authoring-interface.md), Decision 2), since its result is a string. In a literal list being expanded, or a literal row of a `$expand` key, an item may be an `$envsub`: it is resolved when the Dag is built, before the list is expanded. This amends [ADR-0001](0001-task-mapping-authoring-interface.md) Decision 2, whose list items are literal values, and Decision 5, where a marker in a row works only on a templated field, or as a top-level `$x` under `run:`.
 
 10. **The syntax is added in the first unreleased format version.**
@@ -164,7 +164,7 @@ with:
 
 ## Consequences
 
-- **DagFactory variables in strings under task arguments and in the Dag ID migrate mechanically.** `os.path.expandvars` knows only `$NAME` and `${NAME}`, with no defaults, so `${NAME}` covers every reference it substitutes. Each string that contains a variable is wrapped in `{$envsub: ...}`, and each `$NAME` in it is written `${NAME}`. Where DagFactory relied on YAML to type the value, the annotation of the argument gives the type instead, where there is one (Decision 7).
+- **DagFactory variables in strings under task arguments and in the Dag id migrate mechanically.** `os.path.expandvars` knows only `$NAME` and `${NAME}`, with no defaults, so `${NAME}` covers every reference it substitutes. Each string that contains a variable is wrapped in `{$envsub: ...}`, and each `$NAME` in it is written `${NAME}`. Where DagFactory relied on YAML to type the value, the annotation of the argument gives the type instead, where there is one (Decision 7).
 - **A value with no annotation to convert against stays a string, so a migration checks each one.** A parameter without an annotation, such as `FileSensor`'s `recursive=False`, receives `"false"` from `{$envsub: "${RECURSIVE}"}`, and Python treats that string as true. Where such a value must vary by environment, a function called with `$import` converts it, with the `$envsub` as its argument.
 - **A `$` meant for the task at run time is left unwrapped.** DagFactory expands every set variable in the file, including one in a shell command, such as `$HOME` in a `bash_command`, that was meant for the shell. A plain string in the YAML format is never expanded, so the migration wraps only the strings whose variables were meant to be read when the Dag is built.
 - **Many DagFactory variables locate files and need no `$envsub`.** DagFactory's own examples mostly use a variable for the directory of a file, such as `python_callable_file: $CONFIG_ROOT_DIR/print_hello.py`, a callback file, or an included configuration file. In the YAML format, code is referenced by import path with `uses:` or `$import`, resolved from the bundle, and `$f` reads a file relative to the document.
@@ -176,7 +176,7 @@ with:
 - **A substituted value can be stored in plain text, and is then visible to anyone who can view the Dag.** Whether it is depends on where it is used (Decision 5), so a Dag author treats every value as exposed. It can be in the serialized Dag in the metadata database, in every Dag version that holds it after the variable changes, and in the UI and API. It is not registered with the secrets masker, so it is not masked. A Dag author who names a variable therefore publishes its value to every viewer of the Dag, and Airflow does not stop it; the author decides what to expose. Secrets belong in Connections and Variables, read when the task runs, for example with `$t` and `{{ var.value.name }}`. The documentation says so prominently (Decision 11).
 - **Changing a variable's value changes the Dag.** Where the value reaches serialization, the next parse creates a new Dag version. A change to `dag_id` creates a different Dag, and the old one stops being parsed. A variable used only in an argument that is not serialized creates no new Dag version.
 - **A `run:` task cannot take a typed value from `$envsub`.** Its handler receives a string, so a parameter that needs another type is declared as a string and parsed in the handler.
-- **Environments that differ between components give inconsistent Dags.** Airflow does not check that the Dag processor and workers see the same values. A deployment sets the variables for every component that parses Dag files, including parsing that runs on workers.
+- **Environments that differ between components give inconsistent Dags.** Airflow does not check that the Dag processor and workers see the same values. A worker builds the task from the file, not from the serialized Dag, so it reads its own environment. A deployment sets the variables for every component that parses Dag files, including parsing that runs on workers.
 
 ## Rejected Alternatives
 
