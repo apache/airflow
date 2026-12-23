@@ -497,6 +497,10 @@ class DagDocument(BaseModel):
         if isinstance(data, dict):
             if "default_args" in data:
                 raise ValueError("default_args is not supported; use 'templates' with 'extends' instead")
+            if "template_searchpath" in data:
+                raise ValueError(
+                    "template_searchpath is not supported; templates are looked up next to the document"
+                )
         return data
 
     @model_validator(mode="before")

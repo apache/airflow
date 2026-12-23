@@ -399,6 +399,13 @@ def test_default_args_rejected():
         _one("default_args: {retries: 1}\ntasks: []")
 
 
+@pytest.mark.parametrize("version", ["2027-02-28", "2026-10-30"])
+def test_template_searchpath_rejected(version):
+    text = f"$schema: https://airflow.apache.org/schemas/dag/{version}.json\ndag_id: d\ntemplate_searchpath: sql\n"
+    with pytest.raises(YamlDagParseError, match="template_searchpath is not supported"):
+        next(iter(parse_documents(text)))
+
+
 @pytest.mark.parametrize(
     "value",
     [
