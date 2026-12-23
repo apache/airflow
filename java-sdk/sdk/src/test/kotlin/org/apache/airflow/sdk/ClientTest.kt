@@ -75,6 +75,7 @@ private class FakeTransport(
     taskId: String,
     runId: String,
     mapIndex: Int,
+    dagResult: Boolean,
   ) = throw NotImplementedError()
 
   override fun getTaskStateStore(

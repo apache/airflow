@@ -620,6 +620,57 @@ The gate is a task like any other, except that registration refuses a gate that 
 ``depends_on_past``, ``start_date`` or ``end_date``: each would change when the gate runs, and it has to run after
 every iteration.
 
+.. _java-sdk/dag-result:
+
+Returning a result from the Dag
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A result task's return value is the Dag run's result. The
+``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
+for a Python :ref:`Dag result <dag-result>`.
+
+With annotations, put ``@Airflow.Result`` beside the annotation that declares the task:
+
+.. code-block:: java
+
+    @Airflow.Task(id = "extract")
+    public long extract() { return 8L; }
+
+    @Airflow.Result
+    @Airflow.Task(id = "total")
+    public long total(long rows) { return rows * 2; }
+
+With the interface, call ``result()`` on the task's handle:
+
+.. code-block:: java
+
+    var extract = dag.task("extract", Extract.class);
+    dag.task("total", Total.class).result().after(extract);
+
+.. code-block:: json
+
+    {"state": "success", "results": {"total": 16}}
+
+Each style has one spelling: ``result()`` throws ``IllegalStateException`` when an ``@Airflow.Deps`` wiring class
+calls it, and ``returns_dag_result`` is not a ``config`` key. Any number of tasks can be a result. Only the return
+value is part of the result, so a value a task writes with ``client.setXCom`` under a key other than
+``return_value`` is not returned, and a ``void`` task adds nothing to it.
+
+A result task cannot sit inside a task loop, and it cannot set ``do_xcom_push`` to ``false``, because it would
+have nothing to return. The Dag fails to load in both cases.
+
+For a Python Dag, put ``@result`` above ``@task.stub``. The Java task handler does not change; it returns the value
+as any task does, and ``@Airflow.Result`` on it does not compile.
+
+.. code-block:: python
+
+    from airflow.sdk import result, task
+
+
+    @result
+    @task.stub(queue="java")
+    def summarize(): ...
+
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~

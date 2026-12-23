@@ -114,6 +114,7 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
   "org.apache.airflow.sdk.Airflow.TaskHandler",
   "org.apache.airflow.sdk.Airflow.Deps",
   "org.apache.airflow.sdk.Airflow.OnKill",
+  "org.apache.airflow.sdk.Airflow.Result",
 )
 @SupportedSourceVersion(SourceVersion.RELEASE_11)
 class AirflowProcessor : AbstractProcessor() {
@@ -164,6 +165,9 @@ class AirflowProcessor : AbstractProcessor() {
         )
       }
     }
+    roundEnv.getElementsAnnotatedWith(Airflow.Result::class.java).forEach { el ->
+      checkResult(el)?.let { processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, it, el) }
+    }
     roundEnv.getElementsAnnotatedWith(Airflow.OnKill::class.java).filterIsInstance<ExecutableElement>().forEach { el ->
       runCatching { checkKillHook(el) }.onFailure { e ->
         processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el)
@@ -212,6 +216,24 @@ class AirflowProcessor : AbstractProcessor() {
       }
     }
     return true
+  }
+
+  /**
+   * Why [el] cannot carry [Airflow.Result], or null when it can. The annotation marks a task that a
+   * Java Dag declares, so it needs one of the annotations that declare a task. A task handler's task
+   * belongs to a Python Dag, which marks it with `@result` itself.
+   */
+  private fun checkResult(el: Element): String? {
+    val declares = el.annotationMirrors.any { mirror -> TaskKind.declaring.any { mirror.names(it.annotation) } }
+    return when {
+      el.getAnnotation(Airflow.TaskHandler::class.java) != null ->
+        "@Airflow.Result cannot go on task handler '${el.simpleName}'; its task belongs to the Python Dag, " +
+          "so put @result on the @task.stub there"
+      !declares ->
+        "@Airflow.Result on '${el.simpleName}' needs @Airflow.Task, @Airflow.Setup, @Airflow.Teardown, " +
+          "@Airflow.If or @Airflow.Switch beside it, to declare the task whose return value is the result"
+      else -> null
+    }
   }
 
   /**
@@ -553,6 +575,9 @@ class AirflowProcessor : AbstractProcessor() {
       taskDef.add($$".config($S, $L)", key, value)
     }
     var code = taskDef.build()
+    if (decl.method.getAnnotation(Airflow.Result::class.java) != null) {
+      code = CodeBlock.of($$"$T.returnsDagResult($L)", REFS_TYPE, code)
+    }
     val sequences = decl.dataParams.filter { with(processingEnv) { isSequence(it.type) } }
     if (sequences.isNotEmpty()) {
       code =

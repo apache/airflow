@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from airflow.sdk import dag, task
+from airflow.sdk import dag, result, task
 
 
 @task.stub(queue="java-test")
@@ -84,3 +84,16 @@ def java_stop_request_on_kill():
 
 
 java_stop_request_on_kill()
+
+
+@result
+@task.stub(queue="java-test")
+def summarize(): ...
+
+
+@dag(dag_id="java_dag_result_stub")
+def java_dag_result_stub():
+    summarize()
+
+
+java_dag_result_stub()

@@ -21,6 +21,7 @@ package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.GROUP_ID
+import org.apache.airflow.sdk.internal.Refs
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
 import org.apache.airflow.sdk.internal.checkConfigValue
@@ -715,6 +716,9 @@ class TaskDef(
   /** Whether a failure of this teardown fails the Dag run, as `on_failure_fail_dagrun` says. */
   internal var onFailureFailDagrun: Boolean = false
 
+  /** Whether this task's return value is part of the Dag run's result, as [result] or `@Airflow.Result` says. */
+  internal var returnsDagResult: Boolean = false
+
   /** What this task decides to run, for a condition or a switch; null otherwise. */
   internal var decider: DeciderDef? = null
 
@@ -772,6 +776,25 @@ class TaskDef(
       }
       else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
     }
+    return this
+  }
+
+  /**
+   * Makes this task's return value part of the Dag run's result, as Python's `@result` does.
+   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait` then returns it under the task's ID.
+   *
+   * This is the spelling of a Dag built with [DagDef]. An `@Airflow.Deps` wiring class marks the
+   * task method with [Airflow.Result] instead, so calling this while one runs throws.
+   *
+   * @return This task definition, for chaining.
+   * @throws IllegalStateException if an `@Airflow.Deps` wiring class is running.
+   */
+  fun result(): TaskDef {
+    check(!Refs.isRecording()) {
+      "Cannot call result() on task '$id' in an @Airflow.Deps wiring class; " +
+        "put @Airflow.Result on the task method instead"
+    }
+    returnsDagResult = true
     return this
   }
 

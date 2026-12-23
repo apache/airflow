@@ -3655,6 +3655,92 @@ class AirflowProcessorTest {
   }
 
   @Test
+  @DisplayName("mark each task whose method carries @Airflow.Result, beside any annotation that declares a task")
+  fun generateDagResult() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Task public long extract() { return 8L; }
+
+          @Airflow.Result
+          @Airflow.Task(id = "total", retries = 2)
+          public long total(long rows) { return rows * 2; }
+
+          @Airflow.Result
+          @Airflow.Setup public String create() { return "c"; }
+
+          @Airflow.Result
+          @Airflow.If public boolean hasRows(long rows) { return rows > 0; }
+
+          @Airflow.Result
+          @Airflow.Switch public Class<? extends org.apache.airflow.sdk.Task> pick(long rows) { return TestExampleBuilder.Total.class; }
+
+          @Airflow.Result
+          @Airflow.Teardown public void delete(String cluster) {}
+
+          @Airflow.Deps
+          static class Wiring implements TestExampleDeps {
+            void depends() {
+              var rows = extract();
+              var cluster = create();
+              total(rows).after(cluster);
+              hasRows(rows).Then(total(rows));
+              pick(rows).Case(total(rows));
+              delete(cluster).after(total(rows));
+            }
+          }
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    val view = assertThat(compilation).generatedSourceFile("org.apache.airflow.example.TestExampleDeps").contentsAsUtf8String()
+    view.contains("Refs.returnsDagResult(new TaskDef(\"total\", TestExampleBuilder.Total.class).config(\"retries\", 2))")
+    view.contains("Refs.returnsDagResult(TaskDef.setup(\"create\", TestExampleBuilder.Create.class))")
+    view.contains("Refs.returnsDagResult(new TaskDef(\"hasRows\", TestExampleBuilder.HasRows.class))")
+    view.contains("Refs.returnsDagResult(new TaskDef(\"pick\", TestExampleBuilder.Pick.class))")
+    view.contains("Refs.returnsDagResult(TaskDef.teardown(\"delete\", TestExampleBuilder.Delete.class))")
+    view.doesNotContain("Refs.returnsDagResult(new TaskDef(\"extract\"")
+  }
+
+  @Test
+  @DisplayName("fail to compile @Airflow.Result on a method that declares no task, or on a task handler")
+  fun rejectDagResultWithoutTask() {
+    val withoutTask =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Result public long total() { return 1L; }
+        }
+      """,
+      )
+    assertThat(withoutTask).failed()
+    assertThat(withoutTask).hadErrorContaining("@Airflow.Result on 'total' needs @Airflow.Task")
+
+    val onHandler =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        public class TestExample {
+          @Airflow.Result
+          @Airflow.TaskHandler(dag = "d", task = "total")
+          public long total() { return 1L; }
+        }
+      """,
+      )
+    assertThat(onHandler).failed()
+    assertThat(onHandler).hadErrorContaining("put @result on the @task.stub")
+  }
+
+  @Test
   @DisplayName("fail to compile a teardown that sets a trigger rule")
   fun rejectTriggerRuleOnTeardown() {
     val compilation =
