@@ -719,7 +719,6 @@ class TestSFTPHook:
 
         with (
             patch.object(SFTPHook, "_build_worker_hook", autospec=True, side_effect=spy_build) as mock_build,
-            patch.object(SFTPHook, "get_conn", return_value=MagicMock()),
         ):
             stored_dir_name = "stored_dir_override"
             self.hook.store_directory_concurrently(
@@ -764,7 +763,6 @@ class TestSFTPHook:
             patch.object(SFTPHook, "get_managed_conn", return_value=nullcontext()),
             patch.object(SFTPHook, "path_exists", return_value=False),
             patch.object(SFTPHook, "create_directory"),
-            patch.object(SFTPHook, "get_conn", return_value=MagicMock(spec=SFTPClient)),
             patch.object(SFTPHook, "_build_worker_hook", autospec=True, side_effect=spy_build) as mock_build,
         ):
             parent_hook = SFTPHook(ssh_conn_id="sftp_default", no_host_key_check=False)
@@ -777,6 +775,58 @@ class TestSFTPHook:
         mock_build.assert_called_once()
         assert parent_hook.no_host_key_check is False
         assert built_hooks[0].no_host_key_check is False
+
+    @pytest.mark.parametrize(
+        ("refused_connection", "opened_connections"),
+        [
+            pytest.param(None, 4, id="all-workers-connect"),
+            pytest.param(4, 3, id="third-worker-refused"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("method", "local_dir"),
+        [("store_directory_concurrently", "upload"), ("retrieve_directory_concurrently", "download")],
+    )
+    @patch.object(SFTPHook, "create_directory", autospec=True)
+    @patch.object(SFTPHook, "path_exists", autospec=True, return_value=False)
+    @patch.object(
+        SFTPHook, "get_tree_map", autospec=True, return_value=(["/remote/a.csv", "/remote/b.csv"], [], [])
+    )
+    @patch("airflow.providers.ssh.hooks.ssh.SSHHook.get_conn", autospec=True)
+    def test_concurrent_transfer_closes_worker_connections(
+        self,
+        mock_get_conn,
+        mock_get_tree_map,
+        mock_path_exists,
+        mock_create_directory,
+        method,
+        local_dir,
+        refused_connection,
+        opened_connections,
+        tmp_path,
+    ):
+        ssh_clients = []
+
+        def connect(hook):
+            if len(ssh_clients) + 1 == refused_connection:
+                raise paramiko.SSHException("Connection refused")
+            ssh_client = MagicMock(spec=SSHClient)
+            ssh_client.open_sftp.return_value = MagicMock(spec=SFTPClient)
+            ssh_clients.append(ssh_client)
+            return ssh_client
+
+        mock_get_conn.side_effect = connect
+        upload = tmp_path / "upload"
+        upload.mkdir()
+        (upload / "a.csv").write_text("a")
+        (upload / "b.csv").write_text("b")
+
+        with pytest.raises(paramiko.SSHException) if refused_connection else nullcontext():
+            getattr(self.hook, method)("/remote", str(tmp_path / local_dir), workers=3)
+
+        assert len(ssh_clients) == opened_connections
+        for ssh_client in ssh_clients:
+            ssh_client.close.assert_called_once()
 
     def test_validate_within_directory_rejects_escape(self):
         base = os.path.join(self.temp_dir, "download")
