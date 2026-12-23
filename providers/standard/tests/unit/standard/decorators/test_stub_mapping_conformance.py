@@ -306,6 +306,31 @@ def group_upstream_without_a_row():
     return dag, "tg.fn_wv", xcoms, counts
 
 
+def to_x(n):
+    return {"x": n}
+
+
+def to_y(letter):
+    return {"y": letter}
+
+
+def nested_groups_build_their_own_dicts():
+    with DAG("d") as dag:
+        listed = letters()
+
+        @task_group
+        def outer(x):
+            @task_group
+            def inner(y):
+                stub(fn_xy)(x=x, y=y)
+
+            inner.expand_kwargs(listed.map(to_y))
+
+        outer.expand_kwargs(nums().map(to_x))
+    xcoms = {("nums", -1): [1, 2], ("letters", -1): ["a", "b"]}
+    return dag, "outer.inner.fn_xy", xcoms, {"outer.inner.fn_xy": 2, "outer.inner": 2, "outer": 2}
+
+
 SCENARIOS = [
     cross_product,
     cross_product_in_reverse_key_order,
@@ -329,6 +354,7 @@ SCENARIOS = [
     group_arg_under_another_name,
     group_same_group_upstream,
     group_upstream_without_a_row,
+    nested_groups_build_their_own_dicts,
     group_reduce,
     reduce,
 ]
@@ -403,23 +429,23 @@ def _receive(bindings: list[dict]) -> dict[str, Any]:
     }
 
 
-def _find_map(op, key: str) -> MapXComArg | None:
+def _find_map(op, key: str, group_id: str | None) -> MapXComArg | None:
     """
-    Find the map() under *key* of the task's expand input, or of its mapped task group's.
+    Find the map() under *key* of the expand input of the mapped task group *group_id*, or of the task.
 
-    A Dag definition's runtime finds it the same way: by a group member's stored ``group_arg`` key, and by
-    the binding's name otherwise.
+    A Dag definition's runtime finds it the same way: by a group member's stored ``group_arg``, and by the
+    binding's name otherwise.
     """
-    if op.is_mapped:
-        value = op._get_specified_expand_input().value
+    if group_id is not None:
+        value = op.dag.task_group_dict[group_id]._expand_input.value
     else:
-        value = op.get_closest_mapped_task_group()._expand_input.value
+        value = op._get_specified_expand_input().value
     source = value.get(key) if isinstance(value, Mapping) else value
     return source if isinstance(source, MapXComArg) else None
 
 
-def _apply_callables(op, key: str, value: Any) -> Any:
-    if (source := _find_map(op, key)) is None:
+def _apply_callables(op, key: str, group_id: str | None, value: Any) -> Any:
+    if (source := _find_map(op, key, group_id)) is None:
         return value
     if isinstance(source.arg, ZipXComArg):
         # JSON has no tuple, so a zip() element reaches a runtime as a list.
@@ -439,28 +465,31 @@ def _apply_runtime_steps(bindings: list[dict], op, stored: Sequence[TaskArgBindi
 
     :param stored: The task's stored bindings, whose ``group_arg`` names the group key a member reads.
     """
-    group_keys = {
-        entry["name"]: entry["group_arg"]["key"]
+    group_args = {
+        entry["name"]: entry["group_arg"]
         for entry in (binding.model_dump(exclude_none=True) for binding in stored)
         if "group_arg" in entry
     }
     args: dict[str, Any] = {}
     spread: dict[str, Any] | None = None
-    # A dict that map() builds is built once per instance, and each kwarg binding takes its key from it.
-    built: tuple[Any] | None = None
+    # A dict that map() builds is built once per instance and per expand_kwargs() input, the task's or a
+    # group's, and each kwarg binding takes its key from the dict of its own input.
+    built: dict[str | None, Any] = {}
     for binding in bindings:
         if binding["kind"] == "sequence":
             args[binding["name"]] = ("sequence", binding["task_id"])
             continue
         value: Any = binding["value"]
         if binding.get("apply_map"):
-            key = group_keys.get(binding["name"], binding["name"])
+            group_arg = group_args.get(binding["name"])
+            key = group_arg["key"] if group_arg else binding["name"]
+            group_id = group_arg["group_id"] if group_arg else None
             if binding.get("kwarg") is None:
-                value = _apply_callables(op, key, value)
+                value = _apply_callables(op, key, group_id, value)
             else:
-                if built is None:
-                    built = (_apply_callables(op, key, value),)
-                value = built[0]
+                if group_id not in built:
+                    built[group_id] = _apply_callables(op, key, group_id, value)
+                value = built[group_id]
         if (kwarg := binding.get("kwarg")) is not None:
             value = value[kwarg] if kwarg in value else binding["fallback"]
         if binding.get("spread"):

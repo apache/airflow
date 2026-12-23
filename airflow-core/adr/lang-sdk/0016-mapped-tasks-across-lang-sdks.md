@@ -665,9 +665,9 @@ dag.task(transform).partial({ region: "eu" }).expand({ row: rows.map(clean) });
 
 Every SDK follows one order: the callables, then `kwarg`, then `fallback`.
 With `.expandKwargs(rows.map(toKwargs))` the callables build each instance's dict, and each parameter takes its `kwarg` from it.
-A binding with `kwarg` or `spread` takes its callables from the one `expand_kwargs()` input of its task or its mapped task group, not by the binding's name.
+A binding with `kwarg` or `spread` takes its callables from the `expand_kwargs()` input of its task, or of the mapped task group its stored `group_arg` names, not by the binding's name.
 Any other binding of a group member takes them by the `group_arg` key of its stored binding, which can differ from the parameter's name.
-`toKwargs` runs once per instance: a runtime reuses the result across parameters.
+`toKwargs` runs once per instance: a runtime reuses the result across parameters, keeping one result for each `expand_kwargs()` input, since nested groups each build their own dict.
 
 **Case B: a Python Dag, so the callable is Python.** The same Dag, authored in Python with the body in TypeScript:
 
@@ -757,7 +757,7 @@ What every SDK implements, in order. Nothing here is language-specific.
 1. Read `ti.map_index` and `ti_context.expanded_ti_count` from `StartupDetails`. A `map_index` of `-1` means the task is not mapped.
 2. For a Dag definition's task with a `map_index` of 0 or more and bindings, send `ResolveArgBindings` with the serialized Dag, and use the bindings it returns. On `ArgBindingsFailed`, end the task as its `outcome` says. A stub task of a Python Dag with stub TaskHandler gets its bindings already resolved, and never receives `param` or `kwargs`.
 3. Take each binding for this map index: a `literal`, or a `sequence` for a reduce. A kind from this ADR that the SDK does not implement, or a set field it does not know, such as `apply_map`, fails the task before the handler runs, without retry, since a retry would get the same binding.
-4. For a binding with `apply_map`, apply the Dag definition's own callables. Then take `kwarg`, or `fallback` when the key is missing, failing the instance when there is no `fallback` or when the dict has a key no `kwarg` binding names, unless the stored bindings have a `group_arg`, since a group member reads only the keys it uses; with `spread`, merge the value's keys into the handler's arguments, failing the instance on one a `partial()` binding also sets. Run the callables once per instance, even when several parameters share them. A skip from them skips the instance. These failures follow the task's retries, as the same error does in a Python task.
+4. For a binding with `apply_map`, apply the Dag definition's own callables. Then take `kwarg`, or `fallback` when the key is missing, failing the instance when there is no `fallback` or when the dict has a key no `kwarg` binding names, unless the stored bindings have a `group_arg`, since a group member reads only the keys it uses; with `spread`, merge the value's keys into the handler's arguments, failing the instance on one a `partial()` binding also sets. Run the callables once per instance and per `expand_kwargs()` input, even when several parameters share them. A skip from them skips the instance. These failures follow the task's retries, as the same error does in a Python task.
 5. Optionally send `SetRenderedMapIndex` to label the instance. The supervisor keeps the last label it receives and reports it however the task ends, crash and timeout included; a terminal message replaces it only when it carries a label of its own.
 6. Run the handler with that one element.
 7. Push the return value. The supervisor adds the map length; the SDK sends none.
