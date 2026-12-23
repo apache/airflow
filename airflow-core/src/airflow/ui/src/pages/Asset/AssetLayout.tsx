@@ -89,7 +89,7 @@ export const AssetLayout = () => {
         </BreadcrumbRow>
         <CreateAssetEvent asset={asset} variant="outline" withText />
       </HStack>
-      <ProgressBar size="xs" visibility={Boolean(isLoading) ? "visible" : "hidden"} />
+      <ProgressBar size="xs" visibility={isLoading ? "visible" : "hidden"} />
       <Box flex={1} minH={0}>
         <Group
           defaultLayout={defaultLayout}

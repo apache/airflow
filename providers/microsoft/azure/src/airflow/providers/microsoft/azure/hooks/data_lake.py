@@ -18,11 +18,16 @@
 from __future__ import annotations
 
 from functools import cached_property
-from typing import Any, cast
+from typing import IO, Any, cast
 
-from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
+from azure.core import MatchConditions
+from azure.core.exceptions import AzureError, ResourceExistsError, ResourceNotFoundError
 from azure.datalake.store import core, multithread
 from azure.identity import ClientSecretCredential, DefaultAzureCredential
+from azure.identity.aio import (
+    ClientSecretCredential as AsyncClientSecretCredential,
+    DefaultAzureCredential as AsyncDefaultAzureCredential,
+)
 from azure.storage.filedatalake import (
     DataLakeDirectoryClient,
     DataLakeFileClient,
@@ -31,15 +36,26 @@ from azure.storage.filedatalake import (
     FileSystemClient,
     FileSystemProperties,
 )
+from azure.storage.filedatalake.aio import DataLakeServiceClient as AsyncDataLakeServiceClient
 
+from airflow.providers.common.compat.connection import get_async_connection, get_async_extra_dejson
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
 from airflow.providers.microsoft.azure.utils import (
     add_managed_identity_connection_widgets,
+    get_async_default_azure_credential,
     get_field,
     get_sync_default_azure_credential,
 )
 
 Credentials = ClientSecretCredential | DefaultAzureCredential
+AsyncCredentials = AsyncClientSecretCredential | AsyncDefaultAzureCredential
+
+# Options of upload_data that only mean something to one of the two requests load_bytes makes.
+_ACCESS_CONDITIONS = frozenset({"etag", "match_condition", "if_modified_since", "if_unmodified_since"})
+_CREATE_ONLY_OPTIONS = _ACCESS_CONDITIONS | {"metadata", "permissions", "umask", "encryption_context"}
+_UPLOAD_ONLY_OPTIONS = frozenset(
+    {"length", "chunk_size", "max_concurrency", "validate_content", "progress_hook", "encoding"}
+)
 
 
 class AzureDataLakeHook(BaseHook):
@@ -382,6 +398,51 @@ class AzureDataLakeStorageV2Hook(BaseHook):
             **extra,
         )
 
+    async def get_async_conn(self) -> AsyncDataLakeServiceClient:
+        """
+        Return an async DataLakeServiceClient, built from the connection as :meth:`get_conn` builds its client.
+
+        The connection is read with the async accessors, so the event loop is not blocked. Unlike
+        :meth:`get_conn`, the client is not cached: an async client belongs to the event loop it
+        was created on, so close it (``async with``) when done, and close its credential if it has
+        a ``close`` method (an Active Directory or default credential).
+        """
+        conn = await get_async_connection(self.conn_id)
+        extra = dict(await get_async_extra_dejson(conn) or {})
+
+        connection_string = self._get_field(extra, "connection_string")
+        if connection_string:
+            # connection_string auth takes priority
+            return AsyncDataLakeServiceClient.from_connection_string(connection_string, **extra)
+
+        credential: AsyncCredentials | str
+        tenant = self._get_field(extra, "tenant_id")
+        if tenant:
+            # use Active Directory auth
+            credential = AsyncClientSecretCredential(
+                tenant_id=tenant,
+                client_id=cast("str", conn.login),
+                client_secret=cast("str", conn.password),
+                proxies=extra.get("proxies", {}),
+            )
+        elif conn.password:
+            credential = conn.password
+        else:
+            credential = get_async_default_azure_credential(
+                managed_identity_client_id=self._get_field(extra, "managed_identity_client_id"),
+                workload_identity_tenant_id=self._get_field(extra, "workload_identity_tenant_id"),
+            )
+
+        account_url = extra.pop("account_url", f"https://{conn.host}.dfs.core.windows.net")
+
+        self.log.info("account_url: %s", account_url)
+
+        return AsyncDataLakeServiceClient(
+            account_url=account_url,
+            credential=credential,  # type: ignore[arg-type]
+            **extra,
+        )
+
     def create_file_system(self, file_system_name: str) -> None:
         """
         Create a new file system under the specified account.
@@ -483,6 +544,145 @@ class AzureDataLakeStorageV2Hook(BaseHook):
         file_client = self.create_file(file_system_name, file_name)
         with open(file_path, "rb") as data:
             file_client.upload_data(data, overwrite=overwrite, **kwargs)
+
+    @staticmethod
+    def _split_upload_options(
+        options: dict[str, Any], *, overwrite: bool
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Split the options of ``upload_data`` into those to create the file with and those to write it with."""
+        create_options = {name: value for name, value in options.items() if name not in _UPLOAD_ONLY_OPTIONS}
+        upload_options = {name: value for name, value in options.items() if name not in _CREATE_ONLY_OPTIONS}
+        if not overwrite:
+            if conditions := sorted(_ACCESS_CONDITIONS & options.keys()):
+                raise ValueError(f"{', '.join(conditions)} can be set only when overwrite is enabled")
+            create_options["match_condition"] = MatchConditions.IfMissing
+        return create_options, upload_options
+
+    def load_bytes(
+        self,
+        file_system_name: FileSystemProperties | str,
+        file_name: str,
+        data: bytes,
+        overwrite: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Write bytes to a file in the file system, as :meth:`load_file` does with a local file.
+
+        :param file_system_name: Name of the file system or instance of FileSystemProperties.
+        :param file_name: Name of the file to be created, directories included.
+        :param data: The bytes to write.
+        :param overwrite: Whether to replace an existing file. When False, the file is created only if
+            it does not exist yet, and an existing file is left as it is. If the upload then fails,
+            the created file is deleted, so that a retry can create it again.
+        :param kwargs: Options of ``DataLakeFileClient.upload_data``. Access conditions such as ``etag``
+            apply to the file being replaced, so they need ``overwrite``.
+        :raises ~azure.core.exceptions.ResourceExistsError: when the file exists and ``overwrite`` is False.
+        """
+        self._create_and_upload(file_system_name, file_name, data, overwrite=overwrite, options=kwargs)
+
+    def load_file(
+        self,
+        file_system_name: FileSystemProperties | str,
+        file_name: str,
+        file_path: str,
+        overwrite: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Write a local file to a file in the file system, reading it in chunks rather than all at once.
+
+        :param file_system_name: Name of the file system or instance of FileSystemProperties.
+        :param file_name: Name of the file to be created, directories included.
+        :param file_path: Path of the local file to write.
+        :param overwrite: Whether to replace an existing file. When False, the file is created only if
+            it does not exist yet, and an existing file is left as it is. If the upload then fails,
+            the created file is deleted, so that a retry can create it again.
+        :param kwargs: Options of ``DataLakeFileClient.upload_data``, such as ``chunk_size``. Access
+            conditions such as ``etag`` apply to the file being replaced, so they need ``overwrite``.
+        :raises ~azure.core.exceptions.ResourceExistsError: when the file exists and ``overwrite`` is False.
+        """
+        with open(file_path, "rb") as data:
+            self._create_and_upload(file_system_name, file_name, data, overwrite=overwrite, options=kwargs)
+
+    def _create_and_upload(
+        self,
+        file_system_name: FileSystemProperties | str,
+        file_name: str,
+        data: bytes | IO[bytes],
+        *,
+        overwrite: bool,
+        options: dict[str, Any],
+    ) -> None:
+        create_options, upload_options = self._split_upload_options(options, overwrite=overwrite)
+        file_client = self.get_file_system(file_system_name).get_file_client(file_name)
+        # upload_data creates or empties the file only when it overwrites, and never for an empty buffer.
+        created = file_client.create_file(**create_options)
+        unchanged: dict[str, Any] = {
+            "etag": created["etag"],
+            "match_condition": MatchConditions.IfNotModified,
+        }
+        try:
+            file_client.upload_data(data, **upload_options, **unchanged)
+        except BaseException:
+            if not overwrite:
+                try:
+                    file_client.delete_file(**unchanged)
+                except AzureError:
+                    self.log.warning("Could not delete %s after its upload failed", file_name, exc_info=True)
+            raise
+
+    async def aload_bytes(
+        self,
+        file_system_name: FileSystemProperties | str,
+        file_name: str,
+        data: bytes,
+        overwrite: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Write bytes to a file in the file system without blocking the event loop.
+
+        The async counterpart of :meth:`load_bytes`, on the client of :meth:`get_async_conn`.
+
+        :param file_system_name: Name of the file system or instance of FileSystemProperties.
+        :param file_name: Name of the file to be created, directories included.
+        :param data: The bytes to write.
+        :param overwrite: Whether to replace an existing file. When False, the file is created only if
+            it does not exist yet, and an existing file is left as it is. If the upload then fails,
+            the created file is deleted, so that a retry can create it again.
+        :param kwargs: Options of ``DataLakeFileClient.upload_data``. Access conditions such as ``etag``
+            apply to the file being replaced, so they need ``overwrite``.
+        :raises ~azure.core.exceptions.ResourceExistsError: when the file exists and ``overwrite`` is False.
+        """
+        create_options, upload_options = self._split_upload_options(kwargs, overwrite=overwrite)
+        client = await self.get_async_conn()
+        try:
+            async with client:
+                file_client = client.get_file_system_client(file_system_name).get_file_client(file_name)
+                # upload_data creates or empties the file only when it overwrites, and never for an
+                # empty buffer.
+                created = await file_client.create_file(**create_options)
+                unchanged: dict[str, Any] = {
+                    "etag": created["etag"],
+                    "match_condition": MatchConditions.IfNotModified,
+                }
+                try:
+                    await file_client.upload_data(data, **upload_options, **unchanged)
+                except BaseException:
+                    if not overwrite:
+                        try:
+                            await file_client.delete_file(**unchanged)
+                        except AzureError:
+                            self.log.warning(
+                                "Could not delete %s after its upload failed", file_name, exc_info=True
+                            )
+                    raise
+        finally:
+            # An account key is a string; a token credential holds a session of its own.
+            close = getattr(client.credential, "close", None)
+            if close is not None:
+                await close()
 
     def upload_file_to_directory(
         self,

@@ -97,7 +97,11 @@ class TestSageMakerBaseOperator:
         assert describe_mock.call_count == 3
         assert re.match("test-[0-9]+$", name)
 
-    @patch("airflow.providers.amazon.aws.operators.sagemaker.time.time_ns", return_value=MOCK_UNIX_TIME)
+    @patch(
+        "airflow.providers.amazon.aws.operators.sagemaker.time.time_ns",
+        return_value=MOCK_UNIX_TIME,
+        autospec=True,
+    )
     def test_job_name_length(self, _):
         describe_mock = MagicMock()
         # scenario: The name is longer than 63 characters so we need the function to truncate the name and add a timestamp
@@ -107,7 +111,11 @@ class TestSageMakerBaseOperator:
         )
         assert len(name) <= 63
 
-    @patch("airflow.providers.amazon.aws.operators.sagemaker.time.time_ns", return_value=MOCK_UNIX_TIME)
+    @patch(
+        "airflow.providers.amazon.aws.operators.sagemaker.time.time_ns",
+        return_value=MOCK_UNIX_TIME,
+        autospec=True,
+    )
     def test_truncated_job_name(self, _):
         describe_mock = MagicMock()
 
@@ -146,7 +154,11 @@ class TestSageMakerBaseOperator:
 
         assert str(context.value) == "A SageMaker model with name existing_name already exists."
 
-    @patch("airflow.providers.amazon.aws.operators.sagemaker.time.time_ns", return_value=MOCK_UNIX_TIME)
+    @patch(
+        "airflow.providers.amazon.aws.operators.sagemaker.time.time_ns",
+        return_value=MOCK_UNIX_TIME,
+        autospec=True,
+    )
     def test_get_unique_name_avoids_name_collision(self, time_mock):
         new_name = self.sagemaker._get_unique_name(
             "existing_name",

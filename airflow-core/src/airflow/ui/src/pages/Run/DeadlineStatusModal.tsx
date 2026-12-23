@@ -115,15 +115,17 @@ export const DeadlineStatusModal = ({
         </VStack>
       ) : (
         <VStack gap={0} separator={<Separator />}>
-          {deadlines.map((dl) => {
+          {deadlines.map((deadline) => {
             const alert =
-              dl.alert_id !== undefined && dl.alert_id !== null ? alertMap.get(dl.alert_id) : undefined;
+              deadline.alert_id !== undefined && deadline.alert_id !== null
+                ? alertMap.get(deadline.alert_id)
+                : undefined;
             const completionRule = translateCompletionRule(translate, alert, locale);
-            const deadlineTime = dayjs(dl.deadline_time);
+            const deadlineTime = dayjs(deadline.deadline_time);
 
             let actualDurationLabel: string | undefined;
 
-            if (dl.missed && runEndDate !== undefined) {
+            if (deadline.missed && runEndDate !== undefined) {
               const diff = dayjs(runEndDate).diff(deadlineTime);
               const dur = renderDuration(Math.abs(diff) / 1000);
 
@@ -136,15 +138,15 @@ export const DeadlineStatusModal = ({
             }
 
             return (
-              <VStack alignItems="flex-start" gap={0.5} key={dl.id} px={2} py={1.5} width="100%">
+              <VStack alignItems="flex-start" gap={0.5} key={deadline.id} px={2} py={1.5} width="100%">
                 <HStack gap={2}>
-                  <Badge colorPalette={dl.missed ? "red" : "blue"} size="sm" variant="solid">
-                    {dl.missed ? <FiAlertTriangle /> : <FiClock />}
-                    {translate(dl.missed ? "deadlineStatus.missed" : "deadlineStatus.upcoming")}
+                  <Badge colorPalette={deadline.missed ? "red" : "blue"} size="sm" variant="solid">
+                    {deadline.missed ? <FiAlertTriangle /> : <FiClock />}
+                    {translate(deadline.missed ? "deadlineStatus.missed" : "deadlineStatus.upcoming")}
                   </Badge>
-                  {Boolean(dl.alert_name) && (
+                  {Boolean(deadline.alert_name) && (
                     <Text color="fg.muted" fontSize="xs">
-                      {dl.alert_name}
+                      {deadline.alert_name}
                     </Text>
                   )}
                 </HStack>
@@ -157,7 +159,7 @@ export const DeadlineStatusModal = ({
                   <Text color="fg.muted" fontSize="xs">
                     {translate("deadlineStatus.expected")}:
                   </Text>
-                  <Time datetime={dl.deadline_time} fontSize="xs" />
+                  <Time datetime={deadline.deadline_time} fontSize="xs" />
                 </HStack>
                 <HStack gap={1}>
                   <Text color="fg.muted" fontSize="xs">

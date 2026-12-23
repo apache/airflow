@@ -69,6 +69,11 @@ attempt waits for the SDK's default of 600 seconds. Both SDKs also wait out a 42
 ``Retry-After`` header before retrying: the OpenAI SDK for up to two minutes, the
 Anthropic SDK for as long as the header asks.
 
+Google models (``google:`` and ``google-cloud:``) also retry twice by default, on a shorter
+list of failures; see :ref:`pydantic-ai-request-retries` for the list and for changing the
+number. Without a ``timeout``, each attempt waits up to 20 minutes, so a request that hangs
+can take about an hour.
+
 On Airflow before 3.3 durable execution is off unless the task sets ``durable=True``, and
 the journal is a file under ``[common.ai] durable_cache_path``; a
 retry that runs on another worker replays only if that path is shared storage. See

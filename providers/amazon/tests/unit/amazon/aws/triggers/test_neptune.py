@@ -83,17 +83,17 @@ class TestNeptuneClusterAvailableTrigger:
         assert kwargs["db_cluster_id"] == CLUSTER_ID
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_waiter", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
         mock_async_conn.return_value.__aenter__.return_value = "available"
-        mock_get_waiter().wait = AsyncMock()
+        mock_get_waiter.return_value.wait = AsyncMock()
         trigger = NeptuneClusterAvailableTrigger(db_cluster_id=CLUSTER_ID)
         generator = trigger.run()
         resp = await generator.asend(None)
 
         assert resp == TriggerEvent({"status": "success", "db_cluster_id": CLUSTER_ID})
-        assert mock_get_waiter().wait.call_count == 1
+        assert mock_get_waiter.return_value.wait.call_count == 1
 
 
 class TestNeptuneClusterStoppedTrigger:
@@ -109,17 +109,17 @@ class TestNeptuneClusterStoppedTrigger:
         assert kwargs["db_cluster_id"] == CLUSTER_ID
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_waiter", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
         mock_async_conn.return_value.__aenter__.return_value = "stopped"
-        mock_get_waiter().wait = AsyncMock()
+        mock_get_waiter.return_value.wait = AsyncMock()
         trigger = NeptuneClusterStoppedTrigger(db_cluster_id=CLUSTER_ID)
         generator = trigger.run()
         resp = await generator.asend(None)
 
         assert resp == TriggerEvent({"status": "success", "db_cluster_id": CLUSTER_ID})
-        assert mock_get_waiter().wait.call_count == 1
+        assert mock_get_waiter.return_value.wait.call_count == 1
 
 
 class TestNeptuneClusterInstancesAvailableTrigger:
@@ -138,20 +138,20 @@ class TestNeptuneClusterInstancesAvailableTrigger:
         assert kwargs["db_cluster_id"] == CLUSTER_ID
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_waiter", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
         mock_async_conn.return_value.__aenter__.return_value = "available"
-        mock_get_waiter().wait = AsyncMock()
+        mock_get_waiter.return_value.wait = AsyncMock()
         trigger = NeptuneClusterInstancesAvailableTrigger(db_cluster_id=CLUSTER_ID)
         generator = trigger.run()
         resp = await generator.asend(None)
 
         assert resp == TriggerEvent({"status": "success", "db_cluster_id": CLUSTER_ID})
-        assert mock_get_waiter().wait.call_count == 1
+        assert mock_get_waiter.return_value.wait.call_count == 1
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.neptune.NeptuneHook.get_async_conn", autospec=True)
     async def test_run_fail(self, mock_async_conn):
         a_mock = mock.MagicMock()
         mock_async_conn.return_value.__aenter__.return_value = a_mock

@@ -25,6 +25,7 @@ if not AIRFLOW_V_3_1_PLUS:
 
 from collections.abc import Sequence
 from datetime import timedelta
+from typing import TYPE_CHECKING, Literal
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -36,29 +37,21 @@ from airflow.providers.common.ai.mixins.approval import (
     LLMApprovalMixin,
 )
 from airflow.providers.common.compat.notifier import BaseNotifier
-from airflow.providers.common.compat.sdk import DAG
+from airflow.providers.common.compat.sdk import DAG, BaseOperator
 from airflow.providers.standard.exceptions import HITLRejectException, HITLTriggerEventError
+
+from unit.common.ai.notifiers import RecordingNotifier
 
 if AIRFLOW_V_3_3_PLUS:
     from airflow.sdk.exceptions import TaskAwaitingInput
+
+if TYPE_CHECKING:
+    from airflow.sdk.execution_time.hitl import HITLUser
 
 HITL_TRIGGER_PATH = "airflow.providers.standard.triggers.hitl.HITLTrigger"
 UPSERT_HITL_PATH = "airflow.sdk.execution_time.hitl.upsert_hitl_detail"
 UTCNOW_PATH = "airflow.sdk.timezone.utcnow"
 AWAIT_INPUT_FLAG_PATH = "airflow.providers.common.ai.mixins.approval.AIRFLOW_V_3_3_PLUS"
-
-
-class RecordingNotifier(BaseNotifier):
-    template_fields: Sequence[str] = ("subject", "message")
-
-    def __init__(self, *, subject: str | None = None, message: str = "{{ task.subject }}: {{ task.body }}"):
-        super().__init__()
-        self.subject = subject
-        self.message = message
-        self.sent: list[str] = []
-
-    def notify(self, context):
-        self.sent.append(self.message)
 
 
 class FakeOperator(LLMApprovalMixin):
@@ -70,10 +63,10 @@ class FakeOperator(LLMApprovalMixin):
         prompt: str | Sequence[UserContent] = "Summarize this",
         task_id: str = "test_task",
         approval_timeout: timedelta | None = None,
-        on_approval_timeout: str = "fail",
+        on_approval_timeout: Literal["fail", "approve", "reject"] = "fail",
         allow_modifications: bool = False,
         approval_notifiers: Sequence[BaseNotifier] = (),
-        approval_assigned_users: list[dict[str, str]] | None = None,
+        approval_assigned_users: list[HITLUser] | None = None,
     ):
         self.prompt = prompt
         self.task_id = task_id
@@ -85,6 +78,17 @@ class FakeOperator(LLMApprovalMixin):
 
         self.defer = MagicMock()
         self.log = MagicMock()
+
+
+class MinimalOperator(LLMApprovalMixin):
+    """Sets only the attributes the mixin has no default for."""
+
+    def __init__(self):
+        self.prompt = "Summarize this"
+        self.task_id = "test_task"
+        self.approval_timeout = None
+        self.allow_modifications = False
+        self.defer = MagicMock(spec=BaseOperator.defer)
 
 
 @pytest.fixture
@@ -313,6 +317,17 @@ class TestDeferForApproval:
         approval_op.defer_for_approval(context, "output")
 
         assert mock_upsert.call_args[1]["assigned_users"] == []
+
+    @patch(HITL_TRIGGER_PATH, autospec=True)
+    @patch(UPSERT_HITL_PATH, autospec=True)
+    def test_operator_without_the_optional_attributes_defers(self, mock_upsert, mock_trigger_cls, context):
+        op = MinimalOperator()
+
+        op.defer_for_approval(context, "output")
+
+        assert mock_upsert.call_args[1]["defaults"] is None
+        assert mock_upsert.call_args[1]["assigned_users"] == []
+        op.defer.assert_called_once()
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
     @patch(UPSERT_HITL_PATH)

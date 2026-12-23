@@ -23,7 +23,7 @@ from datetime import timedelta
 from pydantic import BaseModel
 
 from airflow.providers.common.ai.operators.agent import AgentOperator
-from airflow.providers.common.ai.toolsets.hook import HookToolset
+from airflow.providers.common.ai.toolsets import HttpToolset
 from airflow.providers.common.compat.sdk import ObjectStoragePath, dag, task
 
 try:
@@ -94,63 +94,24 @@ if SQLToolset is not None:
 
 
 # ---------------------------------------------------------------------------
-# 2. Hook-based tools: wrap an existing hook for the agent
-# ---------------------------------------------------------------------------
-
-
-# [START howto_operator_agent_hook]
-@dag(tags=["example"])
-def example_agent_operator_hook():
-    from airflow.providers.http.hooks.http import HttpHook
-
-    http_hook = HttpHook(http_conn_id="my_api")
-
-    AgentOperator(
-        task_id="api_explorer",
-        prompt="What endpoints are available and what does /status return?",
-        llm_conn_id="pydanticai_default",
-        system_prompt="You are an API explorer. Use the tools to discover and call endpoints.",
-        toolsets=[
-            HookToolset(
-                http_hook,
-                allowed_methods=["run"],
-                tool_prefix="http",
-            )
-        ],
-    )
-
-
-# [END howto_operator_agent_hook]
-
-example_agent_operator_hook()
-
-
-# ---------------------------------------------------------------------------
-# 2b. Hook-based tools against a GET-only endpoint (self-hosted models tutorial)
+# 2. HttpToolset against a GET-only endpoint (self-hosted models tutorial)
 # ---------------------------------------------------------------------------
 
 
 # [START howto_agent_self_hosted]
 @dag(tags=["example"])
 def example_agent_self_hosted():
-    from airflow.providers.http.hooks.http import HttpHook
-
-    # The OpenAI-compatible model list (GET /v1/models) is GET-only; HttpHook defaults to POST.
-    http_hook = HttpHook(http_conn_id="my_api", method="GET")
-
     AgentOperator(
         task_id="list_models",
         prompt="Which models are available?",
         llm_conn_id="pydanticai_default",
-        system_prompt=(
-            "You are an API assistant. Use the tools to answer questions; "
-            "the server's model list is served at GET /v1/models."
-        ),
+        system_prompt="You are an API assistant. Use the tools to answer questions.",
         toolsets=[
-            HookToolset(
-                http_hook,
-                allowed_methods=["run"],
-                tool_prefix="http",
+            HttpToolset(
+                http_conn_id="my_api",
+                endpoint="v1/models",
+                name="list_models",
+                description="List the models the server hosts.",
             )
         ],
     )

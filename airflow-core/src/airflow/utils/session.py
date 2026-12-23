@@ -28,6 +28,9 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session as SASession
 
 
+COMMIT_GUARD_INFO_KEY = "airflow_commit_guard"
+
+
 @contextlib.contextmanager
 def create_session(scoped: bool = True) -> Generator[SASession, None, None]:
     """Contextmanager that will create and teardown a session."""
@@ -38,6 +41,17 @@ def create_session(scoped: bool = True) -> Generator[SASession, None, None]:
     if Session is None:
         raise RuntimeError("Session must be set before!")
     session = Session()
+    if session.info.get(COMMIT_GUARD_INFO_KEY):
+        from airflow.utils.sqlalchemy import PROHIBIT_COMMIT_ERROR_MESSAGE
+
+        # Raise before touching the session: the commit below would be rejected, and the rollback and
+        # close after it would expire and detach every object the guard's owner still holds.
+        raise RuntimeError(
+            f"{PROHIBIT_COMMIT_ERROR_MESSAGE} create_session() was called while the current session "
+            "is inside prohibit_commit, for example from a cluster policy, listener or priority weight "
+            "strategy that the scheduler runs. Pass the active session to the function being called "
+            "instead of letting @provide_session open one, or do not access the database there."
+        )
     try:
         yield session
         session.commit()

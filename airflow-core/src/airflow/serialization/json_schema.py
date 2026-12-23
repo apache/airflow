@@ -72,3 +72,19 @@ def load_dag_schema() -> Validator:
 
     schema = load_dag_schema_dict()
     return jsonschema.Draft7Validator(schema)
+
+
+def load_arg_bindings_schema() -> Validator:
+    """
+    Load the Json Schema of a task's ``_arg_bindings``.
+
+    The Dag schema checks only the ``task_id`` of each task, so it never reaches the bindings.
+    """
+    import jsonschema
+
+    return jsonschema.Draft7Validator(
+        {
+            "$ref": "#/definitions/operator/properties/_arg_bindings",
+            "definitions": load_dag_schema_dict()["definitions"],
+        }
+    )

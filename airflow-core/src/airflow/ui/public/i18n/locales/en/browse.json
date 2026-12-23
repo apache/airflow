@@ -96,10 +96,14 @@
     },
     "status": {
       "failing": "Failing",
-      "orphaned": "Orphaned"
+      "finished": "Finished",
+      "orphaned": "Orphaned",
+      "paused": "Paused"
     },
     "statusHint": {
-      "orphaned": "Its triggerer stopped. It's waiting for another triggerer to take it over."
+      "finished": "It failed and nothing uses it any more. It is kept for a while, then deleted.",
+      "orphaned": "Its triggerer stopped. It's waiting for another triggerer to take it over.",
+      "paused": "All watchers on this trigger are paused. The trigger will not run until at least one watcher is resumed."
     }
   },
   "xcom": {

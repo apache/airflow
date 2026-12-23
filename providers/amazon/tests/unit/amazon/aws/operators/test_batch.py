@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import botocore.client
 import pytest
@@ -58,7 +58,7 @@ class TestBatchOperator:
     @mock.patch.dict("os.environ", AWS_DEFAULT_REGION=AWS_REGION)
     @mock.patch.dict("os.environ", AWS_ACCESS_KEY_ID=AWS_ACCESS_KEY_ID)
     @mock.patch.dict("os.environ", AWS_SECRET_ACCESS_KEY=AWS_SECRET_ACCESS_KEY)
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type")
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type", autospec=True)
     def setup_method(self, _, get_client_type_mock):
         self.get_client_type_mock = get_client_type_mock
         self.batch = BatchOperator(
@@ -117,7 +117,7 @@ class TestBatchOperator:
         assert self.batch.wait_for_completion is True
         assert self.batch.submit_job_timeout == 3600
 
-        self.get_client_type_mock.assert_called_once_with(region_name="eu-west-1")
+        self.get_client_type_mock.assert_called_once_with(ANY, region_name="eu-west-1")
 
     def test_init_defaults(self):
         """Test constructor default values"""
@@ -152,10 +152,10 @@ class TestBatchOperator:
     def test_template_fields_overrides(self):
         validate_template_fields(self.batch)
 
-    @mock.patch.object(BatchClientHook, "get_job_all_awslogs_info")
-    @mock.patch.object(BatchClientHook, "get_job_description")
-    @mock.patch.object(BatchClientHook, "wait_for_job")
-    @mock.patch.object(BatchClientHook, "check_job_success")
+    @mock.patch.object(BatchClientHook, "get_job_all_awslogs_info", autospec=True)
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
+    @mock.patch.object(BatchClientHook, "wait_for_job", autospec=True)
+    @mock.patch.object(BatchClientHook, "check_job_success", autospec=True)
     def test_execute_without_failures(
         self, check_mock, wait_mock, job_description_mock, get_job_all_awslogs_info_mock
     ):
@@ -181,13 +181,13 @@ class TestBatchOperator:
         )
 
         assert self.batch.job_id == JOB_ID
-        wait_mock.assert_called_once_with(JOB_ID)
-        check_mock.assert_called_once_with(JOB_ID)
+        wait_mock.assert_called_once_with(ANY, JOB_ID)
+        check_mock.assert_called_once_with(ANY, JOB_ID)
 
         # get_job_description called once in _persist_links
         assert job_description_mock.call_count == 1
         # get_job_all_awslogs_info called once in _persist_cloudwatch_link
-        get_job_all_awslogs_info_mock.assert_called_once_with(JOB_ID)
+        get_job_all_awslogs_info_mock.assert_called_once_with(ANY, JOB_ID)
 
     def test_execute_with_failures(self):
         self.client_mock.submit_job.side_effect = Exception()
@@ -206,9 +206,9 @@ class TestBatchOperator:
             timeout={"attemptDurationSeconds": 3600},
         )
 
-    @mock.patch.object(BatchClientHook, "get_job_description")
-    @mock.patch.object(BatchClientHook, "wait_for_job")
-    @mock.patch.object(BatchClientHook, "check_job_success")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
+    @mock.patch.object(BatchClientHook, "wait_for_job", autospec=True)
+    @mock.patch.object(BatchClientHook, "check_job_success", autospec=True)
     def test_execute_with_ecs_overrides(self, check_mock, wait_mock, job_description_mock):
         self.batch.container_overrides = None
         self.batch.ecs_properties_override = {
@@ -263,9 +263,9 @@ class TestBatchOperator:
             timeout={"attemptDurationSeconds": 3600},
         )
 
-    @mock.patch.object(BatchClientHook, "get_job_description")
-    @mock.patch.object(BatchClientHook, "wait_for_job")
-    @mock.patch.object(BatchClientHook, "check_job_success")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
+    @mock.patch.object(BatchClientHook, "wait_for_job", autospec=True)
+    @mock.patch.object(BatchClientHook, "check_job_success", autospec=True)
     def test_execute_with_eks_overrides(self, check_mock, wait_mock, job_description_mock):
         self.batch.container_overrides = None
         self.batch.eks_properties_override = {
@@ -362,7 +362,7 @@ class TestBatchOperator:
             timeout={"attemptDurationSeconds": 3600},
         )
 
-    @mock.patch.object(BatchClientHook, "check_job_success")
+    @mock.patch.object(BatchClientHook, "check_job_success", autospec=True)
     def test_wait_job_complete_using_waiters(self, check_mock):
         mock_waiters = mock.Mock()
         self.batch.waiters = mock_waiters
@@ -380,9 +380,9 @@ class TestBatchOperator:
         }
         self.batch.execute(self.mock_context)
         mock_waiters.wait_for_job.assert_called_once_with(JOB_ID)
-        check_mock.assert_called_once_with(JOB_ID)
+        check_mock.assert_called_once_with(ANY, JOB_ID)
 
-    @mock.patch.object(BatchClientHook, "check_job_success")
+    @mock.patch.object(BatchClientHook, "check_job_success", autospec=True)
     def test_do_not_wait_job_complete(self, check_mock):
         self.batch.wait_for_completion = False
 
@@ -454,8 +454,8 @@ class TestBatchOperator:
             )
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(BatchClientHook, "get_job_description")
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type", autospec=True)
     def test_defer_if_deferrable_param_set(self, mock_client, mock_get_job_description, wait_for_completion):
         mock_get_job_description.return_value = {"status": "SUBMITTED"}
 
@@ -476,7 +476,7 @@ class TestBatchOperator:
             batch.execute(self.mock_context)
         assert isinstance(exc.value.trigger, BatchJobTrigger)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type")
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type", autospec=True)
     def test_defer_but_failed_due_to_job_id_not_found(self, mock_client):
         """Test that a ValueError is raised if job_id is not set before deferral."""
         mock_client.return_value.submit_job.return_value = {
@@ -495,8 +495,8 @@ class TestBatchOperator:
         with pytest.raises(ValueError, match="AWS Batch job - job_id was not found"):
             batch.execute(self.mock_context)
 
-    @mock.patch.object(BatchClientHook, "get_job_description")
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type", autospec=True)
     def test_defer_but_success_before_deferred(self, mock_client, mock_get_job_description):
         """Test that an AirflowException is raised if job_id is not set before deferral."""
         mock_client.return_value.submit_job.return_value = RESPONSE_WITHOUT_FAILURES
@@ -512,8 +512,8 @@ class TestBatchOperator:
         )
         assert batch.execute(self.mock_context) == JOB_ID
 
-    @mock.patch.object(BatchClientHook, "get_job_description")
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type", autospec=True)
     def test_defer_but_fail_before_deferred(self, mock_client, mock_get_job_description):
         """Test that an AirflowException is raised if job_id is not set before deferral."""
         mock_client.return_value.submit_job.return_value = RESPONSE_WITHOUT_FAILURES
@@ -531,9 +531,9 @@ class TestBatchOperator:
             batch.execute(self.mock_context)
         assert f"Error while running job: {JOB_ID} is in FAILED state" in str(exc.value)
 
-    @mock.patch.object(BatchClientHook, "get_job_description")
-    @mock.patch.object(BatchClientHook, "wait_for_job")
-    @mock.patch.object(BatchClientHook, "check_job_success")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
+    @mock.patch.object(BatchClientHook, "wait_for_job", autospec=True)
+    @mock.patch.object(BatchClientHook, "check_job_success", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobQueueLink.persist")
     @mock.patch("airflow.providers.amazon.aws.links.batch.BatchJobDefinitionLink.persist")
     def test_monitor_job_with_logs(
@@ -551,18 +551,18 @@ class TestBatchOperator:
 
         batch.monitor_job(context=None)
 
-        job_description_mock.assert_called_with(job_id=JOB_ID)
+        job_description_mock.assert_called_with(ANY, job_id=JOB_ID)
         job_definition_persist_mock.assert_called_once()
         job_queue_persist_mock.assert_called_once()
         wait_mock.assert_called_once()
         assert len(wait_mock.call_args) == 2
 
     @patch.object(BatchOperator, "log", new_callable=MagicMock)
-    @patch("airflow.providers.amazon.aws.operators.batch.validate_execute_complete_event")
-    @patch.object(BatchClientHook, "check_job_success")
-    @patch.object(BatchClientHook, "get_job_awslogs_info")
-    @patch.object(BatchClientHook, "get_job_all_awslogs_info")
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type")
+    @patch("airflow.providers.amazon.aws.operators.batch.validate_execute_complete_event", autospec=True)
+    @patch.object(BatchClientHook, "check_job_success", autospec=True)
+    @patch.object(BatchClientHook, "get_job_awslogs_info", autospec=True)
+    @patch.object(BatchClientHook, "get_job_all_awslogs_info", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type", autospec=True)
     def test_execute_complete_success_with_logs(
         self,
         mock_client,
@@ -595,7 +595,9 @@ class TestBatchOperator:
         context = {"ti": mock.MagicMock()}
 
         # Mock the log fetcher
-        with patch("airflow.providers.amazon.aws.operators.batch.AwsTaskLogFetcher") as mock_log_fetcher:
+        with patch(
+            "airflow.providers.amazon.aws.operators.batch.AwsTaskLogFetcher", autospec=True
+        ) as mock_log_fetcher:
             mock_fetcher_instance = mock.MagicMock()
             mock_fetcher_instance.get_last_log_messages.return_value = ["log line 1", "log line 2"]
             mock_log_fetcher.return_value = mock_fetcher_instance
@@ -603,21 +605,21 @@ class TestBatchOperator:
             result = batch.execute_complete(context=context, event={"dummy": "event"})
 
             # Assertion - verify logs were fetched
-            mock_get_job_awslogs_info.assert_called_once_with("12345")
+            mock_get_job_awslogs_info.assert_called_once_with(ANY, "12345")
             mock_log_fetcher.assert_called_once()
             mock_fetcher_instance.get_last_log_messages.assert_called_once_with(10000)
 
         assert result == "12345"
-        mock_get_job_all_awslogs_info.assert_called_once_with("12345")
-        mock_check_job_success.assert_called_once_with("12345")
+        mock_get_job_all_awslogs_info.assert_called_once_with(ANY, "12345")
+        mock_check_job_success.assert_called_once_with(ANY, "12345")
         mock_log.info.assert_called_with("Job completed successfully for job_id: %s", "12345")
 
     @patch.object(BatchOperator, "log", new_callable=MagicMock)
-    @patch("airflow.providers.amazon.aws.operators.batch.validate_execute_complete_event")
-    @patch.object(BatchClientHook, "check_job_success")
-    @patch.object(BatchClientHook, "get_job_awslogs_info")
-    @patch.object(BatchClientHook, "get_job_all_awslogs_info")
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type")
+    @patch("airflow.providers.amazon.aws.operators.batch.validate_execute_complete_event", autospec=True)
+    @patch.object(BatchClientHook, "check_job_success", autospec=True)
+    @patch.object(BatchClientHook, "get_job_awslogs_info", autospec=True)
+    @patch.object(BatchClientHook, "get_job_all_awslogs_info", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type", autospec=True)
     def test_execute_complete_success_without_logs(
         self,
         mock_client,
@@ -643,7 +645,9 @@ class TestBatchOperator:
         context = {"ti": mock.MagicMock()}
 
         # Mock the log fetcher to ensure it's not called
-        with patch("airflow.providers.amazon.aws.operators.batch.AwsTaskLogFetcher") as mock_log_fetcher:
+        with patch(
+            "airflow.providers.amazon.aws.operators.batch.AwsTaskLogFetcher", autospec=True
+        ) as mock_log_fetcher:
             result = batch.execute_complete(context=context, event={"dummy": "event"})
 
             # Verify logs were NOT fetched when awslogs_enabled=False
@@ -652,14 +656,14 @@ class TestBatchOperator:
 
         # Assertions
         assert result == "12345"
-        mock_get_job_all_awslogs_info.assert_called_once_with("12345")
-        mock_check_job_success.assert_called_once_with("12345")
+        mock_get_job_all_awslogs_info.assert_called_once_with(ANY, "12345")
+        mock_check_job_success.assert_called_once_with(ANY, "12345")
         mock_log.info.assert_called_with("Job completed successfully for job_id: %s", "12345")
 
-    @patch("airflow.providers.amazon.aws.operators.batch.validate_execute_complete_event")
-    @patch.object(BatchClientHook, "get_job_awslogs_info")
-    @patch.object(BatchClientHook, "get_job_all_awslogs_info")
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type")
+    @patch("airflow.providers.amazon.aws.operators.batch.validate_execute_complete_event", autospec=True)
+    @patch.object(BatchClientHook, "get_job_awslogs_info", autospec=True)
+    @patch.object(BatchClientHook, "get_job_all_awslogs_info", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type", autospec=True)
     def test_execute_complete_failure(
         self, mock_client, mock_get_job_all_awslogs_info, mock_get_job_awslogs_info, mock_validate
     ):
@@ -684,7 +688,9 @@ class TestBatchOperator:
 
         # Assertions - even on failure, logs should be fetched before raising
         context = {"ti": mock.MagicMock()}
-        with patch("airflow.providers.amazon.aws.operators.batch.AwsTaskLogFetcher") as mock_log_fetcher:
+        with patch(
+            "airflow.providers.amazon.aws.operators.batch.AwsTaskLogFetcher", autospec=True
+        ) as mock_log_fetcher:
             mock_fetcher_instance = mock.MagicMock()
             mock_fetcher_instance.get_last_log_messages.return_value = ["error log 1", "error log 2"]
             mock_log_fetcher.return_value = mock_fetcher_instance
@@ -693,13 +699,13 @@ class TestBatchOperator:
                 batch.execute_complete(context=context, event={"dummy": "event"})
 
             # Verify logs were fetched even on failure
-            mock_get_job_awslogs_info.assert_called_once_with("12345")
+            mock_get_job_awslogs_info.assert_called_once_with(ANY, "12345")
             mock_fetcher_instance.get_last_log_messages.assert_called_once_with(10000)
 
-    @patch("airflow.providers.amazon.aws.operators.batch.validate_execute_complete_event")
-    @patch.object(BatchClientHook, "get_job_awslogs_info")
-    @patch.object(BatchClientHook, "get_job_all_awslogs_info")
-    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type")
+    @patch("airflow.providers.amazon.aws.operators.batch.validate_execute_complete_event", autospec=True)
+    @patch.object(BatchClientHook, "get_job_awslogs_info", autospec=True)
+    @patch.object(BatchClientHook, "get_job_all_awslogs_info", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type", autospec=True)
     def test_execute_complete_failure_without_logs(
         self, mock_client, mock_get_job_all_awslogs_info, mock_get_job_awslogs_info, mock_validate
     ):
@@ -720,7 +726,9 @@ class TestBatchOperator:
 
         # Assertions - CloudWatch links should still be persisted even on failure without logs
         context = {"ti": mock.MagicMock()}
-        with patch("airflow.providers.amazon.aws.operators.batch.AwsTaskLogFetcher") as mock_log_fetcher:
+        with patch(
+            "airflow.providers.amazon.aws.operators.batch.AwsTaskLogFetcher", autospec=True
+        ) as mock_log_fetcher:
             with pytest.raises(AirflowException, match="Error while running job"):
                 batch.execute_complete(context=context, event={"dummy": "event"})
 
@@ -729,7 +737,7 @@ class TestBatchOperator:
             mock_log_fetcher.assert_not_called()
 
             # Verify CloudWatch links were still persisted despite failure
-            mock_get_job_all_awslogs_info.assert_called_once_with("12345")
+            mock_get_job_all_awslogs_info.assert_called_once_with(ANY, "12345")
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="durable execution requires Airflow 3.3+")
@@ -738,7 +746,9 @@ class TestBatchOperatorDurable:
 
     @pytest.fixture
     def client(self):
-        with mock.patch("airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type") as m:
+        with mock.patch(
+            "airflow.providers.amazon.aws.hooks.batch_client.AwsBaseHook.get_client_type", autospec=True
+        ) as m:
             m.return_value.submit_job.return_value = {"jobName": JOB_NAME, "jobId": self.NEW_JOB_ID}
             yield m.return_value
 

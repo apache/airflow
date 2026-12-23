@@ -1,6 +1,7 @@
 aarch
 abc
 ABI
+AbstractAgent
 AbstractCapability
 AbstractFileSystem
 AbstractToolset
@@ -220,6 +221,7 @@ Boto
 boto
 botocore
 bq
+Broadcom
 bteq
 bugfix
 bugfixes
@@ -1094,6 +1096,7 @@ lowercased
 lshift
 lte
 lxml
+Lyft
 m-NCUs
 machineTypes
 macOS
@@ -1352,6 +1355,7 @@ PodManager
 PodSpec
 podSpec
 podspec
+Pokémon
 Polaris
 polaris
 polars
@@ -1493,6 +1497,7 @@ rebalance
 rebase
 Rebasing
 Recency
+RecordBatchReader
 recurse
 redeclare
 redelivery
