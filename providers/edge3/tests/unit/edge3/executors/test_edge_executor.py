@@ -1103,6 +1103,20 @@ class TestRevokeCallback(_WorkloadFactory):
         with create_session() as session:
             assert session.scalars(select(EdgeJobModel.task_id)).all() == [other.callback.id]
 
+    def test_revoke_callback_leaves_callers_session_intact(self):
+        executor = EdgeExecutor()
+        workload = self._make_execute_callback()
+        with create_session() as session:
+            executor.queue_workload(workload, session=session)
+            session.commit()
+
+            job = session.scalar(select(EdgeJobModel))
+            executor.revoke_callback(
+                callback=mock.create_autospec(ExecutorCallback, instance=True, key=workload.callback.key)
+            )
+
+            assert job in session
+
 
 class TestQueueWorkload(_WorkloadFactory):
     @pytest.fixture(autouse=True)

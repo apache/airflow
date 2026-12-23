@@ -598,8 +598,7 @@ class EdgeExecutor(BaseExecutor):
         for job in jobs:
             self._delete_job(job, session)
 
-    @provide_session
-    def revoke_callback(self, *, callback: ExecutorCallback, session: Session = NEW_SESSION):
+    def revoke_callback(self, *, callback: ExecutorCallback):
         """
         Revoke an executor callback from the executor.
 
@@ -607,26 +606,26 @@ class EdgeExecutor(BaseExecutor):
         the corresponding EdgeJobModel record to prevent edge workers from picking it up.
 
         :param callback: Executor callback to revoke
-        :param session: Database session
         """
         key = callback.key
         self.running.discard(key)
         self.last_reported_state.pop(key, None)
 
-        jobs = session.scalars(
-            select(EdgeJobModel)
-            .with_for_update()
-            .where(
-                EdgeJobModel.dag_id == EXECUTE_CALLBACK_TAG,
-                EdgeJobModel.task_id == key.id,
-                EdgeJobModel.run_id == build_callback_run_id(key.id),
-                EdgeJobModel.map_index == CALLBACK_JOB_MAP_INDEX,
-                EdgeJobModel.try_number == CALLBACK_JOB_TRY_NUMBER,
-                EdgeJobModel.team_name == self.team_name,
+        with create_session(scoped=False) as session:
+            jobs = session.scalars(
+                select(EdgeJobModel)
+                .with_for_update()
+                .where(
+                    EdgeJobModel.dag_id == EXECUTE_CALLBACK_TAG,
+                    EdgeJobModel.task_id == key.id,
+                    EdgeJobModel.run_id == build_callback_run_id(key.id),
+                    EdgeJobModel.map_index == CALLBACK_JOB_MAP_INDEX,
+                    EdgeJobModel.try_number == CALLBACK_JOB_TRY_NUMBER,
+                    EdgeJobModel.team_name == self.team_name,
+                )
             )
-        )
-        for job in jobs:
-            self._delete_job(job, session)
+            for job in jobs:
+                self._delete_job(job, session)
         self.log.info("Revoked callback %s from EdgeExecutor", key)
 
     def try_adopt_task_instances(self, tis: Sequence[TaskInstance]) -> Sequence[TaskInstance]:
