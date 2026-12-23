@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from contextlib import suppress
 from unittest import mock
@@ -302,7 +303,13 @@ class TestAirbyteSyncTrigger:
 
         mock_time.time.return_value = end_time - 60
 
-        mock_get_job_status.return_value = JobStatusEnum.RUNNING
+        polled = threading.Event()
+
+        def get_job_status(job_id):
+            polled.set()
+            return JobStatusEnum.RUNNING
+
+        mock_get_job_status.side_effect = get_job_status
 
         trigger = AirbyteSyncTrigger(
             conn_id=self.CONN_ID,
@@ -314,7 +321,7 @@ class TestAirbyteSyncTrigger:
 
         task = asyncio.create_task(trigger.run().__anext__())
 
-        await asyncio.sleep(0)
+        assert await asyncio.to_thread(polled.wait, 10)
 
         assert task.done() is False
 
@@ -325,6 +332,34 @@ class TestAirbyteSyncTrigger:
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
+    async def test_status_request_does_not_block_event_loop(self, mock_get_job_status, end_time):
+        """Assert that other coroutines keep running while the status request waits for a response."""
+        response_ready = threading.Event()
+        got_response = []
+
+        def get_job_status(hook, job_id):
+            # The event is set from the event loop, so this times out if the request blocks the loop.
+            got_response.append(response_ready.wait(timeout=10))
+            return JobStatusEnum.SUCCEEDED
+
+        mock_get_job_status.side_effect = get_job_status
+        trigger = AirbyteSyncTrigger(
+            conn_id=self.CONN_ID,
+            poll_interval=self.POLL_INTERVAL,
+            end_time=end_time,
+            job_id=self.JOB_ID,
+        )
+
+        task = asyncio.create_task(trigger.run().__anext__())
+        await asyncio.sleep(0)
+        response_ready.set()
+        event = await task
+
+        assert got_response == [True]
+        assert event.payload["status"] == "success"
 
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
