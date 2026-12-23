@@ -50,7 +50,7 @@ from airflow.sdk.coordinators._sidecar.jobs.mapping import (
     resolve_python_dag_bindings,
     should_resolve_mapped_bindings,
 )
-from airflow.sdk.definitions.xcom_arg import MapXComArg
+from airflow.sdk.definitions.xcom_arg import MapXComArg, ZipXComArg
 from airflow.sdk.exceptions import AirflowSkipException
 from airflow.sdk.execution_time.comms import (
     ErrorResponse,
@@ -85,6 +85,14 @@ def skip_two(x):
 
 def to_kwargs(pair):
     return {"x": pair[0], "y": pair[1]}
+
+
+def as_list(pair):
+    return list(pair)
+
+
+def append_z(items):
+    return items + ["z"]
 
 
 @task
@@ -177,6 +185,12 @@ def zip_under_map():
     with DAG("d") as dag:
         stub(fn_xy).expand(x=nums().zip(letters()).map(to_kwargs))
     return dag, "fn_xy", {("nums", -1): [1, 2], ("letters", -1): ["a", "b", "c"]}, {"fn_xy": 2}
+
+
+def chained_maps_over_a_zip():
+    with DAG("d") as dag:
+        stub(fn_pair).expand(pair=nums().zip(letters()).map(as_list).map(append_z))
+    return dag, "fn_pair", {("nums", -1): [1, 2], ("letters", -1): ["a", "b", "c"]}, {"fn_pair": 2}
 
 
 def map_skips_an_instance():
@@ -275,6 +289,17 @@ def null_row_of_a_mapped_upstream():
     return dag, "fn_xy", xcoms, {"fn_xy": 3, "produce": 3}
 
 
+def group_arg_under_another_name():
+    with DAG("d") as dag:
+
+        @task_group
+        def tg(v):
+            stub(fn_wv)(w=v, v=1)
+
+        tg.expand(v=nums().map(inc))
+    return dag, "tg.fn_wv", {("nums", -1): [1, 2, 3]}, {"tg.fn_wv": 3, "tg": 3}
+
+
 def group_upstream_without_a_row():
     dag, xcoms, counts = _group_dag()
     del xcoms[("tg.fn_v", 1)]
@@ -294,12 +319,14 @@ SCENARIOS = [
     zip_concat_map,
     map_over_an_upstream,
     zip_under_map,
+    chained_maps_over_a_zip,
     map_skips_an_instance,
     expand_kwargs_literal,
     expand_kwargs_replacing_partial,
     expand_kwargs_upstream,
     expand_kwargs_map,
     group_arg,
+    group_arg_under_another_name,
     group_same_group_upstream,
     group_upstream_without_a_row,
     group_reduce,
@@ -376,32 +403,47 @@ def _receive(bindings: list[dict]) -> dict[str, Any]:
     }
 
 
-def _find_callables(op, name: str) -> list:
-    """Find the map() callables of argument *name*, which a Dag definition's runtime finds the same way."""
+def _find_map(op, key: str) -> MapXComArg | None:
+    """
+    Find the map() under *key* of the task's expand input, or of its mapped task group's.
+
+    A Dag definition's runtime finds it the same way: by a group member's stored ``group_arg`` key, and by
+    the binding's name otherwise.
+    """
     if op.is_mapped:
         value = op._get_specified_expand_input().value
     else:
-        # The scenarios name each group member's parameter after the group key it reads.
         value = op.get_closest_mapped_task_group()._expand_input.value
-    source = value.get(name) if isinstance(value, Mapping) else value
-    return list(source.callables) if isinstance(source, MapXComArg) else []
+    source = value.get(key) if isinstance(value, Mapping) else value
+    return source if isinstance(source, MapXComArg) else None
 
 
-def _apply_callables(op, name: str, value: Any) -> Any:
-    for fn in _find_callables(op, name):
+def _apply_callables(op, key: str, value: Any) -> Any:
+    if (source := _find_map(op, key)) is None:
+        return value
+    if isinstance(source.arg, ZipXComArg):
         # JSON has no tuple, so a zip() element reaches a runtime as a list.
-        value = fn(tuple(value) if isinstance(value, list) else value)
+        value = tuple(value)
+    for fn in source.callables:
+        value = fn(value)
     return value
 
 
-def _apply_runtime_steps(bindings: list[dict], op) -> dict[str, Any]:
+def _apply_runtime_steps(bindings: list[dict], op, stored: Sequence[TaskArgBinding]) -> dict[str, Any]:
     """
     Do what ADR-0016's runtime steps do with the bindings.
 
     For each binding in order: apply its map() callables, take its ``kwarg``, and spread a ``spread``
     dict into the arguments. A spread dict leaves the arguments it does not hold to the handler's own
     defaults.
+
+    :param stored: The task's stored bindings, whose ``group_arg`` names the group key a member reads.
     """
+    group_keys = {
+        entry["name"]: entry["group_arg"]["key"]
+        for entry in (binding.model_dump(exclude_none=True) for binding in stored)
+        if "group_arg" in entry
+    }
     args: dict[str, Any] = {}
     spread: dict[str, Any] | None = None
     # A dict that map() builds is built once per instance, and each kwarg binding takes its key from it.
@@ -412,11 +454,12 @@ def _apply_runtime_steps(bindings: list[dict], op) -> dict[str, Any]:
             continue
         value: Any = binding["value"]
         if binding.get("apply_map"):
+            key = group_keys.get(binding["name"], binding["name"])
             if binding.get("kwarg") is None:
-                value = _apply_callables(op, binding["name"], value)
+                value = _apply_callables(op, key, value)
             else:
                 if built is None:
-                    built = (_apply_callables(op, binding["name"], value),)
+                    built = (_apply_callables(op, key, value),)
                 value = built[0]
         if (kwarg := binding.get("kwarg")) is not None:
             value = value[kwarg] if kwarg in value else binding["fallback"]
@@ -512,7 +555,8 @@ def _resolve_from_stub_task(case, ti, ti_context):
 def _resolve_from_dag_definition(case, ti, ti_context):
     if not should_resolve_mapped_bindings(ti, ti_context.arg_bindings):
         return _receive([binding.model_dump(exclude_unset=True) for binding in ti_context.arg_bindings])
-    return _apply_runtime_steps(resolve_dag_definition_bindings(ti, ti_context, case.dag_data), case.op)
+    resolved = resolve_dag_definition_bindings(ti, ti_context, case.dag_data)
+    return _apply_runtime_steps(resolved, case.op, ti_context.arg_bindings or ())
 
 
 RESOLVERS = [
