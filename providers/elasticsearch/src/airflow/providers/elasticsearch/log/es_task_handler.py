@@ -170,6 +170,8 @@ def _safe_build_structured_log_message(hit_dict: dict[str, Any]) -> StructuredLo
 VALID_ES_CONFIG_KEYS = set(inspect.signature(elasticsearch.Elasticsearch.__init__).parameters.keys())
 # Remove `self` from the valid set of kwargs
 VALID_ES_CONFIG_KEYS.remove("self")
+ES_AUTH_CONFIG_KEYS = {"api_key", "basic_auth", "bearer_auth", "http_auth"} & VALID_ES_CONFIG_KEYS
+ES_BASIC_AUTH_CONFIG_KEYS = {"basic_auth", "http_auth"}
 
 
 def get_es_kwargs_from_config() -> dict[str, Any]:
@@ -179,6 +181,18 @@ def get_es_kwargs_from_config() -> dict[str, Any]:
         if elastic_search_config
         else {}
     )
+    # ``getsection`` returns the ``_cmd`` / ``_secret`` variants of the auth options under their own
+    # names, so read the auth options through ``conf.get``, which resolves those variants.
+    for key in ES_AUTH_CONFIG_KEYS:
+        value = conf.get("elasticsearch_configs", key, fallback=None)
+        if not value:
+            continue
+        # The client base64-encodes only a (user, password) tuple and sends a string as written. The
+        # base64 alphabet has no colon, so a value with one is a plain ``user:password``.
+        if key in ES_BASIC_AUTH_CONFIG_KEYS and ":" in value:
+            kwargs_dict[key] = tuple(value.split(":", 1))
+        else:
+            kwargs_dict[key] = value
     return kwargs_dict
 
 

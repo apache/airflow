@@ -24,7 +24,7 @@ import pickle
 import warnings
 from types import SimpleNamespace
 from unittest import mock
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 import pytest
 import tenacity
@@ -94,7 +94,7 @@ class TestHttpOperator:
             response_check=response_check,
         )
 
-        with mock.patch.object(operator.log, "info") as mock_info:
+        with mock.patch.object(operator.log, "info", autospec=True) as mock_info:
             with pytest.raises(AirflowException):
                 operator.execute({})
             calls = [mock.call("Calling HTTP method"), mock.call("invalid response")]
@@ -163,7 +163,7 @@ class TestHttpOperator:
                 operator.execute(context={})
             else:
                 # Non-deferrable path needs a network mock; only assert no advisory was logged.
-                with mock.patch.object(operator, "execute_sync", return_value="ok") as sync:
+                with mock.patch.object(operator, "execute_sync", return_value="ok", autospec=True) as sync:
                     result = operator.execute(context={})
                 assert result == "ok"
                 sync.assert_called_once()
@@ -549,7 +549,7 @@ class TestHttpOperator:
         )
         assert result == '{"value": 1}'
 
-    @patch.object(HttpHook, "run_with_advanced_retry")
+    @patch.object(HttpHook, "run_with_advanced_retry", autospec=True)
     def test_retry_args(self, mock_run_with_advanced_retry, requests_mock):
         requests_mock.get("http://www.example.com", exc=Exception("Example Exception"))
         retry_args = dict(
@@ -565,10 +565,10 @@ class TestHttpOperator:
             retry_args=retry_args,
         )
         operator.execute({})
-        mock_run_with_advanced_retry.assert_called_with(retry_args, "/", {}, {}, {})
+        mock_run_with_advanced_retry.assert_called_with(ANY, retry_args, "/", {}, {}, {})
         assert mock_run_with_advanced_retry.call_count == 1
 
-    @patch.object(HttpHook, "run_with_advanced_retry")
+    @patch.object(HttpHook, "run_with_advanced_retry", autospec=True)
     def test_pagination_retry_args(
         self,
         mock_run_with_advanced_retry,
@@ -609,8 +609,8 @@ class TestHttpOperator:
         operator.execute({})
         mock_run_with_advanced_retry.assert_has_calls(
             [
-                call(retry_args, "/", {}, {}, {}),
-                call(retry_args, endpoint="/", data={}, headers={}, extra_options={}),
+                call(ANY, retry_args, "/", {}, {}, {}),
+                call(ANY, retry_args, endpoint="/", data={}, headers={}, extra_options={}),
             ]
         )
 

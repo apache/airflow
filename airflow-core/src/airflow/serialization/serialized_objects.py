@@ -1038,12 +1038,31 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             )
             del serialized_op["partial_kwargs"]["python_callable"]
 
+        # The loop above drops None, which a stub stores as 0 (see _get_stub_execution_timeout_to_store).
+        if op.is_stub and "execution_timeout" in op.partial_kwargs and op.execution_timeout is None:
+            serialized_op["partial_kwargs"]["execution_timeout"] = cls.serialize(datetime.timedelta(0))
+
         serialized_op["_is_mapped"] = True
         return serialized_op
 
     @classmethod
     def serialize_operator(cls, op: SdkOperator) -> dict[str, Any]:
         return cls._serialize_node(op)
+
+    @staticmethod
+    def _get_stub_execution_timeout_to_store(op: SdkOperator) -> datetime.timedelta | None:
+        """
+        Return the ``execution_timeout`` to store for an unmapped stub, or ``None`` if it sets none.
+
+        The coordinator fills in the worker's default only when none is stored, so a ``None`` the Dag
+        sets is stored as 0, meaning no timeout. The identity check keeps a value set after init, as a
+        cluster policy does. It cannot see a ``None`` set that way when the Dag processor has no
+        default, so a policy should set ``timedelta(0)`` to turn the timeout off.
+        """
+        passed = "execution_timeout" in getattr(op, "_BaseOperator__init_kwargs", {})
+        if not passed and op.execution_timeout is OPERATOR_DEFAULTS["execution_timeout"]:
+            return None
+        return op.execution_timeout or datetime.timedelta(0)
 
     @classmethod
     def _serialize_node(cls, op: SdkOperator) -> dict[str, Any]:
@@ -1086,12 +1105,12 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             from airflow.serialization.stub_arg_bindings import build_arg_bindings
 
             serialize_op["is_stub"] = True
-            if (
-                not op.is_mapped
-                and isinstance(op, DecoratedOperator)
-                and (arg_bindings := build_arg_bindings(op))
-            ):
-                serialize_op["_arg_bindings"] = arg_bindings
+            if not op.is_mapped:
+                if isinstance(op, DecoratedOperator) and (arg_bindings := build_arg_bindings(op)):
+                    serialize_op["_arg_bindings"] = arg_bindings
+                serialize_op.pop("execution_timeout", None)
+                if (execution_timeout := cls._get_stub_execution_timeout_to_store(op)) is not None:
+                    serialize_op["execution_timeout"] = execution_timeout.total_seconds()
 
         if op.start_trigger_args:
             serialize_op["start_trigger_args"] = _encode_start_trigger_args(op.start_trigger_args)
@@ -1613,6 +1632,9 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         # Only include OPERATOR_DEFAULTS values that differ from schema defaults
         for k, v in OPERATOR_DEFAULTS.items():
             if k not in SerializedBaseOperator.get_serialized_fields():
+                continue
+            # The worker enforces it, so the worker fills in its own default.
+            if k == "execution_timeout":
                 continue
 
             # Exclude values that are None or empty collections

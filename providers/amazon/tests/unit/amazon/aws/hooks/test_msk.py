@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from botocore.credentials import CredentialProvider
@@ -36,7 +37,7 @@ class TestMskHook:
         assert self.hook.client_type == "kafka"
 
     @mock.patch.dict("sys.modules", {"aws_msk_iam_sasl_signer": MOCK_MSK_SIGNER_MODULE})
-    @mock.patch.object(MskHook, "get_session")
+    @mock.patch.object(MskHook, "get_session", autospec=True)
     def test_confluent_token(self, mock_get_session):
         credentials = mock_get_session.return_value.get_credentials.return_value
         mock_generate_auth_token = (
@@ -51,7 +52,7 @@ class TestMskHook:
         assert region == "us-east-1"
         assert isinstance(credentials_provider, CredentialProvider)
         assert credentials_provider.load() is credentials
-        mock_get_session.assert_called_once_with(region_name="us-east-1")
+        mock_get_session.assert_called_once_with(ANY, region_name="us-east-1")
         assert token == "token"
         assert expiry == 1_700_000_900.0
 

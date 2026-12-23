@@ -544,7 +544,10 @@ class TestS3ArchiveDagBundle:
             "GetObject",
         )
         client = bundle.s3_hook.get_conn()
-        with mock.patch.object(client, "get_object", side_effect=error), pytest.raises(ClientError):
+        with (
+            mock.patch.object(client, "get_object", side_effect=error, autospec=True),
+            pytest.raises(ClientError),
+        ):
             bundle.refresh()
 
         assert (bundle.path / "dag_01.py").is_file()

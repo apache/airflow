@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from sqlalchemy import delete, or_
@@ -74,9 +74,9 @@ class TestS3ToSqlTransfer:
         del bad_hook.insert_rows
         return bad_hook
 
-    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.NamedTemporaryFile")
-    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.BaseHook.get_connection")
-    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.S3Hook.get_key")
+    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.NamedTemporaryFile", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.BaseHook.get_connection", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.S3Hook.get_key", autospec=True)
     def test_execute(self, mock_get_key, mock_get_connection, mock_tempfile, mock_parser):
         mock_conn = MagicMock()
         mock_hook = MagicMock()
@@ -86,6 +86,7 @@ class TestS3ToSqlTransfer:
         S3ToSqlOperator(parser=mock_parser, **self.s3_to_sql_transfer_kwargs).execute({})
 
         mock_get_key.assert_called_once_with(
+            ANY,
             key=self.s3_to_sql_transfer_kwargs["s3_key"],
             bucket_name=self.s3_to_sql_transfer_kwargs["s3_bucket"],
         )
@@ -104,9 +105,9 @@ class TestS3ToSqlTransfer:
             commit_every=self.s3_to_sql_transfer_kwargs["commit_every"],
         )
 
-    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.NamedTemporaryFile")
-    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.BaseHook.get_connection")
-    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.S3Hook.get_key")
+    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.NamedTemporaryFile", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.BaseHook.get_connection", autospec=True)
+    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.S3Hook.get_key", autospec=True)
     def test_execute_with_bad_hook(
         self, mock_get_key, mock_get_connection, mock_tempfile, mock_parser, mock_bad_hook
     ):
@@ -117,7 +118,7 @@ class TestS3ToSqlTransfer:
         with pytest.raises(AirflowException):
             S3ToSqlOperator(parser=mock_parser, **self.s3_to_sql_transfer_kwargs).execute({})
 
-    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.BaseHook.get_connection")
+    @patch("airflow.providers.amazon.aws.transfers.s3_to_sql.BaseHook.get_connection", autospec=True)
     def test_hook_params(self, mock_get_connection, mock_parser):
         mock_conn = MagicMock()
         mock_hook = MagicMock()
