@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
 from pathlib import Path
 from typing import cast
@@ -504,6 +505,28 @@ def test_any_other_error_fails_the_task_with_retries(mock_load, make_ti_context)
     reply = resolve_task_args(_request(make_ti_context, [_PARAM]))
 
     assert reply == ArgBindingsFailed(outcome="fail", error="LookupError: Dag 'd' is not in 'mapped.py'")
+
+
+def test_the_dag_bundle_version_stays_locked_while_resolving(rows, make_ti_context, tmp_path):
+    request = _request(make_ti_context, [_PARAM]).model_copy(
+        update={"bundle_info": BundleInfo(name="dags", version="v1")}
+    )
+    lock_file = tmp_path / "dags" / "v1"
+
+    def load(*args):
+        with lock_file.open() as f, pytest.raises(BlockingIOError):
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return _expand_over_mapped_rows()
+
+    with (
+        mock.patch("airflow.dag_processing.bundles.base.STALE_BUNDLE_TRACKING_FOLDER", tmp_path),
+        mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True, side_effect=load),
+    ):
+        reply = resolve_task_args(request)
+
+    assert isinstance(reply, ArgBindingsResult)
+    with lock_file.open() as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 @mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True)
