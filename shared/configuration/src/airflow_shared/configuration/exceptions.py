@@ -22,3 +22,7 @@ from __future__ import annotations
 
 class AirflowConfigException(Exception):
     """Raise when there is a configuration problem."""
+
+
+class SecretsBackendKwargsLoopError(AirflowConfigException):
+    """Raise when the kwargs of a secrets backend would have to be read from that same backend."""

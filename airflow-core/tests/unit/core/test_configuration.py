@@ -41,6 +41,7 @@ from airflow.configuration import (
     get_airflow_config,
     get_airflow_home,
     get_all_expansion_variables,
+    get_custom_secret_backend,
     initialize_secrets_backends,
     run_command,
     write_default_airflow_configuration_if_needed,
@@ -951,6 +952,24 @@ class TestConf:
         secrets_backend = backends[0]
         assert secrets_backend.__class__.__name__ == "FakeSecretsBackend"
         assert secrets_backend.connections_prefix == "/worker/connections"
+
+    @pytest.mark.parametrize(
+        ("env", "options"),
+        [
+            pytest.param({"AIRFLOW__SECRETS__BACKEND_KWARGS_SECRET": "path"}, {}, id="environment"),
+            pytest.param({}, {("secrets", "backend_kwargs_secret"): "path"}, id="config-file"),
+        ],
+    )
+    def test_backend_kwargs_from_the_backend_they_configure(self, env, options):
+        """Reading the kwargs from the backend that needs them fails with a clear error."""
+        with (
+            mock.patch.dict("os.environ", env),
+            conf_vars({("secrets", "backend"): FAKE_BACKEND_PATH, **options}),
+        ):
+            with pytest.raises(
+                AirflowConfigException, match=r"Cannot read \[secrets\] backend_kwargs from a secrets backend"
+            ):
+                get_custom_secret_backend()
 
     @mock.patch("airflow._shared.secrets_masker.mask_secret")
     @mock.patch("airflow.sdk.log.mask_secret")

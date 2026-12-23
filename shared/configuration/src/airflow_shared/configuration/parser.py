@@ -33,13 +33,14 @@ import warnings
 from collections.abc import Callable, Generator, Iterable
 from configparser import ConfigParser, NoOptionError, NoSectionError
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from enum import Enum
 from json.decoder import JSONDecodeError
 from re import Pattern
 from typing import IO, TYPE_CHECKING, Any, TypeVar, overload
 
-from .exceptions import AirflowConfigException
+from .exceptions import AirflowConfigException, SecretsBackendKwargsLoopError
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +89,11 @@ CUSTOM_BACKEND_CONFIG_KEYS = {
     "general": ("secrets", "backend"),
     "worker": ("workers", "secrets_backend"),
 }
+
+# The secrets backend kwargs options being read in this context, to detect one that needs itself.
+_kwargs_options_being_read: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
+    "kwargs_options_being_read", default=frozenset()
+)
 
 
 def team_section_name(team_name: str, section: str) -> str:
@@ -791,18 +797,29 @@ class AirflowConfigParser(ConfigParser):
             else:
                 return None
 
+        being_read = _kwargs_options_being_read.get()
+        if (section, kwargs_key) in being_read:
+            raise SecretsBackendKwargsLoopError(
+                f"Cannot read [{section}] {kwargs_key} from a secrets backend, because it configures that "
+                f"backend. Set {kwargs_key} or {kwargs_key}_cmd instead of {kwargs_key}_secret."
+            )
+        token = _kwargs_options_being_read.set(being_read | {(section, kwargs_key)})
         try:
             backend_kwargs = self.getjson(section=section, key=kwargs_key)
             if not backend_kwargs:
                 backend_kwargs = {}
             elif not isinstance(backend_kwargs, dict):
                 raise ValueError("not a dict")
+        except SecretsBackendKwargsLoopError:
+            raise
         except AirflowConfigException:
             log.warning("Failed to parse [%s] %s as JSON, defaulting to no kwargs.", section, kwargs_key)
             backend_kwargs = {}
         except ValueError:
             log.warning("Failed to parse [%s] %s into a dict, defaulting to no kwargs.", section, kwargs_key)
             backend_kwargs = {}
+        finally:
+            _kwargs_options_being_read.reset(token)
 
         # Collect per-key overrides; they take precedence over the JSON blob.
         env_prefix = _build_kwarg_env_prefix(section, kwargs_key)
@@ -825,6 +842,8 @@ class AirflowConfigParser(ConfigParser):
             if not secrets_client:
                 return None
             return secrets_client.get_config(config_key)
+        except SecretsBackendKwargsLoopError:
+            raise
         except Exception as e:
             raise AirflowConfigException(
                 "Cannot retrieve config from alternative secrets backend. "

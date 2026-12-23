@@ -33,6 +33,7 @@ from tests_common.test_utils.config import (
     conf_vars,
     create_fresh_airflow_config,
 )
+from tests_common.test_utils.fake_secrets_backend import FAKE_BACKEND_PATH
 from tests_common.test_utils.markers import skip_if_force_lowest_dependencies_marker
 
 
@@ -211,3 +212,19 @@ class TestAirflowSDKConfigParser:
         mock_mask_secret.assert_any_call("secret_kwarg_value")
         mock_core_mask_secret.assert_any_call("super_secret_value")
         mock_core_mask_secret.assert_any_call("secret_kwarg_value")
+
+
+def test_worker_backend_kwargs_from_the_backend_they_configure():
+    """On a worker, reading the kwargs from the backend that needs them fails with a clear error."""
+    options = {
+        ("workers", "secrets_backend"): FAKE_BACKEND_PATH,
+        ("workers", "secrets_backend_kwargs_secret"): "path",
+    }
+    with (
+        conf_vars(options),
+        pytest.raises(
+            AirflowConfigException,
+            match=r"Cannot read \[workers\] secrets_backend_kwargs from a secrets backend",
+        ),
+    ):
+        conf._get_custom_secret_backend()
