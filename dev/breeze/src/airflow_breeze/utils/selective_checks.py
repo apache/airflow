@@ -682,6 +682,7 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^scripts/cov/.*\.py$",
             r"^scripts/tools/.*\.py$",
             r"^scripts/tests/.*\.py$",
+            r"^(go|java|ts)-sdk/AGENTS\.md$",
         ],
         FileGroupForCi.PREK_FILES: [
             r"^scripts/ci/prek",
