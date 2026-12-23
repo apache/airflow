@@ -32,11 +32,12 @@ from kubernetes.client import models as k8s
 from pendulum import DateTime
 from sqlalchemy.orm.session import Session
 
+from airflow.providers.cncf.kubernetes.exceptions import KubernetesApiPermissionError
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import AsyncKubernetesHook
 from airflow.providers.cncf.kubernetes.triggers.pod import ContainerState, KubernetesPodTrigger
 from airflow.providers.cncf.kubernetes.utils.pod_manager import PodPhase
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.triggers.base import TriggerEvent, TaskSuccessEvent, TaskFailedEvent
+from airflow.triggers.base import TaskFailedEvent, TaskSuccessEvent, TriggerEvent
 from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_3_PLUS
@@ -109,13 +110,55 @@ def get_read_pod_mock_containers(statuses_to_emit=None):
 
 
 class TestKubernetesPodTrigger:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("end_from_trigger", [False, True])
+    @pytest.mark.parametrize("status", ["success", "failed", "timeout"])
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_container_completion", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
+    async def test_run_container_completion_event(
+        self, mock_wait_pod, mock_completion, trigger, end_from_trigger, status
+    ):
+        trigger.end_from_trigger = end_from_trigger
+        mock_wait_pod.return_value = ContainerState.RUNNING
+        payload = {"status": status, "name": POD_NAME, "namespace": NAMESPACE}
+        mock_completion.return_value = payload
+
+        event = await trigger.run().__anext__()
+
+        if end_from_trigger:
+            assert event == (TaskSuccessEvent() if status == "success" else TaskFailedEvent())
+        else:
+            assert event == TriggerEvent(payload)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("end_from_trigger", [False, True])
+    @pytest.mark.parametrize(
+        "error",
+        [KubernetesApiPermissionError("Forbidden"), RuntimeError("Unexpected failure")],
+    )
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
+    async def test_run_error_event(self, mock_wait_pod, trigger, end_from_trigger, error):
+        trigger.end_from_trigger = end_from_trigger
+        mock_wait_pod.side_effect = error
+
+        event = await trigger.run().__anext__()
+
+        if end_from_trigger:
+            assert event == TaskFailedEvent()
+        else:
+            assert type(event) is TriggerEvent
+            assert event.payload["status"] == "error"
+            assert str(error) in event.payload["message"]
+
     @staticmethod
     def _mock_pod_result(result_to_mock):
         f = Future()
         f.set_result(result_to_mock)
         return f
 
-    def test_serialize(self, trigger):
+    @pytest.mark.parametrize("end_from_trigger", [False, True])
+    def test_serialize(self, trigger, end_from_trigger):
+        trigger.end_from_trigger = end_from_trigger
         classpath, kwargs_dict = trigger.serialize()
 
         assert classpath == TRIGGER_PATH
@@ -125,7 +168,7 @@ class TestKubernetesPodTrigger:
             "base_container_name": BASE_CONTAINER_NAME,
             "kubernetes_conn_id": CONN_ID,
             "connection_extras": None,
-            "end_from_trigger": False,
+            "end_from_trigger": end_from_trigger,
             "poll_interval": POLL_INTERVAL,
             "cluster_context": CLUSTER_CONTEXT,
             "config_dict": CONFIG_DICT,
@@ -201,23 +244,21 @@ class TestKubernetesPodTrigger:
 
     @pytest.mark.asyncio
     @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
-    @pytest.mark.parametrize(("end_from_trigger"), [False, True])
+    @pytest.mark.parametrize("end_from_trigger", [False, True])
     async def test_run_loop_return_success_event(self, mock_wait_pod, trigger, end_from_trigger):
         trigger.end_from_trigger = end_from_trigger
         mock_wait_pod.return_value = ContainerState.TERMINATED
 
-        expected_payload = (
-            {
-                "status": "success",
-                "namespace": "default",
-                "name": "test-pod-name",
-                "message": "All containers inside pod have started successfully.",
-            }
-        )
+        expected_payload = {
+            "status": "success",
+            "namespace": "default",
+            "name": "test-pod-name",
+            "message": "All containers inside pod have started successfully.",
+        }
 
         if end_from_trigger:
-            expected_event = TaskSuccessEvent(expected_payload)
-        else
+            expected_event = TaskSuccessEvent()
+        else:
             expected_event = TriggerEvent(expected_payload)
 
         actual_event = await trigger.run().asend(None)
@@ -266,8 +307,10 @@ class TestKubernetesPodTrigger:
     @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
     @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
     @mock.patch(f"{TRIGGER_PATH}.hook")
-    @pytest.mark.parametrize(("end_from_trigger"), [False, True])
-    async def test_run_loop_return_failed_event(self, mock_hook, mock_method, mock_wait_pod, trigger):
+    @pytest.mark.parametrize("end_from_trigger", [False, True])
+    async def test_run_loop_return_failed_event(
+        self, mock_hook, mock_method, mock_wait_pod, trigger, end_from_trigger
+    ):
         trigger.end_from_trigger = end_from_trigger
         mock_hook.get_pod.return_value = self._mock_pod_result(
             mock.MagicMock(
@@ -278,31 +321,34 @@ class TestKubernetesPodTrigger:
         )
         mock_method.return_value = ContainerState.FAILED
 
-        expected_payload = (
-            {
-                "status": "failed",
-                "namespace": "default",
-                "name": "test-pod-name",
-                "message": "Container state failed",
-                "last_log_time": None,
-            }
-        )
+        expected_payload = {
+            "status": "failed",
+            "namespace": "default",
+            "name": "test-pod-name",
+            "message": "Container state failed",
+            "last_log_time": None,
+        }
 
         if end_from_trigger:
-            expected_event = TaskFailedEvent(expected_payload)
+            expected_event = TaskFailedEvent()
         else:
             expected_event = TriggerEvent(expected_payload)
 
         actual_event = await trigger.run().asend(None)
 
         assert actual_event == expected_event
-# TODO: finish end_from_trigger tests for this trigger
+
     @pytest.mark.asyncio
     @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
     @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
     @mock.patch(f"{TRIGGER_PATH}.hook")
+    @pytest.mark.parametrize("end_from_trigger", [False, True])
     async def test_run_loop_emits_timeout_event_when_execution_deadline_reached(
-        self, mock_hook, mock_define_state, mock_wait_pod
+        self,
+        mock_hook,
+        mock_define_state,
+        mock_wait_pod,
+        end_from_trigger,
     ):
         """
         When the execution deadline has already elapsed before the trigger
@@ -327,6 +373,7 @@ class TestKubernetesPodTrigger:
             trigger_start_time=TRIGGER_START_TIME,
             on_finish_action=ON_FINISH_ACTION,
             trigger_kwargs={"_execution_deadline": past_deadline},
+            end_from_trigger=end_from_trigger,
         )
         # If the short-circuit fails, ``_wait_for_pod_start`` would be called
         # next; making it RUNNING ensures the test fails loudly rather than
@@ -343,13 +390,18 @@ class TestKubernetesPodTrigger:
         # ``_wait_for_container_completion``) is the only timeout site that
         # carries ``last_log_time`` because that's where it can be meaningfully
         # populated.
+        if end_from_trigger:
+            assert actual_event == TaskFailedEvent()
+            return
+
         assert actual_event.payload["status"] == "timeout"
         assert actual_event.payload["namespace"] == NAMESPACE
         assert actual_event.payload["name"] == POD_NAME
         assert "execution_timeout" in actual_event.payload["message"]
 
     @pytest.mark.asyncio
-    async def test_run_emits_timeout_when_deadline_passed_during_pod_startup(self):
+    @pytest.mark.parametrize("end_from_trigger", [False, True])
+    async def test_run_emits_timeout_when_deadline_passed_during_pod_startup(self, end_from_trigger):
         """
         The trigger emits a timeout event if the execution deadline expires
         during pod startup.
@@ -372,6 +424,7 @@ class TestKubernetesPodTrigger:
             # Deadline crosses 1 second from now; ``_wait_for_pod_start`` is mocked
             # to never return so only the deadline can break the wait.
             trigger_kwargs={"_execution_deadline": int(time.time()) + 1},
+            end_from_trigger=end_from_trigger,
         )
 
         async def _hang_forever():
@@ -380,6 +433,10 @@ class TestKubernetesPodTrigger:
 
         with mock.patch.object(trigger_with_deadline, "_wait_for_pod_start", _hang_forever):
             actual_event = await trigger_with_deadline.run().asend(None)
+
+        if end_from_trigger:
+            assert actual_event == TaskFailedEvent()
+            return
 
         assert actual_event.payload["status"] == "timeout"
         assert "execution_timeout" in actual_event.payload["message"]

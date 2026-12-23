@@ -180,6 +180,7 @@ class KubernetesPodTrigger(BaseTrigger):
             "termination_grace_period": self.termination_grace_period,
             "last_log_time": self.last_log_time,
             "logging_interval": self.logging_interval,
+            "end_from_trigger": self.end_from_trigger,
             "trigger_kwargs": self.trigger_kwargs,
         }
         # Subclass triggers with a fixed __init__ signature and older triggerers reject unknown kwargs,
@@ -220,19 +221,19 @@ class KubernetesPodTrigger(BaseTrigger):
             state = await self._wait_for_pod_start_within_deadline()
             if state == ContainerState.TERMINATED:
                 payload = {
-                        "status": "success",
-                        "namespace": self.pod_namespace,
-                        "name": self.pod_name,
-                        "message": "All containers inside pod have started successfully.",
-                        **self.trigger_kwargs,
+                    "status": "success",
+                    "namespace": self.pod_namespace,
+                    "name": self.pod_name,
+                    "message": "All containers inside pod have started successfully.",
+                    **self.trigger_kwargs,
                 }
             elif state == ContainerState.FAILED:
                 payload = {
-                        "status": "failed",
-                        "namespace": self.pod_namespace,
-                        "name": self.pod_name,
-                        "message": "pod failed",
-                        **self.trigger_kwargs,
+                    "status": "failed",
+                    "namespace": self.pod_namespace,
+                    "name": self.pod_name,
+                    "message": "pod failed",
+                    **self.trigger_kwargs,
                 }
 
             else:
@@ -247,11 +248,11 @@ class KubernetesPodTrigger(BaseTrigger):
             message = self._format_exception_description(e)
             self._fired_event = True
             payload = {
-                    "name": self.pod_name,
-                    "namespace": self.pod_namespace,
-                    "status": "timeout",
-                    "message": message,
-                    **self.trigger_kwargs,
+                "name": self.pod_name,
+                "namespace": self.pod_namespace,
+                "status": "timeout",
+                "message": message,
+                **self.trigger_kwargs,
             }
 
             yield self._get_trigger_event(payload)
@@ -295,15 +296,14 @@ class KubernetesPodTrigger(BaseTrigger):
 
             return
 
-    def _get_trigger_event(payload: dict[str, Any]) -> TriggerEvent:
+    def _get_trigger_event(self, payload: dict[str, Any]) -> TriggerEvent:
         if not self.end_from_trigger:
             return TriggerEvent(payload)
 
         if payload.get("status") == "success":
-            return TaskSuccessEvent(payload)
+            return TaskSuccessEvent()
 
-        return TaskFailedEvent(payload)
-
+        return TaskFailedEvent()
 
     def _format_exception_description(self, exc: Exception) -> Any:
         if isinstance(exc, PodLaunchTimeoutException):
@@ -395,45 +395,39 @@ class KubernetesPodTrigger(BaseTrigger):
                     self.pod_namespace,
                     self.pod_name,
                 )
-                return (
-                    {
-                        "status": "timeout",
-                        "namespace": self.pod_namespace,
-                        "name": self.pod_name,
-                        "message": (
-                            f"Pod {self.pod_namespace}/{self.pod_name} reached the task's "
-                            "execution_timeout deadline."
-                        ),
-                        "last_log_time": self.last_log_time,
-                        **self.trigger_kwargs,
-                    }
-                )
+                return {
+                    "status": "timeout",
+                    "namespace": self.pod_namespace,
+                    "name": self.pod_name,
+                    "message": (
+                        f"Pod {self.pod_namespace}/{self.pod_name} reached the task's "
+                        "execution_timeout deadline."
+                    ),
+                    "last_log_time": self.last_log_time,
+                    **self.trigger_kwargs,
+                }
 
             pod = await self._get_pod()
             pod_container_state = self.define_pod_container_state(pod)
 
             if pod_container_state == ContainerState.TERMINATED:
-                return (
-                    {
-                        "status": "success",
-                        "namespace": self.pod_namespace,
-                        "name": self.pod_name,
-                        "last_log_time": self.last_log_time,
-                        **self.trigger_kwargs,
-                    }
-                )
+                return {
+                    "status": "success",
+                    "namespace": self.pod_namespace,
+                    "name": self.pod_name,
+                    "last_log_time": self.last_log_time,
+                    **self.trigger_kwargs,
+                }
 
             if pod_container_state == ContainerState.FAILED:
-                return (
-                    {
-                        "status": "failed",
-                        "namespace": self.pod_namespace,
-                        "name": self.pod_name,
-                        "message": "Container state failed",
-                        "last_log_time": self.last_log_time,
-                        **self.trigger_kwargs,
-                    }
-                )
+                return {
+                    "status": "failed",
+                    "namespace": self.pod_namespace,
+                    "name": self.pod_name,
+                    "message": "Container state failed",
+                    "last_log_time": self.last_log_time,
+                    **self.trigger_kwargs,
+                }
 
             self.log.debug("Container is not completed and still working.")
             now = datetime.datetime.now(tz=datetime.UTC)
