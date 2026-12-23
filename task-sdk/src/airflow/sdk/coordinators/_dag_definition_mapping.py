@@ -27,6 +27,7 @@ element, and leaves the callables to the runtime.
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
@@ -39,7 +40,6 @@ from airflow.sdk.coordinators._sidecar.jobs.mapping import (
     build_literal,
     build_runtime_ti,
     build_value_binding,
-    check_bindings_match,
     dump_entries,
     encode_json,
     resolve_entries,
@@ -103,13 +103,7 @@ def resolve_dag_definition_bindings(
     entries = dump_entries(ti_context)
     try:
         rebuilder = _SerializedDagRebuilder(ti.dag_id, dag_data)
-        check_bindings_match(
-            [_get_compared_fields(entry) for entry in entries],
-            [
-                _get_compared_fields(entry)
-                for entry in rebuilder.get_task_data(ti.task_id).get("_arg_bindings") or ()
-            ],
-        )
+        _check_entries_match(entries, list(rebuilder.get_task_data(ti.task_id).get("_arg_bindings") or ()))
         task = rebuilder.build_stub(ti.task_id, entries)
     except ArgResolutionError:
         raise
@@ -124,8 +118,29 @@ def resolve_dag_definition_bindings(
     return task.resolve(context)
 
 
-def _get_compared_fields(entry: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: entry[key] for key in ("kind", "name", "default", "group_arg") if key in entry}
+def _check_entries_match(stored: list[dict[str, Any]], declared: list[Any]) -> None:
+    """
+    Check that the stored bindings are the ones the runtime's Dag declares, every field exactly as JSON.
+
+    :raises BindingsMismatchError: if they differ. A database can store a large float as an integer, so
+        when a float meets an integer, the error asks for the value as a string.
+    """
+    if json.dumps(stored, sort_keys=True) == json.dumps(declared, sort_keys=True):
+        return
+    hint = ""
+    if _has_float_stored_as_int(stored, declared):
+        hint = ". The database may have stored a large float as an integer, so pass that value as a string"
+    raise BindingsMismatchError(
+        f"The task's stored arguments {stored} do not match the {declared} its Dag declares{hint}"
+    )
+
+
+def _has_float_stored_as_int(stored: Any, declared: Any) -> bool:
+    if isinstance(stored, Mapping) and isinstance(declared, Mapping):
+        return any(_has_float_stored_as_int(stored[k], declared[k]) for k in stored.keys() & declared.keys())
+    if isinstance(stored, list) and isinstance(declared, list):
+        return any(_has_float_stored_as_int(a, b) for a, b in zip(stored, declared))
+    return type(stored) is int and type(declared) is float
 
 
 # TODO(#71364): Decouple this rebuild from the core Dag serialization format. The runtime should send the

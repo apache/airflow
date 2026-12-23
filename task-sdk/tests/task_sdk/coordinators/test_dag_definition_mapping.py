@@ -472,6 +472,37 @@ def test_bindings_the_serialized_task_does_not_declare_are_a_mismatch(
         _resolve(make_ti_context, 0, [stored], dag)
 
 
+_Z = {"name": "z", "kind": "literal", "value": 3}
+
+
+@pytest.mark.parametrize(
+    ("stored", "declared"),
+    [
+        pytest.param(_Z, {**_Z, "value": 4}, id="another-literal"),
+        pytest.param({**_Z, "value": 1}, {**_Z, "value": True}, id="a-bool-for-a-number"),
+        pytest.param(
+            {"name": "z", "kind": "xcom", "task_id": "a"},
+            {"name": "z", "kind": "xcom", "task_id": "b"},
+            id="another-upstream",
+        ),
+    ],
+)
+def test_an_argument_that_changed_since_parsing_is_a_mismatch(rows, make_ti_context, stored, declared):
+    dag = _build_dag(_build_dict_of_lists(path=ROWS), [_PATH, declared])
+
+    with pytest.raises(BindingsMismatchError, match="do not match") as error:
+        _resolve(make_ti_context, 0, [_PATH, stored], dag)
+
+    assert "as a string" not in str(error.value)
+
+
+def test_a_large_float_the_database_stored_as_an_integer_asks_for_a_string(rows, make_ti_context):
+    dag = _build_dag(_build_dict_of_lists(path=ROWS), [_PATH, {**_Z, "value": 1.7234381234567892e18}])
+
+    with pytest.raises(BindingsMismatchError, match="pass that value as a string"):
+        _resolve(make_ti_context, 0, [_PATH, {**_Z, "value": 1723438123456789200}], dag)
+
+
 def test_a_dag_definition_is_resolved_without_the_template_context(rows, make_ti_context):
     dag = _build_dag(_build_dict_of_lists(path=ROWS), [_PATH])
 

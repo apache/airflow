@@ -471,7 +471,8 @@ Core's `deserialize_dag` builds scheduler objects, and those have no `resolve`.
 A placeholder upstream keeps its task id, whether it is mapped, and its task group nesting, which `get_relevant_map_indexes` walks to pick a group member's rows.
 
 The sidecar resolves from the serialized Dag the runtime sends, because that is the version the worker runs.
-If it disagrees with the `_arg_bindings` from `ti_run`, the task fails without retry, as above.
+If it disagrees with the `_arg_bindings` from `ti_run` in any field, a literal's `value` or an upstream's `task_id` included, the task fails without retry, as above.
+Values compare exactly as JSON. A database can store a large float as an integer, so a Dag should pass such a value as a string.
 
 The runtime sends one request before it binds anything:
 
