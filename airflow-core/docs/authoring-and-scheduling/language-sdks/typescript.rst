@@ -282,9 +282,10 @@ on top of the Dag's, and a task's param replaces a Dag param of the same name fo
 created.
 
 A param is a ``value`` or ``required: true``, never both and never neither, and the ``value`` and the
-``schema`` have to be JSON. A ``schema`` cannot have a ``default``, ``description`` or ``source`` key, which
-Airflow reads as the param's own, or a ``self`` key, which makes the Dag fail to load. A param name cannot be
-empty, which Python allows.
+``schema`` have to be JSON. Neither can hold ``undefined``, such as an optional ``minimum`` that was not set,
+which Airflow would read as ``null``: leave the key out instead. A ``schema`` cannot have a ``default``,
+``description`` or ``source`` key, which Airflow reads as the param's own, or a ``self`` key, which makes the
+Dag fail to load. A param name cannot be empty, which Python allows.
 
 The trigger form lists the params in the order of the object's keys. JavaScript puts the keys that look like
 an array index, such as ``"10"``, first and in numeric order, so such params come before the others whatever

@@ -134,11 +134,44 @@ function checkParam(name: string, param: unknown, owner: string): Param {
   }
   return Object.freeze({
     ...(hasValue
-      ? { value: toPlainJson(param["value"], `${label} key "value"`) }
+      ? { value: toParamJson(param["value"], `${label} key "value"`) }
       : { required: true as const }),
     ...(description !== undefined && { description }),
     ...(schema !== undefined && {
-      schema: toPlainJson(schema, `${label} key "schema"`) as Record<string, JsonValue>,
+      schema: toParamJson(schema, `${label} key "schema"`) as Record<string, JsonValue>,
     }),
   }) as Param;
+}
+
+// `toPlainJson` writes `undefined` as `null`, which suits a task's arguments. In a param, an
+// optional property left `undefined`, such as `minimum`, would reach Airflow as `minimum: null`,
+// and Airflow would then refuse every run of the Dag, so it is rejected here instead.
+function toParamJson(value: unknown, label: string): JsonValue {
+  const copy = toPlainJson(value, label);
+  // toPlainJson has thrown for a cycle, so this walk ends.
+  const at = undefinedPath(value, "");
+  if (at !== undefined) {
+    const advice = at.endsWith("]") ? "pass null" : "leave the key out, or pass null";
+    throw new TypeError(
+      `${label} holds undefined at ${at}, which Airflow would read as null; ${advice}`,
+    );
+  }
+  return copy;
+}
+
+function undefinedPath(value: unknown, path: string): string | undefined {
+  if (value === undefined) return path;
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      const found = undefinedPath(value[index], `${path}[${index}]`);
+      if (found !== undefined) return found;
+    }
+  } else if (isPlainRecord(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      const step = key === "" ? '[""]' : path ? `.${key}` : key;
+      const found = undefinedPath(item, `${path}${step}`);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
 }

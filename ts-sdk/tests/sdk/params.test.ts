@@ -508,6 +508,23 @@ describe("a param that is not valid", () => {
     expect(build({ f: { value: 1, schema: { x: () => 1 } } })).toThrow('key "schema" holds');
   });
 
+  it("rejects undefined inside a value or a schema, which Airflow would read as null", () => {
+    const minimum: number | undefined = undefined;
+    expect(build({ days: { value: 7, schema: { type: "integer", minimum } } })).toThrow(
+      'param "days" in the spec for Dag "report" key "schema" holds undefined at minimum, ' +
+        "which Airflow would read as null; leave the key out, or pass null",
+    );
+    expect(build({ f: { value: { tags: ["a", undefined] } } })).toThrow(
+      'key "value" holds undefined at tags[1], which Airflow would read as null; pass null',
+    );
+    expect(() =>
+      new Dag("report").task("report", () => {}, undefined, {
+        params: untyped<Params>({ days: { value: 7, schema: { minimum } } }),
+      }),
+    ).toThrow('task "report" key "schema" holds undefined at minimum');
+    expect(build({ n: { value: null, schema: { type: ["integer", "null"] } } })).not.toThrow();
+  });
+
   it("needs a name", () => {
     expect(build({ "": { value: 1 } })).toThrow("must have a non-empty name");
   });
