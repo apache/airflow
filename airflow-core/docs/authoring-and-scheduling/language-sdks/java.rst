@@ -370,8 +370,8 @@ The trigger form lists the params in the order they are declared, and the order 
 hash is made of. A ``LinkedHashMap`` or a ``SortedMap`` that an ``@Airflow.Params`` method returns keeps its
 order, so use a ``LinkedHashMap`` to choose it. Any other map is sorted by name, including a wrapper such as
 ``Collections.unmodifiableMap(linked)``, which loses its order. A map such as ``Map.of``, ``HashMap`` or
-``Map.copyOf`` iterates in an order that changes from one JVM run to the next, and the Dag would get a new version
-on every parse. A map with one param needs no order.
+``Map.copyOf`` iterates in an order that can change from one JVM run to the next, and the Dag could get a new
+version on every parse. A map with one param needs no order.
 
 Params follow these rules:
 
@@ -384,7 +384,8 @@ Params follow these rules:
   no JSON Schema validator, so it rejects only a required param. Airflow checks the Dag's params when it creates a
   run: for a default that does not match its schema, the scheduler logs ``Failed creating DagRun`` and creates no
   run, and a manual trigger without a valid value is refused with a 400. For a task's param, the run is created,
-  and the worker fails the task before it starts, with ``Invalid params``. Check such a default by hand.
+  and unless its ``conf`` gives a valid value, the worker fails the task before it starts, with
+  ``Invalid params``. Check such a default by hand.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~

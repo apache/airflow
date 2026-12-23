@@ -45,7 +45,8 @@ import java.util.IdentityHashMap
  * validator. Python's `DAG` rejects a Dag with a schedule whose default does not match its schema, and the SDK
  * rejects only a [required] param there. Airflow validates the Dag's params when it creates a run: the scheduler
  * logs "Failed creating DagRun" and creates no run, and a manual trigger without a valid value is refused with a
- * 400. For a task's param, the run is created, and the worker fails the task before it starts.
+ * 400. For a task's param, the run is created, and unless its conf gives a valid value, the worker fails the
+ * task before it starts.
  */
 class Param private constructor(
   internal val isRequired: Boolean,

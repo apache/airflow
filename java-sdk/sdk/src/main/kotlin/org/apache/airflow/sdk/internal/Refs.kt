@@ -135,7 +135,7 @@ object Refs {
    * A `LinkedHashMap` or a `SortedMap` keeps the order its author chose, and so does a map of fewer than two
    * entries. Any other map is sorted by name, including a wrapper around a `LinkedHashMap` such as
    * `Collections.unmodifiableMap(linked)`, because the SDK cannot tell what order the wrapper holds. The iteration
-   * order of a map such as `Map.of`, `HashMap` or `Map.copyOf` changes from one JVM run to the next, which would
+   * order of a map such as `Map.of`, `HashMap` or `Map.copyOf` can change from one JVM run to the next, which could
    * give the Dag a new version on every parse.
    * Sorting rather than rejecting such a map is deliberate: it never fails a Dag that would otherwise work, the
    * result is stable, and an author who wants another order chooses it with a `LinkedHashMap`.

@@ -43,8 +43,8 @@ serialization writes empty params today, so a Dag definition gets no trigger for
    `task = "<task id>"`, it gives that task's own params, which override the Dag's for that task.
    The trigger form lists params in the map's iteration order, and the Dag's version hash depends on that
    order. A `LinkedHashMap` or `SortedMap` keeps its order. Any other map is sorted by name, including a wrapper
-   such as `Collections.unmodifiableMap(linked)`. The iteration order of a map such as `Map.of` changes from one
-   JVM run to the next, and a Dag would otherwise get a new version on every parse. Sorting, rather than
+   such as `Collections.unmodifiableMap(linked)`. The iteration order of a map such as `Map.of` can change from
+   one JVM run to the next, and a Dag could otherwise get a new version on every parse. Sorting, rather than
    rejecting the map, never fails a Dag that would otherwise work. Use a `LinkedHashMap` to choose the order.
 4. A task reads `context.ti.params` as a `Map<String, Object>`, or binds it with
    `context.ti.getParams(Class<T>)`, the same way `DagRun.getConf` binds conf. Both work in a stub
