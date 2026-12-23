@@ -369,6 +369,71 @@ With the interface, ``taskGroup`` declares a group on the Dag or on another grou
 A group takes ``before`` and ``after`` too, which orders the whole group. A group id is made of ASCII letters,
 digits, underscores and dashes, and no task or other group in the Dag can share it.
 
+Setup and teardown
+~~~~~~~~~~~~~~~~~~
+
+A setup prepares what the tasks after it use, and a teardown cleans up. They are Python's ``@setup`` and
+``@teardown``, and the tasks run like any other. A teardown runs once the tasks between it and its setups are
+done, even when they fail, as long as its setup succeeded.
+
+With annotations, ``@Airflow.Setup`` and ``@Airflow.Teardown`` stand where ``@Airflow.Task`` does, inside an
+``@Airflow.TaskGroup`` class too:
+
+.. code-block:: java
+
+    @Airflow.Setup(id = "create_cluster")
+    public String createCluster() { return Clusters.start(); }
+
+    @Airflow.Task(id = "run_query")
+    public void runQuery(String clusterId) { Clusters.query(clusterId); }
+
+    @Airflow.Teardown(id = "delete_cluster", onFailureFailDagrun = true)
+    public void deleteCluster(String clusterId) { Clusters.stop(clusterId); }
+
+    @Airflow.Deps
+    static class Wiring implements ClusterJobDeps {
+      void depends() {
+        var clusterId = createCluster();
+        var queried = runQuery(clusterId);
+        deleteCluster(clusterId).after(queried);
+      }
+    }
+
+With the interface, ``setup`` and ``teardown`` sit beside ``task`` on a Dag and on a task group, and take the same
+arguments:
+
+.. code-block:: java
+
+    var createCluster = dag.setup("create_cluster", CreateCluster.class);
+    var runQuery = dag.task("run_query", RunQuery.class).after(createCluster);
+    dag.teardown("delete_cluster", DeleteCluster.class)
+        .config("on_failure_fail_dagrun", true)
+        .after(createCluster, runQuery);
+
+A teardown is paired with the setups upstream of it. An edge that already exists draws the pairing, whether it
+carries the setup's result or only orders the two, so there is no call for it.
+
+``@Airflow.Setup`` has the attributes of ``@Airflow.Task``. A teardown always gets the ``all_done_setup_success``
+trigger rule, so ``@Airflow.Teardown`` has no ``triggerRule``, and ``config("trigger_rule", ...)`` on a teardown
+throws ``IllegalArgumentException``. ``onFailureFailDagrun`` fails the Dag run when the teardown fails, and only
+``@Airflow.Teardown`` has it. A task that is not a teardown has no such attribute, so setting it does not compile.
+With the interface, ``config("on_failure_fail_dagrun", true)`` on a task that is not a teardown throws
+``IllegalArgumentException``, and ``false`` is accepted and ignored, as in Python.
+
+As in Python, every task right after a setup, a teardown aside, must keep the ``all_success`` trigger rule. A Dag
+that breaks this fails when it is registered, and when it is serialized it becomes an import error. A group holds
+setups and teardowns, and is never one. An edge out of a group leaves from its last tasks that are not teardowns, so
+the group's teardown runs beside the tasks that follow the group. A group has none when each of its last tasks is a
+teardown that follows only setups, as when each setup leads only to its teardown. The edge then leaves from the tasks
+before the group; for a group inside another, it tries the last tasks of the group that holds it next, then the tasks
+before that group, and so on up. If it still finds none, registration throws, whatever the edge leads to. Python
+leaves from the last tasks of the whole Dag instead, which fails with a cycle error when the edge leads to one of
+them and otherwise draws edges from unrelated tasks, so the tasks after the group do not wait for the group either
+way. A loop body cannot hold a setup or a teardown, and registration throws on one. A setup or teardown can trigger a
+Dag run, as in Python: give ``setup`` or ``teardown`` a ``TriggerDagRun``, or return one from an ``@Airflow.Setup``
+or ``@Airflow.Teardown`` method. A condition or a switch cannot be a setup or a teardown. Mapped setup and teardown
+tasks are not supported. The SDK checks these rules; the Dag processor does not.
+
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
 

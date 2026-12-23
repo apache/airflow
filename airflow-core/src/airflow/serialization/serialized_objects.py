@@ -804,19 +804,16 @@ class BaseSerialization:
         attrs = ("default", "description", "schema", "source")
         kwargs = {}
 
-        def is_serialized(val):
+        def decode(val):
             if isinstance(val, dict):
-                return Encoding.TYPE in val
+                return cls.deserialize(val) if Encoding.TYPE in val else val
             if isinstance(val, list):
-                return all(isinstance(item, dict) and Encoding.TYPE in item for item in val)
-            return False
+                return [decode(item) for item in val]
+            return val
 
         for attr in attrs:
             if attr in param_dict:
-                val = param_dict[attr]
-                if is_serialized(val):
-                    val = cls.deserialize(val)
-                kwargs[attr] = val
+                kwargs[attr] = decode(param_dict[attr])
 
         return SerializedParam(
             default=kwargs.get("default"),
