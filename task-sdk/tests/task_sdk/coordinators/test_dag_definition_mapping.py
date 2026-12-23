@@ -496,6 +496,19 @@ def test_an_argument_that_changed_since_parsing_is_a_mismatch(rows, make_ti_cont
     assert "as a string" not in str(error.value)
 
 
+def test_a_binding_field_this_task_sdk_does_not_know_is_not_a_mismatch(rows, make_ti_context):
+    """The Execution API drops the field from the stored bindings, so it is dropped from the declared ones."""
+    dag = _build_dag(
+        _build_dict_of_lists(path=ROWS),
+        [_PATH, {**_Z, "added_later": 1}],
+        partial_kwargs=_build_partial(z=3),
+    )
+
+    resolved = _resolve(make_ti_context, 0, [_PATH, _Z], dag)
+
+    assert resolved[1] == _Z
+
+
 def test_a_large_float_the_database_stored_as_an_integer_asks_for_a_string(rows, make_ti_context):
     dag = _build_dag(_build_dict_of_lists(path=ROWS), [_PATH, {**_Z, "value": 1.7234381234567892e18}])
 

@@ -31,6 +31,7 @@ import json
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
+from airflow.sdk.api.datamodels._generated import TaskArgBinding
 from airflow.sdk.bases.decorator import DecoratedOperator, task_decorator_factory
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.coordinators._sidecar.jobs.mapping import (
@@ -103,7 +104,13 @@ def resolve_dag_definition_bindings(
     entries = dump_entries(ti_context)
     try:
         rebuilder = _SerializedDagRebuilder(ti.dag_id, dag_data)
-        _check_entries_match(entries, list(rebuilder.get_task_data(ti.task_id).get("_arg_bindings") or ()))
+        declared = rebuilder.get_task_data(ti.task_id).get("_arg_bindings") or ()
+        # Read the declared bindings as the stored ones are read, so a field this Task SDK does not know is
+        # dropped from both before they are compared.
+        _check_entries_match(
+            entries,
+            [TaskArgBinding.model_validate(b).model_dump(mode="json", exclude_unset=True) for b in declared],
+        )
         task = rebuilder.build_stub(ti.task_id, entries)
     except ArgResolutionError:
         raise
