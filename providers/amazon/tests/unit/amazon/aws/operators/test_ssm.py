@@ -61,7 +61,7 @@ class TestSsmRunCommandOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(SsmHook, "get_waiter")
+    @mock.patch.object(SsmHook, "get_waiter", autospec=True)
     def test_run_command_wait_combinations(self, mock_get_waiter, wait_for_completion, deferrable, mock_conn):
         self.operator.wait_for_completion = wait_for_completion
         self.operator.deferrable = deferrable
@@ -118,7 +118,7 @@ class TestSsmRunCommandOperator:
             last_response={"Status": "Failed"},
         )
 
-        with mock.patch.object(SsmHook, "get_waiter", return_value=mock_waiter):
+        with mock.patch.object(SsmHook, "get_waiter", return_value=mock_waiter, autospec=True):
             # Should raise WaiterError in traditional mode
             with pytest.raises(WaiterError):
                 self.operator.execute({})
@@ -143,9 +143,12 @@ class TestSsmRunCommandOperator:
 
         # Mock get_command_invocation to return Failed status with exit code
         with (
-            mock.patch.object(SsmHook, "get_waiter", return_value=mock_waiter),
+            mock.patch.object(SsmHook, "get_waiter", return_value=mock_waiter, autospec=True),
             mock.patch.object(
-                SsmHook, "get_command_invocation", return_value={"Status": "Failed", "ResponseCode": 1}
+                SsmHook,
+                "get_command_invocation",
+                return_value={"Status": "Failed", "ResponseCode": 1},
+                autospec=True,
             ),
         ):
             # Should NOT raise in enhanced mode for Failed status
@@ -172,9 +175,12 @@ class TestSsmRunCommandOperator:
 
         # Mock get_command_invocation to return TimedOut status
         with (
-            mock.patch.object(SsmHook, "get_waiter", return_value=mock_waiter),
+            mock.patch.object(SsmHook, "get_waiter", return_value=mock_waiter, autospec=True),
             mock.patch.object(
-                SsmHook, "get_command_invocation", return_value={"Status": "TimedOut", "ResponseCode": -1}
+                SsmHook,
+                "get_command_invocation",
+                return_value={"Status": "TimedOut", "ResponseCode": -1},
+                autospec=True,
             ),
         ):
             # Should raise even in enhanced mode for TimedOut
@@ -201,16 +207,19 @@ class TestSsmRunCommandOperator:
 
         # Mock get_command_invocation to return Cancelled status
         with (
-            mock.patch.object(SsmHook, "get_waiter", return_value=mock_waiter),
+            mock.patch.object(SsmHook, "get_waiter", return_value=mock_waiter, autospec=True),
             mock.patch.object(
-                SsmHook, "get_command_invocation", return_value={"Status": "Cancelled", "ResponseCode": -1}
+                SsmHook,
+                "get_command_invocation",
+                return_value={"Status": "Cancelled", "ResponseCode": -1},
+                autospec=True,
             ),
         ):
             # Should raise even in enhanced mode for Cancelled
             with pytest.raises(WaiterError):
                 self.operator.execute({})
 
-    @mock.patch("airflow.providers.amazon.aws.operators.ssm.SsmRunCommandTrigger")
+    @mock.patch("airflow.providers.amazon.aws.operators.ssm.SsmRunCommandTrigger", autospec=True)
     def test_operator_passes_parameter_to_trigger(self, mock_trigger_class, mock_conn):
         """
         Test that fail_on_nonzero_exit parameter is passed to trigger in deferrable mode.

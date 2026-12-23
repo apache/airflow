@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from botocore.exceptions import ClientError
@@ -207,7 +208,7 @@ class TestS3TablesCreateTableBucketOperator:
         )
         assert result == BUCKET_ARN
 
-    @mock.patch.object(S3TablesHook, "get_table_bucket_arn_by_name", return_value=BUCKET_ARN)
+    @mock.patch.object(S3TablesHook, "get_table_bucket_arn_by_name", return_value=BUCKET_ARN, autospec=True)
     @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
     def test_execute_skip_existing(self, mock_conn, mock_get_arn):
         mock_client = mock.MagicMock()
@@ -220,7 +221,7 @@ class TestS3TablesCreateTableBucketOperator:
         result = self.operator.execute({})
 
         assert result == BUCKET_ARN
-        mock_get_arn.assert_called_once_with(BUCKET_NAME)
+        mock_get_arn.assert_called_once_with(ANY, BUCKET_NAME)
 
     @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
     def test_execute_fail_on_conflict(self, mock_conn):

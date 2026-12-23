@@ -154,9 +154,9 @@ class RefusingConstructor:
 
 def fingerprint_of(mapped_kwargs) -> str | None:
     """The fingerprint of an index whose operator takes no partial kwarg from an upstream."""
-    return InputFingerprint({}, stop_requested=lambda: False, log=Mock(spec=logging.Logger)).compute(
-        mapped_kwargs, Mock(spec=BaseOperator)
-    )
+    return InputFingerprint(
+        {}, stop_requested=lambda: False, log=Mock(spec=logging.Logger), context={}
+    ).compute(mapped_kwargs, Mock(spec=BaseOperator))
 
 
 def run_of(iterable_op: IterableOperator, context, *, trust_checkpoints: bool = False) -> IterationRun:
@@ -5250,6 +5250,26 @@ class TestFingerprintCoversPartialInputsFromUpstream:
 
         assert (2, 1) not in runs
         assert [read(value[1]) for value in results] == ["from-upstream", "from-upstream"]
+
+    @pytest.mark.parametrize(
+        ("value_on_retry", "runs_again"),
+        [("changed-upstream", True), ("from-upstream", False)],
+        ids=["changed", "unchanged"],
+    )
+    def test_an_upstream_value_in_a_field_reshaped_while_rendering(self, value_on_retry, runs_again):
+        """As ``KubernetesPodOperator`` does with ``env_vars``, which it renders from a dict into a list."""
+        render = MockOperator._do_render_template_fields
+
+        def reshaping_render(self, parent, template_fields, context, jinja_env, seen_oids):
+            render(self, parent, template_fields, context, jinja_env, seen_oids)
+            if parent is self and isinstance(self.arg2, dict):
+                self.arg2 = list(self.arg2.items())
+
+        with patch.object(MockOperator, "_do_render_template_fields", reshaping_render):
+            runs, results = self._run_twice(value_on_retry, shape=lambda value: {"TOKEN": value})
+
+        assert ((2, 1) in runs) is runs_again
+        assert [value[1] for value in results] == [[("TOKEN", value_on_retry)]] * 2
 
     def test_a_templated_partial_value_does_not_make_checkpoints_stale(self):
         """Only upstream values count: a value rendered anew every attempt must not force a rerun."""

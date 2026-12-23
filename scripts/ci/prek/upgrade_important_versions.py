@@ -278,7 +278,7 @@ def _is_version_within_cooldown(releases: dict, version: str, cooldown_hours: fl
     files = releases.get(version, [])
     if not files:
         return False
-    upload_time = datetime.fromisoformat(files[0]["upload_time_iso_8601"].replace("Z", "+00:00"))
+    upload_time = datetime.fromisoformat(files[0]["upload_time_iso_8601"])
     effective_hours = COOLDOWN_DAYS * 24 if cooldown_hours is None else cooldown_hours
     cutoff = datetime.now(UTC) - timedelta(hours=effective_hours)
     return upload_time > cutoff
@@ -821,7 +821,7 @@ def get_latest_regctl_release() -> tuple[str, str]:
     for release in response.json():
         if release.get("draft") or release.get("prerelease"):
             continue
-        published_at = datetime.fromisoformat(release["published_at"].replace("Z", "+00:00"))
+        published_at = datetime.fromisoformat(release["published_at"])
         if published_at > cutoff:
             continue
         digest = next(
