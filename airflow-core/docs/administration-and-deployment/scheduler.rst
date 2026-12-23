@@ -253,10 +253,13 @@ However, you can also look at other non-performance-related scheduler configurat
   additional Dag runs with tasks that finished since the last scheduling decision.
   This lets downstream tasks start sooner. Set this to 0 to skip the extra query.
 
-  The query can check every running Dag run even when it finds no matches.
-  After an empty result, the scheduler skips the extra query for 100 ms.
-  It still examines the normal batch every loop. If the query finds a match,
-  it can run again on the next loop.
+  The scheduler commits the normal batch first. If the extra query times out,
+  the scheduler can still queue tasks from the normal batch. The query can
+  check every remaining Dag run, even when it finds a match. After each
+  attempt the scheduler waits for nine times the query duration, with a
+  minimum of 100 ms, before it tries again. For example, a query that takes
+  80 ms delays the next extra check by at least 720 ms. The normal batch
+  still runs every loop.
 
 - :ref:`config:scheduler__use_row_level_locking`
 

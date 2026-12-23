@@ -232,6 +232,10 @@ MAX_PARTITION_CAP_BACKLOG_DAG_IDS_LOGGED = 20
 # committing: a miss would be permanent, as each skipped examination moves last_scheduling_decision forward.
 EXAMINATION_SKIP_CLOCK_SLACK = timedelta(seconds=5)
 
+_MIN_FINISHED_TI_CHECK_INTERVAL = 0.1
+# Leave nine times the query duration for other work, targeting at most 10% of scheduler time.
+_FINISHED_TI_CHECK_BACKOFF = 9
+
 MAX_TI_REFILL_QUERIES_PER_LOOP = 3
 """
 Max extra task instance queries per critical section to fill a partially selected batch.
@@ -3288,29 +3292,60 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 )
                 break
 
-    def _get_dag_runs_to_examine(self, *, session: Session) -> list[DagRun]:
-        """Lock the normal batch first, then look for more runs with newly finished tasks."""
-        dag_runs = list(
-            DagRun.get_running_dag_runs_to_examine(
-                session=session, eagerly_load_dag_tags=self._dag_tags_in_metrics
-            )
+    def _schedule_dag_run_batch(
+        self, guard: CommitProhibitorGuard, dag_runs: Sequence[DagRun], *, session: Session
+    ) -> None:
+        """Commit the batch and send its callbacks before another transaction can fail."""
+        # Listeners called by _schedule_all_dag_runs need the team name.
+        self._stamp_team_names(dag_runs, session)
+        callback_tuples = self._schedule_all_dag_runs(guard, dag_runs, session)
+        if not callback_tuples:
+            return
+
+        cached_get_dag: Callable[[DagRun], SerializedDAG | None] = lru_cache()(
+            partial(self.scheduler_dag_bag.get_dag_for_run, session=session)
         )
+        for dag_run, callback_to_run in callback_tuples:
+            dag = cached_get_dag(dag_run)
+            if dag:
+                self._send_dag_callbacks_to_processor(dag, callback_to_run)
+                # The sink only adds the request to this session. Commit each one so a later Dag
+                # lookup error, or the critical section below rolling back, can't lose it.
+                guard.commit()
+            else:
+                self.log.error("DAG '%s' not found in serialized_dag table", dag_run.dag_id)
+
+    def _schedule_dag_runs_with_finished_tis(
+        self, guard: CommitProhibitorGuard, examined: list[DagRun], *, session: Session
+    ) -> None:
+        """Check for recent completions after the normal batch has committed."""
         if (
-            DagRun.DEFAULT_DAGRUNS_WITH_FINISHED_TIS_TO_EXAMINE > 0
-            and 0 < len(dag_runs) == DagRun.DEFAULT_DAGRUNS_TO_EXAMINE
-            and time.monotonic() >= self._next_finished_ti_check
+            DagRun.DEFAULT_DAGRUNS_WITH_FINISHED_TIS_TO_EXAMINE <= 0
+            or not examined
+            or len(examined) < DagRun.DEFAULT_DAGRUNS_TO_EXAMINE
         ):
+            return
+        start = time.monotonic()
+        if start < self._next_finished_ti_check:
+            return
+
+        try:
             extra = DagRun.get_running_dag_runs_with_finished_tis(
                 session=session,
-                exclude_ids=[dag_run.id for dag_run in dag_runs],
+                exclude_ids=[run.id for run in examined],
                 eagerly_load_dag_tags=self._dag_tags_in_metrics,
             ).all()
-            if extra:
-                dag_runs.extend(extra)
-            else:
-                # An empty search can still probe every running Dag run while sensors are deferring.
-                self._next_finished_ti_check = time.monotonic() + 0.1
-        return dag_runs
+        except OperationalError:
+            # Retry on a later loop so a slow query cannot hold up queueing the normal batch again.
+            session.rollback()
+            self.log.warning("Skipping the extra check for newly finished tasks", exc_info=True)
+            return
+        finally:
+            end = time.monotonic()
+            self._next_finished_ti_check = end + max(
+                _MIN_FINISHED_TI_CHECK_INTERVAL, _FINISHED_TI_CHECK_BACKOFF * (end - start)
+            )
+        self._schedule_dag_run_batch(guard, extra, session=session)
 
     def _do_scheduling(self, session: Session) -> int:
         """
@@ -3329,9 +3364,6 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
           to SCHEDULED, or DagRuns to SUCCESS/FAILURE etc)
 
           By "next oldest", we mean hasn't been examined/scheduled in the most time.
-
-          When the batch is full, the scheduler can check up to
-          ``scheduler.max_dagruns_with_finished_tis_per_loop`` more Dag runs with newly finished tasks.
 
           We don't select all dagruns at once, because the rows are selected with row locks, meaning
           that only one scheduler can "process them", even it is waiting behind other dags. Increasing this
@@ -3353,27 +3385,18 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self._start_queued_dagruns(session)
             guard.commit()
 
-            dag_runs = self._get_dag_runs_to_examine(session=session)
+            # Bulk fetch the currently active dag runs for the dags we are
+            # examining, rather than making one query per DagRun.
+            # Materialize into a list because the multi-team block below iterates
+            # the result and ScalarResult is a one-pass iterator.
+            dag_runs = list(
+                DagRun.get_running_dag_runs_to_examine(
+                    session=session, eagerly_load_dag_tags=self._dag_tags_in_metrics
+                )
+            )
 
-            # Team name should be added before listeners are called in _schedule_all_dag_runs()
-            self._stamp_team_names(dag_runs, session)
-
-            callback_tuples = self._schedule_all_dag_runs(guard, dag_runs, session)
-
-        # Send the callbacks after we commit to ensure the context is up to date when it gets run
-        # cache saves time during scheduling of many dag_runs for same dag
-        cached_get_dag: Callable[[DagRun], SerializedDAG | None] = lru_cache()(
-            partial(self.scheduler_dag_bag.get_dag_for_run, session=session)
-        )
-        for dag_run, callback_to_run in callback_tuples:
-            dag = cached_get_dag(dag_run)
-            if dag:
-                self._send_dag_callbacks_to_processor(dag, callback_to_run)
-                # The sink only adds the request to this session. Commit each one so a later Dag
-                # lookup error, or the critical section below rolling back, can't lose it.
-                session.commit()
-            else:
-                self.log.error("DAG '%s' not found in serialized_dag table", dag_run.dag_id)
+            self._schedule_dag_run_batch(guard, dag_runs, session=session)
+            self._schedule_dag_runs_with_finished_tis(guard, dag_runs, session=session)
 
         with prohibit_commit(session) as guard:
             # Without this, the session has an invalid view of the DB

@@ -3011,7 +3011,9 @@ scheduler:
       description: |
         Maximum number of additional Dag runs to examine for newly finished tasks
         when the scheduler fills its ``max_dagruns_per_loop_to_schedule`` batch.
-        After an empty result, the scheduler skips the extra query for 100 ms.
+        After each extra query, the scheduler waits for nine times the query
+        duration or 100 ms, whichever is longer, before the next extra query.
+        The normal batch still runs every loop.
         Set to 0 to disable the extra query.
       example: ~
       version_added: 3.5.0
