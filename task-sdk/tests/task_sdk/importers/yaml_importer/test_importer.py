@@ -1556,6 +1556,32 @@ def test_import_group_template_reused_with_arguments(mock_bundle):
     assert dag.get_task("publish").upstream_task_ids == {"eu.load", "us.load"}
 
 
+def test_import_python_objects_in_group(mock_bundle):
+    dag = _import_dag(
+        mock_bundle,
+        f"""
+        - group: g
+          extends: [with_callback]
+          with:
+            factory: {{$import: {M}._make_factory, kwargs: {{x: 1}}}}
+        """,
+        extra=textwrap.dedent(f"""\
+            templates:
+              with_callback:
+                tasks:
+                  - id: op
+                    uses: {OP}
+                    with: {{note: {{$arg: factory}}}}
+                    on_success_callback: {{$import: {M}._callback}}
+                    outlets: {{$import: {M}._ORDERS}}
+            """),
+    )
+    op = dag.get_task("g.op")
+    assert op.note() == _make(x=1)
+    assert op.on_success_callback == [_callback]
+    assert op.outlets == [_ORDERS]
+
+
 def test_import_group_children_keep_document_order(mock_bundle):
     dag = _import_dag(
         mock_bundle,

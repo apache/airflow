@@ -112,9 +112,9 @@ def _handler_argument_discriminator(v: Any) -> str:
 OperatorArgumentValue = Annotated[
     Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
-    | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
     | Annotated[XComRef, Tag(XComRef._marker_keys[0])]
     | Annotated[Literal, Tag(_LITERAL_TAG)]
@@ -146,6 +146,7 @@ GroupArgumentValue = Annotated[
     Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
     | Annotated[XComRef, Tag(XComRef._marker_keys[0])]
     | Annotated[Literal, Tag(_LITERAL_TAG)]

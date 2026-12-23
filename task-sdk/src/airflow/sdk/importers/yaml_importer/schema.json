@@ -215,6 +215,9 @@
                 "$ref": "#/$defs/FileRef"
               },
               {
+                "$ref": "#/$defs/ImportRef"
+              },
+              {
                 "$ref": "#/$defs/TemplateRef"
               },
               {
@@ -612,13 +615,13 @@
                 "$ref": "#/$defs/ConstRef"
               },
               {
-                "$ref": "#/$defs/ImportRef"
-              },
-              {
                 "$ref": "#/$defs/ExpandRef"
               },
               {
                 "$ref": "#/$defs/FileRef"
+              },
+              {
+                "$ref": "#/$defs/ImportRef"
               },
               {
                 "$ref": "#/$defs/TemplateRef"

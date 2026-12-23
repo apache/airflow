@@ -1726,6 +1726,11 @@ def test_arg_at_errors(bound, at, message):
     ("body", "message"),
     [
         pytest.param(
+            "tasks: [{group: g, with: {n: {$import: os.getcwd}}, tasks: [{id: a, run: {v: {$arg: n}}}]}]",
+            r"task 'g.a': \$import is not supported in a 'run:' task",
+            id="import-into-run",
+        ),
+        pytest.param(
             "tasks: [{id: a, run: {n: {$arg: n}}}]", "task 'a': no enclosing group binds 'n'", id="unbound"
         ),
         pytest.param(
@@ -1769,9 +1774,10 @@ def test_published_schema_accepts_groups():
             {
                 "group": "g",
                 "tooltip": "t",
-                "with": {"n": 1},
+                "with": {"n": 1, "f": {"$import": "os.getcwd"}},
                 "tasks": [
                     {"id": "a", "run": {"n": {"$arg": "n"}, "m": {"$arg": "n", "at": 0}}},
+                    {"id": "d", "uses": "x.Y", "with": {"f": {"$arg": "f"}}},
                     {"id": "c", "run": {"n": {"$arg": "n", "at": ["k", 0]}}},
                     {"group": "h", "tasks": [{"id": "b"}]},
                 ],
