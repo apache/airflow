@@ -38,23 +38,22 @@ export const FieldRow = ({
   const { t: translate } = useTranslation("components");
   const { paramsDict } = useParamStore(namespace);
   const param = paramsDict[name] ?? paramPlaceholder;
-  const [error, setError] = useState<unknown>(
-    isRequired(param) && param.value === null ? translate("flexibleForm.validationErrorRequired") : undefined,
-  );
-  const [isValid, setIsValid] = useState(!(isRequired(param) && param.value === null));
+  const [updateError, setUpdateError] = useState<unknown>();
+  // The store can clear a value without a call to onUpdate, for example when a parent param changes.
+  const isMissing = isRequired(param) && param.value === null;
+  const isValid = updateError === undefined && !isMissing;
+  const error =
+    isMissing && updateError === undefined ? translate("flexibleForm.validationErrorRequired") : updateError;
 
   const onUpdate = (value?: string, _error?: unknown) => {
     if (_error) {
-      setIsValid(false);
-      setError(_error);
+      setUpdateError(_error);
       rowOnUpdate(undefined, _error);
     } else if (isRequired(param) && (!value || value === "")) {
-      setIsValid(false);
-      setError(translate("flexibleForm.validationErrorRequired"));
+      setUpdateError(translate("flexibleForm.validationErrorRequired"));
       rowOnUpdate(undefined, translate("flexibleForm.validationErrorRequired"));
     } else {
-      setIsValid(true);
-      setError(undefined);
+      setUpdateError(undefined);
       rowOnUpdate();
     }
   };

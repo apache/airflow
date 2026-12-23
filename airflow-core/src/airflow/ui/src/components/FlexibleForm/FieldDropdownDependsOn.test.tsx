@@ -24,6 +24,7 @@ import { paramPlaceholder, useParamStore } from "src/queries/useParamStore";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { FieldDropdown } from "./FieldDropdown";
+import { FieldRow } from "./FieldRow";
 import { FieldSelector } from "./FieldSelector";
 
 const param = (value: ParamValue, schema: Partial<ParamSchema> = {}) => ({
@@ -129,6 +130,22 @@ describe("FieldDropdown with depends_on", () => {
 
     expect(store.current.paramsDict.country).toBeUndefined();
     expect(store.current.paramsDict.city?.value).toBe("berlin");
+  });
+
+  it("shows the required error while a required child is cleared", () => {
+    const store = setUp("required", {
+      city: param("berlin", { depends_on: "country", options_map: cityMap, type: "string" }),
+      country: param("de", { enum: ["de", "fr"], type: "string" }),
+    });
+
+    render(<FieldRow name="city" namespace="required" onUpdate={vi.fn()} />, { wrapper: Wrapper });
+    expect(screen.queryByText("flexibleForm.validationErrorRequired")).toBeNull();
+
+    act(() => store.current.setConf('{"city": "berlin", "country": "fr"}'));
+    expect(screen.getByText("flexibleForm.validationErrorRequired")).toBeDefined();
+
+    act(() => store.current.setConf('{"city": "paris", "country": "fr"}'));
+    expect(screen.queryByText("flexibleForm.validationErrorRequired")).toBeNull();
   });
 
   it("asks for the parent when the parent has no value", () => {
