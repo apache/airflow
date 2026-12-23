@@ -25,6 +25,7 @@ import tempfile
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from http.client import IncompleteRead
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError, URLError
@@ -554,7 +555,10 @@ def process_packages(
 
     for pkg, pinned_version in packages:
         try:
-            data = fetch_pypi_data(pkg)
+            try:
+                data = fetch_pypi_data(pkg)
+            except IncompleteRead:
+                data = fetch_pypi_data(pkg)
             releases = data["releases"]
             cutoff = get_release_cutoff(pkg, cooldown_days, cooldown_overrides or {})
             latest_version_with_cooldown = get_latest_version_with_cooldown(releases, cutoff)
@@ -610,8 +614,9 @@ def process_packages(
         except HTTPError as e:
             console_print(f"[bold red]Error fetching {pkg} from PyPI: HTTP {e.code}[/]")
             continue
-        except URLError as e:
-            console_print(f"[bold red]Error fetching {pkg} from PyPI: {e.reason}[/]")
+        except (IncompleteRead, URLError) as e:
+            reason = e.reason if isinstance(e, URLError) else e
+            console_print(f"[bold red]Error fetching {pkg} from PyPI: {reason}[/]")
             continue
     return outdated_count, skipped_count, explanations, status_counts
 
