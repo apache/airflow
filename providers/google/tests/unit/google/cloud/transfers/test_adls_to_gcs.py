@@ -233,6 +233,47 @@ class TestAdlsToGoogleCloudStorageOperator:
         assert sorted(result) == sorted(EXPECTED_OBJECTS)
 
     @pytest.mark.parametrize(
+        ("dest_gcs", "prefix"),
+        [
+            pytest.param("gs://test/", "", id="bucket-root"),
+            pytest.param("gs://test/backup/", "backup/", id="prefix"),
+            pytest.param("gs://test/backup", "backup/", id="prefix-without-slash"),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.google.cloud.transfers.adls_to_gcs.AzureDataLakeStorageV2Hook", autospec=True
+    )
+    @mock.patch("airflow.providers.google.cloud.transfers.adls_to_gcs.GCSHook", autospec=True)
+    def test_execute_without_replace_skips_existing_objects(
+        self, gcs_mock_hook, adls_mock_hook, dest_gcs, prefix
+    ):
+        """Only objects missing at the destination are uploaded, with and without a destination prefix."""
+        mock_file_system(adls_mock_hook, MOCK_PATHS)
+        gcs_mock_hook.return_value.list.return_value = [
+            f"{prefix}test/TEST1.csv",
+            f"{prefix}test/path/TEST3.csv",
+            f"{prefix}test/empty/",
+        ]
+        operator = ADLSToGCSOperator(
+            task_id=TASK_ID,
+            src_adls=ADLS_PATH_1,
+            dest_gcs=dest_gcs,
+            file_system_name=TEST_FILE_SYSTEM_NAME,
+            replace=False,
+            azure_data_lake_conn_id=AZURE_CONN_ID,
+            return_gcs_uris=True,
+        )
+
+        expected = {
+            f"{prefix}test/TEST2.csv",
+            f"{prefix}test/path/PARQUET.parquet",
+            f"{prefix}test/path/PIC.png",
+        }
+        assert set(operator.execute(None)) == {f"gs://test/{name}" for name in expected}
+        uploaded = [call.kwargs["object_name"] for call in gcs_mock_hook.return_value.upload.call_args_list]
+        assert sorted(uploaded) == sorted(expected)
+
+    @pytest.mark.parametrize(
         ("src_adls", "expected"),
         [
             pytest.param("test/empty", ["gs://test/test/empty/"], id="empty-folder"),
