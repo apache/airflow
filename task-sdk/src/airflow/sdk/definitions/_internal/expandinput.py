@@ -231,7 +231,7 @@ def compute_index_for_each_field(map_index: int, lengths: Mapping[str, int]) -> 
 
     The arguments are combined as ``itertools.product`` combines them in the order they were
     given, so the last one varies fastest: position 3 of ``a=[1, 2], b=[10, 20]`` is ``a[1], b[1]``.
-    Shared by ``.expand()`` (``_expand_mapped_field`` picks its task instance's ``map_index``) and
+    Shared by ``.expand()`` (``resolve`` picks its task instance's ``map_index``) and
     ``.iterate()`` (``aresolve`` reads every position), so both hand an indexed task the same item.
     """
     indices: dict[str, int] = {}
@@ -400,9 +400,8 @@ class DictOfListsExpandInput(ExpandInput):
             raise _NotFullyPopulated(set(self.value).difference(map_lengths))
         return map_lengths
 
-    def _expand_mapped_field(self, key: str, value: Any, map_index: int, all_lengths: dict[str, int]) -> Any:
-        # Use the original user input to retain argument order.
-        found_index = compute_index_for_each_field(map_index, {k: all_lengths[k] for k in self.value})[key]
+    @staticmethod
+    def _expand_mapped_field(value: Any, found_index: int, map_index: int) -> Any:
         if isinstance(value, Sequence):
             return value[found_index]
         if not isinstance(value, dict):
@@ -453,9 +452,8 @@ class DictOfListsExpandInput(ExpandInput):
 
         sized_resolved = {k: v for k, v in resolved.items() if isinstance(v, Sized)}
 
-        all_lengths = self._get_map_lengths(sized_resolved)
-
-        data = {k: self._expand_mapped_field(k, v, map_index, all_lengths) for k, v in resolved.items()}
+        positions = compute_index_for_each_field(map_index, self._get_map_lengths(sized_resolved))
+        data = {k: self._expand_mapped_field(v, positions[k], map_index) for k, v in resolved.items()}
         return data, self.get_resolved_oids(data)
 
     def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
