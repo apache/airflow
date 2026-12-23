@@ -20,11 +20,13 @@ import re
 from unittest import mock
 from unittest.mock import MagicMock, PropertyMock, mock_open, patch
 
+import hvac
 import pytest
 from hvac.exceptions import VaultError
 
 from airflow.configuration import AirflowConfigParser
 from airflow.exceptions import AirflowConfigException
+from airflow.models import Connection
 from airflow.providers.hashicorp.hooks.vault import VaultHook
 
 from tests_common.test_utils.config import conf_vars
@@ -35,7 +37,7 @@ class TestVaultHook:
     def get_mock_connection(
         conn_type="vault", schema="secret", host="localhost", port=8180, user="user", password="pass"
     ):
-        mock_connection = mock.MagicMock()
+        mock_connection = mock.MagicMock(spec=Connection)
         type(mock_connection).conn_type = PropertyMock(return_value=conn_type)
         type(mock_connection).host = PropertyMock(return_value=host)
         type(mock_connection).port = PropertyMock(return_value=port)
@@ -44,10 +46,10 @@ class TestVaultHook:
         type(mock_connection).schema = PropertyMock(return_value=schema)
         return mock_connection
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_version_not_int(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -68,10 +70,10 @@ class TestVaultHook:
             (1, 1),
         ],
     )
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_version(self, mock_hvac, mock_get_connection, version, expected_version):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -85,10 +87,10 @@ class TestVaultHook:
         test_hook = VaultHook(**kwargs)
         assert expected_version == test_hook.vault_client.kv_engine_version
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_custom_mount_point_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection(schema="custom")
         mock_get_connection.return_value = mock_connection
@@ -104,10 +106,10 @@ class TestVaultHook:
         test_hook = VaultHook(**kwargs)
         assert test_hook.vault_client.mount_point == "custom"
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_custom_auth_mount_point_init_params(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -122,10 +124,10 @@ class TestVaultHook:
         assert test_hook.vault_client.mount_point == "secret"
         assert test_hook.vault_client.auth_mount_point == "custom"
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_custom_auth_mount_point_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -140,10 +142,10 @@ class TestVaultHook:
         assert test_hook.vault_client.mount_point == "secret"
         assert test_hook.vault_client.auth_mount_point == "custom"
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_version_one_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -168,10 +170,10 @@ class TestVaultHook:
             ("https", "https://localhost:8180"),
         ],
     )
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_protocol(self, mock_hvac, mock_get_connection, protocol, expected_url):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection(conn_type=protocol)
         mock_get_connection.return_value = mock_connection
@@ -202,10 +204,10 @@ class TestVaultHook:
             ("false", "http://localhost:8180"),
         ],
     )
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_protocol_via_use_tls(self, mock_hvac, mock_get_connection, use_tls, expected_url):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection(conn_type="vault")
         mock_get_connection.return_value = mock_connection
@@ -227,10 +229,10 @@ class TestVaultHook:
         test_client.auth.approle.login.assert_called_with(role_id="user", secret_id="pass")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_approle_init_params(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -252,10 +254,10 @@ class TestVaultHook:
         test_client.auth.approle.login.assert_called_with(role_id="user", secret_id="pass")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_approle_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -275,7 +277,7 @@ class TestVaultHook:
         test_client.auth.approle.login.assert_called_with(role_id="user", secret_id="pass")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     @mock.patch.dict(
         "os.environ",
         AIRFLOW_CONN_VAULT_CONN_ID="https://role:secret@vault.example.com?auth_type=approle",
@@ -287,10 +289,10 @@ class TestVaultHook:
         test_client.auth.approle.login.assert_called_with(role_id="role", secret_id="secret")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_aws_iam_init_params(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -315,10 +317,10 @@ class TestVaultHook:
         )
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_aws_iam_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -342,7 +344,7 @@ class TestVaultHook:
             region="us-east-2",
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     @mock.patch.dict(
         "os.environ",
         AIRFLOW_CONN_VAULT_CONN_ID="https://login:pass@vault.example.com?auth_type=aws_iam&role_id=role"
@@ -357,10 +359,10 @@ class TestVaultHook:
         )
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_azure_init_params(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -388,10 +390,10 @@ class TestVaultHook:
         )
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_azure_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -420,28 +422,31 @@ class TestVaultHook:
         )
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes")
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id")
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
-    @mock.patch("googleapiclient.discovery.build")
+    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    @mock.patch("googleapiclient.discovery.build", autospec=True)
     def test_gcp_init_params(
         self, mock_build, mock_hvac, mock_get_connection, mock_get_credentials, mock_get_scopes
     ):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
         mock_get_scopes.return_value = ["scope1", "scope2"]
-        mock_credentials = MagicMock()
+        mock_credentials = MagicMock(spec=["service_account_email"])
         mock_credentials.service_account_email = "service_account_email"
         mock_get_credentials.return_value = (mock_credentials, "project_id")
 
         # Mock googleapiclient.discovery.build chain
-        mock_service = MagicMock()
-        mock_projects = MagicMock()
-        mock_service_accounts = MagicMock()
-        mock_sign_jwt = MagicMock()
+        mock_service = MagicMock(spec=["projects"])
+        mock_projects = MagicMock(spec=["serviceAccounts"])
+        mock_service_accounts = MagicMock(spec=["signJwt"])
+        mock_sign_jwt = MagicMock(spec=["execute"])
         mock_sign_jwt.execute.return_value = {"signedJwt": "mocked_jwt"}
         mock_service_accounts.signJwt.return_value = mock_sign_jwt
         mock_projects.serviceAccounts.return_value = mock_service_accounts
@@ -472,28 +477,31 @@ class TestVaultHook:
         test_client.auth.gcp.login.assert_called_with(role="role", jwt="mocked_jwt")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes")
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id")
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
-    @mock.patch("googleapiclient.discovery.build")
+    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    @mock.patch("googleapiclient.discovery.build", autospec=True)
     def test_gcp_dejson(
         self, mock_build, mock_hvac, mock_get_connection, mock_get_credentials, mock_get_scopes
     ):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
         mock_get_scopes.return_value = ["scope1", "scope2"]
-        mock_credentials = MagicMock()
+        mock_credentials = MagicMock(spec=["service_account_email"])
         mock_credentials.service_account_email = "service_account_email"
         mock_get_credentials.return_value = (mock_credentials, "project_id")
 
         # Mock googleapiclient.discovery.build chain
-        mock_service = MagicMock()
-        mock_projects = MagicMock()
-        mock_service_accounts = MagicMock()
-        mock_sign_jwt = MagicMock()
+        mock_service = MagicMock(spec=["projects"])
+        mock_projects = MagicMock(spec=["serviceAccounts"])
+        mock_service_accounts = MagicMock(spec=["signJwt"])
+        mock_sign_jwt = MagicMock(spec=["execute"])
         mock_sign_jwt.execute.return_value = {"signedJwt": "mocked_jwt"}
         mock_service_accounts.signJwt.return_value = mock_sign_jwt
         mock_projects.serviceAccounts.return_value = mock_service_accounts
@@ -526,28 +534,31 @@ class TestVaultHook:
         test_client.auth.gcp.login.assert_called_with(role="role", jwt="mocked_jwt")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes")
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id")
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
-    @mock.patch("googleapiclient.discovery.build")
+    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    @mock.patch("googleapiclient.discovery.build", autospec=True)
     def test_gcp_dict_dejson(
         self, mock_build, mock_hvac, mock_get_connection, mock_get_credentials, mock_get_scopes
     ):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
         mock_get_scopes.return_value = ["scope1", "scope2"]
-        mock_credentials = MagicMock()
+        mock_credentials = MagicMock(spec=["service_account_email"])
         mock_credentials.service_account_email = "service_account_email"
         mock_get_credentials.return_value = (mock_credentials, "project_id")
 
         # Mock googleapiclient.discovery.build chain
-        mock_service = MagicMock()
-        mock_projects = MagicMock()
-        mock_service_accounts = MagicMock()
-        mock_sign_jwt = MagicMock()
+        mock_service = MagicMock(spec=["projects"])
+        mock_projects = MagicMock(spec=["serviceAccounts"])
+        mock_service_accounts = MagicMock(spec=["signJwt"])
+        mock_sign_jwt = MagicMock(spec=["execute"])
         mock_sign_jwt.execute.return_value = {"signedJwt": "mocked_jwt"}
         mock_service_accounts.signJwt.return_value = mock_sign_jwt
         mock_projects.serviceAccounts.return_value = mock_service_accounts
@@ -579,10 +590,10 @@ class TestVaultHook:
         test_client.auth.gcp.login.assert_called_with(role="role", jwt="mocked_jwt")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_github_init_params(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -603,10 +614,10 @@ class TestVaultHook:
         test_client.auth.github.login.assert_called_with(token="pass")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_github_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -628,11 +639,11 @@ class TestVaultHook:
         test_client.auth.github.login.assert_called_with(token="pass")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes", autospec=True)
     def test_kubernetes_default_path(self, mock_kubernetes, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -657,11 +668,11 @@ class TestVaultHook:
         mock_kubernetes.return_value.login.assert_called_with(role="kube_role", jwt="data")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes", autospec=True)
     def test_kubernetes_init_params(self, mock_kubernetes, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -687,11 +698,11 @@ class TestVaultHook:
         mock_kubernetes.return_value.login.assert_called_with(role="kube_role", jwt="data")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes", autospec=True)
     def test_kubernetes_dejson(self, mock_kubernetes, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -716,10 +727,10 @@ class TestVaultHook:
         mock_kubernetes.return_value.login.assert_called_with(role="kube_role", jwt="data")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_jwt_init_params(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -740,10 +751,10 @@ class TestVaultHook:
         test_client.auth.jwt.jwt_login.assert_called_with(role="my-role", jwt="eyJhbGciOiJSUzI1NiJ9.test")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_jwt_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -765,10 +776,10 @@ class TestVaultHook:
         )
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_jwt_with_token_path(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -792,14 +803,14 @@ class TestVaultHook:
         )
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_client_kwargs(self, mock_hvac, mock_get_connection):
         """This test checks that values in connection extras keyed with 'client_kwargs' will be
         consumed by the underlying Hashicorp Vault client init. The order of precedence should
         be kwargs (passed through the hook init) > client_kwargs (found in connection extras).
         """
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -822,10 +833,10 @@ class TestVaultHook:
         )
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_ldap_init_params(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -846,10 +857,10 @@ class TestVaultHook:
         test_client.auth.ldap.login.assert_called_with(username="user", password="pass")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_ldap_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -871,10 +882,10 @@ class TestVaultHook:
         test_client.auth.ldap.login.assert_called_with(username="user", password="pass")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_radius_init_params(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -896,10 +907,10 @@ class TestVaultHook:
         test_client.auth.radius.configure.assert_called_with(host="radhost", secret="pass", port=None)
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_radius_init_params_port(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -922,10 +933,10 @@ class TestVaultHook:
         test_client.auth.radius.configure.assert_called_with(host="radhost", secret="pass", port=8123)
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_radius_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -949,10 +960,10 @@ class TestVaultHook:
         test_client.auth.radius.configure.assert_called_with(host="radhost", secret="pass", port=8123)
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_radius_dejson_wrong_port(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -970,10 +981,10 @@ class TestVaultHook:
         with pytest.raises(VaultError, match="Radius port was wrong: wrong"):
             VaultHook(**kwargs)
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_token_init_params(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -994,10 +1005,10 @@ class TestVaultHook:
         assert test_hook.vault_client.kv_engine_version == 2
         assert test_hook.vault_client.mount_point == "secret"
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_token_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -1019,10 +1030,10 @@ class TestVaultHook:
         assert test_client.token == "pass"
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_userpass_init_params(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -1044,10 +1055,10 @@ class TestVaultHook:
         test_client.auth.userpass.login.assert_called_with(username="user", password="pass")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_userpass_dejson(self, mock_hvac, mock_get_connection):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
@@ -1069,12 +1080,12 @@ class TestVaultHook:
         test_client.auth.userpass.login.assert_called_with(username="user", password="pass")
         assert test_hook.vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v2(self, mock_hvac, mock_get_connection):
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         connection_dict = {}
@@ -1108,12 +1119,12 @@ class TestVaultHook:
             mount_point="secret", path="missing", version=None, raise_on_deleted_version=True
         )
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v2_version(self, mock_hvac, mock_get_connection):
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         connection_dict = {}
@@ -1147,12 +1158,12 @@ class TestVaultHook:
             mount_point="secret", path="missing", version=1, raise_on_deleted_version=True
         )
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v1(self, mock_hvac, mock_get_connection):
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         connection_dict = {}
@@ -1176,12 +1187,12 @@ class TestVaultHook:
         assert secret == {"value": "world"}
         mock_client.secrets.kv.v1.read_secret.assert_called_once_with(mount_point="secret", path="missing")
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_secret_metadata_v2(self, mock_hvac, mock_get_connection):
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         connection_dict = {}
@@ -1236,12 +1247,12 @@ class TestVaultHook:
             mount_point="secret", path="missing"
         )
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_secret_including_metadata_v2(self, mock_hvac, mock_get_connection):
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         connection_dict = {}
@@ -1292,12 +1303,12 @@ class TestVaultHook:
             mount_point="secret", path="missing", version=None, raise_on_deleted_version=True
         )
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_create_or_update_secret_v2(self, mock_hvac, mock_get_connection):
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         connection_dict = {}
@@ -1311,12 +1322,12 @@ class TestVaultHook:
             mount_point="secret", path="path", secret={"key": "value"}, cas=None
         )
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_create_or_update_secret_v2_cas(self, mock_hvac, mock_get_connection):
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         connection_dict = {}
@@ -1337,12 +1348,12 @@ class TestVaultHook:
             ("post", "post"),
         ],
     )
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_create_or_update_secret_v1(self, mock_hvac, mock_get_connection, method, expected_method):
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         connection_dict = {}
@@ -1363,12 +1374,12 @@ class TestVaultHook:
             (False, (False, "Vault Authentication Error!")),
         ],
     )
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_test_connection(self, mock_hvac, mock_get_connection, authenticated, expected):
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_client.is_authenticated.return_value = authenticated
         mock_hvac.Client.return_value = mock_client
 
@@ -1379,17 +1390,17 @@ class TestVaultHook:
 
         assert test_hook.test_connection() == expected
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_conn_rebuilds_the_client_when_the_token_is_dead(self, mock_hvac, mock_get_connection):
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
         connection_dict = {}
         mock_connection.extra_dejson.get.side_effect = connection_dict.get
 
-        stale_client = mock.MagicMock()
+        stale_client = mock.MagicMock(spec=hvac.Client)
         stale_client.is_authenticated.return_value = False
-        fresh_client = mock.MagicMock()
+        fresh_client = mock.MagicMock(spec=hvac.Client)
         fresh_client.is_authenticated.return_value = True
         mock_hvac.Client.side_effect = [stale_client, fresh_client]
 
@@ -1397,15 +1408,15 @@ class TestVaultHook:
 
         assert test_hook.get_conn() == fresh_client
 
-    @mock.patch("airflow.providers.hashicorp.hooks.vault.VaultHook.get_connection")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_conn_keeps_a_live_client(self, mock_hvac, mock_get_connection):
         mock_connection = self.get_mock_connection()
         mock_get_connection.return_value = mock_connection
         connection_dict = {}
         mock_connection.extra_dejson.get.side_effect = connection_dict.get
 
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_client.is_authenticated.return_value = True
         mock_hvac.Client.return_value = mock_client
 
@@ -1416,7 +1427,7 @@ class TestVaultHook:
 
 
 class TestConfigurationFromSecrets:
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     @conf_vars(
         {
             ("secrets", "backend"): "airflow.providers.hashicorp.secrets.vault.VaultBackend",
@@ -1425,7 +1436,7 @@ class TestConfigurationFromSecrets:
     )
     def test_config_from_secret_backend(self, mock_hvac):
         """Get Config Value from a Secret Backend"""
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_client.secrets.kv.v2.read_secret_version.return_value = {
             "request_id": "2d48a2ad-6bcb-e5b6-429d-da35fdf31f56",
@@ -1461,7 +1472,7 @@ class TestConfigurationFromSecrets:
 
         assert test_conf.get("test", "sql_alchemy_conn") == "sqlite:////Users/airflow/airflow/airflow.db"
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     @conf_vars(
         {
             ("secrets", "backend"): "airflow.providers.hashicorp.secrets.vault.VaultBackend",
@@ -1471,7 +1482,7 @@ class TestConfigurationFromSecrets:
     def test_config_raise_exception_from_secret_backend_connection_error(self, mock_hvac):
         """Get Config Value from a Secret Backend"""
 
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         # mock_client.side_effect = AirflowConfigException
         mock_hvac.Client.return_value = mock_client
         mock_client.secrets.kv.v2.read_secret_version.return_value = Exception

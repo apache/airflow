@@ -1,0 +1,96 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+ -->
+
+# Flo
+
+Flo is the Airflow UI's layer over [Chakra UI](https://chakra-ui.com): a home for the theme that styles every
+Chakra component the UI uses, and for the few components whose interface Airflow narrows. App code imports most
+components straight from Chakra, and the theme, once it moves into Flo, makes them look the same wherever they
+are used.
+
+## What belongs in Flo
+
+- **The theme.** Color tokens and the recipes, which set each component's defaults and variants. Each
+  recipe merges over Chakra's own, so it names only what Airflow changes.
+- **Opinionated components,** of two kinds. A component goes into Flo only when it meets the bar for its
+  kind:
+  - **Wrappers that narrow:** a few named jobs replace two or more Chakra props, Flo can name them without the app's
+    types, and call sites draw one job several ways or committers ask for it. For a button, five named
+    variants could replace Chakra's `variant` and `colorPalette`. Guidance on one prop alone, such as which sizes to use,
+    goes in the theme and review, not in types.
+  - **Composed:** it fixes a layout or content decision that call sites would otherwise each make, such as
+    where a modal's actions go. A wrapper that only assembles Chakra's parts, or sets behavior defaults such
+    as a portal or an arrow, stays in `src/system-components/`.
+
+  Flo's types then offer only the values the guidance allows. Flo never renames a Chakra prop.
+- **Nothing from the app.** Flo can't import `src/`, `openapi/`, `openapi-gen/`, `tests/`, or any path
+  outside `libs/flo`.
+
+Layout primitives such as `Box`, `Flex` and `Stack`, and any component Airflow has no opinion on, stay in
+Chakra. So do the wrappers in `src/system-components/`, until one meets the bar above.
+
+## Using Flo
+
+- Import Flo's components from `flo`, never from a path inside `libs/flo`, and not from `@chakra-ui/react`.
+- Import everything else from Chakra.
+
+The `airflow/flo-boundary` lint rule holds the imports, and `ratchet.test.ts` records how many override
+comments turn it off.
+
+## Making a component opinionated
+
+1. Give it a folder in Flo, such as `libs/flo/button/`.
+2. Export the component from that folder, typed to the values its guidance allows, and export the folder
+   from Flo's barrel, `index.ts`.
+3. Add the Chakra exports it replaces to `owned` in the `airflow/flo-boundary` options in `.oxlintrc.json`.
+   `barrel.test.ts` checks the list against Flo's barrel.
+4. Switch its imports to `flo`. A site whose look falls outside the guidance keeps Chakra's component, with
+   an override comment.
+5. Add its section under [Components](#components).
+
+## Exceptions
+
+- **Opinionated components.** When a use needs something outside Flo's values, import Chakra's component
+  directly, with an override comment on the line above that says why:
+
+  ```ts
+  // oxlint-disable-next-line airflow/flo-boundary -- <why Flo's values don't fit this use>
+  import { SomeComponent } from "@chakra-ui/react";
+  ```
+
+  If the same need comes up in many places, it belongs in Flo's guidance instead.
+- **Plugins.** `src/utils/registerPluginDependencies.ts` hands all of Chakra to plugins, so it may
+  import Chakra as a namespace.
+- **The ratchet.** `ratchet.json` records how many override comments turn off each lint rule in `src/`.
+  `ratchet.test.ts` fails when a count changes. A PR that raises a count says why, and a reviewer agrees to it
+  there; a PR that lowers one records the lower number. A new comment that replaces a fixed one keeps the
+  total, so review reads each new comment, and watches the rules' settings in `.oxlintrc.json`.
+
+## Components
+
+Each opinionated component gets a section here when it moves in: the values it takes and which to use for
+which job.
+
+## Review checklist
+
+- Flo's components come from `flo`, never from a path inside it or from Chakra, unless an override comment
+  says why.
+- `ratchet.json` doesn't grow unless the PR says why.
+- A new override comment says why, even when the total holds.
+- A Flo component takes Chakra's documented props, except the props and values its guidance narrows.

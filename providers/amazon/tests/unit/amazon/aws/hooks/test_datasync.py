@@ -48,7 +48,7 @@ class TestDataSyncHook:
 
 
 @mock_aws
-@mock.patch.object(DataSyncHook, "get_conn")
+@mock.patch.object(DataSyncHook, "get_conn", autospec=True)
 class TestDataSyncHookMocked:
     source_server_hostname = "host"
     source_subdirectory = "somewhere"
@@ -110,7 +110,7 @@ class TestDataSyncHookMocked:
         """Test expected location URI and mapping with DataSync.Client methods."""
         mock_get_conn.return_value = self.client
         assert hasattr(self.client, expected_method), f"{self.client} doesn't have method {expected_method}"
-        with mock.patch.object(self.client, expected_method) as m:
+        with mock.patch.object(self.client, expected_method, autospec=True) as m:
             self.hook.create_location(location_uri, foo="bar", spam="egg")
             m.assert_called_once_with(foo="bar", spam="egg")
 

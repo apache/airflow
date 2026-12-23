@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -48,14 +49,15 @@ def supported_botocore():
     with mock.patch(
         "airflow.providers.amazon.aws.hooks.emr.get_botocore_version",
         return_value=(1, 43, 0),
+        autospec=True,
     ):
         yield
 
 
 class TestEmrServerlessStartSessionOperator:
-    @mock.patch(WAIT)
-    @mock.patch.object(EmrServerlessHook, "get_waiter")
-    @mock.patch.object(EmrServerlessHook, "start_session")
+    @mock.patch(WAIT, autospec=True)
+    @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
+    @mock.patch.object(EmrServerlessHook, "start_session", autospec=True)
     def test_start_and_wait(self, start_session, get_waiter, wait_mock):
         start_session.return_value = SESSION_ID
         op = EmrServerlessStartSessionOperator(
@@ -67,6 +69,7 @@ class TestEmrServerlessStartSessionOperator:
         result = op.execute({})
 
         start_session.assert_called_once_with(
+            ANY,
             application_id=APP_ID,
             execution_role_arn=ROLE,
             name=None,
@@ -74,12 +77,12 @@ class TestEmrServerlessStartSessionOperator:
             configuration_overrides=None,
         )
         wait_mock.assert_called_once()
-        get_waiter.assert_called_once_with("serverless_session_ready")
+        get_waiter.assert_called_once_with(ANY, "serverless_session_ready")
         assert result == {"application_id": APP_ID, "session_id": SESSION_ID}
 
-    @mock.patch(WAIT)
-    @mock.patch.object(EmrServerlessHook, "get_waiter")
-    @mock.patch.object(EmrServerlessHook, "start_session")
+    @mock.patch(WAIT, autospec=True)
+    @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
+    @mock.patch.object(EmrServerlessHook, "start_session", autospec=True)
     def test_no_wait(self, start_session, get_waiter, wait_mock):
         start_session.return_value = SESSION_ID
         op = EmrServerlessStartSessionOperator(
@@ -91,8 +94,8 @@ class TestEmrServerlessStartSessionOperator:
         op.execute({})
         wait_mock.assert_not_called()
 
-    @mock.patch.object(EmrServerlessHook, "get_waiter")
-    @mock.patch.object(EmrServerlessHook, "start_session")
+    @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
+    @mock.patch.object(EmrServerlessHook, "start_session", autospec=True)
     def test_deferrable_defers(self, start_session, get_waiter):
         start_session.return_value = SESSION_ID
         op = EmrServerlessStartSessionOperator(
@@ -116,8 +119,8 @@ class TestEmrServerlessStartSessionOperator:
         assert trigger.botocore_config == BOTOCORE_CONFIG
         get_waiter.assert_not_called()
 
-    @mock.patch.object(EmrServerlessHook, "get_waiter")
-    @mock.patch.object(EmrServerlessHook, "start_session")
+    @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
+    @mock.patch.object(EmrServerlessHook, "start_session", autospec=True)
     def test_wait_for_completion_false_does_not_defer(self, start_session, get_waiter):
         start_session.return_value = SESSION_ID
         op = EmrServerlessStartSessionOperator(
@@ -196,7 +199,7 @@ class TestEmrServerlessGetSessionEndpointOperator:
         )
         with mock.patch(
             "airflow.providers.amazon.aws.hooks.emr.get_botocore_version",
-            return_value=(1, 41, 0),
+            new=mock.Mock(return_value=(1, 41, 0)),
         ):
             with pytest.raises(RuntimeError, match="botocore >= 1.43.0"):
                 op.execute({})
@@ -205,8 +208,8 @@ class TestEmrServerlessGetSessionEndpointOperator:
 
 @pytest.mark.usefixtures("supported_botocore")
 class TestEmrServerlessStopSessionOperator:
-    @mock.patch(WAIT)
-    @mock.patch.object(EmrServerlessHook, "get_waiter")
+    @mock.patch(WAIT, autospec=True)
+    @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
     @mock.patch.object(EmrServerlessHook, "conn")
     def test_terminate_and_wait(self, mock_conn, get_waiter, wait_mock):
         op = EmrServerlessStopSessionOperator(task_id="stop", application_id=APP_ID, session_id=SESSION_ID)
@@ -214,10 +217,10 @@ class TestEmrServerlessStopSessionOperator:
 
         mock_conn.terminate_session.assert_called_once_with(applicationId=APP_ID, sessionId=SESSION_ID)
         wait_mock.assert_called_once()
-        get_waiter.assert_called_once_with("serverless_session_terminated")
+        get_waiter.assert_called_once_with(ANY, "serverless_session_terminated")
 
-    @mock.patch(WAIT)
-    @mock.patch.object(EmrServerlessHook, "get_waiter")
+    @mock.patch(WAIT, autospec=True)
+    @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
     @mock.patch.object(EmrServerlessHook, "conn")
     def test_terminate_no_wait(self, mock_conn, get_waiter, wait_mock):
         op = EmrServerlessStopSessionOperator(
@@ -229,8 +232,8 @@ class TestEmrServerlessStopSessionOperator:
         op.execute({})
         wait_mock.assert_not_called()
 
-    @mock.patch(WAIT)
-    @mock.patch.object(EmrServerlessHook, "get_waiter")
+    @mock.patch(WAIT, autospec=True)
+    @mock.patch.object(EmrServerlessHook, "get_waiter", autospec=True)
     @mock.patch.object(EmrServerlessHook, "conn")
     def test_deferrable_defers(self, mock_conn, get_waiter, wait_mock):
         op = EmrServerlessStopSessionOperator(
@@ -253,7 +256,7 @@ class TestEmrServerlessStopSessionOperator:
         assert trigger.botocore_config == BOTOCORE_CONFIG
         wait_mock.assert_not_called()
 
-    @mock.patch(WAIT)
+    @mock.patch(WAIT, autospec=True)
     @mock.patch.object(EmrServerlessHook, "conn")
     def test_wait_for_completion_false_does_not_defer(self, mock_conn, wait_mock):
         op = EmrServerlessStopSessionOperator(
@@ -274,7 +277,7 @@ class TestEmrServerlessStopSessionOperator:
         op = EmrServerlessStopSessionOperator(task_id="stop", application_id=APP_ID, session_id=SESSION_ID)
         with mock.patch(
             "airflow.providers.amazon.aws.hooks.emr.get_botocore_version",
-            return_value=(1, 41, 0),
+            new=mock.Mock(return_value=(1, 41, 0)),
         ):
             with pytest.raises(RuntimeError, match="botocore >= 1.43.0"):
                 op.execute({})

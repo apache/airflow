@@ -18,13 +18,21 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
+
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskParam, TaskParamSource
+from airflow.serialization.definitions.notset import is_arg_set
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.models.dagbag import DBDagBag
+    from airflow.serialization.definitions.param import SerializedParam
     from airflow.serialization.serialized_objects import SerializedOperator
+
+
+_SENT_ARG_BINDING_KINDS = frozenset({"xcom", "literal"})
 
 
 def client_supports_arg_bindings() -> bool:
@@ -58,13 +66,17 @@ def get_arg_bindings(task: SerializedOperator) -> list | None:
     """
     Return the TaskFlow arg spec of *task* if it is a stub task.
 
-    Mapped (``.expand()``) stubs never capture a parse-time spec, so they resolve to
-    ``None`` here and keep the legacy ignored-args behavior; per-map-index delivery
-    lands in a follow-up.
+    A spec holding a kind that is held back until #79317, such as the ``param`` entries of a mapped
+    stub, resolves to ``None`` and keeps the legacy ignored-args behavior.
     """
     if not task.is_stub:
         return None
-    return task.arg_bindings
+    # TODO: #79317 sends these kinds to a client that can read them, and fails the task for an older one.
+    if (bindings := task.arg_bindings) and any(
+        entry.get("kind") not in _SENT_ARG_BINDING_KINDS for entry in bindings
+    ):
+        return None
+    return bindings
 
 
 def get_execution_timeout(task: SerializedOperator) -> float | None:
@@ -77,3 +89,46 @@ def get_execution_timeout(task: SerializedOperator) -> float | None:
     if task.execution_timeout is None:
         return None
     return task.execution_timeout.total_seconds()
+
+
+def client_supports_params() -> bool:
+    """Whether the request's negotiated API version can receive ``params``."""
+    from airflow.api_fastapi.execution_api.versions.v2027_02_28 import AddParamsToTIRunContext
+
+    return AddParamsToTIRunContext.is_applied
+
+
+def get_params(task: SerializedOperator) -> dict[str, TaskParam]:
+    """
+    Return the Dag's params with the params of *task* on top, empty if there are none.
+
+    This matches ``process_params``, so a stub attached to its Dag after it was created still gets
+    the Dag's params. A required param, which has no default, is sent with ``required`` set and no
+    value. Nothing is merged with the Dag run conf or validated here: the worker does that, since only
+    it reads ``dag_run_conf_overrides_params``. A stub with no params still gets an empty map, so the
+    worker still applies the Dag run conf.
+
+    :raises TypeError: A stored default or schema is not JSON.
+    :raises pydantic.ValidationError: A stored param is not valid.
+    """
+    dag_params = task.dag.params if task.dag else {}
+    params = {name: _to_task_param(param, default_source="dag") for name, param in dag_params.items()}
+    params.update((name, _to_task_param(param)) for name, param in (task.params or {}).items())
+    return params
+
+
+def _to_json(value: Any) -> Any:
+    """Return *value* as plain JSON, since the serialized Dag keeps tuples, which ``JsonValue`` rejects."""
+    return json.loads(json.dumps(value))
+
+
+def _to_task_param(param: SerializedParam, default_source: str | None = None) -> TaskParam:
+    required = not is_arg_set(param.value)
+    source = param.source or default_source
+    return TaskParam(
+        **({} if required else {"value": _to_json(param.value)}),
+        required=required,
+        description=param.description,
+        json_schema=_to_json(param.schema),
+        source=TaskParamSource(source) if source else None,
+    )
