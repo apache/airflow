@@ -50,6 +50,10 @@ SIGTERM permits exit after local processes stop even if reports remain unsent.
 Pending reports are lost if the worker process exits or is forcibly terminated.
 Log upload remains best effort. Lost responses to a committed job fetch and
 durable recovery across worker restarts require additional protocol support.
+If the worker cannot start the process of a job, for example because the disk is full,
+it reports that job as failed with the error in the task log and waits longer before
+each further fetch until a launch succeeds. The worker status counts these failures
+separately from communication failures.
 A job that a fetch returns after the worker entered drain or maintenance, or no
 longer has the capacity for it, is handed back to the queue for any worker to fetch.
 A returned job is still launched while other reports are pending or communication

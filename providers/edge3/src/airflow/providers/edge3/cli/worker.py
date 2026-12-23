@@ -169,6 +169,7 @@ class EdgeWorker:
         self._permanent_api_error: BaseException | None = None
         self._last_successful_communication: datetime | None = None
         self._force_shutdown = False
+        self._consecutive_launch_failures = 0
         self.drain = False
         self.drain_started_at = None
         self.drain_timed_out = False
@@ -281,6 +282,7 @@ class EdgeWorker:
                 if self._last_successful_communication is not None
                 else None,
                 acquisition_paused=self._is_acquisition_paused(),
+                consecutive_launch_failures=self._consecutive_launch_failures,
             ).json
         )
 
@@ -332,7 +334,10 @@ class EdgeWorker:
             return
         error = task.exception()
         if error is not None:
-            self._handle_api_error("background task", error)
+            logger.error(
+                "Unexpected error in Edge worker background task",
+                exc_info=(type(error), error, error.__traceback__),
+            )
         elif task is self._heartbeat_task and task.result():
             self._heartbeat_requested = True
 
@@ -420,12 +425,11 @@ class EdgeWorker:
             logger.warning("Log upload timed out for %s", job.edge_job.identifier)
 
     async def _push_final_logs(self, report: JobReport) -> None:
-        if report.job is None:
-            return
-        log_task = self._log_tasks.get(self._get_job_key(report.edge_job))
-        if log_task is not None:
-            await gather(log_task, return_exceptions=True)
-        await self._push_logs_in_chunks(report.job)
+        if report.job is not None:
+            log_task = self._log_tasks.get(self._get_job_key(report.edge_job))
+            if log_task is not None:
+                await gather(log_task, return_exceptions=True)
+            await self._push_logs_in_chunks(report.job)
         if report.failure_details is not None:
             try:
                 await logs_push(
@@ -606,6 +610,7 @@ class EdgeWorker:
             "pending_job_reports": len(self.pending_job_reports),
             "oldest_pending_report_age": self._get_oldest_pending_report_age(),
             "acquisition_paused": self._is_acquisition_paused(),
+            "consecutive_launch_failures": self._consecutive_launch_failures,
         }
         if self._last_successful_communication is not None:
             sysinfo["last_successful_communication"] = self._last_successful_communication
@@ -929,6 +934,21 @@ class EdgeWorker:
             await gather(*tasks, return_exceptions=True)
             self._log_tasks.clear()
 
+    def _handle_launch_failure(self, edge_job: EdgeJobFetched) -> None:
+        """Report a job whose process could not be started and slow down fetching more of them."""
+        logger.exception("Unable to launch job: %s", edge_job.identifier)
+        self.pending_job_reports[self._get_job_key(edge_job)] = JobReport(
+            edge_job=edge_job, state=TaskInstanceState.FAILED, failure_details=traceback.format_exc()
+        )
+        self._consecutive_launch_failures += 1
+        # Without a growing delay, a worker with a local fault such as a full disk fails the whole queue.
+        delay_max = max(
+            self.job_poll_interval,
+            min(API_RETRY_WAIT_MAX, self.job_poll_interval * 2 ** min(self._consecutive_launch_failures, 20)),
+        )
+        self._next_job_poll_at = time.monotonic() + random.uniform(self.job_poll_interval, delay_max)
+        self._wakeup.set()
+
     async def fetch_and_run_job(self) -> None:
         """Fetch and launch a job while retaining local ownership until its process exits."""
         logger.debug("Attempting to fetch a new job...")
@@ -968,9 +988,14 @@ class EdgeWorker:
             return
 
         workload: ExecuteTypeBody = edge_job.command
-        log_path = getattr(workload, "log_path", None) or f"{edge_job.dag_id}/{edge_job.task_id}.log"
-        logfile = Path(self.base_log_folder, log_path)
-        job = self._launch_job(edge_job, workload, logfile)
+        try:
+            log_path = getattr(workload, "log_path", None) or f"{edge_job.dag_id}/{edge_job.task_id}.log"
+            logfile = Path(self.base_log_folder, log_path)
+            job = self._launch_job(edge_job, workload, logfile)
+        except Exception:
+            self._handle_launch_failure(edge_job)
+            return
+        self._consecutive_launch_failures = 0
         self.jobs.append(job)
         self._next_job_poll_at = 0.0
         self.pending_job_reports[self._get_job_key(edge_job)] = JobReport(

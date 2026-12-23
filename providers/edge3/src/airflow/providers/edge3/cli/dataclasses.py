@@ -64,6 +64,7 @@ class WorkerStatus:
     oldest_pending_report_age: float = 0.0
     last_successful_communication: str | None = None
     acquisition_paused: bool = False
+    consecutive_launch_failures: int = 0
 
     @property
     def json(self) -> str:

@@ -758,19 +758,71 @@ class TestEdgeWorker:
         assert worker_with_job.jobs == [job]
         assert not worker_with_job._api_failures
 
-    async def test_background_launch_error_is_consumed_and_drains(self, worker_with_job, mocker):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(OSError(28, "No space left on device"), id="disk-full"),
+            pytest.param(TimeoutError("network filesystem timed out"), id="recoverable-api-error-type"),
+        ],
+    )
+    async def test_launch_failure_is_reported_without_api_error_or_drain(
+        self, worker_with_job, mocker, error
+    ):
         job = worker_with_job.jobs.pop()
-        error = RuntimeError("unable to launch")
         mocker.patch(
             "airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True, return_value=job.edge_job
         )
         mocker.patch.object(worker_with_job, "_launch_job", autospec=True, side_effect=error)
-        task = worker_with_job._track_task(create_task(worker_with_job.fetch_and_run_job()))
+        logs = mocker.patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
+        state = mocker.patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
+        await worker_with_job.fetch_and_run_job()
+        assert not worker_with_job.jobs
+        assert not worker_with_job.drain
+        assert not worker_with_job._is_acquisition_paused()
+        sysinfo = await worker_with_job._get_sysinfo()
+        assert sysinfo["consecutive_launch_failures"] == 1
+        assert not sysinfo["communication_error"]
+        await worker_with_job._flush_job_reports()
+        assert str(error) in logs.await_args.kwargs["log_chunk_data"]
+        state.assert_awaited_once_with(
+            job.edge_job.key, TaskInstanceState.FAILED, task_instance_id=job.edge_job.task_instance_id
+        )
+
+    async def test_launch_failures_delay_next_fetch_until_a_launch_succeeds(self, worker_with_job, mocker):
+        job = worker_with_job.jobs.pop()
+        worker_with_job.job_poll_interval = 5
+        clock = mocker.patch("airflow.providers.edge3.cli.worker.time", autospec=True)
+        clock.monotonic.return_value = 100.0
+        mocker.patch(
+            "airflow.providers.edge3.cli.worker.random.uniform",
+            autospec=True,
+            side_effect=lambda low, high: high,
+        )
+        mocker.patch(
+            "airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True, return_value=job.edge_job
+        )
+        mocker.patch.object(
+            worker_with_job, "_launch_job", autospec=True, side_effect=[OSError("a"), OSError("b"), job]
+        )
+        await worker_with_job.fetch_and_run_job()
+        assert worker_with_job._next_job_poll_at == 110
+        await worker_with_job.fetch_and_run_job()
+        assert worker_with_job._next_job_poll_at == 120
+        await worker_with_job.fetch_and_run_job()
+        assert worker_with_job._next_job_poll_at == 0
+        assert worker_with_job._consecutive_launch_failures == 0
+        assert worker_with_job.jobs == [job]
+
+    async def test_unexpected_background_error_is_not_an_api_failure(self, worker_with_job):
+        async def fail():
+            raise TimeoutError("unexpected")
+
+        task = worker_with_job._track_task(create_task(fail()))
         await gather(task, return_exceptions=True)
         await sleep(0)
-        assert worker_with_job.drain
-        assert worker_with_job._permanent_api_error is error
         assert not worker_with_job.background_tasks
+        assert not worker_with_job.drain
+        assert not worker_with_job._api_failures
 
     async def test_fetch_rejects_workload_without_log_path_before_launch(self, worker_with_job, mocker):
         job = worker_with_job.jobs.pop()
@@ -779,10 +831,12 @@ class TestEdgeWorker:
             "airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True, return_value=job.edge_job
         )
         launch = mocker.patch.object(worker_with_job, "_launch_job", autospec=True)
-        with pytest.raises(ValueError, match="log path"):
-            await worker_with_job.fetch_and_run_job()
+        await worker_with_job.fetch_and_run_job()
         launch.assert_not_called()
         assert not worker_with_job.jobs
+        report = worker_with_job.pending_job_reports[worker_with_job._get_job_key(job.edge_job)]
+        assert report.state == TaskInstanceState.FAILED
+        assert "must specify a log path" in report.failure_details
 
     async def test_fetch_failure_pauses_acquisition_without_discarding_job(self, worker_with_job, mocker):
         job = worker_with_job.jobs[0]

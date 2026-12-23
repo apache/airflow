@@ -45,6 +45,7 @@ class TestWorkerStatus:
             oldest_pending_report_age=20.0,
             last_successful_communication="2026-12-08T00:00:00+00:00",
             acquisition_paused=True,
+            consecutive_launch_failures=3,
         )
         assert status == WorkerStatus.from_json(status.json)
 
@@ -64,3 +65,4 @@ class TestWorkerStatus:
         assert status.oldest_pending_report_age == 0
         assert status.last_successful_communication is None
         assert not status.acquisition_paused
+        assert status.consecutive_launch_failures == 0
