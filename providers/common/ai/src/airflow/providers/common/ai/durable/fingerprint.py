@@ -148,7 +148,9 @@ _VOLATILE_MESSAGE_KEYS = ("timestamp", "run_id", "conversation_id")
 # nothing is replayed), not merely the verification of a replay. Merely non-JSON
 # values are fine, since pydantic renders those; a setting pydantic cannot
 # serialize either has to be listed here instead.
-_TRANSPORT_ONLY_SETTINGS = frozenset({"timeout"}) | PROMPT_CACHE_SETTING_NAMES
+_TRANSPORT_ONLY_SETTINGS = (
+    frozenset({"timeout", "request_timeout", "max_retries"}) | PROMPT_CACHE_SETTING_NAMES
+)
 
 # Exact types that can hold nothing else, so the walks need not visit them.
 _LEAF_TYPES = frozenset({str, bytes, bytearray, bool, int, float, type(None)})

@@ -24,6 +24,7 @@ from unittest.mock import DEFAULT, Mock, call, patch
 import pytest
 import requests
 from keycloak import KeycloakAdmin
+from keycloak.connection import ConnectionManager
 from keycloak.exceptions import KeycloakGetError
 
 from airflow.api_fastapi.auth.managers.models.resource_details import AccessView
@@ -196,6 +197,7 @@ def test_default_permissions_reject_missing_resources_or_scopes(teams, missing_r
     resource_names = [resource.value for resource in KeycloakResource] + [item.value for item in MenuItem]
 
     resource_names.extend(f"{name}:{team}" for team in teams for name in TEAM_SCOPED_RESOURCE_NAMES)
+    resource_names.extend(f"AdminView:{team}" for team in teams)
     client.get_client_authz_resources.return_value = [
         {"_id": f"resource-{name}", "name": name} for name in resource_names if name != missing_resource
     ]
@@ -1045,9 +1047,9 @@ class TestCommands:
             call.get_client_authz_resources("test-id"),
         ]
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     def test_create_scopes(self, mock_get_client):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
 
         client.get_clients.return_value = [
@@ -1075,9 +1077,9 @@ class TestCommands:
         calls = [call(client_id="test-id", payload=scope) for scope in scopes]
         client.create_client_authz_scopes.assert_has_calls(calls)
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     def test_create_scopes_with_client_not_found(self, mock_get_client):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin, realm_name="test-realm")
         mock_get_client.return_value = client
 
         client.get_clients.return_value = [
@@ -1103,9 +1105,9 @@ class TestCommands:
         client.get_clients.assert_called_once_with()
         client.create_client_authz_scopes.assert_not_called()
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     def test_create_resources(self, mock_get_client):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
         scopes = [{"id": "1", "name": "GET"}, {"id": "2", "name": "MENU"}]
 
@@ -1161,9 +1163,9 @@ class TestCommands:
             )
         client.create_client_authz_resource.assert_has_calls(calls)
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     def test_create_resources_with_teams(self, mock_get_client):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
         scopes = [{"id": "1", "name": "GET"}, {"id": "2", "name": "MENU"}]
 
@@ -1191,7 +1193,9 @@ class TestCommands:
         ):
             create_resources_command(self.arg_parser.parse_args(params))
 
-        expected_team_resources = {f"{name}:team-a" for name in TEAM_SCOPED_RESOURCE_NAMES}
+        expected_team_resources = {f"{name}:team-a" for name in TEAM_SCOPED_RESOURCE_NAMES} | {
+            "AdminView:team-a"
+        }
         created_resource_names = {
             call.kwargs["payload"]["name"]
             for call in client.create_client_authz_resource.mock_calls
@@ -1206,7 +1210,7 @@ class TestCommands:
             pytest.param(True, [], id="dry-run"),
         ],
     )
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     def test_create_roles(self, mock_get_client, dry_run, expected_created_roles):
         client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
@@ -1243,9 +1247,13 @@ class TestCommands:
             for role_name in expected_created_roles
         ]
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._attach_default_role_permissions")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_default_role_policies")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._attach_default_role_permissions", autospec=True
+    )
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._ensure_default_role_policies", autospec=True
+    )
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     @patch(
         "airflow.providers.keycloak.auth_manager.cli.commands._ensure_resource_server_decision_strategy",
         autospec=True,
@@ -1257,7 +1265,7 @@ class TestCommands:
         mock_ensure_default_role_policies,
         mock_attach_default_role_permissions,
     ):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
         client.get_realm_roles.return_value = EXISTING_ROLES
         client.get_client_roles.return_value = []
@@ -1275,8 +1283,8 @@ class TestCommands:
         ]
         client.get_client_authz_scopes.return_value = scopes
         client.get_client_authz_resources.return_value = resources
-        client.connection = Mock()
-        client.connection.raw_get = Mock(return_value=Mock(text="[]"))
+        client.connection = Mock(spec=ConnectionManager)
+        client.connection.raw_get.return_value = Mock(spec=requests.Response, text="[]")
         client.connection.realm_name = "test-realm"
         client.get_realm_role.return_value = {"id": "role-id"}
 
@@ -1349,13 +1357,13 @@ class TestCommands:
         mock_attach_default_role_permissions.assert_called_once_with(client, "test-id", _dry_run=False)
         mock_ensure_strategy.assert_called_once_with(client, "test-id", _dry_run=False)
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     @patch(
         "airflow.providers.keycloak.auth_manager.cli.commands._ensure_resource_server_decision_strategy",
         autospec=True,
     )
     def test_create_permissions_with_teams(self, mock_ensure_strategy, mock_get_client):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
         client.get_realm_roles.return_value = EXISTING_ROLES
         client.get_client_roles.return_value = []
@@ -1383,6 +1391,7 @@ class TestCommands:
             {"_id": "r13", "name": "AdminView"},
             {"_id": "r14", "name": "Team"},
             {"_id": "r15", "name": "Team:team-a"},
+            {"_id": "r16", "name": "AdminView:team-a"},
         ]
         resources.extend({"_id": f"menu-{item.value}", "name": item.value} for item in MenuItem)
 
@@ -1392,8 +1401,8 @@ class TestCommands:
         ]
         client.get_client_authz_scopes.return_value = scopes
         client.get_client_authz_resources.return_value = resources
-        client.connection = Mock()
-        client.connection.raw_get = Mock(return_value=Mock(text="[]"))
+        client.connection = Mock(spec=ConnectionManager)
+        client.connection.raw_get.return_value = Mock(spec=requests.Response, text="[]")
         client.connection.realm_name = "test-realm"
         client.get_realm_role.return_value = {"id": "role-id"}
 
@@ -1462,6 +1471,17 @@ class TestCommands:
         client.create_client_authz_scope_permission.assert_any_call(
             client_id="test-id",
             payload={
+                "name": "AdminViewAccess-team-a",
+                "type": "scope",
+                "logic": "POSITIVE",
+                "decisionStrategy": "UNANIMOUS",
+                "scopes": ["1"],
+                "resources": ["r16"],
+            },
+        )
+        client.create_client_authz_scope_permission.assert_any_call(
+            client_id="test-id",
+            payload={
                 "name": "ReadOnly-team-a",
                 "type": "scope",
                 "logic": "POSITIVE",
@@ -1494,11 +1514,11 @@ class TestCommands:
         )
         mock_ensure_strategy.assert_called_once_with(client, "test-id", _dry_run=False)
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_permission_policy_ids")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_permission_policy_ids", autospec=True)
     def test_update_read_only_permission_resources_excludes_team_resources(
         self, mock_get_permission_policy_ids
     ):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         client.get_client_authz_permissions.return_value = [{"id": "readonly-id", "name": "ReadOnly"}]
         client.get_client_authz_scopes.return_value = [
             {"id": "scope-get", "name": "GET"},
@@ -1532,12 +1552,12 @@ class TestCommands:
             },
         )
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_policy_id")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_permission_policy_ids")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_policy_id", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_permission_policy_ids", autospec=True)
     def test_update_admin_permission_resources_removes_admin_role_policy(
         self, mock_get_permission_policy_ids, mock_get_policy_id
     ):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         client.get_client_authz_permissions.return_value = [{"id": "admin-id", "name": "Admin"}]
         client.get_client_authz_scopes.return_value = [
             {"id": "scope-get", "name": "GET"},
@@ -1560,12 +1580,15 @@ class TestCommands:
         assert payload["policies"] == ["superadmin-policy"]
         assert payload["resources"] == ["dag-global", "dag-team-a", "dag-team-b", "asset-global"]
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._attach_policy_to_resource_permission")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._attach_policy_to_resource_permission",
+        autospec=True,
+    )
     @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_permission_policy_ids", autospec=True)
     @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_policy_id", autospec=True)
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_role_policy")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_permissions")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_role_policy", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_permissions", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     @patch(
         "airflow.providers.keycloak.auth_manager.cli.commands._ensure_resource_server_decision_strategy",
         autospec=True,
@@ -1727,17 +1750,29 @@ class TestCommands:
         mock_ensure_strategy.assert_called_once_with(client, "test-id", _dry_run=False)
         assert "Detached" not in capsys.readouterr().out
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._update_admin_permission_resources")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._update_read_only_permission_resources")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_scope_permission")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._attach_policy_to_resource_permission")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._attach_policy_to_scope_permission")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_aggregate_policy")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_group_policy")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_permissions")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_resources")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_group")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._update_admin_permission_resources",
+        autospec=True,
+    )
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._update_read_only_permission_resources",
+        autospec=True,
+    )
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_scope_permission", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._attach_policy_to_resource_permission",
+        autospec=True,
+    )
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._attach_policy_to_scope_permission",
+        autospec=True,
+    )
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_aggregate_policy", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_group_policy", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_permissions", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_resources", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_group", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     @patch(
         "airflow.providers.keycloak.auth_manager.cli.commands._ensure_resource_server_decision_strategy",
         autospec=True,
@@ -1757,7 +1792,7 @@ class TestCommands:
         mock_update_read_only_permission_resources,
         mock_update_admin_permission_resources,
     ):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
         client.get_client_authz_scopes.return_value = [
             {"id": name.lower(), "name": name} for name in ["GET", "LIST", "POST", "PUT", "DELETE", "MENU"]
@@ -1765,10 +1800,10 @@ class TestCommands:
         client.get_clients.return_value = [
             {"id": "test-id", "clientId": "test_client_id"},
         ]
-        client.connection = Mock()
-        client.connection.raw_get = Mock(return_value=Mock(text="[]"))
-        client.connection.raw_post = Mock(
-            return_value=Mock(status_code=201, json=Mock(return_value={"message": ""}), text="{}")
+        client.connection = Mock(spec=ConnectionManager)
+        client.connection.raw_get.return_value = Mock(spec=requests.Response, text="[]")
+        client.connection.raw_post.return_value = Mock(
+            spec=requests.Response, status_code=201, text="{}", **{"json.return_value": {"message": ""}}
         )
         client.connection.realm_name = "test-realm"
 
@@ -1928,6 +1963,23 @@ class TestCommands:
             if c.kwargs["permission_name"] == "AdminViewAccess" or "AdminView" in c.kwargs["resource_names"]
         ]
         assert admin_view_policies == ["Allow-SuperAdmin"]
+        team_admin_view_calls = [
+            c for c in mock_attach_policy.call_args_list if "AdminView:team-a" in c.kwargs["resource_names"]
+        ]
+        assert team_admin_view_calls == [
+            call(
+                client,
+                "test-id",
+                permission_name="AdminViewAccess-team-a",
+                policy_name=policy_name,
+                scope_names=["GET"],
+                resource_names=["AdminView:team-a"],
+                decision_strategy="AFFIRMATIVE",
+                _dry_run=False,
+                authz_settings=None,
+            )
+            for policy_name in ["Allow-Admin-team-a", "Allow-SuperAdmin"]
+        ]
         mock_ensure_scope_permission.assert_any_call(
             client,
             "test-id",
@@ -1949,11 +2001,11 @@ class TestCommands:
         mock_ensure_strategy.assert_called_once_with(client, "test-id", _dry_run=False)
         client.get_client_authz_scopes.assert_called_once_with("test-id")
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._add_user_to_group")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_group")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._add_user_to_group", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_group", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     def test_add_user_to_team_command(self, mock_get_client, mock_ensure_group, mock_add_user):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
         client.get_clients.return_value = [
             {"id": "test-id", "clientId": "test_client_id"},
@@ -1980,13 +2032,17 @@ class TestCommands:
         mock_ensure_group.assert_called_once_with(client, "team-a", _dry_run=False)
         mock_add_user.assert_called_once_with(client, username="user-a", team="team-a", _dry_run=False)
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._attach_default_role_permissions")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_default_role_policies")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_permissions")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_roles")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_resources")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_scopes")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._attach_default_role_permissions", autospec=True
+    )
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._ensure_default_role_policies", autospec=True
+    )
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_permissions", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_roles", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_resources", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_scopes", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     @patch(
         "airflow.providers.keycloak.auth_manager.cli.commands._ensure_resource_server_decision_strategy",
         autospec=True,
@@ -2002,7 +2058,7 @@ class TestCommands:
         mock_ensure_default_role_policies,
         mock_attach_default_role_permissions,
     ):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
         scopes = [
             {"id": name.lower(), "name": name} for name in ["GET", "LIST", "POST", "PUT", "DELETE", "MENU"]
@@ -2017,13 +2073,13 @@ class TestCommands:
         client.get_client_authz_resources.return_value = [
             {"_id": f"resource-{name}", "name": name} for name in resource_names
         ]
-        client.connection = Mock()
-        client.connection.raw_get = Mock(return_value=Mock(text="[]"))
-        client.connection.raw_post = Mock(
-            return_value=Mock(status_code=201, json=Mock(return_value={"message": ""}), text="{}")
+        client.connection = Mock(spec=ConnectionManager)
+        client.connection.raw_get.return_value = Mock(spec=requests.Response, text="[]")
+        client.connection.raw_post.return_value = Mock(
+            spec=requests.Response, status_code=201, text="{}", **{"json.return_value": {"message": ""}}
         )
         client.connection.realm_name = "test-realm"
-        manager = Mock()
+        manager = Mock(spec=[])
         manager.attach_mock(mock_create_roles, "create_roles")
         manager.attach_mock(mock_ensure_default_role_policies, "ensure_default_role_policies")
 
@@ -2052,9 +2108,9 @@ class TestCommands:
         mock_ensure_strategy.assert_called_once_with(client, "test-id", _dry_run=False)
         assert [c[0] for c in manager.mock_calls] == ["create_roles", "ensure_default_role_policies"]
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     def test_create_scopes_dry_run(self, mock_get_client):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
 
         client.get_clients.return_value = [
@@ -2082,9 +2138,9 @@ class TestCommands:
         # In dry-run mode, no scopes should be created
         client.create_client_authz_scopes.assert_not_called()
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     def test_create_resources_dry_run(self, mock_get_client):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
         scopes = [{"id": "1", "name": "GET"}, {"id": "2", "name": "MENU"}]
 
@@ -2116,8 +2172,8 @@ class TestCommands:
         client.create_client_authz_resource.assert_not_called()
 
     @pytest.mark.parametrize("dry_run", [False, True])
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_permissions")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_permissions", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     def test_create_permissions_missing_roles(self, mock_get_client, mock_create_permissions, dry_run):
         client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
@@ -2145,7 +2201,7 @@ class TestCommands:
     def test_ensure_role_policy_dry_run_does_not_need_the_role(self):
         client = Mock(spec=KeycloakAdmin)
         client.connection.realm_name = "test-realm"
-        client.connection.raw_get.return_value = Mock(text="[]")
+        client.connection.raw_get.return_value = Mock(spec=requests.Response, text="[]")
         client.get_realm_role.side_effect = KeycloakGetError(response_code=404)
         client.get_client_role.side_effect = KeycloakGetError(response_code=404)
 
@@ -2155,9 +2211,13 @@ class TestCommands:
         client.get_client_role.assert_not_called()
         client.create_client_authz_role_based_policy.assert_not_called()
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._attach_default_role_permissions")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_default_role_policies")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._attach_default_role_permissions", autospec=True
+    )
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._ensure_default_role_policies", autospec=True
+    )
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     @patch(
         "airflow.providers.keycloak.auth_manager.cli.commands._ensure_resource_server_decision_strategy",
         autospec=True,
@@ -2169,7 +2229,7 @@ class TestCommands:
         mock_ensure_default_role_policies,
         mock_attach_default_role_permissions,
     ):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
         client.get_client_authz_permissions.return_value = []
         client.get_realm_roles.return_value = EXISTING_ROLES
@@ -2214,13 +2274,17 @@ class TestCommands:
         mock_ensure_strategy.assert_called_once_with(client, "test-id", _dry_run=True)
         client.get_client_authz_permissions.assert_called_once_with("test-id")
 
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._attach_default_role_permissions")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._ensure_default_role_policies")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_permissions")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_roles")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_resources")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_scopes")
-    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._attach_default_role_permissions", autospec=True
+    )
+    @patch(
+        "airflow.providers.keycloak.auth_manager.cli.commands._ensure_default_role_policies", autospec=True
+    )
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_permissions", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_roles", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_resources", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._create_scopes", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.cli.commands._get_client", autospec=True)
     @patch(
         "airflow.providers.keycloak.auth_manager.cli.commands._ensure_resource_server_decision_strategy",
         autospec=True,
@@ -2241,17 +2305,17 @@ class TestCommands:
         mock_ensure_default_role_policies,
         mock_attach_default_role_permissions,
     ):
-        client = Mock()
+        client = Mock(spec=KeycloakAdmin)
         mock_get_client.return_value = client
 
         client.get_clients.return_value = [
             {"id": "dummy-id", "clientId": "dummy-client"},
             {"id": "test-id", "clientId": "test_client_id"},
         ]
-        client.connection = Mock()
-        client.connection.raw_get = Mock(return_value=Mock(text="[]"))
-        client.connection.raw_post = Mock(
-            return_value=Mock(status_code=201, json=Mock(return_value={"message": ""}), text="{}")
+        client.connection = Mock(spec=ConnectionManager)
+        client.connection.raw_get.return_value = Mock(spec=requests.Response, text="[]")
+        client.connection.raw_post.return_value = Mock(
+            spec=requests.Response, status_code=201, text="{}", **{"json.return_value": {"message": ""}}
         )
         client.connection.realm_name = "test-realm"
 

@@ -337,74 +337,6 @@ export const useBackfillServiceListBackfillDagRunsSuspense = <TData = Common.Bac
   orderBy?: string[] | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseBackfillServiceListBackfillDagRunsKeyFn({ backfillId, limit, offset, orderBy }, queryKey), queryFn: () => BackfillService.listBackfillDagRuns({ backfillId, limit, offset, orderBy }) as TData, ...options });
 /**
-* List Backfills Ui
-* @param data The data for the request.
-* @param data.limit
-* @param data.offset
-* @param data.fromDateGte
-* @param data.fromDateGt
-* @param data.fromDateLte
-* @param data.fromDateLt
-* @param data.toDateGte
-* @param data.toDateGt
-* @param data.toDateLte
-* @param data.toDateLt
-* @param data.createdAtGte
-* @param data.createdAtGt
-* @param data.createdAtLte
-* @param data.createdAtLt
-* @param data.completedAtGte
-* @param data.completedAtGt
-* @param data.completedAtLte
-* @param data.completedAtLt
-* @param data.maxActiveRunsGte
-* @param data.maxActiveRunsGt
-* @param data.maxActiveRunsLte
-* @param data.maxActiveRunsLt
-* @param data.durationGte
-* @param data.durationGt
-* @param data.durationLte
-* @param data.durationLt
-* @param data.reprocessBehavior
-* @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
-* @param data.dagId
-* @param data.active
-* @returns BackfillCollectionResponse Successful Response
-* @throws ApiError
-*/
-export const useBackfillServiceListBackfillsUiSuspense = <TData = Common.BackfillServiceListBackfillsUiDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }: {
-  active?: boolean | null | undefined;
-  completedAtGt?: string | null | undefined;
-  completedAtGte?: string | null | undefined;
-  completedAtLt?: string | null | undefined;
-  completedAtLte?: string | null | undefined;
-  createdAtGt?: string | null | undefined;
-  createdAtGte?: string | null | undefined;
-  createdAtLt?: string | null | undefined;
-  createdAtLte?: string | null | undefined;
-  dagId?: string | null | undefined;
-  durationGt?: number | null | undefined;
-  durationGte?: number | null | undefined;
-  durationLt?: number | null | undefined;
-  durationLte?: number | null | undefined;
-  fromDateGt?: string | null | undefined;
-  fromDateGte?: string | null | undefined;
-  fromDateLt?: string | null | undefined;
-  fromDateLte?: string | null | undefined;
-  limit?: number | undefined;
-  maxActiveRunsGt?: number | null | undefined;
-  maxActiveRunsGte?: number | null | undefined;
-  maxActiveRunsLt?: number | null | undefined;
-  maxActiveRunsLte?: number | null | undefined;
-  offset?: number | undefined;
-  orderBy?: string[] | undefined;
-  reprocessBehavior?: ReprocessBehavior | null | undefined;
-  toDateGt?: string | null | undefined;
-  toDateGte?: string | null | undefined;
-  toDateLt?: string | null | undefined;
-  toDateLte?: string | null | undefined;
-} = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseBackfillServiceListBackfillsUiKeyFn({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }, queryKey), queryFn: () => BackfillService.listBackfillsUi({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }) as TData, ...options });
-/**
 * Get Backfill Progress
 * Return Dag run progress counts for a backfill, excluding skipped slots.
 * @param data The data for the request.
@@ -1048,7 +980,7 @@ export const useDagServiceGetDagTimetableTypesUiSuspense = <TData = Common.DagSe
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagServiceGetDagTimetableTypesUiKeyFn({ limit, offset, timetableTypePrefixPattern }, queryKey), queryFn: () => DagService.getDagTimetableTypesUi({ limit, offset, timetableTypePrefixPattern }) as TData, ...options });
 /**
 * Get Dag Folders
-* Get the distinct folders the readable Dags live in, scoped to their bundle.
+* Get the distinct folders the readable Dags and import errors live in, scoped to their bundle.
 *
 * A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
 * bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
@@ -1063,6 +995,9 @@ export const useDagServiceGetDagTimetableTypesUiSuspense = <TData = Common.DagSe
 * Stale Dags are left out to match the Dag list, which hides them by default: keeping
 * them would surface folders (or whole bundles, once they stop being parsed) that
 * select down to an empty list.
+*
+* Folders of import errors the caller may read through ``GET /importErrors`` are included
+* too, so a folder whose files all fail to parse can still be selected to see its errors.
 * @returns DagFolderCollectionResponse Successful Response
 * @throws ApiError
 */
@@ -2190,7 +2125,7 @@ export const useTaskServiceGetTaskSuspense = <TData = Common.TaskServiceGetTaskD
 * @param data.triggererHostname Return only the triggers assigned to the triggerer on this host.
 * @param data.dagId Return only the triggers of this Dag's task instances and callbacks.
 * @param data.assetId Return only the triggers of this asset's watchers.
-* @param data.scheduledDagId Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference.
+* @param data.scheduledDagId Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference. With a status filter that leaves out ``paused``, only the triggers of those watchers that are not paused.
 * @param data.teams Return only the triggers of these teams.
 * @returns TriggerCollectionResponse Successful Response
 * @throws ApiError

@@ -143,17 +143,33 @@
       "type": "object"
     },
     "arg_binding": {
-      "$comment": "One captured TaskFlow call argument of a @task.stub task. Materialized directly by _serialize_node, so it stays plain JSON with no {__type, __var} encoding. The object stays open so future binding fields keep validating on older cores",
+      "$comment": "One captured TaskFlow call argument of a lang-SDK task. Materialized directly by the Dag processor or an SDK, so it stays plain JSON with no {__type, __var} encoding. The object stays open so future binding fields keep validating on older cores. Every kind but kwargs carries a name",
       "type": "object",
       "properties": {
         "name": { "type": "string" },
-        "kind": { "type": "string", "enum": [ "xcom", "literal" ] },
+        "kind": { "type": "string", "enum": [ "xcom", "literal", "sequence", "param", "kwargs" ] },
         "value_schema": { "type": "object" },
         "task_id": { "type": "string" },
         "value": {},
-        "from_default": { "type": "boolean" }
+        "from_default": { "type": "boolean" },
+        "default": {},
+        "group_arg": {
+          "type": "object",
+          "properties": {
+            "group_id": { "type": "string" },
+            "key": { "type": "string" }
+          },
+          "required": [ "group_id", "key" ]
+        }
       },
-      "required": [ "name", "kind" ]
+      "required": [ "kind" ],
+      "if": {
+        "properties": { "kind": { "const": "kwargs" } },
+        "required": [ "kind" ]
+      },
+      "else": {
+        "required": [ "name" ]
+      }
     },
     "color": {
       "type": "string",
@@ -358,6 +374,7 @@
         "_is_mapped": { "const": true, "$comment": "only present when True", "default": false },
         "_is_sensor": { "const": true, "$comment": "only present when True", "default": false },
         "partial_kwargs": { "type": "object" },
+        "expand_input": { "type": "object" },
         "_disallow_kwargs_override": { "type": "boolean"},
         "_expand_input_attr": { "type": "string" },
         "map_index_template": { "type": "string" },
