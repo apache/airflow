@@ -59,8 +59,6 @@ With the optional OpenLineage provider and client installed, ``KubernetesPodOper
 pod-launching subclasses (excluding ``KubernetesJobOperator`` and ``SparkKubernetesOperator``)
 report workload pod identity in the standard ``tags`` run facet on normal worker-side
 ``COMPLETE`` and ``FAIL`` events, not the initial ``START`` event.
-For operator-managed pods, execution uses the actual Kubernetes creation response, not the request
-manifest, for polling, XCom pod identity, cleanup and deferral.
 
 Pod-launching subclasses may supply ``self.pod`` before calling ``execute_sync`` or ``execute_async``.
 They must supply the current workload pod, not a request manifest or a pod from a previous attempt;
