@@ -78,6 +78,7 @@ FEATURES = frozenset(
         "loops",
         "setup_teardown",
         "derived_gate_names",
+        "params",
     }
 )
 
