@@ -68,8 +68,8 @@ def eks_config():
 @pytest.fixture
 def mock_aws():
     with (
-        mock.patch.object(_client_factory, "_EksExecutorHook") as eks_hook_cls,
-        mock.patch.object(_client_factory, "StsHook") as sts_hook_cls,
+        mock.patch.object(_client_factory, "_EksExecutorHook", spec=True) as eks_hook_cls,
+        mock.patch.object(_client_factory, "StsHook", spec=True) as sts_hook_cls,
         mock.patch.object(_client_factory, "fetch_access_token_for_cluster", autospec=True) as fetch_token,
     ):
         eks_hook = eks_hook_cls.return_value
@@ -124,7 +124,7 @@ class TestAwsEksExecutor:
         ],
     )
     # kubernetes_asyncio loads the CA eagerly and the fake one is not loadable.
-    @mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None)
+    @mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None, autospec=True)
     @mock.patch.object(AwsEksExecutor, "check_health", autospec=True)
     @mock.patch(JOB_WATCHER, autospec=True)
     def test_team_config(

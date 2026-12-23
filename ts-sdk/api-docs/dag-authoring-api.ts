@@ -50,6 +50,7 @@ export type {
   TaskRef,
   TaskSpec,
   TaskStateStore,
+  TeardownOptions,
   UntilCallable,
   XComSequence,
 } from "../src/index.js";
