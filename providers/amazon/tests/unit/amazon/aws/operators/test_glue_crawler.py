@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from typing import TYPE_CHECKING
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from botocore.exceptions import ClientError
@@ -281,8 +282,8 @@ class TestGlueCrawlerDeleteOperator:
 class TestGlueCrawlerOperator:
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(GlueCrawlerHook, "get_conn") as _conn:
-            _conn.create_crawler.return_value = mock_crawler_name
+        with mock.patch.object(GlueCrawlerHook, "get_conn", autospec=True) as _conn:
+            _conn.return_value.create_crawler.return_value = mock_crawler_name
             yield _conn
 
     @pytest.fixture
@@ -323,9 +324,9 @@ class TestGlueCrawlerOperator:
         assert op.hook._config is None
 
     @mock.patch.object(GlueCrawlerHook, "glue_client")
-    @mock.patch.object(StsHook, "get_account_number")
+    @mock.patch.object(StsHook, "get_account_number", autospec=True)
     def test_execute_update_and_start_crawler(self, sts_mock, mock_glue_client):
-        sts_mock.get_account_number.return_value = 123456789012
+        sts_mock.return_value = 123456789012
         mock_glue_client.get_crawler.return_value = {"Crawler": {}}
         self.op.wait_for_completion = False
         crawler_name = self.op.execute({})
@@ -335,7 +336,7 @@ class TestGlueCrawlerOperator:
         mock_glue_client.start_crawler.call_count = 1
         assert crawler_name == mock_crawler_name
 
-    @mock.patch.object(GlueCrawlerHook, "has_crawler")
+    @mock.patch.object(GlueCrawlerHook, "has_crawler", autospec=True)
     @mock.patch.object(GlueCrawlerHook, "glue_client")
     def test_execute_create_and_start_crawler(self, mock_glue_client, mock_has_crawler):
         mock_has_crawler.return_value = False
@@ -355,7 +356,7 @@ class TestGlueCrawlerOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(GlueCrawlerHook, "get_waiter")
+    @mock.patch.object(GlueCrawlerHook, "get_waiter", autospec=True)
     def test_crawler_wait_combinations(self, _, wait_for_completion, deferrable, mock_conn, crawler_hook):
         self.op.defer = mock.MagicMock()
         self.op.wait_for_completion = wait_for_completion
@@ -378,10 +379,10 @@ class TestGlueCrawlerOperator:
 
         assert result == mock_config["Name"]
 
-    @mock.patch.object(GlueCrawlerHook, "wait_for_crawler_completion")
-    @mock.patch.object(GlueCrawlerHook, "start_crawler")
-    @mock.patch.object(GlueCrawlerHook, "update_crawler")
-    @mock.patch.object(GlueCrawlerHook, "has_crawler")
+    @mock.patch.object(GlueCrawlerHook, "wait_for_crawler_completion", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "start_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "update_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "has_crawler", autospec=True)
     def test_execute_crawler_running_on_start(self, mock_has_crawler, mock_update, mock_start, mock_wait):
         """CrawlerRunningException on start_crawler should be caught when fail_on_already_running=False."""
         mock_has_crawler.return_value = True
@@ -395,12 +396,12 @@ class TestGlueCrawlerOperator:
 
         assert crawler_name == mock_crawler_name
         mock_update.assert_called_once()
-        mock_start.assert_called_once_with(mock_crawler_name)
-        mock_wait.assert_called_once_with(crawler_name=mock_crawler_name, poll_interval=5)
+        mock_start.assert_called_once_with(ANY, mock_crawler_name)
+        mock_wait.assert_called_once_with(ANY, crawler_name=mock_crawler_name, poll_interval=5)
 
-    @mock.patch.object(GlueCrawlerHook, "start_crawler")
-    @mock.patch.object(GlueCrawlerHook, "update_crawler")
-    @mock.patch.object(GlueCrawlerHook, "has_crawler")
+    @mock.patch.object(GlueCrawlerHook, "start_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "update_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "has_crawler", autospec=True)
     def test_execute_crawler_running_on_update(self, mock_has_crawler, mock_update, mock_start):
         """CrawlerRunningException on update_crawler should be caught when fail_on_already_running=False."""
         mock_has_crawler.return_value = True
@@ -415,11 +416,11 @@ class TestGlueCrawlerOperator:
 
         assert crawler_name == mock_crawler_name
         mock_update.assert_called_once()
-        mock_start.assert_called_once_with(mock_crawler_name)
+        mock_start.assert_called_once_with(ANY, mock_crawler_name)
 
-    @mock.patch.object(GlueCrawlerHook, "start_crawler")
-    @mock.patch.object(GlueCrawlerHook, "update_crawler")
-    @mock.patch.object(GlueCrawlerHook, "has_crawler")
+    @mock.patch.object(GlueCrawlerHook, "start_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "update_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "has_crawler", autospec=True)
     def test_execute_other_client_error_on_start_raises(self, mock_has_crawler, mock_update, mock_start):
         """Non-CrawlerRunningException ClientError on start_crawler should propagate."""
         mock_has_crawler.return_value = True
@@ -434,8 +435,8 @@ class TestGlueCrawlerOperator:
 
         assert exc_info.value.response["Error"]["Code"] == "EntityNotFoundException"
 
-    @mock.patch.object(GlueCrawlerHook, "update_crawler")
-    @mock.patch.object(GlueCrawlerHook, "has_crawler")
+    @mock.patch.object(GlueCrawlerHook, "update_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "has_crawler", autospec=True)
     def test_execute_other_client_error_on_update_raises(self, mock_has_crawler, mock_update):
         """Non-CrawlerRunningException ClientError on update_crawler should propagate."""
         mock_has_crawler.return_value = True
@@ -449,9 +450,9 @@ class TestGlueCrawlerOperator:
 
         assert exc_info.value.response["Error"]["Code"] == "InvalidInputException"
 
-    @mock.patch.object(GlueCrawlerHook, "start_crawler")
-    @mock.patch.object(GlueCrawlerHook, "update_crawler")
-    @mock.patch.object(GlueCrawlerHook, "has_crawler")
+    @mock.patch.object(GlueCrawlerHook, "start_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "update_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "has_crawler", autospec=True)
     def test_execute_crawler_running_on_start_raises_when_fail_on_already_running(
         self, mock_has_crawler, mock_update, mock_start
     ):
@@ -468,9 +469,9 @@ class TestGlueCrawlerOperator:
 
         assert exc_info.value.response["Error"]["Code"] == "CrawlerRunningException"
 
-    @mock.patch.object(GlueCrawlerHook, "start_crawler")
-    @mock.patch.object(GlueCrawlerHook, "update_crawler")
-    @mock.patch.object(GlueCrawlerHook, "has_crawler")
+    @mock.patch.object(GlueCrawlerHook, "start_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "update_crawler", autospec=True)
+    @mock.patch.object(GlueCrawlerHook, "has_crawler", autospec=True)
     def test_execute_crawler_running_on_update_raises_when_fail_on_already_running(
         self, mock_has_crawler, mock_update, mock_start
     ):

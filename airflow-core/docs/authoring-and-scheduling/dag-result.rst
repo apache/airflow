@@ -109,7 +109,10 @@ endpoint to block until the run finishes and collect results in a single request
 
 .. code-block:: bash
 
-    curl -s "http://localhost:8080/api/v2/dags/my_dag/dagRuns/<run_id>/wait"
+    curl -s "http://localhost:8080/api/v2/dags/my_dag/dagRuns/<run_id>/wait?interval=1"
+
+The ``interval`` query parameter is required. It sets the seconds to wait between
+run state checks.
 
 The endpoint streams newline-delimited JSON (NDJSON). Each line reports the
 current DAG run state, and the final line includes a ``results`` key containing
@@ -127,10 +130,10 @@ was declared:
 .. code-block:: bash
 
     # Collect XCom from a specific task regardless of @result marking
-    curl -s "http://localhost:8080/api/v2/dags/my_dag/dagRuns/<run_id>/wait?result=some_task_id"
+    curl -s "http://localhost:8080/api/v2/dags/my_dag/dagRuns/<run_id>/wait?interval=1&result=some_task_id"
 
     # Suppress all result collection
-    curl -s "http://localhost:8080/api/v2/dags/my_dag/dagRuns/<run_id>/wait?result="
+    curl -s "http://localhost:8080/api/v2/dags/my_dag/dagRuns/<run_id>/wait?interval=1&result="
 
 When ``result`` is omitted, the API returns the author-declared result task's
 XCom. When ``result`` is set to one or more task IDs, those task IDs are used

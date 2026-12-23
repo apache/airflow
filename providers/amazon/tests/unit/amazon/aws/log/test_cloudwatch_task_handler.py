@@ -361,7 +361,7 @@ class TestCloudRemoteLogIO:
         dag_dir = self.local_log_location / "dag_id=a"
         assert dag_dir.exists()
 
-        with mock.patch.object(self.subject, "close"):
+        with mock.patch.object(self.subject, "close", autospec=True):
             self.subject.upload(self.task_log_path, self.ti)
 
         assert not dag_dir.exists()
@@ -375,7 +375,7 @@ class TestCloudRemoteLogIO:
         dag_dir = self.local_log_location / "dag_id=a"
         assert dag_dir.exists()
 
-        with mock.patch.object(self.subject, "close"):
+        with mock.patch.object(self.subject, "close", autospec=True):
             self.subject.upload(self.task_log_path, self.ti)
 
         assert dag_dir.exists()
@@ -388,7 +388,7 @@ class TestCloudRemoteLogIO:
         assert dag_dir.exists()
         absolute_path = self.local_log_location / self.task_log_path
 
-        with mock.patch.object(self.subject, "close"):
+        with mock.patch.object(self.subject, "close", autospec=True):
             self.subject.upload(absolute_path, self.ti)
 
         assert not dag_dir.exists()
@@ -459,12 +459,12 @@ class TestCloudRemoteLogIO:
         """upload() logs a warning and skips deletion for paths outside base_log_folder."""
         outside_path = "/tmp/evil/../../../etc/passwd"
         with conf_vars({("logging", "base_log_folder"): self.local_log_location.as_posix()}):
-            with mock.patch.object(self.subject, "close"):
+            with mock.patch.object(self.subject, "close", autospec=True):
                 self.subject.upload(outside_path, self.ti)
         dag_dir = self.local_log_location / "dag_id=a"
         assert dag_dir.exists()
 
-    @mock.patch("airflow.sdk.log.relative_path_from_logger")
+    @mock.patch("airflow.sdk.log.relative_path_from_logger", autospec=True)
     @mock.patch.object(CloudWatchRemoteLogIO, "handler", new_callable=mock.PropertyMock)
     def test_processors_skip_log_file_outside_base_log_folder(self, mock_handler, mock_relative_path):
         mock_relative_path.side_effect = ValueError("'/elsewhere/x.log' is not in the subpath of '/logs'")
@@ -1517,10 +1517,10 @@ class TestCloudwatchTaskHandler:
         handler.set_context(self.ti)
         messages = [str(i) for i in range(10)]
 
-        with mock.patch("watchtower.CloudWatchLogHandler.emit") as mock_emit:
+        with mock.patch("watchtower.CloudWatchLogHandler.emit", autospec=True) as mock_emit:
             for message in messages:
                 handler.handle(message)
-            mock_emit.assert_has_calls([call(message) for message in messages])
+            mock_emit.assert_has_calls([call(ANY, message) for message in messages])
 
     # TODO: Remove when we stop testing for 2.11 compatibility
     @conf_vars({("core", "use_historical_filename_templates"): "True"})
@@ -1619,23 +1619,24 @@ class TestCloudwatchTaskHandler:
             ),
         ],
     )
-    @mock.patch.object(AwsLogsHook, "get_log_events")
+    @mock.patch.object(AwsLogsHook, "get_log_events", autospec=True)
     def test_get_cloudwatch_logs(self, mock_get_log_events, end_date, expected_end_time):
         self.ti.end_date = end_date
         self.cloudwatch_task_handler.io.get_cloudwatch_logs(self.remote_log_stream, self.ti)
         mock_get_log_events.assert_called_once_with(
+            ANY,
             log_group=self.remote_log_group,
             log_stream_name=self.remote_log_stream,
             end_time=expected_end_time,
         )
 
-    @mock.patch.object(AwsLogsHook, "get_log_events")
+    @mock.patch.object(AwsLogsHook, "get_log_events", autospec=True)
     def test_get_cloudwatch_logs_missing_stream_yields_hint(self, mock_get_log_events):
         # A missing log stream (no logs written for this try -- e.g. the task logged
         # to stdout instead of remote storage) must not raise (so the log reader does
         # not surface a 500) and must yield a hint instead of nothing, so the reader
         # does not show a blank view that looks like remote logging silently failed.
-        def _raise_not_found(*args, **kwargs):
+        def _raise_not_found(_self, *args, **kwargs):
             raise ClientError({"Error": {"Code": "ResourceNotFoundException"}}, "GetLogEvents")
             yield  # pragma: no cover -- makes this a generator function
 
@@ -1645,10 +1646,10 @@ class TestCloudwatchTaskHandler:
         assert "No log stream found in CloudWatch" in events[0]["message"]
         assert self.remote_log_stream in events[0]["message"]
 
-    @mock.patch.object(AwsLogsHook, "get_log_events")
+    @mock.patch.object(AwsLogsHook, "get_log_events", autospec=True)
     def test_get_cloudwatch_logs_other_client_error_propagates(self, mock_get_log_events):
         # Errors other than a missing stream must still surface.
-        def _raise_access_denied(*args, **kwargs):
+        def _raise_access_denied(_self, *args, **kwargs):
             raise ClientError({"Error": {"Code": "AccessDeniedException"}}, "GetLogEvents")
             yield  # pragma: no cover -- makes this a generator function
 
@@ -1676,7 +1677,7 @@ class TestCloudwatchTaskHandler:
             ),
         ],
     )
-    @mock.patch.object(AwsLogsHook, "get_log_events")
+    @mock.patch.object(AwsLogsHook, "get_log_events", autospec=True)
     def test_write_json_logs(self, mock_get_log_events, conf_json_serialize, expected_serialized_output):
         class ToSerialize:
             def __init__(self):
@@ -1701,8 +1702,8 @@ class TestCloudwatchTaskHandler:
                 },
             )
             with (
-                mock.patch("watchtower.threading.Thread"),
-                mock.patch("watchtower.queue.Queue") as mq,
+                mock.patch("watchtower.threading.Thread", autospec=True),
+                mock.patch("watchtower.queue.Queue", autospec=True) as mq,
             ):
                 handler.handle(message)
                 mq.return_value.put.assert_called_once_with(
@@ -1710,9 +1711,9 @@ class TestCloudwatchTaskHandler:
                 )
 
     def test_close_prevents_duplicate_calls(self):
-        with mock.patch("watchtower.CloudWatchLogHandler.close") as mock_log_handler_close:
-            with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context"):
-                with mock.patch.object(self.cloudwatch_task_handler.io, "upload"):
+        with mock.patch("watchtower.CloudWatchLogHandler.close", autospec=True) as mock_log_handler_close:
+            with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context", autospec=True):
+                with mock.patch.object(self.cloudwatch_task_handler.io, "upload", autospec=True):
                     self.cloudwatch_task_handler.set_context(self.ti)
                     for _ in range(5):
                         self.cloudwatch_task_handler.close()
@@ -1731,9 +1732,9 @@ class TestCloudwatchTaskHandler:
 
     def test_close_calls_upload_once(self):
         """close() calls io.upload() exactly once, even when called multiple times."""
-        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context"):
-            with mock.patch.object(self.cloudwatch_task_handler.io, "upload") as mock_upload:
-                with mock.patch("watchtower.CloudWatchLogHandler.close"):
+        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context", autospec=True):
+            with mock.patch.object(self.cloudwatch_task_handler.io, "upload", autospec=True) as mock_upload:
+                with mock.patch("watchtower.CloudWatchLogHandler.close", autospec=True):
                     self.cloudwatch_task_handler.set_context(self.ti)
                     for _ in range(3):
                         self.cloudwatch_task_handler.close()
@@ -1745,8 +1746,8 @@ class TestCloudwatchTaskHandler:
     def test_close_closes_live_io_handler_after_rebuild(self):
         """close() closes the handler the IO is currently using, not a stale captured reference."""
         handler = self.cloudwatch_task_handler
-        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context"):
-            with mock.patch.object(handler.io, "upload"):
+        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context", autospec=True):
+            with mock.patch.object(handler.io, "upload", autospec=True):
                 handler.set_context(self.ti)
                 stale = handler.handler
                 # Simulate dictConfig closing the handler mid-task and the IO rebuilding it.
@@ -1761,7 +1762,7 @@ class TestCloudwatchTaskHandler:
 
     def test_close_skips_upload_without_set_context(self):
         """close() without a prior set_context() should not call io.upload()."""
-        with mock.patch.object(self.cloudwatch_task_handler.io, "upload") as mock_upload:
+        with mock.patch.object(self.cloudwatch_task_handler.io, "upload", autospec=True) as mock_upload:
             self.cloudwatch_task_handler.close()
             mock_upload.assert_not_called()
 
@@ -1778,8 +1779,8 @@ class TestCloudwatchTaskHandler:
                 self.local_log_location,
                 f"arn:aws:logs:{self.region_name}:11111111:log-group:{self.remote_log_group}",
             )
-        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context"):
-            with mock.patch("watchtower.CloudWatchLogHandler.close"):
+        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context", autospec=True):
+            with mock.patch("watchtower.CloudWatchLogHandler.close", autospec=True):
                 handler.set_context(self.ti)
                 handler.close()
 

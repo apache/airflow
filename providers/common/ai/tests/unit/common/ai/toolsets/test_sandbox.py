@@ -255,6 +255,24 @@ class TestGetTools:
         with pytest.raises(ValidationError):
             tools["run_command"].args_validator.validate_python(bad_args)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [({}, 2), ({"max_retries": 5}, 5), ({"max_retries": None}, 9)],
+    )
+    async def test_max_retries(self, kwargs, expected):
+        ctx = _ctx()
+        ctx.max_retries = 9
+        toolset = SandboxToolset(_RecordingBackend(), **kwargs)
+
+        for ts in (toolset, await toolset.for_run(ctx)):
+            tools = await ts.get_tools(ctx)
+            assert {t.max_retries for t in tools.values()} == {expected}
+
+    def test_rejects_negative_max_retries(self):
+        with pytest.raises(ValueError, match="max_retries"):
+            SandboxToolset(_RecordingBackend(), max_retries=-1)
+
 
 class TestNetworkNote:
     """

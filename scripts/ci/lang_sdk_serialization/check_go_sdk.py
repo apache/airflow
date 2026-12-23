@@ -61,7 +61,7 @@ def main() -> int:
         "--sdk",
         "go",
         "--supports",
-        "all",
+        "all,-params",
         "--",
         *SERIALIZER,
     ]
