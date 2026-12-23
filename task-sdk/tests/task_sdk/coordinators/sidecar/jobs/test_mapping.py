@@ -45,6 +45,7 @@ from airflow.sdk.coordinators._sidecar.jobs.mapping import (
     ArgResolutionError,
     BindingsMismatchError,
     ResolveTaskArgs,
+    encode_json,
     resolve,
     resolve_python_dag_bindings,
     resolve_task_args,
@@ -392,6 +393,16 @@ def test_a_value_that_is_not_json_fails(make_ti_context):
 
     with pytest.raises(ArgResolutionError, match="'path' is not JSON-serializable"):
         _resolve(make_ti_context, operator, 0, [_PATH])
+
+
+@mock.patch(
+    "airflow.sdk.coordinators._sidecar.jobs.mapping.to_json",
+    autospec=True,
+    side_effect=ArgResolutionError("A map() callable runs in the runtime, not the sidecar"),
+)
+def test_a_resolution_error_while_encoding_keeps_its_message(mock_to_json):
+    with pytest.raises(ArgResolutionError, match="^A map\\(\\) callable runs in the runtime"):
+        encode_json("extra", object())
 
 
 def test_a_value_the_xcom_deserialized_gets_its_serde_encoding_back(make_ti_context):

@@ -574,3 +574,20 @@ def test_a_zip_pads_its_shorter_source_with_the_fill_value(rows, make_ti_context
 def test_a_map_callable_is_never_run_in_the_sidecar():
     with pytest.raises(ArgResolutionError, match="runs in the runtime"):
         _reject_map_callable_call("a")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(MAPPED_ROWS, id="map"),
+        pytest.param(_build_source("zip", ROWS, ROWS), id="zip"),
+        pytest.param(_build_source("concat", ROWS, ROWS), id="concat"),
+    ],
+)
+def test_a_whole_map_zip_or_concat_result_in_partial_is_a_mismatch(rows, make_ti_context, value):
+    """The Dag processor refuses it, so only a Dag document it never checked gets here."""
+    bindings = [_PATH, {"name": "extra", "kind": "param"}]
+    dag = _build_dag(_build_dict_of_lists(path=ROWS), bindings, partial_kwargs=_build_partial(extra=value))
+
+    with pytest.raises(SerializedDagError, match="'extra' receives a whole map\\(\\), zip\\(\\) or concat"):
+        _resolve(make_ti_context, 0, bindings, dag)

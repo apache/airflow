@@ -221,6 +221,12 @@ class _SerializedDagRebuilder:
             ).operator
             return stub
         partial = self.decode((data.get("partial_kwargs") or {}).get("op_kwargs") or {})
+        for name, value in partial.items():
+            if isinstance(value, XComArg) and not isinstance(value, PlainXComArg):
+                raise SerializedDagError(
+                    f"Argument {name!r} receives a whole map(), zip() or concat() result in partial(); "
+                    "only an expand argument can use one"
+                )
         stub.partial = partial
         expand_input, stub.mapped_keys = self.decode_expand_input(
             data[data.get("_expand_input_attr", "expand_input")]

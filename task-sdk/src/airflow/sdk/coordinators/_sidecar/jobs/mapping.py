@@ -435,6 +435,8 @@ def encode_json(name: str, value: Any) -> Any:
     try:
         json_value = to_json(value)
         json.dumps(json_value, allow_nan=False)
+    except ArgResolutionError:
+        raise
     except (TypeError, ValueError) as e:
         raise ArgResolutionError(f"Argument {name!r} is not JSON-serializable: {e}") from e
     return json_value
