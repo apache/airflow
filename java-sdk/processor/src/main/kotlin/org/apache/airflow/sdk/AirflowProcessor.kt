@@ -998,7 +998,7 @@ class AirflowProcessor : AbstractProcessor() {
    * Lowers the explicitly-written configuration attributes of [element]'s
    * [annotationName] annotation into (schema key, value code) pairs. Only
    * attributes present at the use site are lowered, so annotation defaults
-   * never override the schema's own defaults.
+   * never override the defaults Airflow fills from its config.
    */
   private fun explicitConfig(
     element: Element,

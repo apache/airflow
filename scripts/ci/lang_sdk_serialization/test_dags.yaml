@@ -114,7 +114,7 @@ dags:
           map_index_template: "{{ task.task_id }}"
           max_active_tis_per_dag: 3
           max_active_tis_per_dagrun: 4
-      # Every value explicitly at its schema default, so all of them are omitted.
+      # Every value explicitly at its schema default, so all of them are still written.
       - task_id: transform
         upstream: [extract]
         spec:
