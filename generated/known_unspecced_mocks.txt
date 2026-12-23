@@ -582,9 +582,9 @@ providers/common/compat/tests/unit/common/compat/test_check.py::6
 providers/common/io/tests/unit/common/io/operators/test_file_transfer.py::6
 providers/common/io/tests/unit/common/io/xcom/test_backend.py::2
 providers/common/messaging/tests/unit/common/messaging/triggers/test_msg_queue.py::15
-providers/common/sql/tests/unit/common/sql/datafusion/test_engine.py::30
+providers/common/sql/tests/unit/common/sql/datafusion/test_engine.py::9
 providers/common/sql/tests/unit/common/sql/datafusion/test_format_handlers.py::5
-providers/common/sql/tests/unit/common/sql/datafusion/test_object_storage_provider.py::16
+providers/common/sql/tests/unit/common/sql/datafusion/test_object_storage_provider.py::9
 providers/common/sql/tests/unit/common/sql/decorators/test_analytics.py::1
 providers/common/sql/tests/unit/common/sql/decorators/test_sql.py::13
 providers/common/sql/tests/unit/common/sql/dialects/test_dialect.py::1

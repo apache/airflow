@@ -25,6 +25,17 @@
 Changelog
 ---------
 
+.. note::
+    The Azure DataFusion object storage provider used by ``AnalyticsOperator`` moved out of common-sql
+    into ``apache-airflow-providers-microsoft-azure``, following S3 and GCS in 3.2.0. ``az://`` and
+    ``abfs(s)://`` sources now need ``apache-airflow-providers-microsoft-azure[datafusion]``; without
+    it, resolving the storage type raises a ``ValueError`` naming the extra to install. Connection
+    errors for Azure (unknown connection type, unsupported or conflicting credential fields,
+    conflicting ``AZURE_*`` environment variables) now surface as ``ObjectStoreCreationException``
+    instead of ``ValueError``. Importing ``AzureObjectStorageProvider`` from
+    ``airflow.providers.common.sql.datafusion.object_storage_provider`` still works but emits
+    ``AirflowProviderDeprecationWarning``. Only ``LocalObjectStorageProvider`` remains in common-sql.
+
 3.2.1
 .....
 
