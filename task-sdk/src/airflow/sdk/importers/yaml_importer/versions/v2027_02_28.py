@@ -107,19 +107,20 @@ class FlattenKeyedXComReference(VersionChange):
             body["templates"] = {name: _flatten_task_values(spec) for name, spec in templates.items()}
 
 
-def _find_group_syntax(value: Any) -> str | None:
-    """Name the group syntax raw *value* uses, at any depth, as the subject of an error; or None."""
+def _has_arg_marker(value: Any) -> bool:
+    """Whether raw *value* uses ``$arg`` at any depth."""
     if isinstance(value, list):
-        return next((found for item in value if (found := _find_group_syntax(item))), None)
-    if not isinstance(value, dict):
-        return None
-    if CONST_KEY in value:
-        return None
-    if ARG_KEY in value:
-        return "$arg needs"
-    if "group" in value and "id" not in value:
-        return "task groups need"
-    return next((found for item in value.values() if (found := _find_group_syntax(item))), None)
+        return any(_has_arg_marker(item) for item in value)
+    if not isinstance(value, dict) or CONST_KEY in value:
+        return False
+    return ARG_KEY in value or any(_has_arg_marker(item) for item in value.values())
+
+
+def _has_group_item(items: Any) -> bool:
+    """Whether raw *items*, a ``tasks:`` list, holds a ``group:`` item."""
+    return isinstance(items, list) and any(
+        isinstance(item, dict) and "group" in item and "id" not in item for item in items
+    )
 
 
 @model_validator(mode="before")
@@ -127,9 +128,13 @@ def _reject_task_groups(cls: type[DagDocument], data: Any) -> Any:
     """Reject ``group:`` items and ``$arg``, which this version does not have."""
     if not isinstance(data, dict):
         return data
-    for key in ("tasks", "templates"):
-        if found := _find_group_syntax(data.get(key)):
-            raise ValueError(f"{found} $schema version 2027-02-28 or later")
+    templates = data.get("templates")
+    specs = templates.values() if isinstance(templates, dict) else ()
+    item_lists = [data.get("tasks"), *(spec.get("tasks") for spec in specs if isinstance(spec, dict))]
+    if any(_has_group_item(items) for items in item_lists):
+        raise ValueError("task groups need $schema version 2027-02-28 or later")
+    if _has_arg_marker(data.get("tasks")) or _has_arg_marker(templates):
+        raise ValueError("$arg needs $schema version 2027-02-28 or later")
     return data
 
 

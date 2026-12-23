@@ -236,6 +236,22 @@ def test_2027_02_28_rejects_task_groups_in_older_versions(body, message):
         _migrate_from_2026_10_30(**body)
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"tasks": [{"id": "a", "run": {"group": "admins"}}]}, id="run"),
+        pytest.param({"tasks": [{"id": "a", "with": {"body": {"spec": {"group": "x"}}}}]}, id="nested"),
+        pytest.param({"tasks": [{"id": "a", "with": {"group": "admins"}}]}, id="with"),
+        pytest.param(
+            {"templates": {"tpl": {"with": {"group": "admins"}}}, "tasks": [{"id": "a", "extends": ["tpl"]}]},
+            id="template",
+        ),
+    ],
+)
+def test_2027_02_28_accepts_group_argument_in_older_versions(body):
+    _migrate_from_2026_10_30(**body)
+
+
 def test_2027_02_28_rejects_dotted_task_id_after_migration():
     with pytest.raises(ValidationError, match="may not start with a dot"):
         _migrate_from_2026_10_30(tasks=[{"id": ".a"}])
