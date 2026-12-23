@@ -136,17 +136,6 @@ Example content of config YAML file:
 
     Detailed description, together with example config files, can be found `in Python client documentation <https://openlineage.io/docs/client/python/configuration#transports>`_.
 
-
-Environment variables
----------------------
-
-You can configure the OpenLineage Python client to include selected environment variables in the
-``environmentVariables`` run facet. For example, it can collect ``POD_NAME`` if that variable is set
-in the process emitting the event. See `Attaching environment variables
-<https://openlineage.io/docs/client/python/configuration#attaching-environment-variables>`_ for
-configuration details.
-
-
 .. _configuration_custom_facets:openlineage:
 
 Custom Facets
