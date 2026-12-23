@@ -108,6 +108,7 @@ export const EXCLUDED_TASK_FIELDS = {
     "only valid on a teardown, so it is an option of teardown() alone (TeardownOptions)",
   returns_dag_result:
     "the SDK does not send dag_result on the return-value XCom push, so the flag would do nothing",
+  has_retry_policy: "marks a task that has a retry policy, so an author cannot set the flag",
 };
 
 /**

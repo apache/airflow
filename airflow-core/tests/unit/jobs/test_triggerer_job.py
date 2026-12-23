@@ -6609,11 +6609,15 @@ class TestTriggererMessageTypes:
             "UpdateDagRunNote",
             # A language SDK runtime asks its supervisor's Python sidecar to resolve a mapped task.
             "ResolveArgBindings",
+            # A language SDK runtime asks its supervisor to evaluate a retry policy, and the supervisor
+            # runs it in the Python sidecar.
+            "EvaluateRetryPolicy",
         }
 
         in_task_but_not_in_trigger_runner = {
             "ArgBindingsFailed",
             "ArgBindingsResult",
+            "RetryDecisionResult",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",

@@ -214,7 +214,7 @@ the first `EvaluateRetryPolicy` when it is not running yet, as ADR-0019 does for
 
 ```python
 class LangSdkError(BaseModel):
-    language: Literal["typescript", "go", "java"]
+    language: str = Field(min_length=1)  # the runtime's own name, such as "typescript"
     # most specific first, at least one entry, no empty names
     error_types: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
     message: str

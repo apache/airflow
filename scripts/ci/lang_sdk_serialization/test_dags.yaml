@@ -60,6 +60,11 @@
 # - params: `params` in a Dag's or a task's `spec` is a list of `{name, default, required, description,
 #   schema}`, in the order the trigger form shows. `required: true` leaves out the default, as a Param
 #   with no default. A task also gets the params of its Dag, as Python copies them into each task.
+# - retry_policy: a task's `retry_policy: true` makes it a task that has a policy, and `retry_policy:
+#   null` opts it out of the Dag's. A Dag's own `retry_policy: true` sets a Dag-level policy, which
+#   every task that sets none of its own has, a loop's gate among them. compare.py ignores the value,
+#   since each side builds a policy of its own kind. Only the `has_retry_policy` flag that a task with
+#   a policy writes is compared.
 dags:
   # No schedule and no options: NullTimetable plus the fields Python always emits.
   - dag_id: conformance_minimal
@@ -624,3 +629,43 @@ dags:
             - name: dry_run
               default: false
               schema: {type: boolean}
+
+  # One task with a retry policy and one without. Only the task with a policy writes has_retry_policy
+  # in an SDK's serialization.
+  - dag_id: conformance_retry_policy
+    requires: [retry_policy]
+    spec:
+      schedule: "@once"
+    tasks:
+      - task_id: with_policy
+        retry_policy: true
+        spec:
+          retries: 2
+      - task_id: without_policy
+        upstream: [with_policy]
+
+  # A Dag-level policy reaches the task that sets none of its own, and a task with `retry_policy: null`
+  # opts out of it.
+  - dag_id: conformance_retry_policy_dag_level
+    requires: [retry_policy]
+    retry_policy: true
+    tasks:
+      - task_id: inherits
+      - task_id: opts_out
+        retry_policy: null
+        upstream: [inherits]
+
+  # The gate of a loop is a task, so a Dag-level policy reaches it as well, whether or not the body
+  # task has the policy.
+  - dag_id: conformance_retry_policy_loop_gate
+    requires: [loops, retry_policy]
+    retry_policy: true
+    groups: [refine]
+    loops:
+      - group: refine
+        max_iterations: 3
+        until: accurate_enough
+    tasks:
+      - task_id: improve
+        group: refine
+        retry_policy: null
