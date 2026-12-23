@@ -453,4 +453,19 @@ describe("DagCard", () => {
       expect(counts).not.toBeInTheDocument();
     }
   });
+
+  it("renders the bundle badge with an icon when bundle_name is present", () => {
+    renderCard(mockDag);
+
+    const badge = screen.getByTestId("dag-bundle");
+
+    expect(badge).toHaveTextContent(mockDag.bundle_name);
+    expect(badge.querySelector("svg")).toBeInTheDocument();
+  });
+
+  it("omits the bundle badge when bundle_name is empty", () => {
+    renderCard({ ...mockDag, bundle_name: null });
+
+    expect(screen.queryByTestId("dag-bundle")).not.toBeInTheDocument();
+  });
 });
