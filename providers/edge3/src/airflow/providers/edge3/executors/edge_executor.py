@@ -23,10 +23,11 @@ from collections.abc import Sequence
 from contextlib import suppress
 from copy import deepcopy
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeAlias
 from uuid import UUID
 
-from sqlalchemy import case, delete, literal, select
+from sqlalchemy import case, delete, exists, literal, select
+from sqlalchemy.exc import DBAPIError
 
 from airflow.executors import workloads
 from airflow.executors.base_executor import BaseExecutor
@@ -40,9 +41,14 @@ from airflow.providers.edge3.models.edge_worker import EdgeWorkerModel, EdgeWork
 from airflow.providers.edge3.models.types import (
     CALLBACK_JOB_MAP_INDEX,
     CALLBACK_JOB_TRY_NUMBER,
+    CONNECTION_TEST_JOB_MAP_INDEX,
+    CONNECTION_TEST_JOB_TRY_NUMBER,
     EXECUTE_CALLBACK_TAG,
+    TEST_CONNECTION_TAG,
     build_callback_run_id,
+    build_connection_test_run_id,
     is_callback_execute,
+    is_connection_test_execute,
 )
 from airflow.providers.edge3.version_compat import AIRFLOW_V_3_4_PLUS
 from airflow.utils.db import DBLocks, create_global_lock
@@ -61,12 +67,18 @@ if TYPE_CHECKING:
 
     from airflow.cli.cli_config import GroupCommand
     from airflow.models.callback import CallbackKey
+    from airflow.models.connection_test import ConnectionTestKey
+
+    JobKey: TypeAlias = TaskInstanceUuid | TaskInstanceKey | CallbackKey | ConnectionTestKey
 
     # TODO: Airflow 2 type hints; remove when Airflow 2 support is removed
     CommandType = Sequence[str]
     # Task tuple to send to be executed
     TaskTuple = tuple[TaskInstanceKey, CommandType, str | None, Any | None]
 
+
+# Session key for the job coordinates whose logs are removed after commit, once no job has them.
+_LOGS_RECHECK_KEY = "edge_logs_recheck"
 
 # _purge_jobs() reports on or deletes a job only while it is in one of these states.
 _PURGE_HANDLED_STATES = (
@@ -79,17 +91,34 @@ _PURGE_HANDLED_STATES = (
 )
 
 
+try:
+    from airflow.utils.sqlalchemy import is_deadlock_error
+except ImportError:  # missing from older supported Airflow versions
+
+    def is_deadlock_error(error: Exception) -> bool:
+        """Tell whether ``error`` is a database deadlock (Postgres 40P01, MySQL 1213)."""
+        orig = error.orig if isinstance(error, DBAPIError) else None
+        if orig is None:
+            return False
+        codes = (getattr(orig, "pgcode", None), getattr(orig, "sqlstate", None), *orig.args[:1])
+        return any(code in ("40P01", 1213) for code in codes)
+
+
 class EdgeExecutor(BaseExecutor):
     """Implementation of the EdgeExecutor to distribute work to Edge Workers via HTTP."""
 
     supports_multi_team: bool = True
     supports_task_instance_uuid = hasattr(BaseExecutor, "get_task_key")
+    if AIRFLOW_V_3_4_PLUS:
+        supported_workload_types: frozenset[WorkloadType] = frozenset(
+            {WorkloadType.EXECUTE_TASK, WorkloadType.EXECUTE_CALLBACK, WorkloadType.TEST_CONNECTION}
+        )
+    else:
+        supports_connection_test: bool = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.last_reported_state: dict[
-            TaskInstanceUuid | TaskInstanceKey | CallbackKey, TaskInstanceState | str
-        ] = {}
+        self.last_reported_state: dict[JobKey, TaskInstanceState | str] = {}
 
         # Check if self has the ExecutorConf set on the self.conf attribute with all required methods.
         # In Airflow 2.x, ExecutorConf exists but lacks methods like getint, getboolean, getsection, etc.
@@ -134,7 +163,7 @@ class EdgeExecutor(BaseExecutor):
         session: Session,
     ) -> None:
         """Put new workload to queue. Airflow 3 entry point to execute a task."""
-        key: TaskInstanceUuid | TaskInstanceKey | CallbackKey
+        key: JobKey
         if is_callback_execute(workload):
             existing_job = session.scalars(
                 select(EdgeJobModel).where(
@@ -162,6 +191,23 @@ class EdgeExecutor(BaseExecutor):
                         team_name=self.team_name,
                     )
                 )
+            key = workload.key
+        elif is_connection_test_execute(workload):
+            connection_test_id = str(workload.connection_test_id)
+            session.add(
+                EdgeJobModel(
+                    dag_id=TEST_CONNECTION_TAG,
+                    task_id=connection_test_id,
+                    run_id=build_connection_test_run_id(connection_test_id),
+                    map_index=CONNECTION_TEST_JOB_MAP_INDEX,
+                    try_number=CONNECTION_TEST_JOB_TRY_NUMBER,
+                    queue=workload.queue or self.conf.get_mandatory_value("operators", "default_queue"),
+                    concurrency_slots=1,
+                    state=TaskInstanceState.QUEUED,
+                    command=workload.model_dump_json(),
+                    team_name=self.team_name,
+                )
+            )
             key = workload.key
         elif isinstance(workload, workloads.ExecuteTask):
             task_instance = workload.ti
@@ -312,15 +358,13 @@ class EdgeExecutor(BaseExecutor):
 
         return bool(lifeless_jobs)
 
-    def _job_key(self, job: EdgeJobModel) -> TaskInstanceUuid | TaskInstanceKey | CallbackKey:
+    def _job_key(self, job: EdgeJobModel) -> JobKey:
         key = job.key
         if self.supports_task_instance_uuid and isinstance(key, TaskInstanceKey):
             return TaskInstanceUuid(UUID(job.task_instance_id or json.loads(job.command)["ti"]["id"]))
         return key
 
-    def _get_tracked_job_keys(
-        self, session: Session, states: Sequence[TaskInstanceState]
-    ) -> set[TaskInstanceUuid | TaskInstanceKey | CallbackKey]:
+    def _get_tracked_job_keys(self, session: Session, states: Sequence[TaskInstanceState]) -> set[JobKey]:
         """
         Read the keys of this team's jobs that are in one of ``states``.
 
@@ -341,11 +385,9 @@ class EdgeExecutor(BaseExecutor):
             EdgeJobModel.task_instance_id,
             command.label("command"),
         ).where(EdgeJobModel.team_name == self.team_name, EdgeJobModel.state.in_(states))
-        keys: set[TaskInstanceUuid | TaskInstanceKey | CallbackKey] = set()
+        keys: set[JobKey] = set()
         for job in session.execute(query):
-            key: TaskInstanceUuid | TaskInstanceKey | CallbackKey = build_job_key(
-                job.dag_id, job.task_id, job.run_id, job.try_number, job.map_index
-            )
+            key: JobKey = build_job_key(job.dag_id, job.task_id, job.run_id, job.try_number, job.map_index)
             if self.supports_task_instance_uuid and isinstance(key, TaskInstanceKey):
                 key = TaskInstanceUuid(UUID(job.task_instance_id or json.loads(job.command)["ti"]["id"]))
             keys.add(key)
@@ -415,16 +457,12 @@ class EdgeExecutor(BaseExecutor):
     def _delete_job(job: EdgeJobModel, session: Session) -> None:
         session.delete(job)
         session.flush()
-        session.execute(
-            delete(EdgeLogsModel)
-            .where(
-                EdgeLogsModel.dag_id == job.dag_id,
-                EdgeLogsModel.run_id == job.run_id,
-                EdgeLogsModel.task_id == job.task_id,
-                EdgeLogsModel.map_index == job.map_index,
-                EdgeLogsModel.try_number == job.try_number,
-                ~select(EdgeJobModel.dag_id)
-                .where(
+        # The sibling check is a separate plain SELECT: as a subquery of the DELETE it takes shared locks
+        # on edge_job rows, which collide with the rows another scheduler's purge has locked.
+        coordinates = (job.dag_id, job.run_id, job.task_id, job.map_index, job.try_number)
+        if session.scalar(
+            select(
+                exists().where(
                     EdgeJobModel.dag_id == job.dag_id,
                     EdgeJobModel.run_id == job.run_id,
                     EdgeJobModel.task_id == job.task_id,
@@ -432,20 +470,73 @@ class EdgeExecutor(BaseExecutor):
                     EdgeJobModel.try_number == job.try_number,
                     EdgeJobModel.task_instance_id != job.task_instance_id,
                 )
-                .exists(),
+            )
+        ):
+            # The sibling may be deleted by another scheduler whose delete this snapshot cannot see yet.
+            session.info.setdefault(_LOGS_RECHECK_KEY, set()).add(coordinates)
+            return
+        EdgeExecutor._delete_logs(coordinates, session)
+
+    @staticmethod
+    def _delete_logs(coordinates: tuple[str, str, str, int, int], session: Session) -> None:
+        dag_id, run_id, task_id, map_index, try_number = coordinates
+        session.execute(
+            delete(EdgeLogsModel)
+            .where(
+                EdgeLogsModel.dag_id == dag_id,
+                EdgeLogsModel.run_id == run_id,
+                EdgeLogsModel.task_id == task_id,
+                EdgeLogsModel.map_index == map_index,
+                EdgeLogsModel.try_number == try_number,
             )
             .execution_options(synchronize_session=False)
         )
+
+    @staticmethod
+    def _delete_unreferenced_logs(session: Session) -> None:
+        """Delete the logs of jobs that had a sibling when purged, once no job has their coordinates."""
+        pending = session.info.get(_LOGS_RECHECK_KEY)
+        if not pending:
+            return
+        # Sorted, so that schedulers rechecking the same coordinates lock their edge_logs rows in one order.
+        for coordinates in sorted(pending):
+            dag_id, run_id, task_id, map_index, try_number = coordinates
+            if not session.scalar(
+                select(
+                    exists().where(
+                        EdgeJobModel.dag_id == dag_id,
+                        EdgeJobModel.run_id == run_id,
+                        EdgeJobModel.task_id == task_id,
+                        EdgeJobModel.map_index == map_index,
+                        EdgeJobModel.try_number == try_number,
+                    )
+                )
+            ):
+                EdgeExecutor._delete_logs(coordinates, session)
+        session.commit()
+        # Dropped only once committed, so a recheck rolled back on a deadlock runs again on the next sync.
+        del session.info[_LOGS_RECHECK_KEY]
 
     @provide_session
     def sync(self, *, session: Session = NEW_SESSION) -> None:
         """Sync will get called periodically by the heartbeat method."""
         with Stats.timer("edge_executor.sync.duration", tags=prune_dict({"team_name": self.team_name})):
-            orphaned = self._update_orphaned_jobs(session)
-            purged = self._purge_jobs(session)
-            liveness = self._check_worker_liveness(session)
-            if purged or liveness or orphaned:
-                session.commit()
+            try:
+                orphaned = self._update_orphaned_jobs(session)
+                purged = self._purge_jobs(session)
+                liveness = self._check_worker_liveness(session)
+                if purged or liveness or orphaned:
+                    session.commit()
+                    self._delete_unreferenced_logs(session)
+            except DBAPIError as e:
+                # Another scheduler can lock the same rows; the next heartbeat repeats the work.
+                if not is_deadlock_error(e):
+                    raise
+                session.rollback()
+                self.log.warning(
+                    "Deadlock while syncing edge jobs, retrying on the next heartbeat: %s", e.orig
+                )
+                self.log.debug("Deadlock details", exc_info=True)
 
     def end(self) -> None:
         """End the executor."""
@@ -489,6 +580,23 @@ class EdgeExecutor(BaseExecutor):
             if self._job_key(job) == key:
                 self._delete_job(job, session)
         self.log.info("Revoked task instance %s from EdgeExecutor", key)
+
+    @provide_session
+    def fail_connection_test(self, key: ConnectionTestKey, *, session: Session = NEW_SESSION) -> None:
+        super().fail_connection_test(key)
+        self.last_reported_state.pop(key, None)
+        jobs = session.scalars(
+            select(EdgeJobModel)
+            .with_for_update()
+            .where(
+                EdgeJobModel.dag_id == TEST_CONNECTION_TAG,
+                EdgeJobModel.task_id == key.id,
+                EdgeJobModel.run_id == build_connection_test_run_id(key.id),
+                EdgeJobModel.team_name == self.team_name,
+            )
+        )
+        for job in jobs:
+            self._delete_job(job, session)
 
     def try_adopt_task_instances(self, tis: Sequence[TaskInstance]) -> Sequence[TaskInstance]:
         """

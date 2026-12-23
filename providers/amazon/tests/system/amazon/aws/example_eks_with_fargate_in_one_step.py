@@ -141,6 +141,7 @@ with DAG(
         trigger_rule=TriggerRule.ALL_DONE,
         cluster_name=cluster_name,
         force_delete_compute=True,
+        retries=1,
     )
 
     await_delete_cluster = EksClusterStateSensor(

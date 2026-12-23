@@ -21,7 +21,7 @@ import { forwardRef, useContext } from "react";
 import { Menu as ChakraMenu } from "@chakra-ui/react";
 
 import { Tooltip } from "../Tooltip";
-import { MenuContext } from "./MenuRoot";
+import { MenuContext } from "./MenuContext";
 
 type MenuTriggerProps = ChakraMenu.TriggerProps;
 
@@ -29,9 +29,9 @@ export const Trigger = forwardRef<HTMLButtonElement, MenuTriggerProps>((props, r
   const { children, ...rest } = props;
   const { tooltipLabel, triggerId } = useContext(MenuContext);
 
-  if (Boolean(tooltipLabel)) {
+  if (tooltipLabel) {
     return (
-      <Tooltip content={tooltipLabel} ids={Boolean(triggerId) ? { trigger: triggerId } : undefined} portalled>
+      <Tooltip content={tooltipLabel} ids={triggerId ? { trigger: triggerId } : undefined} portalled>
         <ChakraMenu.Trigger asChild ref={ref} {...rest}>
           {children}
         </ChakraMenu.Trigger>

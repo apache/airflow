@@ -23,7 +23,7 @@
 
 Package ``apache-airflow-providers-clickhousedb``
 
-Release: ``1.0.1``
+Release: ``2.0.0``
 
 
 `ClickHouse <https://clickhouse.com/>`__
@@ -36,7 +36,7 @@ This is a provider package for ``clickhousedb`` provider. All classes for this p
 are in ``airflow.providers.clickhousedb`` python package.
 
 You can find package information and changelog for the provider
-in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-clickhousedb/1.0.1/>`_.
+in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-clickhousedb/2.0.0/>`_.
 
 Installation
 ------------
@@ -55,8 +55,8 @@ PIP package                              Version required
 =======================================  ==================
 ``apache-airflow``                       ``>=2.11.0``
 ``apache-airflow-providers-common-sql``  ``>=1.32.0``
-``clickhouse-connect``                   ``>=1.3.0``
+``clickhouse-connect``                   ``>=1.5.0``
 =======================================  ==================
 
 The changelog for the provider package can be found in the
-`changelog <https://airflow.apache.org/docs/apache-airflow-providers-clickhousedb/1.0.1/changelog.html>`_.
+`changelog <https://airflow.apache.org/docs/apache-airflow-providers-clickhousedb/2.0.0/changelog.html>`_.

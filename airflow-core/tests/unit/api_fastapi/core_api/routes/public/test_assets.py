@@ -25,6 +25,7 @@ import pytest
 import time_machine
 from sqlalchemy import delete, func, select, update
 
+from airflow._shared.secrets_masker import _secrets_masker, mask_secret
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
 from airflow.api_fastapi.auth.managers.models.resource_details import (
@@ -433,6 +434,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -449,6 +451,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -542,6 +545,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://watched/bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -564,6 +568,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://watched/bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -613,6 +618,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -628,6 +634,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -643,6 +650,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/3",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -851,6 +859,62 @@ class TestGetAssets(TestAssets):
         assert response.status_code == 200
         response_data = response.json()
         assert len(response_data["assets"]) == expected_num
+
+    @pytest.mark.parametrize(
+        ("dag_ids", "expected_uris"),
+        [
+            ("dag2", set()),
+            ("dag1,dag2", {"s3://folder/key"}),
+            ("dag2,dag3", {"somescheme://asset/key"}),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
+    @provide_session
+    def test_filter_assets_by_dag_ids_matches_only_readable_dags(
+        self,
+        mock_get_authorized_dag_ids,
+        test_client,
+        dag_ids,
+        expected_uris,
+        testing_dag_bundle,
+        *,
+        session,
+    ):
+        session.execute(delete(DagModel))
+        session.commit()
+        bundle_name = "testing"
+
+        asset1 = AssetModel("s3://folder/key")
+        asset2 = AssetModel("gcp://bucket/key")
+        asset3 = AssetModel("somescheme://asset/key")
+        session.add_all(
+            [
+                asset1,
+                asset2,
+                asset3,
+                AssetActive.for_asset(asset1),
+                AssetActive.for_asset(asset2),
+                AssetActive.for_asset(asset3),
+                DagModel(dag_id="dag1", bundle_name=bundle_name),
+                DagModel(dag_id="dag2", bundle_name=bundle_name),
+                DagModel(dag_id="dag3", bundle_name=bundle_name),
+                DagScheduleAssetReference(dag_id="dag1", asset=asset1),
+                DagScheduleAssetReference(dag_id="dag2", asset=asset2),
+                TaskOutletAssetReference(dag_id="dag3", task_id="task1", asset=asset3),
+            ],
+        )
+        session.commit()
+        mock_get_authorized_dag_ids.return_value = {"dag1", "dag3"}
+
+        response = test_client.get(f"/assets?dag_ids={dag_ids}")
+
+        assert response.status_code == 200
+        response_data = response.json()
+        assert {asset["uri"] for asset in response_data["assets"]} == expected_uris
+        assert response_data["total_entries"] == len(expected_uris)
 
     @pytest.mark.parametrize(
         ("dag_ids", "uri_pattern", "expected_num"),
@@ -1962,6 +2026,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://bucket/key/1",
             "group": "asset",
             "extra": {"foo": "bar"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -1971,6 +2036,16 @@ class TestGetAssetEndpoint(TestAssets):
             "watchers": [],
             "last_asset_event": {"id": None, "timestamp": None},
         }
+
+    def test_should_return_description(self, test_client):
+        self.create_provided_asset(
+            AssetModel(id=1, name="orders", uri="s3://bucket/orders", description="One row per order")
+        )
+
+        response = test_client.get("/assets/1")
+
+        assert response.status_code == 200
+        assert response.json()["description"] == "One row per order"
 
     @mock.patch(
         "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_asset"
@@ -2033,6 +2108,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://watched/bucket/key/1",
             "group": "asset",
             "extra": {"foo": "bar"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -2094,6 +2170,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://bucket/key/1",
             "group": "asset",
             "extra": {"password": "***"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -2103,6 +2180,28 @@ class TestGetAssetEndpoint(TestAssets):
             "watchers": [],
             "last_asset_event": {"id": None, "timestamp": None},
         }
+
+    @pytest.mark.enable_redact
+    def test_should_return_extra_values_of_non_sensitive_keys_as_written(self, test_client, session):
+        session.add(
+            AssetModel(
+                id=1,
+                name="asset1",
+                uri="s3://bucket/key/1",
+                extra={"note": "hunter2", "nested": [{"note": "hunter2"}]},
+            )
+        )
+        session.commit()
+        masker = _secrets_masker()
+        patterns, replacer = set(masker.patterns), masker.replacer
+        mask_secret("hunter2")
+        try:
+            response = test_client.get("/assets/1")
+        finally:
+            masker.patterns, masker.replacer = patterns, replacer
+
+        assert response.status_code == 200
+        assert response.json()["extra"] == {"note": "hunter2", "nested": [{"note": "hunter2"}]}
 
 
 class TestGetAssetAliasEndpoint(TestAssetAliases):
@@ -2837,6 +2936,28 @@ class TestPostAssetEvents(TestAssets):
         response = unauthorized_test_client.post("/assets/events", json={"asset_id": asset.id})
         assert response.status_code == 403
 
+    @pytest.mark.parametrize(
+        ("name", "uri", "create_active_twin"),
+        [
+            pytest.param("inactive", "s3://bucket/inactive", False, id="orphan"),
+            pytest.param("simple1", "s3://bucket/key/conflict", True, id="conflicts_with_active_asset"),
+        ],
+    )
+    def test_should_respond_422_for_inactive_asset(self, test_client, session, name, uri, create_active_twin):
+        if create_active_twin:
+            self.create_assets(num=1, session=session)
+        inactive = AssetModel(name=name, uri=uri, group="asset")
+        session.add(inactive)
+        session.commit()
+
+        response = test_client.post("/assets/events", json={"asset_id": inactive.id})
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == (
+            f"Asset with ID: `{inactive.id}` is not active, so an asset event cannot be created for it"
+        )
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+
     def test_invalid_attr_not_allowed(self, test_client, session):
         self.create_assets(session=session)
         event_invalid_payload = {"asset_uri": "s3://bucket/key/1", "extra": {"foo": "bar"}, "fake": {}}
@@ -2891,6 +3012,28 @@ class TestPostAssetEvents(TestAssets):
             "created_dagruns": [],
             "timestamp": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
             "partition_key": None,
+        }
+
+    @pytest.mark.enable_redact
+    def test_should_return_extra_values_of_non_sensitive_keys_as_written(self, test_client, session):
+        (asset,) = self.create_assets(num=1, session=session)
+        masker = _secrets_masker()
+        patterns, replacer = set(masker.patterns), masker.replacer
+        mask_secret("hunter2")
+        try:
+            event_payload = {
+                "asset_id": asset.id,
+                "extra": {"note": "hunter2", "nested": [{"note": "hunter2"}]},
+            }
+            response = test_client.post("/assets/events", json=event_payload)
+        finally:
+            masker.patterns, masker.replacer = patterns, replacer
+
+        assert response.status_code == 200
+        assert response.json()["extra"] == {
+            "note": "hunter2",
+            "nested": [{"note": "hunter2"}],
+            "from_rest_api": True,
         }
 
     def test_should_update_asset_endpoint(self, test_client, session):
@@ -3066,6 +3209,25 @@ class TestPostAssetMaterialize(TestAssets):
         with dag_maker(self.DAG_ASSET_NO, schedule=None, session=session):
             EmptyOperator(task_id="task")
         session.commit()
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_materialize_masks_password_param_in_conf(self, test_client, session, dag_maker):
+        from airflow.sdk.definitions.param import Param
+
+        asset = session.get(AssetModel, 1).to_serialized()
+        with dag_maker(
+            self.DAG_ASSET1_ID,
+            schedule=None,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            session=session,
+        ):
+            EmptyOperator(task_id="task", outlets=asset)
+
+        response = test_client.post(
+            "/assets/1/materialize", json={"conf": {"one_time_code": "super-secret-value"}}
+        )
+        assert response.status_code == 200
+        assert response.json()["conf"] == {"one_time_code": "***"}
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     @mock.patch(

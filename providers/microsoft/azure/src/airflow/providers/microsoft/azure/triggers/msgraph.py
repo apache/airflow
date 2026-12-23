@@ -34,6 +34,8 @@ from uuid import UUID
 import pendulum
 
 from airflow.providers.common.compat.module_loading import import_string
+from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
 from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
@@ -237,6 +239,33 @@ class MSGraphTrigger(BaseTrigger):
                         "response": None,
                     }
                 )
+        except ThrottledRequestError as e:
+            self.log.exception("The request was throttled: %s", e)
+            yield TriggerEvent(
+                {
+                    "status": "failure",
+                    "message": str(e),
+                    "status_code": e.status_code.value,
+                    "retry_after": e.retry_after,
+                }
+            )
         except Exception as e:
             self.log.exception("An error occurred: %s", e)
             yield TriggerEvent({"status": "failure", "message": str(e)})
+
+
+def failure_from_event(event: dict[Any, Any]) -> AirflowException:
+    """
+    Return the exception that a failure event from :class:`MSGraphTrigger` reports.
+
+    A throttled request's event holds its ``status_code`` and ``retry_after``, and becomes a
+    :class:`~airflow.providers.microsoft.azure.exceptions.ThrottledRequestError`. Any other failure
+    becomes an ``AirflowException`` with the event's message.
+    """
+    if event.get("status_code") in ThrottledRequestError.STATUS_CODES:
+        return ThrottledRequestError(
+            event.get("message"),
+            status_code=event["status_code"],
+            retry_after=event.get("retry_after"),
+        )
+    return AirflowException(event.get("message"))

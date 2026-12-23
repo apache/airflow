@@ -661,7 +661,15 @@ class _SharedStreamGroup:
                         continue
                     try:
                         await producer.advance(batch)
-                    except Exception as exc:
+                    except (Exception, asyncio.CancelledError) as exc:
+                        failure: Exception
+                        if isinstance(exc, asyncio.CancelledError):
+                            if (task := asyncio.current_task()) is not None and task.cancelling():
+                                raise
+                            failure = RuntimeError("Producer advance was cancelled")
+                            failure.__cause__ = exc
+                        else:
+                            failure = exc
                         self.log.error(
                             "Producer advance raised; terminating shared-stream group",
                             key=self.key,
@@ -675,7 +683,7 @@ class _SharedStreamGroup:
                         # default is to stop and let the broker redeliver from the
                         # last committed offset. Per-lane retry would need extra
                         # state to track which offsets are safe to recommit.
-                        self._fail_group(exc)
+                        self._fail_group(failure)
                         if self._poll_task is not None and not self._poll_task.done():
                             self._poll_task.cancel()
                         return

@@ -26,6 +26,43 @@
 Changelog
 ---------
 
+4.2.0
+.....
+
+.. note::
+  The OSS log reader now lists the objects that start with a task's log, to show a deferred task's trigger
+  logs after it finishes. Reading logs needs the ``oss:ListObjects`` permission on the bucket; without it,
+  a task's log is read alone.
+
+Features
+~~~~~~~~
+
+* ``Show a deferred task's trigger logs from OSS remote logs after the task finishes (#76631, #78055)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix GCS, HDFS, S3, WASB, and OSS delete_local_logs deleting shared attempt directory on retry (#78955)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+4.1.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Add 'OSSHook.list_keys' and support reading a trigger's logs by trigger id from OSS remote logs (#76560)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 4.0.0
 .....
 

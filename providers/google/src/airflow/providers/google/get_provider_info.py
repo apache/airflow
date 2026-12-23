@@ -805,6 +805,12 @@ def get_provider_info():
             },
         ],
         "filesystems": ["airflow.providers.google.cloud.fs.gcs"],
+        "object-storage-providers": [
+            {
+                "storage-type": "gcs",
+                "provider-class-name": "airflow.providers.google.cloud.datafusion.object_storage.GCSObjectStorageProvider",
+            }
+        ],
         "asset-uris": [
             {"schemes": ["gcp"], "handler": None},
             {
@@ -1161,6 +1167,10 @@ def get_provider_info():
             {
                 "integration-name": "Google Cloud Generative AI",
                 "python-modules": ["airflow.providers.google.cloud.triggers.gen_ai"],
+            },
+            {
+                "integration-name": "Google Cloud Firestore",
+                "python-modules": ["airflow.providers.google.firebase.triggers.firestore"],
             },
         ],
         "transfers": [

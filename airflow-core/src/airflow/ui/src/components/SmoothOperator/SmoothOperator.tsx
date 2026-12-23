@@ -206,13 +206,13 @@ const Stage = ({
               // Airflow's dark-mode switch, measured: a white track when on, a slate one when off, a
               // grey ring on both, and a drop shadow that keeps the white thumb visible on white.
               "& [data-part=control]": {
-                background: "oklch(0.28 0.035 251)",
-                boxShadow: "inset 0 0 0 1px oklch(0.63 0.042 252)",
+                background: "gray.800",
+                boxShadow: "inset 0 0 0 1px {colors.gray.500}",
               },
               "& [data-part=control][data-state=checked]": { background: "white" },
               "& [data-part=thumb]": {
                 background: "white",
-                boxShadow: "0 2px 4px rgba(0, 0, 0, 0.64), inset 0 0 1px rgba(199, 207, 216, 0.3)",
+                boxShadow: "0 2px 4px {colors.blackAlpha.700}, inset 0 0 1px rgba(199, 207, 216, 0.3)",
               },
             }}
             data-testid="smooth-pause"
@@ -265,7 +265,7 @@ const Stage = ({
             css={{
               "@media (max-height: 500px)": { display: "none" },
               // Beside the title on a portrait tablet: room for the tonearm's base under the bar.
-              [TABLET_PORTRAIT]: { paddingTop: "1.5rem" },
+              [TABLET_PORTRAIT]: { paddingTop: 6 },
             }}
             // 0.6 × the heading's font size (5xl/6xl/7xl/8xl), so the record hangs under "Operator".
             paddingLeft={{ base: "1.8rem", lg: "2.7rem", md: "2.25rem", xl: "3.6rem" }}

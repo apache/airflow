@@ -313,10 +313,19 @@ class CeleryExecutor(BaseExecutor):
 
     def end(self, synchronous: bool = False) -> None:
         if synchronous:
-            while any(
-                workload.state not in celery_states.READY_STATES for workload in self.workloads.values()
-            ):
-                time.sleep(5)
+            # Stop polling a workload once it has reached a ready state, so a result that expires
+            # later cannot turn it back into PENDING. A workload missing from the fetched states
+            # (a failed fetch) is still waited for.
+            pending = list(self.workloads.values())
+            while pending:
+                states = self.bulk_state_fetcher.get_many(pending)
+                pending = [
+                    result
+                    for result in pending
+                    if states.get(result.task_id, (None, None))[0] not in celery_states.READY_STATES
+                ]
+                if pending:
+                    time.sleep(5)
         self.sync()
 
     def terminate(self):
@@ -363,10 +372,6 @@ class CeleryExecutor(BaseExecutor):
         for celery_task_id, (state, info) in states_by_celery_task_id.items():
             result, ti = celery_tasks[celery_task_id]
             result.backend = cached_celery_backend
-            if isinstance(result.result, BaseException):
-                # Log the exception we got from the remote end
-                e = result.result
-                self.log.warning("Task %s failed with error", ti.key, exc_info=e)
 
             # Set the correct elements of the state dicts, then update this
             # like we just queried it.

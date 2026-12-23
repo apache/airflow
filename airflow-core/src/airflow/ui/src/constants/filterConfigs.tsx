@@ -229,7 +229,7 @@ export const useFilterConfigs = () => {
     [SearchParamsKeys.EVENT_DATE_RANGE]: {
       endKey: SearchParamsKeys.BEFORE,
       icon: <MdDateRange />,
-      label: translate("common:logicalDate"),
+      label: translate("browse:auditLog.columns.when"),
       startKey: SearchParamsKeys.AFTER,
       type: FilterTypes.DATERANGE,
     },
@@ -268,6 +268,15 @@ export const useFilterConfigs = () => {
       placeholder: translate("assets:filters.groupPlaceholder"),
       supportsAdvancedSearch: true,
       type: FilterTypes.TEXT,
+    },
+    [SearchParamsKeys.HAS_ASSET_SCHEDULE]: {
+      icon: <FiDatabase />,
+      label: translate("dags:filters.hasAssetSchedule"),
+      options: [
+        { label: translate("common:yes"), value: "true" },
+        { label: translate("common:no"), value: "false" },
+      ],
+      type: FilterTypes.SELECT,
     },
     [SearchParamsKeys.HAS_EVENTS]: {
       icon: <MdCheckCircle />,

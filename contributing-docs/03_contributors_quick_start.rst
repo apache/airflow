@@ -237,7 +237,17 @@ Forking and cloning Project
    to clone the repo locally (you can also do it in your IDE - see the `Using your IDE`_
    chapter below)
 
-4. Add ``apache/airflow`` as the ``upstream`` remote, following the
+   .. code-block:: bash
+
+      git clone https://github.com/<YOUR-USERNAME>/airflow.git
+
+4. Change the current working directory to the location where you want the cloned directory.
+
+   .. code-block:: bash
+
+      cd airflow
+
+5. Add ``apache/airflow`` as the ``upstream`` remote, following the
    `Git remote naming conventions <10_working_with_git.rst>`__:
 
    .. code-block:: bash
@@ -355,7 +365,8 @@ or with pipx:
     Add TOC for md files.................................................Passed
     Add TOC for upgrade documentation....................................Passed
     Check hooks apply to the repository..................................Passed
-    black................................................................Passed
+    Run 'ruff format'....................................................Passed
+    Run 'ruff' for extremely fast Python linting.........................Passed
     Check for merge conflicts............................................Passed
     Debug Statements (Python)............................................Passed
     Check builtin type constructor use...................................Passed
@@ -367,17 +378,17 @@ or with pipx:
 
 .. code-block:: bash
 
-  prek  --files airflow-core/src/airflow/utils/decorators.py  airflow-core/tests/unit/utils/test_task_group.py
+  prek --files airflow-core/src/airflow/utils/helpers.py airflow-core/tests/unit/utils/test_task_group.py
 
 
 6. Running specific hook for selected files
 
 .. code-block:: bash
 
-  prek black --files airflow-core/src/airflow/utils/decorators.py airflow-core/tests/unit/utils/test_task_group.py
-    black...............................................................Passed
-  prek ruff --files airflow-core/src/airflow/utils/decorators.py airflow-core/tests/unit/utils/test_task_group.py
-    Run ruff............................................................Passed
+  prek ruff-format --files airflow-core/src/airflow/utils/helpers.py airflow-core/tests/unit/utils/test_task_group.py
+    Run 'ruff format'....................................................Passed
+  prek ruff --files airflow-core/src/airflow/utils/helpers.py airflow-core/tests/unit/utils/test_task_group.py
+    Run 'ruff' for extremely fast Python linting.........................Passed
 
 
 7. Enabling prek hook check before push
@@ -414,12 +425,12 @@ It will run prek hooks automatically before committing and stops the commit on f
    <a href="https://github.com/apache/airflow/blob/main/contributing-docs/08_static_code_checks.rst#prek-hooks" target="_blank">
    Prek Hooks</a>
 
-  - |Running Static Code Checks via Breeze|
+  - |Using prek|
 
-  .. |Running Static Code Checks via Breeze| raw:: html
+  .. |Using prek| raw:: html
 
-   <a href="https://github.com/apache/airflow/blob/main/contributing-docs/08_static_code_checks.rst#running-static-code-checks-via-breeze"
-   target="_blank">Running Static Code Checks via Breeze</a>
+   <a href="https://github.com/apache/airflow/blob/main/contributing-docs/08_static_code_checks.rst#using-prek"
+   target="_blank">Using prek</a>
 
 
 Setting up Breeze
@@ -732,7 +743,7 @@ For more information on mprocs, look at `mprocs documentation <mprocs/MPROCS_QUI
 Following are some of important topics of `Breeze documentation <../dev/breeze/doc/README.rst>`__:
 
 * `Breeze Installation <../dev/breeze/doc/01_installation.rst>`__
-* `Installing Additional tools to the Docker Image <../dev/breeze/doc/02-customizing.rst#additional-tools-in-breeze-container>`__
+* `Installing Additional tools to the Docker Image <../dev/breeze/doc/02_customizing.rst#additional-tools-in-breeze-container>`__
 * `Regular developer tasks <../dev/breeze/doc/03_developer_tasks.rst>`__
 * `Cleaning the environment <../dev/breeze/doc/03_developer_tasks.rst#breeze-cleanup>`__
 * `Troubleshooting Breeze environment <../dev/breeze/doc/04_troubleshooting.rst>`__
@@ -762,50 +773,34 @@ Running tests with Breeze
 You can usually conveniently run tests in your IDE (see IDE below) using virtualenv but with Breeze you
 can be sure that all the tests are run in the same environment as tests in CI.
 
-All Tests are inside ./tests directory.
+Tests live inside each package's ``tests`` directory (for example ``airflow-core/tests/``, ``task-sdk/tests/``, and ``providers/<provider>/tests/``).
 
 - Running Unit tests inside Breeze environment.
 
-  Just run ``pytest filepath+filename`` to run the tests.
+  Just run ``pytest filepath+filename`` to run the tests, or ``breeze run pytest filepath+filename -xvs`` from your host terminal.
 
 .. code-block:: bash
 
-   [Breeze:3.11.16] root@63528318c8b1:/opt/airflow# pytest tests/utils/test_dates.py
-   ============================================================= test session starts ==============================================================
-   platform linux -- Python 3.11.16, pytest-8.3.3, pluggy-1.5.0 -- /usr/python/bin/python
-   cachedir: .pytest_cache
-   rootdir: /opt/airflow
-   configfile: pyproject.toml
-   plugins: anyio-4.6.0, time-machine-2.15.0, icdiff-0.9, rerunfailures-14.0, instafail-0.5.0, custom-exit-code-0.3.0, xdist-3.6.1, mock-3.14.0, cov-5.0.0, asyncio-0.24.0, requests-mock-1.12.1, timeouts-1.2.1
-   asyncio: mode=strict, default_loop_scope=None
-   setup timeout: 0.0s, execution timeout: 0.0s, teardown timeout: 0.0s
-   collected 4 items
+   pytest airflow-core/tests/unit/utils/test_helpers.py
 
-   tests/utils/test_dates.py::TestDates::test_parse_execution_date PASSED                                                                           [ 25%]
-   tests/utils/test_dates.py::TestDates::test_round_time PASSED                                                                                     [ 50%]
-   tests/utils/test_dates.py::TestDates::test_infer_time_unit PASSED                                                                                [ 75%]
-   tests/utils/test_dates.py::TestDates::test_scale_time_units PASSED                                                                               [100%]
-
-   ================================================================== 4 passed in 3.30s ===================================================================
-
-- Running All the tests with Breeze by specifying the required python version, backend, backend version
+- Running Airflow core tests with a specific Python version and database backend after resetting the database
 
 .. code-block:: bash
 
-   breeze --backend postgres --postgres-version 15 --python 3.11 --db-reset testing tests --test-type All
+   breeze testing core-tests --backend postgres --python 3.11 --db-reset
 
-- Running specific type of test
-
-  .. code-block:: bash
-
-    breeze --backend postgres --postgres-version 15 --python 3.11 --db-reset testing tests --test-type Core
-
-
-- Running Integration test for specific test type
+- Running a specific type of core test
 
   .. code-block:: bash
 
-   breeze --backend postgres --postgres-version 15 --python 3.11 --db-reset testing tests --test-type All --integration mongo
+    breeze testing core-tests --test-type API --backend postgres
+
+
+- Running provider integration tests (for example, MongoDB)
+
+  .. code-block:: bash
+
+   breeze testing providers-integration-tests --db-reset --integration mongo
 
 - For more information on Testing visit |09_testing.rst|
 
@@ -813,14 +808,21 @@ All Tests are inside ./tests directory.
 
    <a href="https://github.com/apache/airflow/blob/main/contributing-docs/09_testing.rst" target="_blank">09_testing.rst</a>
 
-- Similarly to regular development, you can also debug while testing using your IDE, for more information, you may refer to
+- Similarly to regular development, you can also debug Airflow components or run unit tests from your IDE. For more information, you may refer to:
 
-  |Local and Remote Debugging in IDE|
+  - |Debugging Airflow Components|
 
-  .. |Local and Remote Debugging in IDE| raw:: html
+  .. |Debugging Airflow Components| raw:: html
 
-   <a href="https://github.com/apache/airflow/blob/main/contributing-docs/07_local_virtualenv.rst#local-and-remote-debugging-in-ide"
-   target="_blank">Local and Remote Debugging in IDE</a>
+   <a href="https://github.com/apache/airflow/blob/main/contributing-docs/20_debugging_airflow_components.rst"
+   target="_blank">Debugging Airflow Components</a>
+
+  - |Running Unit Tests from Visual Studio Code|
+
+  .. |Running Unit Tests from Visual Studio Code| raw:: html
+
+   <a href="https://github.com/apache/airflow/blob/main/contributing-docs/testing/unit_tests.rst#running-unit-tests-from-visual-studio-code"
+   target="_blank">Running Unit Tests from Visual Studio Code</a>
 
 Contribution guide
 ##################
