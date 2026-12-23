@@ -56,6 +56,33 @@ def call_secrets_backend_method(method: Callable, *, team_name: str | None, **kw
     return method(**kwargs)
 
 
+# Backends that return None for a secret that does not exist. They are matched by path because this library
+# imports neither airflow-core nor the Task SDK, which define one of them each.
+_RETURN_NONE_FOR_MISSING_SECRET = frozenset(
+    {
+        "airflow.secrets.metastore.MetastoreBackend",
+        "airflow.sdk.execution_time.secrets.execution_api.ExecutionAPISecretsBackend",
+    }
+)
+
+
+def returns_none_for_missing_secret(backend: object) -> bool:
+    """
+    Return whether ``backend`` returns None for a missing secret, so that any error it raises is a failed lookup.
+
+    The metadata database backend and the Execution API backend report a secret that does not exist by
+    returning None. Whatever else they raise means they could not answer: an outage, a closed supervisor
+    socket, a key that failed to load, or a driver error such as asyncpg's ``ConnectionRefusedError``, which
+    SQLAlchemy's asyncio adapter lets through unwrapped. Any other backend, such as one for an external vault,
+    may raise for a missing secret, so its errors are handled as a miss.
+    """
+    # ``__class__`` rather than ``type()``, as ``isinstance`` uses it, so a mock with a backend's spec matches.
+    return any(
+        f"{cls.__module__}.{cls.__qualname__}" in _RETURN_NONE_FOR_MISSING_SECRET
+        for cls in backend.__class__.__mro__
+    )
+
+
 class BaseSecretsBackend(ABC):
     """Abstract base class to retrieve Connection object given a conn_id or Variable given a key."""
 

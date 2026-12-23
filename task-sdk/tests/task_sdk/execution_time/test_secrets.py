@@ -24,7 +24,7 @@ from unittest import mock
 
 import httpx2
 import pytest
-from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
+from sqlalchemy.exc import OperationalError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm.exc import StaleDataError
 
 from airflow.sdk import Connection, SecretCache, Variable
@@ -235,6 +235,16 @@ class _AnsweringMetastore(MetastoreBackend):
         return self._answer()
 
 
+DATABASE_ERRORS = [
+    OperationalError("SELECT", {}, RuntimeError("database unavailable")),
+    StaleDataError("stale secret"),
+    pytest.param(SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout"),
+    # SQLAlchemy's asyncio adapter lets an error that is not one of the driver's own through unchanged.
+    pytest.param(ConnectionRefusedError("connection refused"), id="connection-refused"),
+    pytest.param(TimeoutError("connection timed out"), id="driver-timeout"),
+]
+
+
 class TestDispatcherBackendErrors:
     """An Execution API failure is not an answer about whether the secret exists."""
 
@@ -321,14 +331,7 @@ class TestDispatcherBackendErrors:
     @pytest.mark.parametrize("kind", ["connection", "variable"])
     @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
     @pytest.mark.parametrize("found_later", [False, True], ids=["missing-later", "found-later"])
-    @pytest.mark.parametrize(
-        "error",
-        [
-            OperationalError("SELECT", {}, RuntimeError("database unavailable")),
-            StaleDataError("stale secret"),
-            pytest.param(SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout"),
-        ],
-    )
+    @pytest.mark.parametrize("error", DATABASE_ERRORS)
     @pytest.mark.asyncio
     async def test_database_error_is_not_reported_as_missing(
         self,
@@ -336,7 +339,7 @@ class TestDispatcherBackendErrors:
         kind: str,
         is_async: bool,
         found_later: bool,
-        error: SQLAlchemyError,
+        error: Exception,
     ) -> None:
         value = (
             Connection(conn_id="target", conn_type="http", host="fallback") if kind == "connection" else "v"
@@ -424,6 +427,10 @@ class TestDispatcherBackendErrors:
             pytest.param(
                 SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout-from-another-backend"
             ),
+            pytest.param(
+                ConnectionRefusedError("connection refused"), id="connection-refused-from-another-backend"
+            ),
+            pytest.param(TimeoutError("connection timed out"), id="timeout-from-another-backend"),
         ],
     )
     @pytest.mark.asyncio

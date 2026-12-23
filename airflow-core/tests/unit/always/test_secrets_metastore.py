@@ -23,7 +23,7 @@ from unittest import mock
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
+from sqlalchemy.exc import OperationalError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm.exc import StaleDataError
 
 from airflow import settings
@@ -152,6 +152,16 @@ class TestMetastoreBackendSessionSafety:
             assert session.scalar(select(Connection).where(Connection.conn_id == "pending_conn")) is None
 
 
+DATABASE_ERRORS = [
+    OperationalError("SELECT", {}, RuntimeError("database unavailable")),
+    StaleDataError("stale secret"),
+    pytest.param(SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout"),
+    # SQLAlchemy's asyncio adapter lets an error that is not one of the driver's own through unchanged.
+    pytest.param(ConnectionRefusedError("connection refused"), id="connection-refused"),
+    pytest.param(TimeoutError("connection timed out"), id="driver-timeout"),
+]
+
+
 class TestMetastoreBackendErrors:
     @pytest.fixture(autouse=True)
     def reset_cache(self) -> Iterator[None]:
@@ -160,19 +170,12 @@ class TestMetastoreBackendErrors:
         yield
         SecretCache.reset()
 
-    @pytest.mark.parametrize(
-        "error",
-        [
-            OperationalError("SELECT", {}, RuntimeError("database unavailable")),
-            StaleDataError("stale secret"),
-            pytest.param(SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout"),
-        ],
-    )
+    @pytest.mark.parametrize("error", DATABASE_ERRORS)
     @pytest.mark.parametrize("found", [False, True])
     @mock.patch.dict("sys.modules", {"airflow.sdk.execution_time.task_runner": None})
     @mock.patch("airflow.configuration.ensure_secrets_loaded", autospec=True)
     def test_connection_database_error_after_fallback(
-        self, load: mock.Mock, error: SQLAlchemyError, found: bool
+        self, load: mock.Mock, error: Exception, found: bool
     ) -> None:
         failed = mock.create_autospec(MetastoreBackend, instance=True)
         failed.get_connection.side_effect = error
@@ -189,18 +192,11 @@ class TestMetastoreBackendErrors:
             assert raised.value is error
         later.get_connection.assert_called_once_with(conn_id="target", team_name=None)
 
-    @pytest.mark.parametrize(
-        "error",
-        [
-            OperationalError("SELECT", {}, RuntimeError("database unavailable")),
-            StaleDataError("stale secret"),
-            pytest.param(SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout"),
-        ],
-    )
+    @pytest.mark.parametrize("error", DATABASE_ERRORS)
     @pytest.mark.parametrize("value", [None, "", "fallback"])
     @mock.patch("airflow.models.variable.ensure_secrets_loaded", autospec=True)
     def test_variable_database_error_after_fallback(
-        self, load: mock.Mock, error: SQLAlchemyError, value: str | None
+        self, load: mock.Mock, error: Exception, value: str | None
     ) -> None:
         failed = mock.create_autospec(MetastoreBackend, instance=True)
         failed.get_variable.side_effect = error
@@ -223,18 +219,11 @@ class TestMetastoreBackendErrors:
             assert Variable.get_variable_from_secrets(key="target") == "recovered"
         later.get_variable.assert_called_once_with(key="target", team_name=None)
 
-    @pytest.mark.parametrize(
-        "error",
-        [
-            OperationalError("SELECT", {}, RuntimeError("database unavailable")),
-            StaleDataError("stale secret"),
-            pytest.param(SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout"),
-        ],
-    )
+    @pytest.mark.parametrize("error", DATABASE_ERRORS)
     @mock.patch.dict("sys.modules", {"airflow.sdk.execution_time.task_runner": None})
     @mock.patch("airflow.configuration.ensure_secrets_loaded", autospec=True)
     def test_connection_database_error_from_another_backend_is_a_miss(
-        self, load: mock.Mock, error: SQLAlchemyError
+        self, load: mock.Mock, error: Exception
     ) -> None:
         custom = mock.create_autospec(BaseSecretsBackend, instance=True)
         custom.get_connection.side_effect = error
@@ -243,17 +232,10 @@ class TestMetastoreBackendErrors:
         with pytest.raises(AirflowNotFoundException, match="isn't defined"):
             Connection.get_connection_from_secrets(conn_id="target")
 
-    @pytest.mark.parametrize(
-        "error",
-        [
-            OperationalError("SELECT", {}, RuntimeError("database unavailable")),
-            StaleDataError("stale secret"),
-            pytest.param(SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout"),
-        ],
-    )
+    @pytest.mark.parametrize("error", DATABASE_ERRORS)
     @mock.patch("airflow.models.variable.ensure_secrets_loaded", autospec=True)
     def test_variable_database_error_from_another_backend_is_a_miss(
-        self, load: mock.Mock, error: SQLAlchemyError
+        self, load: mock.Mock, error: Exception
     ) -> None:
         custom = mock.create_autospec(BaseSecretsBackend, instance=True)
         custom.get_variable.side_effect = error

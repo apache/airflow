@@ -17,9 +17,15 @@
 # under the License.
 from __future__ import annotations
 
+from unittest.mock import create_autospec
+
 import pytest
 
-from airflow_shared.secrets_backend.base import BaseSecretsBackend, accepts_kwarg
+from airflow_shared.secrets_backend.base import (
+    BaseSecretsBackend,
+    accepts_kwarg,
+    returns_none_for_missing_secret,
+)
 
 
 class MockConnection:
@@ -266,3 +272,36 @@ class TestAcceptsKwarg:
 
         assert accepts_kwarg(get_variable, "team_name") is True
         assert accepts_kwarg(get_variable, "session") is False
+
+
+def _backend_defined_at(path: str) -> BaseSecretsBackend:
+    module, name = path.rsplit(".", 1)
+    return type(name, (BaseSecretsBackend,), {"__module__": module})()
+
+
+class TestReturnsNoneForMissingSecret:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "airflow.secrets.metastore.MetastoreBackend",
+            "airflow.sdk.execution_time.secrets.execution_api.ExecutionAPISecretsBackend",
+        ],
+    )
+    def test_backend_that_returns_none_for_a_missing_secret(self, path):
+        backend = _backend_defined_at(path)
+
+        assert returns_none_for_missing_secret(backend) is True
+        assert returns_none_for_missing_secret(type("Custom", (type(backend),), {})()) is True
+        # A mock with the backend's spec passes ``isinstance`` too.
+        assert returns_none_for_missing_secret(create_autospec(type(backend), instance=True)) is True
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "airflow.secrets.environment_variables.EnvironmentVariablesBackend",
+            "airflow.state.metastore.MetastoreBackend",
+            "my_package.secrets.MetastoreBackend",
+        ],
+    )
+    def test_other_backend(self, path):
+        assert returns_none_for_missing_secret(_backend_defined_at(path)) is False
