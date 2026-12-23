@@ -260,7 +260,7 @@ Dag and task params
 ``params`` on a Dag declares the values a run may set through its ``conf``, as :doc:`Params
 </core-concepts/params>` do in Python. Each param is an object with a ``value``, its default, and an optional
 ``description`` and ``schema``. The ``schema`` is a JSON Schema, such as ``{ type: "integer", minimum: 1 }``.
-A param with no default is ``{ required: true }``: a run that does not supply it in ``conf`` is rejected.
+A Dag param with no default is ``{ required: true }``: a run that does not supply it in ``conf`` is rejected.
 A ``value`` of ``null`` is a default like any other, so the run passes when the schema allows null.
 
 .. code-block:: typescript
@@ -277,7 +277,9 @@ A ``value`` of ``null`` is a default like any other, so the run passes when the 
 
 Airflow builds the trigger form from the Dag's params and validates the ``conf`` of each run against them, so a
 run with ``region: "asia"`` or without ``owner`` is refused with a ``400``. A task's own ``params`` are added
-on top of the Dag's, and a task's param replaces a Dag param of the same name for that task.
+on top of the Dag's, and a task's param replaces a Dag param of the same name for that task. Airflow checks the
+``conf`` against the Dag's params only, so a run that leaves out a ``required: true`` param of a task is still
+created.
 
 A param is a ``value`` or ``required: true``, never both and never neither, and the ``value`` and the
 ``schema`` have to be JSON. A ``schema`` cannot have a ``default``, ``description`` or ``source`` key, which

@@ -29,7 +29,8 @@ import { isPlainRecord } from "./plain-record.js";
  *
  * Give it a `value`, its default, or `required: true` when the run's `conf` has to supply it. A
  * `value` of `null` is a default like any other, so a run that leaves the param out passes when the
- * `schema` allows null.
+ * `schema` allows null. Airflow checks the `conf` against the Dag's params only, so a run that leaves
+ * out a `required: true` param of a task is still created.
  *
  * The `value` is not checked against the `schema` when the Dag is defined, because the SDK has no
  * JSON Schema validator. Airflow validates the params when it creates a run, so for a default that

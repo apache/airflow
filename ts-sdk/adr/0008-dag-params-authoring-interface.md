@@ -34,8 +34,9 @@ serialization writes `params: []` today, so a Dag definition gets no trigger for
 1. A param is a `Param` object, `{ value, description, schema }`. It is a plain object, the same shape
    as `HITLParam`, and its name matches Python's `Param` class. `DagSpec.params` and
    `TaskSpec.params` take a record of them. A param has either a `value`, where `null` is a default
-   like any other, or `required: true`, which means the run's conf must supply it. The type rejects
-   a param with neither or both.
+   like any other, or `required: true`, which means the run's conf must supply it. Airflow checks the
+   conf against the Dag's params only, so this holds for a param of the Dag. The type rejects a param
+   with neither or both.
 2. A task reads the resolved values from `getContext().ti.params`. `getParams<T>()` returns the same
    object typed as `T`, the way `getLoop()` returns the loop context. Both work in a stub
    TaskHandler too. The SDK does not implement this decision: a task cannot read its params, because
