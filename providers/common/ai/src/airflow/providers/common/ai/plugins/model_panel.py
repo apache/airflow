@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from airflow.plugins_manager import AirflowPlugin
+from airflow.providers.common.ai.durable.listener import durable_journal_listener
 from airflow.providers.common.ai.plugins._plugin_urls import get_bundle_url
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_4_PLUS
 
@@ -58,6 +59,8 @@ class ModelPanelPlugin(AirflowPlugin):
     """Register the 'Model' tab showing the resolved LLM model name and token usage."""
 
     name = "ai_model_panel"
+    # Not part of the tab: this deletes the durable journal of a task that succeeded.
+    listeners = [durable_journal_listener]
     fastapi_apps: list[FastAPIAppDict] = []
     react_apps: list[ReactAppDict] = []
     if AIRFLOW_V_3_1_PLUS:

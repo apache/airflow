@@ -167,8 +167,9 @@ async def run_durably(
     runs again from the start, and every call that asks what the previous attempt asked,
     in the same order, returns the recorded result instead of calling the model or the tool
     again. From the first call that differs, such as a model answer that changed, that call
-    and every call after it run live. Once the run succeeds what was recorded is deleted, so
-    clearing the task later starts the agent over.
+    and every call after it run live. That holds for a task that fails after the agent has
+    answered too: what was recorded is deleted when the task succeeds, so clearing it later
+    starts the agent over.
 
     .. code-block:: python
 
@@ -206,8 +207,7 @@ async def run_durably(
     A tool call that needs approval (``needs_approval``) is asked with the standard
     provider's ``request_input()``, which pauses the task in Required Actions. The answer
     resumes the task, the run replays up to the call, and the call is approved, or rejected
-    with the reviewer's reason as its result. Steps are deleted only once a run ends without
-    a pending approval.
+    with the reviewer's reason as its result.
 
     Outside a task there is no journal, and this is ``Runner.run``.
 
@@ -288,6 +288,9 @@ async def run_durably(
     # Only now: a run paused for approval replays what it recorded when the task resumes.
     if journal.clean_up_after_run:
         durable_run.cleanup()
+    else:
+        # The task keeps the journal until it succeeds, as it can still fail after this run.
+        durable_run.complete()
     return result
 
 

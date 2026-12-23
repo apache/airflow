@@ -204,7 +204,7 @@ first round still runs without durable execution, since it continues from the co
 repeats none of the first run's steps, and approving the review deletes the journal.
 
 An ``AirflowDurability`` capability you pass yourself journals each agent run on its own,
-as in a plain ``@task``, deleting the run's steps as soon as it succeeds. The operator then
+deleting the run's steps as soon as it succeeds. The operator then
 adds none of its own, and the task log says so. ``durable=True`` together with the
 capability is refused.
 
@@ -327,7 +327,7 @@ keys:
 (``expires_at`` is empty), and they are deleted:
 
 - when the agent run succeeds; with ``enable_hitl_review``, when the reviewer approves;
-  for durable embedding, when the task succeeds;
+  for durable embedding and in a plain ``@task``, when the task succeeds;
 - on Airflow 3.4 and later, when the task instance is cleared without keeping its task
   state (:ref:`durable-clear`);
 - with their Dag run, for example when ``airflow db clean`` purges it;
@@ -528,9 +528,39 @@ replays, that work does not run, and the steps after the tool still replay.
 
 The journal is deleted when the task succeeds, including any steps an earlier attempt
 recorded beyond where the last one went.
-In a plain ``@task``, which has no such moment, the capability deletes a run's journal
-as soon as that run succeeds: after a failure, only the run that failed replays, and
-the agents that ran before it run again.
+
+.. _durable-plain-task:
+
+In a plain ``@task``
+^^^^^^^^^^^^^^^^^^^^
+
+The same holds for an agent you run in a plain ``@task``, with the ``AirflowDurability``
+capability or with ``run_durably`` for the OpenAI Agents SDK. The journal keeps the steps of
+every agent run until the task succeeds, so a task that fails after an agent has
+answered, for example while writing the answer to object storage or in a second agent,
+replays that agent's steps on the retry instead of paying for them again. Things to know:
+
+- The retry gets the same answer. A task that raises because it does not like the answer
+  replays it and raises again. Check the answer inside the agent run instead, where a
+  rejected one is asked again: with ``output_type`` or an output validator in pydantic-ai, or
+  an output guardrail in the OpenAI Agents SDK.
+- The steps are deleted after Airflow has recorded the success, within the
+  ``[core] task_success_overtime`` seconds the task process has left. If that fails or is cut
+  short, the task stays successful, and the steps that are left go the way of a failed task's
+  (:ref:`durable-journal-storage`).
+- A task that skips itself, by raising ``AirflowSkipException``, has its steps deleted too, but
+  only on Airflow 3.1.8 and later. Before that the steps stay, and clearing the task replays them.
+- The steps also stay when the process in which the task succeeds never imports
+  ``AirflowDurability`` or ``run_durably``: for example when the import sits inside the task
+  function, on a path the retry does not take. Import it at the top of the Dag file.
+- A task that raises ``AirflowRescheduleException`` itself, or that a retry policy reschedules,
+  runs again under the same try number and replays its steps, so it gets the same answer each
+  time. If the run that succeeds does not reach the agent, the steps stay. A sensor in
+  ``mode="reschedule"`` is different: each agent run's steps are deleted as soon as that run
+  succeeds, so every poke asks the agent again.
+- An agent run inside an iteration of a task called with ``.iterate()`` deletes its steps as
+  soon as that run succeeds, so an iteration that fails afterwards runs its agent again.
+  With ``airflow tasks test`` on Airflow 2 a run's steps are deleted that early too.
 
 Values that are not plain JSON
 ------------------------------
@@ -705,7 +735,8 @@ step it finished. "Retries resume, clearing starts over" in
 Before Airflow 3.4 no clear deletes the journal (the task state store on 3.3, the file
 under ``durable_cache_path`` earlier), so a cleared task replays.
 
-A task that ran to success has no journal left, so clearing it starts over either way. For
+A task that ran to success has no journal left, so clearing it starts over either way, except
+for a plain ``@task`` in the few cases :ref:`durable-plain-task` lists. For
 ``AgentOperator`` and ``@task.agent``, the rerun's ``Durable (...)`` summary line in the task log
 counts the steps it replayed; a count above zero means it resumed from the journal.
 

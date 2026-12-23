@@ -1677,9 +1677,7 @@ class TestCurrentJournal:
     def test_outside_a_task_there_is_no_journal(self):
         assert current_journal() is None
 
-    def test_inside_a_task_the_attempt_gets_one_journal_that_cleans_up_after_each_run(
-        self, memory_storage, monkeypatch
-    ):
+    def test_inside_a_task_the_attempt_gets_one_journal(self, memory_storage, monkeypatch):
         monkeypatch.setattr(journal_module, "_task_journal", None)
         context = {"task_instance": SimpleNamespace(id="ti-1")}
         with (
@@ -1691,7 +1689,6 @@ class TestCurrentJournal:
             journal = current_journal()
 
             assert journal is not None
-            assert journal.clean_up_after_run
             assert current_journal() is journal
 
     def test_a_new_attempt_in_the_same_process_gets_a_new_journal(self, memory_storage, monkeypatch):

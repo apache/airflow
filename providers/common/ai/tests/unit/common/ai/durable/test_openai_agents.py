@@ -1877,7 +1877,14 @@ class TestToolApproval:
         assert calls == []
         assert notifier.sent == []
 
-    def test_a_task_that_runs_another_agent_first_resumes_past_it(self, reviewer):
+    @pytest.mark.parametrize(
+        ("clean_up_after_run", "calls_made"),
+        [(False, ["k0", "x0"]), (True, ["k0", "k0", "x0"])],
+        ids=["kept-until-the-task-succeeds", "deleted-after-each-run"],
+    )
+    def test_a_task_that_runs_another_agent_first_resumes_past_it(
+        self, reviewer, clean_up_after_run, calls_made
+    ):
         """The answer belongs to the second agent's run, so the first one finishing does not claim it."""
         storage, calls = MemoryStorage(), []
         researcher = Agent(name="researcher", model=_ScriptedModel(), tools=[_lookup_tool(calls, False)])
@@ -1886,7 +1893,7 @@ class TestToolApproval:
 
             @task
             def research_then_analyse() -> str:
-                with journal_scope(DurableJournal(storage, clean_up_after_run=True)):
+                with journal_scope(DurableJournal(storage, clean_up_after_run=clean_up_after_run)):
                     run_durably_sync(researcher, "go", run_config=NO_TRACING)
                     return run_durably_sync(analyst, "go", run_config=NO_TRACING).final_output
 
@@ -1896,8 +1903,8 @@ class TestToolApproval:
 
         assert (state, error) == (TaskInstanceState.SUCCESS, None)
         assert len(reviewer.requests) == 1
-        # The first agent's record is deleted when it finishes, so it runs again on the resume.
-        assert calls == ["k0", "k0", "x0"]
+        # The first agent runs again on the resume only if its record was deleted when it finished.
+        assert calls == calls_made
 
     def test_an_operator_that_cannot_resume_fails_instead_of_pausing(self, reviewer):
         class _TicketOperator(BaseOperator):

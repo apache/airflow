@@ -60,14 +60,20 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from airflow.providers.common.ai.durable.base import RUN_ID_KEY, RUNS_KEY, build_run_meta_key, build_step_key
-from airflow.providers.common.ai.durable.storage import DurableStorage
+from airflow.providers.common.ai.durable.listener import durable_journal_listener
+from airflow.providers.common.ai.durable.storage import SECTION, DurableStorage
 from airflow.providers.common.ai.exceptions import DurableJournalError
 from airflow.providers.common.ai.observability import make_task_instance_run_key
 from airflow.providers.common.ai.utils.task_logger import get_task_logger
-from airflow.providers.common.compat.sdk import AirflowException, get_current_context
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    conf,
+    get_current_context,
+    get_listener_manager,
+)
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS
 
 if TYPE_CHECKING:
@@ -844,9 +850,10 @@ class DurableJournal:
     One task attempt's view of the durable journal.
 
     :param storage: Where steps are stored; see :func:`build_task_storage`.
-    :param clean_up_after_run: Delete a run's steps as soon as it succeeds. A journal the
-        operator manages leaves this off and calls :meth:`cleanup` itself after the
-        task's own post-run work has succeeded.
+    :param clean_up_after_run: Delete a run's steps as soon as it succeeds. For a journal nothing
+        deletes later. Off for one the operator manages, which calls :meth:`cleanup` after the
+        task's own post-run work has succeeded, and for a plain task's, which is deleted when the
+        task succeeds (:func:`delete_ended_task_journal`).
     :param fail_on_unrecordable: Fail the task on a step result the journal cannot hold
         (see :meth:`JournalStep.cannot_record`). With ``False`` the step is logged and runs
         again on retry instead.
@@ -1146,8 +1153,9 @@ def current_journal() -> DurableJournal | None:
     Return the active journal, or ``None`` outside an Airflow task.
 
     A journal set with :func:`journal_scope` wins. Otherwise, inside a running task,
-    this returns the task attempt's own journal, created on first use, which deletes the
-    steps of each run as soon as it succeeds. Outside a task there is nothing to replay
+    this returns the task attempt's own journal, created on first use, which keeps its steps
+    until the task succeeds, or, where nothing would delete them then, deletes the steps of
+    each run as soon as it succeeds. Outside a task there is nothing to replay
     into, so durable execution is off and the agent runs as it would without it. To read
     the journal without creating it, use :func:`find_active_journal`.
     """
@@ -1160,5 +1168,55 @@ def current_journal() -> DurableJournal | None:
     context, attempt = found
     if (journal := _find_attempt_journal(attempt)) is not None:
         return journal
-    _task_journal = (attempt, DurableJournal(build_task_storage(context), clean_up_after_run=True))
-    return _task_journal[1]
+    journal = DurableJournal(
+        build_task_storage(context),
+        clean_up_after_run=not _is_journal_deleted_on_success(context["task_instance"]),
+    )
+    _task_journal = (attempt, journal)
+    return journal
+
+
+def _is_journal_deleted_on_success(ti: Any) -> bool:
+    """Whether :func:`delete_ended_task_journal` runs, and reaches this journal, when ``ti`` succeeds."""
+    # An iteration of ``.iterate()`` keeps its steps under keys of its own. A retry runs only the
+    # iterations that have not succeeded, so it would never delete the steps of the others.
+    if getattr(ti, "index", None) is not None:
+        return False
+    # ``airflow tasks test`` on Airflow 2 calls no listeners.
+    if getattr(ti, "test_mode", False):
+        return False
+    # A sensor that reschedules runs each poke in a new process under the same try number, and must
+    # ask the agent again each time. No listener is called between two pokes.
+    if getattr(getattr(ti, "task", None), "reschedule", False):
+        return False
+    return get_listener_manager().pm.is_registered(durable_journal_listener)
+
+
+def delete_ended_task_journal(ti: Any) -> None:
+    """
+    Delete the journal of a task that succeeded or skipped itself, and that no retry will read.
+
+    Called by the listener in :mod:`~airflow.providers.common.ai.durable.listener`. Does nothing for
+    a journal set with :func:`journal_scope`, whose owner deletes it.
+    """
+    global _task_journal
+
+    if (journal := _find_attempt_journal(make_task_instance_run_key(ti))) is not None:
+        _task_journal = None
+        journal.cleanup()
+        return
+    # This process ran no agent, but one before it may have: an attempt that failed, or the task
+    # before it deferred. ``AgentOperator`` decides itself when its journal goes.
+    if hasattr(ti.task, "_is_durable_run"):
+        return
+    server_context = getattr(ti, "_ti_context_from_server", None)
+    # Airflow 2 has no such context, and has already cleared what says that the task had deferred.
+    if server_context is not None and ti.try_number <= 1 and server_context.next_method is None:
+        return
+    if not AIRFLOW_V_3_3_PLUS and not conf.get(SECTION, "durable_cache_path", fallback=""):
+        # Nowhere to keep a journal, so there is none.
+        return
+    context = ti.get_template_context() if AIRFLOW_V_3_3_PLUS else {"task_instance": ti}
+    journal = DurableJournal(build_task_storage(cast("Context", context)))
+    if journal.holds_steps():
+        journal.cleanup()
