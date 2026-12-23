@@ -36,12 +36,33 @@ from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.logging_mixin import LoggingMixin
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from airflow.models.taskinstance import TaskInstance
     from airflow.sdk.types import RuntimeTaskInstanceProtocol as RuntimeTI
     from airflow.utils.log.file_task_handler import LogMessages, LogSourceInfo
 
 # The hdfs client overwrites a file by uploading ``<name>.temp-<microseconds>`` and renaming it.
-_UPLOAD_TEMP_FILE = re.compile(r".+\.temp-\d+")
+_UPLOAD_TEMP_FILE = re.compile(r"(?P<name>.+)\.temp-(?P<micros>\d+)")
+
+
+def _find_log_files(names: Iterable[str]) -> dict[str, str]:
+    """
+    Return the file to read each log from: the log itself, or the newest upload copy of one being replaced.
+
+    The hdfs client deletes the log before renaming the copy, complete by then, into its place. A copy next
+    to its log is an upload in progress or one that failed.
+    """
+    logs = {}
+    copies: dict[str, tuple[int, str]] = {}
+    for name in names:
+        if match := _UPLOAD_TEMP_FILE.fullmatch(name):
+            micros = int(match["micros"])
+            if micros > copies.get(match["name"], (-1, ""))[0]:
+                copies[match["name"]] = (micros, name)
+        else:
+            logs[name] = name
+    return {log: copy for log, (_, copy) in copies.items() if log not in logs} | logs
 
 
 @attrs.define(kw_only=True)
@@ -111,32 +132,54 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
             # Every file the path is a prefix of, such as ``<task log>.trigger.<triggerer job id>.log``.
             directory, name = os.path.split(file_path)
             try:
-                paths = sorted(
-                    os.path.join(directory, child)
+                files = _find_log_files(
+                    child
                     for child, status in self.hook.get_conn().list(directory, status=True)
-                    if child.startswith(name)
-                    and status.get("type") != "DIRECTORY"
-                    and not _UPLOAD_TEMP_FILE.fullmatch(child)
+                    if status.get("type") != "DIRECTORY"
+                )
+                paths = sorted(
+                    (os.path.join(directory, log), os.path.join(directory, file))
+                    for log, file in files.items()
+                    if log.startswith(name)
                 )
             except HdfsError as e:
                 if e.exception != "FileNotFoundException":
                     messages.append(f"Could not list HDFS directory {directory}: {e}")
-                paths = [file_path] if self.hook.check_for_path(file_path) else []
-        messages.extend(paths)
-        logs = [self.hook.read_file(path).decode("utf-8") for path in paths]
+                paths = [(file_path, file_path)] if self.hook.check_for_path(file_path) else []
+        logs = []
+        for log_path, path in paths:
+            source = path
+            try:
+                log = self.hook.read_file(path).decode("utf-8")
+            except HdfsError as e:
+                if path == log_path:
+                    raise
+                source = log_path
+                try:
+                    # The copy was renamed into place after the listing.
+                    log = self.hook.read_file(log_path).decode("utf-8")
+                except HdfsError:
+                    messages.append(f"Could not read {log_path}, which is being replaced: {e}")
+                    continue
+            messages.append(source)
+            logs.append(log)
         if not logs:
             messages.append(f"No logs found on hdfs for ti={ti}")
         return messages, logs
 
-    def _list_files(self, directory: str) -> list[str]:
-        """Return the files in ``directory``, recursing into subdirectories."""
+    def _list_files(self, directory: str) -> list[tuple[str, str]]:
+        """Return each log in ``directory`` and its subdirectories, with the file to read it from."""
         files = []
+        names = []
         for child, status in self.hook.get_conn().list(directory, status=True):
-            path = os.path.join(directory, child)
             if status.get("type") == "DIRECTORY":
-                files.extend(self._list_files(path))
+                files.extend(self._list_files(os.path.join(directory, child)))
             else:
-                files.append(path)
+                names.append(child)
+        files.extend(
+            (os.path.join(directory, log), os.path.join(directory, file))
+            for log, file in _find_log_files(names).items()
+        )
         return files
 
 

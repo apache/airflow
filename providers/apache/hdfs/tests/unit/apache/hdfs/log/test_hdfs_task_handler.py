@@ -250,6 +250,63 @@ class TestHdfsTaskHandler:
         assert messages == [os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")]
         assert logs == ["task"]
 
+    @pytest.mark.parametrize(
+        ("stored_at_read", "expected_task_source", "expected_task_logs"),
+        [
+            pytest.param({"1.log.temp-20": b"task"}, "1.log.temp-20", ["task"], id="copy-not-renamed-yet"),
+            pytest.param({"1.log": b"task"}, "1.log", ["task"], id="copy-renamed-after-listing"),
+            pytest.param({}, None, [], id="neither-readable"),
+        ],
+    )
+    def test_hdfs_read_of_a_log_listed_while_it_is_replaced(
+        self, hdfs_hook, stored_at_read, expected_task_source, expected_task_logs
+    ):
+        # Listed between the client's delete of 1.log and its rename of the copy; temp-10 is an older,
+        # failed upload.
+        listed = ["1.log.temp-10", "1.log.temp-20", "1.log.trigger.4.log"]
+        stored = {"1.log.temp-10": b"older copy", "1.log.trigger.4.log": b"trigger"} | stored_at_read
+        hdfs_hook.get_conn.return_value.list.return_value = [(name, {"type": "FILE"}) for name in listed]
+
+        def read_file(path):
+            if (name := os.path.basename(path)) not in stored:
+                raise HdfsError(f"File does not exist: {path}")
+            return stored[name]
+
+        hdfs_hook.read_file.side_effect = read_file
+
+        messages, logs = self.hdfs_task_handler.io.read("1.log", "dummy_ti")
+
+        remote_base = self.hdfs_task_handler.io.remote_base
+        task_message = (
+            os.path.join(remote_base, expected_task_source)
+            if expected_task_source
+            else f"Could not read {remote_base}/1.log, which is being replaced: "
+            f"File does not exist: {remote_base}/1.log.temp-20"
+        )
+        assert messages == [task_message, os.path.join(remote_base, "1.log.trigger.4.log")]
+        assert logs == [*expected_task_logs, "trigger"]
+
+    def test_hdfs_read_of_a_directory_reads_a_copy_only_for_a_log_being_replaced(self, hdfs_hook):
+        # trigger.log is mid-upload, with its partial copy next to it; trigger.000001.log is between the
+        # delete and the rename.
+        job_dir = os.path.join(self.hdfs_task_handler.io.remote_base, "triggers", "w")
+        stored = {
+            "trigger.log": b"newest",
+            "trigger.log.temp-30": b"part of newest",
+            "trigger.000001.log.temp-20": b"older",
+        }
+        hdfs_hook.check_for_path.return_value = True
+        hdfs_hook.get_conn.return_value.list.return_value = [(name, {"type": "FILE"}) for name in stored]
+        hdfs_hook.read_file.side_effect = lambda path: stored[os.path.basename(path)]
+
+        messages, logs = self.hdfs_task_handler.io.read("triggers/w/", "dummy_ti")
+
+        assert messages == [
+            os.path.join(job_dir, "trigger.000001.log.temp-20"),
+            os.path.join(job_dir, "trigger.log"),
+        ]
+        assert logs == ["older", "newest"]
+
     def test_hdfs_read_when_the_directory_does_not_exist(self, hdfs_hook):
         hdfs_hook.get_conn.return_value.list.side_effect = HdfsError(
             "File does not exist", exception="FileNotFoundException"
