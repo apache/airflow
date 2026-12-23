@@ -801,6 +801,31 @@ class TestSFTPHook:
             mock_retrieve.assert_not_called()
         assert not os.path.exists(os.path.join(self.temp_dir, "victim"))
 
+    @patch("airflow.providers.ssh.hooks.ssh.SSHHook.get_conn", autospec=True)
+    def test_retrieve_directory_uses_one_connection(self, mock_get_conn):
+        listing = {
+            "/remote": [
+                SimpleNamespace(filename="a.csv", st_mode=stat.S_IFREG),
+                SimpleNamespace(filename="sub", st_mode=stat.S_IFDIR),
+            ],
+            "/remote/sub": [SimpleNamespace(filename="b.csv", st_mode=stat.S_IFREG)],
+        }
+        mock_sftp_client = MagicMock(spec=SFTPClient)
+        mock_sftp_client.listdir_attr.side_effect = listing.__getitem__
+        mock_ssh_client = MagicMock(spec=SSHClient)
+        mock_ssh_client.open_sftp.return_value = mock_sftp_client
+        mock_get_conn.return_value = mock_ssh_client
+        local = os.path.join(self.temp_dir, "download")
+
+        self.hook.retrieve_directory(remote_full_path="/remote", local_full_path=local)
+
+        mock_get_conn.assert_called_once()
+        dest = os.path.realpath(local)
+        assert mock_sftp_client.get.call_args_list == [
+            call("/remote/a.csv", os.path.join(dest, "a.csv"), prefetch=True),
+            call("/remote/sub/b.csv", os.path.join(dest, "sub", "b.csv"), prefetch=True),
+        ]
+
     @patch("paramiko.SSHClient")
     @patch("paramiko.ProxyCommand")
     @patch("airflow.providers.sftp.hooks.sftp.SFTPHook.get_connection")
