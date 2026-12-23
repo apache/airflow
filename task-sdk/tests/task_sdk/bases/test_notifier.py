@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
@@ -89,7 +90,7 @@ class TestBaseNotifier:
         context: Context = {"dag": dag}
         notifier(context)
         notifier.notify.assert_called_once_with({"dag": dag, "message": "Hello {{ dag.dag_id }}"})
-        assert notifier.message == "Hello test_render_message_with_template_works"
+        assert notifier.message == "Hello {{ dag.dag_id }}"
 
     def test_notifier_call_with_prepared_context(self, caplog):
         with DAG("test_render_message_with_template_works"):
@@ -106,7 +107,7 @@ class TestBaseNotifier:
                 "message": "task: {{ task_list[0] }}",
             }
         )
-        assert notifier.message == "task: some_task"
+        assert notifier.message == "task: {{ task_list[0] }}"
 
     def test_render_template_fields_with_serialized_dag(self):
         serialized_dag = _make_serialized_dag("serialized_dag_id")
@@ -129,3 +130,82 @@ class TestBaseNotifier:
         context: Context = {"dag": _make_serialized_dag("bare_serialized_dag")}
         notifier(context)
         notifier.notify.assert_called_once()
+
+
+class _Payload:
+    template_fields = ("text",)
+
+    def __init__(self, text: str):
+        self.text = text
+
+
+class _PayloadNotifier(BaseNotifier):
+    template_fields = ("message", "payload")
+
+    def __init__(self, message: str, payload: _Payload | None = None, context=None):
+        super().__init__(context)
+        self.message = message
+        self.payload = payload
+        self.received: list = []
+
+    def notify(self, context: Context) -> None:
+        self.received.append((self.message, self.payload.text if self.payload else None))
+
+
+class _SharedLog:
+    """Records what each (copied) notifier sent; shared by reference, not copied."""
+
+    def __init__(self):
+        self.messages: list[str] = []
+
+
+class _LoggingNotifier(BaseNotifier):
+    template_fields = ("message",)
+
+    def __init__(self, message: str, sent: _SharedLog, context=None):
+        super().__init__(context)
+        self.message = message
+        self.sent = sent
+
+    def notify(self, context: Context) -> None:
+        self.sent.messages.append(self.message)
+
+    async def async_notify(self, context: Context) -> None:
+        self.sent.messages.append(self.message)
+
+
+class TestBaseNotifierRendersFromCopy:
+    def test_repeated_calls_do_not_render_previous_output(self):
+        sent = _SharedLog()
+        notifier = _LoggingNotifier("{{ params.x }}", sent)
+        for _ in range(2):
+            notifier({"params": {"x": "{{ 7 * 7 }}"}})
+        assert sent.messages == ["{{ 7 * 7 }}", "{{ 7 * 7 }}"]
+
+    def test_call_leaves_template_fields_as_written(self):
+        sent = _SharedLog()
+        notifier = _LoggingNotifier("Hello {{ params.x }}", sent)
+        notifier({"params": {"x": "world"}})
+        assert sent.messages == ["Hello world"]
+        assert notifier.message == "Hello {{ params.x }}"
+
+    def test_nested_templated_object_is_not_modified(self):
+        payload = _Payload("{{ params.x }}")
+        notifier = _PayloadNotifier("{{ params.x }}", payload)
+        for _ in range(2):
+            notifier({"params": {"x": "{{ 7 * 7 }}"}})
+        assert notifier.received == [("{{ 7 * 7 }}", "{{ 7 * 7 }}")] * 2
+        assert payload.text == "{{ params.x }}"
+        assert notifier.payload is payload
+
+    def test_await_renders_from_copy(self):
+        sent = _SharedLog()
+        notifier = _LoggingNotifier("{{ params.x }}", sent, context={"params": {"x": "{{ 7 * 7 }}"}})
+
+        async def run_twice():
+            await notifier
+            await notifier
+
+        asyncio.run(run_twice())
+        assert sent.messages == ["{{ 7 * 7 }}", "{{ 7 * 7 }}"]
+        assert notifier.message == "{{ params.x }}"
