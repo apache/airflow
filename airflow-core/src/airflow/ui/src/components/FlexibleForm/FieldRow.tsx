@@ -39,8 +39,11 @@ export const FieldRow = ({
   const { paramsDict } = useParamStore(namespace);
   const param = paramsDict[name] ?? paramPlaceholder;
   const [updateError, setUpdateError] = useState<unknown>();
+  const required = isRequired(param);
   // The store can clear a value without a call to onUpdate, for example when a parent param changes.
-  const isMissing = isRequired(param) && param.value === null;
+  // The fields write param.value in place, so do not compare it in one expression with isRequired(param):
+  // the React Compiler caches that result until param is a new object.
+  const isMissing = required && param.value === null;
   const isValid = updateError === undefined && !isMissing;
   const error =
     isMissing && updateError === undefined ? translate("flexibleForm.validationErrorRequired") : updateError;
@@ -49,7 +52,7 @@ export const FieldRow = ({
     if (_error) {
       setUpdateError(_error);
       rowOnUpdate(undefined, _error);
-    } else if (isRequired(param) && (!value || value === "")) {
+    } else if (required && (!value || value === "")) {
       setUpdateError(translate("flexibleForm.validationErrorRequired"));
       rowOnUpdate(undefined, translate("flexibleForm.validationErrorRequired"));
     } else {
@@ -59,7 +62,7 @@ export const FieldRow = ({
   };
 
   return (
-    <Field.Root invalid={!isValid} orientation="horizontal" required={isRequired(param)}>
+    <Field.Root invalid={!isValid} orientation="horizontal" required={required}>
       <Stack minWidth={0} style={{ flexBasis: "30%" }}>
         <Field.Label fontSize="md" wordBreak="break-word">
           {param.schema.title ?? name} <Field.RequiredIndicator />

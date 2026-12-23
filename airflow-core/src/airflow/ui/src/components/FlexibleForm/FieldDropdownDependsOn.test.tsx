@@ -148,6 +148,23 @@ describe("FieldDropdown with depends_on", () => {
     expect(screen.queryByText("flexibleForm.validationErrorRequired")).toBeNull();
   });
 
+  it("removes the required error when the user selects a value for a cleared child", () => {
+    const store = setUp("required-select", {
+      city: param("berlin", { depends_on: "country", options_map: cityMap, type: "string" }),
+      country: param("de", { enum: ["de", "fr"], type: "string" }),
+    });
+
+    render(<FieldRow name="city" namespace="required-select" onUpdate={vi.fn()} />, { wrapper: Wrapper });
+    act(() => store.current.setConf('{"city": "berlin", "country": "fr"}'));
+    expect(screen.getByText("flexibleForm.validationErrorRequired")).toBeDefined();
+
+    openMenu("city");
+    fireEvent.click(screen.getByText("paris"));
+
+    expect(store.current.paramsDict.city?.value).toBe("paris");
+    expect(screen.queryByText("flexibleForm.validationErrorRequired")).toBeNull();
+  });
+
   it("asks for the parent when the parent has no value", () => {
     setUp("message", {
       city: param(null, { depends_on: "country", options_map: cityMap, type: ["null", "string"] }),
