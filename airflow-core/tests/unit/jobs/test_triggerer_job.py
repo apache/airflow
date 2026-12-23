@@ -4528,18 +4528,18 @@ class TestTriggerRunner:
         assert "subprocess.check_output" not in trigger_runner.trigger_cache
 
     @pytest.mark.asyncio
-    async def test_block_watchdog_does_not_log_when_threshold_is_not_exceeded(self) -> None:
+    async def test_block_watchdog_does_not_log_when_threshold_is_not_exceeded(self, triggerer_clock) -> None:
         with conf_vars({("triggerer", "blocked_main_thread_warning_threshold"): "0.5"}):
             trigger_runner = TriggerRunner()
 
         trigger_runner.log = AsyncMock()
+        triggerer_clock.side_effect = [1.0, 1.4]
 
         async def fake_sleep(_):
             trigger_runner.stop = True
 
         with (
             patch("airflow.jobs.triggerer_job_runner.asyncio.sleep", side_effect=fake_sleep),
-            patch("airflow.jobs.triggerer_job_runner.time.monotonic", side_effect=[1.0, 1.4]),
             patch("airflow.jobs.triggerer_job_runner.stats.incr") as mock_stats_incr,
         ):
             await trigger_runner.block_watchdog()
@@ -4555,19 +4555,21 @@ class TestTriggerRunner:
             pytest.param(None, {}, id="without_team"),
         ],
     )
-    async def test_block_watchdog_logs_when_threshold_is_exceeded(self, team_name, expected_tags) -> None:
+    async def test_block_watchdog_logs_when_threshold_is_exceeded(
+        self, team_name, expected_tags, triggerer_clock
+    ) -> None:
         with conf_vars({("triggerer", "blocked_main_thread_warning_threshold"): "0.5"}):
             trigger_runner = TriggerRunner()
 
         trigger_runner.team_name = team_name
         trigger_runner.log = AsyncMock()
+        triggerer_clock.side_effect = [1.0, 1.6]
 
         async def fake_sleep(_):
             trigger_runner.stop = True
 
         with (
             patch("airflow.jobs.triggerer_job_runner.asyncio.sleep", side_effect=fake_sleep),
-            patch("airflow.jobs.triggerer_job_runner.time.monotonic", side_effect=[1.0, 1.6]),
             patch("airflow.jobs.triggerer_job_runner.stats.incr") as mock_stats_incr,
         ):
             await trigger_runner.block_watchdog()
