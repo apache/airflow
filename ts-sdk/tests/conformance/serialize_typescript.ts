@@ -41,6 +41,7 @@ import {
   Label,
   type DagSpec,
   type LoopRef,
+  type Param,
   type TaskGroupOptions,
   type TaskGroupRef,
   type TaskRef,
@@ -114,6 +115,23 @@ const GROUP_NAMES = new Map([
   ["ui_fgcolor", "uiFgColor"],
 ]);
 
+/**
+ * The `params` of a spec: a list of `{name, default, required, description, schema}` in the order
+ * the trigger form shows them. `required: true` leaves out the default, and a param with neither a
+ * default nor `required` has a null one, as serialize_python.py builds them.
+ */
+function toParams(entries: readonly Record<string, unknown>[]): Readonly<Record<string, Param>> {
+  const params: Record<string, unknown> = {};
+  for (const entry of entries) {
+    params[entry["name"] as string] = {
+      ...(entry["required"] ? { required: true } : { value: entry["default"] ?? null }),
+      ...(entry["description"] !== undefined && { description: entry["description"] }),
+      ...(entry["schema"] !== undefined && { schema: entry["schema"] }),
+    };
+  }
+  return params as Readonly<Record<string, Param>>;
+}
+
 function toAuthoringSpec(
   spec: Readonly<Record<string, unknown>>,
   names: Map<string, string>,
@@ -121,6 +139,10 @@ function toAuthoringSpec(
 ): Record<string, unknown> {
   const authoring: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(spec)) {
+    if (key === "params" && names !== GROUP_NAMES) {
+      authoring[key] = toParams(value as Record<string, unknown>[]);
+      continue;
+    }
     const name = names.get(key);
     if (name === undefined) throw new Error(`${label}: "${key}" is not an authoring field`);
     authoring[name] = value;

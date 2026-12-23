@@ -507,7 +507,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
    * - ``dag-params`` (MUST †)
      - ✗
      - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``dag-callbacks`` (MAY †)
      - ✗
      - ✗
