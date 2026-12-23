@@ -319,8 +319,9 @@ def example_llamaindex_10k_index():
     def check_filings(loaded: list[list[dict]], ti) -> list[dict]:
         result, held_back = [], []
         for documents in loaded:
-            # A company whose filing was skipped or breaks the spec is left out, so it keeps the
-            # chunks of its last filing that passed.
+            # A filing that was skipped or breaks the spec is left out. If an earlier run indexed
+            # that fiscal year's filing, its chunks stay; otherwise the year isn't in the table, and
+            # no other year stands in for it.
             if not documents:
                 continue
             check = check_filing(documents, SPEC)
