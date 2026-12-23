@@ -181,15 +181,16 @@ internal object TaskRunner {
     val taskDef =
       bundle.taskDef(request.ti.dagId, request.ti.taskId)
         ?: return TaskResult.of(TaskState.State.REMOVED)
+    val failure = Failure(request, RetrySettings.of(taskDef), client.impl)
     taskDef.trigger?.let { trigger ->
       return try {
-        TriggerRunner.run(trigger, request, client)
+        TriggerRunner.run(trigger, request, client, fail = failure::fail)
       } catch (e: Throwable) {
         logger.error(
           "Error triggering Dag run",
           mapOf("ti" to request.ti, "error" to e, "trace" to e.stackTraceToString()),
         )
-        TaskResult.failure(request.tiContext.shouldRetry)
+        failure.fail(e)
       }
     }
     val definition = taskDef.definition
@@ -231,7 +232,11 @@ internal object TaskRunner {
       // The serve coroutine's own cancellation cannot reach this blocking call, so the exception comes
       // from the task.
       logger.error("Error executing task", mapOf("ti" to request.ti, "error" to e, "trace" to e.stackTraceToString()))
-      TaskResult.failure(request.tiContext.shouldRetry && e !is NonRetryableException)
+      // The task's code is done, so a stop signal from here on must not call onKill. As in the Go runtime,
+      // a first signal no longer cuts the policy short; a second one stops the JVM.
+      cancellation?.finish()
+      // A misuse of the SDK fails the same way on every try, so neither the policy nor a retry can help.
+      if (e is NonRetryableException) TaskResult.failure(shouldRetry = false) else failure.fail(e)
     }
   }
 }

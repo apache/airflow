@@ -66,9 +66,14 @@ internal object TriggerRunner {
     sleep: (Duration) -> Unit = { Thread.sleep(it.toMillis()) },
     now: () -> OffsetDateTime = { OffsetDateTime.now(ZoneOffset.UTC) },
     randomSuffix: () -> String = ::randomRunIdSuffix,
+    fail: (Throwable) -> Any = { TaskResult.failure(request.tiContext?.shouldRetry == true) },
   ): Any {
+    val failed = { message: String ->
+      logger.error(message)
+      fail(IllegalStateException(message))
+    }
     val nextMethod = request.tiContext?.nextMethod as String?
-    if (nextMethod != null) return resume(trigger, request, nextMethod)
+    if (nextMethod != null) return resume(trigger, request, nextMethod, failed)
 
     val runAfter = asOffsetDateTime(trigger.settings["run_after"])
     // `DagRun.generate_run_id`: a run the task gave only a run_after has no logical date, and is
@@ -87,7 +92,7 @@ internal object TriggerRunner {
         ?: ("manual__${pythonIsoformat(namesRun)}" + if (logicalDate == null) "_${randomSuffix()}" else "")
 
     if (trigger.flag("fail_when_dag_is_paused") && client.impl.isDagPaused(trigger.dagId)) {
-      return failed(request, "Dag ${trigger.dagId} is paused")
+      return failed("Dag ${trigger.dagId} is paused")
     }
 
     logger.info("Triggering Dag Run.", mapOf("trigger_dag_id" to trigger.dagId))
@@ -142,7 +147,7 @@ internal object TriggerRunner {
       val state = client.impl.getDagRunState(trigger.dagId, runId)
       if (state in failedStates(trigger)) {
         logger.error("DagRun finished with failed state.", mapOf("dag_id" to trigger.dagId, "state" to state))
-        return failed(request, "${trigger.dagId} failed with failed state $state")
+        return failed("${trigger.dagId} failed with failed state $state")
       }
       if (state in allowedStates(trigger)) {
         logger.info("DagRun finished with allowed state.", mapOf("dag_id" to trigger.dagId, "state" to state))
@@ -186,21 +191,21 @@ internal object TriggerRunner {
     trigger: TriggerDagRun,
     request: StartupDetails,
     nextMethod: String,
+    failed: (String) -> Any,
   ): Any {
     val kwargs = request.tiContext?.nextKwargs as? Map<*, *> ?: emptyMap<Any?, Any?>()
     if (nextMethod == TRIGGER_FAIL) {
       (kwargs["traceback"] as? List<*>)?.let { logger.error("Trigger failed:\n${it.joinToString("\n")}") }
-      return failed(request, (kwargs["error"] ?: "Unknown").toString())
+      return failed((kwargs["error"] ?: "Unknown").toString())
     }
     if (nextMethod != EXECUTE_COMPLETE) {
-      return failed(request, "Task cannot resume with next_method \"$nextMethod\"")
+      return failed("Task cannot resume with next_method \"$nextMethod\"")
     }
     val event =
       decodeEvent(kwargs["event"])
-        ?: return failed(request, "Task resumed with an event it cannot read: ${kwargs["event"]}")
+        ?: return failed("Task resumed with an event it cannot read: ${kwargs["event"]}")
     val runIds =
       event["run_ids"] as? List<*> ?: return failed(
-        request,
         "Task resumed with an event it cannot read: ${kwargs["event"]}",
       )
     val failedRunIds =
@@ -217,7 +222,6 @@ internal object TriggerRunner {
       }
     if (failedRunIds.isNotEmpty()) {
       return failed(
-        request,
         "${trigger.dagId} failed with failed states ${failedStates(trigger)} for run_ids $failedRunIds",
       )
     }
@@ -236,14 +240,6 @@ internal object TriggerRunner {
     if (items.size != 2) return null
     val data = items[1] as? Map<*, *> ?: return null
     return data.entries.associate { (key, value) -> key.toString() to value }
-  }
-
-  private fun failed(
-    request: StartupDetails,
-    message: String,
-  ): Any {
-    logger.error(message)
-    return TaskResult.failure(request.tiContext?.shouldRetry == true)
   }
 
   private fun allowedStates(trigger: TriggerDagRun): List<String> =

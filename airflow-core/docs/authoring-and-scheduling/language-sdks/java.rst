@@ -649,6 +649,99 @@ sent as written, so Jinja templates are not rendered.
 The task runs no Java code of yours, takes no inputs and cannot be a case of a switch. With ``deferrable``, it
 waits in the triggerer, which needs the standard provider installed.
 
+.. _java-sdk/retry-policy:
+
+Retry policies
+~~~~~~~~~~~~~~
+
+A retry policy looks at the exception a task failed with and decides what happens next, as Python's
+``retry_policy`` does. With ``DagDef``, set it with ``retryPolicy`` on the Dag for every task that sets none, or
+on a task's handle:
+
+.. code-block:: java
+
+    var dag = new DagDef("orders_sync").config("queue", "java")
+        .retryPolicy(RetryPolicies.rules(
+            RetryRule.on(AuthException.class).then(RetryDecision.fail("bad credentials")),
+            RetryRule.on(SocketTimeoutException.class, ConnectException.class)
+                .then(RetryDecision.retry().delay(Duration.ofSeconds(30))),
+            RetryRule.on(ClusterBusyException.class)
+                .then(RetryDecision.reschedule(12, Duration.ofHours(1)).delay(Duration.ofMinutes(5)))));
+
+    dag.task("fetch_orders", FetchOrders.class).config("retries", 5)
+        .retryPolicy((error, context) -> {
+          if (!(error instanceof RateLimitException)) {
+            return RetryDecision.useDefault();
+          }
+          var limited = (RateLimitException) error;
+          return RetryDecision.retry().delay(limited.retryAfter()).reason("rate limited");
+        });
+    dag.task("audit", Audit.class).config("retries", 2).retryPolicy(RetryPolicies.none());
+
+With annotations, mark a method of the Dag class with ``@Airflow.RetryPolicy``, and name the task for a task's
+own policy. A method that takes the ``Throwable`` and a ``RetryContext`` is the policy, and a method that takes
+nothing and returns a ``RetryPolicy`` is called once when the Dag is built:
+
+.. code-block:: java
+
+    @Airflow.RetryPolicy
+    public RetryPolicy dagPolicy() {
+      return RetryPolicies.rules(RetryRule.on(AuthException.class).then(RetryDecision.fail("bad credentials")));
+    }
+
+    @Airflow.RetryPolicy(task = "fetch_orders")
+    public RetryDecision fetchOrdersPolicy(Throwable error, RetryContext context) {
+      return error instanceof RateLimitException ? RetryDecision.retry() : RetryDecision.useDefault();
+    }
+
+A task's policy method goes in the class that declares the task, so for a task of an ``@Airflow.TaskGroup`` class it
+goes in that class and names the task without the group's prefix.
+
+A task's own policy replaces the Dag's, and ``RetryPolicies.none()`` opts a task out of it, as
+``retry_policy=None`` does in Python. A policy decides one of four things:
+
+* ``RetryDecision.retry()`` runs the task again if it has a retry left, after ``delay`` or else the task's
+  ``retry_delay``. It never adds to ``retries``, so a task without a retry left fails.
+* ``RetryDecision.fail()`` fails the task without using its retries.
+* ``RetryDecision.reschedule(maxReschedules, timeout)`` sets the task to ``up_for_reschedule`` and runs it again
+  without using a retry, until the try was rescheduled ``maxReschedules`` times or ``timeout`` has passed since its
+  first reschedule. ``0`` and ``null`` leave a bound unset, and it needs at least one. Past a bound, the task's
+  retries apply.
+* ``RetryDecision.useDefault()`` leaves the task to its ``retries``.
+
+The reason of a decision becomes the task instance's retry reason, except for ``useDefault()``. A reschedule past
+its bound names the bound, such as ``Reschedule limit reached (max_reschedules=12)``. The exception itself only
+goes to the task log.
+
+``RetryPolicies.rules`` tries its rules in order, the first rule that matches decides, and no match decides
+``useDefault()``. ``RetryRule.on`` matches an exception of one of its classes or of a subclass, as ``instanceof``
+does, or only the classes themselves after ``exactType()``. A rule looks at the exception the task threw, not at its
+cause. ``RetryRule.otherwise()`` matches any exception. A rule's
+decision with no reason gets ``Matched rule for <class>``, such as ``Matched rule for java.net.ConnectException``.
+``RetryPolicies.chain`` asks its policies in order and the first decision other than ``useDefault()`` wins, with a
+reason that names the policy, such as ``RetryRules: bad credentials (after RetryPolicyFunc: no decision)``, as
+Python's ``ChainRetryPolicy`` does.
+
+A policy is asked about an exception that a task's method or ``execute`` throws, that reading its arguments throws,
+of a task that triggers a Dag run, and of the ``@Airflow.Until`` method or ``UntilTask`` of a loop's gate. A task
+class whose constructor or static initializer fails, and a task that uses the SDK in a way it does not allow, such
+as calling ``Context.isCancelled()`` outside a ``StoppableTask``, fail without asking it. A policy that throws, or
+returns ``null``, counts as ``useDefault()``, and a chain asks its next policy. The policy runs after the task's code
+has returned, and its ``RetryContext`` gives the ``tryNumber``, ``maxTries`` and ``ti`` of the try that failed. A
+stop signal that arrives while it runs does not call ``onKill``, since the task's code is done. The Java SDK has no
+timer for ``execution_timeout``, so a task that runs past it reaches its policy only when it is a ``StoppableTask``
+that throws after the supervisor's ``SIGTERM``. One that returns normally then succeeds.
+
+To fail a task without asking its policy and without using its retries, as Python's ``AirflowFailException``
+does, throw ``org.apache.airflow.sdk.AirflowFailException`` or a subclass of it. As in Python, the task has to throw
+it itself: an ``AirflowFailException`` that is only the cause of what the task throws does not count.
+
+.. code-block:: java
+
+    if (System.getenv("REGION") == null) {
+      throw new AirflowFailException("REGION is not set");
+    }
+
 A complete example
 ~~~~~~~~~~~~~~~~~~
 
@@ -827,8 +920,8 @@ running task, such as ``context.ti.taskId``, ``context.ti.tryNumber`` and ``cont
 
 A value a method returns, or a ``Task`` class passes to ``client.setXCom``, becomes the task's ``return_value``
 XCom, and is what a downstream task receives. A ``void`` method pushes nothing. Any other method's result is
-pushed, so returning ``null`` stores a null XCom. An uncaught exception fails the task, and retries it if the
-task has retries.
+pushed, so returning ``null`` stores a null XCom. An uncaught exception fails the task. Its
+:ref:`retry policy <java-sdk/retry-policy>`, or else its retries, decide whether it runs again.
 
 The ``Client``
 ~~~~~~~~~~~~~~
@@ -1423,3 +1516,5 @@ Limitations
 * **Some CLI commands do not take a Dag declared in Java.** ``airflow dags test``, ``tasks test`` and
   ``tasks render`` refuse it, and ``airflow dags reserialize`` skips it.
 * **One JVM per task instance.** Tasks cannot share in-process state; use XComs or an external store.
+* **A retry policy of a Java Dag is Java code.** It cannot name a Python policy, such as the Common AI provider's
+  ``LLMRetryPolicy``. A ``TaskHandler`` takes no retry policy, and a stub task of a Python Dag cannot set one.

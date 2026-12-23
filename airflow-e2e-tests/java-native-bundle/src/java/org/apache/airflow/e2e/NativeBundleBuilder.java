@@ -26,6 +26,8 @@ import org.apache.airflow.e2e.nativedag.AnnotationDag;
 import org.apache.airflow.e2e.nativedag.CappedLoopDag;
 import org.apache.airflow.e2e.nativedag.DynamicDags;
 import org.apache.airflow.e2e.nativedag.LoopDag;
+import org.apache.airflow.e2e.nativedag.RetryPolicyAnnotationDag;
+import org.apache.airflow.e2e.nativedag.RetryPolicyDag;
 import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationDag;
 import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationLenientDag;
 import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationStrictDag;
@@ -158,7 +160,9 @@ public class NativeBundleBuilder {
             .register(SetupTeardownAnnotationLenientDag.class)
             .register(TargetDag.build())
             .register(LoopDag.class)
-            .register(CappedLoopDag.build());
+            .register(CappedLoopDag.build())
+            .register(RetryPolicyDag.build())
+            .register(RetryPolicyAnnotationDag.class);
     DynamicDags.load().forEach(bundle::register);
     return bundle;
   }

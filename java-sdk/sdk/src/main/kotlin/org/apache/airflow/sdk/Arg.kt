@@ -96,6 +96,17 @@ open class TaskRef<T> internal constructor(
     def.config(key, value)
     return this
   }
+
+  /**
+   * Sets the retry policy of this task, as [TaskDef.retryPolicy] does.
+   *
+   * @param policy The policy; see [RetryPolicy].
+   * @return This handle, for chaining.
+   */
+  fun retryPolicy(policy: RetryPolicy): TaskRef<T> {
+    def.retryPolicy(policy)
+    return this
+  }
 }
 
 /**

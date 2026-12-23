@@ -197,7 +197,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `connection-read` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `variable-read-write` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `self-contained-bundle` | MUST | ✓ | 3.4.0 | 1.0.0 | Airflow metadata embedded in the jar artifact |
-| capability: `retry-policy` | MAY | ✗ | – | – | no task-facing retry-policy API yet |
+| capability: `retry-policy` | MAY | ✓ | 3.5.0 | 1.1.0 | retryPolicy on DagDef and task handles, or @Airflow.RetryPolicy; written in Java |
 | capability: `task-state-store` | MAY | ✓ | 3.4.0 | 1.0.0 | Client.getTaskStateStore() get/set/delete/clear |
 | capability: `asset-state-store` | MAY | ✗ | – | – | no task-facing asset state-store API yet |
 | capability: `asset-event-emit` | MAY | ✗ | – | – | runtime does not emit asset events yet |
@@ -210,7 +210,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | state: `up_for_retry` | MUST | ✓ | 3.4.0 | 1.0.0 | RetryTask |
 | state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | a TriggerDagRun task that skips an existing run |
 | state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | a TriggerDagRun task that waits with deferrable |
-| state: `up_for_reschedule` | MAY | ✗ | – | – | runtime does not emit RescheduleTask yet |
+| state: `up_for_reschedule` | MAY | ✓ | 3.5.0 | 1.1.0 | a retry policy's RetryDecision.reschedule |
 | state: `awaiting_input` | MAY | ✗ | – | – | runtime does not emit AwaitInputTask yet |
 | state: `removed` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
 

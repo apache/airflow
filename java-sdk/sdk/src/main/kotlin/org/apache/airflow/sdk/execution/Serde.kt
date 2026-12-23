@@ -28,11 +28,13 @@ import org.apache.airflow.sdk.GroupEdges
 import org.apache.airflow.sdk.GroupExpansion
 import org.apache.airflow.sdk.LiteralArg
 import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.RetryPolicy
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.TriggerDagRun
 import org.apache.airflow.sdk.checkSetupDownstream
+import org.apache.airflow.sdk.effectiveRetryPolicy
 import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.SchemaFields
@@ -114,7 +116,7 @@ internal fun serializeDag(
       "relative_fileloc" to relativeFileloc,
       "timezone" to dagTimezone(dag.dagConfig),
       "timetable" to serializeTimetable(dag.id, dag.dagConfig),
-      "tasks" to dag.tasks.map { (taskId, def) -> serializeTask(taskId, def, downstream[taskId], dagQueue) },
+      "tasks" to dag.tasks.map { (taskId, def) -> serializeTask(taskId, def, downstream[taskId], dagQueue, dag.retryPolicy) },
       "dag_dependencies" to serializeDagDependencies(dag),
       "task_group" to serializeTaskGroups(dag, expansion),
       "edge_info" to serializeEdgeInfo(dag, expansion),
@@ -136,6 +138,7 @@ private fun serializeTask(
   def: TaskDef,
   downstream: List<String>?,
   dagQueue: String?,
+  dagPolicy: RetryPolicy?,
 ): Map<String, Any?> {
   val data = linkedMapOf<String, Any?>("task_id" to taskId)
   val trigger = def.trigger
@@ -177,6 +180,9 @@ private fun serializeTask(
       data[key] = unwrapTypeEncoding(serializeValue(value))
     }
   }
+  // A policy is Java code, so Airflow sees only the flag of a task that has one. Python writes it for
+  // every task, and false is its schema default.
+  if (effectiveRetryPolicy(def, dagPolicy) != null) data["has_retry_policy"] = true
   // The role comes from the verb that declared the task, never from configuration.
   if (def.isSetup) data["is_setup"] = true
   if (def.isTeardown) {

@@ -50,8 +50,10 @@ states:
     sdk_version: "1.0.0"
     note: "a TriggerDagRun task that waits with deferrable"
   up_for_reschedule:
-    supported: false
-    note: "runtime does not emit RescheduleTask yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "a retry policy's RetryDecision.reschedule"
   awaiting_input:
     supported: false
     note: "runtime does not emit AwaitInputTask yet"
@@ -90,8 +92,10 @@ capabilities:
     sdk_version: "1.0.0"
     note: "Airflow metadata embedded in the jar artifact"
   retry-policy:
-    supported: false
-    note: "no task-facing retry-policy API yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "retryPolicy on DagDef and task handles, or @Airflow.RetryPolicy; written in Java"
   task-state-store:
     supported: true
     since: "3.4.0"

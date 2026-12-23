@@ -114,6 +114,7 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
   "org.apache.airflow.sdk.Airflow.TaskHandler",
   "org.apache.airflow.sdk.Airflow.Deps",
   "org.apache.airflow.sdk.Airflow.OnKill",
+  "org.apache.airflow.sdk.Airflow.RetryPolicy",
 )
 @SupportedSourceVersion(SourceVersion.RELEASE_11)
 class AirflowProcessor : AbstractProcessor() {
@@ -166,6 +167,11 @@ class AirflowProcessor : AbstractProcessor() {
     }
     roundEnv.getElementsAnnotatedWith(Airflow.OnKill::class.java).filterIsInstance<ExecutableElement>().forEach { el ->
       runCatching { checkKillHook(el) }.onFailure { e ->
+        processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el)
+      }
+    }
+    roundEnv.getElementsAnnotatedWith(Airflow.RetryPolicy::class.java).filterIsInstance<ExecutableElement>().forEach { el ->
+      runCatching { checkRetryPolicy(el) }.onFailure { e ->
         processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el)
       }
     }
@@ -299,6 +305,7 @@ class AirflowProcessor : AbstractProcessor() {
     explicitConfig(el, DAG_ANNOTATION, DAG_STRUCTURAL_ATTRIBUTES, SchemaFields.DAG).forEach { (key, value) ->
       buildMethod.addStatement($$"dag.config($S, $L)", key, value)
     }
+    findRetryPolicy(el, "")?.let { buildMethod.addStatement($$"dag.retryPolicy($L)", retryPolicyCode(it)) }
     val taskIds = CodeBlock.join(declarations.map { CodeBlock.of($$"$S", it.id) }, ", ")
     val groupIds = CodeBlock.join(scope.allGroups().map { CodeBlock.of($$"$S", it.fullId) }, ", ")
     val loops = scope.allGroups().filter { it.maxIterations != null }
@@ -551,6 +558,9 @@ class AirflowProcessor : AbstractProcessor() {
       }
     explicitConfig(decl.method, declared.annotation, TASK_STRUCTURAL_ATTRIBUTES, table).forEach { (key, value) ->
       taskDef.add($$".config($S, $L)", key, value)
+    }
+    findLocalTaskId(decl.method)?.let { findRetryPolicy(decl.owner, it) }?.let {
+      taskDef.add($$".retryPolicy($L)", retryPolicyCode(it))
     }
     var code = taskDef.build()
     val sequences = decl.dataParams.filter { with(processingEnv) { isSequence(it.type) } }
@@ -876,6 +886,11 @@ class AirflowProcessor : AbstractProcessor() {
    */
   private fun TypeMirror.isView(view: ClassName): Boolean = toString().let { it == view.canonicalName() || it == view.simpleName() }
 
+  private fun isException(type: TypeMirror): Boolean =
+    with(processingEnv) {
+      typeUtils.isAssignable(type, elementUtils.getTypeElement(Exception::class.java.canonicalName).asType())
+    }
+
   private fun isUnchecked(type: TypeMirror): Boolean =
     with(processingEnv) {
       listOf(RuntimeException::class.java, Error::class.java).any {
@@ -1050,6 +1065,100 @@ class AirflowProcessor : AbstractProcessor() {
     require(!declaredAsTask || !with(processingEnv) { isType(task.returnType, TRIGGER_TYPE) }) {
       "@Airflow.OnKill method '$name' names task '$taskId', which returns a TriggerDagRun; that task has no " +
         "body to stop"
+    }
+  }
+
+  /** The [Airflow.RetryPolicy] method of [owner] for task [taskId], or for the Dag when [taskId] is empty. */
+  private fun findRetryPolicy(
+    owner: TypeElement,
+    taskId: String,
+  ): ExecutableElement? =
+    owner.enclosedElements
+      .filterIsInstance<ExecutableElement>()
+      .firstOrNull { it.getAnnotation(Airflow.RetryPolicy::class.java)?.task == taskId }
+
+  /** Which of the two forms of [Airflow.RetryPolicy] [method] has, or null for neither. */
+  private fun retryPolicyForm(method: ExecutableElement): RetryPolicyForm? =
+    with(processingEnv) {
+      val params = method.parameters.map { it.asType() }
+      when {
+        params.size == 2 &&
+          isType(params[0], THROWABLE_TYPE) &&
+          isType(params[1], RETRY_CONTEXT_TYPE) &&
+          isType(method.returnType, RETRY_DECISION_TYPE) -> RetryPolicyForm.POLICY
+        params.isEmpty() && isType(method.returnType, RETRY_POLICY_TYPE) -> RetryPolicyForm.FACTORY
+        else -> null
+      }
+    }
+
+  /**
+   * The policy [method] gives: the call of a factory, which runs when the Dag is built, or a lambda
+   * that calls the policy method on each failure. The lambda's parameter names cannot clash with a
+   * task method's parameters, which the enclosing wiring method takes.
+   */
+  private fun retryPolicyCode(method: ExecutableElement): CodeBlock {
+    val owner = ClassName.get(method.enclosingElement as TypeElement)
+    return when (retryPolicyForm(method)) {
+      RetryPolicyForm.FACTORY -> CodeBlock.of($$"new $T().$L()", owner, method.simpleName)
+      else -> CodeBlock.of($$"(error$$, context$$) -> new $T().$L(error$$, context$$)", owner, method.simpleName)
+    }
+  }
+
+  /**
+   * Rejects an [Airflow.RetryPolicy] method outside a class of the Dag, of another form, private,
+   * static or abstract, a factory that throws a checked exception, a second method for the same task
+   * or for the Dag, and one that names a task its class does not declare.
+   */
+  private fun checkRetryPolicy(method: ExecutableElement) {
+    val name = method.simpleName
+    val owner = method.enclosingElement as TypeElement
+    val taskId = method.getAnnotation(Airflow.RetryPolicy::class.java).task
+    val inDag = owner.getAnnotation(Airflow.Dag::class.java) != null
+    val inGroup = owner.getAnnotation(Airflow.TaskGroup::class.java) != null || owner.getAnnotation(Airflow.Loop::class.java) != null
+    require(inDag || inGroup) {
+      "@Airflow.RetryPolicy method '$name' must be in an @Airflow.Dag class, or in the @Airflow.TaskGroup or " +
+        "@Airflow.Loop class that declares its task; a task handler takes no retry policy"
+    }
+    require(taskId.isNotEmpty() || inDag) {
+      "@Airflow.RetryPolicy method '$name' sets no task, so it is the Dag's policy and must be in the @Airflow.Dag class"
+    }
+    require(method.modifiers.none { it == Modifier.PRIVATE || it == Modifier.STATIC || it == Modifier.ABSTRACT }) {
+      "@Airflow.RetryPolicy method '$name' must not be private, static or abstract"
+    }
+    val form =
+      retryPolicyForm(method)
+        ?: throw IllegalArgumentException(
+          "@Airflow.RetryPolicy method '$name' must take (Throwable, RetryContext) and return RetryDecision, " +
+            "or take nothing and return RetryPolicy",
+        )
+    if (form == RetryPolicyForm.FACTORY) {
+      val checked = method.thrownTypes.filterNot { isUnchecked(it) }
+      require(checked.isEmpty()) {
+        "@Airflow.RetryPolicy method '$name' returns a RetryPolicy, so it runs when the Dag is built, where a " +
+          "checked exception cannot be thrown; it must not throw: ${checked.joinToString()}"
+      }
+    } else {
+      // The generated RetryPolicy.evaluate throws Exception, so the method may throw any Exception, but no
+      // other checked Throwable.
+      val beyond = method.thrownTypes.filterNot { isUnchecked(it) || isException(it) }
+      require(beyond.isEmpty()) {
+        "@Airflow.RetryPolicy method '$name' is called from RetryPolicy.evaluate, which throws Exception; it " +
+          "must not throw: ${beyond.joinToString()}"
+      }
+    }
+    val methods = owner.enclosedElements.filterIsInstance<ExecutableElement>()
+    require(methods.count { it.getAnnotation(Airflow.RetryPolicy::class.java)?.task == taskId } == 1) {
+      if (taskId.isEmpty()) {
+        "Class ${owner.simpleName} declares more than one @Airflow.RetryPolicy method for the Dag"
+      } else {
+        "Class ${owner.simpleName} declares more than one @Airflow.RetryPolicy method for task '$taskId'"
+      }
+    }
+    require(
+      taskId.isEmpty() || methods.any { it.getAnnotation(Airflow.TaskHandler::class.java) == null && findLocalTaskId(it) == taskId },
+    ) {
+      "@Airflow.RetryPolicy method '$name' names task '$taskId', but class ${owner.simpleName} declares no such " +
+        "task; the method must be in the class that declares the task, and name it without its group's prefix"
     }
   }
 
@@ -1406,6 +1515,14 @@ private val SWITCH_REF_TYPE = ClassName.get(SwitchRef::class.java)
 private val TASK_CLASS_TYPE =
   ParameterizedTypeName.get(ClassName.get(Class::class.java), WildcardTypeName.subtypeOf(TASK_TYPE))
 private val TRIGGER_TYPE = ClassName.get(TriggerDagRun::class.java)
+private val THROWABLE_TYPE = ClassName.get(Throwable::class.java)
+private val RETRY_CONTEXT_TYPE = ClassName.get(RetryContext::class.java)
+private val RETRY_DECISION_TYPE = ClassName.get(RetryDecision::class.java)
+private val RETRY_POLICY_TYPE = ClassName.get(RetryPolicy::class.java)
+
+/** The two forms of an [Airflow.RetryPolicy] method. */
+private enum class RetryPolicyForm { POLICY, FACTORY }
+
 private val VOID_TYPE = ClassName.get("java.lang", "Void")
 private val BOXED_BOOLEAN_TYPE = ClassName.get("java.lang", "Boolean")
 private val DEPS_TYPE = ClassName.get(Deps::class.java)

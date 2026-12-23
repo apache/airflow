@@ -45,6 +45,9 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    lambda or method reference is a policy. `RetryPolicies.rules`, `RetryPolicies.chain` and
    `Python.retryPolicyRef` return implementations of it, so a chain mixes them freely.
    `RetryPolicies.chain` throws `IllegalArgumentException` when it gets no policies.
+
+   The SDK builds the Java policies only. `Python.retryPolicyRef` needs the `python` module of core
+   ADR-0019 and the Python sidecar's evaluation of a reference, so the SDK adds it once both exist.
 3. **`RetryDecision` is immutable.** `retry()`, `fail(reason)`, `reschedule(maxReschedules,
    timeout)` and `useDefault()` start one, since `default` is a Java keyword. `delay` and `reason`
    return a copy. In `reschedule`, a `maxReschedules` of `0` and a `null` `timeout` both mean
@@ -58,11 +61,15 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    accessors (core ADR-0021 decision 2).
 4. **`RetryRule.on(Class...)` builds rules.** It matches with `instanceof`, or the exact class
    after `exactType()`. `then(decision)` completes the rule. `RetryRule.otherwise()` matches any
-   `Throwable`, so it goes last. A rule policy that matches nothing returns `useDefault()`.
+   `Throwable`, so it goes last. A rule policy that matches nothing returns `useDefault()`. A rule
+   looks at the thrown throwable itself, not at its cause chain.
 5. **`AirflowFailException` fails the task without consulting the policy.** It is public, and any
-   subclass does the same.
+   subclass does the same. As in Python, the task has to throw it itself: one that is only the
+   cause of what the task throws does not count.
 6. **The annotation surface has `@Airflow.RetryPolicy`.** On a method of the Dag class, it is the
-   Dag's policy without `task` and a task's policy with it. The method's return type picks its form:
+   Dag's policy without `task`. With `task`, it is that task's policy, and goes in the class that
+   declares the task and names it without its group's prefix, as `@Airflow.OnKill` does. The
+   method's return type picks its form:
    - `RetryDecision m(Throwable error, RetryContext context)` is the policy. It runs on each
      failure.
    - `RetryPolicy m()` is a factory. The SDK calls it once when it builds the Dag, as it calls a
@@ -71,18 +78,20 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
      annotation attribute cannot hold a `Map` of kwargs.
 
    The build fails when two methods set a policy for the same task or for the Dag, when `task`
-   names no task of the Dag, and when the method has another signature.
+   names no task of its class, when the method has another signature or is private, static or
+   abstract, and when a factory throws a checked exception, since it runs where the Dag is built.
 7. **A TaskHandler takes no policy.** A stub TaskHandler gets no retry policy for now (core
-   ADR-0021 decision 9). The build fails when `@Airflow.RetryPolicy` is on a class without
-   `@Airflow.Dag`, such as one that has only `@Airflow.TaskHandler` methods.
+   ADR-0021 decision 9). The build fails when `@Airflow.RetryPolicy` is on a class that is neither
+   an `@Airflow.Dag` class nor an `@Airflow.TaskGroup` or `@Airflow.Loop` class of one, such as a
+   class that has only `@Airflow.TaskHandler` methods.
 8. **The runtime reports a throwable's type as core ADR-0021 decision 7 says.** `error_types` is the
    superclass chain by fully qualified name, from the thrown class to `java.lang.Throwable`.
-   Interfaces are left out. The runtime first unwraps the `InvocationTargetException` of an
-   annotated method's call, so policies, rules and `error_types` see what the method threw.
+   Interfaces are left out. The generated task class calls an annotated method directly, so
+   policies, rules and `error_types` see what the method threw.
 9. **The public types are in `org.apache.airflow.sdk`.** Java cannot re-export, so `RetryPolicy`,
    `RetryDecision`, `RetryRule`, `RetryPolicies`, `RetryContext`, `RetryAction` and
    `AirflowFailException` are declared in the SDK's main package, beside `DagDef` and `Task`, and
-   delegate to an internal `retry` package (core ADR-0021 decision 13). A Dag class that imports
+   the runtime's evaluation of them is internal to the SDK (core ADR-0021 decision 13). A Dag class that imports
    `org.apache.airflow.sdk.*` gets them all.
 
 ## Signatures
@@ -94,6 +103,7 @@ enum RetryAction { DEFAULT, RETRY, FAIL, RESCHEDULE }
 final class RetryDecision {
   static RetryDecision retry();
   static RetryDecision fail(String reason);
+  static RetryDecision fail();
   static RetryDecision reschedule(int maxReschedules, Duration timeout);   // maxReschedules 0 or timeout null: unset
   static RetryDecision useDefault();
   RetryDecision delay(Duration delay);
@@ -171,11 +181,12 @@ public class OrdersSync {
 
     dag.task("fetch_orders", FetchOrders.class).config("retries", 5)
         .retryPolicy((error, context) -> {
-          if (!(error instanceof RateLimitException e)) return RetryDecision.useDefault();
+          if (!(error instanceof RateLimitException)) return RetryDecision.useDefault();
           if (context.tryNumber > 2 && quota.exhausted()) {
             return RetryDecision.fail("quota exhausted");
           }
-          return RetryDecision.retry().delay(e.retryAfter()).reason("rate limited");
+          var limited = (RateLimitException) error;
+          return RetryDecision.retry().delay(limited.retryAfter()).reason("rate limited");
         });
     dag.task("load", Load.class).config("retries", 3)
         .retryPolicy(Python.retryPolicyRef("my_policies.orders_classifier"));
@@ -228,8 +239,8 @@ public class OrdersSyncAnnotated {
 
   @Airflow.RetryPolicy(task = "fetch_orders")
   public RetryDecision fetchOrdersPolicy(Throwable error, RetryContext context) {
-    return error instanceof RateLimitException e
-        ? RetryDecision.retry().delay(e.retryAfter()).reason("rate limited")
+    return error instanceof RateLimitException
+        ? RetryDecision.retry().delay(((RateLimitException) error).retryAfter()).reason("rate limited")
         : RetryDecision.useDefault();
   }
 
