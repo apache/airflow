@@ -150,6 +150,11 @@ reason, in these cases:
   runs against whatever the sandbox holds now. Move the sandbox work into its own task to
   make the rest of the agent durable. A sandbox built per run, by a function or a
   ``DynamicToolset``, cannot be seen before the run, so pass ``durable=False`` to that task.
+- A capability that creates a sandbox for each run, such as ``DockerContainer`` or
+  ``E2BSandbox`` from ``pydantic-ai-harness`` (:ref:`sandbox-harness`). The retry gets a new,
+  empty sandbox, so replaying the first attempt's commands would leave out the files they
+  wrote. A capability that works in a fixed directory, such as ``LocalWorkspace``, keeps
+  durable execution on. One built per run by a function cannot be seen here either.
 - A toolset durable replay has no name for (:ref:`durable-toolset-ids`): a pydantic-ai
   ``MCPToolset`` without an ``id``, a ``functools.partial`` or other callable without a
   ``__qualname__`` that builds a toolset per run, or two toolsets that share an id.
@@ -809,7 +814,11 @@ Limitations
 -----------
 
 - Durable execution cannot be combined with a ``SandboxToolset``: the default leaves it
-  off for that task, and ``durable=True`` raises ``ValueError`` when the Dag is parsed.
+  off for that task, and ``durable=True`` raises ``ValueError`` when the Dag is parsed. The
+  same goes for a capability that creates a sandbox for each run.
+- Only ``AgentOperator`` and ``@task.agent`` make that check. Do not add ``AirflowDurability``
+  yourself to an agent that has such a capability: a retry replays the commands of the failed
+  attempt and carries on in an empty sandbox, without an error.
 - A task instance that is retried across an upgrade of this provider from a version
   without ``AirflowDurability`` runs its steps live once: the journal keys changed.
 
