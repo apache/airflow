@@ -31,6 +31,7 @@ import {
   DEFAULT_TASK_GROUPS_EXPANDED_KEY,
   DEFAULT_LANDING_PAGE_KEY,
   DEFAULT_TASK_INSTANCE_TAB_KEY,
+  GRAPH_AS_TAB_KEY,
   MARK_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
   SHOW_ALL_DEPENDENCIES_KEY,
 } from "src/constants/localStorage";
@@ -55,6 +56,9 @@ export const useDefaultShowAllDependencies = () => useLocalStorage<boolean>(SHOW
 
 export const useDefaultTaskGroupsExpanded = () =>
   useLocalStorage<boolean>(DEFAULT_TASK_GROUPS_EXPANDED_KEY, false);
+
+/** Whether a Dag's Graph is a tab of the details panel, next to the Grid, instead of a left-panel view. */
+export const useGraphAsTab = () => useLocalStorage<boolean>(GRAPH_AS_TAB_KEY, false);
 
 /**
  * Fallback for the per-searchbar "match anywhere" (substring) toggle: the value a searchbar uses

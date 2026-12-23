@@ -192,7 +192,8 @@ export const DagBreadcrumb = () => {
   // A task inside a mapped task group has expanded instances even though the task itself reports
   // `is_mapped: false`, so the route is the reliable signal: both `/mapped` and `/mapped/:mapIndex`
   // mean a list of instances exists behind this task.
-  const hasExpandedInstances = Boolean(task?.is_mapped) || mapIndex !== "-1" || pathname.endsWith("/mapped");
+  const hasExpandedInstances =
+    Boolean(task?.is_mapped) || mapIndex !== "-1" || /\/mapped(?:\/graph)?$/u.test(pathname);
 
   // Expanded instances are a list rather than one instance, so there is no single state to show —
   // and asking for one without a map index is a guaranteed 404.

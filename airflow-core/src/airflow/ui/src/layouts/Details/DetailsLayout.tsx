@@ -43,12 +43,15 @@ import { SearchParamsKeys } from "src/constants/searchParams";
 import { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import { GroupsProvider } from "src/context/groups";
 import { useDagRunsLimit } from "src/hooks/useDagRunsLimit";
+import { useGraphAsTab } from "src/hooks/useUserSettings";
 import { useGridRuns } from "src/queries/useGridRuns.ts";
 import { useAutoRefresh, useContainerWidth } from "src/utils";
+import { useGraphTabPath } from "src/utils/tab";
 
 import { DagBreadcrumb } from "./DagBreadcrumb";
 import { Gantt } from "./Gantt/Gantt";
 import { Graph } from "./Graph";
+import { GraphTab } from "./GraphTab";
 import { Grid } from "./Grid";
 import { useGridCrosshairHover } from "./Grid/useGridCrosshairHover";
 import { PanelButtons } from "./PanelButtons";
@@ -106,7 +109,10 @@ export const DetailsLayout = ({ error }: Props) => {
   );
   const { limit: storedLimit, setLimit } = useDagRunsLimit(dagId);
   const [dagView, setDagView] = useLocalStorage<DagView>(DEFAULT_DAG_VIEW_KEY, "grid");
-  const effectiveDagView = !runId && dagView === "gantt" ? "grid" : dagView;
+  const [graphAsTab] = useGraphAsTab();
+  const isGraphTabOpen = useGraphTabPath() !== "" && graphAsTab;
+  const effectiveDagView =
+    (!runId && dagView === "gantt") || (graphAsTab && dagView === "graph") ? "grid" : dagView;
   const panelButtonsRef = useRef<HTMLDivElement>(null);
   const panelButtonsWidth = useContainerWidth(panelButtonsRef);
   const limit = getEffectiveLimit(storedLimit, panelButtonsWidth, effectiveDagView === "gantt");
@@ -424,6 +430,7 @@ export const DetailsLayout = ({ error }: Props) => {
                     position="relative"
                   >
                     <Outlet />
+                    {isGraphTabOpen ? <GraphTab /> : undefined}
                   </Box>
                 </Panel>
               </>

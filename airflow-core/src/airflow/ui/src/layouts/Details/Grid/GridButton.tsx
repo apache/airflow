@@ -28,6 +28,7 @@ import Time from "src/components/Time";
 
 import { useDurationFormat } from "src/utils";
 import { stripExecutionParams } from "src/utils/executionParams";
+import { useGraphTabPath } from "src/utils/tab";
 
 type Props = {
   readonly dagId: string;
@@ -55,6 +56,7 @@ export const GridButton = ({
   const { t: translate } = useTranslation();
   const { renderDuration } = useDurationFormat();
   const targetSearchParams = stripExecutionParams(searchParams);
+  const graphTabPath = useGraphTabPath();
 
   return (
     <Tooltip
@@ -104,7 +106,7 @@ export const GridButton = ({
           <Link
             replace
             to={{
-              pathname: `/dags/${dagId}/runs/${runId}/${taskId === undefined ? "" : `tasks/${taskId}`}`,
+              pathname: `/dags/${dagId}/runs/${runId}${taskId === undefined ? "" : `/tasks/${taskId}`}${graphTabPath}`,
               search: targetSearchParams.toString(),
             }}
           >

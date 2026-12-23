@@ -21,7 +21,11 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SHOW_ALL_DEPENDENCIES_KEY, showAllDependenciesKey } from "src/constants/localStorage";
+import {
+  GRAPH_AS_TAB_KEY,
+  SHOW_ALL_DEPENDENCIES_KEY,
+  showAllDependenciesKey,
+} from "src/constants/localStorage";
 import { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import { BaseWrapper } from "src/utils/Wrapper";
 
@@ -101,5 +105,47 @@ describe("PanelButtons", () => {
     fireEvent.click(screen.getByRole("button", { name: /options/iu }));
 
     expect(screen.getByTestId("show-all-dependencies")).toHaveAttribute("data-state", "unchecked");
+  });
+
+  it.each([
+    { afterG: [["graph"]], graphAsTab: false, views: ["showGridShortcut", "showGantt", "showGraphShortcut"] },
+    { afterG: [], graphAsTab: true, views: ["showGrid", "showGantt"] },
+  ])("offers the Graph view and its shortcut unless it is a tab: $graphAsTab", (testCase) => {
+    const setDagView = vi.fn();
+
+    localStorage.setItem(GRAPH_AS_TAB_KEY, JSON.stringify(testCase.graphAsTab));
+    render(
+      <BaseWrapper>
+        <MemoryRouter initialEntries={["/dags/my_dag/runs/run_1"]}>
+          <Routes>
+            <Route
+              element={
+                <PanelButtons
+                  containerWidth={300}
+                  dagView="grid"
+                  limit={10}
+                  panelGroupRef={{ current: null }}
+                  setDagView={setDagView}
+                  setLimit={vi.fn()}
+                  setShowVersionIndicatorMode={vi.fn()}
+                  showVersionIndicatorMode={VersionIndicatorOptions.ALL}
+                />
+              }
+              path="/dags/:dagId/runs/:runId"
+            />
+          </Routes>
+        </MemoryRouter>
+      </BaseWrapper>,
+    );
+
+    expect(
+      screen
+        .getAllByRole("button", { name: /panel\.buttons\.show/u })
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(testCase.views.map((view) => `dag:panel.buttons.${view}`));
+
+    fireEvent.keyDown(document.body, { code: "KeyG", key: "g" });
+
+    expect(setDagView.mock.calls).toEqual(testCase.afterG);
   });
 });

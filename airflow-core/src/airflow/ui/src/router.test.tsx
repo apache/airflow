@@ -35,7 +35,7 @@ import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { TabEntity, TaskInstanceTab } from "src/constants/tab";
 import { loadRouteModule, reloadAfterFailedRouteModuleLoad } from "src/utils/routeModule";
-import { getTabPath } from "src/utils/tab";
+import { getGraphTabPath, getTabPath } from "src/utils/tab";
 
 import { client } from "./queryClient";
 import { routerConfig, taskInstanceRoutes } from "./router";
@@ -71,6 +71,31 @@ describe("Dag route handles", () => {
       expect(getAdditionalPath(`/dags/example/${tab}`)).toBe(`/${tab}`);
     },
   );
+
+  it.each([
+    "/dags/example",
+    "/dags/example/runs/run_1",
+    "/dags/example/runs/run_1/tasks/task_1",
+    "/dags/example/runs/run_1/tasks/task_1/mapped",
+    "/dags/example/runs/run_1/tasks/task_1/mapped/0",
+    "/dags/example/runs/run_1/tasks/group/group_1",
+    "/dags/example/tasks/task_1",
+    "/dags/example/tasks/group/group_1",
+    // Every id can be the name of the tab.
+    "/dags/graph",
+    "/dags/example/runs/graph",
+    "/dags/example/runs/run_1/tasks/graph",
+    "/dags/example/runs/run_1/tasks/graph/mapped",
+    "/dags/example/runs/run_1/tasks/group/graph",
+    "/dags/example/tasks/graph",
+    "/dags/example/tasks/group/graph",
+  ])("tells the Graph tab of %s from the level itself, by route and by path", (level) => {
+    for (const getPath of [getAdditionalPath, getGraphTabPath]) {
+      expect(getPath(`${level}/graph`)).toBe("/graph");
+      expect(getPath(`${level}/graph/`)).toBe("/graph");
+      expect(getPath(level)).toBe("");
+    }
+  });
 
   it("does not preserve a plugin route when destination compatibility is unknown", () => {
     expect(getAdditionalPath("/dags/example/plugin/test/nested/detail/42")).toBe("");

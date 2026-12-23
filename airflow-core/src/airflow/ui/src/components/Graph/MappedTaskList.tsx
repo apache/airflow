@@ -26,6 +26,7 @@ import { StateBadge } from "src/components/StateBadge";
 import { MiddleTruncatedLabel } from "src/components/TaskName";
 
 import { setExecutionCoordinates, stripExecutionParams } from "src/utils/executionParams";
+import { useGraphTabPath } from "src/utils/tab";
 
 import { MAPPED_ROW_HEIGHT_PX } from "./mappedNodeLayout";
 
@@ -44,6 +45,7 @@ type Props = {
 export const MappedTaskList = ({ dagId, instances, onPageChange, page, pageCount, runId, taskId }: Props) => {
   const { mapIndex: selectedMapIndex, taskId: selectedTaskId } = useParams();
   const [searchParams] = useSearchParams();
+  const graphTabPath = useGraphTabPath();
 
   return (
     // The node's LinkOverlay stretches a link over the whole card; sit above it so rows get the clicks.
@@ -82,7 +84,7 @@ export const MappedTaskList = ({ dagId, instances, onPageChange, page, pageCount
             <RouterLink
               replace
               to={{
-                pathname: `/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped/${instance.map_index}`,
+                pathname: `/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped/${instance.map_index}${graphTabPath}`,
                 search: setExecutionCoordinates(
                   stripExecutionParams(searchParams),
                   instance.region_id,

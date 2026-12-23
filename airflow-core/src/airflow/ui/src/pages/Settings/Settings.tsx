@@ -37,6 +37,7 @@ import {
   useDefaultShowAllDependencies,
   useDefaultTaskInstanceTab,
   useDefaultTaskGroupsExpanded,
+  useGraphAsTab,
   useMarkTaskInstanceDefaultOptions,
   useShowDagsListRecentTasks,
   type LandingPageOption,
@@ -175,6 +176,7 @@ export const Settings = () => {
   useDocumentTitle(translate("settings.title"));
 
   const [graphDirection, setGraphDirection] = useDefaultGraphDirection();
+  const [graphAsTab, setGraphAsTab] = useGraphAsTab();
   const [taskGroupsExpanded, setTaskGroupsExpanded] = useDefaultTaskGroupsExpanded();
   const [showAllDependencies, setShowAllDependencies] = useDefaultShowAllDependencies();
   const [clearRunOptions, setClearRunOptions] = useClearRunDefaultOptions();
@@ -270,6 +272,18 @@ export const Settings = () => {
           />
         </Section>
         <Section title={translate("settings.graph.title")}>
+          <SettingRow
+            control={
+              <Switch
+                aria-label={translate("settings.graph.asTab.label")}
+                checked={graphAsTab}
+                data-testid="graph-as-tab"
+                onCheckedChange={(event) => setGraphAsTab(event.checked)}
+              />
+            }
+            helper={translate("settings.graph.asTab.helper")}
+            label={translate("settings.graph.asTab.label")}
+          />
           <SettingRow
             control={
               <Switch

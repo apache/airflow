@@ -34,6 +34,7 @@ import { StateBadge } from "src/components/StateBadge";
 
 import { buildTaskInstanceUrl } from "src/utils/links";
 import type { DagRunSearchOption } from "src/utils/option";
+import { getGraphTabPath } from "src/utils/tab";
 
 import { NEWEST_FIRST, SEARCH_LIMIT, buildDagRunOption } from "./searchOptions";
 
@@ -75,7 +76,7 @@ export const SearchDagRuns = ({
 
     const target =
       groupId === undefined && taskId === undefined
-        ? `/dags/${dagId}/runs/${selected.value}`
+        ? `/dags/${dagId}/runs/${selected.value}${getGraphTabPath(pathname)}`
         : buildTaskInstanceUrl({
             currentPathname: pathname,
             dagId,

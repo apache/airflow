@@ -82,6 +82,17 @@ describe("MappedTaskList", () => {
     expect(screen.getByText("0042.parquet")).toBeInTheDocument();
   });
 
+  it("keeps the Graph tab open on each map index", () => {
+    renderAt("/dags/dag/runs/run/tasks/load/mapped/3/graph?root=load");
+
+    expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      "/dags/dag/runs/run/tasks/load/mapped/3/graph?root=load",
+      "/dags/dag/runs/run/tasks/load/mapped/4/graph?root=load&region_id=pass&region_index=4",
+      "/dags/dag/runs/run/tasks/load/mapped/5/graph?root=load",
+      "/dags/dag/runs/run/tasks/load/mapped/6/graph?root=load",
+    ]);
+  });
+
   it("ends with the pager when the map indexes span more than one page", () => {
     renderAt("/dags/dag/runs/run", 3);
 
