@@ -810,9 +810,9 @@ ImportArgumentValue = Annotated[
 ]
 """A value in the ``args`` or ``kwargs`` of an ``$import``, at any depth."""
 
+ArgRef.model_rebuild()
 FileRef.model_rebuild()
 ImportArgumentLiteral.model_rebuild()
 ImportRef.model_rebuild()
 Literal.model_rebuild()
 TemplateRef.model_rebuild()
-ArgRef.model_rebuild()
