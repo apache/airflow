@@ -92,7 +92,7 @@ Environment Variables
 * ``remote_task_handler_kwargs`` in ``[logging]`` section
 * ``sentry_dsn`` in ``[sentry]`` section
 * ``backend_kwargs`` in ``[secrets]`` section (``_CMD`` only)
-* ``secrets_backend_kwargs`` in ``[workers]`` section
+* ``secrets_backend_kwargs`` in ``[workers]`` section (``_CMD`` only)
 
 .. envvar:: AIRFLOW__{SECTION}__{KEY}_SECRET
 

@@ -112,7 +112,7 @@ The following config options support this ``_cmd`` and ``_secret`` version:
 * ``remote_task_handler_kwargs`` in ``[logging]`` section
 * ``sentry_dsn`` in ``[sentry]`` section
 * ``backend_kwargs`` in ``[secrets]`` section (``_cmd`` only)
-* ``secrets_backend_kwargs`` in ``[workers]`` section
+* ``secrets_backend_kwargs`` in ``[workers]`` section (``_cmd`` only)
 
 The ``_cmd`` config options can also be set using a corresponding environment variable
 the same way the usual config options can. For example:
