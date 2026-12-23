@@ -1455,6 +1455,14 @@ class TestPostgresHookBulkTableName:
             ("public.my_table(a,b)", "public.my_table (a, b)"),
             ('"My Table" ("Col A", b)', '"My Table" ("Col A", b)'),
             ("t (my col, b)", 't ("my col", b)'),
+            ('invoices (id, "Net Amount")', 'invoices (id, "Net Amount")'),
+            ('invoices (id, "Net Amount" )', 'invoices (id, "Net Amount")'),
+            ('t ( "a" , "b" )', 't ("a", "b")'),
+            ("t ( a , b )", "t (a, b)"),
+            ('invoices ( "Net Amount" , "a, b" ,id )', 'invoices ("Net Amount", "a, b", id)'),
+            ('invoices (id,\n  "Net Amount")', 'invoices (id, "Net Amount")'),
+            # An empty column is not a column list, so PostgreSQL gets one quoted table name and rejects it.
+            ("t (a, , b)", '"t (a, , b)"'),
             ("t (a) TO PROGRAM 'cat'", "\"t (a) TO PROGRAM 'cat'\""),
         ],
     )
