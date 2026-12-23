@@ -498,6 +498,56 @@ class TestEdgeWorker:
         assert report_state.await_args_list[-1].args[1] == EdgeWorkerState.MAINTENANCE_MODE
         fetch.assert_not_awaited()
 
+    @pytest.mark.parametrize(
+        ("already_draining", "request_state", "expected_states"),
+        [
+            pytest.param(
+                False,
+                EdgeWorkerState.SHUTDOWN_REQUEST,
+                [EdgeWorkerState.RUNNING, EdgeWorkerState.TERMINATING],
+                id="shutdown",
+            ),
+            pytest.param(
+                True,
+                EdgeWorkerState.MAINTENANCE_REQUEST,
+                [EdgeWorkerState.TERMINATING],
+                id="maintenance-while-draining",
+            ),
+        ],
+    )
+    async def test_repeated_server_request_does_not_cause_back_to_back_heartbeats(
+        self, worker_with_job, mocker, already_draining, request_state, expected_states
+    ):
+        job = worker_with_job.jobs[0]
+        job.process._is_alive = True
+        job.process.generated_returncode = 0
+        worker_with_job.hb_interval = 3600
+        if already_draining:
+            worker_with_job.signal_drain()
+        report_state = mocker.patch(
+            "airflow.providers.edge3.cli.worker.worker_set_state",
+            autospec=True,
+            return_value=WorkerSetStateReturn(state=request_state, queues=None),
+        )
+        mocker.patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
+        mocker.patch.object(worker_with_job, "_push_logs_in_chunks", autospec=True)
+        passes = 0
+        states_while_job_runs = []
+
+        async def finish_job_after_many_passes():
+            nonlocal passes
+            passes += 1
+            if passes == 50:
+                states_while_job_runs.extend(args.args[1] for args in report_state.await_args_list)
+                job.process._is_alive = False
+            await sleep(0)
+
+        mocker.patch.object(
+            worker_with_job, "interruptible_sleep", autospec=True, side_effect=finish_job_after_many_passes
+        )
+        await wait_for(worker_with_job.loop(), timeout=5)
+        assert states_while_job_runs == expected_states
+
     async def test_loop_keeps_single_fetch_and_heartbeat_in_flight(self, worker_with_job, mocker):
         worker_with_job.jobs.clear()
         release = Event()

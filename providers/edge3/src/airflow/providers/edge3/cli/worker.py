@@ -1044,7 +1044,9 @@ class EdgeWorker:
             if worker_info.state == EdgeWorkerState.SHUTDOWN_REQUEST and self._start_draining():
                 logger.info("Shutdown requested!")
 
-            worker_state_changed = worker_info.state != state
+            # The server repeats a shutdown or maintenance request for as long as a draining worker has jobs, so
+            # comparing with the returned state would request heartbeats back to back.
+            worker_state_changed = self._get_state() != state
         except EdgeWorkerVersionException:
             logger.info("Version mismatch of Edge worker and Core. Shutting down worker.")
             self._start_draining()
