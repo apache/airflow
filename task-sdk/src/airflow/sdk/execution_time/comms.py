@@ -1164,7 +1164,8 @@ class ResolveArgBindings(BaseModel):
 class LangSdkError(BaseModel):
     """An error a Lang SDK runtime caught, as much of it as a Python retry policy may see."""
 
-    language: Literal["typescript", "go", "java"]
+    language: str = Field(min_length=1)
+    """The runtime's own name for its language. The comms layer does not limit the names."""
     error_types: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
     """The error's own type first, then what the language's matching would also accept, such as base classes."""
     message: str = Field(repr=False)
@@ -1181,11 +1182,7 @@ class PythonRetryPolicyRef(BaseModel):
 
 
 class EvaluateRetryPolicy(BaseModel):
-    """
-    Ask a Python retry policy what to do with a failed task. The reply is ``RetryDecisionResult``.
-
-    The supervisor masks secrets in the error before the policy sees it.
-    """
+    """Ask a Python retry policy what to do with a failed task. The reply is ``RetryDecisionResult``."""
 
     type: Literal["EvaluateRetryPolicy"] = "EvaluateRetryPolicy"
     error: LangSdkError

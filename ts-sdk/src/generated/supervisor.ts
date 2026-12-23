@@ -439,7 +439,7 @@ export type ErrorType1 =
   | "API_SERVER_ERROR"
   | "XCOM_BACKEND_ERROR";
 export type Type31 = "EvaluateRetryPolicy";
-export type Language1 = "typescript" | "go" | "java";
+export type Language1 = string;
 /**
  * @minItems 1
  */
@@ -1536,8 +1536,6 @@ export interface ErrorResponse {
 }
 /**
  * Ask a Python retry policy what to do with a failed task. The reply is ``RetryDecisionResult``.
- *
- * The supervisor masks secrets in the error before the policy sees it.
  *
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
  * via the `definition` "EvaluateRetryPolicy".

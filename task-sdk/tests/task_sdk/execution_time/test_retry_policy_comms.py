@@ -57,8 +57,8 @@ class TestLangSdkError:
     def test_stack_is_optional(self):
         assert LangSdkError(**_error()).stack is None
 
-    @pytest.mark.parametrize("language", ["typescript", "go", "java"])
-    def test_accepts_every_language(self, language):
+    @pytest.mark.parametrize("language", ["typescript", "go", "java", "rust"])
+    def test_language_is_a_free_string(self, language):
         assert LangSdkError(**_error(language=language)).language == language
 
     @pytest.mark.parametrize(
@@ -66,7 +66,7 @@ class TestLangSdkError:
         [
             pytest.param({"error_types": []}, id="no-error-types"),
             pytest.param({"error_types": ["RateLimitError", ""]}, id="empty-name"),
-            pytest.param({"language": "rust"}, id="unknown-language"),
+            pytest.param({"language": ""}, id="empty-language"),
         ],
     )
     def test_rejects_what_the_adr_rejects(self, overrides):

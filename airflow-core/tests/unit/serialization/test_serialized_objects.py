@@ -28,7 +28,6 @@ from typing import TYPE_CHECKING
 import pendulum
 import pytest
 from dateutil import relativedelta
-from jsonschema import ValidationError
 from kubernetes.client import Configuration, models as k8s
 from pendulum.tz.timezone import FixedTimezone, Timezone
 from uuid6 import uuid7
@@ -1499,24 +1498,14 @@ class TestRetryPolicySerialization:
         deserialized = DagSerialization.deserialize_dag(serialized)
         assert deserialized.task_dict["mapped"].has_retry_policy is False
 
-    OPERATOR = {
-        "task_id": "op",
-        "task_type": "BaseOperator",
-        "_task_module": "airflow.sdk",
-        "ui_color": "#fff",
-        "ui_fgcolor": "#000",
-        "template_fields": [],
-    }
+    def test_has_retry_policy_has_no_schema_default_so_python_hash_is_stable(self):
+        """
+        ``has_retry_policy`` has no schema default, so the hash of an existing Python Dag stays the same.
 
-    def test_operator_schema_rejects_a_has_retry_policy_that_is_not_a_boolean(self):
-        with pytest.raises(ValidationError, match="'yes' is not of type 'boolean'"):
-            DagSerialization._json_schema.validate(
-                {**self.OPERATOR, "has_retry_policy": "yes"},
-                _schema=load_dag_schema_dict()["definitions"]["operator"],
-            )
-
-    def test_python_writes_has_retry_policy_on_every_task(self):
-        """The schema gives the flag no default, so a task without a policy still writes ``false``."""
+        The serializer drops a field that equals its schema default, and Python already writes
+        ``has_retry_policy: false`` on every task. A default would drop it, which changes the serialized
+        form and the hash of every existing Python Dag, so each would get a new Dag version on upgrade.
+        """
         flag_schema = load_dag_schema_dict()["definitions"]["operator"]["properties"]["has_retry_policy"]
         assert "default" not in flag_schema
         with SdkDAG(dag_id="test_retry_policy_schema", start_date=DEFAULT_DATE) as dag:

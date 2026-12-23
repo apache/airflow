@@ -6609,7 +6609,8 @@ class TestTriggererMessageTypes:
             "UpdateDagRunNote",
             # A language SDK runtime asks its supervisor's Python sidecar to resolve a mapped task.
             "ResolveArgBindings",
-            # A language SDK runtime asks its supervisor's Python sidecar to evaluate a retry policy.
+            # A language SDK runtime asks its supervisor to evaluate a retry policy, and the supervisor
+            # runs it in the Python sidecar.
             "EvaluateRetryPolicy",
         }
 
