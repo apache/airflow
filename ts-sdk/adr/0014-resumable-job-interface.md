@@ -85,10 +85,14 @@ export interface ResumableJob<TId extends NonNullable<JsonValue>, TResult> {
 export interface ResumableOptions {
   /** State store key for the job ID. Default `"remote_job_id"`. */
   externalIdKey?: string;
-  /** Write the `__airflow_durable__` history record. Default `true`. */
+  /** Store the job ID and the `__airflow_durable__` record. When off, a retry submits a new job. Default `true`. */
   durable?: boolean;
-  /** Reconnect on retry. Default `true`. */
+  /** Call `resumeFailedJob` for a failed job. An active job is reconnected either way. Default `true`. */
   resumeOnRetry?: boolean;
+  /** Status reads after `resumeFailedJob` throws. Default `3`. */
+  resumeStatusChecks?: number;
+  /** Seconds between those reads. Default `10`. */
+  resumeStatusCheckInterval?: number;
 }
 
 export function executeResumable<TId extends NonNullable<JsonValue>, TResult>(

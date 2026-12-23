@@ -34,9 +34,11 @@ ADR records the Java spelling.
 
 1. A job implements `ResumableJob<I, R>`. `resumeFailedJob` is a default method that returns `null`, which submits a
    new job.
-2. `ResumableJobs.execute(context, client, job)` runs it and returns the job result. An overload takes
-   `ResumableOptions`, built with `ResumableOptions.builder()`.
-3. The job ID type `I` must serialize to JSON, as any task state store value does.
+2. `ResumableJobs.execute(context, client, job, idType)` runs it and returns the job result. An overload takes
+   `ResumableOptions` last, built with `ResumableOptions.builder()`.
+3. `I` must serialize to JSON. `idType` is its `Class<I>`, because `I` is erased at run time. The helper decodes the
+   stored ID into `idType`, as the typed `Client.getXCom` does ([code](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/java-sdk/sdk/src/main/kotlin/org/apache/airflow/sdk/Client.kt#L188-L215)). A `ResumableJob<Integer, R>` then gets an
+   `Integer` on a retry, not the `Long` the store returns.
 
 ## Example
 
@@ -65,7 +67,7 @@ public class SparkAnnotationDag {
   @Airflow.Task(id = "run_spark")
   public void runSpark(Context context, Client client) throws Exception {
     var options = ResumableOptions.builder().externalIdKey("spark_app_id").build();
-    ResumableJobs.execute(context, client, new SparkJob(), options);
+    ResumableJobs.execute(context, client, new SparkJob(), String.class, options);
   }
 }
 ```
@@ -80,7 +82,7 @@ public class SparkInterfaceDag {
     @Override
     public void execute(Context context, Client client) throws Exception {
       var options = ResumableOptions.builder().externalIdKey("spark_app_id").build();
-      ResumableJobs.execute(context, client, new SparkJob(), options);
+      ResumableJobs.execute(context, client, new SparkJob(), String.class, options);
     }
   }
 
@@ -102,12 +104,12 @@ import org.apache.airflow.sdk.ResumableOptions;
 import org.apache.airflow.sdk.provider.Operator;
 import org.apache.airflow.sdk.provider.ProviderOperator;
 
-@ProviderOperator(module = "airflow.providers.java.apache.spark.operators.spark")
-public class SparkSubmitOperator implements Operator<Void> {
+@ProviderOperator(module = "airflow.providers.java.apache.spark.operators.spark", name = "SparkSubmitOperator")
+public class SparkSubmitOperatorImpl implements Operator<Void> {
   @Override
   public Void execute(Context context, Client client) throws Exception {
     var options = ResumableOptions.builder().externalIdKey("spark_app_id").build();
-    return ResumableJobs.execute(context, client, new SparkJob(), options);
+    return ResumableJobs.execute(context, client, new SparkJob(), String.class, options);
   }
 }
 ```
@@ -143,6 +145,10 @@ public final class ResumableOptions {
 
   public boolean resumeOnRetry(); // default true
 
+  public int resumeStatusChecks(); // default 3
+
+  public Duration resumeStatusCheckInterval(); // default 10 seconds
+
   public static final class Builder {
     public Builder externalIdKey(String key);
 
@@ -150,15 +156,21 @@ public final class ResumableOptions {
 
     public Builder resumeOnRetry(boolean resumeOnRetry);
 
+    public Builder resumeStatusChecks(int checks);
+
+    public Builder resumeStatusCheckInterval(Duration interval);
+
     public ResumableOptions build();
   }
 }
 
 public final class ResumableJobs {
-  public static <I, R> R execute(Context context, Client client, ResumableJob<I, R> job) throws Exception;
+  public static <I, R> R execute(
+      Context context, Client client, ResumableJob<I, R> job, Class<I> idType) throws Exception;
 
   public static <I, R> R execute(
-      Context context, Client client, ResumableJob<I, R> job, ResumableOptions options) throws Exception;
+      Context context, Client client, ResumableJob<I, R> job, Class<I> idType, ResumableOptions options)
+      throws Exception;
 }
 ```
 
