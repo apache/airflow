@@ -24,6 +24,7 @@ from cadwyn_core import RequestInfo, VersionChange, convert_request_to_next_vers
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from airflow.sdk.importers.yaml_importer.models import (
+    ARG_KEY,
     CONST_KEY,
     DAG_CALLBACK_KEYS,
     EXPAND_KEY,
@@ -104,6 +105,46 @@ class FlattenKeyedXComReference(VersionChange):
             body["tasks"] = [_flatten_task_values(task) for task in tasks]
         if isinstance(templates := body.get("templates"), dict):
             body["templates"] = {name: _flatten_task_values(spec) for name, spec in templates.items()}
+
+
+def _find_group_syntax(value: Any) -> str | None:
+    """Name the group syntax raw *value* uses, at any depth, as the subject of an error; or None."""
+    if isinstance(value, list):
+        return next((found for item in value if (found := _find_group_syntax(item))), None)
+    if not isinstance(value, dict):
+        return None
+    if CONST_KEY in value:
+        return None
+    if ARG_KEY in value:
+        return "$arg needs"
+    if "group" in value and "id" not in value:
+        return "task groups need"
+    return next((found for item in value.values() if (found := _find_group_syntax(item))), None)
+
+
+@model_validator(mode="before")
+def _reject_task_groups(cls: type[DagDocument], data: Any) -> Any:
+    """Reject ``group:`` items and ``$arg``, which this version does not have."""
+    if not isinstance(data, dict):
+        return data
+    for key in ("tasks", "templates"):
+        if found := _find_group_syntax(data.get(key)):
+            raise ValueError(f"{found} $schema version 2027-02-28 or later")
+    return data
+
+
+class AddTaskGroups(VersionChange):
+    """
+    Group tasks with ``group:`` items, and read a group's arguments with ``$arg``.
+
+    A document of an older version that uses either is rejected, instead of
+    failing with an error that describes a syntax its version never had.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(DagDocument).validator(_reject_task_groups).existed,
+    )
 
 
 def _is_mapping_value(value: Any) -> bool:
