@@ -51,9 +51,9 @@ tasks:
 
 1. **`$envsub` gives its operand, a string, with environment variables substituted.**
    - `${NAME}` is replaced by the value of the variable `NAME`.
-   - `${NAME:-default}` is replaced by the value of `NAME` if it is set, and by `default` if it is not. A variable that is set to an empty string gives an empty string. This differs from a POSIX shell and Docker Compose, where `:-` also replaces an empty value.
+   - `${NAME:-default}` is replaced by the value of `NAME` if it is set and not empty, and by `default` otherwise, as in a POSIX shell and Docker Compose.
    - Any other text is kept as written. A `$` not followed by `{`, such as in `$5` or `$NAME`, is literal, so no escape is needed.
-   - A name is a letter or underscore followed by letters, digits, and underscores. A default is plain text: it cannot contain `}`, and it cannot reference another variable.
+   - A name is a letter or underscore followed by letters, digits, and underscores. A default is plain text: it cannot contain `{` or `}`, and it cannot reference another variable.
 
 2. **Anything else is an error, so the syntax can grow.**
    - A `${` that does not start a reference in one of the two forms is an error, such as `${NAME:?message}`, `${NAME-default}`, or a nested `${A:-${B}}`. These forms are reserved for later, so adding them does not change what an existing document means. A literal `${` cannot be written in the operand; a plain value is used instead.
@@ -61,13 +61,11 @@ tasks:
    - An operand that references no variable is an error, so `{$envsub: REGION}` or `{$envsub: "$REGION"}`, written for `${REGION}` by mistake, is caught. A string without variables is written as a plain value.
    - The marker has no options. A key beside `$envsub` is an error, so options can be added later.
 
-3. **python-dotenv parses the operand, but this syntax is the contract.**
-   - The implementation parses the operand with [python-dotenv](https://github.com/theskumar/python-dotenv), whose variable expansion has the two forms of Decision 1, and Airflow adds the checks of Decision 2.
-   - The Task SDK declares python-dotenv as a dependency. It is already installed through other dependencies as of Airflow 3.4, so the declaration would not change the actual dependency graph.
-   - Airflow keeps the syntax specified in this ADR even if python-dotenv's expansion changes in the future.
+3. **Airflow parses the operand itself.**
+   - The parser implements exactly the syntax of Decisions 1 and 2, and adds no dependency. This syntax is the contract documents rely on.
 
 4. **A variable that is not set, and has no default, is an error.**
-   - It is reported as a Dag import error that names the variable. This differs from DagFactory, which leaves the text as written, and from python-dotenv, which gives an empty string.
+   - It is reported as a Dag import error that names the variable. This differs from DagFactory, which leaves the text as written.
 
 5. **`$envsub` substitutes at parse time, and the result is stored in the serialized Dag.**
    - It is evaluated when the Dag is built, every time the file is parsed, not when the task runs. This differs from `$t`, whose template is stored and rendered on the worker when the task runs.
@@ -172,7 +170,7 @@ with:
 - **`$const` becomes usable in Dag- and task-level keys, a timetable's `with:`, and a group's id and display arguments**, as the escape the format version change needs. It can also be written by hand, for a literal mapping whose `$` key would otherwise be read as `$envsub`.
 - **A DagFactory Dag that injects structure through a variable has no equivalent.** Such a Dag is rewritten, for example as one document per environment, or with the varying structure in a function given with `$import`.
 - **A DagFactory Dag that relies on unset variables being left as text now fails to import.** The reference gives a default, such as `${NAME:-}` for an empty string, where that was intended.
-- **A required variable cannot carry its own error message, and an empty value does not fall back to the default.** Both need syntax that python-dotenv does not parse. A message, as in `${NAME:?message}`, is a form Decision 2 reserves. An empty-value fallback cannot use the POSIX spelling, because `:-` here already means what `-` means in POSIX. It needs a form of its own inside `${...}`, which Decision 2 also reserves.
+- **A required variable cannot carry its own error message, and a variable set to an empty string cannot be kept over a default.** Both are reserved forms in Decision 2, `${NAME:?message}` and `${NAME-default}`, and can be added later with their POSIX meaning.
 - **Every substituted value is stored in plain text, and is visible to anyone who can view the Dag.** It is in the serialized Dag in the metadata database, in every Dag version that holds it after the variable changes, and in the UI and API. It is not registered with the secrets masker, so it is not masked. A Dag author who names a variable therefore publishes its value to every viewer of the Dag, and Airflow does not stop it; the author decides what to expose. Secrets belong in Connections and Variables, read when the task runs, for example with `$t` and `{{ var.value.name }}`. The documentation says so prominently (Decision 11).
 - **Changing a variable's value changes the Dag.** Where the value reaches serialization, the next parse creates a new Dag version. A change to `dag_id` creates a different Dag, and the old one stops being parsed.
 - **Environments that differ between components give inconsistent Dags.** Airflow does not check that the Dag processor and workers see the same values. A deployment sets the variables for every component that parses Dag files, including parsing that runs on workers.
@@ -182,8 +180,9 @@ with:
 - **Expanding variables in the raw file text, as DagFactory does.** A value can inject structure, the result cannot be checked against the schema the document names, and an editor or linter sees a document other than the one that runs.
 - **Naming the marker `$env`.** In most tools, `env` names a lookup by key, such as `os.environ["NAME"]` or OmegaConf's `${oc.env:NAME}`, so `{$env: "s3://${BUCKET}/raw"}` reads as a variable named `s3://${BUCKET}/raw`. `$envsub` says both where values come from and that they are substituted into a string. `$sub`, after CloudFormation's `Fn::Sub`, does not say where values come from; `$envsubst`, after GNU `envsubst`, is harder to read; `$interpolate` is long and does not say where values come from either.
 - **A separate marker for one whole variable, such as `{$env: NAME}`.** `{$envsub: "${NAME}"}` already gives one variable, so a second marker adds a spelling without adding a capability.
-- **Docker Compose's full interpolation syntax**, with `$NAME`, `$$`, `${NAME:?message}`, `${NAME-default}`, `${NAME:+alt}` and nested defaults. It needs a parser of Airflow's own, where python-dotenv already parses the two forms most Dags need. The other `${...}` forms stay errors, so they can be added later. `$NAME` and `$$` cannot, since they are literal (Decision 1).
+- **Docker Compose's full interpolation syntax**, with `$NAME`, `$$`, `${NAME:?message}`, `${NAME-default}`, `${NAME:+alt}` and nested defaults. DagFactory's `expandvars` has no defaults, so the two forms of Decision 1 cover what its Dags need. The other `${...}` forms stay errors, so they can be added later. `$NAME` and `$$` cannot, since they are literal (Decision 1).
 - **Parsing a value that is exactly one variable as a YAML scalar**, as DagFactory's result is typed. It brings back YAML 1.1 rules, such as `on` and `no` as booleans, and makes the type of a value depend on the environment rather than on the argument it is given to.
+- **A `:-` that keeps an empty value.** An empty variable in a deployment is almost always one that was not configured, and keeping it gives a broken value, such as `s3:///raw`, where the default was meant. It also differs from what shell and Docker Compose users expect.
 - **Leaving an unset variable as text, or substituting an empty string.** The Dag is built with a broken value, such as `s3:///raw`, and fails, if at all, when the task runs.
 - **Substituting when the task runs, as `$t` renders**, for example with a Jinja function that reads the environment. It would keep values out of the serialized Dag, but it cannot set `dag_id` or any value needed before a task runs, and it does not match DagFactory, whose Dags expect the values when the file is parsed. A run-time lookup can be added separately; it does not replace parse-time substitution.
 - **An allow-list of readable names**, in a new configuration section or as a keyword argument of the YAML importer, with `AIRFLOW__` names denied. `{$import: os.getenv, args: [NAME]}` reads any variable without it, so it would look like a security control without being one. If a guard against mistakes is wanted later, it can be added as an importer keyword argument, which `dag_importer_configs` and a bundle's `importers` already pass, without changing any document that works today.
