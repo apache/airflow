@@ -66,7 +66,7 @@ export const TaskLink = forwardRef<HTMLAnchorElement, Props>(
       <RouterLink
         ref={ref}
         to={{
-          pathname: basePath + taskPath + (dagId === urlDagId ? graphTabPath : ""),
+          pathname: basePath + taskPath + graphTabPath,
           search: setExecutionCoordinates(
             stripExecutionParams(searchParams),
             latestRegionId,
