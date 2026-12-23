@@ -35,10 +35,10 @@ class TestExceptions:
         from airflow.exceptions import (
             PodMutationHookException as CoreMutationHookException,
         )
-        from airflow.providers.cncf.kubernetes.exceptions import (
+        from airflow.providers.cncf.kubernetes.exceptions import (  # noqa: TID251
             PodMutationHookException as ProviderMutationHookException,
         )
-        from airflow.providers.cncf.kubernetes.pod_generator import (
+        from airflow.providers.cncf.kubernetes.pod_generator import (  # noqa: TID251
             PodMutationHookException as ProviderGeneratorMutationHookException,
         )
 
@@ -51,10 +51,10 @@ class TestExceptions:
         from airflow.exceptions import (
             PodReconciliationError as CoreReconciliationError,
         )
-        from airflow.providers.cncf.kubernetes.exceptions import (
+        from airflow.providers.cncf.kubernetes.exceptions import (  # noqa: TID251
             PodReconciliationError as ProviderReconciliationError,
         )
-        from airflow.providers.cncf.kubernetes.pod_generator import (
+        from airflow.providers.cncf.kubernetes.pod_generator import (  # noqa: TID251
             PodReconciliationError as ProviderGeneratorReconciliationError,
         )
 

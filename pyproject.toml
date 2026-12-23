@@ -940,8 +940,9 @@ banned-module-level-imports = ["numpy", "pandas", "polars"]
 "airflow.models.errors.ImportError".msg = "Use airflow.models.errors.ParseImportError"
 "airflow.models.ImportError".msg = "Use airflow.models.errors.ParseImportError"
 
-# Note: we have to specify these all here (not in sub pyproject.toml files), else we'd have to duplicate these
-# all rules in each project https://github.com/astral-sh/ruff/issues/18723
+# Bans for one subtree go in its own ruff.toml under `extend-banned-api` (see providers/ruff.toml). A child
+# config that sets `banned-api` replaces this whole table; none can drop one entry and keep the rest:
+# https://github.com/astral-sh/ruff/issues/18723
 "airflow.utils.timezone".msg = "Use airflow.sdk.timezone (or airflow._shared.timezones.timezone from within airflow-core)"
 # "airflow_shared".msg = "Use airflow._shared or airflow.sdk._shared instead"
 
