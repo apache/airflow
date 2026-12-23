@@ -72,12 +72,12 @@ from airflow.providers.common.ai.tools import AirflowTool, ToolCallError, ToolRe
 from airflow.providers.common.ai.tools._from_toolset import airflow_tools_from_toolset
 from airflow.providers.common.ai.tools.openai_agents import AirflowTools
 from airflow.providers.common.ai.utils.coroutines import run_coroutine_on_thread_loop
+from airflow.providers.common.compat.sdk import TaskInstanceState
 from airflow.providers.standard.operators.hitl import request_input
 from airflow.sdk import DAG, BaseOperator, task
 from airflow.sdk.execution_time.comms import AwaitInputTask, CreateHITLDetailPayload, SetXCom
 from airflow.sdk.execution_time.task_runner import run
 from airflow.sdk.serde import deserialize, serialize
-from airflow.utils.state import TaskInstanceState
 
 from unit.common.ai.durable.memory_storage import MemoryStorage
 

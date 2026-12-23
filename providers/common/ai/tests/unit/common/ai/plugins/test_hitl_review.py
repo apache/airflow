@@ -59,7 +59,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.utils.session import provide_session
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import TaskInstanceState  # noqa: TID251
 from airflow.utils.types import DagRunType
 
 if AIRFLOW_V_3_3_PLUS:

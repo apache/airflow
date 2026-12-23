@@ -23,12 +23,11 @@ import pytest
 from sqlalchemy import select
 
 from airflow.models.taskinstance import TaskInstance as TI
-from airflow.providers.common.compat.sdk import timezone
+from airflow.providers.common.compat.sdk import DagRunState, TaskInstanceState, timezone
 from airflow.providers.standard.operators.branch import BaseBranchOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.utils.skipmixin import XCOM_SKIPMIXIN_FOLLOWED, XCOM_SKIPMIXIN_KEY
 from airflow.timetables.base import DataInterval
-from airflow.utils.state import State
 from airflow.utils.types import DagRunType
 
 try:
@@ -106,11 +105,11 @@ class TestBranchOperator:
                 select(TI).where(TI.dag_id == dag_id, ti_date == DEFAULT_DATE)
             ):
                 if ti.task_id == "make_choice":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
                 elif ti.task_id == "branch_1":
-                    assert ti.state == State.NONE
+                    assert ti.state is None
                 elif ti.task_id == "branch_2":
-                    assert ti.state == State.SKIPPED
+                    assert ti.state == TaskInstanceState.SKIPPED
                 else:
                     raise Exception
 
@@ -142,10 +141,10 @@ class TestBranchOperator:
             dag_maker.run_ti("make_choice", dr)
 
             expected = {
-                "make_choice": State.SUCCESS,
-                "branch_1": State.NONE,
-                "branch_2": State.NONE,
-                "branch_3": State.SKIPPED,
+                "make_choice": TaskInstanceState.SUCCESS,
+                "branch_1": None,
+                "branch_2": None,
+                "branch_3": TaskInstanceState.SKIPPED,
             }
 
             ti_date = TI.logical_date if AIRFLOW_V_3_0_PLUS else TI.execution_date
@@ -177,7 +176,7 @@ class TestBranchOperator:
                 run_type=DagRunType.MANUAL,
                 start_date=timezone.utcnow(),
                 logical_date=DEFAULT_DATE,
-                state=State.RUNNING,
+                state=DagRunState.RUNNING,
                 data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
                 **triggered_by_kwargs,
             )
@@ -191,7 +190,7 @@ class TestBranchOperator:
                 run_type=DagRunType.MANUAL,
                 start_date=timezone.utcnow(),
                 execution_date=DEFAULT_DATE,
-                state=State.RUNNING,
+                state=DagRunState.RUNNING,
                 data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
                 **triggered_by_kwargs,
             )
@@ -199,9 +198,9 @@ class TestBranchOperator:
             dag_maker.run_ti("make_choice", dr)
 
             expected = {
-                "make_choice": State.SUCCESS,
-                "branch_1": State.NONE,
-                "branch_2": State.SKIPPED,
+                "make_choice": TaskInstanceState.SUCCESS,
+                "branch_1": None,
+                "branch_2": TaskInstanceState.SKIPPED,
             }
 
             ti_date = TI.logical_date if AIRFLOW_V_3_0_PLUS else TI.execution_date
@@ -233,7 +232,7 @@ class TestBranchOperator:
                 run_type=DagRunType.MANUAL,
                 start_date=timezone.utcnow(),
                 logical_date=DEFAULT_DATE,
-                state=State.RUNNING,
+                state=DagRunState.RUNNING,
                 data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
                 **triggered_by_kwargs,
             )
@@ -247,7 +246,7 @@ class TestBranchOperator:
                 run_type=DagRunType.MANUAL,
                 start_date=timezone.utcnow(),
                 execution_date=DEFAULT_DATE,
-                state=State.RUNNING,
+                state=DagRunState.RUNNING,
                 data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
                 **triggered_by_kwargs,
             )
@@ -255,9 +254,9 @@ class TestBranchOperator:
             dag_maker.run_ti("make_choice", dr)
 
             expected = {
-                "make_choice": State.SUCCESS,
-                "branch_1": State.SKIPPED,
-                "branch_2": State.SKIPPED,
+                "make_choice": TaskInstanceState.SUCCESS,
+                "branch_1": TaskInstanceState.SKIPPED,
+                "branch_2": TaskInstanceState.SKIPPED,
             }
 
             ti_date = TI.logical_date if AIRFLOW_V_3_0_PLUS else TI.execution_date
@@ -287,7 +286,7 @@ class TestBranchOperator:
                 run_type=DagRunType.MANUAL,
                 start_date=timezone.utcnow(),
                 logical_date=DEFAULT_DATE,
-                state=State.RUNNING,
+                state=DagRunState.RUNNING,
                 data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
                 **triggered_by_kwargs,
             )
@@ -296,7 +295,7 @@ class TestBranchOperator:
                 run_type=DagRunType.MANUAL,
                 start_date=timezone.utcnow(),
                 execution_date=DEFAULT_DATE,
-                state=State.RUNNING,
+                state=DagRunState.RUNNING,
                 data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
                 **triggered_by_kwargs,
             )
@@ -304,9 +303,9 @@ class TestBranchOperator:
         dag_maker.run_ti("make_choice", dr)
 
         expected = {
-            "make_choice": State.SUCCESS,
-            "branch_1": State.NONE,
-            "branch_2": State.NONE,
+            "make_choice": TaskInstanceState.SUCCESS,
+            "branch_1": None,
+            "branch_2": None,
         }
 
         ti_date = TI.logical_date if AIRFLOW_V_3_0_PLUS else TI.execution_date
@@ -343,7 +342,7 @@ class TestBranchOperator:
         dr = dag_maker.create_dagrun(
             run_type=DagRunType.MANUAL,
             start_date=timezone.utcnow(),
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
             **triggered_by_kwargs,
         )
@@ -384,7 +383,7 @@ class TestBranchOperator:
                 run_type=DagRunType.MANUAL,
                 start_date=timezone.utcnow(),
                 logical_date=DEFAULT_DATE,
-                state=State.RUNNING,
+                state=DagRunState.RUNNING,
                 data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
                 **triggered_by_kwargs,
             )
@@ -398,7 +397,7 @@ class TestBranchOperator:
                 run_type=DagRunType.MANUAL,
                 start_date=timezone.utcnow(),
                 execution_date=DEFAULT_DATE,
-                state=State.RUNNING,
+                state=DagRunState.RUNNING,
                 data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
                 **triggered_by_kwargs,
             )
@@ -410,14 +409,14 @@ class TestBranchOperator:
                 select(TI).where(TI.dag_id == dag_id, ti_date == DEFAULT_DATE)
             ):
                 if ti.task_id == "make_choice":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
                 elif ti.task_id == "branch_1":
-                    assert ti.state == State.SKIPPED
+                    assert ti.state == TaskInstanceState.SKIPPED
                 elif ti.task_id == "branch_2":
-                    assert ti.state == State.SKIPPED
+                    assert ti.state == TaskInstanceState.SKIPPED
                 elif ti.task_id == "branch_3.task_1":
-                    assert ti.state == State.NONE
+                    assert ti.state is None
                 elif ti.task_id == "branch_3.task_2":
-                    assert ti.state == State.NONE
+                    assert ti.state is None
                 else:
                     raise Exception

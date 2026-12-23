@@ -28,7 +28,7 @@ import pytest
 from airflow import DAG
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
-from airflow.providers.common.compat.sdk import AirflowException, timezone
+from airflow.providers.common.compat.sdk import AirflowException, DagRunState, TaskInstanceState, timezone
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.common.sql.operators.sql import (
@@ -47,7 +47,6 @@ from airflow.providers.common.sql.operators.sql import (
 )
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.utils.state import State
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.dag import sync_dag_to_db
@@ -1198,7 +1197,7 @@ class TestSqlBranch:
                 run_id=f"manual__{timezone.utcnow().isoformat()}",
                 run_type=DagRunType.MANUAL,
                 start_date=timezone.utcnow(),
-                state=State.RUNNING,
+                state=DagRunState.RUNNING,
                 data_interval=(DEFAULT_DATE, DEFAULT_DATE),
                 **dagrun_kwargs,
             )
@@ -1323,7 +1322,7 @@ class TestSqlBranch:
             run_id="manual__",
             run_type=DagRunType.MANUAL,
             start_date=timezone.utcnow(),
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=(DEFAULT_DATE, DEFAULT_DATE),
             **dagrun_kwargs,
         )
@@ -1344,11 +1343,11 @@ class TestSqlBranch:
 
             for ti in tis:
                 if ti.task_id == "make_choice":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
                 elif ti.task_id == "branch_1":
-                    assert ti.state == State.NONE
+                    assert ti.state is None
                 elif ti.task_id == "branch_2":
-                    assert ti.state == State.SKIPPED
+                    assert ti.state == TaskInstanceState.SKIPPED
                 else:
                     raise ValueError(f"Invalid task id {ti.task_id} found!")
 
@@ -1372,7 +1371,7 @@ class TestSqlBranch:
             run_id="manual__",
             run_type=DagRunType.MANUAL,
             start_date=timezone.utcnow(),
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=(DEFAULT_DATE, DEFAULT_DATE),
             **dagrun_kwargs,
         )
@@ -1392,11 +1391,11 @@ class TestSqlBranch:
             tis = dr.get_task_instances()
             for ti in tis:
                 if ti.task_id == "make_choice":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
                 elif ti.task_id == "branch_1":
-                    assert ti.state == State.NONE
+                    assert ti.state is None
                 elif ti.task_id == "branch_2":
-                    assert ti.state == State.SKIPPED
+                    assert ti.state == TaskInstanceState.SKIPPED
                 else:
                     raise ValueError(f"Invalid task id {ti.task_id} found!")
 
@@ -1420,7 +1419,7 @@ class TestSqlBranch:
             run_id="manual__",
             run_type=DagRunType.MANUAL,
             start_date=timezone.utcnow(),
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=(DEFAULT_DATE, DEFAULT_DATE),
             **dagrun_kwargs,
         )
@@ -1440,11 +1439,11 @@ class TestSqlBranch:
 
             for ti in tis:
                 if ti.task_id == "make_choice":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
                 elif ti.task_id == "branch_1":
-                    assert ti.state == State.SKIPPED
+                    assert ti.state == TaskInstanceState.SKIPPED
                 elif ti.task_id == "branch_2":
-                    assert ti.state == State.NONE
+                    assert ti.state is None
                 else:
                     raise ValueError(f"Invalid task id {ti.task_id} found!")
 
@@ -1479,7 +1478,7 @@ class TestSqlBranch:
             run_id="manual__",
             run_type=DagRunType.MANUAL,
             start_date=timezone.utcnow(),
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=(DEFAULT_DATE, DEFAULT_DATE),
             **dagrun_kwargs,
         )
@@ -1498,11 +1497,11 @@ class TestSqlBranch:
             tis = dr.get_task_instances()
             for ti in tis:
                 if ti.task_id == "make_choice":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
                 elif ti.task_id in ("branch_1", "branch_2"):
-                    assert ti.state == State.NONE
+                    assert ti.state is None
                 elif ti.task_id == "branch_3":
-                    assert ti.state == State.SKIPPED
+                    assert ti.state == TaskInstanceState.SKIPPED
                 else:
                     raise ValueError(f"Invalid task id {ti.task_id} found!")
 
@@ -1525,7 +1524,7 @@ class TestSqlBranch:
             run_id="manual__",
             run_type=DagRunType.MANUAL,
             start_date=timezone.utcnow(),
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=(DEFAULT_DATE, DEFAULT_DATE),
             **dagrun_kwargs,
         )
@@ -1556,7 +1555,7 @@ class TestSqlBranch:
             run_id="manual__",
             run_type=DagRunType.MANUAL,
             start_date=timezone.utcnow(),
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=(DEFAULT_DATE, DEFAULT_DATE),
             **dagrun_kwargs,
         )
@@ -1571,9 +1570,9 @@ class TestSqlBranch:
             tis = dr.get_task_instances()
             for ti in tis:
                 if ti.task_id == "make_choice":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
                 elif ti.task_id in ("branch_1", "branch_2"):
-                    assert ti.state == State.NONE
+                    assert ti.state is None
                 else:
                     raise ValueError(f"Invalid task id {ti.task_id} found!")
 
@@ -1597,7 +1596,7 @@ class TestSqlBranch:
             run_id="manual__",
             run_type=DagRunType.MANUAL,
             start_date=timezone.utcnow(),
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=(DEFAULT_DATE, DEFAULT_DATE),
             **dagrun_kwargs,
         )
@@ -1616,11 +1615,11 @@ class TestSqlBranch:
             tis = dr.get_task_instances()
             for ti in tis:
                 if ti.task_id == "make_choice":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
                 elif ti.task_id == "branch_1":
-                    assert ti.state == State.SKIPPED
+                    assert ti.state == TaskInstanceState.SKIPPED
                 elif ti.task_id == "branch_2":
-                    assert ti.state == State.NONE
+                    assert ti.state is None
                 else:
                     raise ValueError(f"Invalid task id {ti.task_id} found!")
 

@@ -72,7 +72,7 @@ from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
 )
 from airflow.providers.common.compat.sdk import AirflowException, timezone
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.utils.state import State, TaskInstanceState
+from airflow.utils.state import State, TaskInstanceState  # noqa: TID251
 from airflow.version import version as airflow_version
 
 from tests_common.test_utils.config import conf_vars
@@ -106,7 +106,7 @@ if AIRFLOW_V_3_3_PLUS:
     from airflow.executors.workloads.callback import CallbackDTO, CallbackFetchMethod
     from airflow.models.callback import CallbackKey
     from airflow.models.connection_test import ConnectionTestKey, ConnectionTestState
-    from airflow.utils.state import CallbackState
+    from airflow.utils.state import CallbackState  # noqa: TID251
 
 if AIRFLOW_V_3_4_PLUS:
     from airflow.executors.workloads.base import WorkloadType

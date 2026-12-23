@@ -34,7 +34,7 @@ import elasticsearch
 import pendulum
 import pytest
 
-from airflow.providers.common.compat.sdk import conf, timezone
+from airflow.providers.common.compat.sdk import DagRunState, TaskInstanceState, conf, timezone
 from airflow.providers.elasticsearch.log.es_json_formatter import ElasticsearchJSONFormatter
 from airflow.providers.elasticsearch.log.es_response import ElasticSearchResponse
 from airflow.providers.elasticsearch.log.es_task_handler import (
@@ -54,7 +54,6 @@ from airflow.providers.elasticsearch.log.es_task_handler import (
     getattr_nested,
 )
 from airflow.utils.log.file_task_handler import FileTaskHandler
-from airflow.utils.state import DagRunState, TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs

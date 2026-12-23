@@ -27,7 +27,11 @@ from tests_common.test_utils.version_compat import AIRFLOW_V_3_4_PLUS
 if not AIRFLOW_V_3_4_PLUS:
     pytest.skip("request_input() needs Airflow 3.4+", allow_module_level=True)
 
-from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, ParamValidationError
+from airflow.providers.common.compat.sdk import (
+    AirflowOptionalProviderFeatureException,
+    ParamValidationError,
+    TaskInstanceState,
+)
 from airflow.providers.standard.exceptions import HITLTimeoutError
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
@@ -45,7 +49,6 @@ from airflow.sdk.execution_time.comms import (
 from airflow.sdk.execution_time.context import set_current_context
 from airflow.sdk.execution_time.task_runner import run
 from airflow.sdk.serde import deserialize, serialize
-from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance

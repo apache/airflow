@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-from airflow.utils.state import State
+from airflow.providers.common.compat.sdk import TaskInstanceState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_1, AIRFLOW_V_3_0_PLUS
 
@@ -83,16 +83,16 @@ class TestBranchPythonDecoratedOperator:
 
             for ti in tis:
                 if ti.task_id == "dummy_f":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
                 if ti.task_id == "branching":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
 
                 if ti.task_id == "task_1" and branch_task_name == "task_1":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
                 elif ti.task_id == "task_1":
-                    assert ti.state == State.SKIPPED
+                    assert ti.state == TaskInstanceState.SKIPPED
 
                 if ti.task_id == "task_2" and branch_task_name == "task_2":
-                    assert ti.state == State.SUCCESS
+                    assert ti.state == TaskInstanceState.SUCCESS
                 elif ti.task_id == "task_2":
-                    assert ti.state == State.SKIPPED
+                    assert ti.state == TaskInstanceState.SKIPPED

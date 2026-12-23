@@ -32,8 +32,7 @@ from moto import mock_aws
 from airflow.models import DAG, DagRun, TaskInstance
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.log.s3_task_handler import S3RemoteLogIO, S3TaskHandler
-from airflow.providers.common.compat.sdk import timezone
-from airflow.utils.state import State, TaskInstanceState
+from airflow.providers.common.compat.sdk import TaskInstanceState, timezone
 
 from tests_common.test_utils.compat import EmptyOperator
 from tests_common.test_utils.config import conf_vars
@@ -225,7 +224,7 @@ class TestS3RemoteLogIO:
             self.ti = TaskInstance(task=task, run_id=dag_run.run_id)
         self.ti.dag_run = dag_run
         self.ti.try_number = 1
-        self.ti.state = State.RUNNING
+        self.ti.state = TaskInstanceState.RUNNING
         session.add(self.ti)
         session.commit()
 
@@ -493,7 +492,7 @@ class TestS3TaskHandler:
             self.ti = TaskInstance(task=task, run_id=dag_run.run_id)
         self.ti.dag_run = dag_run
         self.ti.try_number = 1
-        self.ti.state = State.RUNNING
+        self.ti.state = TaskInstanceState.RUNNING
         session.add(self.ti)
         session.commit()
 

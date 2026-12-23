@@ -31,11 +31,11 @@ from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowSkipException,
     AirflowTaskTimeout,
+    DagRunState,
     timezone,
 )
 from airflow.providers.standard.hooks.subprocess import SubprocessResult
 from airflow.providers.standard.operators.bash import BashOperator
-from airflow.utils.state import State
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
@@ -111,7 +111,7 @@ class TestBashOperator:
             run_type=DagRunType.MANUAL,
             logical_date=logical_date,
             start_date=utc_now,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=(logical_date, logical_date),
         )
 

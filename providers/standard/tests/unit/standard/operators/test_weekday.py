@@ -25,14 +25,13 @@ from sqlalchemy import delete
 
 from airflow.models.dagrun import DagRun
 from airflow.models.taskinstance import TaskInstance as TI
-from airflow.providers.common.compat.sdk import AirflowException, timezone
+from airflow.providers.common.compat.sdk import AirflowException, DagRunState, TaskInstanceState, timezone
 from airflow.providers.common.compat.standard.utils import XCOM_SKIPMIXIN_FOLLOWED, XCOM_SKIPMIXIN_KEY
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.weekday import BranchDayOfWeekOperator
 from airflow.providers.standard.utils.weekday import WeekDay
 from airflow.timetables.base import DataInterval
 from airflow.utils.session import create_session
-from airflow.utils.state import State
 
 from tests_common.test_utils.db import clear_db_xcom
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_1, AIRFLOW_V_3_0_PLUS
@@ -108,7 +107,7 @@ class TestBranchDayOfWeekOperator:
             run_id="manual__",
             start_date=timezone.utcnow(),
             logical_date=DEFAULT_DATE,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
         )
 
@@ -125,10 +124,10 @@ class TestBranchDayOfWeekOperator:
             self._assert_task_ids_match_states(
                 dr,
                 {
-                    "make_choice": State.SUCCESS,
-                    "branch_1": State.NONE,
-                    "branch_2": State.NONE,
-                    "branch_3": State.SKIPPED,
+                    "make_choice": TaskInstanceState.SUCCESS,
+                    "branch_1": None,
+                    "branch_2": None,
+                    "branch_3": TaskInstanceState.SKIPPED,
                 },
             )
 
@@ -154,7 +153,7 @@ class TestBranchDayOfWeekOperator:
             run_id="manual__",
             start_date=timezone.utcnow(),
             logical_date=DEFAULT_DATE,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
         )
 
@@ -170,9 +169,9 @@ class TestBranchDayOfWeekOperator:
             self._assert_task_ids_match_states(
                 dr,
                 {
-                    "make_choice": State.SUCCESS,
-                    "branch_1": State.NONE,
-                    "branch_2": State.SKIPPED,
+                    "make_choice": TaskInstanceState.SUCCESS,
+                    "branch_1": None,
+                    "branch_2": TaskInstanceState.SKIPPED,
                 },
             )
 
@@ -197,7 +196,7 @@ class TestBranchDayOfWeekOperator:
         dr = dag_maker.create_dagrun(
             run_id="manual__",
             start_date=timezone.utcnow(),
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             **{"run_after": DEFAULT_DATE},
         )
         assert branch_op.choose_branch(context={"dag_run": dr}) == "branch_1"
@@ -223,7 +222,7 @@ class TestBranchDayOfWeekOperator:
             run_id="manual__",
             start_date=timezone.utcnow(),
             logical_date=DEFAULT_DATE,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
         )
 
@@ -240,9 +239,9 @@ class TestBranchDayOfWeekOperator:
             self._assert_task_ids_match_states(
                 dr,
                 {
-                    "make_choice": State.SUCCESS,
-                    "branch_1": State.SKIPPED,
-                    "branch_2": State.NONE,
+                    "make_choice": TaskInstanceState.SUCCESS,
+                    "branch_1": TaskInstanceState.SKIPPED,
+                    "branch_2": None,
                 },
             )
 
@@ -328,7 +327,7 @@ class TestBranchDayOfWeekOperator:
             run_id="manual__",
             start_date=timezone.utcnow(),
             logical_date=DEFAULT_DATE,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
         )
         branch_op_ti = dr.get_task_instance(branch_op.task_id)

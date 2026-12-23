@@ -43,7 +43,7 @@ from airflow.providers.celery.executors import (
 from airflow.providers.celery.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_4_PLUS
 from airflow.providers.common.compat.sdk import AirflowTaskTimeout, Stats
 from airflow.utils.helpers import prune_dict
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
 if AIRFLOW_V_3_4_PLUS:
     from airflow.executors.workloads.base import WorkloadType

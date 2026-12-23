@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from kubernetes.client import models as k8s
 
     from airflow.models.taskinstancekey import TaskInstanceKey
-    from airflow.utils.state import TaskInstanceState
+    from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
     if AIRFLOW_V_3_3_PLUS:
         from airflow.executors.workloads import ExecuteCallback, ExecuteTask, TestConnection

@@ -26,6 +26,20 @@ from libcst.helpers import parse_template_statement
 
 AIRFLOW_ROOT_PATH = Path(__file__).parents[2].resolve()
 
+# Mirrors the server-side enums that are StrEnum, so str() and format() give the value on both sides.
+STR_ENUMS = frozenset(
+    {
+        "ConnectionTestState",
+        "DagRunState",
+        "DagRunType",
+        "JobState",
+        "TaskInstanceState",
+        "TerminalTIState",
+        "TriggerRule",
+        "WeightRule",
+    }
+)
+
 
 def license_text() -> str:
     license = (AIRFLOW_ROOT_PATH / "scripts" / "ci" / "license-templates" / "LICENSE.txt").read_text()
@@ -128,8 +142,33 @@ class CodeFormatter(CustomCodeFormatter):
                 new_annotation = updated_node.annotation.visit(TasksReplacer())
                 return updated_node.with_changes(annotation=new_annotation)
 
+        class StrEnumBaser(cst.CSTTransformer):
+            def __init__(self) -> None:
+                self.rebased: set[str] = set()
+                super().__init__()
+
+            def leave_ImportFrom(
+                self, original_node: cst.ImportFrom, updated_node: cst.ImportFrom
+            ) -> cst.BaseSmallStatement | cst.FlattenSentinel[cst.BaseSmallStatement] | cst.RemovalSentinel:
+                if original_node.module and original_node.module.value == "enum":
+                    new_names = updated_node.names + (cst.ImportAlias(name=cst.Name("StrEnum")),)  # type: ignore[operator]
+                    return updated_node.with_changes(names=new_names)
+                return super().leave_ImportFrom(original_node, updated_node)
+
+            def leave_ClassDef(
+                self, original_node: cst.ClassDef, updated_node: cst.ClassDef
+            ) -> cst.BaseStatement | cst.FlattenSentinel[cst.BaseStatement] | cst.RemovalSentinel:
+                if original_node.name.value in STR_ENUMS:
+                    self.rebased.add(original_node.name.value)
+                    return updated_node.with_changes(bases=[cst.Arg(cst.Name("StrEnum"))])
+                return super().leave_ClassDef(original_node, updated_node)
+
         source_tree = cst.parse_module(code)
         modified_tree = source_tree.visit(JsonValueNodeRemover())
+        str_enum_baser = StrEnumBaser()
+        modified_tree = modified_tree.visit(str_enum_baser)
+        if missing := STR_ENUMS - str_enum_baser.rebased:
+            raise ValueError(f"STR_ENUMS names classes that are no longer generated: {sorted(missing)}")
         if api_version := self.formatter_kwargs.get("api_version"):
             modified_tree = modified_tree.visit(VersionConstInjtector(api_version))
         modified_tree = modified_tree.visit(ModifyTasksAnnotation())

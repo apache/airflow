@@ -34,9 +34,8 @@ try:
 except ImportError:
     # Compatibility for Airflow < 3.1
     from airflow.utils.trigger_rule import TriggerRule  # type: ignore[no-redef]
-from airflow.providers.common.compat.sdk import timezone
+from airflow.providers.common.compat.sdk import DagRunState, TaskInstanceState, timezone
 from airflow.timetables.base import DataInterval
-from airflow.utils.state import State
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.db import clear_db_runs, clear_db_xcom
@@ -111,7 +110,7 @@ class TestLatestOnlyOperator:
             run_type=DagRunType.SCHEDULED,
             start_date=timezone.utcnow(),
             logical_date=DEFAULT_DATE,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
             **triggered_by_kwargs,
         )
@@ -120,7 +119,7 @@ class TestLatestOnlyOperator:
             run_type=DagRunType.SCHEDULED,
             start_date=timezone.utcnow(),
             logical_date=timezone.datetime(2016, 1, 1, 12),
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(timezone.datetime(2016, 1, 1, 12), timezone.datetime(2016, 1, 1, 12)),
             **triggered_by_kwargs,
         )
@@ -129,7 +128,7 @@ class TestLatestOnlyOperator:
             run_type=DagRunType.SCHEDULED,
             start_date=timezone.utcnow(),
             logical_date=END_DATE,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(END_DATE + INTERVAL, END_DATE + INTERVAL),
             **triggered_by_kwargs,
         )
@@ -150,8 +149,8 @@ class TestLatestOnlyOperator:
 
             assert exc_info.value.tasks == [("downstream", -1)]
             # TODO: Set state is needed until #45549 is completed.
-            latest_ti0.set_state(State.SUCCESS)
-            dr0.get_task_instance(task_id="downstream").set_state(State.SKIPPED)
+            latest_ti0.set_state(TaskInstanceState.SUCCESS)
+            dr0.get_task_instance(task_id="downstream").set_state(TaskInstanceState.SKIPPED)
 
             # ---
             latest_ti1 = dr1.get_task_instance(task_id="latest")
@@ -162,8 +161,8 @@ class TestLatestOnlyOperator:
 
             assert exc_info.value.tasks == [("downstream", -1)]
             # TODO: Set state is needed until #45549 is completed.
-            latest_ti1.set_state(State.SUCCESS)
-            dr1.get_task_instance(task_id="downstream").set_state(State.SKIPPED)
+            latest_ti1.set_state(TaskInstanceState.SUCCESS)
+            dr1.get_task_instance(task_id="downstream").set_state(TaskInstanceState.SKIPPED)
 
             # The last DAG run should run all tasks and latest task should be successful
             # and not raise DownstreamTasksSkipped exception
@@ -234,7 +233,7 @@ class TestLatestOnlyOperator:
             run_type=DagRunType.MANUAL,
             start_date=timezone.utcnow(),
             logical_date=DEFAULT_DATE,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(DEFAULT_DATE, DEFAULT_DATE),
             **triggered_by_kwargs,
         )
@@ -244,7 +243,7 @@ class TestLatestOnlyOperator:
             run_type=DagRunType.MANUAL,
             start_date=timezone.utcnow(),
             logical_date=logical_date,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(logical_date, logical_date),
             **triggered_by_kwargs,
         )
@@ -253,7 +252,7 @@ class TestLatestOnlyOperator:
             run_type=DagRunType.MANUAL,
             start_date=timezone.utcnow(),
             logical_date=END_DATE,
-            state=State.RUNNING,
+            state=DagRunState.RUNNING,
             data_interval=DataInterval(END_DATE, END_DATE),
             **triggered_by_kwargs,
         )
@@ -316,7 +315,7 @@ class TestLatestOnlyOperator:
         assert run_task.dagrun.data_interval_start == run_task.dagrun.data_interval_end
 
         # The task will raise DownstreamTasksSkipped exception if it is not the latest run
-        assert run_task.state == State.SUCCESS
+        assert run_task.state == TaskInstanceState.SUCCESS
 
     def test_regular_latest_only_run(self, dag_maker):
         """Test latest_only running in normal mode."""

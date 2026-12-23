@@ -33,7 +33,7 @@ from airflow.providers.amazon.aws.executors.batch.utils import (
     BatchQueuedJob,
     BatchSubmitJobKwargsConfigKeys,
 )
-from airflow.utils.state import State
+from airflow.utils.state import State  # noqa: TID251
 
 
 class TestBatchQueuedJob:

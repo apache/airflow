@@ -24,7 +24,11 @@ import pytest
 import time_machine
 
 from airflow.providers.common.compat.openlineage.facet import SQLJobFacet
-from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, timezone
+from airflow.providers.common.compat.sdk import (
+    AirflowOptionalProviderFeatureException,
+    TaskInstanceState,
+    timezone,
+)
 from airflow.providers.snowflake.hooks.snowflake import SnowflakeHook
 from airflow.providers.snowflake.hooks.sql_api import SnowflakeSqlApiHook
 from airflow.providers.snowflake.utils.openlineage import (
@@ -36,7 +40,6 @@ from airflow.providers.snowflake.utils.openlineage import (
     fix_account_name,
     fix_snowflake_sqlalchemy_uri,
 )
-from airflow.utils.state import TaskInstanceState
 
 FROZEN_NOW = timezone.datetime(2025, 1, 1, 12, 0, 0)
 _EXPECTED_RANGE_START = (FROZEN_NOW - datetime.timedelta(minutes=5)).isoformat()

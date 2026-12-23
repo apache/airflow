@@ -76,7 +76,7 @@ from airflow.providers.common.compat.sdk import Stats, conf
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import remove_escape_codes
 from airflow.utils.session import NEW_SESSION, provide_session
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
 if hasattr(BaseExecutor, "get_task_key"):
     from airflow.executors.workloads.types import TaskInstanceUuid
@@ -88,7 +88,7 @@ if AIRFLOW_V_3_3_PLUS:
     from airflow.executors.workloads import ExecuteCallback, TestConnection
     from airflow.models.callback import CallbackKey
     from airflow.models.connection_test import ConnectionTestKey, ConnectionTestState
-    from airflow.utils.state import CallbackState
+    from airflow.utils.state import CallbackState  # noqa: TID251
 
 if AIRFLOW_V_3_4_PLUS:
     from airflow.executors.workloads.base import WorkloadType
@@ -1389,7 +1389,7 @@ class KubernetesExecutor(BaseExecutor):
             from airflow.jobs.job import Job
             from airflow.providers.common.compat.sdk import timezone
             from airflow.utils.session import create_session
-            from airflow.utils.state import JobState
+            from airflow.utils.state import JobState  # noqa: TID251
 
             timeout = conf.getint("scheduler", "scheduler_health_check_threshold")
             cutoff = timezone.utcnow() - timedelta(seconds=timeout)

@@ -41,7 +41,7 @@ from airflow.providers.edge3.worker_api.datamodels import PushLogsBody
 from airflow.providers.edge3.worker_api.routes.logs import _logfile_path, logfile_path, logs_router, push_logs
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.utils.session import create_session
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_4_PLUS

@@ -26,6 +26,12 @@
 Changelog
 ---------
 
+.. note::
+   ``custom_run_facets`` functions now receive the Task SDK ``TaskInstanceState`` instead of the one from
+   ``airflow.utils.state``. Comparisons with ``==`` and ``in`` work as before, but with a Task SDK before
+   1.5.0, ``str(ti_state)`` and f-strings give ``TaskInstanceState.RUNNING`` rather than ``running``. Use
+   ``ti_state.value`` when you need the string.
+
 2.21.2
 ......
 

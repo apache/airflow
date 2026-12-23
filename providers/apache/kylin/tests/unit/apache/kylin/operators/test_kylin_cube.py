@@ -25,8 +25,7 @@ import pytest
 from airflow.models import DagRun, TaskInstance
 from airflow.models.dag import DAG
 from airflow.providers.apache.kylin.operators.kylin_cube import KylinCubeOperator
-from airflow.providers.common.compat.sdk import AirflowException, timezone
-from airflow.utils import state
+from airflow.providers.common.compat.sdk import AirflowException, DagRunState, timezone
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.dag import sync_dag_to_db
@@ -186,7 +185,7 @@ class TestKylinCubeOperator:
                 data_interval=(DEFAULT_DATE, DEFAULT_DATE),
                 run_after=DEFAULT_DATE,
                 run_type=DagRunType.MANUAL,
-                state=state.DagRunState.RUNNING,
+                state=DagRunState.RUNNING,
             )
         else:
             ti = TaskInstance(operator, run_id="kylin_test")
@@ -195,7 +194,7 @@ class TestKylinCubeOperator:
                 run_id="kylin_test",
                 execution_date=DEFAULT_DATE,
                 run_type=DagRunType.MANUAL,
-                state=state.DagRunState.RUNNING,
+                state=DagRunState.RUNNING,
             )
         session.add(ti)
         session.commit()

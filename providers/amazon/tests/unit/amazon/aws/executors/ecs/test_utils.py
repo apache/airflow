@@ -35,7 +35,7 @@ from airflow.providers.amazon.aws.executors.ecs.utils import (
     camelize_dict_keys,
     parse_assign_public_ip,
 )
-from airflow.utils.state import State
+from airflow.utils.state import State  # noqa: TID251
 
 
 class TestEcsQueuedTask:

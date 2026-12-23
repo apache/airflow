@@ -1,0 +1,1 @@
+On workers, state, run type and rule enums now render as their value: ``{{ ti.state }}`` gives ``running`` and ``{{ dag_run.run_type }}`` gives ``scheduled``, instead of ``TaskInstanceState.RUNNING`` and ``DagRunType.SCHEDULED``. This matches the API server and Airflow 2.

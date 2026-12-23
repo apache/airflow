@@ -39,6 +39,31 @@ PR, just below the `Changelog` header — exactly as the in-file `NOTE TO CONTRI
 describes. Routine entries (features, bug fixes, misc) are collected automatically by the release
 manager from commit messages, so most PRs do not need to touch the changelog at all.
 
+## Banned imports — don't `noqa` around them
+
+`providers/ruff.toml` bans imports (ruff rule `TID251`) that tie provider code to Airflow core when it
+runs in a task, the triggerer or anywhere else the Task SDK is the only API. Import the replacement the
+error message names. **Never add `# noqa: TID251` to make a banned import pass** unless the code runs
+only on the server side: the scheduler, the API server, or an executor's own worker process such as the
+edge3 worker, which talks to the server's APIs rather than through the Task SDK.
+
+`airflow.utils.state` is the common case:
+
+- **Server-side code may keep it** with `# noqa: TID251`: executors and their helpers (`*/executors/`),
+  the edge3 worker, worker API and models, and plugins that only the API server loads (for example
+  `databricks/plugins/databricks_workflow.py`), plus the tests for that code. A test that seeds rows
+  through a core API typed with the core enum (`create_dagrun`, the `create_task_instance` fixture)
+  passes the core enum to that call too.
+- **Everything else imports `DagRunState` / `TaskInstanceState` from
+  `airflow.providers.common.compat.sdk`** (or `airflow.sdk` in a provider that requires Airflow 3).
+  That covers operators, sensors, triggers, hooks, log handlers, listeners and plugins that run in the
+  task process (OpenLineage, the Kafka event producer), and their tests. There is no SDK `State` helper
+  class. Write the set out instead, e.g. `(None, *TaskInstanceState)` for `State.task_states`, and use
+  `None` for `State.NONE`.
+- Compare states with `==` / `in`, or use `.value` when you need the string. Don't use `str()` or an
+  f-string: Task SDK versions before 1.5.0 format members as `TaskInstanceState.SUCCESS`, not
+  `success`.
+
 ## Security: Connection extras must not be forwarded blindly to hooks/operators
 
 **Never pass the whole `Connection.extra` dict (or `**conn.extra_dejson`) as

@@ -25,7 +25,7 @@ try:
 except ImportError:
     # Compatibility for Airflow < 3.1
     from airflow.utils.trigger_rule import TriggerRule  # type: ignore[no-redef]
-from airflow.utils.state import State
+from airflow.providers.common.compat.sdk import TaskInstanceState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_1, AIRFLOW_V_3_0_PLUS
 
@@ -74,14 +74,14 @@ def test_short_circuit_decorator(dag_maker):
         dag_maker.run_ti(dag_task.task_id, dr, ignore_ti_state=True)
 
     task_state_mapping = {
-        "short_circuit_false": State.SUCCESS,
-        "task_1": State.SKIPPED,
-        "short_circuit_true": State.SUCCESS,
-        "task_2": State.SUCCESS,
-        "short_circuit_respect_trigger_rules": State.SUCCESS,
-        "task_3": State.SKIPPED,
-        "task_4": State.SKIPPED,
-        "task_5": State.SUCCESS,
+        "short_circuit_false": TaskInstanceState.SUCCESS,
+        "task_1": TaskInstanceState.SKIPPED,
+        "short_circuit_true": TaskInstanceState.SUCCESS,
+        "task_2": TaskInstanceState.SUCCESS,
+        "short_circuit_respect_trigger_rules": TaskInstanceState.SUCCESS,
+        "task_3": TaskInstanceState.SKIPPED,
+        "task_4": TaskInstanceState.SKIPPED,
+        "task_5": TaskInstanceState.SUCCESS,
     }
 
     tis = dr.get_task_instances()
@@ -121,7 +121,8 @@ def test_short_circuit_decorator_af301(dag_maker, session, condition, should_be_
 
 @pytest.mark.skipif(not AIRFLOW_V_3_0_1, reason="Test only runs on AF3.0.1")
 @pytest.mark.parametrize(
-    ("ignore_downstream_trigger_rules", "expected"), [(True, State.SKIPPED), (False, State.SUCCESS)]
+    ("ignore_downstream_trigger_rules", "expected"),
+    [(True, TaskInstanceState.SKIPPED), (False, TaskInstanceState.SUCCESS)],
 )
 def test_short_circuit_decorator__ignore_downstream_trigger_rules(
     dag_maker, session, ignore_downstream_trigger_rules, expected
@@ -174,7 +175,7 @@ def test_short_circuit_decorator__ignore_downstream_trigger_rules(
     assert "short_circuit_respect_trigger_rules" in successful_tasks
     assert "task_3" in skipped_tasks
     assert "task_4" in skipped_tasks
-    if expected == State.SUCCESS:
+    if expected == TaskInstanceState.SUCCESS:
         assert "task_5" in successful_tasks
     else:
         assert "task_5" in skipped_tasks

@@ -63,7 +63,7 @@ from airflow.providers.cncf.kubernetes.version_compat import AIRFLOW_V_3_0_PLUS,
 from airflow.providers.common.compat.sdk import AirflowException, Stats
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import TaskInstanceState  # noqa: TID251
 
 if hasattr(BaseExecutor, "get_task_key"):
     from airflow.executors.workloads.types import TaskInstanceUuid
@@ -75,7 +75,7 @@ if AIRFLOW_V_3_3_PLUS:
     from airflow.executors.workloads import ExecuteCallback, TestConnection
     from airflow.models.callback import CallbackKey
     from airflow.models.connection_test import ConnectionTestKey, ConnectionTestState
-    from airflow.utils.state import CallbackState
+    from airflow.utils.state import CallbackState  # noqa: TID251
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence

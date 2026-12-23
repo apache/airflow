@@ -24,9 +24,14 @@ import pytest
 from sqlalchemy import select
 
 from airflow.models.taskinstance import TaskInstance as TI
-from airflow.providers.common.compat.sdk import AirflowException, SkipMixin, timezone
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    DagRunState,
+    SkipMixin,
+    TaskInstanceState,
+    timezone,
+)
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.utils.state import State
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs
@@ -69,7 +74,7 @@ class TestSkipMixin:
             dag_run = dag_maker.create_dagrun(
                 run_type=DagRunType.MANUAL,
                 logical_date=now,
-                state=State.FAILED,
+                state=DagRunState.FAILED,
             )
 
             with pytest.raises(DownstreamTasksSkipped) as exc_info:
@@ -82,7 +87,7 @@ class TestSkipMixin:
             dag_run = dag_maker.create_dagrun(
                 run_type=DagRunType.MANUAL,
                 execution_date=now,
-                state=State.FAILED,
+                state=DagRunState.FAILED,
             )
             session = settings.Session()
             SkipMixin().skip(dag_run=dag_run, execution_date=now, tasks=tasks)
@@ -91,7 +96,7 @@ class TestSkipMixin:
                 select(TI).where(
                     TI.dag_id == "dag",
                     TI.task_id == "task",
-                    TI.state == State.SKIPPED,
+                    TI.state == TaskInstanceState.SKIPPED,
                     TI.start_date == now,
                     TI.end_date == now,
                 )
@@ -125,8 +130,8 @@ class TestSkipMixin:
     @pytest.mark.parametrize(
         ("branch_task_ids", "expected_states"),
         [
-            (None, {"task2": State.SKIPPED, "task3": State.SKIPPED}),
-            ([], {"task2": State.SKIPPED, "task3": State.SKIPPED}),
+            (None, {"task2": TaskInstanceState.SKIPPED, "task3": TaskInstanceState.SKIPPED}),
+            ([], {"task2": TaskInstanceState.SKIPPED, "task3": TaskInstanceState.SKIPPED}),
         ],
         ids=["None", "empty-list"],
     )
@@ -178,9 +183,9 @@ class TestSkipMixin:
     @pytest.mark.parametrize(
         ("branch_task_ids", "expected_states"),
         [
-            (["task2"], {"task2": State.NONE, "task3": State.SKIPPED}),
-            (("task2",), {"task2": State.NONE, "task3": State.SKIPPED}),
-            ("task2", {"task2": State.NONE, "task3": State.SKIPPED}),
+            (["task2"], {"task2": None, "task3": TaskInstanceState.SKIPPED}),
+            (("task2",), {"task2": None, "task3": TaskInstanceState.SKIPPED}),
+            ("task2", {"task2": None, "task3": TaskInstanceState.SKIPPED}),
         ],
         ids=["list-of-task-ids", "tuple-of-task-ids", "str-task-id"],
     )
@@ -273,10 +278,10 @@ class TestSkipMixin:
             ti.refresh_from_db()
             return ti.state
 
-        assert get_state(branch_a_ti_0) == State.NONE
-        assert get_state(branch_b_ti_0) == State.SKIPPED
-        assert get_state(branch_a_ti_1) == State.SKIPPED
-        assert get_state(branch_b_ti_1) == State.NONE
+        assert get_state(branch_a_ti_0) is None
+        assert get_state(branch_b_ti_0) == TaskInstanceState.SKIPPED
+        assert get_state(branch_a_ti_1) == TaskInstanceState.SKIPPED
+        assert get_state(branch_b_ti_1) is None
 
     def test_raise_exception_on_not_accepted_branch_task_ids_type(self, dag_maker):
         with dag_maker("dag_test_skip_all_except_wrong_type"):

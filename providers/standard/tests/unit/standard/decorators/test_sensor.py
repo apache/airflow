@@ -20,9 +20,8 @@ from __future__ import annotations
 
 import pytest
 
-from airflow.providers.common.compat.sdk import AirflowSensorTimeout
+from airflow.providers.common.compat.sdk import AirflowSensorTimeout, TaskInstanceState
 from airflow.sensors.base import PokeReturnValue
-from airflow.utils.state import State
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
@@ -54,7 +53,7 @@ class TestSensorDecorator:
         sf = sensor_f()
         run_task(sf.operator)
 
-        assert run_task.state == State.SUCCESS
+        assert run_task.state == TaskInstanceState.SUCCESS
         assert run_task.xcom.get("return_value") == sensor_xcom_value
 
     def test_basic_sensor_success_returns_bool(self, run_task):
@@ -65,7 +64,7 @@ class TestSensorDecorator:
         sf = sensor_f()
         run_task(sf.operator)
 
-        assert run_task.state == State.SUCCESS
+        assert run_task.state == TaskInstanceState.SUCCESS
 
     def test_basic_sensor_failure(self, run_task):
         @task.sensor(timeout=0)
@@ -75,7 +74,7 @@ class TestSensorDecorator:
         sf = sensor_f()
         run_task(sf.operator)
 
-        assert run_task.state == State.FAILED
+        assert run_task.state == TaskInstanceState.FAILED
         assert isinstance(run_task.error, AirflowSensorTimeout)
 
     def test_basic_sensor_failure_returns_bool(self, run_task):
@@ -86,7 +85,7 @@ class TestSensorDecorator:
         sf = sensor_f()
         run_task(sf.operator)
 
-        assert run_task.state == State.FAILED
+        assert run_task.state == TaskInstanceState.FAILED
         assert isinstance(run_task.error, AirflowSensorTimeout)
 
     def test_basic_sensor_soft_fail(self, run_task):
@@ -97,7 +96,7 @@ class TestSensorDecorator:
         sf = sensor_f()
         run_task(sf.operator)
 
-        assert run_task.state == State.SKIPPED
+        assert run_task.state == TaskInstanceState.SKIPPED
 
     def test_basic_sensor_soft_fail_returns_bool(self, run_task):
         @task.sensor(timeout=0, soft_fail=True)
@@ -107,7 +106,7 @@ class TestSensorDecorator:
         sf = sensor_f()
         run_task(sf.operator)
 
-        assert run_task.state == State.SKIPPED
+        assert run_task.state == TaskInstanceState.SKIPPED
 
     def test_basic_sensor_get_upstream_output(self, dag_maker, run_task):
         ret_val = 100
@@ -130,8 +129,8 @@ class TestSensorDecorator:
         run_task(uf.operator, dag_id=dr.dag_id, run_id=dr.run_id)
         # Patch the return value for upstream_f
         assert run_task.xcom.get("return_value", task_id="upstream_f") == ret_val
-        assert run_task.state == State.SUCCESS
+        assert run_task.state == TaskInstanceState.SUCCESS
 
         run_task(sf.operator, dag_id=dr.dag_id, run_id=dr.run_id)
-        assert run_task.state == State.SUCCESS
+        assert run_task.state == TaskInstanceState.SUCCESS
         assert run_task.xcom.get("return_value", task_id="sensor_f") == sensor_xcom_value

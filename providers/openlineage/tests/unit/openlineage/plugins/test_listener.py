@@ -41,6 +41,8 @@ from airflow.providers.common.compat.sdk import (
     AirflowTaskTimeout,
     BaseOperator,
     BaseSensorOperator,
+    DagRunState,
+    TaskInstanceState,
     timezone,
 )
 from airflow.providers.openlineage.extractors.base import OperatorLineage
@@ -50,7 +52,9 @@ from airflow.providers.openlineage.plugins.macros import lineage_run_id
 from airflow.providers.openlineage.utils.emission_policy import EmissionPolicy
 from airflow.providers.openlineage.utils.selective_enable import disable_lineage, enable_lineage
 from airflow.utils import types
-from airflow.utils.state import DagRunState, State
+
+# create_dagrun seeds rows through the core model, which is typed with the core enum.
+from airflow.utils.state import DagRunState as CoreDagRunState  # noqa: TID251
 
 from tests_common.test_utils.compat import EmptyOperator, PythonOperator
 from tests_common.test_utils.config import conf_vars
@@ -412,7 +416,7 @@ class TestOpenLineageListenerAirflow2:
             run_id=run_id,
             data_interval=(date, date),
             run_type=types.DagRunType.MANUAL,
-            state=DagRunState.RUNNING,
+            state=CoreDagRunState.RUNNING,
             execution_date=date,  # type: ignore
         )
         if AIRFLOW_V_3_0_PLUS:
@@ -494,7 +498,7 @@ class TestOpenLineageListenerAirflow2:
         task_instance.run_id = "dag_run_run_id"
         task_instance.task_id = "task_id"
         task_instance.try_number = 1
-        task_instance.state = State.RUNNING
+        task_instance.state = TaskInstanceState.RUNNING
         task_instance.start_date = timezone.datetime(2023, 1, 1, 13, 1, 1)
         task_instance.end_date = timezone.datetime(2023, 1, 3, 13, 1, 1)
         task_instance.logical_date = timezone.datetime(2020, 1, 1, 1, 1, 1)
@@ -1520,7 +1524,7 @@ class TestOpenLineageListenerAirflow3:
             data_interval=(date, date),
             start_date=date,
             run_type=types.DagRunType.MANUAL,
-            state=DagRunState.QUEUED,
+            state=CoreDagRunState.QUEUED,
             **dagrun_kwargs,
         )
         task_instance = TaskInstance(t, run_id=run_id)  # type: ignore

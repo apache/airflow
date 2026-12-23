@@ -28,10 +28,9 @@ import pytest
 
 from airflow.jobs.job import Job
 from airflow.models import TaskInstance
-from airflow.providers.common.compat.sdk import timezone
+from airflow.providers.common.compat.sdk import DagRunState, timezone
 from airflow.providers.google.cloud.openlineage.utils import get_from_nullable_chain
 from airflow.providers.openlineage.plugins.listener import OpenLineageListener
-from airflow.utils.state import State
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.config import conf_vars
@@ -94,7 +93,7 @@ with tempfile.TemporaryDirectory(prefix="venv") as tmp_dir:
                 run_id=run_id,
                 run_type=DagRunType.MANUAL,
                 data_interval=(DEFAULT_DATE, DEFAULT_DATE),
-                state=State.RUNNING,
+                state=DagRunState.RUNNING,
                 start_date=DEFAULT_DATE,
                 execution_date=DEFAULT_DATE,
             )
@@ -197,7 +196,7 @@ with tempfile.TemporaryDirectory(prefix="venv") as tmp_dir:
                 run_id="test_long_stalled_task_is_killed_by_listener_overtime_if_ol_timeout_long_enough",
                 run_type=DagRunType.MANUAL,
                 data_interval=(DEFAULT_DATE, DEFAULT_DATE),
-                state=State.RUNNING,
+                state=DagRunState.RUNNING,
                 start_date=DEFAULT_DATE,
                 execution_date=DEFAULT_DATE,
             )

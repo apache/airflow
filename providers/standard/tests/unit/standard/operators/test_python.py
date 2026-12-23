@@ -45,7 +45,7 @@ from slugify import slugify
 from airflow.exceptions import AirflowProviderDeprecationWarning, DeserializingResultError
 from airflow.models.connection import Connection
 from airflow.models.taskinstance import TaskInstance, clear_task_instances
-from airflow.providers.common.compat.sdk import AirflowException, BaseOperator
+from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, DagRunState, TaskInstanceState
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import (
     BranchExternalPythonOperator,
@@ -61,7 +61,6 @@ from airflow.providers.standard.operators.python import (
 )
 from airflow.providers.standard.utils.python_virtualenv import _execute_in_subprocess, prepare_virtualenv
 from airflow.utils.session import create_session
-from airflow.utils.state import DagRunState, State, TaskInstanceState
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.compat import TriggerRule, timezone
@@ -462,7 +461,12 @@ class TestBranchOperator(BasePythonTest):
         else:
             self.dag_maker.run_ti(self.task_id, dr)
             self.assert_expected_task_states(
-                dr, {self.task_id: State.SUCCESS, "branch_1": State.NONE, "branch_2": State.SKIPPED}
+                dr,
+                {
+                    self.task_id: TaskInstanceState.SUCCESS,
+                    "branch_1": None,
+                    "branch_2": TaskInstanceState.SKIPPED,
+                },
             )
 
     def test_with_skip_in_branch_downstream_dependencies(self):
@@ -479,7 +483,7 @@ class TestBranchOperator(BasePythonTest):
         dr = self.dag_maker.create_dagrun()
         self.dag_maker.run_ti(self.task_id, dr)
         self.assert_expected_task_states(
-            dr, {self.task_id: State.SUCCESS, "branch_1": State.NONE, "branch_2": State.NONE}
+            dr, {self.task_id: TaskInstanceState.SUCCESS, "branch_1": None, "branch_2": None}
         )
 
     def test_with_skip_in_branch_downstream_dependencies2(self):
@@ -501,7 +505,12 @@ class TestBranchOperator(BasePythonTest):
         else:
             self.dag_maker.run_ti(branch_op.task_id, dr)
             self.assert_expected_task_states(
-                dr, {self.task_id: State.SUCCESS, "branch_1": State.SKIPPED, "branch_2": State.NONE}
+                dr,
+                {
+                    self.task_id: TaskInstanceState.SUCCESS,
+                    "branch_1": TaskInstanceState.SKIPPED,
+                    "branch_2": None,
+                },
             )
 
     def test_clear_skipped_downstream_task(self, dag_maker):
@@ -541,9 +550,9 @@ class TestBranchOperator(BasePythonTest):
                 dag_maker.run_ti(task.task_id, dr)
 
             expected_states = {
-                self.task_id: State.SUCCESS,
-                "branch_1": State.SUCCESS,
-                "branch_2": State.SKIPPED,
+                self.task_id: TaskInstanceState.SUCCESS,
+                "branch_1": TaskInstanceState.SUCCESS,
+                "branch_2": TaskInstanceState.SKIPPED,
             }
 
             self.assert_expected_task_states(dr, expected_states)
@@ -609,14 +618,19 @@ class TestBranchOperator(BasePythonTest):
         else:
             self.dag_maker.run_ti(self.task_id, dr)
             self.assert_expected_task_states(
-                dr, {self.task_id: State.SUCCESS, "branch_1": State.SKIPPED, "branch_2": State.SKIPPED}
+                dr,
+                {
+                    self.task_id: TaskInstanceState.SUCCESS,
+                    "branch_1": TaskInstanceState.SKIPPED,
+                    "branch_2": TaskInstanceState.SKIPPED,
+                },
             )
 
     @pytest.mark.parametrize(
         ("choice", "expected_states"),
         [
-            ("task1", [State.SUCCESS, State.SUCCESS, State.SUCCESS]),
-            ("join", [State.SUCCESS, State.SKIPPED, State.SUCCESS]),
+            ("task1", [TaskInstanceState.SUCCESS, TaskInstanceState.SUCCESS, TaskInstanceState.SUCCESS]),
+            ("join", [TaskInstanceState.SUCCESS, TaskInstanceState.SKIPPED, TaskInstanceState.SUCCESS]),
         ],
     )
     def test_empty_branch(self, choice, expected_states, session):
@@ -644,7 +658,7 @@ class TestBranchOperator(BasePythonTest):
                 try:
                     task_instance = self.dag_maker.run_ti(task_id, dr)
                 except DownstreamTasksSkipped:
-                    task_instance.set_state(State.SUCCESS)
+                    task_instance.set_state(TaskInstanceState.SUCCESS)
             else:
                 task_instance = self.dag_maker.run_ti(task_id, dr)
             return task_instance.state
@@ -665,12 +679,16 @@ class TestShortCircuitOperator(BasePythonTest):
         self.op2 = EmptyOperator(task_id="op2")
 
     all_downstream_skipped_states = {
-        "short_circuit": State.SUCCESS,
-        "op1": State.SKIPPED,
-        "op2": State.SKIPPED,
+        "short_circuit": TaskInstanceState.SUCCESS,
+        "op1": TaskInstanceState.SKIPPED,
+        "op2": TaskInstanceState.SKIPPED,
     }
     all_downstream_skipped_tasks = {"op1", "op2"}
-    all_success_states = {"short_circuit": State.SUCCESS, "op1": State.SUCCESS, "op2": State.SUCCESS}
+    all_success_states = {
+        "short_circuit": TaskInstanceState.SUCCESS,
+        "op1": TaskInstanceState.SUCCESS,
+        "op2": TaskInstanceState.SUCCESS,
+    }
     all_success_skipped_tasks: set[str] = set()
 
     @pytest.mark.parametrize(
@@ -706,7 +724,7 @@ class TestShortCircuitOperator(BasePythonTest):
                 False,
                 TriggerRule.ALL_SUCCESS,
                 {"op1"},
-                {"short_circuit": State.SUCCESS, "op1": State.SKIPPED, "op2": State.NONE},
+                {"short_circuit": TaskInstanceState.SUCCESS, "op1": TaskInstanceState.SKIPPED, "op2": None},
             ),
             # Skip downstream tasks via a falsy value, respect trigger rules, default trigger rule on all
             # downstream tasks
@@ -715,7 +733,7 @@ class TestShortCircuitOperator(BasePythonTest):
                 False,
                 TriggerRule.ALL_SUCCESS,
                 {"op1"},
-                {"short_circuit": State.SUCCESS, "op1": State.SKIPPED, "op2": State.NONE},
+                {"short_circuit": TaskInstanceState.SUCCESS, "op1": TaskInstanceState.SKIPPED, "op2": None},
             ),
             # Skip downstream tasks, respect trigger rules, non-default trigger rule on a downstream task
             (
@@ -723,7 +741,11 @@ class TestShortCircuitOperator(BasePythonTest):
                 False,
                 TriggerRule.ALL_DONE,
                 {"op1"},
-                {"short_circuit": State.SUCCESS, "op1": State.SKIPPED, "op2": State.SUCCESS},
+                {
+                    "short_circuit": TaskInstanceState.SUCCESS,
+                    "op1": TaskInstanceState.SKIPPED,
+                    "op2": TaskInstanceState.SUCCESS,
+                },
             ),
             # Skip downstream tasks via a falsy value, respect trigger rules, non-default trigger rule on a
             # downstream task
@@ -732,7 +754,11 @@ class TestShortCircuitOperator(BasePythonTest):
                 False,
                 TriggerRule.ALL_DONE,
                 {"op1"},
-                {"short_circuit": State.SUCCESS, "op1": State.SKIPPED, "op2": State.SUCCESS},
+                {
+                    "short_circuit": TaskInstanceState.SUCCESS,
+                    "op1": TaskInstanceState.SKIPPED,
+                    "op2": TaskInstanceState.SUCCESS,
+                },
             ),
             # Do not skip downstream tasks, do not respect trigger rules, default trigger rule on all
             # downstream tasks
@@ -858,9 +884,9 @@ class TestShortCircuitOperator(BasePythonTest):
             assert self.op2.trigger_rule == TriggerRule.ALL_SUCCESS
 
             expected_states = {
-                "short_circuit": State.SUCCESS,
-                "op1": State.SKIPPED,
-                "op2": State.SKIPPED,
+                "short_circuit": TaskInstanceState.SUCCESS,
+                "op1": TaskInstanceState.SKIPPED,
+                "op2": TaskInstanceState.SKIPPED,
             }
             self.assert_expected_task_states(dr, expected_states)
 
@@ -2276,7 +2302,12 @@ class BaseTestBranchPythonVirtualenvOperator(BaseTestPythonVirtualenvOperator):
         else:
             self.dag_maker.run_ti(self.task_id, dr)
             self.assert_expected_task_states(
-                dr, {self.task_id: State.SUCCESS, "branch_1": State.NONE, "branch_2": State.SKIPPED}
+                dr,
+                {
+                    self.task_id: TaskInstanceState.SUCCESS,
+                    "branch_1": None,
+                    "branch_2": TaskInstanceState.SKIPPED,
+                },
             )
 
     def test_with_skip_in_branch_downstream_dependencies(self):
@@ -2293,7 +2324,7 @@ class BaseTestBranchPythonVirtualenvOperator(BaseTestPythonVirtualenvOperator):
         dr = self.dag_maker.create_dagrun()
         self.dag_maker.run_ti(branch_op.task_id, dr)
         self.assert_expected_task_states(
-            dr, {self.task_id: State.SUCCESS, "branch_1": State.NONE, "branch_2": State.NONE}
+            dr, {self.task_id: TaskInstanceState.SUCCESS, "branch_1": None, "branch_2": None}
         )
 
     def test_with_skip_in_branch_downstream_dependencies2(self):
@@ -2317,7 +2348,12 @@ class BaseTestBranchPythonVirtualenvOperator(BaseTestPythonVirtualenvOperator):
         else:
             self.dag_maker.run_ti(branch_op.task_id, dr)
             self.assert_expected_task_states(
-                dr, {self.task_id: State.SUCCESS, "branch_1": State.SKIPPED, "branch_2": State.NONE}
+                dr,
+                {
+                    self.task_id: TaskInstanceState.SUCCESS,
+                    "branch_1": TaskInstanceState.SKIPPED,
+                    "branch_2": None,
+                },
             )
 
     def test_clear_skipped_downstream_task(self):
@@ -2360,9 +2396,9 @@ class BaseTestBranchPythonVirtualenvOperator(BaseTestPythonVirtualenvOperator):
                 self.dag_maker.run_ti(task.task_id, dr)
 
             expected_states = {
-                self.task_id: State.SUCCESS,
-                "branch_1": State.SUCCESS,
-                "branch_2": State.SKIPPED,
+                self.task_id: TaskInstanceState.SUCCESS,
+                "branch_1": TaskInstanceState.SUCCESS,
+                "branch_2": TaskInstanceState.SKIPPED,
             }
 
             self.assert_expected_task_states(dr, expected_states)

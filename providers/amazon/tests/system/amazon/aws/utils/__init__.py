@@ -41,7 +41,7 @@ try:
 except ImportError:
     # Compatibility for Airflow < 3.1
     from airflow.utils.trigger_rule import TriggerRule  # type: ignore[no-redef,attr-defined]
-from airflow.utils.state import DagRunState, State
+from airflow.providers.common.compat.sdk import DagRunState, TaskInstanceState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
@@ -296,7 +296,7 @@ def all_tasks_passed(ti) -> bool:
             return RuntimeTaskInstance.get_dagrun_state(ti.dag_id, ti.run_id) != DagRunState.FAILED
 
     task_runs = ti.get_dagrun().get_task_instances()
-    return all([_task.state != State.FAILED for _task in task_runs])
+    return all([_task.state != TaskInstanceState.FAILED for _task in task_runs])
 
 
 @task(trigger_rule=TriggerRule.ALL_DONE)

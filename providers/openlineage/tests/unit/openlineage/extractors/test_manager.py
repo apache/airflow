@@ -34,7 +34,7 @@ from openlineage.client.facet_v2 import (
 
 from airflow.models.taskinstance import TaskInstance
 from airflow.providers.common.compat.lineage.entities import Column, File, Table, User
-from airflow.providers.common.compat.sdk import BaseOperator, Context, ObjectStoragePath
+from airflow.providers.common.compat.sdk import BaseOperator, Context, ObjectStoragePath, TaskInstanceState
 from airflow.providers.common.sql.hooks.lineage import SqlJobHookLineageExtra
 from airflow.providers.openlineage.extractors import OperatorLineage
 from airflow.providers.openlineage.extractors.manager import (
@@ -43,7 +43,6 @@ from airflow.providers.openlineage.extractors.manager import (
 )
 from airflow.providers.openlineage.utils.emission_policy import DatasetFilter, EmissionPolicy, Rule
 from airflow.providers.openlineage.utils.utils import Asset
-from airflow.utils.state import State, TaskInstanceState
 
 from tests_common.test_utils.compat import DateTimeSensor, PythonOperator
 from tests_common.test_utils.markers import skip_if_force_lowest_dependencies_marker, skip_if_not_installed
@@ -488,7 +487,7 @@ def test_extractor_manager_gets_data_from_pythonoperator(session, dag_maker, hoo
     dr = dag_maker.create_dagrun()
     ti = TaskInstance(task=task, run_id=dr.run_id)
     ti.refresh_from_db()
-    ti.state = State.QUEUED
+    ti.state = TaskInstanceState.QUEUED
     session.merge(ti)
     session.commit()
 

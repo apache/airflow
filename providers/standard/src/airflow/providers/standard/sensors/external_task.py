@@ -33,6 +33,8 @@ from airflow.providers.common.compat.sdk import (
     AirflowSkipException,
     BaseOperatorLink,
     BaseSensorOperator,
+    DagRunState,
+    TaskInstanceState,
     XCom,
     conf,
 )
@@ -55,7 +57,6 @@ from airflow.providers.standard.version_compat import (
     BaseOperator,
 )
 from airflow.utils.file import correct_maybe_zipped
-from airflow.utils.state import State, TaskInstanceState
 
 if not AIRFLOW_V_3_0_PLUS:
     from airflow.utils.session import NEW_SESSION, provide_session
@@ -272,17 +273,18 @@ class ExternalTaskSensor(BaseSensorOperator):
 
         # check the requested states are all valid states for the target type, be it dag or task
         if external_task_ids or external_task_group_id:
-            if not total_states <= set(State.task_states):
+            task_states = (None, *TaskInstanceState)
+            if not total_states <= set(task_states):
                 raise ValueError(
                     "Valid values for `allowed_states`, `skipped_states` and `failed_states` "
                     "when `external_task_id` or `external_task_ids` or `external_task_group_id` "
-                    f"is not `None`: {State.task_states}"
+                    f"is not `None`: {task_states}"
                 )
 
-        elif not total_states <= set(State.dag_states):
+        elif not total_states <= set(DagRunState):
             raise ValueError(
                 "Valid values for `allowed_states`, `skipped_states` and `failed_states` "
-                f"when `external_task_id` and `external_task_group_id` is `None`: {State.dag_states}"
+                f"when `external_task_id` and `external_task_group_id` is `None`: {tuple(DagRunState)}"
             )
 
         if execution_delta is not None and execution_date_fn is not None:

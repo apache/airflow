@@ -59,7 +59,7 @@ from airflow.providers.amazon.version_compat import (
 )
 from airflow.providers.common.compat.sdk import AirflowException, Stats, timezone
 from airflow.utils.helpers import merge_dicts, prune_dict
-from airflow.utils.state import State
+from airflow.utils.state import State  # noqa: TID251
 
 if AIRFLOW_V_3_4_PLUS:
     from airflow.executors.workloads.base import WorkloadType

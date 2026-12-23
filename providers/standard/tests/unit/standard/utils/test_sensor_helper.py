@@ -26,6 +26,7 @@ import pendulum
 import pytest
 
 from airflow.models import DagBag, TaskInstance
+from airflow.providers.common.compat.sdk import TaskInstanceState
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.utils.sensor_helper import (
     _count_runs_by_task_states,
@@ -36,7 +37,9 @@ from airflow.providers.standard.utils.sensor_helper import (
     _task_id_of_state_key,
     _unambiguous_task_id_groups,
 )
-from airflow.utils.state import DagRunState, TaskInstanceState
+
+# create_dagrun seeds rows through the core model, which is typed with the core enum.
+from airflow.utils.state import DagRunState as CoreDagRunState  # noqa: TID251
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils import db
@@ -105,7 +108,7 @@ class TestSensorHelper:
             run_type=run_type,
             data_interval=data_interval,
             start_date=now,
-            state=DagRunState.SUCCESS,  # not important
+            state=CoreDagRunState.SUCCESS,  # not important
             external_trigger=False,
             execution_date=execution_date,  # type: ignore[call-arg]
         )
