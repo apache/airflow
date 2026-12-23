@@ -1112,7 +1112,7 @@ class AssetStateStoreAccessor:
         await SUPERVISOR_COMMS.asend(self._build_set_message(key, value))
         self._incr("write")
 
-    def build_stored_value(self, key: str, value: JsonValue) -> JsonValue:
+    def _build_stored_value(self, key: str, value: JsonValue) -> JsonValue:
         """Validate ``value`` and return what the database should hold for ``key``."""
         _validate_state_store_value(value)
 
@@ -1131,7 +1131,7 @@ class AssetStateStoreAccessor:
         return stored
 
     def _build_set_message(self, key: str, value: JsonValue) -> ToSupervisor:
-        stored = self.build_stored_value(key, value)
+        stored = self._build_stored_value(key, value)
         msg: ToSupervisor
         if self._name:
             msg = SetAssetStateStoreByName(name=self._name, key=key, value=stored)
@@ -1375,7 +1375,7 @@ class _TriggerAssetStateStoreAccessors(AssetStateStoreAccessors):
 
     def build_event_writes(self, updates: dict[str, JsonValue]) -> dict[str, dict[str, JsonValue]]:
         """
-        Return the stored values of an event's ``asset_state_updates``, by watched asset name.
+        Return the stored values of an event's ``state_updates``, by watched asset name.
 
         The triggerer writes them with the event instead of sending them to the API server, so a
         worker-side state store backend offloads each value here, as ``set`` would.
@@ -1384,7 +1384,7 @@ class _TriggerAssetStateStoreAccessors(AssetStateStoreAccessors):
         for name, accessor in sorted(self._by_name.items()):
             stored: dict[str, JsonValue] = {}
             for key, value in updates.items():
-                stored[key] = accessor.build_stored_value(key, value)
+                stored[key] = accessor._build_stored_value(key, value)
                 accessor._incr("write")
             writes[name] = stored
         return writes

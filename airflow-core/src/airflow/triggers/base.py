@@ -488,7 +488,7 @@ class AssetTriggerEvent(TriggerEvent):
     remains available in each asset event's extras and to any deferred task resumed
     by the same trigger.
 
-    ``asset_state_updates`` maps asset state store keys to the values a watcher trigger wants
+    ``state_updates`` maps asset state store keys to the values a watcher trigger wants
     saved with this event. The triggerer writes them to every asset the trigger watches, in the
     same database transaction as the asset events, so a crash cannot save one without the other.
     Saving a cursor this way, instead of calling ``asset_state_store.aset`` around the ``yield``,
@@ -500,16 +500,16 @@ class AssetTriggerEvent(TriggerEvent):
     type: Literal["AssetTriggerEvent"] = "AssetTriggerEvent"
     partition_key: Annotated[str, StringConstraints(pattern=r"\S", max_length=250)] | None = None
     # max_length matches asset_state_store.key, so a key the column rejects fails in the trigger.
-    asset_state_updates: (
-        dict[Annotated[str, StringConstraints(min_length=1, max_length=512)], JsonValue] | None
-    ) = None
+    state_updates: dict[Annotated[str, StringConstraints(min_length=1, max_length=512)], JsonValue] | None = (
+        None
+    )
 
     def __init__(
         self,
         payload,
         *,
         partition_key: str | None = None,
-        asset_state_updates: dict[str, JsonValue] | None = None,
+        state_updates: dict[str, JsonValue] | None = None,
         **kwargs,
     ):
         # Explicitly set type so serialization includes it. The triggerer supervisor
@@ -518,20 +518,20 @@ class AssetTriggerEvent(TriggerEvent):
             payload=payload,
             type=kwargs.pop("type", "AssetTriggerEvent"),
             partition_key=partition_key,
-            asset_state_updates=asset_state_updates,
+            state_updates=state_updates,
             **kwargs,
         )
 
-    @field_validator("asset_state_updates")
+    @field_validator("state_updates")
     @classmethod
-    def validate_asset_state_values(cls, updates: dict[str, JsonValue] | None) -> dict[str, JsonValue] | None:
+    def validate_state_updates(cls, updates: dict[str, JsonValue] | None) -> dict[str, JsonValue] | None:
         # Checked here, so the trigger fails before it yields: past the yield, an invalid value can
         # only be dropped. json.dumps would store NaN and Inf as text that is not JSON.
         if updates is not None:
             if any(value is None for value in updates.values()):
-                raise ValueError("asset_state_updates values cannot be None")
+                raise ValueError("state_updates values cannot be None")
             if any(_has_non_finite_number(value) for value in updates.values()):
-                raise ValueError("asset_state_updates values must not contain NaN or Inf")
+                raise ValueError("state_updates values must not contain NaN or Inf")
         return updates
 
 

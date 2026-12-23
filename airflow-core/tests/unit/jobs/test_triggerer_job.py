@@ -4996,26 +4996,26 @@ class TestTriggerRunner:
                 None,
                 "etag-1",
                 None,
-                "Ignoring asset_state_updates: the trigger does not watch an asset",
+                "Ignoring state_updates: the trigger does not watch an asset",
                 id="no-store",
             ),
             pytest.param(
                 "failing",
                 "etag-1",
                 None,
-                "Sending the event without its asset_state_updates: they could not be stored",
+                "Sending the event without its state_updates: they could not be stored",
                 id="store-fails",
             ),
             pytest.param(
                 "watcher",
                 2**70,
                 None,
-                "Sending the event without its asset_state_updates: they could not be stored",
+                "Sending the event without its state_updates: they could not be stored",
                 id="not-encodable",
             ),
         ],
     )
-    def test_run_trigger_queues_asset_state_updates_as_writes(
+    def test_run_trigger_queues_state_updates_as_writes(
         self, cap_structlog, store_kind, cursor, expected_writes, expected_warning
     ) -> None:
         class _StateTrigger(BaseEventTrigger):
@@ -5023,7 +5023,7 @@ class TestTriggerRunner:
                 return ("tests._StateTrigger", {})
 
             async def run(self):
-                yield AssetTriggerEvent({"key": "a"}, asset_state_updates={"cursor": cursor})
+                yield AssetTriggerEvent({"key": "a"}, state_updates={"cursor": cursor})
 
         trigger_runner = TriggerRunner()
         trigger_runner.triggers = {

@@ -510,7 +510,7 @@ class TriggerEventEntry(NamedTuple):
     trigger_id: int
     event: DiscrimatedTriggerEvent
     persist_seq: int | None  # None when the event does not gate a broker advance
-    # The event's asset_state_updates as the database should hold them, by watched asset name.
+    # The event's state_updates as the database should hold them, by watched asset name.
     asset_state_writes: dict[str, dict[str, JsonValue]] | None = None
 
 
@@ -2703,14 +2703,14 @@ class TriggerRunner:
     async def _extract_asset_state_writes(
         self, trigger_id: int, trigger: BaseTrigger, event: TriggerEvent
     ) -> tuple[TriggerEvent, dict[str, dict[str, JsonValue]] | None]:
-        """Split an event's ``asset_state_updates`` into the values the supervisor saves with it."""
-        if not isinstance(event, AssetTriggerEvent) or not event.asset_state_updates:
+        """Split an event's ``state_updates`` into the values the supervisor saves with it."""
+        if not isinstance(event, AssetTriggerEvent) or not event.state_updates:
             return event, None
         writes = None
         store = getattr(trigger, "asset_state_store", None)
         if isinstance(store, _TriggerAssetStateStoreAccessors):
             try:
-                writes = store.build_event_writes(event.asset_state_updates)
+                writes = store.build_event_writes(event.state_updates)
                 # A value the wire cannot carry, such as an int past 64 bits, would otherwise fail
                 # the whole batch sent to the supervisor.
                 _new_encoder().encode(writes)
@@ -2719,17 +2719,17 @@ class TriggerRunner:
                 # The trigger may have consumed what it read, so failing it here would lose the
                 # event. Without the writes, a restart reads the older state and sends it again.
                 await self.log.awarning(
-                    "Sending the event without its asset_state_updates: they could not be stored",
+                    "Sending the event without its state_updates: they could not be stored",
                     name=self.triggers[trigger_id]["name"],
                     error=str(error),
                 )
         else:
             await self.log.awarning(
-                "Ignoring asset_state_updates: the trigger does not watch an asset",
+                "Ignoring state_updates: the trigger does not watch an asset",
                 name=self.triggers[trigger_id]["name"],
             )
         # A worker-side state store backend may have offloaded the values, so send only the writes.
-        return event.model_copy(update={"asset_state_updates": None}), writes
+        return event.model_copy(update={"state_updates": None}), writes
 
     async def run_trigger(
         self,

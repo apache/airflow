@@ -39,14 +39,14 @@ def test_asset_trigger_event_rejects_invalid_partition_key(partition_key):
         AssetTriggerEvent({"changed": True}, partition_key=partition_key)
 
 
-def test_asset_trigger_event_keeps_asset_state_updates():
-    event = AssetTriggerEvent({"changed": True}, asset_state_updates={"cursor": {"etag": "a"}})
+def test_asset_trigger_event_keeps_state_updates():
+    event = AssetTriggerEvent({"changed": True}, state_updates={"cursor": {"etag": "a"}})
 
-    assert event.asset_state_updates == {"cursor": {"etag": "a"}}
+    assert event.state_updates == {"cursor": {"etag": "a"}}
 
 
 @pytest.mark.parametrize(
-    "asset_state_updates",
+    "state_updates",
     [
         {"": "a"},
         {"x" * 513: "a"},
@@ -57,9 +57,9 @@ def test_asset_trigger_event_keeps_asset_state_updates():
         {"cursor": {"seen": [1.0, float("inf")]}},
     ],
 )
-def test_asset_trigger_event_rejects_invalid_asset_state_updates(asset_state_updates):
-    with pytest.raises(ValidationError, match="asset_state_updates"):
-        AssetTriggerEvent({"changed": True}, asset_state_updates=asset_state_updates)
+def test_asset_trigger_event_rejects_invalid_state_updates(state_updates):
+    with pytest.raises(ValidationError, match="state_updates"):
+        AssetTriggerEvent({"changed": True}, state_updates=state_updates)
 
 
 class DummyOperator(BaseOperator):

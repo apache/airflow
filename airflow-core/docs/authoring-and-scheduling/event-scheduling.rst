@@ -85,7 +85,7 @@ Saving a cursor with the event
 A trigger that keeps a cursor in the asset state store can save it in the same transaction as the event,
 so a triggerer restart does not lose the event (at worst it sends it again)::
 
-    yield AssetTriggerEvent({"record_id": new_id}, asset_state_updates={"last_seen_id": new_id})
+    yield AssetTriggerEvent({"record_id": new_id}, state_updates={"last_seen_id": new_id})
 
 See :doc:`/core-concepts/asset-state-store` for details.
 

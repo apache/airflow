@@ -183,11 +183,11 @@ Saving state with an event
 
 A watcher trigger usually keeps a cursor, such as the last record ID or object version it reported. Saving that cursor with ``aset`` and then yielding the event leaves a gap: ``aset`` is written at once, while the triggerer writes the event to the database a moment later. If the triggerer stops in between, the cursor says the record was reported but no event exists, and the event is lost. Saving after the ``yield`` does not close the gap either.
 
-Pass the cursor in ``asset_state_updates`` of an :class:`~airflow.triggers.base.AssetTriggerEvent` instead. The triggerer saves those keys to every asset the trigger watches in the same database transaction as the asset events, so either both are saved or neither is. If the triggerer stops before that transaction, the restarted trigger reads the previous cursor and sends the event again. An event can therefore be sent twice, but it is not lost.
+Pass the cursor in ``state_updates`` of an :class:`~airflow.triggers.base.AssetTriggerEvent` instead. The triggerer saves those keys to every asset the trigger watches in the same database transaction as the asset events, so either both are saved or neither is. If the triggerer stops before that transaction, the restarted trigger reads the previous cursor and sends the event again. An event can therefore be sent twice, but it is not lost.
 
 The new values are readable only after that transaction commits, which happens shortly after the ``yield``. Read the cursor once when ``run()`` starts, and keep it in memory after each event, as in the example below. A trigger that reads it back with ``aget`` after every event gets the old value and sends the same event again. For the same reason, do not also write a key saved with events through ``aset`` or ``adelete``: those are saved at once, so an event still waiting to be saved then overwrites them with its older value.
 
-``asset_state_updates`` was added in Airflow 3.5.0. The values follow the same rules as ``set``. If they cannot be stored after the ``yield``, for example because a worker-side backend cannot reach its storage or the database refuses a key, the triggerer logs a warning and saves the event without them, so a restart sends it again. Two cases are only partly covered by the single transaction:
+``state_updates`` was added in Airflow 3.5.0. The values follow the same rules as ``set``. If they cannot be stored after the ``yield``, for example because a worker-side backend cannot reach its storage or the database refuses a key, the triggerer logs a warning and saves the event without them, so a restart sends it again. Two cases are only partly covered by the single transaction:
 
 * A worker-side ``[workers] state_store_backend`` offloads values the same way as ``set``, when the event is yielded, and the database transaction only holds the reference. A backend that writes a key to the same location every time, such as the ObjectStorage backend of the ``common.io`` provider, replaces the stored value before the event is saved.
 * A custom ``[state_store] backend`` receives the same session, and shares the transaction only if it writes through that session. The default backend does.
@@ -230,7 +230,7 @@ The new values are readable only after that transaction commits, which happens s
                 if new_id is not None:
                     yield AssetTriggerEvent(
                         {"status": "success", "record_id": new_id},
-                        asset_state_updates={key: new_id},
+                        state_updates={key: new_id},
                     )
                     last_seen = new_id
 
