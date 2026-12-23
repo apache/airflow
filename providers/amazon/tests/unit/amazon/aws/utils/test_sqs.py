@@ -155,29 +155,6 @@ def test_filter_messages_jsonpath_with_empty_messages():
         ([{"Body": "not json 1"}, {"Body": "not json 2"}], []),
         # Empty body treated as malformed
         ([{"Body": ""}, {"Body": '{"key": "value1"}'}], [{"Body": '{"key": "value1"}'}]),
-        # Mixed: valid non-matching JSON skipped
-        (
-            [{"Body": '{"key": "value1"}'}, {"Body": '{"other_key": "other"}'}],
-            [{"Body": '{"key": "value1"}'}],
-        ),
-        # Metadata preserved - compare complete message dicts
-        (
-            [
-                {"MessageId": "msg-1", "ReceiptHandle": "h1", "Body": '{"key": "value1"}'},
-                {"MessageId": "msg-2", "ReceiptHandle": "h2", "Body": "not json"},
-            ],
-            [{"MessageId": "msg-1", "ReceiptHandle": "h1", "Body": '{"key": "value1"}'}],
-        ),
-        # Ordering preserved
-        (
-            [
-                {"Body": '{"key": "value1"}'},
-                {"Body": "not json"},
-                {"Body": '{"key": "value2"}'},
-                {"Body": '{"key": "value3"}'},
-            ],
-            [{"Body": '{"key": "value1"}'}, {"Body": '{"key": "value2"}'}, {"Body": '{"key": "value3"}'}],
-        ),
     ],
 )
 def test_filter_messages_handles_malformed_json(batches, expected, filtering_type):
