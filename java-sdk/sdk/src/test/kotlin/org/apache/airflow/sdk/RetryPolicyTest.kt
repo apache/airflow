@@ -60,6 +60,21 @@ internal class RetryPolicyTest {
   }
 
   @Test
+  @DisplayName("Should give a condition and a switch their own policy, without a Dag policy")
+  fun shouldSetTheDecidersPolicy() {
+    val dag = DagDef("deciders")
+    val load = dag.task<Void>("load", NoopTask::class.java)
+    dag.If("has_rows", HasRows::class.java).retryPolicy(RetryPolicies.rules()).Then(load)
+    dag.Switch("pick_path", PickPath::class.java).retryPolicy(RetryPolicies.rules()).Case(load)
+
+    val tasks = serialized(dag)
+
+    assertEquals(true, tasks.getValue("has_rows")["has_retry_policy"])
+    assertEquals(true, tasks.getValue("pick_path")["has_retry_policy"])
+    assertFalse("has_retry_policy" in tasks.getValue("load"))
+  }
+
+  @Test
   @DisplayName("Should leave has_retry_policy out of a Dag without a policy")
   fun shouldLeaveOutAMissingPolicy() {
     val dag = DagDef("plain")
@@ -120,13 +135,17 @@ internal class RetryPolicyTest {
       message { RetryDecision.useDefault().delay(Duration.ZERO) },
     )
     assertEquals("A useDefault() decision takes no reason", message { RetryDecision.useDefault().reason("why") })
+    val longest = Duration.ofNanos(Long.MAX_VALUE)
+    val tooLong = longest.plusNanos(1)
+    assertEquals(RetryAction.RETRY, RetryDecision.retry().delay(longest).action(), "the longest delay fits")
+    assertEquals(RetryAction.RESCHEDULE, RetryDecision.reschedule(0, longest).action(), "the longest timeout fits")
     assertEquals(
-      "The delay of a retry decision is PT24000000000H; use at most PT23999999976H",
-      message { RetryDecision.retry().delay(Duration.ofDays(1_000_000_000)) },
+      "The delay of a retry decision is PT2562047H47M16.854775808S; use at most PT2562047H47M16.854775807S",
+      message { RetryDecision.retry().delay(tooLong) },
     )
     assertEquals(
-      "The reschedule timeout is PT24000000000H; use at most PT23999999976H",
-      message { RetryDecision.reschedule(0, Duration.ofDays(1_000_000_000)) },
+      "The reschedule timeout is PT2562047H47M16.854775808S; use at most PT2562047H47M16.854775807S",
+      message { RetryDecision.reschedule(0, tooLong) },
     )
   }
 

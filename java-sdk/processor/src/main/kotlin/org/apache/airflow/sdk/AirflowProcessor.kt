@@ -1115,9 +1115,16 @@ class AirflowProcessor : AbstractProcessor() {
     val taskId = method.getAnnotation(Airflow.RetryPolicy::class.java).task
     val inDag = owner.getAnnotation(Airflow.Dag::class.java) != null
     val inGroup = owner.getAnnotation(Airflow.TaskGroup::class.java) != null || owner.getAnnotation(Airflow.Loop::class.java) != null
+    val methods = owner.enclosedElements.filterIsInstance<ExecutableElement>()
     require(inDag || inGroup) {
+      val handlers = methods.any { it.getAnnotation(Airflow.TaskHandler::class.java) != null }
       "@Airflow.RetryPolicy method '$name' must be in an @Airflow.Dag class, or in the @Airflow.TaskGroup or " +
-        "@Airflow.Loop class that declares its task; a task handler takes no retry policy"
+        "@Airflow.Loop class that declares its task, and class ${owner.simpleName} is neither, so nothing would " +
+        "use it" + if (handlers) "; a task handler takes no retry policy" else ""
+    }
+    require(TaskKind.declaring.none { kind -> method.annotationMirrors.any { it.names(kind.annotation) } }) {
+      "@Airflow.RetryPolicy method '$name' also declares a task; put the policy on a method of its own and name " +
+        "the task with @Airflow.RetryPolicy(task = ...)"
     }
     require(taskId.isNotEmpty() || inDag) {
       "@Airflow.RetryPolicy method '$name' sets no task, so it is the Dag's policy and must be in the @Airflow.Dag class"
@@ -1125,14 +1132,11 @@ class AirflowProcessor : AbstractProcessor() {
     require(method.modifiers.none { it == Modifier.PRIVATE || it == Modifier.STATIC || it == Modifier.ABSTRACT }) {
       "@Airflow.RetryPolicy method '$name' must not be private, static or abstract"
     }
-    val form =
-      retryPolicyForm(method)
-        ?: throw IllegalArgumentException(
-          "@Airflow.RetryPolicy method '$name' must take (Throwable, RetryContext) and return RetryDecision, " +
-            "or take nothing and return RetryPolicy",
-        )
+    val form = retryPolicyForm(method) ?: throw IllegalArgumentException(retryPolicyFormError(method))
+    // What the generated call can throw, with each thrown type variable as javac infers it there.
+    val thrown = method.thrownTypes.map { inferredThrownType(it) }
     if (form == RetryPolicyForm.FACTORY) {
-      val checked = method.thrownTypes.filterNot { isUnchecked(it) }
+      val checked = thrown.filterNot { isUnchecked(it) }
       require(checked.isEmpty()) {
         "@Airflow.RetryPolicy method '$name' returns a RetryPolicy, so it runs when the Dag is built, where a " +
           "checked exception cannot be thrown; it must not throw: ${checked.joinToString()}"
@@ -1140,19 +1144,18 @@ class AirflowProcessor : AbstractProcessor() {
     } else {
       // The generated RetryPolicy.evaluate throws Exception, so the method may throw any Exception, but no
       // other checked Throwable.
-      val beyond = method.thrownTypes.filterNot { isUnchecked(it) || isException(it) }
+      val beyond = thrown.filterNot { isUnchecked(it) || isException(it) }
       require(beyond.isEmpty()) {
         "@Airflow.RetryPolicy method '$name' is called from RetryPolicy.evaluate, which throws Exception; it " +
           "must not throw: ${beyond.joinToString()}"
       }
     }
-    val methods = owner.enclosedElements.filterIsInstance<ExecutableElement>()
-    require(methods.count { it.getAnnotation(Airflow.RetryPolicy::class.java)?.task == taskId } == 1) {
-      if (taskId.isEmpty()) {
-        "Class ${owner.simpleName} declares more than one @Airflow.RetryPolicy method for the Dag"
-      } else {
-        "Class ${owner.simpleName} declares more than one @Airflow.RetryPolicy method for task '$taskId'"
-      }
+    // Report a second policy for the same task once, on the method that repeats it.
+    val first = methods.first { it.getAnnotation(Airflow.RetryPolicy::class.java)?.task == taskId }
+    require(first == method) {
+      val target = if (taskId.isEmpty()) "the Dag" else "task '$taskId'"
+      "Class ${owner.simpleName} declares more than one @Airflow.RetryPolicy method for $target; " +
+        "'${first.simpleName}' already gives its policy"
     }
     require(
       taskId.isEmpty() || methods.any { it.getAnnotation(Airflow.TaskHandler::class.java) == null && findLocalTaskId(it) == taskId },
@@ -1160,6 +1163,38 @@ class AirflowProcessor : AbstractProcessor() {
       "@Airflow.RetryPolicy method '$name' names task '$taskId', but class ${owner.simpleName} declares no such " +
         "task; the method must be in the class that declares the task, and name it without its group's prefix"
     }
+  }
+
+  /** Why [method] has neither form of [Airflow.RetryPolicy], naming the form its parameters point to. */
+  private fun retryPolicyFormError(method: ExecutableElement): String {
+    val name = method.simpleName
+    val params = method.parameters.joinToString(", ") { it.asType().toString() }
+    return when (method.parameters.size) {
+      0 ->
+        "@Airflow.RetryPolicy method '$name' takes nothing, so it is a factory and must return RetryPolicy, not " +
+          "${method.returnType}"
+      2 ->
+        "@Airflow.RetryPolicy method '$name' takes two parameters, so it is the policy and must take (Throwable, " +
+          "RetryContext) and return RetryDecision, not take ($params) and return ${method.returnType}"
+      else ->
+        "@Airflow.RetryPolicy method '$name' must take (Throwable, RetryContext) and return RetryDecision, or take " +
+          "nothing and return RetryPolicy"
+    }
+  }
+
+  /**
+   * [type] as javac infers it at the generated call. A thrown type variable bounded by no more than
+   * `Exception`, `Throwable` or `Object` is inferred as `RuntimeException`, and one with a tighter bound
+   * as that bound (JLS 18.4).
+   */
+  private fun inferredThrownType(type: TypeMirror): TypeMirror {
+    if (type.kind != TypeKind.TYPEVAR) return type
+    val bound = (type as javax.lang.model.type.TypeVariable).upperBound
+    val loose =
+      listOf(Exception::class.java, Throwable::class.java, Any::class.java).any {
+        processingEnv.typeUtils.isSameType(bound, processingEnv.elementUtils.getTypeElement(it.canonicalName).asType())
+      }
+    return if (loose) processingEnv.elementUtils.getTypeElement(RuntimeException::class.java.canonicalName).asType() else bound
   }
 
   /** Returns the ID under which [method] declares a task in its own class, or null if [method] does not declare a task. */

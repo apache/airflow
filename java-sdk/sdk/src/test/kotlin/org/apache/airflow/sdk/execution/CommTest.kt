@@ -42,6 +42,7 @@ import org.junit.jupiter.api.Timeout
 import org.msgpack.core.MessagePack
 import org.msgpack.core.buffer.ArrayBufferInput
 import org.msgpack.value.Value
+import org.msgpack.value.ValueFactory
 import org.msgpack.value.ValueFactory.newArray
 import org.msgpack.value.ValueFactory.newBoolean
 import org.msgpack.value.ValueFactory.newInteger
@@ -530,6 +531,33 @@ class CommsTest {
     Assertions.assertEquals("GetDagRunState", body["type"])
     Assertions.assertEquals("downstream", body["dag_id"])
     Assertions.assertEquals("run", body["run_id"])
+  }
+
+  @Test
+  @DisplayName("getTaskRescheduleStartDate asks for one try and reads a timestamp, an ISO date or nil")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun getTaskRescheduleStartDateReadsTheDate() {
+    val tiId = UUID.fromString("0190a5b8-1234-7000-8000-000000000001")
+    val at = OffsetDateTime.parse("2026-03-01T10:00:00Z")
+    val replies =
+      listOf(
+        ValueFactory.newTimestamp(at.toInstant()) to at,
+        newString("2026-03-01T10:00:00+00:00") to at,
+        ValueFactory.newNil() to null,
+      )
+    replies.forEach { (reply, want) ->
+      val (body, startDate, failure) =
+        transportRoundTrip(bodyFrame("TaskRescheduleStartDate", "start_date" to reply)) {
+          it.getTaskRescheduleStartDate(tiId, 3)
+        }
+
+      Assertions.assertNull(failure, "getTaskRescheduleStartDate should return normally, got $failure")
+      Assertions.assertEquals(want, startDate, "reply $reply")
+      Assertions.assertEquals(
+        mapOf("ti_id" to tiId.toString(), "try_number" to 3L, "type" to "GetTaskRescheduleStartDate"),
+        body,
+      )
+    }
   }
 
   @Test

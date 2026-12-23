@@ -22,6 +22,7 @@ package org.apache.airflow.sdk
 import com.google.testing.compile.CompilationSubject.assertThat
 import com.google.testing.compile.Compiler
 import com.google.testing.compile.JavaFileObjects
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -160,6 +161,94 @@ class RetryPolicyProcessorTest {
   }
 
   @Test
+  @DisplayName("Should accept a policy method that throws a type variable the generated call infers")
+  fun acceptAThrownTypeVariable() {
+    val compilation =
+      compileExample(
+        IMPORTS +
+          """
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.Task public void extract() {}
+            @Airflow.Task public void load() {}
+
+            @Airflow.RetryPolicy(task = "extract")
+            public <E extends Exception> RetryDecision a(Throwable error, RetryContext context) throws E { return null; }
+
+            @Airflow.RetryPolicy(task = "load")
+            public <E extends Throwable> RetryPolicy b() throws E { return null; }
+
+            @Airflow.Deps
+            static class Wiring implements TestExampleDeps {
+              void depends() {
+                extract();
+                load();
+              }
+            }
+          }
+          """,
+      )
+
+    assertThat(compilation).succeeded()
+  }
+
+  @Test
+  @DisplayName("Should name the form a policy method's parameters point to when its signature is wrong")
+  fun rejectAWrongSignatureClearly() {
+    assertRejected(
+      """
+      @Airflow.Task public void extract() {}
+      @Airflow.RetryPolicy(task = "extract") public RetryDecision p() { return null; }
+      """,
+      "@Airflow.RetryPolicy method 'p' takes nothing, so it is a factory and must return RetryPolicy, not " +
+        "org.apache.airflow.sdk.RetryDecision",
+    )
+    assertRejected(
+      """
+      @Airflow.Task public void extract() {}
+      @Airflow.RetryPolicy(task = "extract") public RetryDecision p(Throwable error, String context) { return null; }
+      """,
+      "@Airflow.RetryPolicy method 'p' takes two parameters, so it is the policy and must take (Throwable, " +
+        "RetryContext) and return RetryDecision, not take (java.lang.Throwable, java.lang.String) and return " +
+        "org.apache.airflow.sdk.RetryDecision",
+    )
+  }
+
+  @Test
+  @DisplayName("Should reject a method that declares a task and a policy at once")
+  fun rejectATaskThatIsAlsoAPolicy() {
+    assertRejected(
+      """
+      @Airflow.Task
+      @Airflow.RetryPolicy(task = "extract")
+      public RetryPolicy extract() { return null; }
+      """,
+      "@Airflow.RetryPolicy method 'extract' also declares a task; put the policy on a method of its own and name " +
+        "the task with @Airflow.RetryPolicy(task = ...)",
+    )
+  }
+
+  @Test
+  @DisplayName("Should reject a policy in a class that is not a Dag's, even when no other annotation runs the processor")
+  fun rejectAStrayPolicy() {
+    val compilation =
+      compileExample(
+        IMPORTS +
+          """
+          public class TestExample {
+            @Airflow.RetryPolicy(task = "extract") public RetryPolicy p() { return null; }
+          }
+          """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining(
+      "@Airflow.RetryPolicy method 'p' must be in an @Airflow.Dag class, or in the @Airflow.TaskGroup or " +
+        "@Airflow.Loop class that declares its task, and class TestExample is neither, so nothing would use it",
+    )
+  }
+
+  @Test
   @DisplayName("Should reject a policy method that throws a Throwable that is not an Exception")
   fun rejectAPolicyThatThrowsThrowable() {
     assertRejected(
@@ -182,7 +271,32 @@ class RetryPolicyProcessorTest {
       @Airflow.RetryPolicy(task = "extract") public RetryPolicy a() { return null; }
       @Airflow.RetryPolicy(task = "extract") public RetryPolicy b() { return null; }
       """,
-      "Class TestExample declares more than one @Airflow.RetryPolicy method for task 'extract'",
+      "Class TestExample declares more than one @Airflow.RetryPolicy method for task 'extract'; 'a' already " +
+        "gives its policy",
+    )
+    val twice =
+      compileExample(
+        IMPORTS +
+          """
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.Task public void extract() {}
+            @Airflow.RetryPolicy public RetryPolicy a() { return null; }
+            @Airflow.RetryPolicy public RetryPolicy b() { return null; }
+
+            @Airflow.Deps
+            static class Wiring implements TestExampleDeps {
+              void depends() {
+                extract();
+              }
+            }
+          }
+          """,
+      )
+    assertEquals(
+      1,
+      twice.errors().count { "more than one @Airflow.RetryPolicy" in it.getMessage(null) },
+      "the second policy is reported once, not once for each of the two",
     )
     assertRejected(
       """
@@ -190,7 +304,7 @@ class RetryPolicyProcessorTest {
       @Airflow.RetryPolicy public RetryPolicy a() { return null; }
       @Airflow.RetryPolicy public RetryPolicy b() { return null; }
       """,
-      "Class TestExample declares more than one @Airflow.RetryPolicy method for the Dag",
+      "Class TestExample declares more than one @Airflow.RetryPolicy method for the Dag; 'a' already gives its policy",
     )
     assertRejected(
       """
@@ -211,7 +325,8 @@ class RetryPolicyProcessorTest {
       @Airflow.RetryPolicy(task = "load") public RetryPolicy p() { return null; }
       """,
       "@Airflow.RetryPolicy method 'p' must be in an @Airflow.Dag class, or in the @Airflow.TaskGroup or " +
-        "@Airflow.Loop class that declares its task; a task handler takes no retry policy",
+        "@Airflow.Loop class that declares its task, and class TestExample is neither, so nothing would use it; " +
+        "a task handler takes no retry policy",
       dagAnnotation = "",
     )
     assertRejected(

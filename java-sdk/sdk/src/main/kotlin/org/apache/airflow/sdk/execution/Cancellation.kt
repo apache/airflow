@@ -48,6 +48,9 @@ internal class Cancellation : AutoCloseable {
   @Volatile
   private var hook: (() -> Unit)? = null
 
+  /** Whether Airflow has asked the task to stop, which, unlike [check], any task may ask. */
+  fun stopRequested(): Boolean = requested.count == 0L
+
   fun check(): Boolean {
     throwIfTaskCannotSeeRequest()
     return requested.count == 0L

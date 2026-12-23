@@ -47,7 +47,8 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    `RetryPolicies.chain` throws `IllegalArgumentException` when it gets no policies.
 
    The SDK builds the Java policies only. `Python.retryPolicyRef` needs the `python` module of core
-   ADR-0019 and the Python sidecar's evaluation of a reference, so the SDK adds it once both exist.
+   ADR-0019 and the Python sidecar's evaluation of a reference, and neither exists, so a Java Dag's
+   policy is Java code.
 3. **`RetryDecision` is immutable.** `retry()`, `fail(reason)`, `reschedule(maxReschedules,
    timeout)` and `useDefault()` start one, since `default` is a Java keyword. `delay` and `reason`
    return a copy. In `reschedule`, a `maxReschedules` of `0` and a `null` `timeout` both mean
@@ -85,7 +86,8 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    an `@Airflow.Dag` class nor an `@Airflow.TaskGroup` or `@Airflow.Loop` class of one, such as a
    class that has only `@Airflow.TaskHandler` methods.
 8. **The runtime reports a throwable's type as core ADR-0021 decision 7 says.** `error_types` is the
-   superclass chain by fully qualified name, from the thrown class to `java.lang.Throwable`.
+   superclass chain by name, from the thrown class to `java.lang.Throwable`. The names are what
+   `Class.getName` returns, so a nested class reads `Outer$Inner`.
    Interfaces are left out. The generated task class calls an annotated method directly, so
    policies, rules and `error_types` see what the method threw.
 9. **The public types are in `org.apache.airflow.sdk`.** Java cannot re-export, so `RetryPolicy`,

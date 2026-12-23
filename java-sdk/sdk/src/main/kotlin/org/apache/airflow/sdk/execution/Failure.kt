@@ -37,11 +37,11 @@ import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 
-// The coordinator passes [core] default_task_retries and default_task_retry_delay, in seconds, for a
-// task whose config sets neither. A Task SDK that does not pass them gets Airflow's defaults.
-private const val DEFAULT_TASK_RETRIES_ENV = "AIRFLOW__CORE__DEFAULT_TASK_RETRIES"
-private const val DEFAULT_TASK_RETRY_DELAY_ENV = "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY"
-private val FALLBACK_TASK_RETRY_DELAY: Duration = Duration.ofSeconds(300)
+// What core uses for a Lang SDK task that sets no retries or retry_delay: its serialized operator
+// hard-codes 0 and 300 seconds, and [core] default_task_retries and default_task_retry_delay never
+// reach such a task.
+private const val DEFAULT_TASK_RETRIES = 0
+private val DEFAULT_TASK_RETRY_DELAY: Duration = Duration.ofSeconds(300)
 
 /** What a Dag says about retrying one of its tasks. */
 internal class RetrySettings(
@@ -80,7 +80,6 @@ internal class Failure(
   private val request: StartupDetails,
   private val settings: RetrySettings,
   private val impl: Client,
-  private val env: (String) -> String? = System::getenv,
   private val now: () -> OffsetDateTime = { OffsetDateTime.now(ZoneOffset.UTC) },
 ) {
   private val shouldRetry: Boolean get() = request.tiContext?.shouldRetry == true
@@ -106,6 +105,11 @@ internal class Failure(
     val policy = settings.policy ?: return standardFailure(shouldRetry, null, null)
     val ti = with(request.ti) { TaskInstance(dagId, runId, taskId, mapIndex, tryNumber) }
     val context = RetryContext(request.ti.tryNumber, request.tiContext?.maxTries ?: 0, ti)
+    // A task can leave its thread's interrupt flag set, which would make a policy that waits, or the
+    // reschedule lookup, throw and count as default.
+    if (Thread.interrupted()) {
+      TaskRunner.logger.info("Cleared the interrupt flag that the task left on its thread, so its retry policy can run")
+    }
     val decision = evaluatePolicy(policy, error, context)
     TaskRunner.logger.info(
       "Retry policy decision",
@@ -184,14 +188,9 @@ internal class Failure(
 
   private fun rescheduleCount(): Int = request.tiContext?.taskRescheduleCount ?: 0
 
-  private fun retries(): Int = settings.retries ?: env(DEFAULT_TASK_RETRIES_ENV)?.toIntOrNull() ?: 0
+  private fun retries(): Int = settings.retries ?: DEFAULT_TASK_RETRIES
 
-  private fun retryDelay(): Duration =
-    settings.retryDelay
-      ?: env(DEFAULT_TASK_RETRY_DELAY_ENV)?.toDoubleOrNull()?.takeIf { it >= 0 }?.let {
-        Duration.ofNanos((it * 1_000_000_000).toLong())
-      }
-      ?: FALLBACK_TASK_RETRY_DELAY
+  private fun retryDelay(): Duration = settings.retryDelay ?: DEFAULT_TASK_RETRY_DELAY
 
   private fun standardFailure(
     shouldRetry: Boolean,
@@ -296,7 +295,10 @@ internal fun errorTypes(error: Throwable): List<String> =
     .map { it.name }
     .toList()
 
-/** [this] with each lone surrogate replaced, since the supervisor cannot decode one. */
+/**
+ * [this] with each NUL and lone surrogate replaced: the supervisor cannot decode a lone surrogate,
+ * and a database such as Postgres cannot store a NUL.
+ */
 private fun String.wellFormed(): String {
   val out = StringBuilder(length)
   var i = 0
@@ -308,7 +310,7 @@ private fun String.wellFormed(): String {
         i += 2
         continue
       }
-      c.isSurrogate() -> out.append('�')
+      c.isSurrogate() || c == '\u0000' -> out.append('�')
       else -> out.append(c)
     }
     i++

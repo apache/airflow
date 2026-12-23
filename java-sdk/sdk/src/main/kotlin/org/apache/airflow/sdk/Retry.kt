@@ -40,7 +40,9 @@ enum class RetryAction {
 
 /**
  * What a [RetryPolicy] decides for a failed task. Start one with [retry], [fail], [reschedule] or
- * [useDefault]; each rejects what Python's `RetryDecision` rejects. A decision is immutable, so
+ * [useDefault]. The builders reject what Python's `RetryDecision` rejects, and also a negative
+ * delay and a delay or reschedule timeout longer than about 292 years, the longest the Go SDK can
+ * hold too, so that every date it leads to is one Airflow can store. A decision is immutable, so
  * [delay] and [reason] return a copy.
  */
 class RetryDecision private constructor(
@@ -56,8 +58,8 @@ class RetryDecision private constructor(
   /**
    * A copy that waits [delay] before the next try, instead of the task's `retry_delay`.
    *
-   * @throws IllegalArgumentException if [delay] is negative, or this is a fail or default decision,
-   *    which waits for nothing.
+   * @throws IllegalArgumentException if [delay] is negative or longer than about 292 years
+   *    (`Long.MAX_VALUE` nanoseconds), or this is a fail or default decision, which waits for nothing.
    */
   fun delay(delay: Duration): RetryDecision {
     require(action == RetryAction.RETRY || action == RetryAction.RESCHEDULE) {
@@ -69,11 +71,13 @@ class RetryDecision private constructor(
   }
 
   /**
-   * A copy that says why. Airflow shows it as the task instance's retry reason.
+   * A copy that says why, or gives no reason for a `null` [reason]. Airflow stores it as the task
+   * instance's retry reason for a retry, a fail, and a reschedule past its bound. A reschedule within
+   * its bounds only logs it.
    *
    * @throws IllegalArgumentException on a default decision, which reports no reason.
    */
-  fun reason(reason: String): RetryDecision {
+  fun reason(reason: String?): RetryDecision {
     require(action != RetryAction.DEFAULT) { "A useDefault() decision takes no reason" }
     return RetryDecision(action, delay, reason, maxReschedules, rescheduleTimeout)
   }
@@ -97,9 +101,9 @@ class RetryDecision private constructor(
     @JvmStatic
     fun retry(): RetryDecision = RetryDecision(RetryAction.RETRY)
 
-    /** Fails the task without using its retries, saying why. */
+    /** Fails the task without using its retries, saying why, or giving no reason for a `null` [reason]. */
     @JvmStatic
-    fun fail(reason: String): RetryDecision = RetryDecision(RetryAction.FAIL, reason = reason)
+    fun fail(reason: String?): RetryDecision = RetryDecision(RetryAction.FAIL, reason = reason)
 
     /** Fails the task without using its retries. */
     @JvmStatic
@@ -111,7 +115,8 @@ class RetryDecision private constructor(
      * [timeout] leave a bound unset. Past a bound the task's retries apply.
      *
      * @throws IllegalArgumentException if both bounds are unset, [maxReschedules] is negative, or
-     *    [timeout] is zero or negative, as Python rejects them.
+     *    [timeout] is zero or negative, as Python rejects them, or if [timeout] is longer than about
+     *    292 years (`Long.MAX_VALUE` nanoseconds).
      */
     @JvmStatic
     fun reschedule(
@@ -138,10 +143,11 @@ class RetryDecision private constructor(
     private val DEFAULT_DECISION = RetryDecision(RetryAction.DEFAULT)
 
     /**
-     * The longest delay or reschedule timeout a decision takes: 999,999,999 days, the largest
-     * `timedelta` in Python, and far past any date a task can be rescheduled to.
+     * The longest delay or reschedule timeout a decision takes: `Long.MAX_VALUE` nanoseconds, about
+     * 292 years, which is what Go's `time.Duration` holds. Every date it leads to fits the year 9999
+     * that the supervisor and core can store, and its seconds fit core's retry deadline arithmetic.
      */
-    private val MAX_DURATION: Duration = Duration.ofDays(999_999_999)
+    internal val MAX_DURATION: Duration = Duration.ofNanos(Long.MAX_VALUE)
 
     /** A default decision that says why, which only the runtime makes, for a chain's trail. */
     internal fun defaultWith(reason: String): RetryDecision = RetryDecision(RetryAction.DEFAULT, reason = reason)
@@ -313,7 +319,9 @@ internal object NonePolicy : RetryPolicy {
  * throw it itself: one that is only the cause of what the task throws does not count.
  */
 open class AirflowFailException : RuntimeException {
+  constructor() : super()
   constructor(message: String) : super(message)
+  constructor(cause: Throwable) : super(cause)
   constructor(message: String, cause: Throwable) : super(message, cause)
 }
 

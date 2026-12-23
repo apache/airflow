@@ -235,8 +235,14 @@ internal object TaskRunner {
       // The task's code is done, so a stop signal from here on must not call onKill. As in the Go runtime,
       // a first signal no longer cuts the policy short; a second one stops the JVM.
       cancellation?.finish()
-      // A misuse of the SDK fails the same way on every try, so neither the policy nor a retry can help.
-      if (e is NonRetryableException) TaskResult.failure(shouldRetry = false) else failure.fail(e)
+      when {
+        // A misuse of the SDK fails the same way on every try, so neither the policy nor a retry can help.
+        e is NonRetryableException -> TaskResult.failure(shouldRetry = false)
+        // Airflow asked the task to stop, so its policy has nothing to judge, as Python fails a task it
+        // stopped without consulting one.
+        cancellation?.stopRequested() == true -> TaskResult.failure(request.tiContext.shouldRetry)
+        else -> failure.fail(e)
+      }
     }
   }
 }
