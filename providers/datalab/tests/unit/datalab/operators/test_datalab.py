@@ -51,6 +51,8 @@ from fsspec.implementations.memory import MemoryFileSystem
 from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowFailException,
+    AirflowTaskTimeout,
+    BaseOperator,
     ObjectStoragePath,
     TaskDeferred,
 )
@@ -1650,3 +1652,118 @@ class TestUploadEdgeCases:
 
         client.delete_file.assert_called_once_with(42)
         client.submit_convert.assert_not_called()
+
+
+class TestExecutionTimeout:
+    @pytest.mark.parametrize("pipeline", [False, True])
+    @pytest.mark.parametrize("durable", [False, pytest.param(True, marks=requires_task_state_store)])
+    def test_timeout_while_waiting_retries_only_with_a_stored_job(self, pipeline, durable):
+        error = AirflowTaskTimeout("time is up")
+        if pipeline:
+            operator, client = with_client(
+                DatalabRunPipelineOperator(task_id="t", pipeline_id="pl_1", file_url="https://x")
+            )
+            client.run_pipeline.return_value = execution(status="pending")
+            client.get_pipeline_execution.side_effect = error
+        else:
+            operator, client = with_client(DatalabConvertOperator(task_id="t", file_url="https://x"))
+            client.submit_convert.return_value = SUBMITTED
+            client.get_result.side_effect = error
+        operator.durable = durable
+        store = FakeTaskStateStore()
+
+        with pytest.raises(AirflowTaskTimeout if durable else AirflowFailException) as info:
+            operator.execute({"task_state_store": store})
+
+        if durable:
+            assert info.value is error
+            assert store.get(operator.external_id_key) == ("pex_1" if pipeline else CHECK_URL)
+        else:
+            assert info.value.__cause__ is error
+
+    @pytest.mark.parametrize("cleanup", [False, True])
+    @pytest.mark.parametrize("durable", [False, True])
+    def test_timeout_after_deferral(self, cleanup, durable):
+        operator, client = durable_upload_operator(deferrable=True)
+        operator.durable = durable
+        error = AirflowTaskTimeout("time is up")
+        if cleanup:
+            client.get_result.return_value = conversion()
+            client.delete_file.side_effect = error
+        else:
+            client.get_result.side_effect = error
+        event = {"status": "done", "external_id": CHECK_URL, "message": "done"}
+        store = FakeTaskStateStore(datalab_check_url=CHECK_URL)
+
+        with pytest.raises(AirflowTaskTimeout if durable else AirflowFailException) as info:
+            operator.execute_complete({"task_state_store": store}, event, uploaded_file_id=42)
+
+        assert (info.value if durable else info.value.__cause__) is error
+        client.delete_file.assert_called_once_with(42)
+
+    @pytest.mark.parametrize("deferrable", [False, True])
+    def test_timeout_before_submission_can_retry(self, deferrable):
+        operator, client = durable_upload_operator(deferrable)
+        operator.durable = False
+        client.upload_files.side_effect = AirflowTaskTimeout("upload interrupted")
+
+        with pytest.raises(AirflowTaskTimeout, match="upload interrupted"):
+            operator.execute({})
+
+        client.submit_convert.assert_not_called()
+
+    @pytest.mark.parametrize("pipeline", [False, True])
+    def test_timeout_during_submission_cannot_retry_even_with_a_state_store(self, pipeline):
+        error = AirflowTaskTimeout("submission interrupted")
+        if pipeline:
+            operator, client = with_client(
+                DatalabRunPipelineOperator(task_id="t", pipeline_id="pl_1", file_url="https://x")
+            )
+            client.run_pipeline.side_effect = error
+        else:
+            operator, client = durable_upload_operator(deferrable=True)
+            client.submit_convert.side_effect = error
+
+        with pytest.raises(AirflowFailException) as info:
+            operator.execute({"task_state_store": FakeTaskStateStore()})
+
+        assert info.value.__cause__ is error
+        client.delete_file.assert_not_called()
+
+    @requires_task_state_store
+    @pytest.mark.parametrize("deferrable", [False, True])
+    @mock.patch.object(FakeTaskStateStore, "set", autospec=True, side_effect=AirflowTaskTimeout("storing ID"))
+    def test_timeout_persisting_job_cannot_retry(self, _, deferrable):
+        operator, client = with_client(
+            DatalabConvertOperator(task_id="t", file_url="https://x", deferrable=deferrable)
+        )
+        client.submit_convert.return_value = SUBMITTED
+
+        with pytest.raises(AirflowFailException) as info:
+            operator.execute({"task_state_store": FakeTaskStateStore()})
+
+        assert isinstance(info.value.__cause__, AirflowTaskTimeout)
+
+    @pytest.mark.parametrize("durable", [False, pytest.param(True, marks=requires_task_state_store)])
+    @mock.patch.object(
+        DatalabConvertOperator, "build_trigger", autospec=True, side_effect=AirflowTaskTimeout()
+    )
+    def test_timeout_handing_off_to_trigger(self, _, durable):
+        operator, _client = durable_upload_operator(deferrable=True)
+        operator.durable = durable
+        store = FakeTaskStateStore()
+
+        with pytest.raises(AirflowTaskTimeout if durable else AirflowFailException):
+            operator.execute({"task_state_store": store})
+
+        assert store.get(operator.external_id_key) == (CHECK_URL if durable else None)
+
+    @mock.patch.object(BaseOperator, "resume_execution", autospec=True, side_effect=AirflowTaskTimeout())
+    def test_timeout_handling_trigger_failure_cannot_resubmit(self, _):
+        operator, _client = durable_upload_operator(deferrable=True)
+        operator.durable = False
+
+        with pytest.raises(AirflowFailException) as info:
+            operator.resume_execution("__fail__", {"error": "Trigger failure"}, {})
+
+        assert isinstance(info.value.__cause__, AirflowTaskTimeout)

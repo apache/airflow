@@ -183,6 +183,10 @@ How each outcome fails the task:
   the next try reconnects to the job. Without durable execution, the task fails without using its
   retries instead. Deferred tasks behave the same way, including when Airflow's backstop deferral
   timeout fires.
+* **The worker reaches** ``execution_timeout``: before submission, the task can retry. Once the
+  operator starts submitting the document, it fails without retrying unless Airflow has stored
+  the job ID for a retry to reconnect. Datalab may have accepted the job even if the worker timed
+  out before receiving the ID. Check Datalab before clearing the task.
 * **The trigger itself fails,** for example on an unexpected error: Airflow's ``TaskDeferralError``,
   so the retries apply and the next try reconnects to the job. Without durable execution, the task
   fails without using its retries instead.

@@ -52,6 +52,7 @@ from datalab_sdk import (
 from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowFailException,
+    AirflowTaskTimeout,
     BaseOperator,
     ObjectStoragePath,
     ResumableJobMixin,
@@ -158,6 +159,8 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
     # The task state store, when a retry can reconnect to the job: it also keeps the job's upload.
     _state_store: Any = None
     _job_submitted: bool = False
+    # A submission can reach Datalab before the SDK returns an ID for Airflow to store.
+    _timeout_would_resubmit: bool = False
     _job_finished: bool = False
 
     def get_processing_location(self) -> str | None:
@@ -381,9 +384,15 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
 
     @contextmanager
     def _fail_fast_on_final_errors(self) -> Iterator[None]:
-        """Fail the task without retrying when the Datalab SDK says an error is not ``retryable``."""
+        """Fail without retrying on permanent errors or when retrying could duplicate a job."""
         try:
             yield
+        except AirflowTaskTimeout as e:
+            if not self._timeout_would_resubmit:
+                raise
+            raise AirflowFailException(
+                "The task exceeded execution_timeout and retrying could submit the Datalab job again."
+            ) from e
         except DatalabPollingTimeoutError as e:
             raise self._build_wait_timeout_error(str(e)) from e
         except DatalabError as e:
@@ -402,14 +411,14 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
         self._check_one_input()
         self._attach_state_store(context)
         self._restore_upload()
-        if self.deferrable:
-            with self._fail_fast_on_final_errors():
+        with self._fail_fast_on_final_errors():
+            if self.deferrable:
                 self.submit_and_defer(context)
-        else:
-            # The cleanup must see the SDK's own error, before it becomes AirflowFailException.
-            with self._fail_fast_on_final_errors(), self._delete_upload_once_final():
-                self.execute_resumable(context)
-        return self.require_output()
+            else:
+                # Cleanup must see the SDK's own error before it becomes AirflowFailException.
+                with self._delete_upload_once_final():
+                    self.execute_resumable(context)
+            return self.require_output()
 
     def submit_and_defer(self, context: Context) -> None:
         """Reconnect to the job a previous try stored, or submit one, then defer until it finishes."""
@@ -433,6 +442,7 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
             except BaseException:
                 self._keep_upload("the Datalab job may still be running")
                 raise
+        self._timeout_would_resubmit = self._state_store is None
         self.defer(
             trigger=self.build_trigger(external_id, end_time=time.time() + self.wait_timeout),
             method_name="execute_complete",
@@ -449,13 +459,15 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
         self._uploaded_file_id = uploaded_file_id
         self._attach_state_store(context)
         self._job_submitted = True
-        try:
-            return self._complete_from_event(event)
-        finally:
-            if event["status"] in _FINAL_EVENT_STATUSES:
-                self._delete_upload()
-            else:
-                self._keep_upload("the Datalab job may still be running")
+        self._timeout_would_resubmit = self._state_store is None
+        with self._fail_fast_on_final_errors():
+            try:
+                return self._complete_from_event(event)
+            finally:
+                if event["status"] in _FINAL_EVENT_STATUSES:
+                    self._delete_upload()
+                else:
+                    self._keep_upload("the Datalab job may still be running")
 
     def resume_execution(self, next_method: str, next_kwargs: dict[str, Any] | None, context: Context) -> Any:
         if next_method != "__fail__":
@@ -469,7 +481,7 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
         # The trigger itself failed. The base class logs its traceback and raises TaskDeferralError.
         try:
             return super().resume_execution(next_method, next_kwargs, context)
-        except AirflowException as e:
+        except (AirflowException, AirflowTaskTimeout) as e:
             if self.durable:
                 raise
             raise AirflowFailException(f"The trigger waiting for the Datalab job failed: {e}") from e
@@ -484,8 +496,7 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
             raise DatalabResultNotFoundError(f"{message}. Clear the task to submit the document again.")
         if status != "done":
             raise AirflowFailException(message)
-        with self._fail_fast_on_final_errors():
-            self._output = self.complete(event["external_id"])
+        self._output = self.complete(event["external_id"])
         return self.require_output()
 
     def build_trigger(self, external_id: str, end_time: float) -> BaseTrigger:
@@ -572,7 +583,9 @@ class _DatalabDocumentOperator(_DatalabJobOperator):
 
     def submit(self, client: DatalabClient, file_path: str | None, file_url: str | None) -> SubmittedRequest:
         submit = getattr(client, f"submit_{self.endpoint}")
-        return submit(file_path=file_path, file_url=file_url, options=self.resolved_options())
+        options = self.resolved_options()
+        self._timeout_would_resubmit = True
+        return submit(file_path=file_path, file_url=file_url, options=options)
 
     # ResumableJobMixin
 
@@ -607,6 +620,7 @@ class _DatalabDocumentOperator(_DatalabJobOperator):
         return status == "succeeded"
 
     def poll_until_complete(self, external_id: Any, context: Context) -> None:
+        self._timeout_would_resubmit = self._state_store is None
         self._output = self.fetch_output(external_id)
 
     def build_trigger(self, external_id: str, end_time: float) -> BaseTrigger:
@@ -891,7 +905,10 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
         # A try submits again only when the stored job has ended, so nothing uses its upload.
         self._delete_upload()
         with self._prepare_submission_input() as (file_path, file_url):
-            execution = self.client.run_pipeline(
+            client = self.client
+            location = self.get_processing_location()
+            self._timeout_would_resubmit = True
+            execution = client.run_pipeline(
                 self.pipeline_id,
                 file_path=file_path,
                 file_url=file_url,
@@ -899,7 +916,7 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
                 output_format=self.output_format,
                 version=self.version,
                 checkpoint_id=self.checkpoint_id,
-                processing_location=self.get_processing_location(),
+                processing_location=location,
                 max_polls=1,
             )
         self._job_submitted = True
@@ -920,6 +937,7 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
         return status in _SUCCEEDED_PIPELINE_STATUSES
 
     def poll_until_complete(self, external_id: Any, context: Context) -> None:
+        self._timeout_would_resubmit = self._state_store is None
         # The SDK neither retries a failed check nor waits before its first one, so the operator polls:
         # like the trigger, it checks again after a transient error, and its sleeps add up to
         # wait_timeout, as the SDK's do for documents.
