@@ -693,6 +693,29 @@ class TestDatabricksSQLStatementExecutionTrigger:
         assert [event.payload["error"]["error_code"] for event in events] == ["TIMEOUT"]
         assert events[0].payload["state"] == SQLStatementState(state="CANCELED").to_json()
 
+    @pytest.mark.asyncio
+    @mock.patch("time.time", autospec=True)
+    @mock.patch("asyncio.sleep", autospec=True)
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.cancel_sql_statement", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_sql_statement_state",
+        autospec=True,
+    )
+    async def test_run_timeout_when_statement_finishes_during_last_sleep(
+        self, mock_a_get_sql_statement_state, mock_cancel_sql_statement, mock_sleep, mock_time
+    ):
+        mock_a_get_sql_statement_state.side_effect = [
+            SQLStatementState(state="RUNNING"),
+            SQLStatementState(state="SUCCEEDED"),
+        ]
+        mock_time.side_effect = [self.end_time - 1, self.end_time + 1]
+
+        events = [event async for event in self.trigger.run()]
+
+        assert events[0].payload["state"] == SQLStatementState(state="SUCCEEDED").to_json()
+
 
 WAREHOUSE_ID = "wh-1"
 WAREHOUSE_END_TIME = 9999999999.0
