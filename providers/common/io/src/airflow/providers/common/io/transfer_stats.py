@@ -142,11 +142,14 @@ def build_transfer_stats(
     The counts of a failed transfer are dropped unread, because part of it may have been written.
     A count with a name that is not in :data:`COUNT_FIELDS` or a value that is not a non-negative
     ``int`` is logged and dropped: the data has already moved, so a wrong count never fails the
-    transfer. A count of ``None`` is unknown, like a missing one.
+    transfer. A count of ``None`` is unknown, like a missing one. Counts that are not a mapping,
+    such as a driver's bare ``rowcount``, are logged and read as unknown for the same reason.
     """
     known: dict[str, int] = {}
     invalid: dict[str, object] = {}
-    if counts is not None and status != "failed":
+    if counts is not None and status != "failed" and not isinstance(counts, Mapping):
+        log.warning("Dropping transfer counts that are not a mapping: %r", counts)
+    elif counts is not None and status != "failed":
         for name, value in counts.items():
             if name in COUNT_FIELDS and is_valid_count(value):
                 known[name] = value

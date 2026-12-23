@@ -184,6 +184,15 @@ def test_build_transfer_stats_reads_a_count_of_none_as_unknown(mock_log):
     mock_log.warning.assert_not_called()
 
 
+@pytest.mark.parametrize("counts", [5, -1, [("rows_written", 5)], "rows_written=5"])
+@mock.patch(f"{TRANSFER_STATS_MODULE}.log", autospec=True)
+def test_build_transfer_stats_reads_counts_that_are_not_a_mapping_as_unknown(mock_log, counts):
+    stats = build_transfer_stats(counts, status="success", duration_s=1.5)
+
+    assert stats == TransferStats(status="success", duration_s=1.5)
+    mock_log.warning.assert_called_once_with("Dropping transfer counts that are not a mapping: %r", counts)
+
+
 def test_streams_round_trip_through_json():
     streams = [
         TransferStats(
