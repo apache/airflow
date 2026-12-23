@@ -37,7 +37,6 @@ from pydantic import JsonValue, TypeAdapter, ValidationError
 from airflow.sdk.api.client import Client
 from airflow.sdk.api.datamodels._generated import (
     ConnectionResponse,
-    DagRun,
     PrevSuccessfulDagRunResponse,
     TaskStateStorePutBody,
     TIAwaitingInputStatePayload,
@@ -104,8 +103,6 @@ class _RouteSpec:
 # The first entry that matches a request answers it, so routes that match the same path are in the order of
 # the server.
 ROUTES: dict[str, _RouteSpec] = {
-    # The run context is that of a Python task outside a task loop, which was not rescheduled before. A task
-    # of a language SDK also needs its arg_bindings, execution_timeout and params in it.
     "PATCH /task-instances/{task_instance_id}/run": _RouteSpec(
         "_start_task_instance", body=TIEnterRunningPayload
     ),
@@ -254,17 +251,30 @@ class InMemoryExecutionAPI:
     """
     Answer the Execution API requests of one task instance from dictionaries.
 
+    ``InProcessExecutionAPI`` of airflow-core runs the real routes, so it needs airflow-core and a metadata
+    database. This class needs neither and repeats the rules of the server, which is why the contract test
+    exists.
+
     The caller fills ``variables``, ``connections``, ``task_state``, ``previous_success`` and the ``xcoms`` of
     the Dag run, runs the task with the client of ``build_client``, and then reads what the task stored from
     the same attributes. The ``dag_result`` flag of an XCom and the description of a Variable are not kept.
+    An entry of ``task_state`` past its ``expires_at`` is still answered, as the server does until a cleanup
+    deletes it.
+
+    ``missing_xcoms``, ``missing_variables`` and ``missing_connections`` name what a read did not find. A read
+    with a default counts, and so does a read by an operator link or a listener. The read past the end that
+    stops an iteration over the XComs of a mapped task does not. An XCom that was read without a map index is
+    named with the map index -1.
 
     ``state_updates`` can be empty after the run: when the task process dies without a report, the supervisor
     only reports a failure that has no retry left.
 
     A request it does not support gets a 501, which can make the task fail in any way or be caught by it.
-    Call ``raise_if_unhandled`` after the run to learn about it.
+    Call ``raise_if_unhandled`` after the run to learn about it, and about each Dag run that the task counted
+    and did not trigger: a count of 0 is only right for a run that does not exist yet.
 
-    :param dag_run: The Dag run of the task instance.
+    :param run_context: What the server tells the task instance at its start. This API sets
+        ``xcom_keys_to_clear``, ``expanded_ti_count`` and ``multi_team`` itself.
     :param task_coordinates: The task id and map index of the task instance.
     :param task_instances: The map indexes of the instances of each task in the Dag run: ``[-1]`` for a
         task that is not mapped, or None for a mapped task whose instances are not known.
@@ -274,28 +284,29 @@ class InMemoryExecutionAPI:
 
     def __init__(
         self,
-        dag_run: DagRun,
+        run_context: TIRunContext,
         *,
         task_coordinates: tuple[str, int],
         task_instances: Mapping[str, Sequence[int] | None],
-        max_tries: int,
-        should_retry: bool,
         record_dag_run_triggers: bool = False,
     ) -> None:
         own = task_instances[task_coordinates[0]]
-        self.run_context = TIRunContext(
-            dag_run=dag_run,
-            max_tries=max_tries,
-            should_retry=should_retry,
-            expanded_ti_count=None if own is None or -1 in own else len(own),
-            multi_team=conf.getboolean("core", "multi_team"),
+        run_context = run_context.model_copy(
+            update={
+                "expanded_ti_count": None if own is None or -1 in own else len(own),
+                "multi_team": conf.getboolean("core", "multi_team"),
+            }
         )
+        # The server always sends these two lists, and leaves out every field that has no value.
+        fields: dict[str, Any] = {"variables": [], "connections": []}
+        fields.update((name, value) for name, value in run_context if value is not None)
+        self.run_context = TIRunContext.model_construct(**fields)
         self.task_instances = task_instances
         self.task_coordinates = task_coordinates
         self.xcoms: dict[_XComKey, Any] = {}
         self.variables: dict[str, str] = {}
         self.connections: dict[str, ConnectionResponse] = {}
-        self.task_state: dict[str, JsonValue] = {}
+        self.task_state: dict[str, TaskStateStorePutBody] = {}
         self.previous_success = PrevSuccessfulDagRunResponse()
         # What the task asked to skip. A task id alone means every instance of that task.
         self.skipped_downstream: list[str | tuple[str, int]] = []
@@ -304,7 +315,11 @@ class InMemoryExecutionAPI:
         # dag_id, run_id and request body of each Dag run the task triggered.
         self.triggered_dag_runs: list[tuple[str, str, TriggerDAGRunPayload]] = []
         self.state_updates: list[_TIStateUpdate] = []
+        self.missing_xcoms: set[_XComKey] = set()
+        self.missing_variables: set[str] = set()
+        self.missing_connections: set[str] = set()
         self.unhandled: list[str] = []
+        self._counted_dag_runs: set[tuple[str, str]] = set()
         self._refused_routes = REFUSED_ROUTES if record_dag_run_triggers else REFUSED_ROUTES | _TRIGGER_ROUTES
         self._routes = [
             (route, _compile_path(route.split(" ", 1)[1])) for route in [*self._refused_routes, *ROUTES]
@@ -316,8 +331,13 @@ class InMemoryExecutionAPI:
         return client
 
     def raise_if_unhandled(self) -> None:
-        if self.unhandled:
-            raise NotImplementedError("\n".join(sorted(set(self.unhandled))))
+        never_triggered = {
+            f"The in-memory Execution API does not support a task that counts the run {run_id!r} of the Dag"
+            f" {dag_id!r} without triggering it (request: GET /dag-runs/count)"
+            for dag_id, run_id in self._counted_dag_runs - self._get_dag_runs()
+        }
+        if messages := never_triggered.union(self.unhandled):
+            raise NotImplementedError("\n".join(sorted(messages)))
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         route, path = self._match_route(request)
@@ -370,9 +390,11 @@ class InMemoryExecutionAPI:
         return httpx2.Response(422, json={"detail": [error]})
 
     def _start_task_instance(self, request: _Request) -> httpx2.Response:
-        keys = [key[3] for key in self.xcoms if key == self._build_own_xcom_key(key[3])]
+        keys = []
+        if not self.run_context.next_method:
+            keys = [key[3] for key in self.xcoms if key == self._build_own_xcom_key(key[3])]
         context = self.run_context.model_copy(update={"xcom_keys_to_clear": keys})
-        return httpx2.Response(200, content=context.model_dump_json())
+        return httpx2.Response(200, content=context.model_dump_json(exclude_unset=True))
 
     def _update_state(self, request: _Request) -> httpx2.Response:
         update: _TIStateUpdate = request.body
@@ -497,6 +519,8 @@ class InMemoryExecutionAPI:
         offset = int(request.path["offset"])
         if -len(values) <= offset < len(values):
             return httpx2.Response(200, json=values[offset])
+        if not values:
+            self.missing_xcoms.add(self._get_xcom_key(request))
         return httpx2.Response(404, json=_NOT_FOUND)
 
     def _get_xcom(self, request: _Request) -> httpx2.Response:
@@ -513,6 +537,7 @@ class InMemoryExecutionAPI:
             segment = quote(request.path["key"], safe="")
             segment = {".": "%2E", "..": "%2E%2E"}.get(segment, segment)
             return httpx2.Response(307, headers={"location": f"{segment}/slice"})
+        self.missing_xcoms.add(key)
         return httpx2.Response(404, json=_NOT_FOUND)
 
     def _count_xcoms(self, request: _Request) -> httpx2.Response:
@@ -541,6 +566,7 @@ class InMemoryExecutionAPI:
     def _get_connection(self, request: _Request) -> httpx2.Response:
         if conn := self.connections.get(request.path["connection_id"]):
             return httpx2.Response(200, content=conn.model_dump_json(by_alias=True))
+        self.missing_connections.add(request.path["connection_id"])
         return httpx2.Response(404, json=_NOT_FOUND)
 
     def _list_variable_keys(self, request: _Request) -> httpx2.Response:
@@ -552,6 +578,7 @@ class InMemoryExecutionAPI:
         key = request.path["variable_key"]
         if key in self.variables:
             return httpx2.Response(200, json={"key": key, "value": self.variables[key]})
+        self.missing_variables.add(key)
         return httpx2.Response(404, json=_NOT_FOUND)
 
     def _set_variable(self, request: _Request) -> httpx2.Response:
@@ -563,8 +590,8 @@ class InMemoryExecutionAPI:
         return httpx2.Response(204)
 
     def _get_task_state(self, request: _Request) -> httpx2.Response:
-        if request.path["key"] in self.task_state:
-            return httpx2.Response(200, json={"value": self.task_state[request.path["key"]]})
+        if entry := self.task_state.get(request.path["key"]):
+            return httpx2.Response(200, json={"value": entry.value})
         return httpx2.Response(404, json=_NOT_FOUND)
 
     def _set_task_state(self, request: _Request) -> httpx2.Response:
@@ -573,7 +600,7 @@ class InMemoryExecutionAPI:
             return self._answer_invalid(
                 "value_error", ("body", "value"), "Value error, value cannot be null", None, ctx={"error": {}}
             )
-        self.task_state[request.path["key"]] = request.body.value
+        self.task_state[request.path["key"]] = request.body
         return httpx2.Response(204)
 
     def _delete_task_state(self, request: _Request) -> httpx2.Response:
@@ -592,6 +619,7 @@ class InMemoryExecutionAPI:
         wanted = {(request.query["dag_id"], run_id) for run_id in request.query.get_list("run_ids")}
         if not wanted:
             return self._answer_unsupported(request.route, _COUNTS_DAG_RUNS)
+        self._counted_dag_runs |= wanted
         return httpx2.Response(200, json=len(wanted & self._get_dag_runs()))
 
     def _trigger_dag_run(self, request: _Request) -> httpx2.Response:

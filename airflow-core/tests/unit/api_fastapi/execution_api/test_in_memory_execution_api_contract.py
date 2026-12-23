@@ -48,6 +48,11 @@ from sqlalchemy import delete, select
 from structlog.testing import CapturingLogger
 
 from airflow.api_fastapi.execution_api.routes import execution_api_router
+from airflow.api_fastapi.execution_api.services.task_instances import (
+    get_arg_bindings,
+    get_execution_timeout,
+    get_params,
+)
 from airflow.executors.workloads.task import ExecuteTask
 from airflow.models.connection import Connection
 from airflow.models.dagrun import DagRun
@@ -66,6 +71,7 @@ from airflow.providers.standard.sensors.python import PythonSensor
 from airflow.providers.standard.triggers.temporal import TimeDeltaTrigger
 from airflow.sdk import (
     DAG,
+    NEVER_EXPIRE,
     Asset,
     BaseOperator,
     Connection as SDKConnection,
@@ -77,10 +83,11 @@ from airflow.sdk import (
 from airflow.sdk.api._in_memory import REFUSED_ROUTES, ROUTES, InMemoryExecutionAPI
 from airflow.sdk.api.datamodels._generated import (
     BundleInfo,
-    DagRun as DagRunResponse,
     TaskInstance as TIModel,
+    TaskStateStorePutBody,
     TIDeferredStatePayload,
     TIRescheduleStatePayload,
+    TIRunContext,
 )
 from airflow.sdk.exceptions import AirflowRuntimeError, AirflowSkipException, DownstreamTasksSkipped
 from airflow.sdk.execution_time.supervisor import ActivitySubprocess
@@ -95,6 +102,7 @@ from tests_common.test_utils.db import clear_db_assets, clear_db_connections, cl
 
 if TYPE_CHECKING:
     from airflow.sdk.api.client import Client
+    from airflow.serialization.serialized_objects import SerializedOperator
 
 pytestmark = pytest.mark.db_test
 
@@ -120,7 +128,7 @@ class Scenario:
     routes: tuple[str, ...] = ()
     map_index: int = -1
     try_number: int = 1
-    task_state: dict[str, Any] = attrs.field(factory=dict)
+    task_state: dict[str, TaskStateStorePutBody] = attrs.field(factory=dict)
     config: dict[tuple[str, str], str] = attrs.field(factory=dict)
     state: TaskInstanceState = TaskInstanceState.SUCCESS
 
@@ -575,20 +583,26 @@ def read_upstream_in_the_same_mapped_group():
     f"GET {STORE_ROUTE}/{{key:path}}",
     f"PUT {STORE_ROUTE}/{{key:path}}",
     f"DELETE {STORE_ROUTE}/{{key:path}}",
-    task_state={"job_id": "abc-123", "dropped": 1, "progress": {"rows": 3}},
+    task_state={
+        "job_id": TaskStateStorePutBody(value="abc-123", expires_at=NOW + timedelta(days=1)),
+        "expired": TaskStateStorePutBody(value="kept", expires_at=NOW - timedelta(days=1)),
+        "dropped": TaskStateStorePutBody(value=1),
+        "progress": TaskStateStorePutBody(value={"rows": 3}),
+    },
 )
 def resume_from_task_state():
     @task
     def resume(task_state_store):
-        found = [task_state_store.get(key) for key in ("job_id", "progress", "nope")]
+        found = [task_state_store.get(key) for key in ("job_id", "expired", "progress", "nope")]
         task_state_store.set("progress", {"rows": 4})
+        task_state_store.set("job_id", "def-456", retention=NEVER_EXPIRE)
         task_state_store.delete("dropped")
         return [*found, task_state_store.get("progress"), task_state_store.get("dropped")]
 
     return resume()
 
 
-@scenario(f"DELETE {STORE_ROUTE}", task_state={"job_id": "abc-123"})
+@scenario(f"DELETE {STORE_ROUTE}", task_state={"job_id": TaskStateStorePutBody(value="abc-123")})
 def clear_task_state():
     @task
     def clear(task_state_store):
@@ -618,6 +632,24 @@ def clear_task_state_on_success():
         task_state_store.set("step", "saved")
 
     return save()
+
+
+def stub_with_arguments():
+    @task
+    def extract():
+        return ["order"]
+
+    @task.stub(execution_timeout=timedelta(minutes=5), params={"table": "orders"})
+    def load(rows: list, country: str, limit: int = 10): ...
+
+    return load(extract(), "tw")
+
+
+def stub_without_arguments():
+    @task.stub
+    def load(): ...
+
+    return load()
 
 
 def read_another_run():
@@ -741,8 +773,8 @@ def create_server_run(
     ti = dag_run.get_task_instance(operator.task_id, map_index=scenario.map_index, session=session)
     ti.state, ti.try_number = TaskInstanceState.QUEUED, scenario.try_number
     session.commit()
-    for key, value in scenario.task_state.items():
-        client.task_state_store.set(ti.id, key, value, expires_at=None)
+    for key, entry in scenario.task_state.items():
+        client.task_state_store.set(ti.id, key, entry.value, expires_at=entry.expires_at)
     return dag_run, ti
 
 
@@ -768,7 +800,7 @@ def get_variables(session) -> dict[str, str]:
     return {row.key: row.val for row in session.scalars(select(Variable))}
 
 
-def get_task_state(ti: TaskInstance, session) -> dict[str, Any]:
+def get_task_state(ti: TaskInstance, session) -> dict[str, TaskStateStorePutBody]:
     rows = session.scalars(
         select(TaskStateStoreModel).filter_by(
             dag_id=ti.dag_id,
@@ -778,22 +810,47 @@ def get_task_state(ti: TaskInstance, session) -> dict[str, Any]:
             region_index=ti.region_index,
         )
     )
-    return {row.key: json.loads(row.value) for row in rows}
+    return {
+        row.key: TaskStateStorePutBody(value=json.loads(row.value), expires_at=row.expires_at) for row in rows
+    }
+
+
+def get_stub_fields(task: SerializedOperator) -> dict[str, Any]:
+    """Return what the run context of a stub task takes from its serialized Dag."""
+    if not task.is_stub:
+        return {}
+    params = get_params(task).items()
+    return {
+        "arg_bindings": get_arg_bindings(task),
+        "execution_timeout": get_execution_timeout(task),
+        "params": {name: param.model_dump(mode="json", exclude_unset=True) for name, param in params},
+    }
 
 
 def build_api(
-    dag_run: DagRun, ti: TaskInstance, session, client: Client, *, record_dag_run_triggers: bool
+    dag_run: DagRun,
+    ti: TaskInstance,
+    session,
+    client: Client,
+    *,
+    record_dag_run_triggers: bool = True,
+    **run_context: Any,
 ) -> InMemoryExecutionAPI:
     """Build the in-memory API from what the server holds before the task instance starts."""
+    assert dag_run.dag is not None
     task_instances = defaultdict(list)
     for other in dag_run.get_task_instances(session=session):
         task_instances[other.task_id].append(other.map_index)
     api = InMemoryExecutionAPI(
-        client.dag_runs.get_detail(dag_run.dag_id, dag_run.run_id),
+        TIRunContext(
+            dag_run=client.dag_runs.get_detail(dag_run.dag_id, dag_run.run_id),
+            max_tries=ti.max_tries,
+            should_retry=ti.try_number <= ti.max_tries,
+            **get_stub_fields(dag_run.dag.get_task(ti.task_id)),
+            **run_context,
+        ),
         task_coordinates=(ti.task_id, ti.map_index),
         task_instances=task_instances,
-        max_tries=ti.max_tries,
-        should_retry=ti.try_number <= ti.max_tries,
         record_dag_run_triggers=record_dag_run_triggers,
     )
     api.xcoms.update(get_xcoms(session))
@@ -897,7 +954,7 @@ def test_in_memory_matches_server(scenario, dag_maker, session, tmp_path, task_s
     requests: list[httpx2.Request] = []
     with conf_vars(scenario.config):
         dag_run, ti = create_server_run(scenario, dag_maker, session, dag_file, task_sdk_client)
-        api = build_api(dag_run, ti, session, task_sdk_client, record_dag_run_triggers=True)
+        api = build_api(dag_run, ti, session, task_sdk_client)
         in_memory_client = api.build_client()
         in_memory_client.event_hooks["request"].append(requests.append)
         # A retry gives the task instance a new id.
@@ -912,6 +969,41 @@ def test_in_memory_matches_server(scenario, dag_maker, session, tmp_path, task_s
     assert get_in_memory_result(api) == server_result
     assert server_result["state"] == scenario.state
     assert set(scenario.routes) <= {api._match_route(request)[0] for request in requests}
+
+
+@pytest.mark.parametrize(
+    ("build", "map_index", "resumed", "stub_fields"),
+    [
+        pytest.param(stub_with_arguments, -1, {}, {"arg_bindings", "execution_timeout", "params"}, id="stub"),
+        pytest.param(stub_without_arguments, -1, {}, {"params"}, id="stub-without-arguments"),
+        pytest.param(
+            start_with_own_xcoms,
+            1,
+            {"next_method": "finish", "next_kwargs": {"event": 1}, "start_date": LOGICAL_DATE},
+            set(),
+            id="resumed-after-a-deferral",
+        ),
+    ],
+)
+def test_start_response_matches_server(
+    build, map_index, resumed, stub_fields, dag_maker, session, tmp_path, task_sdk_client
+):
+    dag_file = write_dag_file(tmp_path, build)
+    scenario = Scenario(build, map_index=map_index)
+    dag_run, ti = create_server_run(scenario, dag_maker, session, dag_file, task_sdk_client)
+    for name, value in resumed.items():
+        setattr(ti, name, value)
+    api = build_api(dag_run, ti, session, task_sdk_client, **resumed)
+    session.commit()
+
+    in_memory_start, server_start = (
+        # The task process receives only the fields that are set.
+        client.task_instances.start(ti.id, 1, NOW).model_dump(exclude_unset=True)
+        for client in (api.build_client(), task_sdk_client)
+    )
+
+    assert in_memory_start == server_start
+    assert server_start.keys() & {"arg_bindings", "execution_timeout", "params"} == stub_fields
 
 
 @pytest.mark.parametrize(
@@ -1013,11 +1105,7 @@ def test_every_declared_route_matches_the_real_server():
 
 def test_every_undeclared_route_is_refused():
     api = InMemoryExecutionAPI(
-        DagRunResponse.model_construct(),
-        task_coordinates=("task", -1),
-        task_instances={"task": [-1]},
-        max_tries=0,
-        should_retry=False,
+        TIRunContext.model_construct(), task_coordinates=("task", -1), task_instances={"task": [-1]}
     )
     swallowed = {}
     for route in get_task_routes().keys() - ROUTES.keys() - REFUSED_ROUTES.keys():

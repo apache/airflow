@@ -23,7 +23,7 @@ import pytest
 
 from airflow.sdk.api._in_memory import InMemoryExecutionAPI
 from airflow.sdk.api.client import ServerResponseError
-from airflow.sdk.api.datamodels._generated import DagRun
+from airflow.sdk.api.datamodels._generated import DagRun, TIRunContext
 
 from tests_common.test_utils.config import conf_vars
 
@@ -34,11 +34,9 @@ XCOM_ROUTE = "/xcoms/{dag_id}/{run_id}/{task_id}/{key:path}"
 
 def build_api(own_task: str = "mapped", **kwargs) -> InMemoryExecutionAPI:
     return InMemoryExecutionAPI(
-        DagRun.model_construct(dag_id="d", run_id="r"),
+        TIRunContext(dag_run=DagRun.model_construct(dag_id="d", run_id="r"), max_tries=0),
         task_coordinates=(own_task, 0),
         task_instances={"mapped": range(3), "other": range(3), "single": [-1], "unknown": None},
-        max_tries=0,
-        should_retry=False,
         **kwargs,
     )
 
@@ -173,6 +171,46 @@ def test_count_of_dag_runs_not_named_by_their_id_is_refused(query):
 
     with pytest.raises(NotImplementedError, match="counts runs of a Dag"):
         api.raise_if_unhandled()
+
+
+def test_dag_run_counted_and_never_triggered_is_reported():
+    api = build_api(record_dag_run_triggers=True)
+
+    for query in ("dag_id=d&run_ids=r&run_ids=later", "dag_id=target&run_ids=r&run_ids=later"):
+        send(api, "GET", f"/dag-runs/count?{query}")
+    send(api, "POST", "/dag-runs/target/later", json={})
+
+    with pytest.raises(NotImplementedError) as reported:
+        api.raise_if_unhandled()
+    assert str(reported.value).splitlines() == [
+        f"The in-memory Execution API does not support a task that counts the run {run_id!r} of the Dag"
+        f" {dag_id!r} without triggering it (request: GET /dag-runs/count)"
+        for dag_id, run_id in [("d", "later"), ("target", "r")]
+    ]
+
+
+def test_reads_answered_with_not_found_are_recorded():
+    api = build_api()
+    api.xcoms["d", "r", "mapped", "k", 0] = "value"
+
+    for path in (
+        "/xcoms/d/r/mapped/k/item/1",
+        "/xcoms/d/r/mapped/k?map_index=2",
+        "/xcoms/d/r/other/k/item/0",
+        "/xcoms/d/r/single/k",
+        "/variables/table",
+        "/connections/warehouse",
+    ):
+        assert send(api, "GET", path).status_code == 404
+    assert send(api, "POST", "/xcoms/d/r/nope/k", json="value").status_code == 404
+
+    assert api.missing_xcoms == {
+        ("d", "r", "mapped", "k", 2),
+        ("d", "r", "other", "k", -1),
+        ("d", "r", "single", "k", -1),
+    }
+    assert api.missing_variables == {"table"}
+    assert api.missing_connections == {"warehouse"}
 
 
 def test_client_sends_a_refused_request_once():
