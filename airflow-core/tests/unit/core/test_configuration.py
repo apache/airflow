@@ -20,6 +20,8 @@ from __future__ import annotations
 import copy
 import os
 import re
+import subprocess
+import sys
 import textwrap
 import warnings
 from collections.abc import Callable
@@ -30,6 +32,7 @@ from unittest.mock import patch
 import pytest
 
 from airflow.configuration import (
+    SECRET_KEY,
     AirflowConfigException,
     AirflowConfigParser,
     conf,
@@ -653,6 +656,22 @@ class TestConf:
         exception = str(ctx.value)
         message = "section/key [core/fernet_key] not found in config"
         assert message == exception
+
+    @patch("airflow.configuration.conf", new_callable=AirflowConfigParser)
+    def test_conf_vars_restores_bundle_config_and_its_default(self, parser):
+        option = ("dag_processor", "dag_bundle_config_list")
+        default = parser.get_default_value(*option)
+        assert default is not None
+
+        with conf_vars({option: "[]"}):
+            with conf_vars({option: None}):
+                assert not parser.has_option(*option)
+            assert parser.get(*option) == "[]"
+            assert parser.get_default_value(*option) == default
+
+        # A default restored as an explicit value would take precedence over the command.
+        parser.set("dag_processor", "dag_bundle_config_list_cmd", "echo []")
+        assert parser.getjson(*option) == []
 
     def test_config_override_original_when_non_empty_envvar_is_provided(self):
         key = "AIRFLOW__CORE__FERNET_KEY"
@@ -1886,6 +1905,38 @@ sql_alchemy_conn=sqlite://test
                 assert not airflow_cfg.has_option("test_deprecated_section", deprecated_key)
 
 
+def test_airflow_deprecation_warnings_attributed_to_dag_file_are_shown():
+    """Runs in a subprocess because pytest replaces the warning filters a process starts with."""
+    script = textwrap.dedent(
+        """
+        import warnings
+
+        from airflow.exceptions import AirflowProviderDeprecationWarning, RemovedInAirflow4Warning
+
+        with warnings.catch_warnings(record=True) as shown:
+            for category in (DeprecationWarning, AirflowProviderDeprecationWarning, RemovedInAirflow4Warning):
+                warnings.warn_explicit(
+                    "deprecated",
+                    category,
+                    filename="/dags/my_dag.py",
+                    lineno=1,
+                    module="unusual_prefix_0123_my_dag",
+                )
+        print(",".join(w.category.__name__ for w in shown))
+        """
+    )
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONWARNINGS"}
+
+    result = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True
+    )
+
+    assert result.stdout.splitlines()[-1].split(",") == [
+        "AirflowProviderDeprecationWarning",
+        "RemovedInAirflow4Warning",
+    ]
+
+
 @skip_if_force_lowest_dependencies_marker
 def test_sensitive_values():
     from airflow.settings import conf
@@ -1899,6 +1950,7 @@ def test_sensitive_values():
         ("database", "sql_alchemy_conn_async"),
         ("core", "fernet_key"),
         ("core", "sql_alchemy_conn"),  # NOTE: Added for 3.2.1
+        ("dag_processor", "dag_bundle_config_list"),
         ("api_auth", "jwt_secret"),
         ("api", "secret_key"),
         ("secrets", "backend_kwargs"),
@@ -1909,6 +1961,11 @@ def test_sensitive_values():
         ("celery", "broker_url"),
         ("celery", "flower_basic_auth"),
         ("celery", "result_backend"),
+        ("elasticsearch", "host"),
+        ("elasticsearch_configs", "api_key"),
+        ("elasticsearch_configs", "basic_auth"),
+        ("elasticsearch_configs", "bearer_auth"),
+        ("elasticsearch_configs", "http_auth"),
         ("opensearch", "username"),
         ("opensearch", "password"),
         ("webserver", "secret_key"),
@@ -2269,6 +2326,35 @@ class TestWriteDefaultAirflowConfigurationIfNeeded:
             assert mock_mask_secret_sdk.call_count == 2
 
 
+@pytest.mark.parametrize("variant", ["core", "task-sdk"])
+def test_mask_secrets_tolerates_a_missing_bundle_command_only(variant, monkeypatch, tmp_path):
+    parser = create_fresh_airflow_config(variant)
+    monkeypatch.delenv("AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST", raising=False)
+    monkeypatch.setenv(
+        "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST_CMD", str(tmp_path / "missing-bundles")
+    )
+    parser.mask_secrets()
+
+    monkeypatch.delenv("AIRFLOW__CORE__FERNET_KEY", raising=False)
+    monkeypatch.setenv("AIRFLOW__CORE__FERNET_KEY_CMD", str(tmp_path / "missing-fernet-key"))
+    with pytest.raises(FileNotFoundError, match="missing-fernet-key"):
+        parser.mask_secrets()
+
+
+def test_default_api_secret_key_length():
+    assert len(SECRET_KEY) >= 64
+
+
+def test_load_test_config_generates_jwt_secret(monkeypatch):
+    monkeypatch.setattr("airflow.configuration._SecretKeys.fernet_key", "")
+    monkeypatch.setattr("airflow.configuration._SecretKeys.jwt_secret_key", "")
+    test_conf = AirflowConfigParser()
+
+    test_conf.load_test_config()
+
+    assert len(test_conf.get("api_auth", "jwt_secret")) >= 64
+
+
 @conf_vars({("core", "unit_test_mode"): "False"})
 def test_write_default_config_contains_generated_secrets(tmp_path, monkeypatch):
     import airflow.configuration
@@ -2290,7 +2376,7 @@ def test_write_default_config_contains_generated_secrets(tmp_path, monkeypatch):
     lines = cfgpath.read_text().splitlines()
 
     assert airflow.configuration._SecretKeys.fernet_key
-    assert airflow.configuration._SecretKeys.jwt_secret_key
+    assert len(airflow.configuration._SecretKeys.jwt_secret_key) >= 64
 
     fernet_line = next(line for line in lines if line.startswith("fernet_key = "))
     jwt_secret_line = next(line for line in lines if line.startswith("jwt_secret = "))

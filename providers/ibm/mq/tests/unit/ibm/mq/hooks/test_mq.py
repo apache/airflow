@@ -25,7 +25,7 @@ from functools import reduce
 from itertools import count
 from typing import Any
 from unittest import mock
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 
@@ -68,7 +68,7 @@ def mock_get_connection():
     """Fixture that mocks get_async_connection to return a test connection."""
     with patch(
         "airflow.providers.ibm.mq.hooks.mq.get_async_connection",
-        new_callable=AsyncMock,
+        autospec=True,
     ) as mock_conn:
         mock_conn.return_value = mq_connection()
         yield mock_conn
@@ -77,7 +77,7 @@ def mock_get_connection():
 @pytest.fixture
 def mock_base_get_connection():
     """Fixture that mocks BaseHook.get_connection to return a test connection."""
-    with patch("airflow.providers.ibm.mq.hooks.mq.BaseHook.get_connection") as mock_conn:
+    with patch("airflow.providers.ibm.mq.hooks.mq.BaseHook.get_connection", autospec=True) as mock_conn:
         mock_conn.return_value = mq_connection()
         yield mock_conn
 
@@ -94,7 +94,7 @@ def patch_sync_to_async():
 
         return wrapper
 
-    with patch("airflow.providers.ibm.mq.hooks.mq.sync_to_async", side_effect=sync_to_async):
+    with patch("airflow.providers.ibm.mq.hooks.mq.sync_to_async", side_effect=sync_to_async, autospec=True):
         yield
 
 
@@ -142,12 +142,12 @@ class TestIBMMQHook:
 
         open_options = getattr(ibmmq.CMQC, open_options_attr)
         hook = IBMMQHook("mq_conn")
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=["disconnect"])
 
         assert not hook.open_options
 
         hook.open_options = open_options
-        with patch.object(hook, "_connect", return_value=mock_conn) as mock_connect:
+        with patch.object(hook, "_connect", return_value=mock_conn, autospec=True) as mock_connect:
             if use_explicit_connection:
                 with hook.get_conn(connection=mq_connection()):
                     pass
@@ -175,9 +175,9 @@ class TestIBMMQHook:
         self, open_options, expect_exception, expected_resolved
     ):
         hook = IBMMQHook(open_options=None)
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=["disconnect"])
 
-        with patch.object(hook, "_connect", return_value=mock_conn) as mock_connect:
+        with patch.object(hook, "_connect", return_value=mock_conn, autospec=True) as mock_connect:
             if expect_exception:
                 with pytest.raises(ValueError, match="Unknown MQ open option token"):
                     with hook.get_conn(connection=mq_connection(open_options=open_options)):
@@ -245,16 +245,14 @@ class TestIBMMQHook:
             with pytest.raises(ValueError, match=r"Unknown MQ open option token|Empty open_options string"):
                 IBMMQHook.parse_open_options(bad_value)
 
-    @patch("ibmmq.connect")
-    @patch("ibmmq.Queue")
+    @patch("ibmmq.connect", autospec=True)
+    @patch("ibmmq.Queue", autospec=True)
     async def test_aconsume_message(
         self, mock_queue_class, mock_connect, mock_get_connection, patch_sync_to_async
     ):
-        mock_qmgr = MagicMock()
-        mock_connect.return_value = mock_qmgr
+        mock_qmgr = mock_connect.return_value
 
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
         mock_queue.get.return_value = MQ_PAYLOAD.format("test message").encode()
 
         result = await self.hook.aconsume(queue_name="QUEUE1", poll_interval=0.1)
@@ -268,16 +266,14 @@ class TestIBMMQHook:
             mock.ANY,
         )
 
-    @patch("ibmmq.connect")
-    @patch("ibmmq.Queue")
+    @patch("ibmmq.connect", autospec=True)
+    @patch("ibmmq.Queue", autospec=True)
     async def test_aproduce_message(
         self, mock_queue_class, mock_connect, mock_get_connection, patch_sync_to_async
     ):
-        mock_qmgr = MagicMock()
-        mock_connect.return_value = mock_qmgr
+        mock_qmgr = mock_connect.return_value
 
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
 
         await self.hook.aproduce(queue_name="QUEUE1", payload="payload")
 
@@ -298,8 +294,8 @@ class TestIBMMQHook:
             ),
         ],
     )
-    @patch("ibmmq.connect")
-    @patch("ibmmq.Queue")
+    @patch("ibmmq.connect", autospec=True)
+    @patch("ibmmq.Queue", autospec=True)
     async def test_aproduce_with_custom_open_options(
         self,
         mock_queue_class,
@@ -311,11 +307,7 @@ class TestIBMMQHook:
     ):
         import ibmmq
 
-        mock_qmgr = MagicMock()
-        mock_connect.return_value = mock_qmgr
-
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
 
         # Calculate the expected open_options value
         open_options_values = [getattr(ibmmq.CMQC, opt.strip()) for opt in open_options_attr.split("|")]
@@ -337,34 +329,28 @@ class TestIBMMQHook:
         assert actual_open_options == expected_open_options
         mock_queue.put.assert_called_once()
 
-    @patch("ibmmq.connect")
-    @patch("ibmmq.Queue")
+    @patch("ibmmq.connect", autospec=True)
+    @patch("ibmmq.Queue", autospec=True)
     async def test_aconsume_connection_broken(
         self, mock_queue_class, mock_connect, mock_get_connection, patch_sync_to_async, caplog
     ):
-        mock_qmgr = MagicMock()
-        mock_connect.return_value = mock_qmgr
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
         mock_queue.get.side_effect = fake_get
 
         # aconsume() retries on None, so we need to cancel after the first attempt
-        with patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+        with patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", autospec=True) as mock_sleep:
             mock_sleep.side_effect = asyncio.CancelledError
             with pytest.raises(asyncio.CancelledError):
                 await self.hook.aconsume(queue_name="QUEUE1", poll_interval=0.1)
 
         assert "Opening MQ queue 'QUEUE1' with open_options=2 (MQOO_INPUT_SHARED)" in caplog.text
 
-    @patch("ibmmq.connect")
-    @patch("ibmmq.Queue")
+    @patch("ibmmq.connect", autospec=True)
+    @patch("ibmmq.Queue", autospec=True)
     def test_consume_uses_no_syncpoint(self, mock_queue_class, mock_connect, mock_get_connection):
         import ibmmq
 
-        mock_qmgr = MagicMock()
-        mock_connect.return_value = mock_qmgr
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
 
         stop_event = threading.Event()
         captured_options: dict[str, int] = {}
@@ -381,8 +367,8 @@ class TestIBMMQHook:
             connection=mq_connection(),
             queue_name="QUEUE1",
             poll_interval=0.1,
-            loop=MagicMock(),
-            future=MagicMock(),
+            loop=MagicMock(spec=asyncio.AbstractEventLoop),
+            future=MagicMock(spec=asyncio.Future),
             stop_event=stop_event,
         )
         result = consumer.consume("QUEUE1", 0.1, stop_event)
@@ -392,11 +378,12 @@ class TestIBMMQHook:
             ibmmq.CMQC.MQGMO_WAIT | ibmmq.CMQC.MQGMO_NO_SYNCPOINT | ibmmq.CMQC.MQGMO_CONVERT
         )
 
-    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", new_callable=AsyncMock)
+    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", autospec=True)
     async def test_aconsume_retries_on_none_then_succeeds(self, mock_sleep, patch_sync_to_async):
         counter = count()
 
         def consume(
+            _consumer: IBMMQConsumer,
             queue_name: str,
             poll_interval: float,
             stop_event: threading.Event,
@@ -411,7 +398,9 @@ class TestIBMMQHook:
                 return None
             return "payload after retries"
 
-        with patch("airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.consume", side_effect=consume):
+        with patch(
+            "airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.consume", side_effect=consume, autospec=True
+        ):
             result = await self.hook.aconsume(queue_name="QUEUE1", poll_interval=0.1)
 
         assert result == "payload after retries"
@@ -429,7 +418,7 @@ class TestIBMMQHook:
             "MQRC_CONNECTION_QUIESCING",
         ],
     )
-    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", new_callable=AsyncMock)
+    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", autospec=True)
     async def test_aconsume_retries_on_transient_exception_then_succeeds(
         self, mock_sleep, patch_sync_to_async, transient_reason_name
     ):
@@ -445,6 +434,7 @@ class TestIBMMQHook:
         with patch(
             "airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.consume",
             side_effect=[transient_error, "recovered"],
+            autospec=True,
         ):
             result = await self.hook.aconsume(queue_name="QUEUE1", poll_interval=0.1)
 
@@ -463,11 +453,12 @@ class TestIBMMQHook:
         with patch(
             "airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.consume",
             side_effect=non_transient_error,
+            autospec=True,
         ):
             with pytest.raises(IBMMQError):
                 await self.hook.aconsume(queue_name="QUEUE1", poll_interval=0.1)
 
-    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", new_callable=AsyncMock)
+    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", autospec=True)
     async def test_aconsume_backoff_caps_at_max(self, mock_sleep, patch_sync_to_async):
         failures_needed = 0
         backoff = _BACKOFF_BASE
@@ -479,6 +470,7 @@ class TestIBMMQHook:
         with patch(
             "airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.consume",
             side_effect=[None] * failures_needed + ["finally"],
+            autospec=True,
         ):
             result = await self.hook.aconsume(queue_name="QUEUE1", poll_interval=0.1)
 
@@ -486,9 +478,13 @@ class TestIBMMQHook:
         capped_calls = [c for c in mock_sleep.call_args_list if c.args[0] == _BACKOFF_MAX]
         assert len(capped_calls) >= 3
 
-    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", new_callable=AsyncMock)
+    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", autospec=True)
     async def test_aconsume_logs_debug_on_none(self, mock_sleep, patch_sync_to_async, caplog):
-        with patch("airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.consume", side_effect=[None, "message"]):
+        with patch(
+            "airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.consume",
+            side_effect=[None, "message"],
+            autospec=True,
+        ):
             with caplog.at_level("DEBUG"):
                 await self.hook.aconsume(queue_name="QUEUE1", poll_interval=0.1)
 
@@ -497,7 +493,7 @@ class TestIBMMQHook:
             in caplog.text
         )
 
-    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", new_callable=AsyncMock)
+    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", autospec=True)
     async def test_aconsume_logs_warning_on_exception(self, mock_sleep, patch_sync_to_async, caplog):
         import ibmmq
 
@@ -510,17 +506,20 @@ class TestIBMMQHook:
         with patch(
             "airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.consume",
             side_effect=[transient_error, "ok"],
+            autospec=True,
         ):
             with caplog.at_level("WARNING"):
                 await self.hook.aconsume(queue_name="QUEUE1", poll_interval=0.1)
 
         assert "Transient MQ error on queue 'QUEUE1': completion_code=2 reason_code=2009" in caplog.text
 
-    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", new_callable=AsyncMock)
+    @patch("airflow.providers.ibm.mq.hooks.mq.asyncio.sleep", autospec=True)
     async def test_aconsume_cancelled_error_propagates(self, mock_sleep, patch_sync_to_async):
         mock_sleep.side_effect = asyncio.CancelledError
 
-        with patch("airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.consume", return_value=None):
+        with patch(
+            "airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.consume", return_value=None, autospec=True
+        ):
             with pytest.raises(asyncio.CancelledError):
                 await self.hook.aconsume(queue_name="QUEUE1", poll_interval=0.1)
 
@@ -528,25 +527,31 @@ class TestIBMMQHook:
         with patch(
             "airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.consume",
             side_effect=TypeError("Unexpected programming bug"),
+            autospec=True,
         ):
             with pytest.raises(TypeError, match="Unexpected programming bug"):
                 await self.hook.aconsume(queue_name="QUEUE1", poll_interval=0.1)
 
-    @patch("airflow.providers.ibm.mq.hooks.mq.sync_to_async")
+    @patch("airflow.providers.ibm.mq.hooks.mq.sync_to_async", autospec=True)
     async def test_aconsume_does_not_call_sync_to_async(self, mock_sync_to_async, mock_get_connection):
         def fake_start(thread_self):
             thread_self.future.set_result("test message")
 
         with patch("airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.start", new=fake_start):
-            with patch("airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.join", return_value=None):
+            with patch(
+                "airflow.providers.ibm.mq.hooks.mq.IBMMQConsumer.join", return_value=None, autospec=True
+            ):
                 result = await self.hook.aconsume(queue_name="QUEUE1", poll_interval=0.1)
 
         assert result == "test message"
         mock_sync_to_async.assert_not_called()
 
-    @patch("airflow.providers.ibm.mq.hooks.mq.sync_to_async")
+    @patch("airflow.providers.ibm.mq.hooks.mq.sync_to_async", autospec=True)
     async def test_aproduce_calls_sync_to_async_with_thread_sensitive_false(self, mock_sync_to_async):
-        mock_wrapper = AsyncMock()
+        async def wrapper(*args, **kwargs):
+            pass
+
+        mock_wrapper = create_autospec(wrapper)
         mock_sync_to_async.return_value = mock_wrapper
 
         await self.hook.aproduce(queue_name="QUEUE1", payload="test payload")
@@ -565,8 +570,8 @@ class TestIBMMQHook:
             ),
         ],
     )
-    @patch("ibmmq.connect")
-    @patch("ibmmq.Queue")
+    @patch("ibmmq.connect", autospec=True)
+    @patch("ibmmq.Queue", autospec=True)
     def test_produce_with_custom_open_options(
         self,
         mock_queue_class,
@@ -577,11 +582,7 @@ class TestIBMMQHook:
     ):
         import ibmmq
 
-        mock_qmgr = MagicMock()
-        mock_connect.return_value = mock_qmgr
-
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
 
         # Calculate the expected open_options value
         open_options_values = [getattr(ibmmq.CMQC, opt.strip()) for opt in open_options_attr.split("|")]
@@ -638,10 +639,9 @@ class TestIBMMQConsumer:
             stop_event=stop_event,
         )
 
-    @patch("ibmmq.RFH2")
+    @patch("ibmmq.RFH2", autospec=True)
     def test_process_message_decodes_payload_after_rfh2_header(self, mock_rfh2_class, consumer):
-        mock_rfh2 = MagicMock()
-        mock_rfh2_class.return_value = mock_rfh2
+        mock_rfh2 = mock_rfh2_class.return_value
         mock_rfh2.get_length.return_value = 10
 
         message = b"0123456789hello world"
@@ -650,7 +650,7 @@ class TestIBMMQConsumer:
         mock_rfh2.unpack.assert_called_once_with(message)
         assert result == "hello world"
 
-    @patch("ibmmq.RFH2")
+    @patch("ibmmq.RFH2", autospec=True)
     def test_process_message_falls_back_to_raw_on_pyif_error(self, mock_rfh2_class, consumer):
         import ibmmq
 
@@ -659,8 +659,7 @@ class TestIBMMQConsumer:
         class FakePYIFError(Exception):
             pass
 
-        mock_rfh2 = MagicMock()
-        mock_rfh2_class.return_value = mock_rfh2
+        mock_rfh2 = mock_rfh2_class.return_value
         mock_rfh2.unpack.side_effect = FakePYIFError("no rfh2 header")
 
         message = b"plain text message"
@@ -690,7 +689,7 @@ class TestIBMMQConsumer:
             ),
         ],
     )
-    @patch("ibmmq.RFH2")
+    @patch("ibmmq.RFH2", autospec=True)
     def test_process_message_exception_fallback(
         self,
         mock_rfh2_class,
@@ -702,8 +701,7 @@ class TestIBMMQConsumer:
         expected_result,
         log_contains,
     ):
-        mock_rfh2 = MagicMock()
-        mock_rfh2_class.return_value = mock_rfh2
+        mock_rfh2 = mock_rfh2_class.return_value
         mock_rfh2.get_length.side_effect = exception_to_raise
 
         with caplog.at_level(logging.WARNING):
@@ -713,10 +711,9 @@ class TestIBMMQConsumer:
         assert log_contains in caplog.text
         assert "returning raw message" in caplog.text
 
-    @patch("ibmmq.RFH2")
+    @patch("ibmmq.RFH2", autospec=True)
     def test_process_message_out_of_bounds_offset(self, mock_rfh2_class, consumer, caplog):
-        mock_rfh2 = MagicMock()
-        mock_rfh2_class.return_value = mock_rfh2
+        mock_rfh2 = mock_rfh2_class.return_value
         mock_rfh2.get_length.return_value = 100  # Offset larger than message
 
         message = b"short message"
@@ -726,10 +723,9 @@ class TestIBMMQConsumer:
         assert result == "short message"
         assert "RFH2 offset 100 exceeds message length 13; returning raw message" in caplog.text
 
-    @patch("ibmmq.RFH2")
+    @patch("ibmmq.RFH2", autospec=True)
     def test_process_message_struct_error_falls_back(self, mock_rfh2_class, consumer, caplog):
-        mock_rfh2 = MagicMock()
-        mock_rfh2_class.return_value = mock_rfh2
+        mock_rfh2 = mock_rfh2_class.return_value
         mock_rfh2.unpack.side_effect = struct.error("unpack requires a buffer of N bytes")
 
         message = b"malformed rfh2 data"
@@ -747,12 +743,11 @@ class TestIBMMQConsumer:
             pytest.param(logging.INFO, False, id="info_level_no_debug"),
         ],
     )
-    @patch("ibmmq.RFH2")
+    @patch("ibmmq.RFH2", autospec=True)
     def test_process_message_debug_logging_payload(
         self, mock_rfh2_class, consumer, caplog, log_level, expect_debug_log
     ):
-        mock_rfh2 = MagicMock()
-        mock_rfh2_class.return_value = mock_rfh2
+        mock_rfh2 = mock_rfh2_class.return_value
         mock_rfh2.get_length.return_value = 10
 
         message = b"0123456789hello world"
@@ -765,10 +760,9 @@ class TestIBMMQConsumer:
         else:
             assert "Message received from MQ (RFH2 decoded):" not in caplog.text
 
-    @patch("ibmmq.RFH2")
+    @patch("ibmmq.RFH2", autospec=True)
     def test_process_message_payload_truncation(self, mock_rfh2_class, consumer, caplog):
-        mock_rfh2 = MagicMock()
-        mock_rfh2_class.return_value = mock_rfh2
+        mock_rfh2 = mock_rfh2_class.return_value
         mock_rfh2.get_length.return_value = 10
 
         # Create a long payload (>200 chars)
@@ -790,12 +784,11 @@ class TestIBMMQConsumer:
             pytest.param(logging.INFO, False, id="fallback_info_level_no_debug"),
         ],
     )
-    @patch("ibmmq.RFH2")
+    @patch("ibmmq.RFH2", autospec=True)
     def test_process_message_fallback_debug_logging(
         self, mock_rfh2_class, consumer, caplog, log_level, expect_raw_payload_log
     ):
-        mock_rfh2 = MagicMock()
-        mock_rfh2_class.return_value = mock_rfh2
+        mock_rfh2 = mock_rfh2_class.return_value
         mock_rfh2.unpack.side_effect = struct.error("unpack failed")
 
         message = b"error case message"
@@ -811,46 +804,44 @@ class TestIBMMQConsumer:
         else:
             assert "Raw message payload (truncated):" not in caplog.text
 
-    @patch("ibmmq.Queue")
-    @patch("ibmmq.GMO")
-    @patch("ibmmq.MD")
-    @patch("ibmmq.OD")
+    @patch("ibmmq.Queue", autospec=True)
+    @patch("ibmmq.GMO", autospec=True)
+    @patch("ibmmq.MD", autospec=True)
+    @patch("ibmmq.OD", autospec=True)
     def test_consume_returns_decoded_message_on_success(
         self, mock_od, mock_md, mock_gmo, mock_queue_class, consumer, mock_hook
     ):
         import ibmmq
 
-        mock_conn = MagicMock()
-        mock_hook.get_conn.return_value.__enter__ = MagicMock(return_value=mock_conn)
-        mock_hook.get_conn.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn = MagicMock(spec=["disconnect"])
+        mock_hook.get_conn.return_value.__enter__.return_value = mock_conn
+        mock_hook.get_conn.return_value.__exit__.return_value = False
         mock_hook.get_open_options.return_value = ibmmq.CMQC.MQOO_INPUT_SHARED
 
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
         mock_queue.get.return_value = b"hello from mq"
 
-        with patch.object(consumer, "_process_message", return_value="hello from mq"):
+        with patch.object(consumer, "_process_message", return_value="hello from mq", autospec=True):
             result = consumer.consume("QUEUE1", 0.1, threading.Event())
 
         assert result == "hello from mq"
         mock_queue.close.assert_called_once()
 
-    @patch("ibmmq.Queue")
-    @patch("ibmmq.GMO")
-    @patch("ibmmq.MD")
-    @patch("ibmmq.OD")
+    @patch("ibmmq.Queue", autospec=True)
+    @patch("ibmmq.GMO", autospec=True)
+    @patch("ibmmq.MD", autospec=True)
+    @patch("ibmmq.OD", autospec=True)
     def test_consume_returns_none_when_stop_event_set_before_loop(
         self, mock_od, mock_md, mock_gmo, mock_queue_class, consumer, mock_hook
     ):
         import ibmmq
 
-        mock_conn = MagicMock()
-        mock_hook.get_conn.return_value.__enter__ = MagicMock(return_value=mock_conn)
-        mock_hook.get_conn.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn = MagicMock(spec=["disconnect"])
+        mock_hook.get_conn.return_value.__enter__.return_value = mock_conn
+        mock_hook.get_conn.return_value.__exit__.return_value = False
         mock_hook.get_open_options.return_value = ibmmq.CMQC.MQOO_INPUT_SHARED
 
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
 
         stop_event = threading.Event()
         stop_event.set()
@@ -861,22 +852,21 @@ class TestIBMMQConsumer:
         mock_queue.get.assert_not_called()
         mock_queue.close.assert_called_once()
 
-    @patch("ibmmq.Queue")
-    @patch("ibmmq.GMO")
-    @patch("ibmmq.MD")
-    @patch("ibmmq.OD")
+    @patch("ibmmq.Queue", autospec=True)
+    @patch("ibmmq.GMO", autospec=True)
+    @patch("ibmmq.MD", autospec=True)
+    @patch("ibmmq.OD", autospec=True)
     def test_consume_continues_on_no_msg_available_then_returns_none(
         self, mock_od, mock_md, mock_gmo, mock_queue_class, consumer, mock_hook
     ):
         import ibmmq
 
-        mock_conn = MagicMock()
-        mock_hook.get_conn.return_value.__enter__ = MagicMock(return_value=mock_conn)
-        mock_hook.get_conn.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn = MagicMock(spec=["disconnect"])
+        mock_hook.get_conn.return_value.__enter__.return_value = mock_conn
+        mock_hook.get_conn.return_value.__exit__.return_value = False
         mock_hook.get_open_options.return_value = ibmmq.CMQC.MQOO_INPUT_SHARED
 
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
 
         stop_event = threading.Event()
 
@@ -891,22 +881,21 @@ class TestIBMMQConsumer:
         assert result is None
         mock_queue.get.assert_called_once()
 
-    @patch("ibmmq.Queue")
-    @patch("ibmmq.GMO")
-    @patch("ibmmq.MD")
-    @patch("ibmmq.OD")
+    @patch("ibmmq.Queue", autospec=True)
+    @patch("ibmmq.GMO", autospec=True)
+    @patch("ibmmq.MD", autospec=True)
+    @patch("ibmmq.OD", autospec=True)
     def test_consume_raises_on_unexpected_mq_error(
         self, mock_od, mock_md, mock_gmo, mock_queue_class, consumer, mock_hook
     ):
         import ibmmq
 
-        mock_conn = MagicMock()
-        mock_hook.get_conn.return_value.__enter__ = MagicMock(return_value=mock_conn)
-        mock_hook.get_conn.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn = MagicMock(spec=["disconnect"])
+        mock_hook.get_conn.return_value.__enter__.return_value = mock_conn
+        mock_hook.get_conn.return_value.__exit__.return_value = False
         mock_hook.get_open_options.return_value = ibmmq.CMQC.MQOO_INPUT_SHARED
 
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
         mock_queue.get.side_effect = ibmmq.MQMIError(
             comp=ibmmq.CMQC.MQCC_FAILED, reason=ibmmq.CMQC.MQRC_NOT_AUTHORIZED
         )
@@ -918,22 +907,21 @@ class TestIBMMQConsumer:
         assert exc_info.value.transient is False
         mock_queue.close.assert_called_once()
 
-    @patch("ibmmq.Queue")
-    @patch("ibmmq.GMO")
-    @patch("ibmmq.MD")
-    @patch("ibmmq.OD")
+    @patch("ibmmq.Queue", autospec=True)
+    @patch("ibmmq.GMO", autospec=True)
+    @patch("ibmmq.MD", autospec=True)
+    @patch("ibmmq.OD", autospec=True)
     def test_consume_closes_queue_even_when_exception_raised(
         self, mock_od, mock_md, mock_gmo, mock_queue_class, consumer, mock_hook
     ):
         import ibmmq
 
-        mock_conn = MagicMock()
-        mock_hook.get_conn.return_value.__enter__ = MagicMock(return_value=mock_conn)
-        mock_hook.get_conn.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn = MagicMock(spec=["disconnect"])
+        mock_hook.get_conn.return_value.__enter__.return_value = mock_conn
+        mock_hook.get_conn.return_value.__exit__.return_value = False
         mock_hook.get_open_options.return_value = ibmmq.CMQC.MQOO_INPUT_SHARED
 
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
         mock_queue.get.side_effect = ibmmq.MQMIError(
             comp=ibmmq.CMQC.MQCC_FAILED, reason=ibmmq.CMQC.MQRC_CONNECTION_BROKEN
         )
@@ -945,9 +933,9 @@ class TestIBMMQConsumer:
         assert exc_info.value.transient is True
         mock_queue.close.assert_called_once()
 
-    @patch("ibmmq.GMO")
-    @patch("ibmmq.MD")
-    @patch("ibmmq.OD")
+    @patch("ibmmq.GMO", autospec=True)
+    @patch("ibmmq.MD", autospec=True)
+    @patch("ibmmq.OD", autospec=True)
     @pytest.mark.parametrize(
         ("exc_type", "expected_transient"),
         [
@@ -976,50 +964,45 @@ class TestIBMMQConsumer:
         assert exc_info.value.transient is expected_transient
         assert str(exc_info.value) == str(side_exc)
 
-    @patch("ibmmq.Queue")
-    @patch("ibmmq.GMO")
-    @patch("ibmmq.MD")
-    @patch("ibmmq.OD")
+    @patch("ibmmq.Queue", autospec=True)
+    @patch("ibmmq.GMO", autospec=True)
+    @patch("ibmmq.MD", autospec=True)
+    @patch("ibmmq.OD", autospec=True)
     def test_consume_close_suppresses_its_own_exception(
         self, mock_od, mock_md, mock_gmo, mock_queue_class, consumer, mock_hook
     ):
         import ibmmq
 
-        mock_conn = MagicMock()
-        mock_hook.get_conn.return_value.__enter__ = MagicMock(return_value=mock_conn)
-        mock_hook.get_conn.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn = MagicMock(spec=["disconnect"])
+        mock_hook.get_conn.return_value.__enter__.return_value = mock_conn
+        mock_hook.get_conn.return_value.__exit__.return_value = False
         mock_hook.get_open_options.return_value = ibmmq.CMQC.MQOO_INPUT_SHARED
 
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_queue = mock_queue_class.return_value
         mock_queue.get.return_value = b"msg"
         mock_queue.close.side_effect = RuntimeError("close failed")
 
-        with patch.object(consumer, "_process_message", return_value="msg"):
+        with patch.object(consumer, "_process_message", return_value="msg", autospec=True):
             # Should not raise even though close() fails
             result = consumer.consume("QUEUE1", 0.1, threading.Event())
 
         assert result == "msg"
 
-    @patch("ibmmq.Queue")
-    @patch("ibmmq.GMO")
-    @patch("ibmmq.MD")
-    @patch("ibmmq.OD")
+    @patch("ibmmq.Queue", autospec=True)
+    @patch("ibmmq.GMO", autospec=True)
+    @patch("ibmmq.MD", autospec=True)
+    @patch("ibmmq.OD", autospec=True)
     def test_consume_sets_gmo_wait_interval_from_poll_interval(
         self, mock_od_class, mock_md_class, mock_gmo_class, mock_queue_class, consumer, mock_hook
     ):
         import ibmmq
 
-        mock_conn = MagicMock()
-        mock_hook.get_conn.return_value.__enter__ = MagicMock(return_value=mock_conn)
-        mock_hook.get_conn.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn = MagicMock(spec=["disconnect"])
+        mock_hook.get_conn.return_value.__enter__.return_value = mock_conn
+        mock_hook.get_conn.return_value.__exit__.return_value = False
         mock_hook.get_open_options.return_value = ibmmq.CMQC.MQOO_INPUT_SHARED
 
-        mock_gmo = MagicMock()
-        mock_gmo_class.return_value = mock_gmo
-
-        mock_queue = MagicMock()
-        mock_queue_class.return_value = mock_queue
+        mock_gmo = mock_gmo_class.return_value
 
         stop_event = threading.Event()
         stop_event.set()  # exit immediately
@@ -1090,7 +1073,7 @@ class TestIBMMQConsumer:
             consume_kwargs = {"return_value": consume_outcome}
 
         with patch.object(consumer, "consume", **consume_kwargs):
-            with patch.object(consumer.loop, "call_soon_threadsafe") as mock_call:
+            with patch.object(consumer.loop, "call_soon_threadsafe", autospec=True) as mock_call:
                 consumer.run()
                 event_loop.run_until_complete(asyncio.sleep(0))
 
@@ -1115,7 +1098,7 @@ class TestIBMMQConsumer:
 
         with patch.object(consumer, "consume", **consume_kwargs):
             with patch.object(
-                consumer.loop, "call_soon_threadsafe", wraps=consumer.loop.call_soon_threadsafe
+                consumer.loop, "call_soon_threadsafe", wraps=consumer.loop.call_soon_threadsafe, autospec=True
             ) as mock_call:
                 consumer.run()
                 event_loop.run_until_complete(asyncio.sleep(0))
@@ -1142,7 +1125,7 @@ class TestIBMMQConsumer:
             future=future,
             stop_event=stop_event,
         )
-        with patch.object(consumer, "consume", return_value="threaded result"):
+        with patch.object(consumer, "consume", return_value="threaded result", autospec=True):
             consumer.start()
             consumer.join(timeout=5)
 

@@ -57,7 +57,7 @@ from airflow.utils.sqlalchemy import (
     is_lock_not_available_error,
     with_row_locks,
 )
-from airflow.utils.state import DagRunState
+from airflow.utils.state import DagRunState, State
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 if TYPE_CHECKING:
@@ -309,7 +309,13 @@ def _get_latest_dag_run_row_query(*, dag_id: str, info: DagRunInfo):
         stmt = stmt.where(DagRun.partition_date == info.partition_date)
     if info.logical_date is not None:
         stmt = stmt.where(DagRun.logical_date == info.logical_date)
-    stmt = stmt.order_by(DagRun.start_date.is_(None), DagRun.start_date.desc())
+    # Unfinished runs sort first: a partition can have several runs, and any queued or
+    # running one must be found whatever its timestamps (a requeued run has no start_date).
+    stmt = stmt.order_by(
+        DagRun.state.in_(State.unfinished_dr_states).desc(),
+        DagRun.start_date.is_(None),
+        DagRun.start_date.desc(),
+    )
     return stmt.limit(1)
 
 
@@ -558,8 +564,8 @@ def _create_backfill_dag_run_partitioned(
 
     # reprocess_behavior allows a retry: create a new run alongside the existing
     # one rather than clearing it. The prior run is kept as a historical record;
-    # _get_latest_dag_run_row_query picks the newest run by start_date, so the
-    # new backfill run becomes the active one going forward.
+    # _get_latest_dag_run_row_query returns unfinished runs first, then the newest
+    # by start_date, so the new backfill run becomes the active one going forward.
     dr = dag.create_dagrun(
         run_id=dag.timetable.generate_run_id(
             run_type=DagRunType.BACKFILL_JOB,
@@ -621,22 +627,15 @@ def _handle_clear_run(
     run_on_latest: bool = False,
     dag_run_conf: dict | None = None,
 ) -> None:
-    """Clear the existing Dag run and update backfill metadata."""
+    """Update backfill metadata on the existing Dag run, then clear it."""
     from sqlalchemy.sql import update
 
     from airflow.models import DagRun
     from airflow.utils.state import DagRunState
     from airflow.utils.types import DagRunType
 
-    dag.clear(
-        run_id=dr.run_id,
-        dag_run_state=DagRunState.QUEUED,
-        session=session,
-        dry_run=False,
-        run_on_latest_version=run_on_latest,
-    )
-
-    # Update backfill_id, run_type, and optionally conf in DagRun table
+    # Update backfill_id, run_type, and optionally conf in DagRun table before clearing, so the
+    # task_instance_mutation_hook that the clear re-runs sees the backfill's run_type and conf.
     stmt = (
         update(DagRun)
         .where(DagRun.logical_date == info.logical_date, DagRun.dag_id == dag.dag_id)
@@ -649,6 +648,13 @@ def _handle_clear_run(
     if dag_run_conf is not None:
         stmt = stmt.values(conf=dag_run_conf)
     session.execute(stmt)
+    dag.clear(
+        run_id=dr.run_id,
+        dag_run_state=DagRunState.QUEUED,
+        session=session,
+        dry_run=False,
+        run_on_latest_version=run_on_latest,
+    )
     session.add(
         BackfillDagRun(
             backfill_id=backfill_id,

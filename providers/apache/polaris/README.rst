@@ -65,11 +65,11 @@ PIP package                                 Version required
 Optional dependencies
 ----------------------
 
-===========  ====================
+===========  =====================
 Extra        Dependencies
-===========  ====================
+===========  =====================
 ``iceberg``  ``pyiceberg>=0.12.0``
-===========  ====================
+===========  =====================
 
 The changelog for the provider package can be found in the
 `changelog <https://airflow.apache.org/docs/apache-airflow-providers-apache-polaris/0.1.0/changelog.html>`_.

@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import logging
 from abc import ABCMeta, abstractmethod
 from typing import TYPE_CHECKING, cast
 
@@ -55,6 +56,8 @@ else:
     def get_cookie_path() -> str:
         return "/"
 
+
+log = logging.getLogger(__name__)
 
 # The core route that revokes the Airflow JWT sent with the request, relative to the root path.
 LOGOUT_PATH = "/api/v2/auth/logout"
@@ -290,7 +293,8 @@ class KeycloakJWTMiddleware(JWTRefreshMiddleware):
             user = KeycloakAuthManager._attach_keycloak_tokens(base_user, access_token, refresh_token)
         except ExpiredSignatureError:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token Expired")
-        except InvalidTokenError:
+        except InvalidTokenError as e:
+            log.warning("Rejected the Keycloak tokens of the session (%s)", e)
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid JWT token")
         if KeycloakJWTMiddleware._is_logout(request):
             # Last request that carries the refresh token cookie.

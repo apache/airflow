@@ -58,7 +58,6 @@ from sqlalchemy.orm import (
 )
 from sqlalchemy.sql import expression
 
-from airflow import settings
 from airflow._shared.timezones import timezone
 from airflow.assets.evaluation import AssetEvaluator
 from airflow.configuration import conf as airflow_conf
@@ -601,7 +600,7 @@ class DagModel(Base):
         elif isinstance(value, list):
             self._deadline = [
                 item
-                if isinstance(item, dict)
+                if isinstance(item, (dict, str))
                 else {Encoding.TYPE: DAT.DEADLINE_ALERT, Encoding.VAR: encode_deadline_alert(item)}
                 for item in value
             ]
@@ -609,10 +608,6 @@ class DagModel(Base):
             self._deadline = value
         else:
             self._deadline = {Encoding.TYPE: DAT.DEADLINE_ALERT, Encoding.VAR: encode_deadline_alert(value)}
-
-    @property
-    def timezone(self):
-        return settings.TIMEZONE
 
     @staticmethod
     @provide_session

@@ -69,7 +69,7 @@ def test_conn_attributes(hook):
 
 
 def test_run_flow(hook):
-    with mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.BaseBotoWaiter.waiter"):
+    with mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.BaseBotoWaiter.waiter", autospec=True):
         hook.run_flow(flow_name=FLOW_NAME, poll_interval=0)
     hook.conn.describe_flow_execution_records.assert_called_with(flowName=FLOW_NAME)
     assert hook.conn.describe_flow_execution_records.call_count == 1

@@ -41,7 +41,7 @@ class BaseEc2TestClass:
     @pytest.fixture(autouse=True)
     def _skip_state_poll_sleep(self):
         # moto flips instance state on the next describe call, so the wait between polls is pure delay.
-        with mock.patch("airflow.providers.amazon.aws.hooks.ec2.time.sleep"):
+        with mock.patch("airflow.providers.amazon.aws.hooks.ec2.time.sleep", autospec=True):
             yield
 
     @classmethod
@@ -123,7 +123,7 @@ class TestEC2CreateInstanceOperator(BaseEc2TestClass):
         )
 
         # Force failure after instance creation (e.g. missing DescribeInstances permission).
-        with mock.patch.object(operator.hook, "get_waiter") as mock_get_waiter:
+        with mock.patch.object(operator.hook, "get_waiter", autospec=True) as mock_get_waiter:
             mock_get_waiter.return_value.wait.side_effect = waiter_error
             with pytest.raises(WaiterError) as exc:
                 operator.execute(None)
@@ -167,8 +167,8 @@ class TestEC2CreateInstanceOperator(BaseEc2TestClass):
         )
 
         with (
-            mock.patch.object(operator.hook, "get_waiter") as mock_get_waiter,
-            mock.patch.object(operator.hook, "terminate_instances") as mock_terminate,
+            mock.patch.object(operator.hook, "get_waiter", autospec=True) as mock_get_waiter,
+            mock.patch.object(operator.hook, "terminate_instances", autospec=True) as mock_terminate,
         ):
             mock_get_waiter.return_value.wait.side_effect = waiter_error
             mock_terminate.side_effect = cleanup_error

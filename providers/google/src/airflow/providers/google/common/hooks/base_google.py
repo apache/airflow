@@ -27,10 +27,11 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Collection, Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from subprocess import check_output
 from typing import TYPE_CHECKING, Any, TypeVar, cast
+from urllib.parse import urlsplit
 
 import google.auth
 import google_auth_httplib2
@@ -50,7 +51,7 @@ from googleapiclient.http import MediaIoBaseDownload, build_http, set_user_agent
 from requests import Session
 
 from airflow import version
-from airflow.providers.common.compat.sdk import AirflowException, BaseHook
+from airflow.providers.common.compat.sdk import AirflowException, BaseHook, mask_secret
 from airflow.providers.google.cloud.utils.credentials_provider import (
     _get_scopes,
     _get_target_principal_and_delegates,
@@ -366,12 +367,17 @@ class GoogleBaseHook(BaseHook):
             "idp_extra_params", None
         )
 
-        idp_extra_params_dict: dict[str, str] | None = None
+        idp_extra_params_dict: dict[str, Any] | None = None
         if idp_extra_params:
             try:
                 idp_extra_params_dict = json.loads(idp_extra_params)
             except json.decoder.JSONDecodeError:
                 raise AirflowException("Invalid JSON.")
+            if not isinstance(idp_extra_params_dict, dict):
+                raise ValueError("IdP extra request parameters must be a JSON object.")
+            # Values under sensitive key names (the same rule as for connection extras, extendable through
+            # [core] sensitive_var_conn_names) stay out of the task logs.
+            mask_secret(idp_extra_params_dict)
 
         credentials, project_id = get_credentials_and_project_id(
             key_path=key_path,
@@ -433,10 +439,32 @@ class GoogleBaseHook(BaseHook):
 
     @staticmethod
     def is_default_universe() -> bool:
-        global_universe_domain = os.getenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", None)
-        if global_universe_domain in ("googleapis.com", "", None):
-            return True
-        return False
+        return GoogleBaseHook.get_universe_domain() == "googleapis.com"
+
+    @staticmethod
+    def get_universe_domain() -> str:
+        """Return the configured universe domain, ``googleapis.com`` in the Google default universe."""
+        return os.getenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN") or "googleapis.com"
+
+    @staticmethod
+    def get_regional_api_endpoint(
+        service: str, region: str | None, *, multi_regions: Collection[str] = ()
+    ) -> str | None:
+        """
+        Return the regional ``host:port`` of ``service`` on the configured universe domain.
+
+        :param service: The service name in the host, for example ``aiplatform``.
+        :param region: The region of the resource. ``None`` and ``global`` return ``None`` so the client
+            keeps its default (global) host.
+        :param multi_regions: Locations served only from regional endpoint (REP) hosts, such as Vertex AI's
+            ``us`` and ``eu``.
+        """
+        if not region or region == "global":
+            return None
+        universe_domain = GoogleBaseHook.get_universe_domain()
+        if region in multi_regions:
+            return f"{service}.{region}.rep.{universe_domain}:443"
+        return f"{region}-{service}.{universe_domain}:443"
 
     @staticmethod
     def get_high_value_cookie_domain() -> str:
@@ -448,22 +476,27 @@ class GoogleBaseHook(BaseHook):
         api_endpoint_override: str | None = None,
     ) -> ClientOptions:
         """Return the ClientOptions object for Google API."""
-        global_universe_domain = os.getenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", None)
-
+        if self.is_default_universe():
+            if api_endpoint_override:
+                return ClientOptions(api_endpoint=api_endpoint_override)
+            # Keep an explicitly configured ``googleapis.com`` on the client options.
+            return ClientOptions(universe_domain=os.getenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN") or None)
+        universe_domain = self.get_universe_domain()
         if api_endpoint_override:
-            if self.is_default_universe():
-                return ClientOptions(
-                    api_endpoint=api_endpoint_override,
-                )
+            # ``api_endpoint`` is ``host[:port]``, but tolerate a URL with a scheme.
+            parts = urlsplit(
+                api_endpoint_override if "//" in api_endpoint_override else f"//{api_endpoint_override}"
+            )
+            # Regional endpoints built on the configured universe domain (for example by the Vertex AI
+            # hooks) stay valid there; endpoints on another domain would leave the universe.
+            if (parts.hostname or "").endswith(f".{universe_domain}"):
+                return ClientOptions(api_endpoint=api_endpoint_override, universe_domain=universe_domain)
             self.log.info(
-                "Ignoring api_endpoint_override because the universe domain is not Google default universe."
+                "Ignoring api_endpoint_override %s because it is not on the configured universe domain %s.",
+                api_endpoint_override,
+                universe_domain,
             )
-        if global_universe_domain:
-            return ClientOptions(
-                universe_domain=global_universe_domain,
-            )
-
-        return ClientOptions()
+        return ClientOptions(universe_domain=universe_domain)
 
     def get_credentials(self) -> Credentials:
         """
@@ -860,8 +893,13 @@ class _CredentialsToken(Token):
         await sync_to_async(self.credentials.refresh)(google.auth.transport.requests.Request())
 
         self.access_token = cast("str", self.credentials.token)
-        self.access_token_duration = 3600
         self.access_token_acquired_at = self._now()
+        # Metadata servers can return cached tokens with less than an hour remaining.
+        self.access_token_duration = (
+            max(0, int((self.credentials.expiry - self.access_token_acquired_at).total_seconds()))
+            if self.credentials.expiry is not None
+            else 3600
+        )
         return TokenResponse(value=self.access_token, expires_in=self.access_token_duration)
 
     async def acquire_access_token(self, timeout: int = 10) -> None:

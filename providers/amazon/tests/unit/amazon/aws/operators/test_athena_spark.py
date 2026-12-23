@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from moto import mock_aws
@@ -28,6 +29,7 @@ from airflow.providers.amazon.aws.exceptions import WaiterMaxAttemptsError
 from airflow.providers.amazon.aws.hooks.athena import AthenaHook
 from airflow.providers.amazon.aws.operators.athena_spark import AthenaSparkOperator
 from airflow.providers.amazon.aws.triggers.athena import AthenaSparkTrigger
+from airflow.providers.common.compat.sdk import AirflowException
 
 from tests_common.test_utils.compat import timezone
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
@@ -118,11 +120,15 @@ class TestAthenaSparkOperator:
         assert self.athena.deferrable is False
         assert self.athena._calculation_execution_id is None
 
-    @mock.patch.object(AthenaHook, "get_spark_calculation_info")
-    @mock.patch.object(AthenaHook, "get_spark_calculation_state_change_reason", return_value=None)
-    @mock.patch.object(AthenaHook, "poll_spark_calculation_status", return_value="COMPLETED")
-    @mock.patch.object(AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "get_spark_calculation_info", autospec=True)
+    @mock.patch.object(
+        AthenaHook, "get_spark_calculation_state_change_reason", return_value=None, autospec=True
+    )
+    @mock.patch.object(AthenaHook, "poll_spark_calculation_status", return_value="COMPLETED", autospec=True)
+    @mock.patch.object(
+        AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID, autospec=True
+    )
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_execute_success(
         self,
         mock_conn,
@@ -136,6 +142,7 @@ class TestAthenaSparkOperator:
         result = self.athena.execute({})
 
         mock_start_spark_calculation.assert_called_once_with(
+            ANY,
             session_id=MOCK_DATA["session_id"],
             code_block=MOCK_DATA["code_block"],
             description=None,
@@ -143,12 +150,13 @@ class TestAthenaSparkOperator:
         )
 
         mock_poll_spark_calculation_status.assert_called_once_with(
+            ANY,
             ATHENA_CALCULATION_ID,
             waiter_delay=self.athena.waiter_delay,
             waiter_max_attempts=self.athena.waiter_max_attempts,
         )
-        mock_get_spark_calculation_state_change_reason.assert_called_once_with(ATHENA_CALCULATION_ID)
-        mock_get_spark_calculation_info.assert_called_once_with(ATHENA_CALCULATION_ID)
+        mock_get_spark_calculation_state_change_reason.assert_called_once_with(ANY, ATHENA_CALCULATION_ID)
+        mock_get_spark_calculation_info.assert_called_once_with(ANY, ATHENA_CALCULATION_ID)
 
         assert result["calculation_execution_id"] == ATHENA_CALCULATION_ID
         assert result["state"] == "COMPLETED"
@@ -159,11 +167,15 @@ class TestAthenaSparkOperator:
         assert result["result_s3_uri"] == "s3://test-bucket/spark/results"
         assert result["result_type"] == "application/vnd.aws.athena.v1+json"
 
-    @mock.patch.object(AthenaHook, "get_spark_calculation_info")
-    @mock.patch.object(AthenaHook, "get_spark_calculation_state_change_reason", return_value="Job failed")
-    @mock.patch.object(AthenaHook, "poll_spark_calculation_status", return_value="FAILED")
-    @mock.patch.object(AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "get_spark_calculation_info", autospec=True)
+    @mock.patch.object(
+        AthenaHook, "get_spark_calculation_state_change_reason", return_value="Job failed", autospec=True
+    )
+    @mock.patch.object(AthenaHook, "poll_spark_calculation_status", return_value="FAILED", autospec=True)
+    @mock.patch.object(
+        AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID, autospec=True
+    )
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_execute_failure(
         self,
         mock_conn,
@@ -178,6 +190,7 @@ class TestAthenaSparkOperator:
             self.athena.execute({})
 
         mock_start_spark_calculation.assert_called_once_with(
+            ANY,
             session_id=MOCK_DATA["session_id"],
             code_block=MOCK_DATA["code_block"],
             description=None,
@@ -185,6 +198,7 @@ class TestAthenaSparkOperator:
         )
 
         mock_poll_spark_calculation_status.assert_called_once_with(
+            ANY,
             ATHENA_CALCULATION_ID,
             waiter_delay=self.athena.waiter_delay,
             waiter_max_attempts=self.athena.waiter_max_attempts,
@@ -192,11 +206,15 @@ class TestAthenaSparkOperator:
 
         assert mock_get_spark_calculation_state_change_reason.call_count == 1
 
-    @mock.patch.object(AthenaHook, "get_spark_calculation_info")
-    @mock.patch.object(AthenaHook, "get_spark_calculation_state_change_reason", return_value="Canceled")
-    @mock.patch.object(AthenaHook, "poll_spark_calculation_status", return_value="CANCELED")
-    @mock.patch.object(AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "get_spark_calculation_info", autospec=True)
+    @mock.patch.object(
+        AthenaHook, "get_spark_calculation_state_change_reason", return_value="Canceled", autospec=True
+    )
+    @mock.patch.object(AthenaHook, "poll_spark_calculation_status", return_value="CANCELED", autospec=True)
+    @mock.patch.object(
+        AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID, autospec=True
+    )
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_execute_cancelled(
         self,
         mock_conn,
@@ -211,6 +229,7 @@ class TestAthenaSparkOperator:
             self.athena.execute({})
 
         mock_start_spark_calculation.assert_called_once_with(
+            ANY,
             session_id=MOCK_DATA["session_id"],
             code_block=MOCK_DATA["code_block"],
             description=None,
@@ -218,6 +237,7 @@ class TestAthenaSparkOperator:
         )
 
         mock_poll_spark_calculation_status.assert_called_once_with(
+            ANY,
             ATHENA_CALCULATION_ID,
             waiter_delay=self.athena.waiter_delay,
             waiter_max_attempts=self.athena.waiter_max_attempts,
@@ -225,14 +245,17 @@ class TestAthenaSparkOperator:
 
         assert mock_get_spark_calculation_state_change_reason.call_count == 1
 
-    @mock.patch.object(AthenaHook, "stop_spark_calculation")
+    @mock.patch.object(AthenaHook, "stop_spark_calculation", autospec=True)
     @mock.patch.object(
         AthenaHook,
         "poll_spark_calculation_status",
         side_effect=WaiterMaxAttemptsError("Waiter error: max attempts reached"),
+        autospec=True,
     )
-    @mock.patch.object(AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(
+        AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID, autospec=True
+    )
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_execute_timeout(
         self,
         mock_conn,
@@ -244,6 +267,7 @@ class TestAthenaSparkOperator:
             self.athena.execute({})
 
         mock_start_spark_calculation.assert_called_once_with(
+            ANY,
             session_id=MOCK_DATA["session_id"],
             code_block=MOCK_DATA["code_block"],
             description=None,
@@ -251,16 +275,19 @@ class TestAthenaSparkOperator:
         )
 
         mock_poll_spark_calculation_status.assert_called_once_with(
+            ANY,
             ATHENA_CALCULATION_ID,
             waiter_delay=self.athena.waiter_delay,
             waiter_max_attempts=self.athena.waiter_max_attempts,
         )
 
-        mock_stop_spark_calculation.assert_called_once_with(ATHENA_CALCULATION_ID)
+        mock_stop_spark_calculation.assert_called_once_with(ANY, ATHENA_CALCULATION_ID)
 
-    @mock.patch.object(AthenaHook, "poll_spark_calculation_status", return_value=None)
-    @mock.patch.object(AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "poll_spark_calculation_status", return_value=None, autospec=True)
+    @mock.patch.object(
+        AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID, autospec=True
+    )
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_execute_malformed_status(
         self,
         mock_conn,
@@ -271,17 +298,20 @@ class TestAthenaSparkOperator:
             self.athena.execute({})
 
         mock_start_spark_calculation.assert_called_once_with(
+            ANY,
             session_id=MOCK_DATA["session_id"],
             code_block=MOCK_DATA["code_block"],
             description=None,
             client_request_token=MOCK_DATA["client_request_token"],
         )
 
-    @mock.patch.object(AthenaHook, "stop_spark_calculation")
-    @mock.patch.object(AthenaHook, "get_spark_calculation_info")
-    @mock.patch.object(AthenaHook, "poll_spark_calculation_status")
-    @mock.patch.object(AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID)
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "stop_spark_calculation", autospec=True)
+    @mock.patch.object(AthenaHook, "get_spark_calculation_info", autospec=True)
+    @mock.patch.object(AthenaHook, "poll_spark_calculation_status", autospec=True)
+    @mock.patch.object(
+        AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID, autospec=True
+    )
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_execute_deferrable(
         self,
         mock_conn,
@@ -300,6 +330,7 @@ class TestAthenaSparkOperator:
             self.athena.execute({})
 
         mock_start_spark_calculation.assert_called_once_with(
+            ANY,
             session_id=MOCK_DATA["session_id"],
             code_block=MOCK_DATA["code_block"],
             description=None,
@@ -311,9 +342,7 @@ class TestAthenaSparkOperator:
 
         deferred = exc.value
         assert deferred.method_name == "execute_complete"
-        assert deferred.kwargs == {
-            "calculation_execution_id": ATHENA_CALCULATION_ID,
-        }
+        assert not deferred.kwargs
         assert isinstance(deferred.trigger, AthenaSparkTrigger)
         assert deferred.trigger.serialize() == (
             "airflow.providers.amazon.aws.triggers.athena.AthenaSparkTrigger",
@@ -328,12 +357,14 @@ class TestAthenaSparkOperator:
             },
         )
 
-    @mock.patch.object(AthenaHook, "stop_spark_calculation")
-    @mock.patch.object(AthenaHook, "poll_spark_calculation_status")
-    @mock.patch.object(AthenaHook, "start_spark_calculation")
-    @mock.patch.object(AthenaHook, "get_spark_calculation_state_change_reason", return_value=None)
-    @mock.patch.object(AthenaHook, "get_spark_calculation_info")
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "stop_spark_calculation", autospec=True)
+    @mock.patch.object(AthenaHook, "poll_spark_calculation_status", autospec=True)
+    @mock.patch.object(AthenaHook, "start_spark_calculation", autospec=True)
+    @mock.patch.object(
+        AthenaHook, "get_spark_calculation_state_change_reason", return_value=None, autospec=True
+    )
+    @mock.patch.object(AthenaHook, "get_spark_calculation_info", autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_execute_complete_success(
         self,
         mock_conn,
@@ -356,7 +387,6 @@ class TestAthenaSparkOperator:
 
         result = self.athena.execute_complete(
             context={},
-            calculation_execution_id=ATHENA_CALCULATION_ID,
             event={"status": "success", "value": ATHENA_CALCULATION_ID},
         )
 
@@ -374,20 +404,43 @@ class TestAthenaSparkOperator:
             "result_type": "application/vnd.aws.athena.v1+json",
         }
         assert self.athena._calculation_execution_id == ATHENA_CALCULATION_ID
-        mock_get_spark_calculation_state_change_reason.assert_called_once_with(ATHENA_CALCULATION_ID)
+        mock_get_spark_calculation_state_change_reason.assert_called_once_with(ANY, ATHENA_CALCULATION_ID)
         mock_start_spark_calculation.assert_not_called()
         mock_poll_spark_calculation_status.assert_not_called()
         mock_stop_spark_calculation.assert_not_called()
 
+    @mock.patch.object(
+        AthenaHook, "get_spark_calculation_state_change_reason", return_value=None, autospec=True
+    )
+    @mock.patch.object(AthenaHook, "get_spark_calculation_info", autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
+    def test_execute_complete_resumes_a_task_deferred_with_the_id_in_kwargs(
+        self,
+        mock_conn,
+        mock_get_spark_calculation_info,
+        mock_get_spark_calculation_state_change_reason,
+    ):
+        mock_get_spark_calculation_info.return_value = _calculation_info("COMPLETED")
+
+        result = self.athena.execute_complete(
+            context={},
+            event={"status": "success", "value": ATHENA_CALCULATION_ID},
+            calculation_execution_id=ATHENA_CALCULATION_ID,
+        )
+
+        assert result["calculation_execution_id"] == ATHENA_CALCULATION_ID
+        mock_get_spark_calculation_info.assert_called_with(ANY, ATHENA_CALCULATION_ID)
+
     @pytest.mark.parametrize("state", ["FAILED", "CANCELED"])
-    @mock.patch.object(AthenaHook, "stop_spark_calculation")
+    @mock.patch.object(AthenaHook, "stop_spark_calculation", autospec=True)
     @mock.patch.object(
         AthenaHook,
         "get_spark_calculation_state_change_reason",
         return_value="Test reason",
+        autospec=True,
     )
-    @mock.patch.object(AthenaHook, "get_spark_calculation_info")
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "get_spark_calculation_info", autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_execute_complete_terminal_failure(
         self,
         mock_conn,
@@ -408,28 +461,26 @@ class TestAthenaSparkOperator:
         ):
             self.athena.execute_complete(
                 context={},
-                calculation_execution_id=ATHENA_CALCULATION_ID,
                 event={"status": "success", "value": ATHENA_CALCULATION_ID},
             )
 
-        mock_get_spark_calculation_state_change_reason.assert_called_once_with(ATHENA_CALCULATION_ID)
+        mock_get_spark_calculation_state_change_reason.assert_called_once_with(ANY, ATHENA_CALCULATION_ID)
         mock_stop_spark_calculation.assert_not_called()
 
     @pytest.mark.parametrize(
         ("event", "expected_message"),
         [
             pytest.param(
-                {"status": "error", "message": "Waiter exhausted"},
+                {"status": "error", "message": "Waiter exhausted", "value": ATHENA_CALCULATION_ID},
                 "Waiter exhausted",
                 id="waiter-error",
             ),
-            pytest.param(None, "event is None", id="missing-event"),
-            pytest.param({}, "Unknown trigger error", id="missing-status"),
+            pytest.param({"value": ATHENA_CALCULATION_ID}, "Unknown trigger error", id="missing-status"),
         ],
     )
-    @mock.patch.object(AthenaHook, "get_spark_calculation_info")
-    @mock.patch.object(AthenaHook, "stop_spark_calculation")
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "get_spark_calculation_info", autospec=True)
+    @mock.patch.object(AthenaHook, "stop_spark_calculation", autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_execute_complete_trigger_error(
         self,
         mock_conn,
@@ -441,18 +492,25 @@ class TestAthenaSparkOperator:
         with pytest.raises(RuntimeError, match=expected_message):
             self.athena.execute_complete(
                 context={},
-                calculation_execution_id=ATHENA_CALCULATION_ID,
                 event=event,
             )
 
-        mock_stop_spark_calculation.assert_called_once_with(ATHENA_CALCULATION_ID)
+        mock_stop_spark_calculation.assert_called_once_with(ANY, ATHENA_CALCULATION_ID)
         mock_get_spark_calculation_info.assert_not_called()
 
+    @mock.patch.object(AthenaHook, "stop_spark_calculation", autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
+    def test_execute_complete_missing_event(self, mock_conn, mock_stop_spark_calculation):
+        with pytest.raises(AirflowException, match="event is None"):
+            self.athena.execute_complete(context={}, event=None)
+
+        mock_stop_spark_calculation.assert_not_called()
+
     @pytest.mark.parametrize("state", ["RUNNING", "UNKNOWN", None])
-    @mock.patch.object(AthenaHook, "get_spark_calculation_state_change_reason")
-    @mock.patch.object(AthenaHook, "stop_spark_calculation")
-    @mock.patch.object(AthenaHook, "get_spark_calculation_info")
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "get_spark_calculation_state_change_reason", autospec=True)
+    @mock.patch.object(AthenaHook, "stop_spark_calculation", autospec=True)
+    @mock.patch.object(AthenaHook, "get_spark_calculation_info", autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_execute_complete_invalid_state(
         self,
         mock_conn,
@@ -466,19 +524,19 @@ class TestAthenaSparkOperator:
         with pytest.raises(RuntimeError, match="Expected a terminal state"):
             self.athena.execute_complete(
                 context={},
-                calculation_execution_id=ATHENA_CALCULATION_ID,
                 event={"status": "success", "value": ATHENA_CALCULATION_ID},
             )
 
-        mock_stop_spark_calculation.assert_called_once_with(ATHENA_CALCULATION_ID)
+        mock_stop_spark_calculation.assert_called_once_with(ANY, ATHENA_CALCULATION_ID)
         mock_get_spark_calculation_state_change_reason.assert_not_called()
 
     @mock.patch.object(
         AthenaHook,
         "stop_spark_calculation",
         side_effect=RuntimeError("Stop failed"),
+        autospec=True,
     )
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_execute_complete_stop_failure_preserves_trigger_error(
         self,
         mock_conn,
@@ -487,23 +545,22 @@ class TestAthenaSparkOperator:
         with pytest.raises(RuntimeError, match="Waiter exhausted"):
             self.athena.execute_complete(
                 context={},
-                calculation_execution_id=ATHENA_CALCULATION_ID,
-                event={"status": "error", "message": "Waiter exhausted"},
+                event={"status": "error", "message": "Waiter exhausted", "value": ATHENA_CALCULATION_ID},
             )
 
-        mock_stop_spark_calculation.assert_called_once_with(ATHENA_CALCULATION_ID)
+        mock_stop_spark_calculation.assert_called_once_with(ANY, ATHENA_CALCULATION_ID)
 
-    @mock.patch.object(AthenaHook, "stop_spark_calculation")
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "stop_spark_calculation", autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_on_kill_calls_stop_spark_calculation(self, mock_conn, mock_stop_spark_calculation):
         self.athena._calculation_execution_id = ATHENA_CALCULATION_ID
 
         self.athena.on_kill()
 
-        mock_stop_spark_calculation.assert_called_once_with(ATHENA_CALCULATION_ID)
+        mock_stop_spark_calculation.assert_called_once_with(ANY, ATHENA_CALCULATION_ID)
 
-    @mock.patch.object(AthenaHook, "stop_spark_calculation")
-    @mock.patch.object(AthenaHook, "get_conn")
+    @mock.patch.object(AthenaHook, "stop_spark_calculation", autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
     def test_on_kill_no_op_when_no_calculation_execution_id(self, mock_conn, mock_stop_spark_calculation):
         self.athena.on_kill()
 

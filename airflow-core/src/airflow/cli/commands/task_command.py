@@ -290,7 +290,7 @@ def _get_ti(
 
     # we do refresh_from_task so that if TI has come back via RPC, we ensure that ti.task
     # is the original task object and not the result of the round trip
-    ti.refresh_from_task(task, pool_override=pool)
+    ti.refresh_from_task(task, pool_override=pool, dag_run=dag_run)
 
     ti.dag_model  # we must ensure dag model is loaded eagerly for bundle info
     # eagerly load consumed_asset_events for template rendering (needed for triggering_asset_events context)

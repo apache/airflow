@@ -85,6 +85,19 @@ Login Settings (While Creating Client)/Access Settings (After Client is Created)
    * - Web Origins
      - https://yourcompany.airflow.com
 
+PKCE (After Client is Created)
+------------------------------
+The browser login and the browser login of command-line clients send a PKCE (RFC 7636) ``S256`` code challenge, so
+that an authorization code is useless to anyone who intercepts it. To make Keycloak refuse logins without one:
+
+* In recent Keycloak versions, turn on ``Require PKCE`` in the ``Settings`` tab of the client and select the ``S256``
+  method.
+* In older versions, such as Keycloak 23, open the ``Advanced`` tab of the client and set
+  ``Proof Key for Code Exchange Code Challenge Method`` to ``S256``.
+
+Do not select ``plain``: Keycloak then refuses the ``S256`` challenge that Airflow sends. Upgrade the provider on every
+API server first: earlier versions send no challenge, and Keycloak would then refuse every browser login.
+
 Logout settings (After Client is Created)
 -----------------------------------------
 .. list-table::

@@ -161,7 +161,8 @@ Maintainer Tools
   per-batch confirmation) and to surface backlog statistics by ``area:*`` label.
 
 * `Agent-assisted contribution <33_agent_assisted_contribution.md>`__ describes how to install the
-  ``apache/magpie`` agent skills used in this repository and where Airflow's overrides live.
+  ``apache/magpie`` agent skills used in this repository, where Airflow's overrides live, and the
+  steps to add a new skill to the skills shared in ``.agents/skills/``.
 
 * `CLI Implementation Guide <27_cli_implementation_guide.rst>`__ describes where to implement new
   CLI features following AIP-94: remote commands go to ``airflowctl``, admin/deployment commands

@@ -21,7 +21,7 @@
 
 Write Apache Airflow Dags in TypeScript, and run them on Node.js.
 
-**Status:** Experimental · API may change · Node 22+ · ESM-only
+**Status:** Experimental · API may change · Node 22.12+ · ES modules, `require()` also works
 
 ## Installation
 
@@ -39,12 +39,13 @@ import { Bundle, Dag } from "@apache-airflow/ts-sdk";
 
 const dag = new Dag("ts_hello", { schedule: "@daily", queue: "typescript" });
 
-const extract = dag.task("extract", async (): Promise<number> => 42);
-const report = dag.task("report", async ({ rows }: { rows: number }) => {
+const extract = async (): Promise<number> => 42;
+const report = async ({ rows }: { rows: number }) => {
   console.log(`extracted ${rows} rows`);
-});
+};
 
-report({ rows: extract() });
+const extracted = dag.task("extract", extract);
+dag.task("report", report, { rows: extracted });
 
 await new Bundle(dag).serve();
 ```
@@ -115,13 +116,14 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `dag-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `timetable` | MAY † | ✗ | – | – | a schedule is a cron expression or preset only |
 | capability: `task-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
-| capability: `dag-params` | MUST † | ✗ | – | – |  |
+| capability: `dag-params` | MUST † | ✓ | 3.5.0 | 1.1.0 | params on a Dag and on a task; a task cannot read them |
 | capability: `dag-callbacks` | MAY † | ✗ | – | – |  |
 | capability: `explicit-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 | before / after |
 | capability: `edge-labels` | MAY † | ✓ | 3.4.0 | 1.0.0 | label(task, text) |
 | capability: `taskflow-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `task-group` | MAY † | ✓ | 3.4.0 | 1.0.0 | dag.taskGroup |
 | capability: `task-loops` | MAY † | ✓ | 3.5.0 | 1.1.0 | taskGroup(...).loop |
+| capability: `setup-teardown` | MAY † | ✓ | 3.5.0 | 1.1.0 | dag.setup / dag.teardown |
 | capability: `if-else-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | dag.if |
 | capability: `switch-case-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | dag.switch |
 | capability: `trigger-dag-run` | MAY † | ✓ | 3.4.0 | 1.0.0 | triggerDagRun |

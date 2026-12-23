@@ -55,7 +55,8 @@ JSON_CONNECTION = pytest.param(
 class TestSsmSecrets:
     @mock.patch(
         "airflow.providers.amazon.aws.secrets.systems_manager."
-        "SystemsManagerParameterStoreBackend.get_conn_value"
+        "SystemsManagerParameterStoreBackend.get_conn_value",
+        autospec=True,
     )
     def test_aws_ssm_get_connection(self, mock_get_value):
         mock_get_value.return_value = "scheme://user:pass@host:100"
@@ -310,7 +311,7 @@ class TestSsmSecrets:
             ): '{"use_ssl": false, "role_arn": "arn:aws:iam::222222222222:role/awesome-role"}',
         }
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.SessionFactory")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.SessionFactory", autospec=True)
     def test_passing_client_kwargs(self, mock_session_factory):
         backends = initialize_secrets_backends()
         systems_manager = next(
@@ -339,7 +340,8 @@ class TestSsmSecrets:
         mock_ssm_client.assert_called_once_with(service_name="ssm", use_ssl=False)
 
     @mock.patch(
-        "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend._get_secret"
+        "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend._get_secret",
+        autospec=True,
     )
     def test_connection_prefix_none_value(self, mock_get_secret):
         """
@@ -355,7 +357,8 @@ class TestSsmSecrets:
         mock_get_secret.assert_not_called()
 
     @mock.patch(
-        "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend._get_secret"
+        "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend._get_secret",
+        autospec=True,
     )
     def test_variable_prefix_none_value(self, mock_get_secret):
         """
@@ -371,7 +374,8 @@ class TestSsmSecrets:
         mock_get_secret.assert_not_called()
 
     @mock.patch(
-        "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend._get_secret"
+        "airflow.providers.amazon.aws.secrets.systems_manager.SystemsManagerParameterStoreBackend._get_secret",
+        autospec=True,
     )
     def test_config_prefix_none_value(self, mock_get_secret):
         """
