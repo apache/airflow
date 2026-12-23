@@ -23,7 +23,7 @@ from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
-from airflow.providers.amazon.aws.utils import validate_destination_path
+from airflow.providers.amazon.aws.utils import pair_transfer_filenames, validate_destination_path
 from airflow.providers.common.compat.sdk import BaseOperator
 from airflow.providers.ftp.hooks.ftp import FTPHook
 
@@ -56,8 +56,10 @@ class S3ToFTPOperator(BaseOperator):
         path. For multiple files it is the destination directory path and must end
         with ``"/"``.
     :param ftp_filenames: Only used if you want to move multiple files and name them
-        differently at the destination. It can be a list of filenames or a string
-        prefix that replaces the s3 prefix.
+        differently at the destination. It can be a list with one filename for each entry
+        of an ``s3_filenames`` list, or a string prefix that replaces the s3 prefix. If
+        ``s3_filenames`` is a list with a single file, it can also be the new name of
+        that file.
     :param aws_conn_id: reference to a specific AWS connection
     :param ftp_conn_id: The ftp connection id. The name or identifier for
         establishing a connection to the FTP server.
@@ -159,7 +161,12 @@ class S3ToFTPOperator(BaseOperator):
                     )
             else:
                 if self.ftp_filenames:
-                    for s3_file, ftp_file in zip(self.s3_filenames, self.ftp_filenames):
+                    for s3_file, ftp_file in pair_transfer_filenames(
+                        self.s3_filenames,
+                        self.ftp_filenames,
+                        source_name="s3_filenames",
+                        destination_name="ftp_filenames",
+                    ):
                         self._download_from_s3(
                             s3_hook, ftp_hook, self.s3_key + s3_file, self.ftp_path + ftp_file
                         )

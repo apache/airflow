@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
-from airflow.providers.amazon.aws.utils import validate_destination_path
+from airflow.providers.amazon.aws.utils import pair_transfer_filenames, validate_destination_path
 from airflow.providers.common.compat.sdk import BaseOperator
 from airflow.providers.ssh.hooks.ssh import SSHHook
 
@@ -68,8 +68,10 @@ class S3ToSFTPOperator(BaseOperator):
         last segment of each key under s3_key. Use ``"*"`` to move all objects under
         the s3_key prefix.
     :param sftp_filenames: Only used if you want to move multiple files and name them
-        differently at the destination. It can be a list of filenames or a string
-        prefix that replaces the s3 prefix.
+        differently at the destination. It can be a list with one filename for each entry
+        of an ``s3_filenames`` list, or a string prefix that replaces the s3 prefix. If
+        ``s3_filenames`` is a list with a single file, it can also be the new name of
+        that file.
     :param confirm: specify if the SFTP operation should be confirmed, defaults to True.
         When True, a stat will be performed on the remote file after upload to verify
         the file size matches and confirm successful transfer.
@@ -190,7 +192,12 @@ class S3ToSFTPOperator(BaseOperator):
                     )
             else:
                 if self.sftp_filenames:
-                    for s3_file, sftp_file in zip(self.s3_filenames, self.sftp_filenames):
+                    for s3_file, sftp_file in pair_transfer_filenames(
+                        self.s3_filenames,
+                        self.sftp_filenames,
+                        source_name="s3_filenames",
+                        destination_name="sftp_filenames",
+                    ):
                         self._download_from_s3(
                             sftp_client,
                             s3_hook,
