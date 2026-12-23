@@ -38,9 +38,13 @@ from urllib.parse import urlsplit
 
 from pydantic_ai.workspaces import FileEntry, WorkspaceError, WorkspaceRef
 
-from airflow.providers.common.ai.utils.masking import mask_secrets
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
-from airflow.providers.common.compat.sdk import AirflowNotFoundException, get_current_context, mask_secret
+from airflow.providers.common.compat.sdk import (
+    AirflowNotFoundException,
+    get_current_context,
+    mask_secret,
+    redact,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
@@ -559,7 +563,7 @@ class GitWorkspaceBackend:
 
     def _log_failure(self, message: str) -> None:
         """Warn in the task log, because ``Memory`` can go on without a word about the reason."""
-        log.warning("%s", mask_secrets(self._scrub(message)))
+        log.warning("%s", redact(self._scrub(message)))
 
     def _run_git(self, *args: str, env: Mapping[str, str] | None = None, cwd: str | None = None) -> str:
         """Run a local git command, in the checkout unless ``cwd`` is given."""
