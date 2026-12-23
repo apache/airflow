@@ -1377,8 +1377,8 @@ as it is and is compared as such:
   files the base branch changed since. `overlap` is the paths in both lists, a renamed file
   counting under both paths.
 
-`CI passed` is reported only when the base is current: fewer than `MAX_BEHIND_COMMITS` (200, about
-four days of `main`) commits behind, and, for a run that did not test the merge, no overlap.
+`CI passed` is reported only when the base is current: fewer than `MAX_BEHIND_COMMITS` (300, a
+median of about nine days of `main`, two to three weeks in quiet periods) commits behind, and, for a run that did not test the merge, no overlap.
 Otherwise the state stays `green` (the pull request can be reviewed, and its status, labels and
 draft state are those of `green`), the state comment says how far behind the base is or lists the
 overlapping files and gives the rebase commands, and `CI passed` is posted as `pending` with a
@@ -1396,8 +1396,17 @@ reported to Slack and the next run compares again. A marker written before this 
 if its base turns out not to be current. A retarget compares again, as it decides green trust again.
 
 A merged run leaves the same gap as project CI: a `pull_request` run is not repeated when the base
-branch moves, so the merged result at merge time is not the one it tested either. The 200-commit
-limit bounds that gap, which project CI does not.
+branch moves, so the merged result at merge time is not the one it tested either. The base is
+therefore judged again on every run of a green pull request to `main` (`StaleBaseFinder`), by the
+rules of the next section: the base commit the marker recorded must be one of the newest
+`MAX_BEHIND_COMMITS` commits of `main` (`GET /repos/apache/airflow/commits?sha=main&per_page=100`,
+as many pages as that takes), and not older than the merge commit of the rebase floor. `main` is linear, so a commit's
+position in that list is how far behind it is. A base that fails either rule gets the same rebase
+request as a base that was too old when the run turned green, naming the reason. The list and the
+floor are read once per run, and only when a green pull request to `main` is reconciled; when they
+cannot be read, the bases are not judged again on that run, and one note for the run goes to Slack. The judgement is not kept in the marker,
+which keeps the base as compared, so on such a run a rebase request already in `CI passed` is kept,
+with its reason, and a success is left as it is.
 
 ### Up-to-date project CI results
 
@@ -1406,12 +1415,13 @@ Project CI has the same gap without a bound: a green `pull_request` run keeps co
 last run can merge on a result that `main` has invalidated, for example by adding a static check
 the pull request fails. After the other passes, the reconciler checks every open pull request that
 is not a draft and has no `fork ci required` (`report_ci_up_to_date`), approved or not, so that the
-status is there before an approval lets auto-merge go ahead.
+status is there before an approval lets auto-merge go ahead. Pull requests with `fork ci required`
+are judged by the same rules from the base their fork run tested (see "Tested base").
 
 Once per run it computes a cutoff time (`find_rebase_cutoff`), the later of:
 
 - when the commit `MAX_BEHIND_COMMITS - 1` behind the tip of `main` landed
-  (`GET /repos/apache/airflow/commits?sha=main&per_page=1&page=200`);
+  (`GET /repos/apache/airflow/commits?sha=main&per_page=1&page=300`);
 - when the rebase floor merged: the newest pull request merged to `main` with the
   `must rebase` label (`LABEL_MUST_REBASE`), found by a search for
   `is:pr is:merged base:main label:"must rebase"`. A maintainer adds the label to a change that
@@ -1446,8 +1456,9 @@ head (see `find_project_ci_run_url`), they are read from REST instead. The pass 
 `use project ci` leaves a rebase request to this one. Writes are limited to
 `MAX_UP_TO_DATE_PER_RUN` per run, and an error on one pull request is listed for Slack without
 stopping the others. A draft that is made ready and approved within one monitor interval can still
-merge before the check. Gated pull requests are not covered: their `CI passed` comes from the fork
-run, checked once when it turns green ("Tested base").
+merge before the check. Gated pull requests are not covered by this pass: their `CI passed` comes
+from the fork run, and `StaleBaseFinder` judges the base it tested by the same rules on every run
+("Tested base").
 
 ### Unknown failures and attention items go to Slack
 
