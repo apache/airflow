@@ -333,7 +333,7 @@
     },
     "graph": {
       "asTab": {
-        "helper": "Open the Graph in a tab of the details panel, so the Grid stays visible next to it.",
+        "helper": "Show the Graph as a tab in the details panel instead of in the left panel.",
         "label": "Show Graph as a tab"
       },
       "defaultDirection": {
