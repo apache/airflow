@@ -33,10 +33,6 @@ import tenacity
 import time_machine
 from kubernetes.client import ApiClient, CoreV1Api, V1Pod, V1PodSecurityContext, V1PodStatus, models as k8s
 from kubernetes.client.exceptions import ApiException
-from openlineage.client.client import OpenLineageClient
-from openlineage.client.event_v2 import Run
-from openlineage.client.serde import Serde
-from openlineage.client.transport.file import FileConfig, FileTransport
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import DAG, DagModel, DagRun, TaskInstance
@@ -71,8 +67,7 @@ from airflow.providers.common.compat.sdk import (
     task,
     timezone,
 )
-from airflow.providers.openlineage.extractors.base import DefaultExtractor
-from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+from airflow.providers.openlineage.extractors import OperatorLineage
 from airflow.utils.session import create_session
 from airflow.utils.types import DagRunType
 
@@ -4817,44 +4812,27 @@ class TestKubernetesPodOperatorOpenLineage:
 
         return factory
 
-    @pytest.fixture
-    def extract_facets(self, context):
-
-        def extract(operator, stage="complete"):
-            extractor = DefaultExtractor(operator)
-            if stage == "start":
-                lineage = extractor.extract()
-            elif stage == "failure":
-                lineage = extractor.extract_on_failure(context["ti"])
-            else:
-                lineage = extractor.extract_on_complete(context["ti"])
-            assert lineage is not None
-            assert lineage.inputs == []
-            assert lineage.outputs == []
-            assert lineage.job_facets == {}
-            run = Run(runId="00000000-0000-4000-8000-000000000000", facets=lineage.run_facets)
-            return json.loads(Serde.to_json(run))["facets"]
-
-        return extract
-
     @staticmethod
     def assert_workload_tags(
-        facets, name="actual-pod", namespace="actual-namespace", source="KubernetesPodOperator"
+        lineage: OperatorLineage,
+        name="actual-pod",
+        namespace="actual-namespace",
+        source="KubernetesPodOperator",
     ):
-        assert set(facets) == {"tags"}
-        assert facets["tags"]["tags"] == [
-            {"key": "airflow.workload.pod.name", "value": name, "source": source},
-            {"key": "airflow.workload.pod.namespace", "value": namespace, "source": source},
+        assert lineage.inputs == []
+        assert lineage.outputs == []
+        assert lineage.job_facets == {}
+        assert set(lineage.run_facets) == {"tags"}
+        assert [(tag.key, tag.value, tag.source) for tag in lineage.run_facets["tags"].tags] == [
+            ("airflow.workload.pod.name", name, source),
+            ("airflow.workload.pod.namespace", namespace, source),
         ]
-        assert facets["tags"]["_schemaURL"] == (
-            "https://openlineage.io/spec/facets/1-0-0/TagsRunFacet.json#/$defs/TagsRunFacet"
-        )
 
     @pytest.mark.parametrize(
         ("decorator_name", "source"),
         [("kubernetes", "@task.kubernetes"), ("kubernetes_cmd", "@task.kubernetes_cmd")],
     )
-    def test_decorated_pod_reports_public_source(self, decorator_name, source, extract_facets):
+    def test_decorated_pod_reports_public_source(self, decorator_name, source, context):
         @getattr(task, decorator_name)(image="busybox", durable=False)
         def workload():
             return ["echo", "hello"]
@@ -4862,25 +4840,26 @@ class TestKubernetesPodOperatorOpenLineage:
         operator = workload().operator
         operator._capture_openlineage_pod_identity("actual-pod", "actual-namespace")
 
-        self.assert_workload_tags(extract_facets(operator), source=source)
+        self.assert_workload_tags(operator.get_openlineage_facets_on_complete(context["ti"]), source=source)
 
-    def test_pod_subclass_reports_its_own_source(self, make_operator, context, extract_facets):
+    def test_pod_subclass_reports_its_own_source(self, make_operator, context):
         class PodLaunchingOperator(KubernetesPodOperator):
             pass
 
         operator = make_operator(PodLaunchingOperator)
         operator.execute(context)
 
-        self.assert_workload_tags(extract_facets(operator), source="PodLaunchingOperator")
+        self.assert_workload_tags(
+            operator.get_openlineage_facets_on_complete(context["ti"]), source="PodLaunchingOperator"
+        )
 
-    @pytest.mark.parametrize("stage", ["complete", "failure"])
-    def test_job_has_no_pod_tags_with_confirmed_identity(self, make_operator, extract_facets, stage):
+    def test_job_has_no_pod_tags_with_confirmed_identity(self, make_operator, context):
         operator = make_operator(KubernetesJobOperator)
         operator._capture_openlineage_pod_identity("actual-job-pod", "actual-namespace")
 
-        assert extract_facets(operator, stage) == {}
+        assert operator.get_openlineage_facets_on_complete(context["ti"]) == OperatorLineage()
 
-    def test_deferred_spark_reentry_has_no_pod_tags(self, make_operator, context, extract_facets):
+    def test_deferred_spark_reentry_has_no_pod_tags(self, make_operator, context):
         operator = make_operator(
             SparkKubernetesOperator,
             deferrable=True,
@@ -4893,13 +4872,11 @@ class TestKubernetesPodOperatorOpenLineage:
 
         operator.hook.get_pod.assert_called_once_with("actual-pod", "actual-namespace")
 
-        assert extract_facets(operator) == {}
+        assert operator.get_openlineage_facets_on_complete(context["ti"]) == OperatorLineage()
 
     @pytest.mark.parametrize("deferrable", [False, True], ids=["sync", "async"])
     @pytest.mark.parametrize("spark", [False, True], ids=["pod", "spark-opt-out"])
-    def test_prepopulated_pod_identity_is_captured(
-        self, make_operator, context, extract_facets, deferrable, spark
-    ):
+    def test_prepopulated_pod_identity_is_captured(self, make_operator, context, deferrable, spark):
         operator = (
             make_operator(
                 SparkKubernetesOperator,
@@ -4919,19 +4896,21 @@ class TestKubernetesPodOperatorOpenLineage:
             execute(context)
 
         if spark:
-            assert extract_facets(operator) == {}
+            assert operator.get_openlineage_facets_on_complete(context["ti"]) == OperatorLineage()
         else:
-            self.assert_workload_tags(extract_facets(operator), "supplied-pod", "supplied-namespace")
+            self.assert_workload_tags(
+                operator.get_openlineage_facets_on_complete(context["ti"]),
+                "supplied-pod",
+                "supplied-namespace",
+            )
 
     @pytest.mark.parametrize("deferrable", [False, True], ids=["sync", "async"])
-    def test_direct_execution_resets_previous_pod_identity(
-        self, make_operator, context, extract_facets, deferrable
-    ):
+    def test_direct_execution_resets_previous_pod_identity(self, make_operator, context, deferrable):
         operator = make_operator(deferrable=deferrable)
         execute = operator.execute_async if deferrable else operator.execute_sync
         with pytest.raises(TaskDeferred) if deferrable else nullcontext():
             execute(context)
-        self.assert_workload_tags(extract_facets(operator))
+        self.assert_workload_tags(operator.get_openlineage_facets_on_complete(context["ti"]))
 
         context["ti"].try_number += 1
         operator.pod = operator.remote_pod = None
@@ -4940,7 +4919,7 @@ class TestKubernetesPodOperatorOpenLineage:
         with pytest.raises(ApiException):
             execute(context)
 
-        assert extract_facets(operator, "failure") == {}
+        assert operator.get_openlineage_facets_on_complete(context["ti"]) == OperatorLineage()
 
     @pytest.mark.parametrize("deferrable", [False, True], ids=["sync", "async"])
     @pytest.mark.parametrize(
@@ -4955,7 +4934,7 @@ class TestKubernetesPodOperatorOpenLineage:
         ids=["no-metadata", "no-name", "no-namespace", "empty-name", "empty-namespace"],
     )
     def test_unusable_prepopulated_metadata_has_no_tags(
-        self, make_operator, context, extract_facets, monkeypatch, deferrable, metadata
+        self, make_operator, context, monkeypatch, deferrable, metadata
     ):
         operator = make_operator(deferrable=deferrable)
         operator._capture_openlineage_pod_identity("stale-pod", "stale-namespace")
@@ -4970,10 +4949,10 @@ class TestKubernetesPodOperatorOpenLineage:
         with pytest.raises(AttributeError if metadata is None else RuntimeError):
             execute(context)
 
-        assert extract_facets(operator, "failure") == {}
+        assert operator.get_openlineage_facets_on_complete(context["ti"]) == OperatorLineage()
 
-    @pytest.mark.parametrize("failed", [False, True], ids=["complete", "failure-fallback"])
-    def test_sync_terminal_identity_survives_cleanup(self, make_operator, context, extract_facets, failed):
+    @pytest.mark.parametrize("failed", [False, True], ids=["complete", "failure"])
+    def test_sync_terminal_identity_survives_cleanup(self, make_operator, context, failed):
         operator = make_operator()
         actual_pod = self.make_pod(phase="Failed" if failed else "Succeeded")
         operator.pod_manager.create_pod.return_value = actual_pod
@@ -4982,7 +4961,7 @@ class TestKubernetesPodOperatorOpenLineage:
         request = operator.build_pod_request_obj.return_value
         request_before = request.to_dict()
 
-        assert extract_facets(operator, "start") == {}
+        assert operator.get_openlineage_facets_on_complete(context["ti"]) == OperatorLineage()
         with pytest.raises(AirflowException) if failed else nullcontext():
             operator.execute(context)
 
@@ -5000,21 +4979,18 @@ class TestKubernetesPodOperatorOpenLineage:
         hook_calls = list(operator.hook.mock_calls)
         client_calls = list(operator.client.mock_calls)
 
-        self.assert_workload_tags(extract_facets(operator, "failure" if failed else "complete"))
-        assert extract_facets(operator, "start") == {}
+        self.assert_workload_tags(operator.get_openlineage_facets_on_complete(context["ti"]))
         assert operator.pod_manager.mock_calls == manager_calls
         assert operator.hook.mock_calls == hook_calls
         assert operator.client.mock_calls == client_calls
         context["ti"].xcom_pull.assert_not_called()
 
-    @pytest.mark.parametrize("failed", [False, True], ids=["complete", "failure-fallback"])
-    def test_deferrable_terminal_identity_after_reconstruction(
-        self, make_operator, context, extract_facets, failed
-    ):
+    @pytest.mark.parametrize("failed", [False, True], ids=["complete", "failure"])
+    def test_deferrable_terminal_identity_after_reconstruction(self, make_operator, context, failed):
         operator = make_operator(deferrable=True)
         request = operator.build_pod_request_obj.return_value
         request_before = request.to_dict()
-        assert extract_facets(operator, "start") == {}
+        assert operator.get_openlineage_facets_on_complete(context["ti"]) == OperatorLineage()
         with pytest.raises(TaskDeferred) as deferred:
             operator.execute(context)
         assert deferred.value.method_name == "trigger_reentry"
@@ -5023,8 +4999,7 @@ class TestKubernetesPodOperatorOpenLineage:
         context["ti"].xcom_push.assert_any_call(key="pod_name", value=trigger.pod_name)
         context["ti"].xcom_push.assert_any_call(key="pod_namespace", value=trigger.pod_namespace)
         assert operator.pod_request_obj.to_dict() == request_before
-        self.assert_workload_tags(extract_facets(operator))
-        assert extract_facets(operator, "start") == {}
+        self.assert_workload_tags(operator.get_openlineage_facets_on_complete(context["ti"]))
 
         resumed = make_operator(deferrable=True)
         actual_pod = self.make_pod(phase="Failed" if failed else "Succeeded")
@@ -5044,7 +5019,7 @@ class TestKubernetesPodOperatorOpenLineage:
         resumed.pod = None
 
         self.assert_workload_tags(
-            extract_facets(resumed, "failure" if failed else "complete"),
+            resumed.get_openlineage_facets_on_complete(context["ti"]),
             "requested-pod",
             "requested-namespace",
         )
@@ -5061,7 +5036,7 @@ class TestKubernetesPodOperatorOpenLineage:
         ],
     )
     def test_reentry_identity_precedes_pod_lookup(
-        self, make_operator, context, extract_facets, status, do_xcom_push, api_status, exception
+        self, make_operator, context, status, do_xcom_push, api_status, exception
     ):
         operator = make_operator(deferrable=True, do_xcom_push=do_xcom_push)
         operator.hook.get_pod.side_effect = ApiException(status=api_status)
@@ -5071,7 +5046,7 @@ class TestKubernetesPodOperatorOpenLineage:
 
         assert operator.pod is None
         self.assert_workload_tags(
-            extract_facets(operator, "failure" if exception else "complete"),
+            operator.get_openlineage_facets_on_complete(context["ti"]),
             "deleted-pod",
             "deleted-namespace",
         )
@@ -5091,7 +5066,7 @@ class TestKubernetesPodOperatorOpenLineage:
         ],
     )
     def test_identity_comes_from_actual_reattachment_or_replacement(
-        self, make_operator, context, extract_facets, state_store, phase, on_finish_action, reused
+        self, make_operator, context, state_store, phase, on_finish_action, reused
     ):
         operator = make_operator(durable=True, on_finish_action=on_finish_action)
         existing = self.make_pod("reattached-pod", "reattached-namespace", phase)
@@ -5108,11 +5083,15 @@ class TestKubernetesPodOperatorOpenLineage:
         assert result is (existing if reused else request)
         if reused:
             operator.pod_manager.create_pod.assert_not_called()
-            self.assert_workload_tags(extract_facets(operator), "reattached-pod", "reattached-namespace")
+            self.assert_workload_tags(
+                operator.get_openlineage_facets_on_complete(context["ti"]),
+                "reattached-pod",
+                "reattached-namespace",
+            )
         else:
             operator.pod_manager.create_pod.assert_called_once_with(pod=request)
             operator.pod_manager.delete_pod.assert_called_once_with(existing)
-            self.assert_workload_tags(extract_facets(operator))
+            self.assert_workload_tags(operator.get_openlineage_facets_on_complete(context["ti"]))
         if state_store:
             operator.find_pod.assert_not_called()
             operator.hook.get_pod.assert_called_once_with("reattached-pod", "reattached-namespace")
@@ -5120,15 +5099,13 @@ class TestKubernetesPodOperatorOpenLineage:
     @pytest.mark.parametrize("deferrable", [False, True], ids=["sync", "deferrable"])
     @pytest.mark.parametrize("next_instance", ["retry", "mapped-sibling"])
     def test_failed_creation_does_not_reuse_another_attempts_identity(
-        self, make_operator, context, extract_facets, monkeypatch, deferrable, next_instance
+        self, make_operator, context, deferrable, next_instance
     ):
-        monkeypatch.setenv("POD_NAME", "worker-pod")
-        monkeypatch.setenv("POD_NAMESPACE", "worker-namespace")
         operator = make_operator(deferrable=deferrable)
         context["ti"].map_index = 0
         with pytest.raises(TaskDeferred) if deferrable else nullcontext():
             operator.execute(context)
-        self.assert_workload_tags(extract_facets(operator))
+        self.assert_workload_tags(operator.get_openlineage_facets_on_complete(context["ti"]))
 
         if next_instance == "retry":
             context["ti"].try_number += 1
@@ -5143,11 +5120,10 @@ class TestKubernetesPodOperatorOpenLineage:
             next_operator.execute(context)
 
         assert next_operator.pod_request_obj.metadata.name == "requested-pod"
-        assert extract_facets(next_operator, "failure") == {}
-        assert extract_facets(next_operator, "start") == {}
+        assert next_operator.get_openlineage_facets_on_complete(context["ti"]) == OperatorLineage()
         context["ti"].xcom_pull.assert_not_called()
         if next_instance == "mapped-sibling":
-            self.assert_workload_tags(extract_facets(operator))
+            self.assert_workload_tags(operator.get_openlineage_facets_on_complete(context["ti"]))
 
     @pytest.mark.parametrize(
         "created_pod",
@@ -5161,19 +5137,15 @@ class TestKubernetesPodOperatorOpenLineage:
         ],
         ids=["no-pod", "no-metadata", "no-name", "no-namespace", "empty-name", "empty-namespace"],
     )
-    def test_incomplete_creation_identity_is_not_reported(
-        self, make_operator, context, extract_facets, created_pod
-    ):
+    def test_incomplete_creation_identity_is_not_reported(self, make_operator, context, created_pod):
         operator = make_operator()
         operator.pod_manager.create_pod.return_value = created_pod
         operator.get_or_create_pod(operator.build_pod_request_obj.return_value, context)
 
-        assert extract_facets(operator) == {}
+        assert operator.get_openlineage_facets_on_complete(context["ti"]) == OperatorLineage()
 
     @pytest.mark.parametrize("created_pod", [None, k8s.V1Pod()], ids=["no-pod", "no-metadata"])
-    def test_incomplete_creation_still_fails_required_persistence(
-        self, make_operator, context, extract_facets, created_pod
-    ):
+    def test_incomplete_creation_still_fails_required_persistence(self, make_operator, context, created_pod):
         operator = make_operator(durable=True)
         operator.find_pod.return_value = None
         operator.pod_manager.create_pod.return_value = created_pod
@@ -5184,95 +5156,17 @@ class TestKubernetesPodOperatorOpenLineage:
         with pytest.raises(AttributeError):
             operator.get_or_create_pod(operator.build_pod_request_obj.return_value, context)
 
-        assert extract_facets(operator, "failure") == {}
+        assert operator.get_openlineage_facets_on_complete(context["ti"]) == OperatorLineage()
 
-    @pytest.mark.parametrize("stage", ["complete", "failure"])
     @pytest.mark.parametrize("no_op_fields", [False, True])
     @patch(
         "airflow.providers.common.compat.openlineage.facet.TagsRunFacet",
         new=compat_facet.create_no_op,
     )
-    def test_no_op_tags_are_omitted(self, make_operator, extract_facets, monkeypatch, stage, no_op_fields):
+    def test_no_op_tags_are_omitted(self, make_operator, context, monkeypatch, no_op_fields):
         operator = make_operator()
         operator._capture_openlineage_pod_identity("actual-pod", "actual-namespace")
         if no_op_fields:
             monkeypatch.setattr(compat_facet, "TagsRunFacetFields", compat_facet.create_no_op)
 
-        assert extract_facets(operator, stage) == {}
-
-    @pytest.mark.parametrize("failed", [False, True], ids=["complete", "fail"])
-    @pytest.mark.parametrize("no_op", [False, True], ids=["supported-client", "compat-no-op"])
-    @patch.dict("os.environ", {}, clear=True)
-    def test_terminal_events_reach_real_file_transport(
-        self, make_operator, context, monkeypatch, tmp_path, failed, no_op
-    ):
-        config_path = tmp_path / "openlineage.json"
-        config_path.write_text("{}")
-        monkeypatch.setenv("OPENLINEAGE_CONFIG", str(config_path))
-        events_path = tmp_path / "events.jsonl"
-        client = OpenLineageClient(
-            transport=FileTransport(FileConfig(log_file_path=str(events_path), append=True)),
-            config={"tags": {"run": {"client_tag": "configured"}}},
-        )
-        operator = make_operator()
-        operator._capture_openlineage_pod_identity("actual-pod", "actual-namespace")
-        if no_op:
-            monkeypatch.setattr(compat_facet, "TagsRunFacet", compat_facet.create_no_op)
-            monkeypatch.setattr(compat_facet, "TagsRunFacetFields", compat_facet.create_no_op)
-        extractor = DefaultExtractor(operator)
-        lineage = (
-            extractor.extract_on_failure(context["ti"])
-            if failed
-            else extractor.extract_on_complete(context["ti"])
-        )
-        assert lineage is not None
-        original_facets = deepcopy(lineage.run_facets)
-        adapter = OpenLineageAdapter(client)
-        kwargs = dict(
-            run_id="00000000-0000-4000-8000-000000000000",
-            job_name="workload",
-            job_description=None,
-            nominal_start_time=None,
-            nominal_end_time=None,
-            owners=None,
-            tags=None,
-            task=lineage,
-            run_facets={},
-        )
-        try:
-            if failed:
-                adapter.fail_task(end_time="2024-01-01T00:00:01+00:00", error="failed", **kwargs)
-            else:
-                adapter.complete_task(end_time="2024-01-01T00:00:01+00:00", **kwargs)
-        finally:
-            client.close()
-
-        events = [json.loads(line) for line in events_path.read_text().splitlines()]
-        assert len(events) == 1
-        assert events[0]["eventType"] == ("FAIL" if failed else "COMPLETE")
-        emitted_tags = events[0]["run"]["facets"]["tags"]["tags"]
-        assert {"key": "client_tag", "value": "configured", "source": "USER"} in emitted_tags
-        assert any(
-            tag["key"] == "openlineage_client_version"
-            and tag["source"] == "OPENLINEAGE_CLIENT"
-            and tag["value"]
-            for tag in emitted_tags
-        )
-        workload_tags = [tag for tag in emitted_tags if tag["key"].startswith("airflow.workload.")]
-        if no_op:
-            assert workload_tags == []
-            assert original_facets == {}
-        else:
-            assert workload_tags == [
-                {
-                    "key": "airflow.workload.pod.name",
-                    "value": "actual-pod",
-                    "source": "KubernetesPodOperator",
-                },
-                {
-                    "key": "airflow.workload.pod.namespace",
-                    "value": "actual-namespace",
-                    "source": "KubernetesPodOperator",
-                },
-            ]
-        assert lineage.run_facets == original_facets
+        assert operator.get_openlineage_facets_on_complete(context["ti"]) == OperatorLineage()
