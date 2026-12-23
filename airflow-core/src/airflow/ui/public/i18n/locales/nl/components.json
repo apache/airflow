@@ -23,6 +23,7 @@
     "partitionsAffected_other": "{{count, number}} partities zullen worden teruggevuld:",
     "partitionsNone": "Geen enkele partitie komt overeen met het geselecteerde bereik.",
     "permissionDenied": "Dry Run mislukt: Gebruiker heeft geen toestemming om backfills te maken.",
+    "progressSummary": "{{success, number}} geslaagd, {{failed, number}} mislukt, {{remaining, number}} resterend",
     "reprocessBehavior": "Reprocess gedrag",
     "run": "Run Backfill",
     "running": "Lopend",
@@ -64,6 +65,7 @@
     "failingWatcher": "Watcher {{watcherName}} op {{assetName}} faalt",
     "types": {
       "asset conflict": "Asset-conflict",
+      "asset partition pending": "Wachtende gepartitioneerde Dag Runs",
       "duplicate dag id": "Dubbele Dag ID",
       "non-existent pool": "Niet-bestaande Pool",
       "runtime varying value": "Waarde die tijdens runtime verandert",
@@ -97,6 +99,7 @@
   },
   "flexibleForm": {
     "durationPlaceholder": "Voer duur in ISO 8601 formaat in",
+    "objectInputFormat": "Invoerformaat voor {{name}}",
     "placeholder": "Selecteer waarde",
     "placeholderArray": "Voer elke string in op een nieuwe regel",
     "placeholderExamples": "Start met typen om opties te zien",
@@ -106,7 +109,9 @@
     "validationErrorArrayNotNumbers": "Alle elementen in de array moeten nummers zijn.",
     "validationErrorArrayNotObject": "Alle elementen in de array moeten objecten zijn.",
     "validationErrorDuration": "Ongeldig ISO 8601 duur-formaat",
-    "validationErrorRequired": "Dit veld is verplicht"
+    "validationErrorRequired": "Dit veld is verplicht",
+    "validationErrorYamlNumber": "Gebruik eindige getallen in de Run-configuratie.",
+    "validationErrorYamlObject": "Voer een YAML-mapping in voor deze objectparameter."
   },
   "graph": {
     "directionDown": "Boven naar beneden",
@@ -116,6 +121,8 @@
     "downloadImage": "Download afbeelding van de grafiek",
     "downloadImageError": "Mislukt om de afbeelding van de grafiek te downloaden.",
     "downloadImageErrorTitle": "Download mislukt",
+    "mappedCount_one": "{{count, number}} gemapt",
+    "mappedCount_other": "{{count, number}} gemapt",
     "otherDagRuns": "+Andere Dag Runs",
     "taskCount_one": "{{count, number}} taak",
     "taskCount_other": "{{count, number}} taken",
@@ -221,6 +228,7 @@
     "bundleName": "Bundle naam",
     "bundleVersion": "Bundle versie",
     "createdAt": "Gemaakt op",
+    "dagVersionIndicator": "Indicator voor versie {{version}}",
     "versionId": "Versie ID"
   },
   "versionSelect": {

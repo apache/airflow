@@ -15,14 +15,17 @@
   "requiredActionState": "Vereiste actie status",
   "response": {
     "created": "Reactie aangemaakt op",
+    "defaultOnTimeout": "Als deze aanvraag een time-out krijgt, worden {{options}} toegepast.",
     "error": "Reactie mislukt",
     "optionsDescription": "Kies je opties voor deze Task Instance",
     "optionsLabel": "Opties",
+    "outcome": "Gekozen: {{options}}",
     "received": "Reactie ontvangen op ",
     "respond": "Reageer",
     "responded_by_user_name": "Gereageerd door (gebruikersnaam)",
     "selectAtLeastOne": "Selecteer ten minste één optie",
     "success": "{{taskId}} reactie succesvol",
+    "timedOut": "Geen reactie vóór de time-out. Toegepast: {{options}}",
     "title": "Human Task Instance - {{taskId}}"
   },
   "review": {

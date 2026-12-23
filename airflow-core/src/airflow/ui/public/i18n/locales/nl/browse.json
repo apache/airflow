@@ -96,10 +96,14 @@
     },
     "status": {
       "failing": "Mislukt",
-      "orphaned": "Verweesd"
+      "finished": "Voltooid",
+      "orphaned": "Verweesd",
+      "paused": "Gepauzeerd"
     },
     "statusHint": {
-      "orphaned": "De Triggerer is gestopt. De trigger wacht tot een andere Triggerer deze overneemt."
+      "finished": "Het is mislukt en niets gebruikt het meer. Het blijft tijdelijk bewaard en wordt daarna verwijderd.",
+      "orphaned": "De Triggerer is gestopt. De trigger wacht tot een andere Triggerer deze overneemt.",
+      "paused": "Alle watchers voor deze trigger zijn gepauzeerd. De trigger wordt pas uitgevoerd wanneer ten minste één watcher wordt hervat."
     }
   },
   "xcom": {

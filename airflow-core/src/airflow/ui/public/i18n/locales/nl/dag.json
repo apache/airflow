@@ -24,6 +24,7 @@
     "noData": "Geen gegevens beschikbaar",
     "noFailedRuns": "Geen mislukte runs",
     "noRuns": "Geen runs",
+    "plannedRunsCapped": "Deze Dag heeft te veel geplande Runs om weer te geven; alleen de eerstvolgende worden getoond.",
     "totalRuns": "Totaal aantal runs",
     "week": "Week {{weekNumber}}",
     "weekdays": {
@@ -64,6 +65,7 @@
     "count_other": "{{count, number}} deadlines",
     "referenceType": {
       "AverageRuntimeDeadline": "Gemiddelde uitvoertijd",
+      "DagRunExecutionStartedDeadline": "Start van de uitvoering",
       "DagRunLogicalDateDeadline": "Logische datum",
       "DagRunQueuedAtDeadline": "Wachttijd"
     }
@@ -92,7 +94,8 @@
       "newerRuns": "Nieuwere runs",
       "olderRuns": "Oudere runs",
       "resetToLatest": "Reset naar laatste",
-      "toggleGroup": "Groepen omschakelen"
+      "toggleGroup": "Groepen omschakelen",
+      "toggleMappedTask": "Gemapte taak weergeven/verbergen"
     },
     "runTypeLegend": "Run type legenda"
   },
@@ -110,6 +113,28 @@
     "allSources": "Alle bronnen",
     "critical": "CRITICAL",
     "debug": "DEBUG",
+    "durable": {
+      "detail": {
+        "already_succeeded": "De taak was al voltooid, dus een nieuwe uitvoering was niet nodig.",
+        "reconnected": "Voorkomen dat een tweede exemplaar van een taak van ~{{duration}} werd gestart.",
+        "reconnectedFailed": "De bestaande taak werd afgewacht in plaats van een tweede exemplaar te starten, maar is mislukt.",
+        "reconnectedNoDuration": "De bestaande taak is gebruikt in plaats van een tweede exemplaar te starten.",
+        "reconnectedRunning": "Wachten op de lopende taak in plaats van deze opnieuw te starten.",
+        "resumed": "Alleen de mislukte delen van de taak opnieuw uitgevoerd in plaats van helemaal opnieuw te beginnen.",
+        "resumedFailed": "Alleen de mislukte delen van de taak opnieuw uitgevoerd, maar deze is opnieuw mislukt.",
+        "resumedRunning": "Alleen de mislukte delen van de taak opnieuw uitvoeren in plaats van helemaal opnieuw te beginnen."
+      },
+      "job": {
+        "id": "Taak-ID: {{id}}",
+        "runTime": "Uitvoeringstijd: {{duration}}",
+        "submittedAt": "Ingediend:"
+      },
+      "title": {
+        "already_succeeded": "Resultaat van al voltooide taak gebruikt",
+        "reconnected": "Opnieuw verbonden met bestaande taak",
+        "resumed": "Mislukte taak hervat"
+      }
+    },
     "error": "ERROR",
     "info": "INFO",
     "noTryNumber": "Geen poging nummer",
@@ -121,6 +146,10 @@
       "previousMatch": "Vorige overeenkomst"
     },
     "settings": "Loginstellingen",
+    "trigger": {
+      "forbidden": "Je hebt geen toestemming om de logs van deze trigger te lezen. Hiervoor heb je toegang nodig tot de logs van de taak, callback of Dag waarvoor deze wordt uitgevoerd.",
+      "openOwnerLog": "Volledige log openen"
+    },
     "tryNotStarted": "Deze poging is nog niet gestart.",
     "viewFailedTry": "Bekijk logs voor mislukte poging {{tryNumber}}",
     "viewInExternal": "Bekijk logs in {{name}} (poging {{attempt}})",

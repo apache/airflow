@@ -148,6 +148,7 @@
   "filters": {
     "addFilter": "Filter toevoegen",
     "allIterations": "Alle",
+    "clearInput": "Invoer voor {{label}} wissen",
     "completedAt": "Voltooid op",
     "date": "Datum",
     "durationFrom": "Duur van",
@@ -163,6 +164,7 @@
     "maxActiveRunsFrom": "Max actieve runs van",
     "maxActiveRunsTo": "Max actieve runs tot",
     "removeFilter": "Filter verwijderen",
+    "removeNamedFilter": "Filter {{label}} verwijderen",
     "runAfterFrom": "Van Run na",
     "runAfterTo": "Tot Run na",
     "searchAsset": "Zoek Asset",
@@ -213,6 +215,7 @@
   },
   "no": "Nee",
   "noItemsFound": "Geen {{modelName}} gevonden",
+  "none": "Geen",
   "note": {
     "add": "Notitie toevoegen",
     "dagRun": "Dag Run notitie",
@@ -275,6 +278,7 @@
   "search": {
     "advanced": {
       "description": "Zoek overal in de waarde (substring zoekopdracht). Langzamer bij grote deployments omdat het de standaard B-tree index niet kan gebruiken. Bekijk de documentatie sectie over aangepaste metadata-indexen voor details.",
+      "noResultsHint": "Zoeken komt standaard alleen overeen met het begin van een waarde. Als je resultaten verwachtte, schakel dan overal zoeken in. Dit kan traag zijn bij grote implementaties, omdat de standaard database-indexen niet kunnen worden gebruikt.",
       "title": "Zoek overal",
       "toggleLabel": "Schakel overal zoeken in"
     }

@@ -46,6 +46,7 @@
     },
     "title": "Asset Event voor {{name}} aanmaken"
   },
+  "description": "Beschrijving",
   "events": "Events",
   "filters": {
     "groupPlaceholder": "Groep zoeken",
