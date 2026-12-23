@@ -913,6 +913,6 @@ def unauthorized_project_ci_label_comment() -> str:
     return (
         f"**{Owner.MAINTAINERS.value}: authorize project CI**\n\n"
         "The `use project ci` label was removed because its latest actor does not "
-        "have write permission or higher. A project committer must apply the label "
-        "to authorize project CI." + FOOTER
+        "have write permission or higher and is not a collaborator labelling their own "
+        "pull request. A project committer must apply the label to authorize project CI." + FOOTER
     )
