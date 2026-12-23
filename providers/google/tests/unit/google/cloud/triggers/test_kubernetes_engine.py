@@ -132,12 +132,15 @@ class TestGKEStartPodTrigger:
             "in_cluster": IN_CLUSTER,
             "get_logs": GET_LOGS,
             "startup_timeout": STARTUP_TIMEOUT_SECS,
+            "startup_check_interval": 5,
             "schedule_timeout": SCHEDULE_TIMEOUT_SECS,  # issue-66352: schedule_timeout properly serialized
             "trigger_start_time": TRIGGER_START_TIME,
             "cluster_url": CLUSTER_URL,
             "ssl_ca_cert": SSL_CA_CERT,
             "base_container_name": BASE_CONTAINER_NAME,
             "on_finish_action": ON_FINISH_ACTION,
+            "on_kill_action": "delete_pod",
+            "termination_grace_period": None,
             "should_delete_pod": None,
             "gcp_conn_id": GCP_CONN_ID,
             "impersonation_chain": IMPERSONATION_CHAIN,
@@ -162,6 +165,38 @@ class TestGKEStartPodTrigger:
         reconstructed_trigger = GKEStartPodTrigger(**kwargs_dict)
 
         assert reconstructed_trigger.on_finish_action.value == "delete_succeeded_pod"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("on_kill_action", "expected_deletes"),
+        [
+            pytest.param("keep_pod", [], id="keep_pod"),
+            pytest.param(
+                "delete_pod",
+                [mock.call(name=POD_NAME, namespace=NAMESPACE, grace_period_seconds=30)],
+                id="delete_pod",
+            ),
+        ],
+    )
+    @mock.patch(f"{GKE_TRIGGERS_PATH}.GKEKubernetesAsyncHook", autospec=True)
+    async def test_on_kill_after_serialize_round_trip(self, mock_hook, on_kill_action, expected_deletes):
+        trigger = GKEStartPodTrigger(
+            pod_name=POD_NAME,
+            pod_namespace=NAMESPACE,
+            trigger_start_time=TRIGGER_START_TIME,
+            cluster_url=CLUSTER_URL,
+            ssl_ca_cert=SSL_CA_CERT,
+            base_container_name=BASE_CONTAINER_NAME,
+            on_kill_action=on_kill_action,
+            termination_grace_period=30,
+            startup_check_interval=10,
+        )
+
+        reconstructed_trigger = GKEStartPodTrigger(**trigger.serialize()[1])
+        await reconstructed_trigger.on_kill()
+
+        assert mock_hook.return_value.delete_pod.await_args_list == expected_deletes
+        assert reconstructed_trigger.startup_check_interval == 10
 
     def test_serialize_emits_log_events_on_startup_only_when_disabled(self, trigger):
         assert "log_events_on_startup" not in trigger.serialize()[1]

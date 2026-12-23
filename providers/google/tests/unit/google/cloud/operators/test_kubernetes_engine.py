@@ -44,7 +44,7 @@ from airflow.providers.cncf.kubernetes.operators.resource import (
     KubernetesCreateResourceOperator,
     KubernetesDeleteResourceOperator,
 )
-from airflow.providers.cncf.kubernetes.utils.pod_manager import OnFinishAction
+from airflow.providers.cncf.kubernetes.utils.pod_manager import OnFinishAction, OnKillAction
 from airflow.providers.common.compat.sdk import AirflowException, AirflowOptionalProviderFeatureException
 from airflow.providers.google.cloud.links.base import BASE_LINK
 from airflow.providers.google.cloud.links.kubernetes_engine import (
@@ -1256,6 +1256,9 @@ class TestGKEStartPodOperator:
 
         self.operator.pod = make_pod()
         self.operator.log_events_on_startup = log_events_on_startup
+        self.operator.startup_check_interval_seconds = 10
+        self.operator.on_kill_action = OnKillAction.KEEP_POD
+        self.operator.termination_grace_period = 30
         mock_fetch_cluster_info.return_value = GKE_CLUSTER_URL, GKE_SSL_CA_CERT
         mock_get_logs = mock.MagicMock()
         self.operator.get_logs = mock_get_logs
@@ -1271,12 +1274,15 @@ class TestGKEStartPodOperator:
             ssl_ca_cert=GKE_SSL_CA_CERT,
             get_logs=mock_get_logs,
             startup_timeout=120,
+            startup_check_interval=10,
             schedule_timeout=60,  # issue-66352: schedule_timeout should now be passed into the trigger
             cluster_context=None,
             poll_interval=2,
             in_cluster=None,
             base_container_name="base",
             on_finish_action=OnFinishAction.KEEP_POD,
+            on_kill_action="keep_pod",
+            termination_grace_period=30,
             gcp_conn_id=TEST_CONN_ID,
             impersonation_chain=TEST_IMPERSONATION_CHAIN,
             logging_interval=None,
