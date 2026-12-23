@@ -1956,6 +1956,46 @@ class TestAsyncKubernetesHook:
         assert events == []
 
     @pytest.mark.asyncio
+    @mock.patch(KUBE_API.format("list_namespaced_pod"))
+    async def test_list_pods(self, lib_method, kube_config_loader):
+        mock_pod = mock.create_autospec(async_client.V1Pod, instance=True)
+        lib_method.return_value = self.mock_await_result(async_client.V1PodList(items=[mock_pod]))
+
+        hook = AsyncKubernetesHook(
+            conn_id=None,
+            in_cluster=False,
+            config_file=None,
+            cluster_context=None,
+        )
+        pods = await hook.list_pods(
+            namespace=NAMESPACE,
+            label_selector="job-name=test-job",
+        )
+
+        lib_method.assert_called_once_with(
+            namespace=NAMESPACE,
+            label_selector="job-name=test-job",
+        )
+        assert pods == [mock_pod]
+
+    @pytest.mark.asyncio
+    @mock.patch(KUBE_API.format("list_namespaced_pod"))
+    async def test_list_pods_permission_error(self, lib_method, kube_config_loader):
+        lib_method.side_effect = async_client.ApiException(status=403, reason="Forbidden")
+
+        hook = AsyncKubernetesHook(
+            conn_id=None,
+            in_cluster=False,
+            config_file=None,
+            cluster_context=None,
+        )
+        with pytest.raises(KubernetesApiPermissionError):
+            await hook.list_pods(
+                namespace=NAMESPACE,
+                label_selector="job-name=test-job",
+            )
+
+    @pytest.mark.asyncio
     @mock.patch(KUBE_API.format("read_namespaced_pod"))
     async def test_get_pod(self, lib_method, kube_config_loader, hook):
         lib_method.return_value = self.mock_await_result(None)
