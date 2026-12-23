@@ -654,7 +654,8 @@ With the interface, call ``result()`` on the task's handle:
 Each style has one spelling: ``result()`` throws ``IllegalStateException`` when an ``@Airflow.Deps`` wiring class
 calls it, and ``returns_dag_result`` is not a ``config`` key. Any number of tasks can be a result. Only the return
 value is part of the result, so a value a task writes with ``client.setXCom`` under a key other than
-``return_value`` is not returned, and a ``void`` task adds nothing to it.
+``return_value`` is not returned. A task that never writes ``return_value`` adds nothing to it: a ``Task``, or a
+``void`` annotated method, that does not call ``client.setXCom(value)``, and a task from ``TriggerDagRun``.
 
 A result task cannot sit inside a task loop, and it cannot set ``do_xcom_push`` to ``false``, because it would
 have nothing to return. The Dag fails to load in both cases.
