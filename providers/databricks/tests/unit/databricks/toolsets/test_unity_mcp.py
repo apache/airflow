@@ -26,6 +26,7 @@ import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.metadata import version
 from unittest import mock
 
 import pytest
@@ -36,6 +37,7 @@ pytest.importorskip("airflow.providers.common.ai")
 import httpx2
 from fastmcp.exceptions import McpError
 from mcp_types import jsonrpc
+from packaging.version import Version
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.mcp import MCPToolset as PydanticAIMCPToolset
 from pydantic_ai.toolsets import CombinedToolset
@@ -812,9 +814,15 @@ class TestClientErrorMessages:
             found.append((getattr(jsonrpc, code_name), message.value))
         return found
 
-    # mcp 2.3.0 adds this one, for an SSE error while reading the answer to a request.
-    def test_failed_sse_stream_is_recognized(self):
-        assert unity_mcp._is_client_error(McpError(jsonrpc.CONNECTION_CLOSED, "SSE stream failed: boom"))
+    @pytest.mark.parametrize(
+        "message",
+        [
+            pytest.param("SSE stream failed: boom", id="added in mcp 2.3.0"),
+            pytest.param("HTTP request failed: ConnectError", id="added in mcp 2.4.0"),
+        ],
+    )
+    def test_error_of_newer_clients_is_recognized(self, message):
+        assert unity_mcp._is_client_error(McpError(jsonrpc.CONNECTION_CLOSED, message))
 
     def test_every_error_the_client_makes_up_is_recognized(self):
         made_up = self._find_made_up_errors()
@@ -825,6 +833,8 @@ class TestClientErrorMessages:
 
     @pytest.mark.parametrize("prefix", unity_mcp._CLIENT_ERROR_PREFIXES)
     def test_message_prefix_is_still_made_up_by_the_client(self, prefix):
+        if prefix == "HTTP request failed: " and Version(version("mcp")) < Version("2.4.0"):
+            pytest.skip("The MCP client makes up this error since mcp 2.4.0")
         assert prefix in inspect.getsource(importlib.import_module("mcp.client.streamable_http"))
 
     def test_session_ended_message_is_still_raised_by_fastmcp(self):

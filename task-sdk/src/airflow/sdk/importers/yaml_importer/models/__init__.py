@@ -46,6 +46,7 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     IMPORT_KEY as IMPORT_KEY,
     KEYWORD_KEY as KEYWORD_KEY,
     XCOM_KEYS as XCOM_KEYS,
+    FileRef as FileRef,
     ImportRef as ImportRef,
     Value as Value,
     XComRef as XComRef,

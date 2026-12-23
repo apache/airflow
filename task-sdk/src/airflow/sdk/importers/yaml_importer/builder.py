@@ -57,6 +57,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     TASK_CALLBACK_KEYS,
     ExpandPlaceholder,
     ExpandRef,
+    FileRef,
     ImportRef,
     TimetableSchedule,
     is_marker_key,
@@ -96,12 +97,16 @@ def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBun
     """Build a validated document into a :class:`DAG`."""
     _reject_reserved_extra_keys(doc.model_extra or {})
     builder = _Builder(definition=definition)
+    if isinstance(doc_md := doc.doc_md, FileRef):
+        doc_md = builder.read_file(doc_md.path)
     with DAG(
         dag_id=doc.dag_id,
         schedule=_build_schedule(doc.schedule),
         **coerce_temporal(doc.model_extra or {}, DAG),
         **builder.build_callbacks(doc, DAG_CALLBACK_KEYS),
     ) as dag:
+        # DAG's converter reads a doc_md ending in .md from a file; only $f does in YAML.
+        object.__setattr__(dag, "doc_md", doc_md)
         task_builder = _TaskBuilder.derive(builder, dag=dag)
         for task in _topological_order(doc.tasks):
             task_builder.build(task)
