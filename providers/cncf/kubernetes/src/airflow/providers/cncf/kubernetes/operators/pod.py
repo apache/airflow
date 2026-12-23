@@ -819,7 +819,7 @@ class KubernetesPodOperator(BaseOperator):
             return OperatorLineage()
 
         name, namespace = self._openlineage_pod_identity
-        source = getattr(self, "custom_operator_name", None) or self.task_type
+        source = self.operator_name
         tags_facet = TagsRunFacet(
             tags=[
                 TagsRunFacetFields(key="airflow.workload.pod.name", value=name, source=source),
