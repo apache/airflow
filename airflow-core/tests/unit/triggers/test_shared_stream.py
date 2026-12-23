@@ -25,6 +25,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import structlog
+from structlog.testing import capture_logs
 
 from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 from airflow.triggers.shared_stream import (
@@ -3498,3 +3499,29 @@ async def test_trickle_resolution_yields_singleton_batches():
     finally:
         await _cancel_quietly(next_task)
         await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_are_ignored_after_group_termination():
+    cls = _make_ack_required_trigger_class([({"n": 1}, "p1")])
+    trigger = cls()
+    key = trigger.shared_stream_key()
+
+    with capture_logs() as logs:
+        manager = SharedStreamManager()
+        manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+        group = manager._groups[key]
+
+        try:
+            group._handle_diagnostics(["before termination"])
+            group._fail_group(RuntimeError("stream terminated"))
+            group._handle_diagnostics(["after termination"])
+        finally:
+            await group.stop()
+
+    diagnostics = [
+        (record["trigger_id"], record["diagnostic"])
+        for record in logs
+        if record.get("event") == "Shared stream broker diagnostic"
+    ]
+    assert diagnostics == [(1, "before termination")]

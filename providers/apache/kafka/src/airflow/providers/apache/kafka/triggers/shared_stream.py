@@ -38,7 +38,8 @@ if not AIRFLOW_V_3_3_PLUS:
     raise AirflowOptionalProviderFeatureException("Kafka shared-stream triggers need Airflow 3.3+.")
 
 import logging
-from collections.abc import AsyncIterator, Hashable, Sequence
+import queue
+from collections.abc import AsyncIterator, Callable, Hashable, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from asgiref.sync import sync_to_async
@@ -53,6 +54,10 @@ if TYPE_CHECKING:
     from confluent_kafka import Consumer, Producer
 
 log = logging.getLogger(__name__)
+
+# Maximum number of diagnostic messages the queue can hold before printing
+# additional errors to avoid unbounded memory growth.
+MAX_DIAGNOSTIC_QUEUE_SIZE = 100
 
 
 class KafkaBrokerPayload(NamedTuple):
@@ -122,22 +127,47 @@ class KafkaSharedStreamProducer(SharedStreamProducer):
         self.dlq_topic = dlq_topic
         self._consumer: Consumer | None = None
         self._dlq_producer: Producer | None = None
+        # Kafka callbacks run in the worker thread used by sync_to_async.
+        self._diagnostic_queue: queue.Queue[str] = queue.Queue(maxsize=MAX_DIAGNOSTIC_QUEUE_SIZE)
+        self._diagnostics_logger: Callable[[list[str]], None] | None = None
         # lane (topic, partition) -> earliest offset held for redelivery. An
         # involuntary failure / zero-subscriber broadcast must not be committed
         # past until it is reprocessed; the floor is carried across advance()
         # calls so a later batch's cumulative commit cannot overtake it.
         self._floor: dict[Hashable, int] = {}
 
+    def set_diagnostics_logger(self, logger: Callable[[list[str]], None]) -> None:
+        """Register the event-loop callback for broker diagnostics."""
+        self._diagnostics_logger = logger
+
+    def _drain_diagnostics(self) -> list[str]:
+        diagnostics: list[str] = []
+        for _ in range(MAX_DIAGNOSTIC_QUEUE_SIZE):
+            try:
+                diagnostics.append(self._diagnostic_queue.get_nowait())
+            except queue.Empty:
+                break
+        return diagnostics
+
     async def open_stream(self) -> AsyncIterator[tuple[Any, KafkaBrokerPayload]]:
         """Open the consumer lazily and yield (value, KafkaBrokerPayload) per message."""
-        hook = KafkaConsumerHook(topics=self.topics, kafka_config_id=self.kafka_config_id)
+        hook = KafkaConsumerHook(
+            topics=self.topics,
+            kafka_config_id=self.kafka_config_id,
+            error_queue=(self._diagnostic_queue if self._diagnostics_logger is not None else None),
+        )
         await self._ensure_manual_commit(hook)
         consumer = await sync_to_async(hook.get_consumer)()
         self._consumer = consumer
         poll = sync_to_async(consumer.poll)
         keep_for_dlq = self.dlq_topic is not None
         while True:
-            message = await poll(self.poll_timeout)
+            try:
+                message = await poll(self.poll_timeout)
+            finally:
+                # An empty or failed poll may still have delivered broker error callbacks.
+                if self._diagnostics_logger is not None and (diagnostics := self._drain_diagnostics()):
+                    self._diagnostics_logger(diagnostics)
             if message is None:
                 continue
             if message.error():
