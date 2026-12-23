@@ -103,18 +103,18 @@ func runTriggerDagRun(
 	client *CoordinatorClient,
 	logger *slog.Logger,
 	env triggerEnv,
+	ending *failure,
 ) (result any) {
-	shouldRetry := details.TIContext.ShouldRetry
 	fail := func(message string) any {
 		logger.ErrorContext(ctx, "Task failed", "error", message)
-		return failTask(shouldRetry, errors.New(message))
+		return ending.fail(ctx, errors.New(message))
 	}
 	defer func() {
 		if r := recover(); r != nil {
 			logger.ErrorContext(ctx, "Recovered panic in task",
 				"error", r, "stack", string(debug.Stack()),
 			)
-			result = failTask(shouldRetry, fmt.Errorf("panic: %v", r))
+			result = ending.failPanic(ctx, r)
 		}
 	}()
 	allowed := spec.AllowedStates

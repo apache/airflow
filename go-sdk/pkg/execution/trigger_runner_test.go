@@ -162,8 +162,7 @@ func runTriggerTask(
 	if adjust != nil {
 		adjust(details)
 	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return RunTask(context.Background(), b, details, supervisor.comm(t), logger)
+	return RunTask(context.Background(), b, details, supervisor.comm(t), taskLogger(t))
 }
 
 func shouldRetry(details *genmodels.StartupDetails) { details.TIContext.ShouldRetry = true }
@@ -454,7 +453,7 @@ func TestTriggerDagRunFailsOnAPanicUnderAnExecutionTimeout(t *testing.T) {
 		},
 	)
 
-	assertRetryTask(t, result, "panic: boom")
+	assertRetryTask(t, result, "error=boom")
 	assert.Equal(t, []string{"SetExecutionTimeout"}, supervisor.types())
 }
 

@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
+	"github.com/apache/airflow/go-sdk/internal/retry"
 )
 
 // DagRef is a Dag authored in Go. [Dag] returns a new one.
@@ -141,6 +142,15 @@ func checkDagSpec(spec DagSpec) error {
 			)
 		}
 	}
+	if retry.IsNone(spec.RetryPolicy) {
+		return errors.New(
+			"airflow.DagSpec.RetryPolicy is airflow.RetryNone(), which only opts a task out of " +
+				"its Dag's policy; leave RetryPolicy nil for a Dag without one",
+		)
+	}
+	if retry.IsNilFunc(spec.RetryPolicy) {
+		return errors.New("airflow.DagSpec.RetryPolicy is a nil airflow.RetryPolicyFunc")
+	}
 	if err := checkTime("airflow.DagSpec.StartDate", spec.StartDate); err != nil {
 		return err
 	}
@@ -148,6 +158,19 @@ func checkDagSpec(spec DagSpec) error {
 }
 
 func (*DagRef) registerable() {}
+
+// retryPolicyLocked returns the retry policy that task ends up with: its own, or else the one of
+// d. It returns nil for a task without one, RetryNone included. The caller holds d.mu.
+func (d *DagRef) retryPolicyLocked(task *TaskRef) RetryPolicy {
+	policy := task.spec.RetryPolicy
+	if policy == nil {
+		policy = d.spec.RetryPolicy
+	}
+	if policy == nil || retry.IsNone(policy) {
+		return nil
+	}
+	return policy
+}
 
 // TaskRef is a task that [DagRef.Task] or [TaskGroupRef.Task] added to a Dag. Pass it to [Inputs]
 // to give its result to a task added later. Pass it to [IfRef.Then] or [IfRef.Else] to run it on

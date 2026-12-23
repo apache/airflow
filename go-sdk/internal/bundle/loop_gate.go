@@ -95,8 +95,8 @@ func (f *GateFailure) Unwrap() error { return f.Err }
 // Decide runs the gate for one iteration and returns its decision. It pushes no XCom: core creates
 // the next iteration in the transaction that accepts the decision.
 //
-// An error the until function returns fails the gate like any other task, so it retries as the
-// task's retries allow. A *GateFailure fails it without a retry: a result that is no valid decision,
+// An error the until function returns fails the gate like any other task, so its retry policy, or
+// else its retries, decide whether it runs again. A *GateFailure fails it without a retry: a result that is no valid decision,
 // and a decision to continue at max_iterations, which Python reports as LoopMaxIterationsExceeded.
 // The supervisor masks the reason, in the task log and in the decision alike.
 func (g *LoopGate) Decide(

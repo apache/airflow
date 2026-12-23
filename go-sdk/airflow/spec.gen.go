@@ -71,6 +71,11 @@ type DagSpec struct {
 	// "render_template_as_native_obj".
 	RenderTemplateAsNativeObj bool
 
+	// RetryPolicy is the retry policy of each task of the Dag whose TaskSpec sets
+	// none. A TaskSpec opts out of it with RetryNone. airflow.Dag panics on RetryNone
+	// here.
+	RetryPolicy RetryPolicy
+
 	// Schedule is when the Dag runs: a cron expression such as "0 3 * * *", or one of
 	// the presets "@hourly", "@daily", "@weekly", "@monthly", "@quarterly",
 	// "@yearly", "@once" and "@continuous". A cron expression has five fields. A
@@ -189,6 +194,13 @@ type TaskSpec struct {
 	// RetryExponentialBackoff corresponds to the JSON schema field
 	// "retry_exponential_backoff".
 	RetryExponentialBackoff float64
+
+	// RetryPolicy decides what to do when the task fails, from the error it failed
+	// with. When RetryPolicy is nil, the task takes the RetryPolicy of its DagSpec.
+	// RetryNone opts the task out of that one. A loop's gate asks it only about an
+	// error that its until function returns or panics with, since a gate's own
+	// failures are never retried.
+	RetryPolicy RetryPolicy
 
 	// StartDate corresponds to the JSON schema field "start_date".
 	StartDate time.Time

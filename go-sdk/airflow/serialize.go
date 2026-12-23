@@ -215,6 +215,8 @@ var dagSpecRules = specRules{
 		"Queue": true,
 		// serializeTimetable writes Schedule as the timetable.
 		"Schedule": true,
+		// serializeTaskLocked writes has_retry_policy on each task that takes RetryPolicy.
+		"RetryPolicy": true,
 	},
 }
 
@@ -228,6 +230,8 @@ var taskSpecRules = specRules{
 		// serializeTaskLocked writes the task_id of the TaskRef, where the group_ids of the groups that
 		// hold the task prefix it.
 		"TaskID": true,
+		// A policy is Go code, so Airflow sees only the has_retry_policy flag of a task that has one.
+		"RetryPolicy": true,
 	},
 }
 
@@ -474,6 +478,10 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		spec.TriggerRule = TriggerRuleAllDoneSetupSuccess
 	}
 	writeSpecFields(data, spec, taskSpecRules)
+	// Python writes has_retry_policy for every task, and false is its schema default.
+	if d.retryPolicyLocked(task) != nil {
+		data["has_retry_policy"] = true
+	}
 	if len(task.downstreams) > 0 {
 		downstreams := taskIDs(task.downstreams)
 		slices.Sort(downstreams)

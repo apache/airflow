@@ -128,11 +128,11 @@ func runLoopGate(
 	details *genmodels.StartupDetails,
 	timeout bundle.ExecutionTimeout,
 	logger *slog.Logger,
+	failed *failure,
 ) (result any) {
-	shouldRetry := details.TIContext.ShouldRetry
 	defer func() {
 		if r := recover(); r != nil {
-			result = failPanickedTask(r, shouldRetry, logger)
+			result = failed.failPanic(ctx, recoveredPanic(r, logger))
 		}
 	}()
 
@@ -144,7 +144,8 @@ func runLoopGate(
 				"the Dag version it ran against does not declare the loop",
 			details.TI.TaskID,
 		)
-		return failTaskWithError(ctx, logger, false, err)
+		logTaskError(ctx, logger, err)
+		return failedTaskState(time.Now(), "")
 	}
 	decision, err := gate.Decide(ctx, logger, args, timeout, bundle.LoopIteration{
 		Index:         loop.Index,
@@ -160,7 +161,9 @@ func runLoopGate(
 			LoopDecision: loopDecisionPayload(failure.Decision),
 		}
 	case err != nil:
-		return failTaskWithError(ctx, logger, shouldRetry, err)
+		// An error of the until function fails the gate like any other task.
+		logTaskError(ctx, logger, err)
+		return failed.fail(ctx, err)
 	}
 	succeeded := succeedTask()
 	succeeded.LoopDecision = loopDecisionPayload(&decision)

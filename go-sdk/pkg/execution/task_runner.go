@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"runtime/debug"
 	"time"
 
@@ -69,6 +70,14 @@ func RunTask(
 	}
 
 	client := NewCoordinatorClient(comm, details.TI.ID)
+	failed := &failure{
+		details:  details,
+		settings: lookupRetrySettings(b, details.TI.DagID, details.TI.TaskID),
+		client:   client,
+		logger:   logger,
+		now:      time.Now,
+		getenv:   os.Getenv,
+	}
 
 	// runtimeContext carries the task instance and Dag run that binding puts
 	// on the task's airflow.Context. The scheduling timestamps live on the
@@ -129,10 +138,10 @@ func RunTask(
 			"task_id", details.TI.TaskID,
 			"error", err,
 		)
-		return failTask(details.TIContext.ShouldRetry, err)
+		return standardFailure(details.TIContext.ShouldRetry, time.Now(), nil, "")
 	}
 
-	return runTask(taskCtx, task, details, client, timeout, logger)
+	return runTask(taskCtx, task, details, client, timeout, logger, failed)
 }
 
 func runTask(
@@ -142,15 +151,19 @@ func runTask(
 	client *CoordinatorClient,
 	timeout bundle.ExecutionTimeout,
 	logger *slog.Logger,
+	failed *failure,
 ) any {
 	// The runtime runs a TriggerDagRun task itself. It has no Go function to bind arguments to.
 	if trigger, ok := task.(*bundle.TriggerTask); ok {
 		var result any
 		err := timeout.Run(func() {
-			result = runTriggerDagRun(ctx, details, trigger.Spec, client, logger, defaultTriggerEnv)
+			result = runTriggerDagRun(
+				ctx, details, trigger.Spec, client, logger, defaultTriggerEnv, failed,
+			)
 		})
 		if err != nil {
-			return failTaskWithError(ctx, logger, details.TIContext.ShouldRetry, err)
+			logTaskError(ctx, logger, err)
+			return failed.fail(ctx, err)
 		}
 		return result
 	}
@@ -162,13 +175,13 @@ func runTask(
 			"task_id", details.TI.TaskID,
 			"error", err,
 		)
-		return failTask(details.TIContext.ShouldRetry, err)
+		return standardFailure(details.TIContext.ShouldRetry, time.Now(), nil, "")
 	}
 
 	if gate, ok := task.(*bundle.LoopGate); ok {
-		return runLoopGate(ctx, gate, args, details, timeout, logger)
+		return runLoopGate(ctx, gate, args, details, timeout, logger, failed)
 	}
-	return executeTask(ctx, task, args, timeout, details.TIContext.ShouldRetry, logger)
+	return executeTask(ctx, task, args, timeout, logger, failed)
 }
 
 func taskInstanceOf(details *genmodels.StartupDetails) sdk.TaskInstance {
@@ -181,28 +194,13 @@ func taskInstanceOf(details *genmodels.StartupDetails) sdk.TaskInstance {
 	}
 }
 
-// failTaskWithError logs err and returns the terminal body of a task that fails with it.
-func failTaskWithError(ctx context.Context, logger *slog.Logger, shouldRetry bool, err error) any {
+// logTaskError writes the error a task failed with to the task log, which is the only place it
+// goes.
+func logTaskError(ctx context.Context, logger *slog.Logger, err error) {
 	if errors.Is(err, sdk.TaskTimeout) {
 		logger.ErrorContext(ctx, "Task timed out", "error", err)
 	} else {
 		logger.ErrorContext(ctx, "Task failed", "error", err)
-	}
-	return failTask(shouldRetry, err)
-}
-
-// failTask returns the terminal body of a task that fails with err: RetryTask when
-// ti_context.should_retry is set, otherwise a FAILED TaskState.
-func failTask(shouldRetry bool, err error) any {
-	if shouldRetry {
-		return genmodels.RetryTask{
-			EndDate:     genmodels.Time(time.Now().UTC()),
-			RetryReason: err.Error(),
-		}
-	}
-	return genmodels.TaskState{
-		State:   genmodels.TaskStateStateFailed,
-		EndDate: genmodels.TimePtr(time.Now().UTC()),
 	}
 }
 
@@ -303,32 +301,32 @@ func mapIndexPtr(mapIndex *int) *int {
 }
 
 // executeTask runs the task, handling success, failure, and panics, and returns
-// the terminal body: genmodels.SucceedTask, TaskState, or RetryTask.
+// the terminal body: genmodels.SucceedTask, TaskState, RetryTask or RescheduleTask.
 func executeTask(
 	ctx context.Context,
 	task bundle.Task,
 	args []binding.Arg,
 	timeout bundle.ExecutionTimeout,
-	shouldRetry bool,
 	logger *slog.Logger,
+	failed *failure,
 ) (result any) {
 	defer func() {
 		if r := recover(); r != nil {
-			result = failPanickedTask(r, shouldRetry, logger)
+			result = failed.failPanic(ctx, recoveredPanic(r, logger))
 		}
 	}()
 
 	if err := task.Execute(ctx, logger, args, timeout); err != nil {
-		return failTaskWithError(ctx, logger, shouldRetry, err)
+		logTaskError(ctx, logger, err)
+		return failed.fail(ctx, err)
 	}
 
 	return succeedTask()
 }
 
-// failPanickedTask logs the value r that a task panicked with and returns the terminal body of the
-// task: RetryTask when ti_context.should_retry is set, otherwise a FAILED TaskState. It is called
-// from a deferred recover, so the stack it logs is that of the panic.
-func failPanickedTask(r any, shouldRetry bool, logger *slog.Logger) any {
+// recoveredPanic logs the value r that a task panicked with and returns it. It is called from a
+// deferred recover, so the stack it logs is that of the panic.
+func recoveredPanic(r any, logger *slog.Logger) any {
 	stack := debug.Stack()
 	if p, ok := r.(*taskPanic); ok {
 		r, stack = p.value, p.stack
@@ -337,16 +335,7 @@ func failPanickedTask(r any, shouldRetry bool, logger *slog.Logger) any {
 		"error", r,
 		"stack", string(stack),
 	)
-	if shouldRetry {
-		return genmodels.RetryTask{
-			EndDate:     genmodels.Time(time.Now().UTC()),
-			RetryReason: fmt.Sprintf("panic: %v", r),
-		}
-	}
-	return genmodels.TaskState{
-		State:   genmodels.TaskStateStateFailed,
-		EndDate: genmodels.TimePtr(time.Now().UTC()),
-	}
+	return r
 }
 
 // succeedTask returns the terminal body of a task that succeeded. task_outlets / outlet_events must
