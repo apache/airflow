@@ -2962,6 +2962,43 @@ def get_suffix_from_package_in_dist(dist_files: list[str], package: str) -> str 
     return None
 
 
+PYPI_RELEASE_URL_MATCH = re.compile(r"^https://pypi\.org/project/(?P<name>[^/]+)/(?P<version>[^/]+)/?$")
+
+
+def get_versions_from_packages_file(lines: list[str]) -> dict[str, str]:
+    """
+    Map PyPI distribution names to the versions in a list of PyPI release links.
+
+    The list is the ``packages.txt`` of a providers PyPI publish run, one
+    ``https://pypi.org/project/<name>/<version>/`` link per line.
+    """
+    versions: dict[str, str] = {}
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = PYPI_RELEASE_URL_MATCH.match(line)
+        if not match:
+            raise ValueError(f"Not a PyPI release link: {line!r}")
+        versions[match.group("name")] = match.group("version")
+    return versions
+
+
+def get_rc_suffix_from_published_version(published_version: str, provider_version: str) -> str | None:
+    """Return the suffix of ``published_version`` after ``provider_version``, or None if it is another version."""
+    if not published_version.startswith(provider_version):
+        return None
+    suffix = published_version[len(provider_version) :]
+    if suffix and not re.fullmatch(r"rc[0-9]+", suffix):
+        return None
+    return suffix
+
+
+def get_logins_to_mention(logins: Iterable[str]) -> list[str]:
+    """Return the sorted ``@login`` mentions for the issue, leaving out bot accounts."""
+    return sorted({f"@{login}" for login in logins if login and not login.endswith("[bot]")})
+
+
 COMMENTED_OUT_CHANGES_MARKERS = (
     ".. Below changes are excluded from the changelog",
     ".. Review and move the new changes",
@@ -3110,6 +3147,13 @@ def create_github_issue_url(title: str, body: str, labels: Iterable[str]) -> str
     help="Only consider package ids with packages prepared in the dist folder",
 )
 @click.option(
+    "--packages-file",
+    type=click.Path(exists=True, file_okay=True, dir_okay=False, path_type=Path),
+    help="The packages.txt of the providers PyPI publish run: one PyPI release link per line. "
+    "Each provider is linked with the RC version published there, and providers missing from it "
+    "are left out of the issue.",
+)
+@click.option(
     "--output-file",
     type=click.Path(file_okay=True, dir_okay=False, writable=True, path_type=Path),
     help="Write the generated issue body to this file (untruncated). If not provided, a "
@@ -3123,6 +3167,7 @@ def generate_issue_content_providers(
     github_token: str,
     only_available_in_dist: bool,
     output_file: Path | None,
+    packages_file: Path | None,
     provider_distributions: list[str],
 ):
     import jinja2
@@ -3148,6 +3193,9 @@ def generate_issue_content_providers(
         all_retrieved_prs: set[int] = set()
         provider_prs: dict[str, list[int]] = {}
         files_in_dist = os.listdir(str(AIRFLOW_DIST_PATH)) if only_available_in_dist else []
+        published_versions = (
+            get_versions_from_packages_file(packages_file.read_text().splitlines()) if packages_file else None
+        )
         prepared_package_ids = []
         for provider_id in provider_distributions:
             if not only_available_in_dist or is_package_in_dist(files_in_dist, provider_id):
@@ -3235,7 +3283,23 @@ def generate_issue_content_providers(
             provider_yaml_dict = provider_distributions_metadata.get(provider_id)
             if not provider_yaml_dict:
                 continue
-            if only_available_in_dist:
+            if published_versions is not None:
+                published_version = published_versions.get(provider_yaml_dict["package-name"])
+                if published_version is None:
+                    console_print(
+                        f"[warning]Skipping provider {provider_id}: it is not in {packages_file}, "
+                        "so it was not published to PyPI in this wave.\n"
+                    )
+                    continue
+                package_suffix = get_rc_suffix_from_published_version(
+                    published_version, provider_yaml_dict["versions"][0]
+                )
+                if package_suffix is None:
+                    raise ValueError(
+                        f"{packages_file} has {provider_yaml_dict['package-name']} {published_version}, "
+                        f"but provider.yaml of {provider_id} is at {provider_yaml_dict['versions'][0]}"
+                    )
+            elif only_available_in_dist:
                 package_suffix = get_suffix_from_package_in_dist(files_in_dist, provider_id)
             else:
                 package_suffix = ""
@@ -3262,11 +3326,9 @@ def generate_issue_content_providers(
         console_print(f"Issue title: [warning]{issue_title}[/]")
         console_print()
         issue_content += "\n"
-        users: set[str] = set()
-        for provider_info in providers.values():
-            for pr in provider_info.pr_list:
-                if pr.user.login:
-                    users.add("@" + pr.user.login)
+        users = get_logins_to_mention(
+            pr.user.login for provider_info in providers.values() for pr in provider_info.pr_list
+        )
         issue_content += f"All users involved in the PRs:\n{' '.join(users)}"
         # Persist the body to a file and submit with "gh issue create --body-file". Passing the
         # body inline (or via "--web", which encodes it into the URL) fails with "argument/URL

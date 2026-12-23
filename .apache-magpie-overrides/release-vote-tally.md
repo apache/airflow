@@ -22,7 +22,8 @@
 ## What this overrides
 
 Adapts the `release-vote-tally` skill to Airflow provider waves, which are voted on as a set
-and can drop single providers during the vote. Everything else in the skill, including its
+and can drop single providers during the vote. It also adds a check of the testing issue whenever
+the release manager asks for the status of the wave. Everything else in the skill, including its
 golden rules and hard rules, still applies.
 
 ## Identifying the wave
@@ -46,6 +47,36 @@ golden rules and hard rules, still applies.
 - The pass rule applies to the whole set. A scoped `-1` does not count against the set. It counts
   against its provider, and the release manager decides on the thread whether to exclude that
   provider.
+
+## Checking the testing issue with the votes
+
+When the release manager asks for the status of a wave, at any time from the start of the vote until
+the result, check its "Status of testing Providers" issue together with the votes. Testers often
+report in a comment without ticking their box.
+
+1. Read the issue body and all its comments. Compare each comment with the boxes and with the
+   reactions that the release manager has already left.
+2. Sort the reports that have no reaction from the release manager yet:
+   - **Confirmed:** the tester says that the change works in the RC. Propose a positive reaction
+     and a tick for each PR the report covers. Pick the reaction at random for each report from
+     `+1`, `heart`, `hooray` and `rocket`, so that testers do not all get the same one. Tick the box
+     of an issue such a PR fixes too, when the issue has a box of its own.
+   - **Problem or unclear:** the tester reports a failure, tested something else, or does not say
+     which change they tested. Propose no reaction and no tick. Show the report to the release
+     manager first, because it can lead to excluding a provider.
+
+   Skip the release manager's own comments. Anyone's test counts, not only the author's.
+3. A PR can have a box under several providers. Tick only those that the report covers.
+4. Show the proposed reactions and ticks in one list, with a link to each report, and apply them
+   after the release manager confirms (**confirm first**).
+5. Add a reaction with
+   `gh api --method POST repos/apache/airflow/issues/comments/<comment_id>/reactions -f content=<reaction>`.
+6. Fetch the issue body again right before editing it, because testers tick boxes too. Change only
+   `[ ]` to `[x]` on the confirmed lines, check that the diff has no other change, and save it with
+   `gh issue edit <number> --repo apache/airflow --body-file <file>`. Never untick a box. Afterwards,
+   check that the number of ticked boxes went up by the expected number.
+7. In the status, give the binding and non-binding votes, when the vote ends, the ticked and open
+   boxes, and any reported problem. Open boxes do not block the vote.
 
 ## Drafting the `[RESULT][VOTE]` email
 

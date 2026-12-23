@@ -45,6 +45,18 @@ that. An Airflow PMC verification without it is incomplete.
 2. `breeze release-management check-release-files providers` needs the
    staging folder at `<svn-root>/providers/<YYYY-MM-DD>`. Step 1's `svn export`
    copy works if you export it to that path or symlink it there.
+
+   For a wave staged in ATR (the vote email links
+   `https://releases.apache.org/vote/airflow-providers/<YYYY-MM-DD>`), Step 1's
+   copy is the ATR download instead, per
+   [`README_RELEASE_PROVIDERS.md` § Getting the files from ATR](../dev/README_RELEASE_PROVIDERS.md#getting-the-files-from-atr).
+   `/download/urls/airflow-providers/<YYYY-MM-DD>` lists one `<url> <filename>`
+   line per file; download them one at a time with retries, because the
+   download route answers HTTP 429 after about 120 quick requests. Then make
+   `<svn-root>/providers/<YYYY-MM-DD>` a symlink to the download folder. The
+   check works the same way on it: in the 2026-12-20 wave it printed
+   `All expected files are present!` for the 273 files downloaded from ATR
+   (91 artefacts, each with its `.asc` and `.sha512`).
 3. Run, from the Airflow checkout:
 
    ```bash

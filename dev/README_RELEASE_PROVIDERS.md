@@ -771,10 +771,24 @@ Set `APACHE_REMOTE` below to whichever remote `git remote -v` shows pointing at 
 URL such as `git@github.com:apache/airflow.git` works too). Never push the tags to your fork.
 Set tags for the providers in the repo.
 
+The `providers/<YYYY-MM-DD>` wave tags are protected on `apache/airflow`: once pushed, a wave tag
+can be neither moved nor deleted. `--force` below is only on the local `git tag`: it replaces a stale
+local tag (for example one made before a fix was merged, and never pushed), which `git push` would
+otherwise publish for good. Never add `--force` to `git push`.
+
+If `git push` is rejected because the tag already exists, stop and check which commit the pushed tag
+points at with `git ls-remote ${APACHE_REMOTE} "refs/tags/providers/${RELEASE_DATE}^{}"`:
+
+* If it is not `${WAVE_SHA}`, follow
+  [Re-cut a candidate](#re-cut-a-candidate-before-the-vote-email-is-sent), which uses a new wave date.
+* If it is `${WAVE_SHA}`, the wave is already tagged. Replace your local tag with the pushed one, then
+  continue with the `breeze` commands:
+  `git tag -d providers/${RELEASE_DATE} && git fetch ${APACHE_REMOTE} tag providers/${RELEASE_DATE}`.
+
 
 ```shell script
 echo "Tagging with providers/${RELEASE_DATE}"
-git tag -s providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}" --force
+git tag --force -s providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}"
 git push ${APACHE_REMOTE} providers/${RELEASE_DATE}
 breeze release-management prepare-provider-distributions  --include-removed-providers --distribution-format both --version-suffix ""
 breeze release-management prepare-tarball --tarball-type apache_airflow_providers --version "${RELEASE_DATE}"
@@ -805,7 +819,7 @@ if you only build few packages, run:
 
 ```shell script
 echo "Tagging with providers/${RELEASE_DATE}"
-git tag -s providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}" --force
+git tag --force -s providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}"
 git push ${APACHE_REMOTE} providers/${RELEASE_DATE}
 breeze release-management prepare-provider-distributions --include-removed-providers --distribution-format both --version-suffix "" PACKAGE PACKAGE ....
 breeze release-management prepare-tarball --tarball-type apache_airflow_providers --version "${RELEASE_DATE}"
@@ -878,6 +892,40 @@ svn commit -m "delete old providers"
 cd "$AIRFLOW_REPO_ROOT"
 ```
 
+### Stage the candidate in ATR instead
+
+Since the 2026-12-20 wave the providers candidates can be staged in
+[Apache Trusted Releases (ATR)](https://releases.apache.org/) instead of `dist/dev`, as the ATR project
+`airflow-providers`. ATR runs signature, checksum and license checks on the upload, holds the vote,
+and later moves the voted files to `dist/release`. Skip the SVN commit above when you use it.
+
+One-time setup: install the client with `uv tool install apache-trusted-releases`, store an ATR
+personal access token with `atr set tokens.pat` (it prompts for the value, so the token does not
+land in your shell history), and add the SSH public key you upload with to your ATR account, which
+`atr rsync` needs. Run the `atr` commands in your own terminal: they use your ATR credentials.
+
+```shell script
+atr release start airflow-providers "${RELEASE_DATE}"
+# Records the commit the files were built from: ATR checks it, and the vote email can quote it.
+atr release commit airflow-providers "${RELEASE_DATE}" "${WAVE_SHA}"
+# Uploads everything in dist/: the source tarball, sdists and wheels with their .asc and .sha512.
+atr rsync airflow-providers "${RELEASE_DATE}" dist/
+atr check wait airflow-providers "${RELEASE_DATE}"
+atr check blockers airflow-providers "${RELEASE_DATE}"
+atr check status airflow-providers "${RELEASE_DATE}"
+# The file count must match dist/.
+atr list airflow-providers "${RELEASE_DATE}" | wc -l
+ls dist | wc -l
+```
+
+`atr check blockers` must find none. `atr check status` also lists concerns. The lightweight license
+check does not read `.rat-excludes`, so it reports the generated files that `.rat-excludes` excludes
+(UI bundles and generated clients in `edge3`, `fab` and `google` in the 2026-12-20 wave) as missing
+license headers. Look at each one; when they are all such files, note them when you start the vote
+(`--concerns-noted`, see [Prepare voting email](#prepare-voting-email-for-providers-release-candidate)).
+Setting the project's "Lightweight Exclusions" in ATR to the same patterns as `.rat-excludes` would
+stop these reports.
+
 ## Publish the Regular distributions to PyPI (release candidates)
 
 > [!NOTE]
@@ -909,8 +957,21 @@ gh workflow run start-providers-pypi-publish.yml --repo apache/airflow --ref mai
 ```
 
 When the dry run passes, start it again with `-f dry_run=false`. Its publish job waits for another
-provider release manager to approve it in the `providers-pypi` environment. GitHub does not stop you
-from approving it yourself, because `github-actions[bot]` triggers every publish run, so do not.
+provider release manager to approve it in the `providers-pypi` environment, so ask one before you
+start it. GitHub does not stop you from approving it yourself, because `github-actions[bot]`
+triggers every publish run, but do not. The publish job checks the approver, and when it is the
+release manager who started the publish, it fails with "<you> started the publish and approved it;
+another release manager must" and uploads nothing. Then let another release manager approve a
+re-run of the failed job only, which reuses the distributions built by the run:
+
+```shell script
+gh run rerun <publish run id> --repo apache/airflow --failed
+```
+
+`rc_suffix` is the number to start from: a provider whose `rcN` tag already exists moves on to the
+next number by itself. So one run can publish providers at different candidate numbers (in the
+2026-12-20 wave, `modal` went out as `rc2` and the rest as `rc1`). The run's `packages.txt`, below,
+is the record of what was actually published.
 
 **Approving a publish run.** Any committer can push a `providers/*` tag, and a tag can carry its own
 copy of the publish workflow, without its checks and with a summary that says whatever it likes. Your
@@ -1101,38 +1162,37 @@ git ls-remote ${APACHE_REMOTE} "refs/tags/providers-<PROVIDER>/<VERSION>^{}"
 ## Re-cut a candidate before the vote email is sent
 
 When a problem turns up after the candidates are built and staged but **before** the vote email has
-gone out, you can rebuild the same wave instead of starting a new one. Nobody has started verifying
-it yet. Merge the fix, then:
+gone out, cut the wave again under a **new release date**. Nobody has started verifying it yet.
+The old date cannot be reused: the `providers/<YYYY-MM-DD>` tag is protected on `apache/airflow`,
+so it can be neither moved to the fixed commit nor deleted. The 2026-12-18 wave, for example, was
+re-cut as 2026-12-20 after its PyPI publish run failed on a workflow bug. Merge the fix, then:
 
-* Keep `RELEASE_DATE`. The SVN folder, the wave tag and the vote email keep their names.
-* Check that the fix is the only change to the wave's providers since the original build:
-  `git log --oneline <old WAVE_SHA>..<new commit> -- providers/<provider> ...`. Anything else listed
-  would ship untested and missing from the changelog and the testing issue, so fold it in (changelog
-  entries, testing-issue rows). Do not tag a fix on a branch cut from the old `WAVE_SHA` instead:
-  that commit is not on `main`, and the [PyPI publish
-  workflow](#publish-with-the-pypi-publish-workflow) refuses a wave tag that is not on `main`.
-* Set `WAVE_SHA` to the new commit and move the wave tag there:
-  `git tag -s -f providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}"`, then
-  `git push --force ${APACHE_REMOTE} refs/tags/providers/${RELEASE_DATE}`.
-* Check out the new commit (`git checkout ${WAVE_SHA}`, and confirm with `git rev-parse HEAD`), then
-  re-run the [build and sign](#build-and-sign-the-source-and-convenience-packages) steps from the
-  cleanup of `dist/` onwards, minus the wave tag you just moved. Skip the `export RELEASE_DATE=...`
-  line there and keep the original date, or a re-cut on a later day renames the tarball.
-* In `dev/airflow/providers/${RELEASE_DATE}`, `svn rm` the files of any provider or version that is no
-  longer in the wave, copy the new build over the rest, and commit (`svn add --force .` picks up any
-  new files). The filenames carry no `rcN`, so unchanged providers' files are simply replaced.
-* PyPI never lets you reuse a filename, so publish the next candidate number (`rc2` → `rc3`), and pass
-  it explicitly as `--version-suffix rc3`: breeze only moves past an rcN whose tag exists locally,
-  and the previous candidate's tags may not have been created yet. If the wave's providers are at
-  different candidate numbers, build each group with its own next suffix. The previous `rcN` stays on PyPI,
-  and its tags stay in git if they were pushed. Nobody voted on it, and the vote email names only the
-  new one.
-* Push the new RC tags at `${WAVE_SHA}` and republish the staging docs.
+* Close the old wave. Keep its wave tag, and any RC tags that were pushed, as the record of the
+  abandoned cut. Remove its staged files: delete the draft in ATR, or remove its folder from
+  `dist/dev` as described in [Clean up dist/dev](#clean-up-distdev).
+* Pick the new `RELEASE_DATE` and prepare it like any wave: re-run the documentation preparation for
+  the providers merged since the old date, so the changelogs list every change that ships and
+  `.last_release_date` moves to the new date. Check what changed since the old build with
+  `git log --oneline <old WAVE_SHA>..<new commit> -- providers/<provider> ...`. Anything listed would
+  otherwise ship untested and missing from the changelog and the testing issue. Merge that PR on
+  `main`: the [PyPI publish workflow](#publish-with-the-pypi-publish-workflow) refuses a wave tag
+  that is not on `main`.
+* Set `WAVE_SHA` to the merge commit and run the
+  [build and sign](#build-and-sign-the-source-and-convenience-packages) steps from the start, with
+  the new date and a new wave tag.
+* PyPI never lets you reuse a filename. A provider whose previous `rcN` reached PyPI gets the next
+  number; one whose previous candidate was never uploaded keeps it. Check PyPI and the existing
+  `providers-<provider-id>/<version>rcN` tags
+  (`git ls-remote --tags ${APACHE_REMOTE} 'refs/tags/providers-*rc*'`), and pass the suffix
+  explicitly: breeze only moves past an `rcN` whose tag exists locally. The trusted publish workflow
+  needs no grouping: its `rc_suffix` is the number to start from, and each provider whose tag for
+  that number exists moves to the next one, so a single run publishes the wave at mixed numbers.
+* Push the new RC tags at `${WAVE_SHA}`, republish the staging docs, and generate the testing issue
+  for the new date once the publish has finished.
 
 Once the vote email is out, do not do this: cancel the vote and run a new wave, or remove the
-provider from it. When you cancel, remove the cancelled wave's folder from `dist/dev` as described in
-[Clean up dist/dev](#clean-up-distdev). Keep its tags as the record of the cancelled candidate.
-The repository does not let you delete the wave tag.
+provider from it. When you cancel, remove the cancelled wave's staged files as above, and keep its
+tags as the record of the cancelled candidate.
 
 ## Prepare documentation in Staging
 
@@ -1185,6 +1245,10 @@ Or if you just want to publish a few selected providers, you can run:
   breeze workflow-run publish-docs --ref providers/${RELEASE_DATE} --site-env staging PACKAGE1 PACKAGE2 ..
 ```
 
+Pass the explicit list whenever a provider prepared at the tag is left out of the wave (`common.ai`
+was skipped in the 2026-12-20 wave, for example). `all-providers` would publish staging docs for it
+too, for a version that is not being voted on.
+
 > [!WARNING]
 > Make sure to NOT close the terminal while the command is running and to keep your computer from
 > sleep. This command will run several (3!) workflows from your terminal and this is important to keep
@@ -1216,14 +1280,33 @@ To avoid GitHub's URL length limitations when creating massive issues, and to al
 
 ### 1. Generate the issue content locally to `files/provider_issue.md`
 
-Run the following command to fetch all relevant PRs and write the issue body to a local file:
+Generate the issue only after the [PyPI publish](#publish-the-regular-distributions-to-pypi-release-candidates)
+has finished, so it links the candidates that were actually published. Each provider's `rcN` is
+known only then: a provider re-cut from an earlier wave is at `rc2` or later while the rest are at
+`rc1` (in the 2026-12-20 wave, `modal` was at `rc2`).
+
+Pass the publish run's `files/packages.txt` with `--packages-file`. Each provider is then linked with
+the RC version published for it, and a provider missing from the file (not published in this wave)
+is left out:
 
 ```shell script
 cd "${AIRFLOW_REPO_ROOT}"
 
+breeze release-management generate-issue-content-providers --packages-file files/packages.txt \
+    --output-file files/provider_issue.md --answer no
+```
+
+Without `--packages-file`, `--only-available-in-dist` takes the suffix from the filenames in `dist/`.
+That works after the [token upload](#publish-with-a-pypi-token), whose `dist/` holds the `rcN`
+packages, but not with the files staged for the vote, which carry no `rcN`:
+
+```shell script
 breeze release-management generate-issue-content-providers --only-available-in-dist \
     --output-file files/provider_issue.md --answer no
 ```
+
+Bot accounts such as `github-actions[bot]` are left out of the "All users involved in the PRs" list
+at the end, so nobody is asked to mention them.
 
 By default, the command attempts to retrieve the GitHub token used to authenticate with `gh`. If you ran into GitHub rate limits, or do not have `gh` installed globally, you can generate a token in the GitHub web interface and pass it manually:
 
@@ -1237,10 +1320,17 @@ breeze release-management generate-issue-content-providers --only-available-in-d
 Sometimes, large PRs that took place across many providers (like preparation mechanisms or boilerplate changes) create redundant noise. You can specify a comma-separated list of PRs to exclude:
 
 ```shell script
-breeze release-management generate-issue-content-providers --only-available-in-dist \
+breeze release-management generate-issue-content-providers --packages-file files/packages.txt \
     --output-file files/provider_issue.md --answer no --github-token TOKEN \
     --excluded-pr-list PR_NUMBER1,PR_NUMBER2
 ```
+
+To find them, look at the PRs listed under three or more providers and check which files each one
+changed under `providers/` (`gh pr view <PR> --repo apache/airflow --json files`). Exclude a PR only
+when it changed nothing but documentation (`.rst`, `.md`, `.txt`), such as a license-header or typo
+sweep: in the 2026-12-18 wave, two such PRs added 39 of 208 entries. Keep a PR that changed
+`pyproject.toml` or code, even an automated one: dependency pins are worth testing. Make sure no
+provider is left without any PR after the exclusion.
 
 This local file (`files/provider_issue.md`) is now your working source of truth. You can preview or edit it directly before posting.
 
@@ -1298,6 +1388,17 @@ If the issue has already been created on GitHub and you only need to update its 
 ```shell script
 gh issue edit <ISSUE_NUMBER> --repo apache/airflow --body-file files/provider_issue.md
 ```
+
+### 4. Follow the test reports during the vote
+
+Whenever you check the status of the vote, read the new comments in the testing issue too. For each
+comment that confirms a change works, add a random positive reaction (👍, ❤️, 🎉 or 🚀) and tick the
+boxes of the PRs it covers, since testers do not always tick them. Look into comments that report a problem before you react: they
+can lead to excluding a provider.
+
+With the `magpie-release-management` plugin, ask your agent for the status of the wave. It lists the
+reactions and ticks it proposes, and applies them after you confirm. The steps are in
+[`release-vote-tally.md`](../.apache-magpie-overrides/release-vote-tally.md).
 
 ## Prepare voting email for Providers release candidate
 
@@ -1369,9 +1470,9 @@ $([ -n "$NON_PMC_RM_TEXT" ] && echo "$NON_PMC_RM_TEXT" || echo "")
 Airflow Providers are available at:
 https://dist.apache.org/repos/dist/dev/airflow/providers/${RELEASE_DATE}
 
-*apache-airflow-providers-${RELEASE_DATE}-source.tar.gz* is the full source tarball of airflow repo - snapshot taken at the moment of provider's release.
+*apache_airflow_providers-${RELEASE_DATE}-source.tar.gz* is the full source tarball of airflow repo - snapshot taken at the moment of provider's release.
 
-*apache-airflow-providers-<PROVIDER>-*.tar.gz* are the convenience python "sdist" distributions that we publish in PyPI
+*apache_airflow_providers_<PROVIDER>-*.tar.gz* are the convenience python "sdist" distributions that we publish in PyPI
 
 *apache_airflow_providers_<PROVIDER>-*.whl are the convenience Python "wheel" distributions that we publish in PyPI.
 
@@ -1424,6 +1525,51 @@ Please modify the message above accordingly to clearly exclude those packages.
 
 Note, For RC2/3 you may refer to shorten vote period as agreed in mailing list [thread](https://lists.apache.org/thread/cv194w1fqqykrhswhmm54zy9gnnv6kgm).
 
+### Starting the vote from ATR
+
+When the candidate is [staged in ATR](#stage-the-candidate-in-atr-instead), ATR sends the vote email
+and records the vote, so change the email above in three places:
+
+* Replace the `dist/dev` link with the ATR vote page,
+  `https://releases.apache.org/vote/airflow-providers/${RELEASE_DATE}`, and say that the files are in
+  ATR instead of `dist/dev`.
+* Add how to vote, after the "Only votes from PMC members are binding" paragraph. In ATR's default
+  (email) vote mode, a vote cast in ATR is sent to the thread from the voter's `@apache.org` address
+  and marked binding or non-binding by ATR itself:
+
+  ```text
+  How to vote:
+
+  * PMC members and committers: either reply to this email with your vote, marked "(binding)" for
+    PMC members and "(non-binding)" for committers, or vote in ATR at
+    https://releases.apache.org/vote/airflow-providers/<YYYY-MM-DD> (log in with your ASF account).
+    A vote cast in ATR is sent to this thread for you, from your @apache.org address, and marked
+    binding or non-binding automatically. Please vote in one place only.
+  * Other contributors: reply to this email with your vote, marked "(non-binding)".
+  ```
+
+* Paste the sorted links from the publish run's `files/packages.txt` instead of twine's output.
+
+Before the vote, run the completeness check against the files in ATR instead of `dist/dev`:
+[download them](#getting-the-files-from-atr) into a folder and point `--path-to-airflow-svn` at a
+directory whose `providers/${RELEASE_DATE}` is a link to that folder.
+
+Save the email as a file and start the vote in your own terminal. `--body-file` is sent as it is,
+with no ATR template variables filled in. `--concerns-noted` names the check groups whose concerns you
+have looked at and accepted, such as the license-header concerns described in
+[Stage the candidate in ATR](#stage-the-candidate-in-atr-instead):
+
+```shell script
+atr vote start airflow-providers "${RELEASE_DATE}" -m dev@airflow.apache.org \
+  --duration "${VOTE_DURATION_IN_HOURS}" \
+  --subject "[VOTE] Airflow Providers, release preparation date ${RELEASE_DATE}" \
+  --body-file files/vote_email_${RELEASE_DATE}.txt \
+  --concerns-noted atr.tasks.checks.license.headers
+```
+
+Compute `VOTE_END_TIME` right before you start the vote, so the email states a full
+`VOTE_DURATION_IN_HOURS` vote.
+
 # Release verification
 
 ## Verify the release candidate by PMC members
@@ -1440,10 +1586,33 @@ Go to the directory where you have airflow checked out and set AIRFLOW_REPO_ROOT
 export AIRFLOW_REPO_ROOT=$(pwd -P)
 ```
 
+### Getting the files from ATR
+
+When the vote email links an ATR vote page instead of `dist/dev`, the candidate is in
+[ATR](https://releases.apache.org/). Download it into a folder laid out like the SVN checkout, so
+every check below works unchanged with `PATH_TO_AIRFLOW_SVN` pointing at it. ATR's public
+`/download/urls/airflow-providers/<date>` route lists one `<url> <filename>` line per file. Its
+download route answers `429 Too Many Requests` after about 120 quick requests, so fetch the files
+one at a time and let `curl` retry:
+
+```shell script
+export PATH_TO_AIRFLOW_SVN="${HOME}/airflow-atr-${RELEASE_DATE}"
+mkdir -p "${PATH_TO_AIRFLOW_SVN}/providers/${RELEASE_DATE}"
+curl -fsS "https://releases.apache.org/download/urls/airflow-providers/${RELEASE_DATE}" |
+  while read -r url name; do
+    case "${name}" in */* | .* | "") continue ;; esac
+    curl -fsS --retry 8 --retry-delay 15 -o "${PATH_TO_AIRFLOW_SVN}/providers/${RELEASE_DATE}/${name}" "${url}"
+  done
+ls "${PATH_TO_AIRFLOW_SVN}/providers/${RELEASE_DATE}" | wc -l
+```
+
+The count must match the number of files ATR shows on the vote page. Then skip the SVN checkout
+below and go on from `check-release-files`.
+
 ### SVN check
 
 The files should be present in
-[Airflow dist](https://dist.apache.org/repos/dist/dev/airflow/providers/)
+[Airflow dist](https://dist.apache.org/repos/dist/dev/airflow/providers/), or in ATR (see above).
 
 The following files should be present (6 files):
 
@@ -1522,10 +1691,15 @@ cd "$AIRFLOW_REPO_ROOT"
 2) Check out the ``providers/YYYY-MM-DD`` tag:
 
 ```shell
-# --force also updates local tags that were moved upstream, such as a re-cut wave tag
-git fetch upstream --tags --force
+git fetch upstream --tags
 git checkout providers/${RELEASE_DATE}
+git verify-tag providers/${RELEASE_DATE}
 ```
+
+Wave tags are protected on `apache/airflow`, so they are never moved: a re-cut wave gets a new date
+and a new tag. `git verify-tag` needs the release manager's key in your keyring. GitHub's own check
+of the tag signature is a quick cross-check:
+`gh api "repos/apache/airflow/git/tags/$(git rev-parse providers/${RELEASE_DATE})" --jq .verification`.
 
 3) Remove all the packages you have in dist folder
 
@@ -1558,6 +1732,17 @@ breeze release-management prepare-provider-distributions --include-removed-provi
 breeze release-management prepare-tarball --tarball-type apache_airflow_providers --version "${RELEASE_DATE}"
 ```
 
+A few providers (`edge3` and `fab` in the 2026-12-20 wave) are built with hatch, which writes its
+configuration under your user directory (`~/Library/Application Support/hatch` on macOS). Where it
+cannot (a locked-down account, a sandbox), their build fails. Point hatch at writable locations
+first; the config file must exist, and an empty one works:
+
+```shell
+export HATCH_CONFIG="${TMPDIR:-/tmp}/hatch/config.toml" HATCH_DATA_DIR="${TMPDIR:-/tmp}/hatch/data" \
+  HATCH_CACHE_DIR="${TMPDIR:-/tmp}/hatch/cache"
+mkdir -p "${HATCH_DATA_DIR}" "${HATCH_CACHE_DIR}" && touch "${HATCH_CONFIG}"
+```
+
 If they differ, build with a Breeze environment pinned to the release manager's flit version.
 `uv run --with flit==...` does not override the locked version, so use a separate virtualenv:
 
@@ -1569,7 +1754,7 @@ uv pip install --python /tmp/breeze-flit/bin/python -e ./dev/breeze "flit==${FLI
 /tmp/breeze-flit/bin/breeze release-management prepare-tarball --tarball-type apache_airflow_providers --version "${RELEASE_DATE}"
 ```
 
-6) Switch to the folder where you checked out the SVN dev files
+6) Switch to the folder where you checked out the SVN dev files, or downloaded them from ATR
 
 ```shell
 cd ${PATH_TO_AIRFLOW_SVN}/providers/${RELEASE_DATE}
@@ -1626,6 +1811,27 @@ apache_airflow_providers_redis-3.4.1-py3-none-any.whl:No diff found
 apache_airflow_providers_snowflake-5.1.2-py3-none-any.whl:No diff found
 apache_airflow_providers_trino-5.4.1-py3-none-any.whl:No diff found
 ```
+
+### Comparing the voted packages with the PyPI candidates (optional)
+
+The `rcN` packages on PyPI are built separately from the voted ones, so they can never be
+byte-identical with them. They should still hold the same code. The only intended differences are
+the candidate version itself (in the file names, the `.dist-info` folder name and `METADATA`), the
+`rcN` added to the minimum `apache-airflow` and provider versions in `Requires-Dist` (and in the
+sdist's `pyproject.toml`), and `Project-URL` documentation links that point to
+`airflow.staged.apache.org` instead of `airflow.apache.org`. To check one provider:
+
+```shell script
+PROVIDER=amazon VERSION=9.43.0 RC=rc1
+mkdir -p /tmp/cmp/voted /tmp/cmp/pypi
+pip download --no-deps --only-binary :all: -d /tmp/cmp \
+  "apache-airflow-providers-${PROVIDER//_/-}==${VERSION}${RC}"
+unzip -qo "${PATH_TO_AIRFLOW_SVN}/providers/${RELEASE_DATE}/apache_airflow_providers_${PROVIDER}-${VERSION}-py3-none-any.whl" -d /tmp/cmp/voted
+unzip -qo "/tmp/cmp/apache_airflow_providers_${PROVIDER}-${VERSION}${RC}-py3-none-any.whl" -d /tmp/cmp/pypi
+diff -r /tmp/cmp/voted/airflow /tmp/cmp/pypi/airflow && echo "Same code"
+```
+
+The 2026-12-20 wave matched for all 90 packages once those differences were set aside.
 
 ### Licence check
 
