@@ -428,8 +428,7 @@ def _get_default_permission_configs() -> list[dict]:
             )
 
     op_menu_items = {MenuItem.CONFIG, MenuItem.CONNECTIONS, MenuItem.VARIABLES}
-    if hasattr(MenuItem, "DAG_BUNDLES") and not IS_DAG_BUNDLES_MENU_FOR_ALL_ROLES:
-        op_menu_items.add(MenuItem.DAG_BUNDLES)
+    op_menu_items |= TEAM_OP_MENU_ITEMS
     for name, menu_items, role_names in (
         ("DefaultMenuAccess", [item for item in MenuItem if item not in op_menu_items], read_roles),
         ("OpMenuAccess", [item for item in MenuItem if item in op_menu_items], op_roles),
@@ -648,7 +647,7 @@ def _get_resource_names_to_create(
     teams: list[str],
 ) -> tuple[list[str], list[str]]:
     """Build standard and menu resource names without querying Keycloak."""
-    # In multi-team mode ``OpView`` is only checked per team, on ``OpView:<team>``.
+    # ``OpView`` is only checked without multi-team mode.
     standard_names = [
         resource.value
         for resource in KeycloakResource
@@ -660,7 +659,6 @@ def _get_resource_names_to_create(
         for name in [
             *(f"{resource_name}:{team}" for resource_name in TEAM_SCOPED_RESOURCE_NAMES),
             _get_team_admin_view_resource_name(team),
-            _get_team_op_view_resource_name(team),
         ]:
             if name not in existing:
                 standard_names.append(name)
@@ -874,12 +872,6 @@ def _get_permission_configs(
                         "type": "scope-based",
                         "scope_names": ["GET"],
                         "resources": [_get_team_admin_view_resource_name(team)],
-                    },
-                    {
-                        "name": f"OpViewAccess-{team}",
-                        "type": "scope-based",
-                        "scope_names": ["GET"],
-                        "resources": [_get_team_op_view_resource_name(team)],
                     },
                 ]
             )
@@ -1199,7 +1191,8 @@ def create_team_command(args):
         for config in _get_permission_configs([team], include_global_admin=False)
         for scope_name in config.get("scope_names", [])
     }
-    available_scopes = {scope["name"] for scope in client.get_client_authz_scopes(client_uuid)}
+    scopes = client.get_client_authz_scopes(client_uuid)
+    available_scopes = {scope["name"] for scope in scopes}
     if missing_scopes := sorted(required_scopes - available_scopes):
         raise ValueError(
             f"Cannot create permissions: missing scopes={missing_scopes}. Run create-scopes first."
@@ -1208,6 +1201,7 @@ def create_team_command(args):
     _create_resources(client, client_uuid, teams=[team], _dry_run=args.dry_run)
     _create_group_membership_mapper(client, client_uuid, _dry_run=args.dry_run)
     _create_permissions(client, client_uuid, teams=[team], include_global_admin=False, _dry_run=args.dry_run)
+    _create_team_op_view(client, client_uuid, team, scopes=scopes, _dry_run=args.dry_run)
     _ensure_group(client, team, _dry_run=args.dry_run)
     _ensure_team_policies(client, client_uuid, team, _dry_run=args.dry_run)
     authz_settings = client.get_client_authz_settings(client_id=client_uuid) if args.dry_run else None
@@ -1258,6 +1252,36 @@ def _ensure_team_policies(
             ],
             _dry_run=_dry_run,
         )
+
+
+def _create_team_op_view(
+    client: KeycloakAdmin, client_uuid: str, team: str, *, scopes: list[dict], _dry_run: bool = False
+) -> None:
+    # Only created here, where the team's policies are attached to it: without them Keycloak denies
+    # ``OpView:<team>`` instead of reporting it missing, so the auth manager never falls back to
+    # ``AdminView:<team>`` for teams set up by an older CLI.
+    resource_name = _get_team_op_view_resource_name(team)
+    if _dry_run:
+        print(f"Would create resource '{resource_name}'.")
+    else:
+        resource_scopes = [
+            {"id": scope["id"], "name": scope["name"]}
+            for scope in scopes
+            if scope["name"] in ["GET", "POST", "PUT", "DELETE", "LIST"]
+        ]
+        client.create_client_authz_resource(
+            client_id=client_uuid,
+            payload={"name": resource_name, "scopes": resource_scopes},
+            skip_exists=True,
+        )
+    _ensure_scope_permission(
+        client,
+        client_uuid,
+        name=f"OpViewAccess-{team}",
+        scope_names=["GET"],
+        resource_names=[resource_name],
+        _dry_run=_dry_run,
+    )
 
 
 def _attach_team_permissions(

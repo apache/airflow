@@ -198,7 +198,7 @@ def test_default_permissions_reject_missing_resources_or_scopes(teams, missing_r
     resource_names = [resource.value for resource in KeycloakResource] + [item.value for item in MenuItem]
 
     resource_names.extend(f"{name}:{team}" for team in teams for name in TEAM_SCOPED_RESOURCE_NAMES)
-    resource_names.extend(f"{view}:{team}" for team in teams for view in ("AdminView", "OpView"))
+    resource_names.extend(f"AdminView:{team}" for team in teams)
     client.get_client_authz_resources.return_value = [
         {"_id": f"resource-{name}", "name": name} for name in resource_names if name != missing_resource
     ]
@@ -246,10 +246,7 @@ def test_default_permission_preview_without_existing_resources(capsys):
     ]
 
 
-@pytest.mark.parametrize(
-    ("teams", "expected"),
-    [([], {"OpView"}), (["team-a", "team-b"], {"OpView:team-a", "OpView:team-b"})],
-)
+@pytest.mark.parametrize(("teams", "expected"), [([], {"OpView"}), (["team-a"], set())])
 def test_op_view_resources_to_create(teams, expected):
     standard_names, _ = _get_resource_names_to_create(teams)
 
@@ -1198,8 +1195,7 @@ class TestCommands:
             create_resources_command(self.arg_parser.parse_args(params))
 
         expected_team_resources = {f"{name}:team-a" for name in TEAM_SCOPED_RESOURCE_NAMES} | {
-            "AdminView:team-a",
-            "OpView:team-a",
+            "AdminView:team-a"
         }
         created_resource_names = {
             call.kwargs["payload"]["name"]
@@ -1207,6 +1203,7 @@ class TestCommands:
             if "payload" in call.kwargs
         }
         assert expected_team_resources.issubset(created_resource_names)
+        assert "OpView:team-a" not in created_resource_names
 
     @pytest.mark.parametrize(
         ("dry_run", "expected_created_roles"),
@@ -1397,7 +1394,6 @@ class TestCommands:
             {"_id": "r14", "name": "Team"},
             {"_id": "r15", "name": "Team:team-a"},
             {"_id": "r16", "name": "AdminView:team-a"},
-            {"_id": "r17", "name": "OpView:team-a"},
         ]
         resources.extend({"_id": f"menu-{item.value}", "name": item.value} for item in MenuItem)
 
@@ -1485,16 +1481,9 @@ class TestCommands:
                 "resources": ["r16"],
             },
         )
-        client.create_client_authz_scope_permission.assert_any_call(
-            client_id="test-id",
-            payload={
-                "name": "OpViewAccess-team-a",
-                "type": "scope",
-                "logic": "POSITIVE",
-                "decisionStrategy": "UNANIMOUS",
-                "scopes": ["1"],
-                "resources": ["r17"],
-            },
+        assert all(
+            c.kwargs["payload"]["name"] != "OpViewAccess-team-a"
+            for c in client.create_client_authz_scope_permission.call_args_list
         )
         client.create_client_authz_scope_permission.assert_any_call(
             client_id="test-id",
@@ -1845,6 +1834,24 @@ class TestCommands:
         mock_create_resources.assert_called_once_with(client, "test-id", teams=["team-a"], _dry_run=False)
         mock_create_permissions.assert_called_once_with(
             client, "test-id", teams=["team-a"], include_global_admin=False, _dry_run=False
+        )
+        client.create_client_authz_resource.assert_called_once_with(
+            client_id="test-id",
+            payload={
+                "name": "OpView:team-a",
+                "scopes": [
+                    {"id": name.lower(), "name": name} for name in ["GET", "LIST", "POST", "PUT", "DELETE"]
+                ],
+            },
+            skip_exists=True,
+        )
+        mock_ensure_scope_permission.assert_any_call(
+            client,
+            "test-id",
+            name="OpViewAccess-team-a",
+            scope_names=["GET"],
+            resource_names=["OpView:team-a"],
+            _dry_run=False,
         )
         mock_update_read_only_permission_resources.assert_called_once_with(client, "test-id", _dry_run=False)
         mock_update_admin_permission_resources.assert_called_once_with(client, "test-id", _dry_run=False)
