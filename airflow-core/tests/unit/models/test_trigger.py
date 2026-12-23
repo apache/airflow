@@ -598,7 +598,8 @@ def test_submit_event_passes_watcher_info_to_asset_listener(session, listener_ma
         assert asset_event.source_trigger_classpath == "airflow.triggers.testing.SuccessTrigger"
 
 
-def test_submit_event_notifies_the_configured_asset_manager(session):
+@patch("airflow.models.trigger.asset_manager", autospec=True)
+def test_submit_event_notifies_the_configured_asset_manager(mock_asset_manager, session):
     """A deployment's own ``[core] asset_manager_class`` must see trigger-produced events."""
     trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
     session.add(trigger)
@@ -610,10 +611,8 @@ def test_submit_event_notifies_the_configured_asset_manager(session):
     trigger_id = trigger.id
 
     # ``asset_manager`` is the singleton ``resolve_asset_manager()`` builds from that config,
-    # so patching it stands in for a deployment that configured a manager of its own. Calling
-    # the imported ``AssetManager`` class instead left this mock untouched.
-    with patch("airflow.models.trigger.asset_manager", autospec=True) as mock_asset_manager:
-        Trigger.submit_event(trigger_id, TriggerEvent("payload"), session=session)
+    # so patching it stands in for a deployment that configured a manager of its own.
+    Trigger.submit_event(trigger_id, TriggerEvent("payload"), session=session)
 
     mock_asset_manager.register_asset_change.assert_called_once()
     _, kwargs = mock_asset_manager.register_asset_change.call_args
