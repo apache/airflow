@@ -418,9 +418,9 @@ request for changes stands (see [CI workflows](05_workflows.md#approval-of-pull-
 Otherwise one rule applies:
 
 - The waiting runs of the head commit are approved when the pull request's merge commit changes no
-  file that the reconciler counts as CI-defining: `.github/`, `dev/breeze/src/`,
-  `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh` and
-  `scripts/ci/prek/` (see "Trusting a green fork run"). The approved `ci-amd.yml` run executes only the gate, and the other
+  file that the reconciler counts as CI-defining: `.github/` except its exempt files,
+  `dev/breeze/src/`, `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh`
+  and `scripts/ci/prek/` (see "Trusting a green fork run"). The approved `ci-amd.yml` run executes only the gate, and the other
   `pull_request` workflows (CodeQL for the changed languages, the newsfragment check, dependency
   review) run on GitHub-hosted runners.
 - Otherwise the runs wait for a maintainer, its head commit gets a pending `Workflow approval`
@@ -431,8 +431,9 @@ Otherwise one rule applies:
   workflow that does run, so such a run must not start without a review. The pull request does
   not get the `need workflow approval` label, and loses it if it has it. Approving its runs does
   not start project CI. A maintainer adds `use project ci` for that.
-- A pull request that changes other files CI uses (the rest of `dev/breeze/` and `scripts/ci/`,
-  `scripts/docker/`, `scripts/in_container/`, `Dockerfile*` or `.pre-commit-config.yaml`) is not
+- A pull request that changes other files CI uses (the exempt files of `.github/`, the rest of
+  `dev/breeze/` and `scripts/ci/`, `scripts/docker/`, `scripts/in_container/`, `Dockerfile*` or
+  `.pre-commit-config.yaml`) is not
   held for them, but gets one comment listing them, so the reviewer checks the CI change with the
   rest of the diff. It starts with the marker `<!-- workflow-approval: ci-modification -->` and is
   posted once per pull request, for pull requests that run project CI as well. Like the rest of
@@ -724,9 +725,9 @@ Rules that sit under the table:
 The fork run executes the workflow files and the breeze sources of the pushed commit, and the
 `build-info` job decides from them which jobs run and on which runners. A pull request that
 changes them decides what its own fork CI checks, and could make it pass trivially. CI-defining
-files are only those that change the `build-info` outputs: the workflows and actions, the breeze
-sources whose selective checks compute the outputs, the files that install breeze, and
-`scripts/ci/prek/`. Selective checks runs `scripts/ci/prek/update_providers_dependencies.py` to
+files are those that can change the `build-info` outputs: `.github/` with the workflows, the actions
+and the gate configuration, the breeze sources whose selective checks compute the outputs, the files
+that install breeze, and `scripts/ci/prek/`. Selective checks runs `scripts/ci/prek/update_providers_dependencies.py` to
 generate the gitignored `generated/provider_dependencies.json`, and the script runs with its
 directory first on `sys.path`, so any module added there would run as well. Other CI
 scripts, Dockerfiles and prek configuration change only what a selected job does, so they are
@@ -738,8 +739,8 @@ it lists the pull request's changed files (`GET /repos/apache/airflow/pulls/<n>/
 reads the pull request again: the files endpoint lists the current head and base, so when either
 moved meanwhile nothing is decided or recorded, and the next run decides for the new ones. One
 listing serves both this check and gate protection when both need it in the same run. If any file
-is under `.github/`, `dev/breeze/src/` or `scripts/ci/prek/`, is `dev/breeze/pyproject.toml`,
-`dev/breeze/uv.lock` or `scripts/ci/install_breeze.sh`, or the list reaches GitHub's 3000-file cap
+is under `.github/` and not exempt, is under `dev/breeze/src/` or `scripts/ci/prek/`, is
+`dev/breeze/pyproject.toml`, `dev/breeze/uv.lock` or `scripts/ci/install_breeze.sh`, or the list reaches GitHub's 3000-file cap
 so the rest cannot be seen, the state is `needs_project_ci`, whatever the fork shows. The fork result
 is not used for that head commit, and the fork run's job statuses still show for information only:
 the pull request is not drafted for missing fork CI setup or a
@@ -755,6 +756,13 @@ post for every new commit would bury the CI breakages that channel is for.
 The reconciler removes `needs project ci` as soon as the state is anything else, for example after
 a push that no longer changes these files. A renamed file counts with both its old and its new path,
 so moving a workflow out of `.github/` is a change to `.github/` too.
+
+The exempt files of `.github/` are listed in `NOT_CI_DEFINING_PREFIXES` and `NOT_CI_DEFINING_FILES`:
+`ISSUE_TEMPLATE/`, `instructions/`, `skills/`, `AGENTS.md`, `CODEOWNERS`, `PULL_REQUEST_TEMPLATE.md`,
+`SECURITY.md`, `boring-cyborg.yml`, `dependabot.yml`, `mergeable.yml` and `zizmor.yml`. They do not
+decide which jobs run and are reviewed like any other file. A new file there that is not in the lists
+holds the pull request, so a script a workflow starts to read is held without anyone remembering to
+add it.
 
 The answer is recorded in the state comment's marker with the head commit (`"changes_ci": true` or
 `false`), the way `gate_checked` is, so the files are listed once per head commit. The changed files
