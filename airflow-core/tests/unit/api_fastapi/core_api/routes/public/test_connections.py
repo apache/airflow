@@ -1748,6 +1748,27 @@ class TestCreateDefaultConnections(TestConnectionEndpoint):
 
 
 class TestBulkConnections(TestConnectionEndpoint):
+    @pytest.mark.parametrize("on_existence", ["overwrite", "skip", "fail"])
+    def test_bulk_delete_then_recreate_connection(self, test_client, on_existence):
+        self.create_connection()
+        replacement = {"connection_id": TEST_CONN_ID, "conn_type": "http", "host": "new.example"}
+        response = test_client.patch(
+            "/connections",
+            json={
+                "actions": [
+                    {"action": "delete", "entities": [TEST_CONN_ID]},
+                    {"action": "create", "entities": [replacement], "action_on_existence": on_existence},
+                ]
+            },
+        )
+        assert response.status_code == 200
+        for action in ("delete", "create"):
+            assert response.json()[action] == {"success": [TEST_CONN_ID], "errors": []}
+
+        read_back = test_client.get(f"/connections/{TEST_CONN_ID}")
+        assert read_back.status_code == 200
+        assert read_back.json()["host"] == replacement["host"]
+
     @pytest.mark.parametrize(
         ("actions", "expected_results"),
         [
