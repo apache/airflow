@@ -228,6 +228,7 @@
     "bundleName": "Bündel Name",
     "bundleVersion": "Bündel Version",
     "createdAt": "Erstellt um",
+    "dagVersionIndicator": "Version {{version}} kenner",
     "versionId": "Versions-ID"
   },
   "versionSelect": {

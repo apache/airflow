@@ -148,6 +148,7 @@
   "filters": {
     "addFilter": "Filter hinzufügen",
     "allIterations": "Alle",
+    "clearInput": "Zurücksetzen {{label}}",
     "completedAt": "Fertiggestellt um",
     "date": "Datum",
     "durationFrom": "Laufzeit Von",
@@ -163,6 +164,7 @@
     "maxActiveRunsFrom": "Maximale aktive Läufe von",
     "maxActiveRunsTo": "Maximale aktive Läufe bis",
     "removeFilter": "Filter entfernen",
+    "removeNamedFilter": "Entfernen {{label}} Filter",
     "runAfterFrom": "Gelaufen-nach von filtern",
     "runAfterTo": "Gelaufen-nach bis filtern",
     "searchAsset": "Datenset (Asset) suchen",
@@ -213,6 +215,7 @@
   },
   "no": "Nein",
   "noItemsFound": "Kein Element vom Typ {{modelName}} gefunden",
+  "none": "Keiner",
   "note": {
     "add": "Eine Notiz hinzufügen",
     "dagRun": "Notizen zum Dag Lauf",
