@@ -22,6 +22,7 @@ from __future__ import annotations
 import datetime
 import fcntl
 import json
+import os
 from pathlib import Path
 from typing import cast
 from unittest import mock
@@ -50,8 +51,13 @@ from airflow.sdk.coordinators._sidecar.jobs.mapping import (
     should_resolve_mapped_bindings,
 )
 from airflow.sdk.coordinators._sidecar.process import answer_call, read_reply
-from airflow.sdk.definitions.context import _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME
+from airflow.sdk.definitions.context import (
+    _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME,
+    get_current_context,
+    get_parsing_context,
+)
 from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
+from airflow.sdk.execution_time import context as context_module
 from airflow.sdk.execution_time.comms import (
     ArgBindingsFailed,
     ArgBindingsResult,
@@ -507,24 +513,54 @@ def test_any_other_error_fails_the_task_with_retries(mock_load, make_ti_context)
     assert reply == ArgBindingsFailed(outcome="fail", error="LookupError: Dag 'd' is not in 'mapped.py'")
 
 
-def test_the_dag_bundle_version_stays_locked_while_resolving(rows, make_ti_context, tmp_path):
-    request = _request(make_ti_context, [_PARAM]).model_copy(
-        update={"bundle_info": BundleInfo(name="dags", version="v1")}
+def test_the_dag_file_and_its_map_callables_run_as_in_a_python_task(rows, make_ti_context, tmp_path):
+    """The bundle version stays locked, and the team, parsing context and current context are set."""
+    request = _request(make_ti_context, [_PARAM])
+    dag_run = request.ti_context.dag_run.model_copy(update={"team_name": "team_a"})
+    request = request.model_copy(
+        update={
+            "bundle_info": BundleInfo(name="dags", version="v1"),
+            "ti_context": request.ti_context.model_copy(update={"dag_run": dag_run}),
+        }
     )
     lock_file = tmp_path / "dags" / "v1"
+    seen: list[tuple] = []
 
-    def load(*args):
+    def assert_locked():
         with lock_file.open() as f, pytest.raises(BlockingIOError):
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return _expand_over_mapped_rows()
+
+    def upper(path):
+        assert_locked()
+        seen.append(("map", get_current_context()["ti"].map_index, context_module._current_team_name))
+        return path.upper()
+
+    def load(*args):
+        assert_locked()
+        seen.append(("load", get_parsing_context().dag_id, get_parsing_context().task_id))
+        with DAG("d"):
+
+            @task
+            def rows():
+                return []
+
+            @task
+            def load(path): ...
+
+            return load.expand(path=rows().map(upper)).operator
 
     with (
         mock.patch("airflow.dag_processing.bundles.base.STALE_BUNDLE_TRACKING_FOLDER", tmp_path),
         mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True, side_effect=load),
+        mock.patch.object(context_module, "_current_team_name", None),
+        mock.patch.dict(os.environ),
     ):
         reply = resolve_task_args(request)
 
-    assert isinstance(reply, ArgBindingsResult)
+    assert reply == ArgBindingsResult.model_validate(
+        {"bindings": [{"name": "path", "kind": "literal", "value": "A.CSV"}]}
+    )
+    assert seen == [("load", "d", "load"), ("map", 0, "team_a")]
     with lock_file.open() as f:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 

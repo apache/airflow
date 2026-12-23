@@ -136,16 +136,12 @@ def should_resolve_mapped_bindings(ti: TaskInstance, arg_bindings: Iterable[Task
 def resolve_task_args(request: ResolveTaskArgs) -> ArgBindingsResult | ArgBindingsFailed:
     """Resolve the arguments *request* asks for, or say how to end the task when they cannot be."""
     from airflow.dag_processing.bundles.base import BundleVersionLock  # noqa: SDK002
-    from airflow.sdk.bases.decorator import DecoratedMappedOperator, DecoratedOperator
-    from airflow.sdk.execution_time.task_runner import load_dag_task
 
     bundle = request.bundle_info
     try:
         # Stale bundle cleanup must keep the Dag's version while its file and map() callables run.
         with BundleVersionLock(bundle_name=bundle.name, bundle_version=bundle.version):
-            task = load_dag_task(bundle, request.dag_rel_path, request.ti.dag_id, request.ti.task_id)
-            if not isinstance(task, (DecoratedOperator, DecoratedMappedOperator)):
-                raise BindingsMismatchError(f"Task {request.ti.task_id!r} is not a TaskFlow task in its Dag")
+            task = load_stub_task(request)
             entries = resolve_python_dag_bindings(request.ti, request.ti_context, task)
         return ArgBindingsResult.model_validate({"bindings": entries})
     except AirflowSkipException as e:
@@ -156,6 +152,25 @@ def resolve_task_args(request: ResolveTaskArgs) -> ArgBindingsResult | ArgBindin
     except Exception as e:
         log.exception("Failed to resolve the task's arguments", task_id=request.ti.task_id)
         return ArgBindingsFailed(outcome="fail", error=f"{type(e).__name__}: {e}")
+
+
+def load_stub_task(request: ResolveTaskArgs) -> DecoratedOperator | DecoratedMappedOperator:
+    """
+    Import the Dag file of *request* as a Python task's ``startup()`` does, and return its stub task.
+
+    :raises BindingsMismatchError: if the task is not a TaskFlow task.
+    """
+    from airflow.sdk.bases.decorator import DecoratedMappedOperator, DecoratedOperator
+    from airflow.sdk.definitions._internal.dag_parsing_context import _airflow_parsing_context_manager
+    from airflow.sdk.execution_time.context import set_current_team_name
+    from airflow.sdk.execution_time.task_runner import load_dag_task
+
+    set_current_team_name(request.ti_context.dag_run.team_name)
+    with _airflow_parsing_context_manager(dag_id=request.ti.dag_id, task_id=request.ti.task_id):
+        task = load_dag_task(request.bundle_info, request.dag_rel_path, request.ti.dag_id, request.ti.task_id)
+    if not isinstance(task, (DecoratedOperator, DecoratedMappedOperator)):
+        raise BindingsMismatchError(f"Task {request.ti.task_id!r} is not a TaskFlow task in its Dag")
+    return task
 
 
 def dump_entries(ti_context: TIRunContext) -> list[dict[str, Any]]:
@@ -180,7 +195,11 @@ def resolve_python_dag_bindings(
         [entry.get("name", SPREAD_NAME) for entry in entries],
         list(inspect.signature(task.python_callable).parameters),
     )
-    return resolve_entries(task, entries, build_resolution_context(ti, ti_context, task))
+    from airflow.sdk.execution_time.context import set_current_context
+
+    context = build_resolution_context(ti, ti_context, task)
+    with set_current_context(context):
+        return resolve_entries(task, entries, context)
 
 
 def check_bindings_match(stored: Sequence[Any], declared: Sequence[Any]) -> None:
