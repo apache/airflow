@@ -506,10 +506,7 @@ def test_a_company_with_fewer_filings_gets_the_ones_it_has(example, tmp_path, ca
         "2025-09-27",
         "2024-09-28",
     ]
-    assert (
-        "Found 2 10-K filings for CIK 0000320193 on EDGAR, fewer than the 3 asked for"
-        in caplog.messages
-    )
+    assert "Found 2 10-K filings for CIK 0000320193 on EDGAR, fewer than the 3 asked for" in caplog.messages
 
 
 def test_older_filings_are_read_from_edgars_further_lists_only_as_far_as_needed(example, tmp_path):

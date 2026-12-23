@@ -84,9 +84,9 @@ Fields
        ``{state: [Accepted, Completed]}``; otherwise it is optional and gets no default.
    * - ``default``, ``default_from``
      - The value a document without the field gets, whatever the field's count, as given, or
-       from another metadata key. A ``default`` must meet the field's own rules. A field that
-       holds a document back when missing, in the primary key or with ``if_missing: hold_back``,
-       can't have one.
+       from another metadata key. A default must meet the field's own rules: a ``default`` is
+       checked when the spec loads, and a value from ``default_from`` as the document's own
+       would be. A field in the primary key, or with ``if_missing: hold_back``, can't have one.
    * - ``if_missing``
      - ``keep`` or ``hold_back``; see below.
    * - ``description``
@@ -170,8 +170,8 @@ language isn't recorded is then held back. Its sections list each language's tit
 When something is missing
 -------------------------
 
-Real documents miss things their own rules require, so by default the check keeps the
-document and records the problem:
+A document without something the spec requires, a count of at least one, is held back by default,
+with the reason:
 
 .. list-table::
    :header-rows: 1
@@ -181,20 +181,24 @@ document and records the problem:
      - Default
    * - A primary-key field
      - Held back: without one value of it there is no ``document_id``.
-   * - Any other field
-     - Kept, with the field's ``default`` if the spec gives one.
-   * - A section
-     - Kept, without that section.
+   * - Any other required field
+     - Held back, or kept with the field's ``default`` if the spec gives one. The result then has
+       a problem of kind ``defaulted``, which never holds a document back.
+   * - A required section
+     - Held back.
    * - Every section
      - Held back: there is nothing to embed.
    * - A language the spec lists (the document is in another)
      - Held back.
+   * - Anything optional, such as a count of ``"0-1"``
+     - Kept, and not a problem.
 
-``if_missing: hold_back`` or ``if_missing: keep`` changes that for one field or section. The
-10-K spec holds a filing back without one of its four required items: every 10-K has them, so
-a missing one has meant the reader got the filing wrong. Too many values, or a section that
-appears more often than its count allows, is reported and doesn't hold a document back, except
-in a primary-key field.
+A field whose only values break its rules counts as missing. ``if_missing: keep`` on a field or
+section keeps a document without it and records the problem, for a rule that real documents often
+miss. A primary-key field can't have it. The 10-K spec needs none: every 10-K has its four
+required items, so a missing one has meant the reader got the filing wrong. Too many values, or a
+section that appears more often than its count allows, is reported and doesn't hold a document
+back, except in a primary-key field.
 
 Checking documents
 ------------------
@@ -236,7 +240,8 @@ Checking documents
 
 Each problem keeps its parts, so a later task can count, report or alert on them without
 reading the message: its ``kind`` (``count``, ``value_datatype``, ``value_not_allowed``,
-``value_pattern``, ``value_range``, ``short_section``, ``language`` or ``document_id``), what it
+``value_pattern``, ``value_range``, ``short_section``, ``language``, ``document_id`` or
+``defaulted``), what it
 is ``about``, a
 ``message`` such as "Item 8. Financial Statements and Supplementary Data has 207 characters,
 fewer than 2000", what was ``found`` and ``expected``, and whether it ``holds_back`` the

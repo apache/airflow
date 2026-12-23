@@ -417,9 +417,9 @@ def test_a_document_left_without_an_id_is_held_back():
 
 def test_a_document_without_any_of_the_specs_sections_is_held_back():
     # Kept, it would pass with nothing to embed, and its company would keep last year's chunks
-    # without a word. Item 7A is optional and kept when missing, so only this problem holds it back.
+    # without a word. Each item is marked keep, so only this problem holds it back.
     spec = SPEC.model_copy(
-        update={"sections": [section.model_copy(update={"if_missing": None}) for section in SPEC.sections]}
+        update={"sections": [section.model_copy(update={"if_missing": "keep"}) for section in SPEC.sections]}
     )
 
     [result] = spec.check([_document("A cover page and nothing else.")], by_section=True).results
@@ -513,7 +513,7 @@ class TestAcceptance:
         assert result.file_name == "aapl-10k-2025.txt"
         assert [(p.kind, p.message, p.holds_back) for p in result.problems] == [
             ("count", "missing fiscal_period_end", True),
-            ("count", "missing fiscal_year", False),
+            ("count", "missing fiscal_year", True),
         ]
 
     def test_a_filing_of_another_form_is_held_back_with_the_reason(self, tmp_path):
@@ -548,21 +548,65 @@ class TestAcceptance:
         assert check.summary == {"documents": 1, "passed": 0, "held_back": 1, "count": 1}
         assert [p.message for p in check.results[0].problems] == ["missing Item 1A. Risk Factors"]
 
-    def test_a_misspelled_rule_cannot_silently_turn_off_a_check(self, tmp_path):
+    def test_a_misspelled_rule_is_refused_not_ignored(self, tmp_path):
         """
         AT5: a spec with if_mising instead of if_missing fails to load, naming the key.
 
-        Ignored, the typo would keep filings without Item 1. The 10-K examples load the spec when
+        Ignored, the typo would hold back filings the spec means to keep. The 10-K examples load the spec when
         their Dag file is parsed, so they show as broken instead.
         """
         typo = tmp_path / "filings_10k.spec.yaml"
-        typo.write_text(SPEC_FILE.read_text().replace("if_missing: hold_back}", "if_mising: hold_back}", 1))
+        typo.write_text(
+            SPEC_FILE.read_text().replace('Business, count: "1"}', 'Business, count: "1", if_mising: keep}')
+        )
 
         with pytest.raises(ValidationError, match="if_mising"):
             DocumentSpec.load(typo)
 
 
-def test_a_missing_field_keeps_the_document_and_takes_its_default():
+@pytest.mark.parametrize(
+    ("rules", "metadata", "problem", "passed"),
+    [
+        pytest.param({}, {}, ("count", "missing created"), False, id="required"),
+        pytest.param({"if_missing": "keep"}, {}, ("count", "missing created"), True, id="required-but-kept"),
+        pytest.param({"count": "0-1"}, {}, None, True, id="optional"),
+        pytest.param(
+            {},
+            {"created": "May"},
+            ("value_datatype", "created='May' is not a Date"),
+            False,
+            id="only-a-bad-value",
+        ),
+        pytest.param(
+            {"count": "2+"},
+            {"created": "2024-05-01"},
+            ("count", "created has 1 values, fewer than 2"),
+            False,
+            id="too-few-values",
+        ),
+        # The value default_from brings in is checked as the document's own would be.
+        pytest.param(
+            {"default_from": "page_created"},
+            {"page_created": "May"},
+            ("value_datatype", "created='May' is not a Date"),
+            False,
+            id="bad-value-from-default_from",
+        ),
+        pytest.param(
+            {"default_from": "page_created"}, {}, ("count", "missing created"), False, id="no-default-to-take"
+        ),
+    ],
+)
+def test_a_required_field_holds_a_document_back_unless_the_spec_keeps_it(rules, metadata, problem, passed):
+    spec = _spec(fields={"created": {"datatype": "Date", **rules}})
+
+    [result] = spec.check([{"text": "x", "metadata": {"file_name": "a", **metadata}}]).results
+
+    assert [(p.kind, p.message) for p in result.problems] == ([problem] if problem else [])
+    assert result.passed is passed
+
+
+def test_a_missing_field_with_a_default_takes_it_and_says_so():
     spec = _spec(
         fields={
             "number": {"datatype": "Integer"},
@@ -580,10 +624,13 @@ def test_a_missing_field_keeps_the_document_and_takes_its_default():
     [result] = check.results
     assert result.passed
     assert result.document_id == "Notes/Note/7"
-    # A missing required field is still a problem, so the task can report it, but it doesn't
-    # hold the document back. An optional field takes its default without a problem, and a field
-    # whose "when" doesn't hold doesn't apply, so it gets none.
-    assert [(p.kind, p.about, p.holds_back) for p in result.problems] == [("count", "date_created", False)]
+    # A required field that took its default is noted, so the task can report it, and isn't
+    # missing. An optional field takes its default without a note, and a field whose "when"
+    # doesn't hold doesn't apply, so it gets none.
+    assert [(p.kind, p.message, p.holds_back) for p in result.problems] == [
+        ("defaulted", "date_created was missing and got its default, '2024-05-01'", False)
+    ]
+    assert check.summary == {"documents": 1, "passed": 1, "held_back": 0, "defaulted": 1}
     passed = check.passed[0]["metadata"]
     assert (passed["date_created"], passed["audience"]) == ("2024-05-01", "everyone")
     assert "vote_date" not in passed
@@ -641,8 +688,8 @@ def test_a_value_that_breaks_a_rule_is_reported(field, value, kind, message):
     [problem] = result.problems
     assert (problem.kind, problem.found) == (kind, value)
     assert message in problem.message
-    # The field isn't in the primary key and has no if_missing, so the document is kept.
-    assert result.passed
+    # The field is required, and its only value doesn't count.
+    assert not result.passed
 
 
 def test_a_count_says_how_many_values_a_field_takes():
@@ -812,7 +859,7 @@ def test_when_applies_a_count_only_in_some_states(state, problems):
     [result] = spec.check([{"text": "x", "metadata": {"aip_number": 76, "state": state}}]).results
 
     assert [(p.kind, p.about) for p in result.problems] == problems
-    assert result.passed
+    assert result.passed is (not problems)
     assert result.document_id == "Apache Airflow/AIP/76"
 
 
@@ -915,7 +962,7 @@ def test_a_translation_without_a_language_is_held_back(language):
     # No section was found either, so there would be nothing to embed.
     assert [(p.kind, p.about, p.holds_back) for p in result.problems] == [
         ("language", "language", True),
-        ("count", "Art. 1. Purpose", False),
+        ("count", "Art. 1. Purpose", True),
         ("count", "sections", True),
     ]
     assert not result.passed

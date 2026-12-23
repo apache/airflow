@@ -108,6 +108,13 @@ def _describe_count(count: str) -> str:
     return f"{low}" if low == high else f"{low} to {high}"
 
 
+def _holds_back(item: DocumentField | Section) -> bool:
+    """Whether a document without the item is held back: a required one, unless the spec says ``keep``."""
+    if item.if_missing is not None:
+        return item.if_missing == "hold_back"
+    return _bounds(item.count)[0] > 0
+
+
 def _title_pattern(title: str) -> str:
     """Match a title in any case and spacing, with either kind of apostrophe."""
     return r"\s+".join(re.escape(word).replace("'", "['\u2019]") for word in title.split())
@@ -299,8 +306,9 @@ class Problem(BaseModel, frozen=True):
     One thing a document lacks or gets wrong, with its parts kept apart so a task can count them.
 
     ``kind`` is ``count`` (a field, section or value missing or too many), ``value_datatype``,
-    ``value_not_allowed``, ``value_pattern``, ``value_range``, ``short_section``, ``language``, or
-    ``document_id`` (no ID could be built from the primary key).
+    ``value_not_allowed``, ``value_pattern``, ``value_range``, ``short_section``, ``language``,
+    ``document_id`` (no ID could be built from the primary key), or ``defaulted`` (a required field
+    was missing and got its default, which never holds a document back).
     """
 
     kind: str
@@ -420,7 +428,7 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
             for other in field.when or {}:
                 if other not in known:
                     raise ValueError(f"field {name!r} refers to {other!r}, which is not a field")
-            # A document without the field is held back, so a default would never be used.
+            # Asked to hold back a document without the field, a default would never be used.
             if (field.default is not None or field.default_from is not None) and (
                 name in self.primary_key or field.if_missing == "hold_back"
             ):
@@ -617,9 +625,17 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
         Check one field's values; return the default a document without the field gets, if any.
 
         An empty string counts as missing. A field whose ``when`` doesn't hold doesn't apply to the
-        document, so it is optional there and gets no default.
+        document, so it is optional there and gets no default. A default is checked as the
+        document's own value would be, since ``default_from`` can bring in any value.
         """
+        applies = _applies(field.when, values)
         given = _values(values.get(name))
+        default = None
+        if not given and applies:
+            default = field.default
+            if field.default_from is not None and _present(values.get(field.default_from)):
+                default = values[field.default_from]
+            given = _values(default)
         bad = []
         for item in given:
             problem = _value_problem(name, field, item)
@@ -627,11 +643,10 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
                 bad.append(problem)
         good = len(given) - len(bad)
         low, high = _bounds(field.count)
-        applies = _applies(field.when, values)
         if not applies:
             low = 0
         in_key = name in self.primary_key
-        holds_back = in_key or field.if_missing == "hold_back"
+        holds_back = _holds_back(field)
         if good < low:
             if bad:
                 problems += [problem.model_copy(update={"holds_back": holds_back}) for problem in bad]
@@ -661,11 +676,18 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
                         holds_back=in_key,
                     )
                 )
-        if given or not applies:
-            return None
-        if field.default_from is not None and _present(values.get(field.default_from)):
-            return values[field.default_from]
-        return field.default
+            if low and default is not None:
+                problems.append(
+                    Problem(
+                        kind="defaulted",
+                        about=name,
+                        message=f"{name} was missing and got its default, {default!r}",
+                        found=default,
+                        expected=field.count,
+                        holds_back=False,
+                    )
+                )
+        return default
 
     def find_sections(self, text: str) -> dict[str, list[str]]:
         """
@@ -705,7 +727,7 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
             low, high = _bounds(section.count)
             if not _applies(section.when, values):
                 low = 0
-            holds_back = section.if_missing == "hold_back"
+            holds_back = _holds_back(section)
             if len(counted) < low:
                 if spans:
                     problems.append(

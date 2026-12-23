@@ -31,7 +31,7 @@ languages: [en]
 fields:
   cik: {datatype: String, count: "1", pattern: '^\d{10}$'}
   # A filing of another form, such as a 10-KT or 10-K/A, is held back.
-  form_type: {datatype: String, count: "1", allowed: ["10-K"], if_missing: hold_back}
+  form_type: {datatype: String, count: "1", allowed: ["10-K"]}
   fiscal_period_end: {datatype: Date, count: "1"}
   # The year the fiscal period ends in, which sec_edgar.py works out from fiscal_period_end. The
   # LlamaIndex analysis Dag searches one fiscal year's filing by it.
@@ -41,7 +41,6 @@ fields:
   ticker:
     datatype: String
     count: "1"
-    if_missing: hold_back
     description: Ticker symbol
 
 # The fields that identify a filing: the company and the fiscal period. Its document_id is the
@@ -57,12 +56,11 @@ source_ids: [accession_number]
 # items is held back: every 10-K has them, so a missing one has meant the reader got the filing
 # wrong.
 sections:
-  - {item: "1", title: Business, count: "1", if_missing: hold_back}
-  - {item: "1A", title: Risk Factors, count: "1", if_missing: hold_back}
+  - {item: "1", title: Business, count: "1"}
+  - {item: "1A", title: Risk Factors, count: "1"}
   - item: "7"
     title: "Management's Discussion and Analysis of Financial Condition and Results of Operations"
     count: "1"
-    if_missing: hold_back
   # On market risk; short even when written out (Lyft's is 1,823 characters), and smaller
   # companies may leave it out.
   - item: "7A"
@@ -76,7 +74,6 @@ sections:
     title: Financial Statements and Supplementary Data
     other_titles: [Consolidated Financial Statements and Supplementary Data]
     count: "1"
-    if_missing: hold_back
 
 # How a 10-K's item headings start: "Item 1A", and any item's heading ends the item before it.
 section_headings:
