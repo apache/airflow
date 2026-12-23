@@ -335,11 +335,14 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             ``SELECT`` grants are limited to the same tables -- the database role is the
             boundary that holds even when the parser cannot see through a function.
 
-    :param allowed_functions: Names of functions that sqlglot does not recognize as
-        builtins but that are safe to run while ``allowed_tables`` is active -- e.g.
-        ``["json_build_object"]`` or a project UDF. Matching is case-insensitive. Only
-        consulted when ``allowed_tables`` is set; ``None`` (default) rejects every
-        unrecognized function.
+    :param allowed_functions: Names of functions that are safe to run -- e.g.
+        ``["json_build_object"]``, a project UDF, or ``["read_parquet"]`` on DuckDB.
+        Matching is case-insensitive. In read-only mode a function listed here is let
+        through the per-engine list of functions that read files or other servers,
+        change state, take locks or wait (``dbms_lock.sleep`` names an Oracle package
+        member). With ``allowed_tables`` set, it is also let through the check that
+        rejects functions sqlglot does not recognize. ``None`` (default) lets nothing
+        through either check. Every other check still applies.
     :param allowed_columns: Narrow the columns the agent may read on some of the
         ``allowed_tables``, e.g. ``{"customers": ["id", "name"]}`` to keep ``customers.email``
         out of reach. Keys use the same format as ``allowed_tables`` and must be on that list,
@@ -1008,7 +1011,12 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             # allow_read_only_metadata lets agents inspect schemas with DESCRIBE/SHOW
             # (a common first move) instead of hard-failing; the deep scan still
             # rejects any data-modifying statement, including EXPLAIN <write>.
-            statements = _validate_sql(sql, dialect=dialect, allow_read_only_metadata=True)
+            statements = _validate_sql(
+                sql,
+                dialect=dialect,
+                allow_read_only_metadata=True,
+                allowed_functions=self._allowed_functions,
+            )
         elif require_parse or self._allowed_canonical is not None:
             # Writes are allowed, so only parse: the allow-list, when set, still
             # governs which tables a write may touch. Without one, ``query`` sends the

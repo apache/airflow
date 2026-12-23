@@ -90,6 +90,12 @@ class LLMSQLQueryOperator(LLMOperator):
         Default ``True`` (safe by default).
     :param allowed_sql_types: SQL statement types to allow.
         Default: ``(Select, Union, Intersect, Except)``.
+    :param allowed_functions: Names of functions that are safe to run although the
+        per-engine list of functions that read files or other servers, change state, take
+        locks or wait names them -- e.g. ``["read_parquet"]`` on DuckDB. Matching is
+        case-insensitive; a package member is named with its package
+        (``dbms_lock.sleep``). ``None`` (default) lets none of them through. Every other
+        check still applies.
     :param dialect: SQL dialect for parsing (``postgres``, ``mysql``, etc.).
         Auto-detected from the database hook if not set.
     :param datasource_config: A
@@ -129,6 +135,7 @@ class LLMSQLQueryOperator(LLMOperator):
         schema_context: str | None = None,
         validate_sql: bool = True,
         allowed_sql_types: tuple[type[exp.Expr], ...] = DEFAULT_ALLOWED_TYPES,
+        allowed_functions: list[str] | None = None,
         dialect: str | None = None,
         datasource_config: DataSourceConfig | None = None,
         **kwargs: Any,
@@ -143,8 +150,13 @@ class LLMSQLQueryOperator(LLMOperator):
         self.schema_context = schema_context
         self.validate_sql = validate_sql
         self.allowed_sql_types = allowed_sql_types
+        self.allowed_functions = allowed_functions
         self.dialect = dialect
         self.datasource_config = datasource_config
+
+    @property
+    def _casefolded_allowed_functions(self) -> frozenset[str]:
+        return frozenset(name.casefold() for name in self.allowed_functions or ())
 
     @cached_property
     def db_hook(self) -> DbApiHook | None:
@@ -189,6 +201,7 @@ class LLMSQLQueryOperator(LLMOperator):
                 allowed_types=self.allowed_sql_types,
                 dialect=self._resolved_dialect,
                 dialect_readings=self._dialect_readings,
+                allowed_functions=self._casefolded_allowed_functions,
             )
 
         self.log.info("Generated SQL:\n%s", sql)
@@ -214,6 +227,7 @@ class LLMSQLQueryOperator(LLMOperator):
                 allowed_types=self.allowed_sql_types,
                 dialect=self._resolved_dialect,
                 dialect_readings=self._dialect_readings,
+                allowed_functions=self._casefolded_allowed_functions,
             )
         self._clear_usage_budget(context)
         return output

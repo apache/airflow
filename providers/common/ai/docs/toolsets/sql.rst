@@ -88,15 +88,22 @@ it. When the connection has no dialect, the SQL is also read as MySQL and Postgr
 read it, so a string that ends in a backslash (``'C:\'``) is refused: MySQL reads ``\'``
 as an escaped quote. Set the connection's dialect to avoid this.
 
-The read-only check inspects statement types, not what a function does. By default
-(no ``allowed_tables``) a function call inside a ``SELECT`` is not examined, so
-``SELECT nextval('seq')``, ``SELECT pg_terminate_backend(pid)`` or
-``SELECT dblink_exec(...)`` pass validation and run with the connection's
-privileges. Setting ``allowed_tables`` turns on the function check: every function
-sqlglot cannot type is rejected unless it is listed in ``allowed_functions``. The
-check rejects only functions sqlglot cannot type; typed syntax such as T-SQL
-``NEXT VALUE FOR seq`` or Snowflake ``seq.nextval`` still passes, so
-``allowed_tables`` is not a guarantee against side-effecting functions. Either way,
+In read-only mode a locking read (``FOR UPDATE``, ``FOR SHARE``, T-SQL
+``WITH (UPDLOCK)``) is rejected, and so is a call to a function that reads files or
+other servers, changes state, takes locks or waits on the connection's engine:
+``SELECT nextval('seq')``, ``SELECT pg_terminate_backend(pid)`` and
+``SELECT dblink_exec(...)`` are refused on PostgreSQL, ``read_parquet`` and
+``FROM 'data.csv'`` on DuckDB. That list is fixed per engine, applied only when the
+engine is known, and cannot be complete. A function named in ``allowed_functions`` is
+let through it, for example ``allowed_functions=["read_parquet"]`` to read Parquet
+files on DuckDB with every other check still on. On DuckDB, ``FROM data.csv`` without
+quotes also reads the file and looks like an ordinary table to the parser; set
+``enable_external_access=false`` in the hook's ``settings`` when the agent should only
+read tables. Setting ``allowed_tables`` adds a second function check: every function
+sqlglot cannot type is rejected unless it is listed in ``allowed_functions``. It
+rejects only functions sqlglot cannot type; typed syntax such as T-SQL
+``NEXT VALUE FOR seq`` or Snowflake ``seq.nextval`` still passes, so neither check is
+a guarantee against side-effecting functions. Either way,
 point the connection at a least-privilege role and, where the database supports it,
 a read-only default for that role or session (for example
 ``ALTER ROLE <role> SET default_transaction_read_only = on`` on PostgreSQL). The
@@ -127,11 +134,9 @@ also holds a ``secrets`` table, these queries were refused with these messages:
     tables list: secrets. Use list_tables to see the allowed tables.``
 
 ``SELECT pg_read_file('/etc/passwd')``
-    ``The query tool failed: Query uses a data source that cannot be checked against
-    allowed_tables: function(s) the parser cannot verify against allowed_tables
-    (pg_read_file); if these functions are trusted, permit them via
-    allowed_functions. Query the allowed tables directly: use list_tables to see
-    them.``
+    ``The query tool failed: Function 'pg_read_file' is not allowed in read-only mode
+    on postgres: it reads files or other servers, changes state, takes locks or
+    waits.``
 
 ``DELETE FROM orders``
     ``The query tool failed: Statement type 'Delete' is not allowed. Allowed types:
@@ -160,8 +165,16 @@ It returns:
 
     {"columns":["region","revenue"],"rows":[["AMER",{"revenue":50}],["EMEA",{"revenue":200}]],"row_count":2}
 
-Without ``allowed_functions``, the same query is refused with the same message as
-``pg_read_file``, naming ``json_build_object``.
+Without ``allowed_functions``, the same query is refused because the parser cannot
+check ``json_build_object`` against ``allowed_tables``:
+
+.. code-block:: text
+
+    The query tool failed: Query uses a data source that cannot be checked against
+    allowed_tables: function(s) the parser cannot verify against allowed_tables
+    (json_build_object); if these functions are trusted, permit them via
+    allowed_functions. Query the allowed tables directly: use list_tables to see
+    them.
 
 The two budgets count different calls, and running out of either fails the task.
 ``max_retries`` counts refused and failed calls, and a fourth refused ``query`` call
@@ -577,11 +590,12 @@ Parameters
   ``check_query`` as well as discovery -- every table a query references must be
   on it. See :ref:`allowed-tables-enforcement` for what this does and does not
   guarantee.
-- ``allowed_functions``: Names of functions that sqlglot does not recognize as
-  builtins but are safe to run while ``allowed_tables`` is active (e.g.
-  ``["json_build_object"]`` or a project UDF). ``None`` (default) rejects every
-  unrecognized function. Matching ignores ASCII case. Only consulted when
-  ``allowed_tables`` is set.
+- ``allowed_functions``: Names of functions that are safe to run (e.g.
+  ``["json_build_object"]``, a project UDF, or ``["read_parquet"]`` on DuckDB).
+  Matching is case-insensitive. In read-only mode a listed function is let through
+  the per-engine list of functions that read files, change state, take locks or wait;
+  with ``allowed_tables`` set it is also let through the check that rejects functions
+  sqlglot does not recognize. ``None`` (default) lets nothing through either check.
 - ``schema``: Default schema/namespace for unqualified table listing and
   introspection. Schema-qualified ``allowed_tables`` entries override it per table.
 - ``allow_writes``: Allow data-modifying SQL (INSERT, UPDATE, DELETE, etc.).
