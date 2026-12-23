@@ -306,8 +306,8 @@ class SmtpHook(BaseHook):
             if self._smtp_client is not None:
                 # Reuse the already open connection; entering a nested context
                 # would close it on exit and break the outer context.
-                smtp_client = cast("smtplib.SMTP_SSL | smtplib.SMTP", self._smtp_client)
-                status = smtp_client.noop()
+                existing_smtp_client = cast("smtplib.SMTP_SSL | smtplib.SMTP", self._smtp_client)
+                status = existing_smtp_client.noop()
                 if status[0] == 250:
                     return True, "Connection successfully tested"
                 return False, "Failed to establish connection"
