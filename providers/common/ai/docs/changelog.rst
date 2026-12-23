@@ -127,11 +127,11 @@ Changelog
     retrying, as it already did for a direct tool call, even if another tool failed first.
 
   Tools the snippet calls after such an error do not run. A capability of your own recovers
-  such a call only if it runs the tool again from ``wrap_tool_execute`` and that run succeeds;
+  the failed call only if it runs the tool again from ``wrap_tool_execute`` and that run succeeds;
   one that only returns another value or raises ``ModelRetry`` leaves the attempt failing.
-  ``PydanticAIHook.create_agent`` adds the ``AttemptFailureCapability`` that does this to every
-  agent it builds, which includes those of ``AgentOperator`` and ``@task.agent``. A pydantic-ai
-  ``Agent`` you build with ``Agent(...)`` needs ``AttemptFailureCapability()`` in its
+  ``PydanticAIHook.create_agent`` adds the ``AttemptFailureCapability`` that fails the attempt
+  to every agent it builds, which includes those of ``AgentOperator`` and ``@task.agent``. A
+  pydantic-ai ``Agent`` you build with ``Agent(...)`` needs ``AttemptFailureCapability()`` in its
   ``capabilities`` to get the same behavior.
 
 1.3.0

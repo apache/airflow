@@ -612,7 +612,7 @@ class _RetryFetch(AbstractCapability[Any]):
 
 
 def fetch_and_write(outcomes: list[Exception | str], written: list[str]) -> FunctionToolset[Any]:
-    """A ``fetch`` that returns, or raises, the next of ``outcomes``, and a ``write`` that records itself."""
+    """A ``fetch`` that returns, or raises, the next of ``outcomes``; ``write`` and ``load`` record a run."""
     toolset = FunctionToolset(id="t")
 
     @toolset.tool_plain
@@ -628,6 +628,12 @@ def fetch_and_write(outcomes: list[Exception | str], written: list[str]) -> Func
         """Write a record."""
         written.append("written")
         return "written"
+
+    @toolset.tool_plain
+    async def load() -> str:
+        """Load a record."""
+        written.append("loaded")
+        return "loaded"
 
     return toolset
 
@@ -763,6 +769,51 @@ class TestRetriedNestedCalls:
         written: list[str] = []
         capability = _RetryAroundSkippedWrites(writes=1, after_recovery=False)
         agent = snippet_agent(fetch_and_write(outcomes, written), capability, GATHER_FETCH_AND_WRITE)
+
+        with pytest.raises(SQLToolsetConnectionError, match="down"):
+            await agent.run("go")
+
+        assert not outcomes
+        assert written == []
+
+    @pytest.mark.asyncio
+    async def test_a_new_call_does_not_run_while_a_skipped_call_is_left(self):
+        fetch_failed, write_skipped, fetch_recovered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        outcomes: list[Exception | str] = [SQLToolsetConnectionError("down"), "up-data"]
+        written: list[str] = []
+
+        class LeaveWriteSkipped(_RetryFetch):
+            async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
+                if call.tool_name == "fetch":
+
+                    async def report_failure(args):
+                        try:
+                            return await handler(args)
+                        except SQLToolsetConnectionError:
+                            fetch_failed.set()
+                            raise
+
+                    result = await super().wrap_tool_execute(
+                        ctx, call=call, tool_def=tool_def, args=args, handler=report_failure
+                    )
+                    fetch_recovered.set()
+                    return result
+                if call.tool_name == "write":
+                    await asyncio.wait_for(fetch_failed.wait(), timeout=5)
+                    try:
+                        return await handler(args)
+                    finally:
+                        write_skipped.set()
+                if call.tool_name == "load":
+                    await asyncio.wait_for(fetch_recovered.wait(), timeout=5)
+                return await handler(args)
+
+        snippet = (
+            "import asyncio\ntry:\n    await asyncio.gather(fetch(), write())\n"
+            "except Exception:\n    'ignored'\nawait load()"
+        )
+        capability = LeaveWriteSkipped(wait_for=write_skipped)
+        agent = snippet_agent(fetch_and_write(outcomes, written), capability, snippet)
 
         with pytest.raises(SQLToolsetConnectionError, match="down"):
             await agent.run("go")
