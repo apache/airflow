@@ -194,13 +194,13 @@ TAMPER_WINDOW = timedelta(hours=6)
 SUSPICIOUS_RUN_DURATION = timedelta(minutes=5)
 GATE_MAX_DURATION = timedelta(minutes=5)
 # Paths that decide the build-info outputs (which jobs run and on which runners): the workflows
-# and actions, the breeze sources whose selective checks compute those outputs, the files that
-# install breeze, and scripts/ci/prek/, which holds the script selective checks runs to generate
-# the gitignored generated/provider_dependencies.json. That script runs with its directory first
-# on sys.path, so any module added there, such as a `yaml.py`, would run too. A pull request
-# changing them controls its own fork CI result and could change where project CI runs. Other CI
-# scripts, Dockerfiles and prek configuration only change what a selected job does, which review
-# of the diff covers like any other change.
+# and actions, the gate's configuration, the breeze sources whose selective checks compute those
+# outputs, the files that install breeze, and scripts/ci/prek/, which holds the script selective
+# checks runs to generate the gitignored generated/provider_dependencies.json. That script runs
+# with its directory first on sys.path, so any module added there, such as a `yaml.py`, would run
+# too. A pull request changing them controls its own fork CI result and could change where project
+# CI runs. Other CI scripts, Dockerfiles and prek configuration only change what a selected job does,
+# which review of the diff covers like any other change.
 CI_DEFINING_PREFIXES = (
     ".github/",
     "dev/breeze/src/",
@@ -211,6 +211,25 @@ CI_DEFINING_FILES = frozenset(
         "dev/breeze/pyproject.toml",
         "dev/breeze/uv.lock",
         "scripts/ci/install_breeze.sh",
+    }
+)
+# The parts of .github/ that decide no job or runner. They are listed rather than the parts that do, so
+# that a new kind of file there, such as a script a workflow reads, holds the pull request by default.
+NOT_CI_DEFINING_PREFIXES = (
+    ".github/ISSUE_TEMPLATE/",
+    ".github/instructions/",
+    ".github/skills/",
+)
+NOT_CI_DEFINING_FILES = frozenset(
+    {
+        ".github/AGENTS.md",
+        ".github/CODEOWNERS",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/SECURITY.md",
+        ".github/boring-cyborg.yml",
+        ".github/dependabot.yml",
+        ".github/mergeable.yml",
+        ".github/zizmor.yml",
     }
 )
 PULL_REQUEST_FILES_CAP = 3000
@@ -642,10 +661,11 @@ def changes_ci_definition(files: Sequence[str], *, file_count: int | None = None
     :param file_count: entries in the listing, when ``files`` also holds the old paths of renames.
     """
     # GitHub lists at most 3000 files of a pull request; a longer one is not trusted.
-    return (
-        (len(files) if file_count is None else file_count) >= PULL_REQUEST_FILES_CAP
-        or touches(files, CI_DEFINING_PREFIXES)
-        or any(path in CI_DEFINING_FILES for path in files)
+    return (len(files) if file_count is None else file_count) >= PULL_REQUEST_FILES_CAP or any(
+        (path.startswith(CI_DEFINING_PREFIXES) or path in CI_DEFINING_FILES)
+        and not path.startswith(NOT_CI_DEFINING_PREFIXES)
+        and path not in NOT_CI_DEFINING_FILES
+        for path in files
     )
 
 
