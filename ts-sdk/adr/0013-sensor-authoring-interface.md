@@ -30,17 +30,17 @@ loop. This ADR records the TypeScript spelling.
 
 ## Decision
 
-1. **`dag.sensor` is `@task.sensor`.** It takes a task ID, a poke function and options, as `dag.task` takes a
-   task function. The poke function takes the same arguments as a task function. The options are the task
-   options plus the sensor settings. `TaskGroupRef` gets the same method.
+1. **`dag.sensor` is `@task.sensor`.** It takes an optional task ID, a poke function, inputs and options, as
+   `dag.task` takes a task function, and returns a `TaskRef`. The poke function takes the same arguments as a task
+   function. The options are the task options plus the sensor settings. `TaskGroupRef` gets the same method.
 2. **`TaskHandler.sensor` is a stub sensor.** It returns a `TaskHandler`, so a bundle registers it like any other
    handler, and there is no sensor-specific handler.
 3. **`BaseSensor` is `BaseSensorOperator`.** It is an abstract class that extends `BaseOperator` from TS ADR-0012.
-   Its `execute` is the poke loop. A subclass writes `poke` and may override `settings`. `dag.sensor` and
-   `TaskHandler.sensor` build one from the poke function.
+   Its `execute` is the poke loop. A subclass writes `poke`. `dag.sensor` and `TaskHandler.sensor` build one from
+   the poke function.
 4. **A provider sensor is a `BaseSensor` subclass declared with `defineProviderOperator`**, with `isSensor: true`
-   in its meta. Its task options take the sensor settings too, which override the class's `settings`. Sensor
-   settings on a task that is not a sensor fail when the Dag is built.
+   and its defaults in `sensorDefaults` in its meta. Its task options take the sensor settings too, which override
+   those defaults. Sensor settings on a task that is not a sensor fail when the Dag is built.
 5. **Settings are Python's sensor arguments, camel-cased.** Durations are seconds, like `executionTimeout`.
 
 ## Signature
@@ -65,16 +65,25 @@ export interface SensorSettings {
 
 export type SensorOptions = TaskOptions & SensorSettings;
 
+/** `TaskArgs` with the options widened to take sensor settings. */
+export type SensorArgs<TArgs extends object | void> = [TArgs] extends [void]
+  ? [inputs?: undefined, options?: SensorOptions]
+  : [inputs: TaskInputs<TArgs>, options?: SensorOptions];
+
 export type PokeFunction<TArgs, TValue> = (args: TArgs) => PokeResult<TValue> | Promise<PokeResult<TValue>>;
 
 /** BaseSensorOperator: a BaseOperator whose `execute` is the SDK's poke loop. */
 export abstract class BaseSensor<TArgs = void, TValue = unknown> extends BaseOperator<TArgs, TValue | undefined> {
   /** Reads the context with `getContext()` and the client with `getClient()`, as `execute` does. */
   abstract poke(args: TArgs): PokeResult<TValue> | Promise<PokeResult<TValue>>;
-  /** The defaults of this sensor. Task options override them. */
-  settings(): SensorSettings;
   /** The poke loop. Subclasses do not override it. */
   execute(args: TArgs): Promise<TValue | undefined>;
+}
+
+// Added to ProviderOperatorMeta (TS ADR-0011), next to `isSensor`
+interface ProviderOperatorMeta<TArgs extends object> {
+  /** A provider sensor's defaults, exported in the operator spec. Task options override them. */
+  readonly sensorDefaults?: SensorSettings;
 }
 
 // Added to the existing classes
@@ -82,14 +91,19 @@ class Dag {
   sensor<TArgs extends object | void = void, TValue = unknown>(
     taskId: string,
     poke: PokeFunction<TArgs, TValue>,
-    options?: SensorOptions,
-  ): TaskFactory<TArgs, TValue | undefined>;
-  /** The operator task overload, with options widened to take sensor settings. */
-  task<TResult = unknown>(
+    ...args: SensorArgs<NoInfer<TArgs>>
+  ): TaskRef<TValue | undefined>;
+  /** The ID is the function's name, as for `task`. */
+  sensor<TArgs extends object | void = void, TValue = unknown>(
+    poke: PokeFunction<TArgs, TValue>,
+    ...args: SensorArgs<NoInfer<TArgs>>
+  ): TaskRef<TValue | undefined>;
+  /** The operator overload of `task`, with options widened to take sensor settings. */
+  task<TArgs extends object | void = void, TResult = unknown>(
     taskId: string,
-    operator: OperatorTask<TResult>,
-    options?: SensorOptions,
-  ): TaskFactory<void, TResult>;
+    operator: Operator<TArgs, TResult>,
+    ...args: SensorArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
 }
 
 class TaskHandler<TArgs = void, TReturn = unknown> {
@@ -125,8 +139,8 @@ const settings: SensorSettings = { mode: "reschedule", pokeInterval: 300, timeou
 
 // Dag definition
 const dag = new Dag("reports", { schedule: "@daily" });
-const report = dag.sensor("wait_for_report_file", waitForReport, { ...settings, retries: 1 })();
-dag.task("load", async ({ path }: { path: string | undefined }) => loadReport(path ?? ""))({ path: report });
+const report = dag.sensor("wait_for_report_file", waitForReport, undefined, { ...settings, retries: 1 });
+dag.task("load", async ({ path }: { path: string | undefined }) => loadReport(path ?? ""), { path: report });
 
 // Python Dag with a stub task
 new Bundle().register(TaskHandler.sensor("reports", "wait_for_report_file", waitForReport, settings));
@@ -138,10 +152,6 @@ export interface S3KeySensorArgs {
 }
 
 class S3KeySensorOperator extends BaseSensor<S3KeySensorArgs, string> {
-  override settings(): SensorSettings {
-    return { mode: "reschedule" };
-  }
-
   async poke({ bucketName, bucketKey }: S3KeySensorArgs): Promise<PokeResult<string>> {
     return (await headObject(bucketName, bucketKey)) ? { done: true, value: bucketKey } : false;
   }
@@ -157,13 +167,12 @@ export const S3KeySensor = defineProviderOperator<S3KeySensorArgs, string | unde
     },
     templateFields: ["bucket_name", "bucket_key"],
     isSensor: true,
+    sensorDefaults: { mode: "reschedule" },
   },
   S3KeySensorOperator,
 );
 
-dag.task("wait_for_key", S3KeySensor({ bucketName: "data", bucketKey: "{{ ds }}/in.csv" }), {
-  pokeInterval: 120,
-})();
+dag.task("wait_for_key", S3KeySensor, { bucketName: "data", bucketKey: "{{ ds }}/in.csv" }, { pokeInterval: 120 });
 ```
 
 ## Consequences
