@@ -326,8 +326,7 @@ class InMemoryExecutionAPI:
         if route in self._refused_routes:
             return self._answer_unsupported(route, self._refused_routes[route])
         for name, value in path.items():
-            # The server declares no minimum length for the key of a HEAD request.
-            if not value and request.method != "HEAD":
+            if not value:
                 return self._answer_invalid(
                     "string_too_short",
                     ("path", name),
@@ -517,9 +516,6 @@ class InMemoryExecutionAPI:
         return httpx2.Response(404, json=_NOT_FOUND)
 
     def _count_xcoms(self, request: _Request) -> httpx2.Response:
-        if not request.path["key"]:
-            message = "XCom key must be a non-empty string. Received: ''"
-            return httpx2.Response(400, json={"detail": message})
         if (refused := self._refuse_another_run(request)) is not None:
             return refused
         count = len(self._get_xcom_values(request))

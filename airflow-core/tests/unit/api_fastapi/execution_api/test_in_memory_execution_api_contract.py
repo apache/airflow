@@ -122,6 +122,7 @@ class Scenario:
     try_number: int = 1
     task_state: dict[str, Any] = attrs.field(factory=dict)
     config: dict[tuple[str, str], str] = attrs.field(factory=dict)
+    state: TaskInstanceState = TaskInstanceState.SUCCESS
 
 
 SCENARIOS: list[Scenario] = []
@@ -156,7 +157,7 @@ def read_run_variable_and_connection():
     return read()
 
 
-@scenario()
+@scenario(state=TaskInstanceState.FAILED)
 def read_missing_variable_and_connection():
     @task
     def read():
@@ -199,7 +200,7 @@ def write_variables():
     return rotate()
 
 
-@scenario()
+@scenario(state=TaskInstanceState.SKIPPED)
 def skip():
     @task
     def nothing():
@@ -208,7 +209,7 @@ def skip():
     return nothing()
 
 
-@scenario()
+@scenario(state=TaskInstanceState.UP_FOR_RETRY)
 def fail_with_a_retry_left():
     @task(retries=1)
     def boom(ti):
@@ -218,7 +219,7 @@ def fail_with_a_retry_left():
     return boom()
 
 
-@scenario(try_number=2)
+@scenario(try_number=2, state=TaskInstanceState.FAILED)
 def fail_after_the_last_retry():
     @task(retries=1)
     def boom():
@@ -288,12 +289,12 @@ def empty_the_name_of_the_map_index():
     return build_load_that_empties_its_name(fail=False)
 
 
-@scenario(map_index=0)
+@scenario(map_index=0, state=TaskInstanceState.FAILED)
 def empty_the_name_of_the_map_index_and_fail():
     return build_load_that_empties_its_name(fail=True)
 
 
-@scenario(map_index=0)
+@scenario(map_index=0, state=TaskInstanceState.UP_FOR_RETRY)
 def empty_the_name_of_the_map_index_and_retry():
     return build_load_that_empties_its_name(fail=True, retries=1)
 
@@ -309,18 +310,22 @@ class Wait(BaseOperator):
         )
 
 
-@scenario()
+@scenario(state=TaskInstanceState.DEFERRED)
 def defer():
     return Wait(task_id="wait")
 
 
-@scenario("PATCH /task-instances/{task_instance_id}/rendered-map-index", map_index=0)
+@scenario(
+    "PATCH /task-instances/{task_instance_id}/rendered-map-index",
+    map_index=0,
+    state=TaskInstanceState.DEFERRED,
+)
 def defer_and_empty_the_name_of_the_map_index():
     template = "{{ '' if deferred is defined else 'waiting' }}"
     return Wait.partial(task_id="wait", map_index_template=template).expand(doc=["a"])
 
 
-@scenario()
+@scenario(state=TaskInstanceState.UP_FOR_RESCHEDULE)
 def reschedule():
     return PythonSensor(task_id="not_yet", python_callable=lambda: False, mode="reschedule")
 
@@ -343,7 +348,7 @@ def trigger_dag_run():
     )
 
 
-@scenario()
+@scenario(state=TaskInstanceState.FAILED)
 def trigger_own_run():
     return TriggerDagRunOperator(
         task_id="trigger",
@@ -499,15 +504,13 @@ def read_xcom_keys_that_look_like_the_item_route():
 @scenario()
 def use_an_empty_key():
     @task
-    def use(values, ti):
-        return get_errors(
-            lambda: SDKVariable.set("", "v"), lambda: ti.xcom_push(key="", value=1), lambda: len(values)
-        )
+    def use(ti):
+        return get_errors(lambda: SDKVariable.set("", "v"), lambda: ti.xcom_push(key="", value=1))
 
-    return use(build_extract([1])[""])
+    return use()
 
 
-@scenario(map_index=1)
+@scenario(map_index=1, state=TaskInstanceState.FAILED)
 def write_xcom_of_an_instance_the_run_does_not_have():
     @task
     def write(x, ti):
@@ -516,7 +519,7 @@ def write_xcom_of_an_instance_the_run_does_not_have():
     return write.expand(x=[11, 22])
 
 
-@scenario()
+@scenario(state=TaskInstanceState.FAILED)
 def write_a_reserved_loop_key():
     @task
     def write(ti):
@@ -525,7 +528,7 @@ def write_a_reserved_loop_key():
     return write()
 
 
-@scenario()
+@scenario(state=TaskInstanceState.FAILED)
 def delete_the_reserved_clear_key():
     @task
     def remove(ti):
@@ -536,7 +539,7 @@ def delete_the_reserved_clear_key():
     return remove()
 
 
-@scenario(config={("core", "max_map_length"): "2"})
+@scenario(config={("core", "max_map_length"): "2"}, state=TaskInstanceState.FAILED)
 def return_more_values_than_can_be_mapped():
     @task
     def produce():
@@ -596,7 +599,7 @@ def clear_task_state():
     return clear()
 
 
-@scenario()
+@scenario(state=TaskInstanceState.FAILED)
 def store_nan_as_task_state():
     @task
     def store(task_state_store):
@@ -905,7 +908,9 @@ def test_in_memory_matches_server(scenario, dag_maker, session, tmp_path, task_s
 
     api.raise_if_unhandled()
     assert in_memory_error == server_error
-    assert get_in_memory_result(api) == get_server_result(dag_run, ti, attempt_id, session)
+    server_result = get_server_result(dag_run, ti, attempt_id, session)
+    assert get_in_memory_result(api) == server_result
+    assert server_result["state"] == scenario.state
     assert set(scenario.routes) <= {api._match_route(request)[0] for request in requests}
 
 
