@@ -447,7 +447,7 @@ class EdgeWorker:
             if log_task is not None:
                 await gather(log_task, return_exceptions=True)
             logs_pushed = await self._push_logs_in_chunks(report.job)
-        if report.failure_details is not None:
+        if report.failure_details is not None and getattr(report.edge_job.command, "log_path", None):
             try:
                 await logs_push(
                     task=report.edge_job.key,

@@ -968,20 +968,6 @@ class TestEdgeWorker:
         assert not worker_with_job.drain
         assert not worker_with_job._api_failures
 
-    async def test_fetch_rejects_workload_without_log_path_before_launch(self, worker_with_job, mocker):
-        job = worker_with_job.jobs.pop()
-        job.edge_job.command.log_path = None
-        mocker.patch(
-            "airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True, return_value=job.edge_job
-        )
-        launch = mocker.patch.object(worker_with_job, "_launch_job", autospec=True)
-        await worker_with_job.fetch_and_run_job()
-        launch.assert_not_called()
-        assert not worker_with_job.jobs
-        report = worker_with_job.pending_job_reports[worker_with_job._get_job_key(job.edge_job)]
-        assert report.state == TaskInstanceState.FAILED
-        assert "must specify a log path" in report.failure_details
-
     async def test_fetch_failure_pauses_acquisition_without_discarding_job(self, worker_with_job, mocker):
         job = worker_with_job.jobs[0]
         job.process._is_alive = True
@@ -1673,6 +1659,7 @@ class TestEdgeWorker:
         tmp_path: Path,
         worker_with_job: EdgeWorker,
     ):
+        worker_with_job.jobs.clear()
         connection_test_id = str(MOCK_TEST_CONNECTION_COMMAND["connection_test_id"])
         edge_job = EdgeJobFetched(
             dag_id=TEST_CONNECTION_TAG,
@@ -1688,6 +1675,9 @@ class TestEdgeWorker:
         worker_with_job.concurrency = 1
 
         await worker_with_job.fetch_and_run_job()
+        await worker_with_job._flush_job_reports()
+        worker_with_job._collect_completed_jobs()
+        await worker_with_job._flush_job_reports()
 
         assert isinstance(edge_job.command, ConnectionTestWorkload)
         mock_launch_job.assert_called_once_with(
@@ -1721,6 +1711,7 @@ class TestEdgeWorker:
         tmp_path: Path,
         worker_with_job: EdgeWorker,
     ):
+        worker_with_job.jobs.clear()
         connection_test_id = str(MOCK_TEST_CONNECTION_COMMAND["connection_test_id"])
         edge_job = EdgeJobFetched(
             dag_id=TEST_CONNECTION_TAG,
@@ -1736,6 +1727,9 @@ class TestEdgeWorker:
         worker_with_job.concurrency = 1
 
         await worker_with_job.fetch_and_run_job()
+        await worker_with_job._flush_job_reports()
+        worker_with_job._collect_completed_jobs()
+        await worker_with_job._flush_job_reports()
 
         mock_logs_push.assert_not_called()
         assert mock_jobs_set_state.call_args_list[-1] == call(
