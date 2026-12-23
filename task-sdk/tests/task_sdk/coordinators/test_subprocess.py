@@ -2644,6 +2644,30 @@ class TestPopenActivitySubprocessXComBackend:
 
         assert proc._run_sidecar_call(_ProbeCall(seconds=100.0)) == _ProbeReply(value=7)
 
+    @pytest.mark.parametrize(
+        "seconds", [pytest.param(None, id="no-timeout"), pytest.param(0.0, id="timeout")]
+    )
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
+    def test_waits_without_a_limit_only_for_a_call_with_no_timeout(
+        self, mock_service, make_proc, monkeypatch, seconds
+    ):
+        """A call with a timeout keeps the cap, so the client still notices a stuck process."""
+        monkeypatch.setattr("airflow.sdk.coordinators._subprocess._SIDECAR_CALL_TIMEOUT", 0.0)
+        proc = make_proc(_RefXCom, _FakeApi())
+        backend = proc._sidecar_client = _DeferredXComBackend(_RefXCom)  # type: ignore[assignment]
+
+        def answer_on_the_second_wait(*args, **kwargs):
+            if mock_service.call_count == 2:
+                _, finish = backend.calls.pop()
+                finish(_ProbeReply(value=7))
+
+        mock_service.side_effect = answer_on_the_second_wait
+
+        with pytest.raises(_ProbeError) if seconds is not None else contextlib.nullcontext():
+            assert proc._run_sidecar_call(
+                _ProbeCall(seconds=seconds), wait_without_limit=True
+            ) == _ProbeReply(value=7)
+
     def test_creates_a_client_that_runs_the_task_sidecar(self, make_proc):
         proc = make_proc(_RefXCom, _FakeApi())
 
@@ -3096,6 +3120,21 @@ class TestPopenActivitySubprocessMappedArguments:
         assert isinstance(call, ResolveTaskArgs)
         assert (call.bundle_info, call.dag_rel_path, call.dag) == (_MAPPED_BUNDLE, "dag.py", None)
         assert call.ti_context is ti_context
+
+    def test_waits_for_the_sidecar_without_a_limit(self, make_proc, make_ti_context):
+        """An import timeout of 0 or less means no limit, as it does for a Python task."""
+        proc, _ = make_proc(ArgBindingsResult.model_validate({"bindings": []}))
+        ti_context = self._context(make_ti_context, _PATH_PARAM)
+
+        with patch.object(
+            _PopenActivitySubprocess,
+            "_run_sidecar_call",
+            autospec=True,
+            return_value=ArgBindingsResult(bindings=[]),
+        ) as mock_call:
+            proc._prepare_ti_context(proc.ti, ti_context)
+
+        assert mock_call.call_args.kwargs == {"wait_without_limit": True}
 
     def test_the_runtime_starts_with_the_resolved_arguments_of_the_dag_file_it_runs(
         self, make_proc, make_ti_context

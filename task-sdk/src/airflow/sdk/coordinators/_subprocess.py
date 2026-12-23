@@ -31,6 +31,7 @@ import contextlib
 import ipaddress
 import itertools
 import logging
+import math
 import os
 import selectors
 import signal
@@ -804,7 +805,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                     ti_context=ti_context,
                     bundle_info=self._bundle_info,
                     dag_rel_path=self._dag_rel_path,
-                )
+                ),
+                wait_without_limit=True,
             )
         except _TaskStoppedError as e:
             if self._terminal_state == SERVER_TERMINATED:
@@ -964,13 +966,14 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self._sidecar_client.call(call, finish)
         return ResponseSent.ALREADY_SENT
 
-    def _run_sidecar_call(self, call: SidecarCall[ReplyT]) -> ReplyT:
+    def _run_sidecar_call(self, call: SidecarCall[ReplyT], *, wait_without_limit: bool = False) -> ReplyT:
         """
         Run ``call`` and wait for its reply, for a caller with no request loop to return to.
 
         The wait ends after the call's ``timeout`` plus ``_SIDECAR_CALL_TIMEOUT``. A call with a ``timeout``
         fails sooner if it gets stuck, when the sidecar client gives up on its process, which counts from when
-        the call is sent.
+        the call is sent. With ``wait_without_limit``, a call with no ``timeout`` waits until it is answered or
+        the task is stopped.
 
         :raises _TaskStoppedError: when the task is stopped before it starts, before the call returns or as it
             returns.
@@ -978,7 +981,11 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         """
         answer: list[ReplyT | SidecarCallFailed] = []
         self._sidecar_client.call(call, answer.append)
-        deadline = time.monotonic() + (call.get_timeout() or 0.0) + _SIDECAR_CALL_TIMEOUT
+        timeout = call.get_timeout()
+        if timeout is None and wait_without_limit:
+            deadline = math.inf
+        else:
+            deadline = time.monotonic() + (timeout or 0.0) + _SIDECAR_CALL_TIMEOUT
         while not answer and not self._is_stopped() and (now := time.monotonic()) < deadline:
             # The task has not started, so it has no requests to read. This also checks the call's deadline.
             self._service_subprocess(max_wait_time=min(deadline - now, MIN_HEARTBEAT_INTERVAL))
