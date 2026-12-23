@@ -131,9 +131,11 @@ def base_app(region_name, avp_policy_store_id):
         }
     ):
         with (
-            patch.object(OneLogin_Saml2_IdPMetadataParser, "parse_remote") as mock_parse_remote,
+            patch.object(
+                OneLogin_Saml2_IdPMetadataParser, "parse_remote", autospec=True
+            ) as mock_parse_remote,
             patch(
-                "airflow.providers.amazon.aws.auth_manager.routes.login._init_saml_auth"
+                "airflow.providers.amazon.aws.auth_manager.routes.login._init_saml_auth", autospec=True
             ) as mock_init_saml_auth,
         ):
             mock_parse_remote.return_value = SAML_METADATA_PARSED

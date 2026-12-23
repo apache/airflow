@@ -47,9 +47,10 @@ The provider's extras split into a few groups:
   the built-in adapter talks to; pydantic-ai supports more model providers
   than these, each under its own extra name, so check the
   `pydantic-ai install docs <https://ai.pydantic.dev/install/#slim-install>`__ for the full list.
-* **Agent tooling** (``mcp``, ``skills``, ``code-mode``, ``shields``, ``modal``,
+* **Agent tooling** (``mcp``, ``skills``, ``code-mode``, ``memory``, ``shields``, ``modal``,
   ``opensandbox``, ``openshell``, ``boat``, ``islo``): MCP servers, Agent Skills, code-mode
-  tool execution, shield capabilities (input/output guards, tool guards, cost tracking),
+  tool execution, agent memory stores (pydantic-ai-harness ``Memory``), shield capabilities
+  (input/output guards, tool guards, cost tracking),
   and the hosted Modal, Boat and Islo backends and the self-hosted OpenSandbox and
   OpenShell backends for
   :doc:`sandboxed execution <sandbox/index>`.

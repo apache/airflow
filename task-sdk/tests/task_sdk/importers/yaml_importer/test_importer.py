@@ -146,8 +146,10 @@ def _def(bundle, name: str, body: str) -> FilesystemDagDefinition:
     return FilesystemDagDefinition(path=path)
 
 
-def _doc(tasks: str, *, dag_id: str = "d", extra: str = "") -> str:
-    return f"$schema: {HEAD_SCHEMA}\ndag_id: {dag_id}\n{extra}tasks:\n{textwrap.indent(textwrap.dedent(tasks), '  ')}"
+def _doc(tasks: str, *, dag_id: str = "d", extra: str = "", schema: str = HEAD_SCHEMA) -> str:
+    return (
+        f"$schema: {schema}\ndag_id: {dag_id}\n{extra}tasks:\n{textwrap.indent(textwrap.dedent(tasks), '  ')}"
+    )
 
 
 def test_can_handle():
@@ -685,6 +687,44 @@ def test_import_file_ref_reads_verbatim(mock_bundle):
     a = result.dags[0].get_task("a")
     assert a.payload == "SELECT 1"  # file contents, read at build time
     assert tuple(a.template_fields) == ()  # $f is verbatim, not a template
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param("https://airflow.apache.org/schemas/dag/2026-10-30.json", id="2026-10-30"),
+        pytest.param(HEAD_SCHEMA, id="2027-02-28"),
+    ],
+)
+def test_import_dag_doc_md_string_is_literal(mock_bundle, monkeypatch, schema):
+    (mock_bundle.path / "notes.md").write_text("from the file")
+    monkeypatch.chdir(mock_bundle.path)  # DAG's own converter would read notes.md from here
+    definition = _def(mock_bundle, "dag.yaml", _doc("- {id: a}", extra="doc_md: notes.md\n", schema=schema))
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert result.success, result.errors
+    assert result.dags[0].doc_md == "notes.md"
+
+
+@pytest.mark.parametrize("marker", ["$f", "$file"])
+def test_import_dag_doc_md_file_ref_reads_next_to_document(mock_bundle, marker):
+    (mock_bundle.path / "docs").mkdir()
+    (mock_bundle.path / "docs" / "notes.md").write_text("# Notes")
+    definition = _def(
+        mock_bundle, "dag.yaml", _doc("- {id: a}", extra=f"doc_md: {{{marker}: docs/notes.md}}\n")
+    )
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert result.success, result.errors
+    assert result.dags[0].doc_md == "# Notes"
+
+
+@pytest.mark.parametrize("marker", ["{$t: x}", "{$x: a}", "{$const: x}"])
+def test_import_dag_doc_md_rejects_other_marker(mock_bundle, marker):
+    definition = _def(mock_bundle, "dag.yaml", _doc("- {id: a}", extra=f"doc_md: {marker}\nschedule: 5\n"))
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert not result.dags
+    messages = [e.message for e in result.errors]
+    assert any("the Dag's doc_md is a string or a $f" in m for m in messages)
+    assert any("schedule" in m for m in messages), messages
 
 
 @pytest.mark.parametrize("bad_path", ["../../etc/passwd", "/etc/passwd"])

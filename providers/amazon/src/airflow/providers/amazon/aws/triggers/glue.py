@@ -25,6 +25,8 @@ from typing import Any
 from botocore.exceptions import ClientError
 
 from airflow.providers.amazon.aws.hooks.glue import (
+    JOB_RUN_FAILURE_STATES,
+    JOB_RUN_SUCCESS_STATES,
     GlueDataQualityHook,
     GlueJobHook,
     format_glue_logs,
@@ -167,7 +169,7 @@ class GlueJobCompleteTrigger(AwsBaseWaiterTrigger):
                     return
 
                 # STOPPED means the run was cancelled before it produced its output, not that it succeeded.
-                if job_run_state in ("FAILED", "TIMEOUT", "STOPPED", "ERROR"):
+                if job_run_state in JOB_RUN_FAILURE_STATES:
                     yield TriggerEvent(
                         {
                             "status": "error",
@@ -177,7 +179,7 @@ class GlueJobCompleteTrigger(AwsBaseWaiterTrigger):
                         }
                     )
                     return
-                if job_run_state == "SUCCEEDED":
+                if job_run_state in JOB_RUN_SUCCESS_STATES:
                     self.log.info(
                         "Exiting Job %s Run %s State: %s",
                         self.job_name,

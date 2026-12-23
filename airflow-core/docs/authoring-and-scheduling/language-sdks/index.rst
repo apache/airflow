@@ -505,9 +505,9 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.0.0
      - ✓ 1.0.0
    * - ``dag-params`` (MUST †)
+     - ✓ 1.1.0
      - ✗
-     - ✗
-     - ✗
+     - ✓ 1.1.0
    * - ``dag-callbacks`` (MAY †)
      - ✗
      - ✗
@@ -534,8 +534,8 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.1.0
    * - ``setup-teardown`` (MAY †)
      - ✓ 1.1.0
-     - ✗
-     - ✗
+     - ✓ 1.1.0
+     - ✓ 1.1.0
    * - ``if-else-branching`` (SHOULD †)
      - ✓ 1.0.0
      - ✓ 1.0.0

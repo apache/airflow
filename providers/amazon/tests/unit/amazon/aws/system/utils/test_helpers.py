@@ -51,7 +51,7 @@ DEFAULT_VALUE: str = "baz"
 
 @pytest.fixture(autouse=True)
 def provide_test_name():
-    with patch.object(utils, "_get_test_name", return_value=TEST_NAME) as name:
+    with patch.object(utils, "_get_test_name", return_value=TEST_NAME, autospec=True) as name:
         yield name
 
 
@@ -73,7 +73,7 @@ class TestAmazonSystemTestHelpers:
     @pytest.mark.parametrize(
         ("env_value", "ssm_value", "default_value", "expected_result"), FETCH_VARIABLE_TEST_CASES
     )
-    @patch.object(os, "getenv")
+    @patch.object(os, "getenv", autospec=True)
     def test_fetch_variable_success(
         self, mock_getenv, env_value, ssm_value, default_value, expected_result
     ) -> None:

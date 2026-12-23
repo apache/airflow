@@ -41,6 +41,16 @@ except ImportError:
     Memory = None  # type: ignore[assignment,misc]
 
 try:
+    from pydantic_ai_harness.memory import FileMemoryStore
+except ImportError:
+    FileMemoryStore = None  # type: ignore[assignment,misc]
+
+try:
+    from airflow.providers.common.ai.workspaces import ObjectStorageWorkspaceBackend
+except ImportError:
+    ObjectStorageWorkspaceBackend = None  # type: ignore[assignment,misc]
+
+try:
     import asyncpg
 except ImportError:
     asyncpg = None
@@ -48,6 +58,8 @@ except ImportError:
 LLM_CONN_ID = os.environ.get("LLM_CONN_ID", "pydanticai_default")
 MEMORY_DB = os.environ.get("AGENT_MEMORY_DB", "/opt/airflow/agent-memory/triage.db")
 MEMORY_CONN_ID = os.environ.get("AGENT_MEMORY_CONN_ID", "agent_memory_db")
+MEMORY_URL = os.environ.get("AGENT_MEMORY_URL", "s3://my-bucket/agent-memory")
+MEMORY_STORAGE_CONN_ID = os.environ.get("AGENT_MEMORY_STORAGE_CONN_ID", "aws_default")
 
 
 # [START howto_agent_memory_sqlite]
@@ -133,3 +145,34 @@ if Memory is not None and asyncpg is not None:
     # [END howto_agent_memory_postgres]
 
     example_agent_memory_per_customer()
+
+
+# [START howto_agent_memory_object_storage]
+if Memory is not None and FileMemoryStore is not None and ObjectStorageWorkspaceBackend is not None:
+
+    @dag(schedule="@daily", catchup=False, tags=["example"])
+    def example_agent_memory_object_storage():
+        AgentOperator(
+            task_id="triage_failures",
+            # The memory guide asks for one writer per FileMemoryStore directory at a time.
+            max_active_tis_per_dag=1,
+            llm_conn_id=LLM_CONN_ID,
+            prompt="Triage the failed tasks from {{ ds }}.",
+            system_prompt=(
+                "You triage failed data pipeline tasks. Your notes hold the causes you have "
+                "seen before. Record each new cause in your notes."
+            ),
+            # The notes live in object storage, so any worker that runs the task can read them.
+            capabilities=[
+                Memory(
+                    FileMemoryStore(
+                        ".",
+                        workspace=ObjectStorageWorkspaceBackend(MEMORY_URL, conn_id=MEMORY_STORAGE_CONN_ID),
+                    )
+                )
+            ],
+        )
+
+    # [END howto_agent_memory_object_storage]
+
+    example_agent_memory_object_storage()

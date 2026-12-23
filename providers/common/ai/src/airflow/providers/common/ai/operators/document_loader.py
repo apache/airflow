@@ -229,7 +229,7 @@ class DocumentLoaderOperator(BaseOperator):
         ``content_hash=True`` take precedence over keys with the same name.
     :param encoding: Text encoding used for
         ``.txt``/``.md``/``.csv``/``.json``/``.jsonl``/``.html``/``.htm`` and for the bytes path.
-        Defaults to ``"utf-8"``.
+        Defaults to ``"utf-8"``. A leading byte-order mark is removed from the decoded text.
     :param encoding_errors: How decode errors are handled. Defaults to
         ``"strict"``; set to ``"replace"`` or ``"ignore"`` to tolerate
         mixed-encoding inputs at the cost of some character loss.
@@ -578,7 +578,7 @@ class DocumentLoaderOperator(BaseOperator):
 
     def _decode(self, raw: bytes, *, source_hint: str) -> str:
         try:
-            return raw.decode(self.encoding, errors=self.encoding_errors)
+            return raw.decode(self.encoding, errors=self.encoding_errors).removeprefix("\ufeff")
         except UnicodeDecodeError as e:
             raise ValueError(
                 f"Failed to decode {source_hint} as {self.encoding!r}: {e}. "
