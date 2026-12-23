@@ -995,7 +995,7 @@ class DagRun(Base, LoggingMixin):
                 <= coalesce(
                     Backfill.max_active_runs,
                     DagModel.max_active_runs,
-                    cls.DEFAULT_DAGRUNS_TO_EXAMINE,
+                    cls.DEFAULT_MAX_ACTIVE_RUNS,
                 )
                 - coalesce(available_dagruns_rn.c.num_running, 0),
                 # don't set paused dag runs as running
