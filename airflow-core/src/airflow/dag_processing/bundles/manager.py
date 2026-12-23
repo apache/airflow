@@ -48,7 +48,7 @@ from airflow.dag_processing.bundles.base import (
 )
 from airflow.exceptions import AirflowConfigException
 from airflow.models.dagbundle import DagBundleModel
-from airflow.models.team import Team
+from airflow.models.team import Team, dag_bundle_team_association_table
 from airflow.providers_manager import ProvidersManager
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
@@ -697,6 +697,38 @@ def _insert_bundles_if_missing(names: list[str], *, session: Session) -> None:
     session.execute(stmt, [{"name": name} for name in names])
 
 
+def _set_bundle_team(bundle: DagBundleModel, team_name: str | None, *, session: Session) -> None:
+    """
+    Make ``team_name`` the team of ``bundle``, or remove its team when ``team_name`` is None.
+
+    Dag processors that start together with the same bundle config make the same change. Through
+    ``bundle.teams``, all but one would fail: on the primary key when adding the team, or on
+    finding no row to delete when removing it. The insert skips a row on any unique key: an
+    upsert on ``dag_bundle_name`` alone still fails on PostgreSQL when the same row is inserted
+    concurrently, because the primary key is not its conflict target.
+
+    Pending changes to the bundle are flushed first. On MySQL, inserting the team takes a shared
+    lock on the bundle row; updating the bundle only at commit, after another processor took the
+    same shared lock while waiting for this team row, deadlocks the two.
+    """
+    session.flush()
+    table = dag_bundle_team_association_table
+    delete_stmt = delete(table).where(table.c.dag_bundle_name == bundle.name)
+    if team_name:
+        delete_stmt = delete_stmt.where(table.c.team_name != team_name)
+    session.execute(delete_stmt)
+    if team_name:
+        insert_stmt: Any
+        if (dialect_name := get_dialect_name(session)) == "postgresql":
+            insert_stmt = postgresql_insert(table).on_conflict_do_nothing()
+        elif dialect_name == "mysql":
+            insert_stmt = mysql_insert(table).on_duplicate_key_update(team_name=table.c.team_name)
+        else:
+            insert_stmt = sqlite_insert(table).on_conflict_do_nothing()
+        session.execute(insert_stmt, [{"dag_bundle_name": bundle.name, "team_name": team_name}])
+    session.expire(bundle, ["teams"])
+
+
 class DagBundlesManager(LoggingMixin):
     """Manager for DAG bundles."""
 
@@ -872,7 +904,7 @@ class DagBundlesManager(LoggingMixin):
             if team and bundle_to_team.get(name) != config.team_name:
                 # Change of team. It can be associating a team to a dag bundle that did not have one or
                 # swapping a team for another
-                bundle.teams = [team]
+                _set_bundle_team(bundle, team.name, session=session)
                 if bundle_to_team.get(name):
                     self.log.warning(
                         "Changing ownership of team '%s' from Dag bundle '%s' to '%s'",
@@ -887,7 +919,7 @@ class DagBundlesManager(LoggingMixin):
                 self.log.warning(
                     "Removing ownership of team '%s' from Dag bundle '%s'", bundle_to_team[name], name
                 )
-                bundle.teams = []
+                _set_bundle_team(bundle, None, session=session)
 
         self._pending_template_updates = pending_templates
         if not deactivate_missing:
@@ -900,7 +932,8 @@ class DagBundlesManager(LoggingMixin):
             if bundle.active is False and bundle_instances is not None:
                 continue
             bundle.active = False
-            bundle.teams = []
+            # Unconditional: another processor may have added a team after ``bundle.teams`` was loaded.
+            _set_bundle_team(bundle, None, session=session)
             deactivated = True
             self.log.warning("Dag bundle %s is no longer found in config and has been disabled", name)
         if bundle_instances is None and stored:
