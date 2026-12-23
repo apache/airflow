@@ -23,10 +23,13 @@ import inspect
 import logging
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from airflow._shared.secrets_backend.base import accepts_kwarg, call_secrets_backend_method
+from airflow._shared.secrets_backend.base import (
+    accepts_kwarg,
+    call_secrets_backend_method,
+    returns_none_for_missing_secret,
+)
 from airflow._shared.secrets_masker import mask_secret
 from airflow.configuration import conf, ensure_secrets_loaded
 from airflow.crypto import get_fernet
@@ -140,7 +143,7 @@ async def resolve_variable(
 
     await _load_fernet()
     value = None
-    database_error: SQLAlchemyError | None = None
+    database_error: Exception | None = None
     for backend in await _load_backends():
         try:
             async_method = _get_native_async_method(
@@ -166,7 +169,7 @@ async def resolve_variable(
         except AirflowSecretsBackendAccessDenied:
             raise
         except Exception as error:
-            if isinstance(error, SQLAlchemyError) and isinstance(backend, MetastoreBackend):
+            if returns_none_for_missing_secret(backend):
                 database_error = error
             log.exception(
                 "Unable to retrieve variable from secrets backend (%s). Checking subsequent secrets backend.",
@@ -199,7 +202,7 @@ async def resolve_connection(
             return await run_in_threadpool(Connection, conn_id=conn_id, uri=uri)
         return Connection(conn_id=conn_id, uri=uri)
 
-    database_error: SQLAlchemyError | None = None
+    database_error: Exception | None = None
     for backend in await _load_backends():
         try:
             async_method = _get_native_async_method(
@@ -236,7 +239,7 @@ async def resolve_connection(
         except AirflowSecretsBackendAccessDenied:
             raise
         except Exception as error:
-            if isinstance(error, SQLAlchemyError) and isinstance(backend, MetastoreBackend):
+            if returns_none_for_missing_secret(backend):
                 database_error = error
             log.debug(
                 "Unable to retrieve connection from secrets backend (%s). "
