@@ -487,9 +487,9 @@ class SharedStreamProducer(ABC):
         from the stream, so positions in one lane must compare with ``<``
         (e.g. a Kafka offset). Called synchronously during fan-out while such
         a subscriber is away, so it must be cheap and must not block. If it
-        raises, the error is logged once and the positions are left out. The
-        default returns ``None``, and the log gives only how many events were
-        broadcast.
+        raises, or returns positions that do not compare, the error is logged
+        once and the positions are left out. The default returns ``None``, and
+        the log gives only how many events were broadcast.
         """
         return None
 
@@ -546,6 +546,8 @@ class _MissedEvents:
     broadcasts: int = 0
     first_position: Any = None
     last_position: Any = None
+    # False once an event of the lane had no position: the range would leave it out.
+    positions_known: bool = True
 
 
 async def _drain(queue: asyncio.Queue) -> AsyncGenerator[Any, None]:
@@ -812,14 +814,15 @@ class _SharedStreamGroup:
                         bindings={trigger_id: _SubscriberBinding() for trigger_id in snapshot},
                     )
                     lane_queue.append(event_id)
+                    # Also with no subscriber left to ack: the event is then committed at once.
+                    if self._missed:
+                        self._record_missed(ack_producer, broker_payload, lane)
                     if not snapshot:
                         # No subscribers to ack — the entry is born resolved;
                         # route it through the pump so broker advances stay
                         # in per-lane fan-out order.
                         self._advance_wakeup.set()
                         continue
-                    if self._missed:
-                        self._record_missed(ack_producer, broker_payload, lane)
                     for trigger_id in snapshot:
                         queue = self._subscribers[trigger_id]
                         try:
@@ -891,25 +894,37 @@ class _SharedStreamGroup:
         if not self._event_position_failed:
             try:
                 position = producer.get_event_position(broker_payload)
-            except Exception:
-                self._event_position_failed = True
-                self.log.warning(
-                    "get_event_position failed; missed events are logged without positions",
-                    key=self.key,
-                    exc_info=True,
-                )
+            except Exception as exc:
+                self._stop_event_positions("get_event_position failed", exc)
         for lanes in self._missed.values():
             missed = lanes.get(lane)
             if missed is None:
                 missed = lanes[lane] = _MissedEvents()
             missed.broadcasts += 1
-            if position is None:
+            if not missed.positions_known:
                 continue
-            # The broker redelivers held events, so positions do not arrive in order.
-            if missed.first_position is None or position < missed.first_position:
-                missed.first_position = position
-            if missed.last_position is None or position > missed.last_position:
-                missed.last_position = position
+            if position is None:
+                missed.positions_known = False
+                continue
+            try:
+                # The broker redelivers held events, so positions do not arrive in order.
+                if missed.first_position is None or position < missed.first_position:
+                    missed.first_position = position
+                if missed.last_position is None or position > missed.last_position:
+                    missed.last_position = position
+            except Exception as exc:
+                missed.positions_known = False
+                self._stop_event_positions("Event positions do not compare", exc)
+                position = None
+
+    def _stop_event_positions(self, reason: str, exc: Exception) -> None:
+        self._event_position_failed = True
+        self.log.warning(
+            "Missed events are logged without positions",
+            reason=reason,
+            key=self.key,
+            exc_info=exc,
+        )
 
     def _resolve_subscriber(
         self,
@@ -1117,6 +1132,7 @@ class _SharedStreamGroup:
                             ),
                         )
                         self._failed_subscribers.add(trigger_id)
+                        self._start_missed_record_for(trigger_id)
                     # Fail the subscriber out of every outstanding entry (not
                     # just this one); the resolution wakes the pump, which
                     # owns entry deletion and the ordered broker advance.
@@ -1180,6 +1196,12 @@ class _SharedStreamGroup:
             return self._ack_drain(trigger_id, queue)
         return _drain(queue)
 
+    def _start_missed_record_for(self, trigger_id: int) -> None:
+        # A force-failed subscriber gets no more events, so its record starts then, not when it unsubscribes.
+        identity = self._identities.pop(trigger_id, None)
+        if identity is not None and self._ack_required:
+            self._start_missed_record(identity)
+
     def _start_missed_record(self, identity: Hashable) -> None:
         if identity in self._identities.values():
             return
@@ -1193,11 +1215,9 @@ class _SharedStreamGroup:
         # (Airflow's standard idiom); dropping the queue is enough here.
         self._subscribers.pop(trigger_id, None)
         self._failed_subscribers.discard(trigger_id)
-        identity = self._identities.pop(trigger_id, None)
-        if identity is not None and self._ack_required:
-            # Also when this is the last subscriber: a later subscriber restarts the stream from the
-            # committed offset, and the events committed for it are missed by this one as well.
-            self._start_missed_record(identity)
+        # Also when this is the last subscriber: a later subscriber restarts the stream from the
+        # committed offset, and the events committed for it are missed by this one as well.
+        self._start_missed_record_for(trigger_id)
         # Capture the event the subscriber is currently sitting on (if any)
         # before clearing it from the open-windows map.
         open_event_id = self._open_windows.get(trigger_id)
@@ -1268,6 +1288,7 @@ class _SharedStreamGroup:
             ),
         )
         self._failed_subscribers.add(trigger_id)
+        self._start_missed_record_for(trigger_id)
 
     def _drain_and_offer_failure(self, queue: asyncio.Queue, failure: _PollFailure) -> None:
         """
@@ -1416,8 +1437,8 @@ class SharedStreamManager:
                 trigger_id=trigger_id,
                 lane=lane,
                 broadcasts=missed.broadcasts,
-                first_position=missed.first_position,
-                last_position=missed.last_position,
+                first_position=missed.first_position if missed.positions_known else None,
+                last_position=missed.last_position if missed.positions_known else None,
             )
 
     def bind_pending_event(self, *, trigger_id: int, key: Hashable) -> int | None:
@@ -1499,3 +1520,6 @@ class SharedStreamManager:
         """
         if self._groups.get(group.key) is group:
             del self._groups[group.key]
+            # unsubscribe() finds no group after this, so it cannot drop the key's empty record dict.
+            if not self._missed.get(group.key):
+                self._missed.pop(group.key, None)

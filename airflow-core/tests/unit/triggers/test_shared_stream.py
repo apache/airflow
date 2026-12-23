@@ -3543,6 +3543,17 @@ async def _feed(cls, *positions: int, lane: str = "p0") -> None:
         await cls.feed.put(({"position": position}, (lane, position)))
 
 
+async def _wait_until_fanned_out(cls) -> None:
+    # The poll fans an event out synchronously after taking it from the feed.
+    for _ in range(1000):
+        if cls.feed.empty():
+            break
+        await asyncio.sleep(0)
+    assert cls.feed.empty(), "the poll did not take every fed event"
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
 def _get_missed_warnings(caplog) -> list[dict]:
     fields = ("trigger_id", "lane", "broadcasts", "first_position", "last_position")
     return [{f: e[f] for f in fields} for e in caplog if e["event"] == _MISSED_EVENTS_WARNING]
@@ -3733,9 +3744,9 @@ async def test_failing_get_event_position_leaves_positions_out_and_keeps_the_str
             manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
 
             assert c1.error is None
-        assert [e["event"] for e in caplog].count(
-            "get_event_position failed; missed events are logged without positions"
-        ) == 1
+        assert [
+            e.get("reason") for e in caplog if e["event"] == "Missed events are logged without positions"
+        ] == ["get_event_position failed"]
         assert _get_missed_warnings(caplog) == [
             {"trigger_id": 3, "lane": "p0", "broadcasts": 2, "first_position": None, "last_position": None}
         ]
@@ -3766,4 +3777,105 @@ async def test_rejected_resubscribe_keeps_the_missed_record(caplog):
         assert [w["trigger_id"] for w in _get_missed_warnings(caplog)] == [3]
     finally:
         await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+class _UnorderedPositionFeedProducer(_FeedProducer):
+    def get_event_position(self, broker_payload):
+        return broker_payload[1] if broker_payload[1] % 2 else str(broker_payload[1])
+
+
+@pytest.mark.asyncio
+async def test_positions_that_do_not_compare_are_left_out_and_keep_the_stream(caplog):
+    cls = _make_feed_trigger_class(_UnorderedPositionFeedProducer)
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+            await manager.unsubscribe(2, key)
+            await _feed(cls, 1, 2, 3)
+            await c1.wait_for(3)
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+            assert c1.error is None
+        assert [
+            e.get("reason") for e in caplog if e["event"] == "Missed events are logged without positions"
+        ] == ["Event positions do not compare"]
+        assert _get_missed_warnings(caplog) == [
+            {"trigger_id": 3, "lane": "p0", "broadcasts": 3, "first_position": None, "last_position": None}
+        ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_force_failed_subscriber_is_recorded_from_when_it_failed(caplog):
+    cls = _make_feed_trigger_class()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager(max_subscriber_queue=1)
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            # Never consumed: the second event overflows its queue and fails it.
+            manager.subscribe(trigger_id=2, trigger=cls(region="failing"), key=key)
+            for position in (1, 2, 3, 4):
+                await _feed(cls, position)
+                await c1.wait_for(position)
+            # The trigger comes back before the failed one has unsubscribed.
+            manager.subscribe(trigger_id=3, trigger=cls(region="failing"), key=key)
+            await manager.unsubscribe(2, key)
+
+        assert _get_missed_warnings(caplog) == [
+            {"trigger_id": 3, "lane": "p0", "broadcasts": 2, "first_position": 3, "last_position": 4}
+        ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_events_committed_with_every_subscriber_failed_are_recorded(caplog):
+    cls = _make_feed_trigger_class()
+    stuck = cls(region="stuck")
+    key = stuck.shared_stream_key()
+    manager = SharedStreamManager(max_subscriber_queue=1)
+    try:
+        manager.subscribe(trigger_id=1, trigger=stuck, key=key)
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        await manager.unsubscribe(2, key)
+        # The second event overflows the stuck subscriber; the last two have no subscriber left to ack.
+        await _feed(cls, 1, 2, 3, 4)
+        await _wait_until_fanned_out(cls)
+        manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert _get_missed_warnings(caplog) == [
+            {"trigger_id": 3, "lane": "p0", "broadcasts": 4, "first_position": 1, "last_position": 4}
+        ]
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_failed_stream_keeps_no_record_entry():
+    cls = _make_feed_trigger_class()
+    trigger = cls(region="only")
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=trigger, key=key)) as c1:
+            # An unhashable lane fails the poll.
+            await cls.feed.put(({"position": 1}, (["p0"], 1)))
+            for _ in range(1000):
+                if c1.error is not None:
+                    break
+                await asyncio.sleep(0)
+            assert c1.error is not None, "the poll did not fail"
+
+        assert key not in manager._groups
+        assert key not in manager._missed
+    finally:
         await manager.unsubscribe(1, key)

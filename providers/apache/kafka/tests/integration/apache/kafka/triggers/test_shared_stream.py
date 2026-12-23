@@ -319,6 +319,8 @@ class TestKafkaSharedStreamProducerIntegration:
             ]
             assert missed == [((topic, 0), 3, 1, 3)]
         finally:
+            await _cancel(leaving_task)
             await _cancel(staying_task)
+            await manager.unsubscribe(2, key)
             await manager.unsubscribe(3, key)
             await manager.unsubscribe(1, key)
