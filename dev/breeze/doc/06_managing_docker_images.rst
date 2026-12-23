@@ -31,7 +31,7 @@ The image building is usually run for users automatically when needed,
 but sometimes Breeze users might want to manually build, pull or verify the CI images.
 
 .. image:: ./images/output_ci-image.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image.svg
   :width: 100%
   :alt: Breeze ci-image
 
@@ -57,7 +57,7 @@ Building CI image
 These are all available flags of ``ci-image build`` command:
 
 .. image:: ./images/output_ci-image_build.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_build.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_build.svg
   :width: 100%
   :alt: Breeze ci-image build
 
@@ -69,7 +69,7 @@ You can also pull the CI images locally in parallel with optional verification.
 These are all available flags of ``pull`` command:
 
 .. image:: ./images/output_ci-image_pull.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_pull.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_pull.svg
   :width: 100%
   :alt: Breeze ci-image pull
 
@@ -82,7 +82,7 @@ with an arbitrary image.
 These are all available flags of ``verify`` command:
 
 .. image:: ./images/output_ci-image_verify.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_verify.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_verify.svg
   :width: 100%
   :alt: Breeze ci-image verify
 
@@ -95,14 +95,14 @@ that has been built in our CI.
 These are all available flags of ``save`` command:
 
 .. image:: ./images/output_ci-image_save.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_save.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_save.svg
   :width: 100%
   :alt: Breeze ci-image save
 
 These are all available flags of ``load`` command:
 
 .. image:: ./images/output_ci-image_load.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_load.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_load.svg
   :width: 100%
   :alt: Breeze ci-image load
 
@@ -151,7 +151,7 @@ was used in the failing CI run. This is a powerful tool to debug and fix CI issu
 
 
 .. image:: ./images/image_artifacts.png
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_load.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/image_artifacts.png
   :width: 100%
   :alt: Breeze image artifacts
 
@@ -166,14 +166,14 @@ build.
 These are all available flags of ``export-mount-cache`` command:
 
 .. image:: ./images/output_ci-image_export-mount-cache.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_export-mount-cache.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_export-mount-cache.svg
   :width: 100%
   :alt: Breeze ci-image
 
 These are all available flags of ``import-mount-cache`` command:
 
 .. image:: ./images/output_ci-image_import-mount-cache.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_import-mount-cache.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_import-mount-cache.svg
   :width: 100%
   :alt: Breeze ci-image import-mount-cache
 
@@ -185,7 +185,7 @@ use the PROD image, the regular docker build commands are recommended. See
 `building your image <https://airflow.apache.org/docs/docker-stack/build.html>`_
 
 .. image:: ./images/output_prod-image.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image.svg
   :width: 100%
   :alt: Breeze prod-image
 
@@ -242,7 +242,7 @@ Building PROD image
 These are all available flags of ``build-prod-image`` command:
 
 .. image:: ./images/output_prod-image_build.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image_build.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image_build.svg
   :width: 100%
   :alt: Breeze prod-image build
 
@@ -254,7 +254,7 @@ You can also pull PROD images in parallel with optional verification.
 These are all available flags of ``pull-prod-image`` command:
 
 .. image:: ./images/output_prod-image_pull.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image_pull.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image_pull.svg
   :width: 100%
   :alt: Breeze prod-image pull
 
@@ -267,7 +267,7 @@ with an arbitrary image.
 These are all available flags of ``verify-prod-image`` command:
 
 .. image:: ./images/output_prod-image_verify.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image_verify.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image_verify.svg
   :width: 100%
   :alt: Breeze prod-image verify
 
@@ -280,14 +280,14 @@ that has been built in our CI.
 These are all available flags of ``save`` command:
 
 .. image:: ./images/output_prod-image_save.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image_save.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image_save.svg
   :width: 100%
   :alt: Breeze prod-image save
 
 These are all available flags of ``load`` command:
 
 .. image:: ./images/output_prod-image_load.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image_load.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image_load.svg
   :width: 100%
   :alt: Breeze prod-image load
 
