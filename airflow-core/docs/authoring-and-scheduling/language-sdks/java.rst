@@ -735,8 +735,10 @@ failures do not ask it:
   ``retries`` allow, as Python fails a task it stopped without asking its policy. The Java SDK has no timer for
   ``execution_timeout``, so the supervisor stops a task that runs past it too. A stop that comes at or after the
   task's ``execution_timeout`` counts as the timeout, and a timeout asks the policy, as in Python.
+* A task that is not a ``StoppableTask`` and runs past its ``execution_timeout`` is ended by the supervisor's
+  ``SIGTERM`` while it still runs, so its policy is never asked and its ``retries`` apply.
 
-An ``AirflowFailException`` fails the task in each of these cases, a stop included.
+An ``AirflowFailException`` that a stopped task throws still fails it.
 
 A policy that throws, or returns ``null``, counts as ``useDefault()``, and a chain asks its next policy. The policy
 runs after the task's code has returned, and its ``RetryContext`` gives the ``tryNumber``, ``maxTries`` and ``ti``

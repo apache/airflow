@@ -231,6 +231,8 @@ internal object TaskRunner {
       if (decider == null) instance.execute(context, client) else decide(decider, taskDef, instance, context, client)
       TaskResult.success()
     } catch (e: Throwable) {
+      // First, so that a stop requested from here on is not taken for the cause of the failure.
+      val failedAt = System.nanoTime()
       // Throwable includes CancellationException, which a task gets from a future that onKill cancelled.
       // The serve coroutine's own cancellation cannot reach this blocking call, so the exception comes
       // from the task.
@@ -238,31 +240,46 @@ internal object TaskRunner {
       // The task's code is done, so a stop signal from here on must not call onKill. Failure holds a first
       // signal while the policy runs, for any task, and a second one stops the JVM.
       cancellation?.finish()
-      val stoppedAt = cancellation?.stopRequestedAt()
-      when {
-        // A misuse of the SDK fails the same way on every try, so neither the policy nor a retry can help.
-        e is NonRetryableException -> TaskResult.failure(shouldRetry = false)
-        // It fails the task at once even when Airflow had asked it to stop.
-        e is AirflowFailException -> failure.fail(e)
-        // Airflow asked the task to stop, so its policy has nothing to judge, as Python fails a task it
-        // stopped without consulting one. A stop at execution_timeout is a timeout, which Python's policy
-        // judges.
-        stoppedAt != null && !isExecutionTimeout(request, startedAt, stoppedAt) ->
-          TaskResult.failure(request.tiContext.shouldRetry)
-        else -> failure.fail(e)
-      }
+      endFailedTask(e, request, failure, cancellation?.stopRequestedAt(), startedAt, failedAt)
     }
   }
 }
 
 /**
- * The supervisor starts the clock of a task's `execution_timeout` when the runtime starts, before the
- * runtime starts [TaskRunner.runTask], and sends `SIGTERM` `killed_task_cleanup_time` after it elapses.
- * So a stop that reaches the task this long before the timeout, measured from [TaskRunner.runTask], is
- * still the timeout: it allows for the time the runtime takes to start, when `killed_task_cleanup_time`
- * is short.
+ * The message that ends a task whose code threw [e] at [failedAt], by [System.nanoTime], after it
+ * started at [startedAt]. [stoppedAt] is when Airflow asked the task to stop, or null when it has not.
  */
-private val EXECUTION_TIMEOUT_MARGIN_NANOS = TimeUnit.SECONDS.toNanos(5)
+internal fun endFailedTask(
+  e: Throwable,
+  request: StartupDetails,
+  failure: Failure,
+  stoppedAt: Long?,
+  startedAt: Long,
+  failedAt: Long,
+): Any {
+  // A stop requested after the task threw did not cause the failure, so the policy still judges it.
+  val stop = stoppedAt?.takeIf { it <= failedAt }
+  return when {
+    // A misuse of the SDK fails the same way on every try, so neither the policy nor a retry can help.
+    e is NonRetryableException -> TaskResult.failure(shouldRetry = false)
+    // It fails the task at once even when Airflow had asked it to stop.
+    e is AirflowFailException -> failure.fail(e)
+    // Airflow asked the task to stop, so its policy has nothing to judge, as Python fails a task it
+    // stopped without consulting one. A stop at execution_timeout is a timeout, which Python's policy
+    // judges.
+    stop != null && !isExecutionTimeout(request, startedAt, stop) -> TaskResult.failure(request.tiContext.shouldRetry)
+    else -> failure.fail(e)
+  }
+}
+
+/**
+ * The supervisor starts the clock of a task's `execution_timeout` as it sends the runtime the task,
+ * just before [TaskRunner.runTask] starts, and sends `SIGTERM` `killed_task_cleanup_time` after the
+ * timeout elapses. With a `killed_task_cleanup_time` of 0, that `SIGTERM` reaches the task a moment
+ * before its own clock, which starts later, reaches the timeout, so a stop this close to it still
+ * counts as the timeout.
+ */
+private val EXECUTION_TIMEOUT_MARGIN_NANOS = TimeUnit.SECONDS.toNanos(1)
 
 /**
  * Whether a stop that reached the task at [stoppedAt] came from its `execution_timeout`: the task has

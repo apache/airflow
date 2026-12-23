@@ -462,6 +462,18 @@ class FailureTest {
   }
 
   @Test
+  @DisplayName("Should count only a stop requested before the task threw as the cause of its failure")
+  fun shouldCountOnlyAnEarlierStop() {
+    val request = startupDetails()
+    val asking = failure(policy(decide(RetryDecision.fail("asked"))))
+
+    assertMessage(failed("asked"), endFailedTask(IOException(), request, asking, 100, 0, 99))
+    val stopped = endFailedTask(IOException(), request, asking, 100, 0, 100)
+    assertNull((stopped as RetryTask).retryReason, "a stop that caused the failure skips the policy")
+    assertMessage(failed("asked"), endFailedTask(IOException(), request, asking, null, 0, 100))
+  }
+
+  @Test
   @DisplayName("Should write a duration with ASCII digits whatever the JVM's locale")
   fun shouldWriteATimedeltaInAnyLocale() {
     val saved = java.util.Locale.getDefault()
@@ -479,8 +491,8 @@ class FailureTest {
     val second = 1_000_000_000L
     val timeout = startupDetails { executionTimeout = 10.0 }
     assertTrue(isExecutionTimeout(timeout, 0, 10 * second), "a stop at the timeout")
-    assertTrue(isExecutionTimeout(timeout, 0, 5 * second), "a stop within the margin the runtime's start takes")
-    assertFalse(isExecutionTimeout(timeout, 0, 5 * second - 1), "a stop well before the timeout")
+    assertTrue(isExecutionTimeout(timeout, 0, 9 * second), "a stop within the margin between the two clocks")
+    assertFalse(isExecutionTimeout(timeout, 0, 9 * second - 1), "a stop before the timeout")
     assertFalse(isExecutionTimeout(startupDetails(), 0, 100 * second), "a task without a timeout")
     assertFalse(isExecutionTimeout(startupDetails { executionTimeout = 0 }, 0, 100 * second), "a zero timeout is none")
   }
@@ -674,6 +686,7 @@ class StoppedTask : StoppableTask {
     context: Context,
     client: SdkClient,
   ) {
+    Thread.sleep(waitBefore.toMillis())
     Signal.raise(Signal("TERM"))
     context.awaitCancellation(Duration.ofSeconds(10))
     throw throwing()
@@ -684,6 +697,9 @@ class StoppedTask : StoppableTask {
   companion object {
     @Volatile
     var throwing: () -> Throwable = { IOException("stopped") }
+
+    @Volatile
+    var waitBefore: Duration = Duration.ZERO
   }
 }
 
@@ -856,6 +872,7 @@ class FailureWiringTest {
       }
 
       assertInstanceOf(RetryTask::class.java, runStopped(dag))
+      assertInstanceOf(RetryTask::class.java, runStopped(dag) { executionTimeout = 30 }, "a stop before the timeout")
       assertFalse(asked)
     }
 
@@ -885,9 +902,15 @@ class FailureWiringTest {
       val dag = DagDef("test_dag")
       dag.task<Void>("stopped", StoppedTask::class.java).retryPolicy { _, _ -> RetryDecision.fail("timed out") }
 
-      val result = runStopped(dag) { executionTimeout = 1 }
+      StoppedTask.waitBefore = Duration.ofMillis(2500)
+      try {
+        // The stop comes past the 2 second timeout, as the supervisor's SIGTERM does.
+        val result = runStopped(dag) { executionTimeout = 2 }
 
-      assertEquals("timed out", (result as TaskState).retryReason)
+        assertEquals("timed out", (result as TaskState).retryReason)
+      } finally {
+        StoppedTask.waitBefore = Duration.ZERO
+      }
     }
 
   @Test
