@@ -427,9 +427,60 @@ def test_a_company_with_fewer_filings_gets_the_ones_it_has(example, tmp_path, ca
         "2025-09-27",
         "2024-09-28",
     ]
-    assert "Found 2 10-K or 10-KT filings for CIK 0000320193 in EDGAR's recent filings, fewer than the 3" in (
-        caplog.text
+    assert (
+        "Found 2 10-K or 10-KT filings for CIK 0000320193 on EDGAR, fewer than the 3 asked for"
+        in caplog.messages
     )
+
+
+def test_older_filings_are_read_from_edgars_further_lists_only_as_far_as_needed(example, tmp_path):
+    # A bank files so much that EDGAR's recent list holds one 10-K; older ones are in further files.
+    def listed(*rows):
+        columns = ("form", "accessionNumber", "primaryDocument", "filingDate", "reportDate")
+        return {column: [row[i] for row in rows] for i, column in enumerate(columns)}
+
+    recent = listed(("10-K", "0000320193-25-000079", "k25.htm", "2025-10-31", "2025-09-27"))
+    pages = {
+        "page-001.json": listed(
+            ("424B2", "0000320193-24-000200", "note.htm", "2024-12-01", ""),
+            ("10-K", "0000320193-24-000123", "k24.htm", "2024-11-01", "2024-09-28"),
+        ),
+        "page-002.json": listed(("10-K", "0000320193-23-000106", "k23.htm", "2023-11-03", "2023-09-30")),
+        "page-003.json": listed(("10-K", "0000320193-22-000108", "k22.htm", "2022-10-28", "2022-09-24")),
+    }
+    # Listed out of order, to show they are read newest first.
+    files = [
+        {"name": "page-003.json", "filingTo": "2022-12-31"},
+        {"name": "page-001.json", "filingTo": "2024-12-31"},
+        {"name": "page-002.json", "filingTo": "2023-12-31"},
+    ]
+    requested = []
+
+    def get_json(url, user_agent):
+        requested.append(url.rpartition("/")[2])
+        return pages.get(requested[-1]) or {"filings": {"recent": recent, "files": files}}
+
+    example._edgar_get_json.side_effect = get_json
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>"):
+        filings = example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=3)
+
+    assert [filing["metadata_fields"]["fiscal_period_end"] for filing in filings] == [
+        "2025-09-27",
+        "2024-09-28",
+        "2023-09-30",
+    ]
+    assert requested == ["CIK0000320193.json", "page-001.json", "page-002.json"]
+
+
+@pytest.mark.parametrize("fetch", ["download_filing", "download_recent_filings"])
+def test_a_company_without_such_a_filing_fails_without_retrying(fetch, example, tmp_path):
+    submissions = copy.deepcopy(SUBMISSIONS)
+    submissions["filings"]["recent"]["form"] = ["8-K"] * len(submissions["filings"]["recent"]["form"])
+    example._edgar_get_json.return_value = submissions
+    count = {"count": 3} if fetch == "download_recent_filings" else {}
+
+    with pytest.raises(AirflowFailException, match="No 10-K or 10-KT filing found for CIK 0000320193"):
+        getattr(example, fetch)("AAPL", str(tmp_path), SPEC, USER_AGENT, **count)
 
 
 def test_a_count_below_one_fails_without_retrying(example, tmp_path):
@@ -437,10 +488,16 @@ def test_a_count_below_one_fails_without_retrying(example, tmp_path):
         example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=0)
 
 
-def test_the_index_dag_fetches_the_latest_filing_by_default():
+def test_the_index_dag_fetches_only_the_latest_filing_by_default(example, tmp_path):
     _, dag = _index_dag(EXAMPLES[0])
+    # The Dag's own params, so the names the task reads are checked against them too.
+    params = {**dag.params.dump(), "tickers": "AAPL", "filings_path": str(tmp_path)}
+    assert params.keys() == dag.params.dump().keys()
 
-    assert dag.params["filings_per_company"] == 1
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>"):
+        filings = dag.get_task("download_filings").python_callable(params=params)
+
+    assert [filing["metadata_fields"]["fiscal_period_end"] for filing in filings] == ["2025-09-27"]
 
 
 def test_each_of_a_companys_filings_is_indexed_under_its_own_id_and_year(example, tmp_path):

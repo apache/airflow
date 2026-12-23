@@ -126,7 +126,9 @@ the form type and the fiscal period end, such as ``0000320193/10-K/2025-09-27``:
 filing again replaces its chunks, and the next year's filing is added beside it. The index Dag
 fetches each company's latest 10-K; set its ``filings_per_company`` param to fetch more, such as
 3 for the latest three fiscal years, so a question about an earlier year has a filing to search
-from the first run. The LangChain variant keeps one FAISS index per ticker under
+from the first run. Each filing is checked on its own: when one year's is held back, the table
+keeps that year's chunks from an earlier run, if there are any, and no other year stands in for it.
+The LangChain variant keeps one FAISS index per ticker under
 ``INDEX_BASE_DIR``, from each company's latest 10-K.
 
 Filings are saved under the index Dag's ``filings_path`` param, one file per filing at
