@@ -34,7 +34,7 @@ from uuid6 import uuid7
 from airflow.executors.workloads import BundleInfo as WorkloadBundleInfo
 from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.sdk import DAG, BaseOperator, task, task_group
-from airflow.sdk.api.datamodels._generated import BundleInfo, TaskArgBinding, TaskInstance
+from airflow.sdk.api.datamodels._generated import BundleInfo, TaskArgBinding, TaskInstance, TaskInstanceState
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._sidecar.app import SidecarApp
 from airflow.sdk.coordinators._sidecar.comms import SidecarCallDone, SidecarCallFailed
@@ -563,6 +563,30 @@ def test_the_dag_file_and_its_map_callables_run_as_in_a_python_task(rows, make_t
     assert seen == [("load", "d", "load"), ("map", 0, "team_a")]
     with lock_file.open() as f:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_a_map_callable_sees_the_context_of_a_running_python_task(rows, make_ti_context):
+    seen: list[tuple] = []
+
+    def read_context(path):
+        context = get_current_context()
+        seen.append((context["run_id"], dict(context["params"]), context["ti"].state))
+        return path
+
+    with DAG("d", params={"limit": 5}):
+
+        @task
+        def rows():
+            return []
+
+        @task
+        def load(path): ...
+
+        operator = load.expand(path=rows().map(read_context)).operator
+
+    _resolve(make_ti_context, operator, 0, [_PARAM])
+
+    assert seen == [("r", {"limit": 5}, TaskInstanceState.RUNNING)]
 
 
 @mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True)

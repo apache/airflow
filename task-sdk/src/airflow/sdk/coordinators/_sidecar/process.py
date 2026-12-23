@@ -52,6 +52,8 @@ from airflow.sdk.execution_time.comms import (
     ConnectionResult,
     ErrorResponse,
     GetConnection,
+    GetPreviousDagRun,
+    GetPrevSuccessfulDagRun,
     GetTICount,
     GetVariable,
     GetXCom,
@@ -59,6 +61,8 @@ from airflow.sdk.execution_time.comms import (
     GetXComSequenceItem,
     GetXComSequenceSlice,
     MaskSecret,
+    PreviousDagRunResult,
+    PrevSuccessfulDagRunResult,
     TICount,
     VariableResult,
     XComCountResponse,
@@ -95,6 +99,8 @@ EXITED_ERROR = "The Python sidecar exited before it answered"
 
 SIDECAR_REQUESTS: tuple[type[BaseModel], ...] = (
     GetConnection,
+    GetPreviousDagRun,
+    GetPrevSuccessfulDagRun,
     GetTICount,
     GetVariable,
     GetXCom,
@@ -113,6 +119,8 @@ the supervisor never calls back into a sidecar that is busy.
 _SIDECAR_REQUEST_ANSWERS: tuple[type[BaseModel], ...] = (
     ConnectionResult,
     ErrorResponse,
+    PreviousDagRunResult,
+    PrevSuccessfulDagRunResult,
     TICount,
     VariableResult,
     XComCountResponse,
@@ -127,6 +135,8 @@ _FromSidecar = Annotated[
     | SidecarCallDone
     | SidecarCallFailed
     | GetConnection
+    | GetPreviousDagRun
+    | GetPrevSuccessfulDagRun
     | GetTICount
     | GetVariable
     | GetXCom
@@ -461,7 +471,7 @@ def answer_call(
         else:
             with _CallTimeout(limit, f"{type(call).__name__} timed out"):
                 reply = handle(call, ctx)
-        return SidecarCallDone(reply=reply.model_dump(mode="json"))
+        return SidecarCallDone(reply=call.reply_adapter.dump_python(reply, mode="json"))
     except (AirflowTaskTimeout, Exception) as e:
         # Any other AirflowTaskTimeout was raised by the job, so it is the call's error.
         if isinstance(e, _CallTimedOut):

@@ -64,6 +64,7 @@ It also moves per-map-index resolution, which 0007 placed at `ti_run`, to the wo
    No SDK re-implements element selection or cross-product arithmetic, and `ti_run` neither resolves a binding nor reads an XCom value.
 6. **Only a Dag definition's `map()` callables run outside the sidecar, applied to the element the sidecar picked.** Python keeps selection and transformation apart: [`_MapResult`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/task-sdk/src/airflow/sdk/definitions/xcom_arg.py#L392) indexes first, then applies the callables.
    In a Python Dag with stub TaskHandler the callables are Python, so the sidecar applies them while it resolves, as a Python task does.
+   They see a running Python task's context, and can read Connections, Variables, XComs and earlier Dag runs, but cannot write any of them.
    A Dag definition's callables are its runtime's, so the sidecar leaves the outermost `map()` to the runtime, which applies its own closures.
    No language reads another's callable.
 7. **The map-index label is a runtime call, not a template.** `map_index_template` is Jinja and no other language renders it; an SDK sends `SetRenderedMapIndex` instead.

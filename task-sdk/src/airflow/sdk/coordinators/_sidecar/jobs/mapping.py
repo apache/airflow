@@ -29,12 +29,12 @@ from __future__ import annotations
 import inspect
 import json
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
 from pydantic import BaseModel, Field, SerializationInfo, field_serializer, field_validator
 
-from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TIRunContext
+from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TaskInstanceState, TIRunContext
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._sidecar.app import SidecarRouter
 from airflow.sdk.coordinators._sidecar.comms import SidecarCall
@@ -219,6 +219,7 @@ def build_runtime_ti(ti: TaskInstance, ti_context: TIRunContext, task: Any) -> R
 
     return RuntimeTaskInstance.model_construct(
         **ti.model_dump(exclude_unset=True),
+        state=TaskInstanceState.RUNNING,
         task=task,
         bundle_instance=None,
         _ti_context_from_server=ti_context,
@@ -229,14 +230,14 @@ def build_runtime_ti(ti: TaskInstance, ti_context: TIRunContext, task: Any) -> R
 
 def build_resolution_context(ti: TaskInstance, ti_context: TIRunContext, task: Any) -> Context:
     """
-    Build the context ``resolve`` reads, with no template context.
+    Build the context that ``resolve`` and the ``map()`` callables read, as a running Python task's.
 
     The server already counted this instance's expansion, so the context carries it instead of having
     ``PlainXComArg.resolve`` ask for it.
     """
-    runtime_ti = build_runtime_ti(ti, ti_context, task)
-    runtime_ti._cached_template_context = {"expanded_ti_count": ti_context.expanded_ti_count}  # type: ignore[typeddict-item]
-    return cast("Context", {"ti": runtime_ti, "task": task, "dag": task.dag})
+    context = build_runtime_ti(ti, ti_context, task).get_template_context()
+    context["expanded_ti_count"] = ti_context.expanded_ti_count
+    return context
 
 
 def bind_call_arguments(task: Any, context: Context) -> tuple[inspect.BoundArguments, set[str]]:
