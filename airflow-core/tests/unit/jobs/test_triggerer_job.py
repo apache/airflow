@@ -118,6 +118,7 @@ from airflow.providers.standard.sensors.date_time import DateTimeSensorAsync
 from airflow.providers.standard.triggers.file import FileDeleteTrigger
 from airflow.providers.standard.triggers.temporal import DateTimeTrigger, TimeDeltaTrigger
 from airflow.sdk import DAG, Asset, BaseHook, BaseOperator, CallbackMeta, CallbackSource, Param, task_group
+from airflow.sdk._shared.secrets_masker import redact, reset_secrets_masker
 from airflow.sdk.api.client import Client, TaskInstanceOperations
 from airflow.sdk.api.datamodels._generated import AssetStateStoreResponse
 from airflow.sdk.bases.xcom import _current_trigger_ti
@@ -126,6 +127,7 @@ from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
 from airflow.sdk.execution_time import supervisor
 from airflow.sdk.execution_time.comms import (
+    MASKED_VALUES_KWARG,
     AssetStateStoreResult,
     ClearAssetStateStoreByName,
     ClearAssetStateStoreByUri,
@@ -5135,24 +5137,24 @@ class TestTriggerRunner:
 
         mock_trigger.cleanup.assert_awaited_once()
 
-    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs")
+    @patch("airflow.jobs.triggerer_job_runner.Trigger._deserialize_kwargs")
     @patch(
         "airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath",
         return_value=DateTimeTrigger,
     )
     @pytest.mark.asyncio
     async def test_update_trigger_with_triggerer_argument_change(
-        self, mock_get_trigger_by_classpath, mock_decrypt_kwargs, session, cap_structlog
+        self, mock_get_trigger_by_classpath, mock_deserialize_kwargs, session, cap_structlog
     ) -> None:
         trigger_runner = TriggerRunner()
 
         def fn(moment): ...
 
-        mock_decrypt_kwargs.return_value = {"moment": ..., "not_exists_arg": ...}
+        mock_deserialize_kwargs.return_value = {"moment": ..., "not_exists_arg": ...}
         mock_get_trigger_by_classpath.return_value = fn
 
         trigger_runner.to_create.append(
-            workloads.RunTrigger.model_construct(id=1, classpath="abc", encrypted_kwargs="fake"),
+            workloads.RunTrigger.model_construct(id=1, classpath="abc", encrypted_kwargs="{}"),
         )
         await trigger_runner.create_triggers()
 
@@ -5161,6 +5163,60 @@ class TestTriggerRunner:
         assert isinstance(err, TypeError)
         assert "got an unexpected keyword argument 'not_exists_arg'" in str(err)
 
+    @pytest.mark.enable_redact
+    @pytest.mark.asyncio
+    @patch("airflow.sdk.log._supervisor_comms", autospec=True)
+    async def test_create_triggers_masks_the_values_sent_with_the_kwargs(self, mock_supervisor_comms) -> None:
+        comms = mock_supervisor_comms.return_value = AsyncMock(spec=TriggerCommsDecoder)
+        kwargs = {"filepath": "/data/value-of-the-token", MASKED_VALUES_KWARG: ["value-of-the-token"]}
+        trigger_runner = TriggerRunner()
+        trigger_runner.to_create.append(
+            workloads.RunTrigger.model_construct(
+                id=1,
+                classpath="airflow.providers.standard.triggers.file.FileTrigger",
+                encrypted_kwargs=Trigger.encrypt_kwargs(kwargs),
+            )
+        )
+        reset_secrets_masker()
+        try:
+            await trigger_runner.create_triggers()
+            trigger_runner.triggers[1]["task"].cancel()
+
+            assert not trigger_runner.failed_triggers
+            assert redact("open /data/value-of-the-token") == "open /data/***"
+        finally:
+            reset_secrets_masker()
+        # The supervisor writes the logs, so it needs the values too.
+        comms.asend.assert_awaited_once_with(MaskSecret(value=["value-of-the-token"]))
+
+    @pytest.mark.asyncio
+    @patch("airflow.jobs.triggerer_job_runner.amask_secret", autospec=True)
+    @patch("airflow.jobs.triggerer_job_runner.Trigger._deserialize_kwargs", autospec=True)
+    async def test_create_triggers_masks_values_before_it_deserializes_the_kwargs(
+        self, mock_deserialize_kwargs, mock_amask_secret
+    ) -> None:
+        def fail(serialized_kwargs):
+            mock_amask_secret.assert_awaited_once_with(["value-of-the-token"])
+            assert serialized_kwargs == {"a": "value-of-the-token"}
+            raise ValueError("cannot create an object")
+
+        mock_deserialize_kwargs.side_effect = fail
+        kwargs = {"a": "value-of-the-token", MASKED_VALUES_KWARG: ["value-of-the-token"]}
+        trigger_runner = TriggerRunner()
+        trigger_runner.to_create.append(
+            workloads.RunTrigger.model_construct(
+                id=1,
+                classpath="airflow.triggers.testing.SuccessTrigger",
+                encrypted_kwargs=Trigger.encrypt_kwargs(kwargs),
+            )
+        )
+
+        await trigger_runner.create_triggers()
+
+        [(trigger_id, error)] = trigger_runner.failed_triggers
+        assert trigger_id == 1
+        assert isinstance(error, ValueError)
+
     @pytest.mark.parametrize(
         "decode_error",
         [
@@ -5168,29 +5224,29 @@ class TestTriggerRunner:
             pytest.param(ImportError("not in allowed_deserialization_classes"), id="import_error"),
         ],
     )
-    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs", autospec=True)
+    @patch("airflow.jobs.triggerer_job_runner.Trigger._deserialize_kwargs", autospec=True)
     @patch(
         "airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath",
         return_value=DateTimeTrigger,
     )
     @pytest.mark.asyncio
     async def test_create_triggers_fails_only_trigger_with_undecodable_kwargs(
-        self, mock_get_trigger_by_classpath, mock_decrypt_kwargs, decode_error, cap_structlog
+        self, mock_get_trigger_by_classpath, mock_deserialize_kwargs, decode_error, cap_structlog
     ) -> None:
         moment = timezone.utcnow() + datetime.timedelta(hours=1)
 
-        def decrypt(encrypted_kwargs):
-            if encrypted_kwargs == "bad":
+        def deserialize(serialized_kwargs):
+            if serialized_kwargs == {"bad": True}:
                 raise decode_error
             return {"moment": moment}
 
-        mock_decrypt_kwargs.side_effect = decrypt
+        mock_deserialize_kwargs.side_effect = deserialize
 
         trigger_runner = TriggerRunner()
         trigger_runner.to_create.extend(
             [
-                workloads.RunTrigger.model_construct(id=1, classpath="abc", encrypted_kwargs="bad"),
-                workloads.RunTrigger.model_construct(id=2, classpath="abc", encrypted_kwargs="good"),
+                workloads.RunTrigger.model_construct(id=1, classpath="abc", encrypted_kwargs='{"bad": true}'),
+                workloads.RunTrigger.model_construct(id=2, classpath="abc", encrypted_kwargs="{}"),
             ]
         )
         await trigger_runner.create_triggers()
@@ -5280,7 +5336,7 @@ class TestTriggerRunner:
         ],
     )
     @patch("airflow.jobs.triggerer_job_runner.stats.timing")
-    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs")
+    @patch("airflow.jobs.triggerer_job_runner.Trigger._deserialize_kwargs")
     @patch(
         "airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath",
         return_value=DateTimeTrigger,
@@ -5288,17 +5344,17 @@ class TestTriggerRunner:
     async def test_create_triggers_emits_queue_delay_metric(
         self,
         mock_get_trigger_by_classpath,
-        mock_decrypt_kwargs,
+        mock_deserialize_kwargs,
         mock_timing,
         team_name,
         expected_tags,
     ):
-        mock_decrypt_kwargs.return_value = {"moment": timezone.utcnow() + datetime.timedelta(hours=1)}
+        mock_deserialize_kwargs.return_value = {"moment": timezone.utcnow() + datetime.timedelta(hours=1)}
 
         workload = workloads.RunTrigger.model_construct(
             id=1,
             classpath="abc",
-            encrypted_kwargs="fake",
+            encrypted_kwargs="{}",
             queued_at=100.0,
         )
 
@@ -5327,7 +5383,7 @@ class TestTriggerRunner:
         ],
     )
     @patch("airflow.jobs.triggerer_job_runner.stats.timing")
-    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs")
+    @patch("airflow.jobs.triggerer_job_runner.Trigger._deserialize_kwargs")
     @patch(
         "airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath",
         return_value=DateTimeTrigger,
@@ -5335,17 +5391,17 @@ class TestTriggerRunner:
     async def test_create_triggers_emits_creation_duration_metric(
         self,
         mock_get_trigger_by_classpath,
-        mock_decrypt_kwargs,
+        mock_deserialize_kwargs,
         mock_timing,
         team_name,
         expected_tags,
     ):
-        mock_decrypt_kwargs.return_value = {"moment": timezone.utcnow() + datetime.timedelta(hours=1)}
+        mock_deserialize_kwargs.return_value = {"moment": timezone.utcnow() + datetime.timedelta(hours=1)}
 
         workload = workloads.RunTrigger.model_construct(
             id=1,
             classpath="abc",
-            encrypted_kwargs="fake",
+            encrypted_kwargs="{}",
         )
 
         runner = TriggerRunner()

@@ -1323,6 +1323,34 @@ class TestEdgeCases:
         assert secrets_masker.redact(f"{{'v': 'token-value{escaped}'}}") == f"{{'v': '***{escaped}'}}"
 
 
+class TestFindMaskedValues:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param("Bearer first-value", {"first-value"}, id="string"),
+            pytest.param(
+                {"headers": {"a": ["x first-value"]}, "second-value": 1},
+                {"first-value", "second-value"},
+                id="nested",
+            ),
+            pytest.param(("first-value", None, 1.5, True), {"first-value"}, id="tuple"),
+            pytest.param({"id": 1234567}, {"1234567"}, id="number"),
+            pytest.param("a longer first-value", {"first-value", "longer first-value"}, id="overlapping"),
+            pytest.param({"password": "not registered"}, set(), id="sensitive-key-only"),
+        ],
+    )
+    def test_returns_only_registered_values_that_occur(self, value, expected):
+        secrets_masker = SecretsMasker()
+        configure_secrets_masker_for_test(secrets_masker)
+        for secret in ("first-value", "second-value", "third-value", "longer first-value", "1234567"):
+            secrets_masker.add_mask(secret)
+
+        assert secrets_masker.find_masked_values(value) == expected
+
+    def test_returns_nothing_when_nothing_is_registered(self):
+        assert SecretsMasker().find_masked_values({"a": "first-value"}) == set()
+
+
 class TestDirectMethodCalls:
     def test_redact_all_directly(self):
         secrets_masker = SecretsMasker()

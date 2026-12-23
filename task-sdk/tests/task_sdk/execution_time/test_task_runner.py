@@ -59,6 +59,7 @@ from airflow.listeners import hookimpl
 from airflow.models.task_coordinates import TaskCoordinateResolver
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
+from airflow.providers.standard.triggers.file import FileTrigger
 from airflow.providers.standard.triggers.temporal import DateTimeTrigger
 from airflow.sdk import (
     DAG,
@@ -73,7 +74,7 @@ from airflow.sdk import (
     timezone,
 )
 from airflow.sdk._shared.observability.metrics.base_stats_logger import StatsLogger
-from airflow.sdk._shared.secrets_masker import _secrets_masker
+from airflow.sdk._shared.secrets_masker import _secrets_masker, mask_secret, reset_secrets_masker
 from airflow.sdk._shared.state import AssetScope, TaskScope
 from airflow.sdk.api.datamodels._generated import (
     AssetProfile,
@@ -126,6 +127,7 @@ from airflow.sdk.exceptions import (
 )
 from airflow.sdk.execution_time import context as context_module, task_runner
 from airflow.sdk.execution_time.comms import (
+    MASKED_VALUES_KWARG,
     AssetEventResult,
     AssetEventsResult,
     AssetResult,
@@ -1329,6 +1331,32 @@ def test_run_deferred_basic(time_machine, create_runtime_ti, mock_supervisor_com
 
         # send will only be called when the TaskDeferred exception is raised
         mock_supervisor_comms.send.assert_any_call(expected_defer_task)
+
+
+@pytest.mark.enable_redact
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        pytest.param(
+            "/data/value-of-the-token/x", {MASKED_VALUES_KWARG: ["value-of-the-token"]}, id="masked"
+        ),
+        pytest.param("/data/x", {}, id="nothing-to-mask"),
+    ],
+)
+def test_defer_sends_the_masked_values_its_trigger_is_created_with(create_runtime_ti, path, expected):
+    reset_secrets_masker()
+    try:
+        mask_secret("value-of-the-token")
+        mask_secret("value-the-trigger-does-not-get")
+        trigger = FileTrigger(filepath=path)
+        ti = create_runtime_ti(task=BaseOperator(task_id="defers"))
+
+        msg, state = _defer_task(TaskDeferred(trigger=trigger, method_name="resume"), ti, mock.MagicMock())
+    finally:
+        reset_secrets_masker()
+
+    assert state == TaskInstanceState.DEFERRED
+    assert msg.trigger_kwargs == {**trigger.serialize()[1], **expected}
 
 
 class FakeEventTrigger(BaseEventTrigger):
