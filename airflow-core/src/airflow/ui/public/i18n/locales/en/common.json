@@ -332,6 +332,10 @@
       "title": "General"
     },
     "graph": {
+      "asTab": {
+        "helper": "Open the Graph in a tab of the details panel, so the Grid stays visible next to it.",
+        "label": "Show Graph as a tab"
+      },
       "defaultDirection": {
         "helper": "Layout direction for Dag and asset graphs you haven't set individually.",
         "label": "Default graph direction"

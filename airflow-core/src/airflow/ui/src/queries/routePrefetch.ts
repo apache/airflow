@@ -44,6 +44,7 @@ import {
   DEFAULT_DAG_VIEW_KEY,
   DEFAULT_LANDING_PAGE_KEY,
   DEFAULT_TASK_INSTANCE_TAB_KEY,
+  GRAPH_AS_TAB_KEY,
 } from "src/constants/localStorage";
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { DEFAULT_TASK_INSTANCE_TAB_PATHS, type DefaultTaskInstanceTab } from "src/constants/tab";
@@ -107,15 +108,17 @@ const GRID_FILTER_SEARCH_PARAMS = [
 // The Grid's first page of runs, as the Grid and DetailsLayout request it: `limit` comes from the URL, else
 // the Dag's stored limit, else the default, plus one to detect a next page. Skipped when the URL filters the
 // runs, and in the Gantt view on run and task pages, whose limit also depends on the panel width; Dag pages
-// show the Grid for a stored Gantt view, as DetailsLayout does. In the graph view, only DetailsLayout requests
-// this page, and only on run and task pages.
+// show the Grid for a stored Gantt view, and every page does for a stored graph view if the Graph is a tab, as
+// DetailsLayout does. In the graph view, only DetailsLayout requests this page, and only on run and task pages.
 const prefetchGridFirstPage = (
   queryClient: QueryClient,
   { dagId, onRunPage, request }: { dagId: string; onRunPage: boolean; request: Request },
 ) => {
   const { searchParams } = new URL(request.url);
   const storedView = readStoredValue(DEFAULT_DAG_VIEW_KEY, "grid") as DagView;
-  const dagView = !onRunPage && storedView === "gantt" ? "grid" : storedView;
+  const graphAsTab = readStoredValue(GRAPH_AS_TAB_KEY, false) === true;
+  const dagView =
+    (!onRunPage && storedView === "gantt") || (graphAsTab && storedView === "graph") ? "grid" : storedView;
 
   if (
     GRID_FILTER_SEARCH_PARAMS.some((key) => searchParams.has(key)) ||

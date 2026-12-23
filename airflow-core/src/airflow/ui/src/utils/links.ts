@@ -27,6 +27,7 @@ import {
   type TaskInstanceTabValue,
 } from "src/constants/tab";
 import { routerConfig, taskInstanceRoutes } from "src/router";
+import { getGraphTabPath } from "src/utils/tab";
 
 // Links address the current execution at these coordinates; a try_number would pin the page to one attempt.
 export const getTaskInstanceLink = (
@@ -193,7 +194,7 @@ export const buildTaskInstanceUrl = (params: {
     }
   }
 
-  return `${basePath}${additionalPath}`;
+  return `${basePath}${getGraphTabPath(currentPathname) || additionalPath}`;
 };
 
 /**

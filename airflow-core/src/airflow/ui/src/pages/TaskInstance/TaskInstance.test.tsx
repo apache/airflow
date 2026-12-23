@@ -281,9 +281,13 @@ describe("TaskInstance", () => {
     expect(await screen.findByTestId("header-card-skeleton")).toBeVisible();
     expect(screen.queryByText("common:noItemsFound")).not.toBeInTheDocument();
   });
-  it.each(["logs", "xcom"])(
+  it.each([
+    ["logs", "logs"],
+    ["xcom", "logs"],
+    ["graph", "graph"],
+  ])(
     "opens a retained execution from %s without showing its current replacement or exposing live-only tabs",
-    async (tab) => {
+    async (tab, openTab) => {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const regionId = "11111111-1111-4111-8111-111111111111";
 
@@ -315,7 +319,7 @@ describe("TaskInstance", () => {
       );
 
       expect(await screen.findByText("retained-id")).toBeVisible();
-      expect(screen.getByTestId("location").textContent).toContain(`/tasks/${TASK_A}/logs?`);
+      expect(screen.getByTestId("location").textContent).toContain(`/tasks/${TASK_A}/${openTab}?`);
       expect(history).toHaveBeenCalledWith(
         expect.objectContaining({ regionId, regionIndex: 3, taskTryNumber: 2 }),
       );

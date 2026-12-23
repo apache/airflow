@@ -25,6 +25,7 @@ import type { GridRunsResponse } from "openapi/requests";
 import type { GridTask } from "src/layouts/Details/Grid/utils";
 
 import { buildTaskInstanceUrl } from "src/utils/links";
+import { getGraphTabPath } from "src/utils/tab";
 
 import {
   NavigationModes,
@@ -78,9 +79,9 @@ const buildPath = (params: {
 
   switch (mode) {
     case NavigationModes.RUN:
-      return `/dags/${dagId}/runs/${run.run_id}`;
+      return `/dags/${dagId}/runs/${run.run_id}${getGraphTabPath(pathname)}`;
     case NavigationModes.TASK:
-      return `/dags/${dagId}/tasks/${groupPath}${task.id}`;
+      return `/dags/${dagId}/tasks/${groupPath}${task.id}${getGraphTabPath(pathname)}`;
     case NavigationModes.TI:
       return buildTaskInstanceUrl({
         currentPathname: pathname,

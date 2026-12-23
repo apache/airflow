@@ -172,6 +172,16 @@ describe("SearchMapIndexes", () => {
     );
   });
 
+  it("keeps the Graph tab open when switching to all map indexes", () => {
+    renderSearch("/dags/my_dag/runs/run_1/tasks/task_1/mapped/2/graph", `${MAPPED_ROUTE}/graph`);
+
+    fireEvent.click(screen.getByRole("button", { name: "allMapIndexes" }));
+
+    expect(screen.getByTestId("location").textContent).toBe(
+      "/dags/my_dag/runs/run_1/tasks/task_1/mapped/graph",
+    );
+  });
+
   it("searches the task's instances by rendered map index", async () => {
     const getMapped = vi
       .spyOn(TaskInstanceService, "getMappedTaskInstances")

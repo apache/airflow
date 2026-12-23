@@ -26,6 +26,7 @@ import TaskInstanceTooltip from "src/components/TaskInstanceTooltip";
 
 import { useColorMode } from "src/context/colorMode";
 import { setExecutionCoordinates, stripExecutionParams } from "src/utils/executionParams";
+import { useGraphTabPath } from "src/utils/tab";
 
 import { SELECTED_TASK_OUTLINE_COLOR, TASK_BAR_HEIGHT_PX } from "./constants";
 
@@ -43,6 +44,7 @@ type Props = {
 export const MappedGridTI = ({ dagId, instance, mapIndex, rowId, runId, taskId }: Props) => {
   const { mapIndex: selectedMapIndex, runId: selectedRunId, taskId: selectedTaskId } = useParams();
   const [searchParams] = useSearchParams();
+  const graphTabPath = useGraphTabPath();
   const { colorMode = "light" } = useColorMode();
 
   const isSelectedRow = selectedTaskId === taskId && selectedMapIndex === String(mapIndex);
@@ -77,7 +79,7 @@ export const MappedGridTI = ({ dagId, instance, mapIndex, rowId, runId, taskId }
               data-testid={`grid-${runId}-${rowId}`}
               replace
               to={{
-                pathname: `/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped/${mapIndex}`,
+                pathname: `/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped/${mapIndex}${graphTabPath}`,
                 search: setExecutionCoordinates(
                   stripExecutionParams(searchParams),
                   instance.region_id,

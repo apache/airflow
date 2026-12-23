@@ -30,6 +30,7 @@ import { useColorMode } from "src/context/colorMode";
 import { setExecutionCoordinates, stripExecutionParams } from "src/utils/executionParams";
 import { buildTaskInstanceUrl } from "src/utils/links";
 import { sortStateEntries } from "src/utils/stateUtils";
+import { getGraphTabPath } from "src/utils/tab";
 
 import { NOTE_GRADIENT, SELECTED_TASK_OUTLINE_COLOR, TASK_BAR_HEIGHT_PX } from "./constants";
 
@@ -91,7 +92,7 @@ export const GridTI = ({
         runId,
         taskId,
       })
-    : `/dags/${dagId}/tasks/${isGroup ? "group/" : ""}${taskId}`;
+    : `/dags/${dagId}/tasks/${isGroup ? "group/" : ""}${taskId}${getGraphTabPath(location.pathname)}`;
 
   const redirectionSearch = setExecutionCoordinates(
     stripExecutionParams(searchParams),

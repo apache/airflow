@@ -321,6 +321,20 @@ describe("buildTaskInstanceUrl", () => {
       }),
     ).toBe("/dags/new_dag/runs/new_run/tasks/new_task/mapped");
   });
+
+  it.each([
+    { expected: "/dags/my_dag/runs/run_2/tasks/task_2", params: {} },
+    { expected: "/dags/my_dag/runs/run_2/tasks/group/task_2", params: { isGroup: true } },
+    { expected: "/dags/my_dag/runs/run_2/tasks/task_2/mapped", params: { isMapped: true } },
+    { expected: "/dags/my_dag/runs/run_2/tasks/task_2/mapped/4", params: { isMapped: true, mapIndex: "4" } },
+  ])("keeps the Graph tab open on $expected", ({ expected, params }) => {
+    const build = (currentPathname: string) =>
+      buildTaskInstanceUrl({ currentPathname, dagId: "my_dag", runId: "run_2", taskId: "task_2", ...params });
+
+    expect(build("/dags/my_dag/runs/run_1/graph")).toBe(`${expected}/graph`);
+    // A task group of that name, not the tab.
+    expect(build("/dags/my_dag/runs/run_1/tasks/group/graph")).toBe(expected);
+  });
 });
 
 describe("getNextHref", () => {

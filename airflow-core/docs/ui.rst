@@ -218,6 +218,10 @@ recent run history.
 
 Use the dropdown at the top to switch between Dag runs and see how task states changed across executions.
 
+By default, the Graph View replaces the Grid View in the left panel. To see both at once, open **User > Settings** and
+turn on **Show Graph as a tab**. The Graph then opens in a tab of the details panel on the right, next to the Grid, and
+stays open while you move between runs, tasks, and task groups. The preference is saved in your browser.
+
 .. tab-set::
     :sync-group: ui-theme
 

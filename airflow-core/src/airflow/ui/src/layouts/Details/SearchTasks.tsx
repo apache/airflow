@@ -34,6 +34,7 @@ import { useAdvancedSearch } from "src/hooks/useAdvancedSearch";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { setExecutionCoordinates, stripExecutionParams } from "src/utils/executionParams";
 import { buildTaskInstanceUrl } from "src/utils/links";
+import { getGraphTabPath } from "src/utils/tab";
 
 import { SEARCH_LIMIT } from "./searchOptions";
 
@@ -148,7 +149,9 @@ export const SearchTasks = ({
     if (runId === undefined) {
       onClose();
       void Promise.resolve(
-        navigate(`/dags/${dagId}/tasks/${selected.value}${getTaskTabPath(pathname, dagId, currentTaskId)}`),
+        navigate(
+          `/dags/${dagId}/tasks/${selected.value}${getGraphTabPath(pathname) || getTaskTabPath(pathname, dagId, currentTaskId)}`,
+        ),
       );
 
       return;
