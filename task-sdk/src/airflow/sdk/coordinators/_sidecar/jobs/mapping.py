@@ -41,7 +41,7 @@ from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._sidecar.app import SidecarRouter
 from airflow.sdk.coordinators._sidecar.comms import SidecarCall
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
-from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
+from airflow.sdk.exceptions import AirflowFailException, AirflowSensorTimeout, AirflowSkipException
 from airflow.sdk.execution_time.comms import ArgBindingsFailed, ArgBindingsResult
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.serde import serialize
@@ -155,8 +155,8 @@ def resolve_task_args(request: ResolveTaskArgs) -> ArgBindingsResult | ArgBindin
         return ArgBindingsResult.model_validate({"bindings": entries})
     except AirflowSkipException as e:
         return ArgBindingsFailed(outcome="skip", error=str(e))
-    except (BindingsMismatchError, AirflowFailException) as e:
-        # A map() callable fails a Python task without retry with AirflowFailException, so it does here too.
+    except (BindingsMismatchError, AirflowFailException, AirflowSensorTimeout) as e:
+        # These fail a Python task without retry when a map() callable raises them, so they do here too.
         return ArgBindingsFailed(outcome="fail_without_retry", error=str(e))
     except Exception as e:
         log.exception("Failed to resolve the task's arguments", task_id=request.ti.task_id)

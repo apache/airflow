@@ -57,7 +57,7 @@ from airflow.sdk.definitions.context import (
     get_parsing_context,
 )
 from airflow.sdk.definitions.xcom_arg import PlainXComArg
-from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
+from airflow.sdk.exceptions import AirflowFailException, AirflowSensorTimeout, AirflowSkipException
 from airflow.sdk.execution_time import context as context_module
 from airflow.sdk.execution_time.comms import (
     ArgBindingsFailed,
@@ -533,6 +533,15 @@ def test_an_airflow_fail_exception_fails_the_task_without_retries(mock_load, mak
     reply = resolve_task_args(_request(make_ti_context, [_PARAM]))
 
     assert reply == ArgBindingsFailed(outcome="fail_without_retry", error="bad row")
+
+
+@mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True)
+def test_a_sensor_timeout_fails_the_task_without_retries(mock_load, make_ti_context):
+    mock_load.side_effect = AirflowSensorTimeout("waited too long")
+
+    reply = resolve_task_args(_request(make_ti_context, [_PARAM]))
+
+    assert reply == ArgBindingsFailed(outcome="fail_without_retry", error="waited too long")
 
 
 @mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True)
