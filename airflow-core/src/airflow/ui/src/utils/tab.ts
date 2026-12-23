@@ -63,6 +63,6 @@ const LEVEL_PATH = /^\/dags\/[^/]+(?:\/runs\/[^/]+)?(?:\/tasks\/(?:group\/)?[^/]
  * tab open. The level is taken off first because a Dag, run, task or task group can itself be named "graph".
  */
 export const getGraphTabPath = (pathname: string): string =>
-  pathname.replace(LEVEL_PATH, "").split("/")[1] === "graph" ? "/graph" : "";
+  pathname.replace(LEVEL_PATH, "").split("/")[1] === TabName.Graph ? `/${TabName.Graph}` : "";
 
 export const useGraphTabPath = (): string => getGraphTabPath(useLocation().pathname);

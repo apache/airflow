@@ -19,7 +19,7 @@
 import { useState } from "react";
 
 import { Box, Flex } from "@chakra-ui/react";
-import { useParams } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
 import { DagVersionSelect } from "src/components/DagVersionSelect";
 import { GraphTaskFilters } from "src/components/GraphTaskFilters";
@@ -29,19 +29,13 @@ import { GroupsContext, useGroups } from "src/context/groups";
 import { Graph } from "./Graph";
 import { GraphOptions, OptionsPopover } from "./PanelButtons";
 
-/**
- * The Graph and its controls, next to the Grid. They share which groups are open, but not:
- *
- * - All group ids: the Graph reports only those its filters leave, and the Grid expands every one of them.
- * - The page of a mapped task: the Grid pages through the map indexes of all its runs and the Graph through
- *   those of one, so the one with fewer would keep pulling the other back. The Graph follows the Grid's page
- *   until it is paged itself, and again once something else is selected.
- */
 export const GraphTab = () => {
   const groups = useGroups();
-  const selection = JSON.stringify(useParams());
-  const [paged, setPaged] = useState<{ pages: Record<string, number>; selection: string }>();
-  const ownPages = paged?.selection === selection ? paged.pages : {};
+  const { pathname } = useLocation();
+  // The Grid next to it pages through the map indexes of all its runs, the Graph through those of one. If they
+  // shared a page, the Graph would keep moving the Grid back to the last page of that run.
+  const [paged, setPaged] = useState<{ pages: Record<string, number>; pathname: string }>();
+  const ownPages = paged?.pathname === pathname ? paged.pages : {};
 
   return (
     <Box flex={1} mb={3} minH={0} position="relative">
@@ -56,8 +50,9 @@ export const GraphTab = () => {
         value={{
           ...groups,
           mappedPages: { ...groups.mappedPages, ...ownPages },
+          // The Graph reports only the groups its filters leave, and the Grid can expand all of them.
           setAllGroupIds: () => undefined,
-          setMappedPage: (taskId, page) => setPaged({ pages: { ...ownPages, [taskId]: page }, selection }),
+          setMappedPage: (taskId, page) => setPaged({ pages: { ...ownPages, [taskId]: page }, pathname }),
         }}
       >
         <Graph />

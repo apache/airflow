@@ -216,7 +216,7 @@ export const PanelButtons = ({
           borderRadius="md"
           isIcon
           onChange={handleDagViewChange}
-          options={dagViewOptions.filter(({ value }) => !(graphAsTab && value === "graph"))}
+          options={graphAsTab ? dagViewOptions.filter(({ value }) => value !== "graph") : dagViewOptions}
           value={dagView}
         />
         <Flex alignItems="center" gap={1} justifyContent="space-between">

@@ -171,11 +171,8 @@ it("falls back to grid when stored dagView is gantt and no runId is present with
   expect(mockPanelButtons).toHaveBeenLastCalledWith(expect.objectContaining({ dagView: "gantt" }));
 });
 
-it("shows the Grid for a stored Graph view once the Graph is a tab, which stays mounted between levels", () => {
-  mockLocalStorageStore.set(DEFAULT_DAG_VIEW_KEY, "graph");
-  mockLocalStorageStore.set(GRAPH_AS_TAB_KEY, true);
-
-  render(
+it("moves a stored Graph view to a tab once it is shown as one, and keeps it mounted between levels", () => {
+  const layout = (
     <BaseWrapper>
       <MemoryRouter initialEntries={["/dags/test_dag/graph"]}>
         <Link to="/dags/test_dag/runs/run_1/graph">run</Link>
@@ -184,8 +181,19 @@ it("shows the Grid for a stored Graph view once the Graph is a tab, which stays 
           <Route element={<DetailsLayout />} path="/dags/:dagId/*" />
         </Routes>
       </MemoryRouter>
-    </BaseWrapper>,
+    </BaseWrapper>
   );
+
+  mockLocalStorageStore.set(DEFAULT_DAG_VIEW_KEY, "graph");
+
+  const { unmount } = render(layout);
+
+  expect(mockPanelButtons).toHaveBeenLastCalledWith(expect.objectContaining({ dagView: "graph" }));
+  expect(screen.queryByTestId("graph-tab")).toBeNull();
+
+  unmount();
+  mockLocalStorageStore.set(GRAPH_AS_TAB_KEY, true);
+  render(layout);
 
   expect(mockPanelButtons).toHaveBeenLastCalledWith(expect.objectContaining({ dagView: "grid" }));
   expect(mockSetLocalStorage).not.toHaveBeenCalled();
@@ -195,20 +203,6 @@ it("shows the Grid for a stored Graph view once the Graph is a tab, which stays 
   fireEvent.click(screen.getByText("run"));
   expect(screen.getByTestId("graph-tab")).toBe(graphTab);
   fireEvent.click(screen.getByText("first tab"));
-  expect(screen.queryByTestId("graph-tab")).toBeNull();
-});
-
-it("draws no graph for a link to the Graph tab when the Graph is not shown as a tab", () => {
-  render(
-    <BaseWrapper>
-      <MemoryRouter initialEntries={["/dags/test_dag/graph"]}>
-        <Routes>
-          <Route element={<DetailsLayout />} path="/dags/:dagId/*" />
-        </Routes>
-      </MemoryRouter>
-    </BaseWrapper>,
-  );
-
   expect(screen.queryByTestId("graph-tab")).toBeNull();
 });
 

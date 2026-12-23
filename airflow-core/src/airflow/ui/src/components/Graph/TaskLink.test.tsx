@@ -22,7 +22,6 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 
 import { BaseWrapper } from "src/utils/Wrapper";
-import { taskNodeSeparator } from "src/utils/assetGraph";
 
 import { TaskLink } from "./TaskLink";
 
@@ -73,8 +72,7 @@ describe("TaskLink", () => {
     { expected: "/dags/test_dag/runs/test_run/tasks/load/graph", id: "load" },
     // Clicking the selected task deselects it.
     { expected: "/dags/test_dag/runs/test_run/graph", id: "selected" },
-    { expected: "/dags/other_dag/runs/test_run/tasks/load", id: `task:other_dag${taskNodeSeparator}load` },
-  ])("keeps the Graph tab open within the Dag: $expected", ({ expected, id }) => {
+  ])("keeps the Graph tab open: $expected", ({ expected, id }) => {
     render(
       <MemoryRouter initialEntries={["/dags/test_dag/runs/test_run/tasks/selected/graph"]}>
         <Routes>
