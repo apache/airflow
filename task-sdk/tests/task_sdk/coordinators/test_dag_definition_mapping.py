@@ -591,3 +591,53 @@ def test_a_whole_map_zip_or_concat_result_in_partial_is_a_mismatch(rows, make_ti
 
     with pytest.raises(SerializedDagError, match="'extra' receives a whole map\\(\\), zip\\(\\) or concat"):
         _resolve(make_ti_context, 0, bindings, dag)
+
+
+_LOOP_ROWS = {"__type": "xcomref", "__var": {"task_id": "loop.rows", "key": "return_value"}}
+
+
+def _put_rows_in_a_loop(dag: dict) -> dict:
+    """Move the task ``rows`` of *dag* into the loop ``loop``, as ``loop.rows``."""
+    dag["tasks"][0]["__var"]["task_id"] = "loop.rows"
+    children = dag["task_group"]["children"]
+    del children["rows"]
+    children["loop"] = [
+        "taskgroup",
+        {
+            "_group_id": "loop",
+            "loop": {
+                "max_iterations": 3,
+                "has_until": False,
+                "terminal_task_id": "loop.rows",
+                "gate_task_id": "loop.gate",
+            },
+            "children": {"loop.rows": ["operator", "loop.rows"]},
+        },
+    ]
+    return dag
+
+
+def test_a_loop_task_given_to_partial_is_a_sequence(rows, make_ti_context):
+    bindings = [{"name": "path", "kind": "param"}, {"name": "totals", "kind": "param"}]
+    dag = _build_dag(
+        _build_dict_of_lists(path=["a.csv", "b.csv"]),
+        bindings,
+        partial_kwargs=_build_partial(totals=_LOOP_ROWS),
+    )
+
+    assert _resolve(make_ti_context, 1, bindings, _put_rows_in_a_loop(dag)) == [
+        {"name": "path", "kind": "literal", "value": "b.csv"},
+        {"name": "totals", "kind": "sequence", "task_id": "loop.rows"},
+    ]
+
+
+def test_a_task_group_member_reading_a_loop_task_gets_a_sequence(rows, make_ti_context):
+    totals = {"name": "totals", "kind": "xcom", "task_id": "loop.rows"}
+    bindings = [_GROUP_ARG, totals]
+    dag = _build_group_dag(_build_dict_of_lists(x=["a", "b"]))
+    dag["tasks"][1]["__var"]["_arg_bindings"] = bindings
+
+    assert _resolve(make_ti_context, 1, bindings, _put_rows_in_a_loop(dag), "group.load") == [
+        {"name": "x", "kind": "literal", "value": "b"},
+        {"name": "totals", "kind": "sequence", "task_id": "loop.rows"},
+    ]

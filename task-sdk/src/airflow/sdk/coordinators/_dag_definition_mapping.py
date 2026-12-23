@@ -50,6 +50,7 @@ from airflow.sdk.definitions._internal.expandinput import (
     ListOfDictsExpandInput,
     MappedArgument,
 )
+from airflow.sdk.definitions._internal.loop import LoopTaskGroup
 from airflow.sdk.definitions.dag import DAG
 from airflow.sdk.definitions.taskgroup import MappedTaskGroup, TaskGroup
 from airflow.sdk.definitions.xcom_arg import (
@@ -168,10 +169,15 @@ class _SerializedDagRebuilder:
             "dag": self.dag,
             "prefix_group_id": data.get("prefix_group_id", True),
         }
-        if data.get("is_mapped") and (expand_input := data.get("expand_input")) is not None:
+        if (loop := data.get("loop")) is not None:
+            # A loop task read from outside the loop resolves to all its iterations, as in Python.
+            group: TaskGroup = LoopTaskGroup(
+                max_iterations=loop["max_iterations"], has_until=loop["has_until"], **common
+            )
+        elif data.get("is_mapped") and (expand_input := data.get("expand_input")) is not None:
             decoded, mapped_keys = self.decode_expand_input(expand_input)
             self.mapped_group_keys[group_id] = mapped_keys
-            group: TaskGroup = MappedTaskGroup(expand_input=decoded, **common)
+            group = MappedTaskGroup(expand_input=decoded, **common)
         else:
             group = TaskGroup(**common)
         self.groups[group_id] = group
