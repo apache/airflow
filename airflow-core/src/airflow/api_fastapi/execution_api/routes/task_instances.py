@@ -366,17 +366,42 @@ async def ti_run(
             },
         )
     else:
+
+        async def _read_dag_once(
+            version_id: UUID, dag_hash: str, read_dag: Callable[[], SerializedDAG]
+        ) -> SerializedDAG:
+            reads = request.app.state.task_start_dag_reads
+            key = (asyncio.get_running_loop(), version_id, dag_hash)
+            if (read := reads.get(key)) is None:
+                reads[key] = read = asyncio.create_task(run_in_threadpool(read_dag))
+            return await asyncio.shield(read)
+
+        def _deserialize_off_loop(
+            version_id: UUID, dag_hash: str, read_dag: Callable[[], SerializedDAG]
+        ) -> SerializedDAG:
+            # Called inside run_sync. The worker receives only the loaded Dag payload.
+            return await_only(_read_dag_once(version_id, dag_hash, read_dag))
+
+        def _load_dag(version_id: UUID, *, session: Session) -> SerializedDAG | None:
+            return dag_bag.get_dag(version_id, session=session, deserialize=_deserialize_off_loop)
+
         # A stub task whose arguments the client cannot read must not start: it fails here, honoring its
         # retries, so a retry can run on an upgraded worker instead of waiting in queued.
         if ti.is_stub and client_supports_arg_bindings():
-            serialized_task = get_task(dag_bag, ti, session=session)
+            serialized_task = await session.run_sync(
+                lambda sync_session: get_task(
+                    dag_bag, ti, session=sync_session, load_dag=partial(_load_dag, session=sync_session)
+                )
+            )
             if serialized_task is not None and bindings_need_newer_client(serialized_task):
-                _fail_stub_that_needs_newer_client(
-                    ti=ti,
-                    hostname=ti_run_payload.hostname,
-                    session=session,
-                    dag_bag=dag_bag,
-                    task_instance_id=task_instance_id,
+                await session.run_sync(
+                    lambda sync_session: _fail_stub_that_needs_newer_client(
+                        ti=ti,
+                        hostname=ti_run_payload.hostname,
+                        session=sync_session,
+                        dag_bag=dag_bag,
+                        task_instance_id=task_instance_id,
+                    )
                 )
                 raise HTTPException(
                     status_code=HTTP_422_UNPROCESSABLE_CONTENT,
@@ -385,6 +410,7 @@ async def ti_run(
                         "message": get_mapped_task_need_newer_client_message(),
                     },
                 )
+
         log.info("Task started", previous_state=previous_state, hostname=ti_run_payload.hostname)
         session.add(
             Log(
@@ -491,24 +517,6 @@ async def ti_run(
             should_retry=_is_eligible_to_retry(previous_state, ti.try_number, ti.max_tries),
             multi_team=conf.getboolean("core", "multi_team"),
         )
-
-        async def _read_dag_once(
-            version_id: UUID, dag_hash: str, read_dag: Callable[[], SerializedDAG]
-        ) -> SerializedDAG:
-            reads = request.app.state.task_start_dag_reads
-            key = (asyncio.get_running_loop(), version_id, dag_hash)
-            if (read := reads.get(key)) is None:
-                reads[key] = read = asyncio.create_task(run_in_threadpool(read_dag))
-            return await asyncio.shield(read)
-
-        def _deserialize_off_loop(
-            version_id: UUID, dag_hash: str, read_dag: Callable[[], SerializedDAG]
-        ) -> SerializedDAG:
-            # Called inside run_sync. The worker receives only the loaded Dag payload.
-            return await_only(_read_dag_once(version_id, dag_hash, read_dag))
-
-        def _load_dag(version_id: UUID, *, session: Session) -> SerializedDAG | None:
-            return dag_bag.get_dag(version_id, session=session, deserialize=_deserialize_off_loop)
 
         if ti.region_id != SENTINEL_REGION_ID:
 
