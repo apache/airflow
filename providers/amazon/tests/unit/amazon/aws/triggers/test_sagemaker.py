@@ -177,12 +177,12 @@ class TestSagemakerTrigger:
             "endpoint",
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_waiter", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_async_conn", autospec=True)
     async def test_sagemaker_trigger_run_all_job_types(self, mock_async_conn, mock_get_waiter, job_type):
         mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
 
-        mock_get_waiter().wait = AsyncMock()
+        mock_get_waiter.return_value.wait = AsyncMock()
 
         sagemaker_trigger = SageMakerTrigger(
             job_name=JOB_NAME,
@@ -346,8 +346,8 @@ class TestSagemakerTrigger:
             ),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_waiter", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_async_conn", autospec=True)
     async def test_run_waiter_errors(
         self, mock_async_conn, mock_get_waiter, errors, expected_status, expected_message
     ):
@@ -397,11 +397,11 @@ class TestSagemakerPipelineTrigger:
         assert trigger.waiter_name == "PipelineExecutionStopped"
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_waiter", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
         mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_get_waiter.return_value.wait = AsyncMock()
 
         trigger = SageMakerPipelineTrigger(
             waiter_type=SageMakerPipelineTrigger.Type.COMPLETE,
@@ -416,9 +416,9 @@ class TestSagemakerPipelineTrigger:
         assert response == TriggerEvent({"status": "success", "value": PIPELINE_ARN})
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.sagemaker.asyncio.sleep")
-    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.triggers.sagemaker.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_waiter", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_async_conn", autospec=True)
     async def test_run_logs_steps_then_succeeds(self, mock_async_conn, mock_get_waiter, mock_sleep):
         conn = mock.MagicMock()
         conn.list_pipeline_execution_steps = AsyncMock(
@@ -437,7 +437,7 @@ class TestSagemakerPipelineTrigger:
             reason="not done yet",
             last_response={"PipelineExecutionStatus": "Executing"},
         )
-        mock_get_waiter().wait = AsyncMock(side_effect=[non_terminal_error, None])
+        mock_get_waiter.return_value.wait = AsyncMock(side_effect=[non_terminal_error, None])
 
         trigger = SageMakerPipelineTrigger(
             waiter_type=SageMakerPipelineTrigger.Type.COMPLETE,
@@ -453,8 +453,8 @@ class TestSagemakerPipelineTrigger:
         conn.list_pipeline_execution_steps.assert_awaited_once_with(PipelineExecutionArn=PIPELINE_ARN)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_waiter")
-    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_waiter", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.sagemaker.SageMakerHook.get_async_conn", autospec=True)
     async def test_run_raises_on_terminal_failure(self, mock_async_conn, mock_get_waiter):
         mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
         terminal_error = WaiterError(
@@ -462,7 +462,7 @@ class TestSagemakerPipelineTrigger:
             reason="terminal failure",
             last_response={"PipelineExecutionStatus": "Failed"},
         )
-        mock_get_waiter().wait = AsyncMock(side_effect=terminal_error)
+        mock_get_waiter.return_value.wait = AsyncMock(side_effect=terminal_error)
 
         trigger = SageMakerPipelineTrigger(
             waiter_type=SageMakerPipelineTrigger.Type.COMPLETE,

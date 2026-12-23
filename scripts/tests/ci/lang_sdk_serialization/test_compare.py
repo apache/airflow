@@ -449,3 +449,6 @@ def test_test_dags_require_the_feature_of_each_key_they_use():
             assert "edge_labels" in required, case["dag_id"]
         if case.get("loops"):
             assert "loops" in required, case["dag_id"]
+        specs = [case.get("spec", {}), *(task.get("spec", {}) for task in case["tasks"])]
+        if any("params" in spec for spec in specs):
+            assert "params" in required, case["dag_id"]

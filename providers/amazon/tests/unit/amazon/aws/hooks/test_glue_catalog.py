@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import boto3
 import botocore.exceptions
@@ -60,15 +61,15 @@ class TestGlueCatalogHook:
         hook = GlueCatalogHook(region_name="us-west-2")
         assert hook.region_name == "us-west-2"
 
-    @mock.patch.object(GlueCatalogHook, "get_conn")
+    @mock.patch.object(GlueCatalogHook, "get_conn", autospec=True)
     def test_get_partitions_empty(self, mock_get_conn):
         response = set()
-        mock_get_conn.get_paginator.paginate.return_value = response
+        mock_get_conn.return_value.get_paginator.return_value.paginate.return_value = response
         hook = GlueCatalogHook(region_name="us-east-1")
 
         assert hook.get_partitions("db", "tbl") == set()
 
-    @mock.patch.object(GlueCatalogHook, "get_conn")
+    @mock.patch.object(GlueCatalogHook, "get_conn", autospec=True)
     def test_get_partitions(self, mock_get_conn):
         response = [{"Partitions": [{"Values": ["2015-01-01"]}]}]
         mock_paginator = mock.Mock()
@@ -88,15 +89,15 @@ class TestGlueCatalogHook:
             PaginationConfig={"PageSize": 2, "MaxItems": 3},
         )
 
-    @mock.patch.object(GlueCatalogHook, "get_partitions")
+    @mock.patch.object(GlueCatalogHook, "get_partitions", autospec=True)
     def test_check_for_partition(self, mock_get_partitions):
         mock_get_partitions.return_value = {("2018-01-01",)}
         hook = GlueCatalogHook(region_name="us-east-1")
 
         assert hook.check_for_partition("db", "tbl", "expr")
-        mock_get_partitions.assert_called_once_with("db", "tbl", "expr", max_items=1)
+        mock_get_partitions.assert_called_once_with(ANY, "db", "tbl", "expr", max_items=1)
 
-    @mock.patch.object(GlueCatalogHook, "get_partitions")
+    @mock.patch.object(GlueCatalogHook, "get_partitions", autospec=True)
     def test_check_for_partition_false(self, mock_get_partitions):
         mock_get_partitions.return_value = set()
         hook = GlueCatalogHook(region_name="us-east-1")
@@ -140,7 +141,7 @@ class TestGlueCatalogHook:
         assert result["DatabaseName"] == DB_NAME
         assert result["TableName"] == TABLE_INPUT["Name"]
 
-    @mock.patch.object(GlueCatalogHook, "get_conn")
+    @mock.patch.object(GlueCatalogHook, "get_conn", autospec=True)
     def test_get_partition_with_client_error(self, mocked_connection):
         mocked_client = mock.Mock()
         mocked_client.get_partition.side_effect = ClientError({}, "get_partition")
@@ -161,7 +162,7 @@ class TestGlueCatalogHook:
 
         assert result
 
-    @mock.patch.object(GlueCatalogHook, "get_conn")
+    @mock.patch.object(GlueCatalogHook, "get_conn", autospec=True)
     def test_create_partition_with_client_error(self, mocked_connection):
         mocked_client = mock.Mock()
         mocked_client.create_partition.side_effect = ClientError({}, "create_partition")

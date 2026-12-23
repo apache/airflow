@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 from unittest import mock
+from unittest.mock import ANY
 
 from airflow.providers.amazon.aws.hooks.glacier import GlacierHook
 
@@ -32,10 +33,14 @@ JOB_STATUS = {"Action": "", "StatusCode": "Succeeded"}
 
 class TestAmazonGlacierHook:
     def setup_method(self):
-        with mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.__init__", return_value=None):
+        with mock.patch(
+            "airflow.providers.amazon.aws.hooks.glacier.GlacierHook.__init__",
+            return_value=None,
+            autospec=True,
+        ):
             self.hook = GlacierHook(aws_conn_id="aws_default")
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn", autospec=True)
     def test_retrieve_inventory_should_return_job_id(self, mock_conn):
         # Given
         job_id = {"jobId": "1234abcd"}
@@ -43,10 +48,10 @@ class TestAmazonGlacierHook:
         mock_conn.return_value.initiate_job.return_value = job_id
         result = self.hook.retrieve_inventory(VAULT_NAME)
         # then
-        mock_conn.assert_called_once_with()
+        mock_conn.assert_called_once_with(ANY)
         assert job_id == result
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn", autospec=True)
     def test_retrieve_inventory_should_log_mgs(self, mock_conn, caplog):
         # given
         job_id = {"jobId": "1234abcd"}
@@ -63,16 +68,16 @@ class TestAmazonGlacierHook:
             f"Retrieval Job ID: {job_id.get('jobId')}",
         ]
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn", autospec=True)
     def test_retrieve_inventory_results_should_return_response(self, mock_conn):
         # when
         mock_conn.return_value.get_job_output.return_value = RESPONSE_BODY
         response = self.hook.retrieve_inventory_results(VAULT_NAME, JOB_ID)
         # then
-        mock_conn.assert_called_once_with()
+        mock_conn.assert_called_once_with(ANY)
         assert response == RESPONSE_BODY
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn", autospec=True)
     def test_retrieve_inventory_results_should_log_mgs(self, mock_conn, caplog):
         # when
         with caplog.at_level(logging.INFO, logger=self.hook.log.name):
@@ -82,16 +87,16 @@ class TestAmazonGlacierHook:
         # then
         assert caplog.messages == [f"Retrieving the job results for vault: {VAULT_NAME}..."]
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn", autospec=True)
     def test_describe_job_should_return_status_succeeded(self, mock_conn):
         # when
         mock_conn.return_value.describe_job.return_value = JOB_STATUS
         response = self.hook.describe_job(VAULT_NAME, JOB_ID)
         # then
-        mock_conn.assert_called_once_with()
+        mock_conn.assert_called_once_with(ANY)
         assert response == JOB_STATUS
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.glacier.GlacierHook.get_conn", autospec=True)
     def test_describe_job_should_log_mgs(self, mock_conn, caplog):
         # when
         with caplog.at_level(logging.INFO, logger=self.hook.log.name):

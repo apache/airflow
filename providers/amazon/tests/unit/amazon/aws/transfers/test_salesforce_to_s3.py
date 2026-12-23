@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -55,9 +56,9 @@ ACL_POLICY = None
 
 
 class TestSalesforceToGcsOperator:
-    @mock.patch.object(S3Hook, "load_file")
-    @mock.patch.object(SalesforceHook, "write_object_to_file")
-    @mock.patch.object(SalesforceHook, "make_query")
+    @mock.patch.object(S3Hook, "load_file", autospec=True)
+    @mock.patch.object(SalesforceHook, "write_object_to_file", autospec=True)
+    @mock.patch.object(SalesforceHook, "make_query", autospec=True)
     def test_execute(self, mock_make_query, mock_write_object_to_file, mock_load_file):
         mock_make_query.return_value = SALESFORCE_RESPONSE
 
@@ -98,10 +99,11 @@ class TestSalesforceToGcsOperator:
         assert f"s3://{S3_BUCKET}/{S3_KEY}" == operator.execute({})
 
         mock_make_query.assert_called_once_with(
-            query=QUERY, include_deleted=INCLUDE_DELETED, query_params=QUERY_PARAMS
+            ANY, query=QUERY, include_deleted=INCLUDE_DELETED, query_params=QUERY_PARAMS
         )
 
         mock_write_object_to_file.assert_called_once_with(
+            ANY,
             query_results=SALESFORCE_RESPONSE["records"],
             filename=mock.ANY,
             fmt=EXPORT_FORMAT,
@@ -110,6 +112,7 @@ class TestSalesforceToGcsOperator:
         )
 
         mock_load_file.assert_called_once_with(
+            ANY,
             bucket_name=S3_BUCKET,
             key=S3_KEY,
             filename=mock.ANY,

@@ -47,7 +47,7 @@ class TestAgentRuntimeReadyWaiter(TestBedrockAgentCoreControlCustomWaitersBase):
 
     @pytest.fixture
     def mock_getter(self):
-        with mock.patch.object(self.client, "get_agent_runtime") as getter:
+        with mock.patch.object(self.client, "get_agent_runtime", autospec=True) as getter:
             yield getter
 
     @pytest.mark.parametrize("state", SUCCESS_STATES)
@@ -86,7 +86,7 @@ class TestAgentRuntimeDeletedWaiter(TestBedrockAgentCoreControlCustomWaitersBase
 
     @pytest.fixture
     def mock_getter(self):
-        with mock.patch.object(self.client, "get_agent_runtime") as getter:
+        with mock.patch.object(self.client, "get_agent_runtime", autospec=True) as getter:
             yield getter
 
     def test_agent_runtime_deleted_complete(self, mock_getter):

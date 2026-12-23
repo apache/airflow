@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -39,7 +40,7 @@ class TestSageMakerAutoMLSensor:
             },
         }
 
-    @mock.patch.object(SageMakerHook, "_describe_auto_ml_job")
+    @mock.patch.object(SageMakerHook, "_describe_auto_ml_job", autospec=True)
     def test_sensor_with_failure(self, mock_describe):
         mock_describe.return_value = self.get_response_with_state("Failed")
         sensor = SageMakerAutoMLSensor(job_name="job_job", task_id="test_task")
@@ -47,9 +48,9 @@ class TestSageMakerAutoMLSensor:
         with pytest.raises(AirflowException):
             sensor.execute(None)
 
-        mock_describe.assert_called_once_with("job_job")
+        mock_describe.assert_called_once_with(ANY, "job_job")
 
-    @mock.patch.object(SageMakerHook, "_describe_auto_ml_job")
+    @mock.patch.object(SageMakerHook, "_describe_auto_ml_job", autospec=True)
     def test_sensor(self, mock_describe):
         mock_describe.side_effect = [
             self.get_response_with_state("InProgress"),

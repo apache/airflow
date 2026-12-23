@@ -256,7 +256,7 @@ class TestDmsHook:
     def test_init(self):
         assert self.dms.aws_conn_id == "aws_default"
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_describe_replication_tasks_with_no_tasks_found(self, mock_conn):
         mock_conn.return_value.describe_replication_tasks.return_value = {}
 
@@ -266,7 +266,7 @@ class TestDmsHook:
         assert marker is None
         assert len(tasks) == 0
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_describe_replication_tasks(self, mock_conn):
         mock_conn.return_value.describe_replication_tasks.return_value = MOCK_DESCRIBE_RESPONSE
         describe_tasks_kwargs = {
@@ -280,7 +280,7 @@ class TestDmsHook:
         assert len(tasks) == 1
         assert tasks[0]["ReplicationTaskArn"] == MOCK_TASK_ARN
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_describe_teplication_tasks_with_marker(self, mock_conn):
         mock_conn.return_value.describe_replication_tasks.return_value = MOCK_DESCRIBE_RESPONSE_WITH_MARKER
         describe_tasks_kwargs = {
@@ -294,7 +294,7 @@ class TestDmsHook:
         assert len(tasks) == 1
         assert tasks[0]["ReplicationTaskArn"] == MOCK_TASK_ARN
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_find_replication_tasks_by_arn(self, mock_conn):
         mock_conn.return_value.describe_replication_tasks.return_value = MOCK_DESCRIBE_RESPONSE
 
@@ -309,13 +309,13 @@ class TestDmsHook:
         assert len(tasks) == 1
         assert tasks[0]["ReplicationTaskArn"] == MOCK_TASK_ARN
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_get_task_description(self, mock_conn):
         mock_conn.return_value.describe_replication_tasks.return_value = MOCK_DESCRIBE_RESPONSE
 
         assert self.dms.get_task_description(MOCK_TASK_ARN) == MOCK_TASK_RESPONSE_DATA
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_get_task_status(self, mock_conn):
         mock_conn.return_value.describe_replication_tasks.return_value = MOCK_DESCRIBE_RESPONSE
 
@@ -329,7 +329,7 @@ class TestDmsHook:
         mock_conn.return_value.describe_replication_tasks.assert_called_with(**expected_call_params)
         assert status == MOCK_TASK_RESPONSE_DATA["Status"]
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_get_task_status_with_no_task_found(self, mock_conn):
         mock_conn.return_value.describe_replication_tasks.return_value = {}
         status = self.dms.get_task_status(MOCK_TASK_ARN)
@@ -337,7 +337,7 @@ class TestDmsHook:
         mock_conn.return_value.describe_replication_tasks.assert_called_once()
         assert status is None
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_create_replication_task(self, mock_conn):
         mock_conn.return_value.create_replication_task.return_value = MOCK_CREATE_RESPONSE
         result = self.dms.create_replication_task(**MOCK_DATA)
@@ -352,7 +352,7 @@ class TestDmsHook:
         mock_conn.return_value.create_replication_task.assert_called_with(**expected_call_params)
         assert result == MOCK_CREATE_RESPONSE["ReplicationTask"]["ReplicationTaskArn"]
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_start_replication_task(self, mock_conn):
         mock_conn.return_value.start_replication_task.return_value = MOCK_START_RESPONSE
         start_type = "start-replication"
@@ -368,7 +368,7 @@ class TestDmsHook:
         }
         mock_conn.return_value.start_replication_task.assert_called_with(**expected_call_params)
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_stop_replication_task(self, mock_conn):
         mock_conn.return_value.stop_replication_task.return_value = MOCK_STOP_RESPONSE
 
@@ -377,7 +377,7 @@ class TestDmsHook:
         expected_call_params = {"ReplicationTaskArn": MOCK_TASK_ARN}
         mock_conn.return_value.stop_replication_task.assert_called_with(**expected_call_params)
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_delete_replication_task(self, mock_conn):
         mock_conn.return_value.delete_replication_task.return_value = MOCK_DELETE_RESPONSE
 
@@ -386,7 +386,7 @@ class TestDmsHook:
         expected_call_params = {"ReplicationTaskArn": MOCK_TASK_ARN}
         mock_conn.return_value.delete_replication_task.assert_called_with(**expected_call_params)
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_replication_task(self, mock_conn):
         mock_modify_response = {"ReplicationTask": {**MOCK_TASK_RESPONSE_DATA, "Status": "modifying"}}
         mock_conn.return_value.modify_replication_task.return_value = mock_modify_response
@@ -398,7 +398,7 @@ class TestDmsHook:
         )
         assert result == mock_modify_response["ReplicationTask"]
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_replication_task_with_all_params(self, mock_conn):
         mock_modify_response = {"ReplicationTask": {**MOCK_TASK_RESPONSE_DATA, "Status": "modifying"}}
         mock_conn.return_value.modify_replication_task.return_value = mock_modify_response
@@ -425,7 +425,7 @@ class TestDmsHook:
         )
         assert result == mock_modify_response["ReplicationTask"]
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_modify_replication_task_with_cdc_start_position(self, mock_conn):
         mock_modify_response = {"ReplicationTask": {**MOCK_TASK_RESPONSE_DATA, "Status": "modifying"}}
         mock_conn.return_value.modify_replication_task.return_value = mock_modify_response
@@ -441,12 +441,12 @@ class TestDmsHook:
         )
         assert result == mock_modify_response["ReplicationTask"]
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_wait_for_task_status_with_unknown_target_status(self, mock_conn):
         with pytest.raises(TypeError, match="Status must be an instance of DmsTaskWaiterStatus"):
             self.dms.wait_for_task_status(MOCK_TASK_ARN, "unknown_status")
 
-    @mock.patch.object(DmsHook, "get_conn")
+    @mock.patch.object(DmsHook, "get_conn", autospec=True)
     def test_wait_for_task_status(self, mock_conn):
         self.dms.wait_for_task_status(replication_task_arn=MOCK_TASK_ARN, status=DmsTaskWaiterStatus.DELETED)
 
