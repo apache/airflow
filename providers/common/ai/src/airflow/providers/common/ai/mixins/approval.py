@@ -23,8 +23,7 @@ from collections.abc import Iterable
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
-from jinja2 import TemplateError
-
+from airflow.providers.common.ai.utils.notifiers import render_notifiers, send_notifications
 from airflow.providers.common.ai.utils.output_type import dump_output_to_json
 from airflow.providers.common.ai.utils.prompt import describe_prompt
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS
@@ -185,13 +184,17 @@ class LLMApprovalMixin:
     learns about it without watching the Required Actions page, the way
     :class:`~airflow.providers.standard.operators.hitl.HITLOperator` does with
     ``notifiers``.  The review ``subject`` and ``body`` are exposed as
-    ``{{ task.subject }}`` and ``{{ task.body }}`` in notifier templates.  A
-    notifier whose delivery raises is logged without failing the task, while a
-    template error fails the task.  A retry re-runs the LLM and re-notifies
-    with the regenerated output.  On Airflow 3.4+ the reopened review shows the
-    regenerated output too; on Airflow 3.1 to 3.3 it keeps the original subject,
-    body and editable output, so approving it unedited returns the first
-    attempt's output.
+    ``{{ task.subject }}`` and ``{{ task.body }}`` in notifier templates.
+    Template fields render before the review is written, so one that cannot render
+    fails the task with no review open.  A notifier that raises while sending is
+    logged without failing the task.  From Airflow 3.2.1, after 30 seconds the
+    task stops waiting for a notifier and goes on to wait for the review; a
+    message not yet sent can be lost when the task process exits.  Before 3.2.1
+    the task waits for the notifier, so set a timeout on the notifier's own
+    client.  A retry re-runs the LLM and re-notifies with the regenerated output.
+    On Airflow 3.4+ the reopened review shows the regenerated output too; on
+    Airflow 3.1 to 3.3 it keeps the original subject, body and editable output,
+    so approving it unedited returns the first attempt's output.
 
     ``approval_assigned_users`` restricts the review to the named users, the way
     :class:`~airflow.providers.standard.operators.hitl.HITLOperator` does with
@@ -299,6 +302,11 @@ class LLMApprovalMixin:
                 },
             }
 
+        self.subject = subject
+        self.body = body
+        # Before the request exists, so a template that cannot render leaves no review nobody was told about.
+        notifications = render_notifiers(self.approval_notifiers, context, task=self)
+
         upsert_hitl_detail(
             ti_id=ti_id,
             options=[LLMApprovalMixin.APPROVE, LLMApprovalMixin.REJECT],
@@ -310,15 +318,7 @@ class LLMApprovalMixin:
             assigned_users=self.approval_assigned_users,
         )
 
-        self.subject = subject
-        self.body = body
-        for notifier in self.approval_notifiers:
-            try:
-                notifier({**context})
-            except TemplateError:
-                raise
-            except Exception:
-                log.exception("Approval notifier %s failed; the review stays open", notifier)
+        send_notifications(notifications)
 
         continuation: dict[str, Any] = {"generated_output": output}
         if decision is not None:
