@@ -77,7 +77,7 @@ From top to bottom:
 | Writable layer, for changes made inside the container | Docker volume | one per worktree |
 | Difference between the worktree and the base, read-only | folder in the volume of the package store | one per worktree |
 | Package store, read-only | Docker volume | one per machine |
-| Base | CI image | usually one per target branch and Python version |
+| Base | CI image | one per target branch and Python version |
 
 In this example both worktrees need a newer `modal` than the base has, and worktree B also needs another
 `cadwyn`. The store has one copy of each:
@@ -144,15 +144,25 @@ The base is installed from the `uv.lock` of the target branch, not from the one 
 builds a new base when a worktree on the machine has merged a commit of the target branch where:
 
 * the pinned Python or OS dependencies images changed, or
-* `uv.lock` is more than 100 packages away from the current base.
+* `uv.lock` is more than 100 packages away from the current base, or
+* `AIRFLOW_CI_BUILD_EPOCH` in `Dockerfile.ci` was increased. Maintainers can use it to force a new base.
 
-Worktrees that have not merged that commit keep using the old base. Replayed over the last 90 days of
-`main`, this rule gives 8 bases, and `main` is never more than 99 packages away from the latest one.
+All worktrees of that target branch and Python version then move to the new base, including those that have
+not merged that commit. Otherwise the old base, another 12.5 GB, would have to stay until the last of them has
+merged it. Breeze never goes back to an older base.
+
+At its next start, each worktree prepares its difference again. Worktrees from before a large update then
+differ from the base in many packages, but the store has each of them only once. Three of the measured
+worktrees are about 240 packages behind. Separate copies for these three would take 8.1 GB, while the store
+and the differences of all 32 worktrees take 4.0 GB.
+
+Replayed over the last 90 days of `main`, this rule gives 8 bases, and `main` is never more than 99 packages
+away from the latest one.
 
 ### Cleanup
 
-Breeze removes the difference and the writable layer together with their worktree, as in ADR 19. A base is
-removed when no worktree uses it any more, and a package when no difference links to it. Nothing is
+Breeze removes the difference and the writable layer together with their worktree, as in ADR 19. A replaced
+base is removed when no container uses it any more, and a package when no difference links to it. Nothing is
 removed only because it is old.
 
 ### Scope
@@ -172,17 +182,23 @@ The sizes are for the same 32 worktrees and include one base image. The decision
 * **Only the package store, with a smaller local image.** It needs no extra permissions and takes about
   19 GB (estimated). It adds a second kind of CI image, and the first start downloads every package, which
   took about 9 minutes.
-* **An image for each set of versions, on a shared base layer.** It needs no extra permissions, but takes
-  about 56 GB (calculated). Every set of versions needs a build, and two images cannot share a package that
-  the base does not have.
+* **An image for each set of versions, on a shared base layer.** The first layer has the dependencies of the
+  target branch and changes only with the pinned Python and OS dependencies images. The second layer runs
+  `uv sync`. This uses only standard image layers and needs no extra permissions, but takes about 28 GB
+  (calculated). Every set of versions needs a build, and two images cannot share a package that the base does
+  not have. After an update of the pinned images, the old first layer has to stay for the worktrees that have
+  not merged it. If they moved to the new one, each different `uv.lock` would store its older packages again.
 * **`uv sync` at every start, without keeping the result.** This is the smallest change, but every start
   repeats the work. A worktree that is far from the image writes about 2.5 GB each time. It is only the
   fallback for when the mount is refused.
 
 ## Consequences
 
-* Differences and the package store took 4.0 GB for 32 worktrees, on top of a 12.5 GB base. Every other
-  base that is still in use adds up to 12.5 GB.
+* Differences and the package store took 4.0 GB for 32 worktrees, on top of a 12.5 GB base. Another target
+  branch or Python version needs its own base, up to 12.5 GB.
+* After the base is replaced, every worktree has to sync once more. Worktrees that have not merged the update
+  run with newer system packages than their own commit has. In the test, all 32 worktrees synced on one base,
+  and the 114 Dag tests of the oldest one passed.
 * A worktree is ready in a few seconds when it is reopened. The first start takes longer when the worktree
   is far from the base. One that was a month old took about 8 minutes, mostly for downloads.
 * On Linux, the development container runs without AppArmor. `docker exec` sessions still have `SYS_ADMIN`,
@@ -190,4 +206,5 @@ The sizes are for the same 32 worktrees and include one base image. The decision
   already has access to the Docker socket, so it could control the Docker daemon before this change too.
 * Changes to `Dockerfile.ci` or the installation scripts on the target branch no longer rebuild the image on
   their own. Until the base is replaced, a worktree can run with an older version of a tool from the image,
-  such as `pnpm`. `breeze ci-image build` still builds the image from the worktree.
+  such as `pnpm`. If a change has to reach everyone at once, the same commit can increase
+  `AIRFLOW_CI_BUILD_EPOCH`. `breeze ci-image build` still builds the image from the worktree.
