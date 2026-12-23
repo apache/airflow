@@ -1022,7 +1022,7 @@ class TestKubernetesPodOperator:
         else:
             mock_process_pod_deletion.assert_called_once_with(mock_found_pod)
             mock_create_pod.assert_called_once_with(pod=mock_pod_request_obj)
-            assert (result.metadata.name, result.metadata.namespace) == ("created-pod", "created-namespace")
+            assert result is mock_pod_request_obj
 
     @pytest.mark.parametrize(
         ("pod_phase", "pod_reason", "should_reuse"),
@@ -1080,7 +1080,7 @@ class TestKubernetesPodOperator:
         else:
             mock_process_pod_deletion.assert_called_once_with(mock_found_pod)
             mock_create_pod.assert_called_once_with(pod=mock_pod_request_obj)
-            assert (result.metadata.name, result.metadata.namespace) == ("created-pod", "created-namespace")
+            assert result is mock_pod_request_obj
 
     def test_xcom_sidecar_container_image_custom(self):
         image = "private.repo/alpine:3.24.4"
@@ -2819,7 +2819,7 @@ class TestKubernetesPodOperatorDurableExecution:
             POD_IDENTIFIER_STATE_KEY,
             {"name": "test-pod", "namespace": "default"},
         )
-        assert (result.metadata.name, result.metadata.namespace) == ("test-pod", "default")
+        assert result is mock_pod_request_obj
 
     def test_durable_reconnects_directly_via_task_state_store(self):
         k = KubernetesPodOperator(
@@ -2890,7 +2890,7 @@ class TestKubernetesPodOperatorDurableExecution:
         mock_find.assert_not_called()
         mock_process_pod_deletion.assert_called_once_with(terminal_pod)
         self.create_mock.assert_called_once_with(pod=mock_pod_request_obj)
-        assert (result.metadata.name, result.metadata.namespace) == ("created-pod", "created-namespace")
+        assert result is mock_pod_request_obj
 
     def test_durable_reconnect_skips_already_checked_pod_and_creates_fresh(self):
         k = KubernetesPodOperator(
@@ -2935,7 +2935,7 @@ class TestKubernetesPodOperatorDurableExecution:
             POD_IDENTIFIER_STATE_KEY,
             {"name": "new-pod", "namespace": "default"},
         )
-        assert (result.metadata.name, result.metadata.namespace) == ("new-pod", "default")
+        assert result is mock_pod_request_obj
 
     def test_durable_true_without_state_store_fallsback(self):
         """No task_state_store key in context (e.g. Airflow <3.3): unchanged label-search behavior."""
@@ -2989,7 +2989,7 @@ class TestKubernetesPodOperatorDurableExecution:
         task_state_store.get.assert_not_called()
         task_state_store.set.assert_not_called()
         self.create_mock.assert_called_once_with(pod=mock_pod_request_obj)
-        assert (result.metadata.name, result.metadata.namespace) == ("created-pod", "created-namespace")
+        assert result is mock_pod_request_obj
 
     @pytest.mark.parametrize("reattach_value", [True, False])
     def test_reattach_on_restart_deprecation_maps_to_durable(self, reattach_value):
@@ -4972,33 +4972,27 @@ class TestKubernetesPodOperatorOpenLineage:
 
         assert extract_facets(operator, "failure") == {}
 
-    @pytest.mark.parametrize("generated_name", [False, True], ids=["named", "server-generated"])
     @pytest.mark.parametrize("failed", [False, True], ids=["complete", "failure-fallback"])
-    def test_sync_terminal_identity_survives_cleanup(
-        self, make_operator, context, extract_facets, failed, generated_name
-    ):
+    def test_sync_terminal_identity_survives_cleanup(self, make_operator, context, extract_facets, failed):
         operator = make_operator()
         actual_pod = self.make_pod(phase="Failed" if failed else "Succeeded")
         operator.pod_manager.create_pod.return_value = actual_pod
         operator.pod_manager.await_pod_completion.return_value = actual_pod
         operator.find_pod.return_value = actual_pod
         request = operator.build_pod_request_obj.return_value
-        if generated_name:
-            request.metadata.name = None
-            request.metadata.generate_name = "workload-"
         request_before = request.to_dict()
 
         assert extract_facets(operator, "start") == {}
         with pytest.raises(AirflowException) if failed else nullcontext():
             operator.execute(context)
 
-        context["ti"].xcom_push.assert_any_call(key="pod_name", value="actual-pod")
-        context["ti"].xcom_push.assert_any_call(key="pod_namespace", value="actual-namespace")
+        context["ti"].xcom_push.assert_any_call(key="pod_name", value="requested-pod")
+        context["ti"].xcom_push.assert_any_call(key="pod_namespace", value="requested-namespace")
         assert operator.pod_request_obj.to_dict() == request_before
         operator.pod_manager.create_pod.assert_called_once_with(pod=request)
         operator.pod_manager.delete_pod.assert_called_once_with(actual_pod)
-        operator.await_pod_start.assert_called_once_with(pod=actual_pod)
-        operator.find_pod.assert_called_once_with("actual-namespace", context=context)
+        operator.await_pod_start.assert_called_once_with(pod=request)
+        operator.find_pod.assert_called_once_with("requested-namespace", context=context)
         actual_pod.metadata.name = "mutated-after-cleanup"
         request.metadata.namespace = "mutated-request"
         operator.pod = operator.remote_pod = operator.pod_request_obj = None
@@ -5013,23 +5007,19 @@ class TestKubernetesPodOperatorOpenLineage:
         assert operator.client.mock_calls == client_calls
         context["ti"].xcom_pull.assert_not_called()
 
-    @pytest.mark.parametrize("generated_name", [False, True], ids=["named", "server-generated"])
     @pytest.mark.parametrize("failed", [False, True], ids=["complete", "failure-fallback"])
     def test_deferrable_terminal_identity_after_reconstruction(
-        self, make_operator, context, extract_facets, failed, generated_name
+        self, make_operator, context, extract_facets, failed
     ):
         operator = make_operator(deferrable=True)
         request = operator.build_pod_request_obj.return_value
-        if generated_name:
-            request.metadata.name = None
-            request.metadata.generate_name = "workload-"
         request_before = request.to_dict()
         assert extract_facets(operator, "start") == {}
         with pytest.raises(TaskDeferred) as deferred:
             operator.execute(context)
         assert deferred.value.method_name == "trigger_reentry"
         trigger = deferred.value.trigger
-        assert (trigger.pod_name, trigger.pod_namespace) == ("actual-pod", "actual-namespace")
+        assert (trigger.pod_name, trigger.pod_namespace) == ("requested-pod", "requested-namespace")
         context["ti"].xcom_push.assert_any_call(key="pod_name", value=trigger.pod_name)
         context["ti"].xcom_push.assert_any_call(key="pod_namespace", value=trigger.pod_namespace)
         assert operator.pod_request_obj.to_dict() == request_before
@@ -5048,12 +5038,16 @@ class TestKubernetesPodOperatorOpenLineage:
         }
         with pytest.raises(AirflowException) if failed else nullcontext():
             resumed.trigger_reentry(context, event)
-        resumed.hook.get_pod.assert_called_once_with("actual-pod", "actual-namespace")
+        resumed.hook.get_pod.assert_called_once_with("requested-pod", "requested-namespace")
         resumed.pod_manager.create_pod.assert_not_called()
         resumed.pod_manager.delete_pod.assert_called_once_with(actual_pod)
         resumed.pod = None
 
-        self.assert_workload_tags(extract_facets(resumed, "failure" if failed else "complete"))
+        self.assert_workload_tags(
+            extract_facets(resumed, "failure" if failed else "complete"),
+            "requested-pod",
+            "requested-namespace",
+        )
 
     @pytest.mark.parametrize(
         ("status", "do_xcom_push", "api_status", "exception"),
@@ -5111,9 +5105,7 @@ class TestKubernetesPodOperatorOpenLineage:
 
         result = operator.get_or_create_pod(request, context)
 
-        assert (result.metadata.name, result.metadata.namespace) == (
-            ("reattached-pod", "reattached-namespace") if reused else ("actual-pod", "actual-namespace")
-        )
+        assert result is (existing if reused else request)
         if reused:
             operator.pod_manager.create_pod.assert_not_called()
             self.assert_workload_tags(extract_facets(operator), "reattached-pod", "reattached-namespace")
