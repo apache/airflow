@@ -5894,18 +5894,48 @@ class TestFillConfigDefaults:
 
         assert data == before
 
-    def test_leaves_execution_timeout_to_the_worker(self, operator_defaults):
-        with operator_defaults({"execution_timeout": timedelta(seconds=300)}):
+    @conf_vars({("core", "default_task_execution_timeout"): "300"})
+    @pytest.mark.usefixtures("dag_processor_execution_timeout")
+    def test_leaves_execution_timeout_to_the_worker(self):
+        with DAG(dag_id="native_dag", schedule=None) as dag:
+            BaseOperator(task_id="unset")
+
+            @task_decorator.stub
+            def stub(): ...
+
+            stub()
+        data = DagSerialization.to_dict(dag)
+        task_vars = {task["__var"]["task_id"]: task["__var"] for task in data["dag"]["tasks"]}
+        # A Python stub already leaves it out; a Dag definition leaves it out when unset.
+        assert "execution_timeout" not in task_vars["stub"]
+        task_vars["unset"].pop("execution_timeout")
+        data.pop("client_defaults", None)
+
+        DagSerialization.fill_config_defaults(data)
+
+        assert "execution_timeout" not in data.get("client_defaults", {}).get("tasks", {})
+        tasks = DagSerialization.from_dict(data).task_dict
+        assert {task_id: task.execution_timeout for task_id, task in tasks.items()} == {
+            "unset": None,
+            "stub": None,
+        }
+
+    def test_fills_task_defaults_of_a_mapped_task(self, operator_defaults):
+        with operator_defaults({"retries": 3}):
             with DAG(dag_id="native_dag", schedule=None) as dag:
-                BaseOperator(task_id="unset")
+                MockOperator.partial(task_id="unset").expand(arg1=[1, 2])
+                MockOperator.partial(task_id="explicit", retries=0).expand(arg1=[1, 2])
             data = DagSerialization.to_dict(dag)
             data.pop("client_defaults", None)
-            data["dag"]["tasks"][0]["__var"].pop("execution_timeout", None)
+            for task in data["dag"]["tasks"]:
+                if task["__var"]["task_id"] == "unset":
+                    task["__var"].get("partial_kwargs", {}).pop("retries", None)
 
             DagSerialization.fill_config_defaults(data)
+            tasks = DagSerialization.from_dict(data).task_dict
 
-            assert "execution_timeout" not in data.get("client_defaults", {}).get("tasks", {})
-            assert DagSerialization.from_dict(data).get_task("unset").execution_timeout is None
+        assert tasks["unset"].retries == 3
+        assert tasks["explicit"].retries == 0
 
     @pytest.mark.parametrize(
         ("field", "configured", "explicit", "expected_unset", "expected_explicit"),

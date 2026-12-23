@@ -2208,12 +2208,8 @@ class DagSerialization(BaseSerialization):
         # Native runtimes cannot read Airflow's task defaults, so supply the table a Python Dag
         # carries. generate_client_defaults() already drops every value equal to its schema
         # default, which leaves exactly the config-backed fields. A default the payload already
-        # carries wins. execution_timeout stays unset so the worker applies its own default.
-        task_defaults = {
-            key: value
-            for key, value in OperatorSerialization.generate_client_defaults().items()
-            if key != "execution_timeout"
-        }
+        # carries wins.
+        task_defaults = OperatorSerialization.generate_client_defaults()
         if not task_defaults:
             return
         client_defaults = serialized_obj.setdefault("client_defaults", {})
