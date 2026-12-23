@@ -420,6 +420,8 @@ func setConformanceField(t *testing.T, field reflect.Value, node *yaml.Node, lab
 		field = field.Elem()
 	}
 	switch {
+	case field.Type() == reflect.TypeFor[[]airflow.Param]():
+		field.Set(reflect.ValueOf(conformanceParams(t, node, label)))
 	case node.Tag == "!datetime":
 		moment, err := time.Parse(time.RFC3339, node.Value)
 		require.NoError(t, err, label)
@@ -432,4 +434,30 @@ func setConformanceField(t *testing.T, field reflect.Value, node *yaml.Node, lab
 		// yaml decodes into the Go type of the field, such as a TriggerRule or a []string.
 		require.NoError(t, node.Decode(field.Addr().Interface()), label)
 	}
+}
+
+// conformanceParam is one entry of the params list of a spec in test_dags.yaml.
+type conformanceParam struct {
+	Name        string         `yaml:"name"`
+	Default     any            `yaml:"default"`
+	Required    bool           `yaml:"required"`
+	Description string         `yaml:"description"`
+	Schema      map[string]any `yaml:"schema"`
+}
+
+func conformanceParams(t *testing.T, node *yaml.Node, label string) []airflow.Param {
+	t.Helper()
+	var entries []conformanceParam
+	require.NoError(t, node.Decode(&entries), label)
+	params := make([]airflow.Param, len(entries))
+	for i, entry := range entries {
+		params[i] = airflow.Param{
+			Name:        entry.Name,
+			Value:       entry.Default,
+			Required:    entry.Required,
+			Description: entry.Description,
+			Schema:      entry.Schema,
+		}
+	}
+	return params
 }
