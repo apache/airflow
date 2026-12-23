@@ -100,6 +100,7 @@ _CLIENT_ERROR_PREFIXES = (
     "SSE stream ",
     "server answered a request with 202 Accepted",
     "Redirect to ",
+    "HTTP request failed: ",
 )
 
 
