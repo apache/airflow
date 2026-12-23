@@ -388,7 +388,7 @@ Parameters
   :ref:`tool search <howto/toolset:progressive-disclosure>`. Output tools, provider-native
   tools, and tools another capability adds through its own wrapper (code mode's ``run_code``,
   ToolSearch's ``search_tools``) are not covered. If ``capabilities`` already holds a
-  ``ToolLoggingCapability``, the operator adds none and uses that one's ``logger``.
+  ``ToolLoggingCapability``, the operator adds none and uses that one's options.
   Default ``True``.
 - ``agent_params``: Additional keyword arguments passed to the pydantic-ai
   ``Agent`` constructor (e.g. ``retries``, ``model_settings``).
@@ -501,15 +501,14 @@ logged as it happens:
 
 .. code-block:: text
 
-    INFO - Tool call: list_tables
-    INFO - Tool list_tables returned in 0.12s
-    INFO - Tool call: get_schema
-    INFO - Tool get_schema returned in 0.08s
     INFO - Tool call: query
-    INFO - Tool query returned in 0.34s
+    INFO - Tool args: {"sql": "SELECT region, COUNT(*) AS orders, SUM(amount) AS revenue FROM orders GROUP BY region"}
+    INFO - Running statement: SELECT region, COUNT(*) AS orders, SUM(amount) AS revenue FROM orders GROUP BY region, parameters: None
+    INFO - Tool query returned in 0.23s (115 characters)
 
-Tool arguments are logged at DEBUG level to avoid leaking sensitive data at
-the default log level.
+Arguments are logged with registered secrets masked. A result is logged as its size
+only, because it can hold data the secret masker does not know, such as the rows of a
+query. :doc:`/toolsets/logging` shows how to log results as well.
 
 **Post-run summary** (all operators): after the LLM run finishes, a summary
 is logged with model name, token usage, and the full tool call sequence:

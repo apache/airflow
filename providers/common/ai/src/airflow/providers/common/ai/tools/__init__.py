@@ -46,6 +46,7 @@ from pydantic_ai.toolsets.renamed import RenamedToolset
 
 from airflow.providers.common.ai.exceptions import MCPToolsetNotSupportedError
 from airflow.providers.common.ai.utils.masking import mask_secrets
+from airflow.providers.common.ai.utils.tool_call_logging import log_tool_args, log_tool_result
 from airflow.providers.common.ai.utils.tool_metrics import calling_framework, current_framework
 
 if TYPE_CHECKING:
@@ -120,12 +121,17 @@ class AirflowTool:
         framework records. The masker only knows secrets Airflow has registered, such
         as connection passwords and sensitive connection extras.
 
+        The call is logged to the task log as a collapsible group: its arguments, masked
+        the same way, and how it ended, with the size of the result. The result itself is
+        logged only when the tool marks it as an error.
+
         :raises ToolCallError: when ``function`` raises. The original exception is
             logged to the task log, which masks it; only the masked message travels
             on, because frameworks record a failed call's exception, cause included,
             in their traces.
         """
         log.info("::group::Tool call: %s", self.name)
+        log_tool_args(log, arguments)
         start = time.monotonic()
         failure: str | None = None
         try:
@@ -138,8 +144,9 @@ class AirflowTool:
                 str(e) if isinstance(e, ToolCallError) else f"{self.name} failed: {type(e).__name__}: {e}"
             )
         else:
-            outcome = "returned an error" if result.is_error else "returned"
-            log.info("Tool %s %s in %.2fs", self.name, outcome, time.monotonic() - start)
+            log_tool_result(
+                log, self.name, result.content, elapsed=time.monotonic() - start, is_error=result.is_error
+            )
         finally:
             log.info("::endgroup::")
         if failure is not None:

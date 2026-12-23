@@ -568,7 +568,7 @@ providers/common/ai/tests/unit/common/ai/test_skills.py::18
 providers/common/ai/tests/unit/common/ai/tools/test_openai_codex.py::4
 providers/common/ai/tests/unit/common/ai/toolsets/test_datafusion.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_hook.py::16
-providers/common/ai/tests/unit/common/ai/toolsets/test_logging.py::31
+providers/common/ai/tests/unit/common/ai/toolsets/test_logging.py::29
 providers/common/ai/tests/unit/common/ai/toolsets/test_mcp.py::13
 providers/common/ai/tests/unit/common/ai/toolsets/test_skills.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_sql.py::88
