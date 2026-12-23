@@ -376,6 +376,21 @@ class TestRunCodeThatNeverRuns:
             await _Streamed(options, FETCH, first_call_invalid=True).run(GiveUp())
 
     @pytest.mark.asyncio
+    async def test_a_tool_airflow_fail_exception_replaces_a_run_error_airflow_would_retry(self, options):
+        class Disconnect(AbstractCapability[Any]):
+            async def before_model_request(self, ctx, request_context):
+                if ctx.run_step == 2:
+                    raise SQLToolsetConnectionError("lost")
+                return request_context
+
+        streamed = _Streamed(options, FETCH, first_call_invalid=True, error=AirflowFailException)
+
+        with pytest.raises(AirflowFailException, match="a is down") as caught:
+            await streamed.run(Disconnect())
+
+        assert isinstance(caught.value.__cause__, SQLToolsetConnectionError)
+
+    @pytest.mark.asyncio
     async def test_a_capability_can_recover_the_run_from_the_tool_error(self, options):
         class RecoverRun(AbstractCapability[Any]):
             async def on_run_error(self, ctx, *, error):
@@ -617,7 +632,7 @@ def fetch_and_write(outcomes: list[Exception | str], written: list[str]) -> Func
     return toolset
 
 
-def gather_agent(toolset: Any, capability: AbstractCapability[Any], snippet: str) -> Agent[None, str]:
+def snippet_agent(toolset: Any, capability: AbstractCapability[Any], snippet: str) -> Agent[None, str]:
     return Agent(
         FunctionModel(run_snippet_then_answer(snippet)),
         toolsets=[toolset],
@@ -644,7 +659,7 @@ class TestRetriedNestedCalls:
     @pytest.mark.asyncio
     async def test_a_failed_retry_fails_the_run_with_its_own_error(self):
         outcomes = [SQLToolsetConnectionError("first"), SQLToolsetConnectionError("second")]
-        agent = gather_agent(fetch_and_write(outcomes, []), _RetryFetch(), "await fetch()")
+        agent = snippet_agent(fetch_and_write(outcomes, []), _RetryFetch(), "await fetch()")
 
         with pytest.raises(SQLToolsetConnectionError, match="second"):
             await agent.run("go")
@@ -652,7 +667,7 @@ class TestRetriedNestedCalls:
     @pytest.mark.asyncio
     async def test_a_retry_that_raises_an_ordinary_error_does_not_fail_the_run(self):
         outcomes = [SQLToolsetConnectionError("down"), ModelRetry("ask differently")]
-        agent = gather_agent(fetch_and_write(outcomes, []), _RetryFetch(), "await fetch()")
+        agent = snippet_agent(fetch_and_write(outcomes, []), _RetryFetch(), "await fetch()")
 
         result = await agent.run("go")
 
@@ -689,7 +704,7 @@ class TestRetriedNestedCalls:
             return await fail("load")
 
         snippet = "import asyncio\nawait asyncio.gather(fetch(), load())"
-        agent = gather_agent(toolset, _RetryFetch(wait_for=load_failed), snippet)
+        agent = snippet_agent(toolset, _RetryFetch(wait_for=load_failed), snippet)
 
         with pytest.raises(SQLToolsetConnectionError, match="load is down"):
             await agent.run("go")
@@ -716,7 +731,7 @@ class TestRetriedNestedCalls:
                     finally:
                         skipped.set()
 
-        agent = gather_agent(
+        agent = snippet_agent(
             fetch_and_write(outcomes, written), RetryBoth(wait_for=skipped), GATHER_FETCH_AND_WRITE
         )
 
@@ -749,7 +764,7 @@ class TestRetriedNestedCalls:
                     await asyncio.wait_for(recovered.wait(), timeout=5)
                     return await handler(args)
 
-        agent = gather_agent(
+        agent = snippet_agent(
             fetch_and_write(outcomes, written), RetryBothInTurn(wait_for=skipped), GATHER_FETCH_AND_WRITE
         )
 
@@ -825,6 +840,50 @@ class TestAirflowFailException:
             await agent_with(flaky_toolset({"a": error}), snippet).run("go")
 
         assert type(caught.value) is type(error)
+
+    @pytest.mark.asyncio
+    async def test_it_wins_over_an_earlier_error_of_a_concurrent_call(self):
+        started = {"fetch": asyncio.Event(), "load": asyncio.Event()}
+        fetch_failed = asyncio.Event()
+        toolset = FunctionToolset(id="t")
+
+        async def start(name: str) -> None:
+            started[name].set()
+            for event in started.values():
+                await asyncio.wait_for(event.wait(), timeout=5)
+
+        @toolset.tool_plain
+        async def fetch() -> str:
+            """Fetch a record."""
+            await start("fetch")
+            fetch_failed.set()
+            raise SQLToolsetConnectionError("down")
+
+        @toolset.tool_plain
+        async def load() -> str:
+            """Load a record."""
+            await start("load")
+            await asyncio.wait_for(fetch_failed.wait(), timeout=5)
+            raise AirflowFailException("give up")
+
+        snippet = "import asyncio\nawait asyncio.gather(fetch(), load())"
+
+        with pytest.raises(AirflowFailException, match="give up"):
+            await agent_with(toolset, snippet).run("go")
+
+    @pytest.mark.asyncio
+    async def test_one_from_run_code_itself_wins_over_a_recorded_error(self):
+        class GiveUp(AbstractCapability[Any]):
+            async def after_tool_execute(self, ctx, *, call, tool_def, args, result):
+                if call.tool_name == "run_code":
+                    raise AirflowFailException("give up")
+                return result
+
+        toolset = flaky_toolset({"a": SQLToolsetConnectionError("down")})
+        snippet = "try:\n    await fetch(name='a')\nexcept Exception:\n    'ignored'"
+
+        with pytest.raises(AirflowFailException, match="give up"):
+            await snippet_agent(toolset, GiveUp(), snippet).run("go")
 
 
 class TestOtherToolErrors:

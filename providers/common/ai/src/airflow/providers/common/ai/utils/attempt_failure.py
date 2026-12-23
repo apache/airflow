@@ -131,8 +131,9 @@ class _NestedFailures:
 
 
 def _pick(errors: Iterable[Exception]) -> Exception | None:
-    """Return the one of ``errors`` to raise: the earliest recorded."""
-    return next(iter(errors), None)
+    """Return the one of ``errors`` to raise: an ``AirflowFailException`` first, else the earliest."""
+    # min() keeps the first of equals, and False sorts before True.
+    return min(errors, key=lambda e: not isinstance(e, AirflowFailException), default=None)
 
 
 @dataclass
@@ -142,11 +143,14 @@ class AttemptFailureCapability(AbstractCapability[Any]):
 
     ``CodeMode`` hands the model an uncaught error of a nested tool call as a ``ModelRetry``, and
     lets the snippet catch it. ``CodeMode`` runs each nested call through the capability hooks, so
-    this sees it fail; when the ``run_code`` call ends, retry or result, the earliest such error
-    that :func:`fails_attempt` recognizes is raised instead. A capability of yours recovers the
-    call by running it again from ``wrap_tool_execute``, where the last run of the tool is what
-    counts. One that answers a failed call from that hook without running the tool again, with
-    another value or a ``ModelRetry``, does not recover it, and the attempt still fails.
+    this sees it fail; when the ``run_code`` call ends, retry or result, an error that
+    :func:`fails_attempt` recognizes is raised instead. Of several, an ``AirflowFailException`` is
+    raised first, so Airflow does not retry a task a tool said not to, and otherwise the earliest
+    one. A capability of yours recovers the call by running it again from ``wrap_tool_execute``,
+    where the last run of the tool is what counts. One that answers a failed call from that hook
+    without running the tool again, with another value or a ``ModelRetry``, does not recover it,
+    and the attempt still fails.
+
     ``eager`` and ``speculate`` start calls before ``run_code`` does, and since the tool did run,
     its error counts even if the snippet does not use the call or never runs: the next
     ``run_code`` call to end raises it, or else the end of the run does. While such an error
@@ -184,11 +188,19 @@ class AttemptFailureCapability(AbstractCapability[Any]):
         return result
 
     async def on_run_error(self, ctx: RunContext[Any], *, error: BaseException) -> AgentRunResult[Any]:
-        """Raise a recorded error in place of ``error``, unless ``error`` fails the attempt itself."""
+        """
+        Raise a recorded error in place of ``error``, unless ``error`` fails the attempt itself.
+
+        A recorded ``AirflowFailException`` also replaces an ``error`` that Airflow would retry.
+        """
         # Here and not in wrap_run: pydantic-ai raises the original error over one wrap_run replaces it with.
-        if isinstance(error, Exception) and not fails_attempt(error):
-            # Taken, so a capability that recovers the run from it does not get it again from after_run.
-            if (failure := self._failures.take()) is not None:
+        if isinstance(error, Exception) and (failure := self._failures.find()) is not None:
+            outranks = isinstance(failure, AirflowFailException) and not isinstance(
+                error, AirflowFailException
+            )
+            if outranks or not fails_attempt(error):
+                # Taken, so a capability that recovers the run from it does not get it again from after_run.
+                self._failures.take()
                 raise failure from error
         raise error
 
@@ -205,8 +217,11 @@ class AttemptFailureCapability(AbstractCapability[Any]):
         if _is_run_code(tool_def):
             try:
                 result = await handler(args)
-            except Exception:
-                if (failure := self._failures.take()) is None:
+            except Exception as e:
+                failure = self._failures.take()
+                if failure is None or (
+                    isinstance(e, AirflowFailException) and not isinstance(failure, AirflowFailException)
+                ):
                     raise
             else:
                 if (failure := self._failures.take()) is None:

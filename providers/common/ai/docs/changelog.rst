@@ -124,7 +124,7 @@ Changelog
     exception. The model used to get these errors back and could work around them in
     code mode; they now fail the attempt, as they already did for a direct tool call.
   * Any tool raises ``AirflowFailException`` or a subclass. The task then fails without
-    retrying, as it already did for a direct tool call.
+    retrying, as it already did for a direct tool call, even if another tool failed first.
 
   Tools the snippet calls after such an error do not run. ``PydanticAIHook.create_agent`` adds
   the ``AttemptFailureCapability`` that does this to every agent it builds, which includes those

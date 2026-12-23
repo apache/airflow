@@ -116,7 +116,8 @@ catches them, as they do when the model calls the tool directly:
 
 For all of these but ``AirflowFailException``, Airflow's ``retries`` apply, and with durable
 execution the retry runs the failed call again. Any other exception goes back to the model as an
-error to work around, so the task can still succeed.
+error to work around, so the task can still succeed. When several tools fail and one of them
+raised ``AirflowFailException``, the task fails without retrying.
 
 Tools the snippet calls after such an error do not run, though calls already under way, such as
 under ``asyncio.gather``, are not held back. A call that ``eager`` or ``speculate`` starts while
