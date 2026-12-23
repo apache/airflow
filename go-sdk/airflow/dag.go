@@ -148,8 +148,10 @@ func checkDagSpec(spec DagSpec) error {
 				"its Dag's policy; leave RetryPolicy nil for a Dag without one",
 		)
 	}
-	if retry.IsNilFunc(spec.RetryPolicy) {
-		return errors.New("airflow.DagSpec.RetryPolicy is a nil airflow.RetryPolicyFunc")
+	if spec.RetryPolicy != nil {
+		if problem := retry.Unusable(spec.RetryPolicy); problem != "" {
+			return errors.New("airflow.DagSpec.RetryPolicy " + problem)
+		}
 	}
 	if err := checkTime("airflow.DagSpec.StartDate", spec.StartDate); err != nil {
 		return err

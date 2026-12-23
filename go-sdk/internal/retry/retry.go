@@ -196,10 +196,22 @@ type Func func(ctx Context, err error) Decision
 
 func (Func) policy() {}
 
-// IsNilFunc reports whether p is a nil Func, which is not a nil Policy but cannot be called.
-func IsNilFunc(p Policy) bool {
-	f, ok := p.(Func)
-	return ok && f == nil
+// Unusable says why a non-nil p cannot be evaluated, or returns "" for one that can. A nil Func is
+// not a nil Policy, and a type that only embeds a Policy satisfies the interface without being one
+// of the kinds Evaluate knows.
+func Unusable(p Policy) string {
+	switch p := p.(type) {
+	case Func:
+		if p == nil {
+			return "is a nil airflow.RetryPolicyFunc"
+		}
+		return ""
+	case *rules, *chain, none:
+		return ""
+	}
+	return fmt.Sprintf(
+		"has type %T; build a policy with airflow.RetryPolicyFunc, RetryRules or RetryChain", p,
+	)
 }
 
 // Rule is one rule of a Rules policy: what error it matches and the decision for it.
@@ -264,8 +276,11 @@ func Chain(policies ...Policy) Policy {
 		panic("airflow.RetryChain: no policies; pass at least one")
 	}
 	for i, p := range policies {
-		if p == nil || IsNilFunc(p) {
+		if p == nil {
 			panic(fmt.Sprintf("airflow.RetryChain: policies[%d] is nil", i))
+		}
+		if problem := Unusable(p); problem != "" {
+			panic(fmt.Sprintf("airflow.RetryChain: policies[%d] %s", i, problem))
 		}
 		if IsNone(p) {
 			panic(fmt.Sprintf(

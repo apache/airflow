@@ -29,6 +29,9 @@ import (
 
 func refine(Context) error { return nil }
 
+// loggingPolicy embeds a policy, so it satisfies RetryPolicy without being one the SDK can run.
+type loggingPolicy struct{ RetryPolicy }
+
 func TestSerializeWritesHasRetryPolicyOnEachTaskThatEndsUpWithOne(t *testing.T) {
 	dagPolicy := RetryRules(RetryOtherwise(DecideRetry()))
 	dag := Dag("orders_sync", DagSpec{RetryPolicy: dagPolicy})
@@ -71,7 +74,17 @@ func TestDagAndTaskRejectARetryPolicyTheyCannotUse(t *testing.T) {
 		`airflow.Dag: Dag "d": airflow.DagSpec.RetryPolicy is a nil airflow.RetryPolicyFunc`,
 		func() { Dag("d", DagSpec{RetryPolicy: RetryPolicyFunc(nil)}) })
 
+	assert.PanicsWithValue(t,
+		`airflow.Dag: Dag "d": airflow.DagSpec.RetryPolicy has type airflow.loggingPolicy; `+
+			"build a policy with airflow.RetryPolicyFunc, RetryRules or RetryChain",
+		func() { Dag("d", DagSpec{RetryPolicy: loggingPolicy{RetryRules()}}) })
+
 	dag := Dag("d")
+	assert.PanicsWithValue(t,
+		`airflow.DagRef.Task: task "extract" of Dag "d": airflow.TaskSpec.RetryPolicy has type `+
+			"airflow.loggingPolicy; build a policy with airflow.RetryPolicyFunc, RetryRules or "+
+			"RetryChain",
+		func() { dag.Task(extract, TaskSpec{RetryPolicy: loggingPolicy{RetryRules()}}) })
 	assert.PanicsWithValue(t,
 		`airflow.DagRef.Task: task "extract" of Dag "d": `+
 			"airflow.TaskSpec.RetryPolicy is a nil airflow.RetryPolicyFunc",

@@ -547,6 +547,73 @@ func TestRunTaskAsksTheGatesPolicyOnlyAboutItsUntilFunction(t *testing.T) {
 	assert.Equal(t, 1, asked, "a gate's own failure does not ask the policy")
 }
 
+// runTriggerTaskWithPolicy runs a task from TriggerDagRun whose retry policy is policy.
+func runTriggerTaskWithPolicy(
+	t *testing.T,
+	spec bundle.TriggerSpec,
+	supervisor *triggerSupervisor,
+	policy retry.Policy,
+	adjust func(*genmodels.StartupDetails),
+) any {
+	t.Helper()
+	b := policyBundle{
+		testBundle: testBundle{"test_dag": testDag{"trigger": &bundle.TriggerTask{Spec: spec}}},
+		settings:   map[string]bundle.RetrySettings{"trigger": {Policy: policy}},
+	}
+	details := newStartupDetails("trigger")
+	details.TIContext.ShouldRetry = true
+	if adjust != nil {
+		adjust(details)
+	}
+	return RunTask(context.Background(), b, details, supervisor.comm(t), taskLogger(t))
+}
+
+func TestATriggerTaskHandsItsPolicyTheErrorItself(t *testing.T) {
+	triggerTestEnv(t, nil)
+	asked := 0
+	policy := retry.Chain(
+		retry.Func(func(retry.Context, error) retry.Decision {
+			asked++
+			return retry.Default()
+		}),
+		retry.Rules(retry.On[*APIError](retry.Fail("the API server failed"))),
+	)
+
+	result := runTriggerTaskWithPolicy(t, bundle.TriggerSpec{DagID: "downstream"},
+		&triggerSupervisor{triggerErr: "API_SERVER_ERROR"}, policy, nil)
+
+	state, ok := result.(genmodels.TaskState)
+	require.True(t, ok, "expected TaskState, got %#v", result)
+	assert.Equal(t,
+		"RetryRules: the API server failed (after RetryPolicyFunc: no decision)", state.RetryReason,
+		"a rule on the error's own type matches it",
+	)
+	assert.Equal(t, 1, asked)
+}
+
+func TestATriggerTaskAtItsExecutionTimeoutAsksItsPolicyOnce(t *testing.T) {
+	triggerTestEnv(t, nil)
+	defaultTriggerEnv.sleep = sleepUntilCancelled
+	poke := time.Hour
+	var seen []error
+	policy := retry.Func(func(_ retry.Context, err error) retry.Decision {
+		seen = append(seen, err)
+		return retry.Fail("too slow")
+	})
+
+	result := runTriggerTaskWithPolicy(t,
+		bundle.TriggerSpec{DagID: "downstream", WaitForCompletion: true, PokeInterval: &poke},
+		&triggerSupervisor{states: []string{"running"}}, policy,
+		func(details *genmodels.StartupDetails) { details.TIContext.ExecutionTimeout = 0.05 },
+	)
+
+	require.Len(t, seen, 1, "asked once, about the timeout")
+	assert.ErrorIs(t, seen[0], sdk.TaskTimeout)
+	state, ok := result.(genmodels.TaskState)
+	require.True(t, ok, "expected TaskState, got %#v", result)
+	assert.Equal(t, "too slow", state.RetryReason)
+}
+
 func TestRunTaskAsksThePolicyOfATaskFromTriggerDagRun(t *testing.T) {
 	supervisor := &triggerSupervisor{paused: true}
 	b := policyBundle{

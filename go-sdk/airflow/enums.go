@@ -167,8 +167,10 @@ func checkTaskSpec(spec TaskSpec) error {
 	if err := checkPriorityWeight(spec.PriorityWeight); err != nil {
 		return err
 	}
-	if retry.IsNilFunc(spec.RetryPolicy) {
-		return errors.New("airflow.TaskSpec.RetryPolicy is a nil airflow.RetryPolicyFunc")
+	if spec.RetryPolicy != nil {
+		if problem := retry.Unusable(spec.RetryPolicy); problem != "" {
+			return errors.New("airflow.TaskSpec.RetryPolicy " + problem)
+		}
 	}
 	if err := checkTime("airflow.TaskSpec.StartDate", spec.StartDate); err != nil {
 		return err

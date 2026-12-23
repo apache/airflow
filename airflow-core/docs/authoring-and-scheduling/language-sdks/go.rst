@@ -476,10 +476,10 @@ policy, such as ``RetryRules: bad credentials (after RetryPolicyFunc: no decisio
 
 A policy is asked about an error or a panic of the task's function, of reading its arguments, of a task from
 ``airflow.TriggerDagRun``, and of the ``Until`` function of a loop's gate, and about a task that ran past its
-``execution_timeout``. It is not asked when Airflow stops the task, as Python's policy is not, when the gate of
-a loop fails on its own, or when Airflow cannot start the task, such as for a malformed argument binding. Those
-take the task's ``Retries``. A policy that panics, or returns a decision that the builders would reject, counts
-as ``DecideDefault``, and a chain asks its next policy.
+``execution_timeout``. It is not asked when Airflow stops the task, as Python's policy is not, or when Airflow
+cannot start the task, such as for a malformed argument binding. Those take the task's ``Retries``. Nor is it
+asked when the gate of a loop fails on its own, which is never retried. A policy that panics, or returns a
+decision that the builders would reject, counts as ``DecideDefault``, and a chain asks its next policy.
 
 The policy runs after the task's function has returned, under a ``RetryContext`` that gives the ``TryNumber``,
 ``MaxTries`` and ``TaskInstance`` of the try that failed. After an ``execution_timeout``, the policy's

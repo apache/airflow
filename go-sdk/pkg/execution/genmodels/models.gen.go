@@ -886,8 +886,6 @@ const ErrorTypeXCOMNOTFOUND ErrorType = "XCOM_NOT_FOUND"
 
 // Ask a Python retry policy what to do with a failed task. The reply is
 // “RetryDecisionResult“.
-//
-// The supervisor masks secrets in the error before the policy sees it.
 type EvaluateRetryPolicy struct {
 	// Error corresponds to the JSON schema field "error".
 	Error LangSdkError `msgpack:"error"`
@@ -1450,7 +1448,7 @@ type LangSdkError struct {
 	ErrorTypes []string `msgpack:"error_types"`
 
 	// Language corresponds to the JSON schema field "language".
-	Language LangSdkErrorLanguage `msgpack:"language"`
+	Language string `msgpack:"language"`
 
 	// Message corresponds to the JSON schema field "message".
 	Message string `msgpack:"message"`
@@ -1458,12 +1456,6 @@ type LangSdkError struct {
 	// Stack corresponds to the JSON schema field "stack".
 	Stack interface{} `msgpack:"stack,omitempty"`
 }
-
-type LangSdkErrorLanguage string
-
-const LangSdkErrorLanguageGo LangSdkErrorLanguage = "go"
-const LangSdkErrorLanguageJava LangSdkErrorLanguage = "java"
-const LangSdkErrorLanguageTypescript LangSdkErrorLanguage = "typescript"
 
 // Lazily build information from the serialized DAG structure.
 //

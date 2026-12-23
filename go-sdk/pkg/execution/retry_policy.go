@@ -88,12 +88,14 @@ func (f *failure) fail(ctx context.Context, err error) any {
 
 // failPanic returns the message that ends a task that panicked with r. The policy gets r when it
 // is an error, and otherwise an error with its text.
-func (f *failure) failPanic(ctx context.Context, r any) any {
-	err, ok := r.(error)
-	if !ok {
-		err = errors.New(fmt.Sprint(r))
+func (f *failure) failPanic(ctx context.Context, r any) any { return f.fail(ctx, panicError(r)) }
+
+// panicError is r when a task panicked with an error, and otherwise an error with r's text.
+func panicError(r any) error {
+	if err, ok := r.(error); ok {
+		return err
 	}
-	return f.fail(ctx, err)
+	return errors.New(fmt.Sprint(r))
 }
 
 func (f *failure) outcome(ctx context.Context, d retry.Decision) any {

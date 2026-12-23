@@ -269,8 +269,12 @@ func TestChainPanicsOnNoPolicyANilOneOrNone(t *testing.T) {
 	assert.PanicsWithValue(t, "airflow.RetryChain: no policies; pass at least one",
 		func() { Chain() })
 	assert.PanicsWithValue(t, "airflow.RetryChain: policies[0] is nil", func() { Chain(nil) })
-	assert.PanicsWithValue(t, "airflow.RetryChain: policies[1] is nil",
+	assert.PanicsWithValue(t, "airflow.RetryChain: policies[1] is a nil airflow.RetryPolicyFunc",
 		func() { Chain(Rules(), Func(nil)) })
+	assert.PanicsWithValue(t,
+		"airflow.RetryChain: policies[0] has type retry.loggingPolicy; build a policy with "+
+			"airflow.RetryPolicyFunc, RetryRules or RetryChain",
+		func() { Chain(loggingPolicy{Rules()}) })
 	assert.PanicsWithValue(t,
 		"airflow.RetryChain: policies[0] is airflow.RetryNone(), which only opts a task out of "+
 			"its Dag's policy; leave it out of the chain",
@@ -307,12 +311,23 @@ func TestErrorTypesStopsOnAnUnwrapThatNeverEnds(t *testing.T) {
 	require.Len(t, ErrorTypes(selfWrapping{}), maxErrorTypes)
 }
 
+// loggingPolicy embeds a Policy, so it satisfies the interface without being a kind Evaluate knows.
+type loggingPolicy struct{ Policy }
+
 func TestNoneIsOnlyNone(t *testing.T) {
 	assert.True(t, IsNone(None()))
 	assert.False(t, IsNone(Rules()))
 	assert.False(t, IsNone(nil))
-	assert.True(t, IsNilFunc(Func(nil)))
-	assert.False(t, IsNilFunc(nil))
+	assert.Equal(t, "is a nil airflow.RetryPolicyFunc", Unusable(Func(nil)))
+	for _, p := range []Policy{Func(func(Context, error) Decision { return Default() }), Rules(), Chain(Rules()), None()} {
+		assert.Empty(t, Unusable(p), "%T", p)
+	}
+	assert.Equal(t,
+		"has type retry.loggingPolicy; build a policy with airflow.RetryPolicyFunc, RetryRules or "+
+			"RetryChain",
+		Unusable(loggingPolicy{Rules()}),
+		"a type that embeds a Policy is not one Evaluate knows",
+	)
 }
 
 func TestFailTaskErrorIsFoundThroughWrapping(t *testing.T) {
