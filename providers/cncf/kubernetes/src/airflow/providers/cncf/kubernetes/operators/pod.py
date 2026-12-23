@@ -815,7 +815,7 @@ class KubernetesPodOperator(BaseOperator):
         created_pod = self.pod_manager.create_pod(pod=pod_request_obj)
         if self.reattach_on_restart:
             self._persist_pod_identity_to_task_state_store(context, created_pod)
-        return pod_request_obj
+        return created_pod
 
     def await_pod_start(self, pod: k8s.V1Pod) -> None:
         try:

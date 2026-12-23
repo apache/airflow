@@ -22,6 +22,7 @@ import json
 import logging
 import re
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import MagicMock, mock_open, patch
@@ -36,6 +37,7 @@ from kubernetes.client.exceptions import ApiException
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import DAG, DagModel, DagRun, TaskInstance
 from airflow.providers.cncf.kubernetes import pod_generator
+from airflow.providers.cncf.kubernetes.hooks.kubernetes import KubernetesHook
 from airflow.providers.cncf.kubernetes.operators.pod import (
     POD_IDENTIFIER_STATE_KEY,
     KubernetesPodOperator,
@@ -213,6 +215,7 @@ class TestKubernetesPodOperator:
         self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client")
         self.watch_pod_events_mock = self.watch_pod_events.start()
         self.create_mock = self.create_pod_patch.start()
+        self.create_mock.side_effect = lambda pod: deepcopy(pod)
         self.await_start_mock = self.await_pod_patch.start()
         self.await_pod_mock = self.await_pod_completion_patch.start()
         self._default_client_mock = self._default_client_patch.start()
@@ -1084,7 +1087,7 @@ class TestKubernetesPodOperator:
         else:
             mock_process_pod_deletion.assert_called_once_with(mock_found_pod)
             mock_create_pod.assert_called_once_with(pod=mock_pod_request_obj)
-            assert result == mock_pod_request_obj
+            assert result is mock_create_pod.return_value
 
     @pytest.mark.parametrize(
         ("pod_phase", "pod_reason", "should_reuse"),
@@ -1140,7 +1143,7 @@ class TestKubernetesPodOperator:
         else:
             mock_process_pod_deletion.assert_called_once_with(mock_found_pod)
             mock_create_pod.assert_called_once_with(pod=mock_pod_request_obj)
-            assert result == mock_pod_request_obj
+            assert result is mock_create_pod.return_value
 
     def test_xcom_sidecar_container_image_custom(self):
         image = "private.repo/alpine:3.25.0"
@@ -2821,6 +2824,104 @@ class TestKubernetesPodOperator:
         assert result.metadata.name == pod_2.metadata.name
 
 
+class TestKubernetesPodOperatorCreatedPod:
+    @pytest.fixture(
+        params=[
+            pytest.param(("created-pod", None), id="named"),
+            pytest.param((None, "created-"), id="server-generated"),
+        ]
+    )
+    def pod_creation(self, request, mocker):
+        name, generate_name = request.param
+        pod_request = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name=name, generate_name=generate_name),
+            spec=k8s.V1PodSpec(containers=[k8s.V1Container(name="base", image="alpine")]),
+        )
+        created_pod = deepcopy(pod_request)
+        created_pod.metadata.name = "created-pod"
+        created_pod.metadata.namespace = "created-namespace"
+        created_pod.status = k8s.V1PodStatus(phase=PodPhase.RUNNING)
+        operator = KubernetesPodOperator(
+            task_id="task",
+            kubernetes_conn_id=None,
+            durable=False,
+            get_logs=False,
+            log_events_on_startup=False,
+        )
+        operator.pod_request_obj = pod_request
+        operator.hook = mocker.create_autospec(KubernetesHook, instance=True)
+        operator.pod_manager = mocker.create_autospec(PodManager, instance=True)
+        operator.pod_manager.create_pod.return_value = created_pod
+        operator.pod_manager.read_pod.return_value = created_pod
+        operator.pod_manager.await_pod_completion.return_value = created_pod
+        mocker.patch.object(operator, "find_pod", autospec=True, return_value=created_pod)
+        mocker.patch.object(operator, "convert_config_file_to_dict", autospec=True)
+        context = {"ti": mocker.MagicMock(spec=TaskInstance)}
+        return operator, pod_request, created_pod, context
+
+    def test_execute_sync_uses_created_pod(self, pod_creation):
+        operator, pod_request, created_pod, context = pod_creation
+        created_pod.status.phase = PodPhase.SUCCEEDED
+
+        operator.execute(context)
+
+        assert operator.pod is created_pod
+        operator.pod_manager.create_pod.assert_called_once_with(pod=pod_request)
+        context["ti"].xcom_push.assert_has_calls(
+            [
+                mock.call(key="pod_name", value="created-pod"),
+                mock.call(key="pod_namespace", value="created-namespace"),
+            ]
+        )
+        operator.pod_manager.await_pod_start.assert_awaited_once_with(
+            pod=created_pod,
+            schedule_timeout=operator.schedule_timeout_seconds,
+            startup_timeout=operator.startup_timeout_seconds,
+            check_interval=operator.startup_check_interval_seconds,
+        )
+        operator.pod_manager.await_container_completion.assert_called_once_with(
+            pod=created_pod,
+            container_name=operator.base_container_name,
+            polling_time=operator.base_container_status_polling_interval,
+        )
+        operator.pod_manager.await_pod_completion.assert_called_once_with(
+            created_pod, False, operator.base_container_name, False
+        )
+        operator.pod_manager.delete_pod.assert_called_once_with(created_pod)
+
+    def test_execute_deferrable_uses_created_pod(self, pod_creation):
+        operator, pod_request, created_pod, context = pod_creation
+        operator.deferrable = True
+
+        with pytest.raises(TaskDeferred) as exc:
+            operator.execute(context)
+
+        assert operator.pod is created_pod
+        operator.pod_manager.create_pod.assert_called_once_with(pod=pod_request)
+        context["ti"].xcom_push.assert_has_calls(
+            [
+                mock.call(key="pod_name", value="created-pod"),
+                mock.call(key="pod_namespace", value="created-namespace"),
+            ]
+        )
+        trigger = exc.value.trigger
+        assert isinstance(trigger, KubernetesPodTrigger)
+        assert (trigger.pod_name, trigger.pod_namespace) == ("created-pod", "created-namespace")
+
+        created_pod.status.phase = PodPhase.SUCCEEDED
+        operator.hook.get_pod.return_value = created_pod
+        operator.trigger_reentry(
+            context=context,
+            event={"status": "success", "name": trigger.pod_name, "namespace": trigger.pod_namespace},
+        )
+
+        operator.hook.get_pod.assert_called_once_with("created-pod", "created-namespace")
+        operator.pod_manager.await_pod_completion.assert_called_once_with(
+            created_pod, False, operator.base_container_name, False
+        )
+        operator.pod_manager.delete_pod.assert_called_once_with(created_pod)
+
+
 _REATTACH_DEPRECATION_MESSAGE_PREFIX = (
     "`reattach_on_restart` is deprecated and will be removed once this provider's "
     "minimum supported Airflow version reaches 3.3. "
@@ -2883,7 +2984,7 @@ class TestKubernetesPodOperatorDurableExecution:
             POD_IDENTIFIER_STATE_KEY,
             {"name": "test-pod", "namespace": "default"},
         )
-        assert result == mock_pod_request_obj
+        assert result is created_pod
 
     def test_durable_reconnects_directly_via_task_state_store(self):
         k = KubernetesPodOperator(
@@ -2958,7 +3059,7 @@ class TestKubernetesPodOperatorDurableExecution:
         mock_find.assert_not_called()
         mock_process_pod_deletion.assert_called_once_with(terminal_pod)
         self.create_mock.assert_called_once_with(pod=mock_pod_request_obj)
-        assert result == mock_pod_request_obj
+        assert result is self.create_mock.return_value
 
     @patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion")
     def test_durable_reconnect_reuses_succeeded_pod_without_xcom(self, mock_process_pod_deletion):
@@ -3031,7 +3132,7 @@ class TestKubernetesPodOperatorDurableExecution:
             POD_IDENTIFIER_STATE_KEY,
             {"name": "new-pod", "namespace": "default"},
         )
-        assert result == mock_pod_request_obj
+        assert result is created_pod
 
     @pytest.mark.parametrize(
         (
@@ -3166,7 +3267,7 @@ class TestKubernetesPodOperatorDurableExecution:
         task_state_store.get.assert_not_called()
         task_state_store.set.assert_not_called()
         self.create_mock.assert_called_once_with(pod=mock_pod_request_obj)
-        assert result == mock_pod_request_obj
+        assert result is self.create_mock.return_value
 
     @pytest.mark.parametrize("reattach_value", [True, False])
     def test_reattach_on_restart_deprecation_maps_to_durable(self, reattach_value):
