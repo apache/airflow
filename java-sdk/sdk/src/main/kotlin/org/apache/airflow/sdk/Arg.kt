@@ -78,11 +78,16 @@ open class TaskRef<T> internal constructor(
    * Sets one task-level configuration value, so a task built through
    * [DagDef.task] is configured where it is created.
    *
+   * See [TaskDef.config] for the keys, including `"on_failure_fail_dagrun"`, which only a teardown takes
+   * as `true`, and `"trigger_rule"`, which a teardown does not take.
+   *
    * @param key Airflow task setting name.
    * @param value Value matching the key's schema type.
    * @return This handle, for chaining.
-   * @throws IllegalArgumentException if the key is unknown or the value type
-   *    does not match.
+   * @throws IllegalArgumentException if the key is unknown, the value type
+   *    does not match, or `"queue"` is blank. Also if the key is `"on_failure_fail_dagrun"`, the value
+   *    is `true` and the task is not a teardown, or if the key is `"trigger_rule"` and the task is a
+   *    teardown.
    */
   fun config(
     key: String,

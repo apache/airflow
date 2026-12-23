@@ -233,11 +233,11 @@ Tool calling needs a model that supports pydantic-ai's ``tools`` capability
         Its docs note that smaller models, or ones not trained for tool use,
         may return improperly formatted tool calls.
 
-``AgentOperator`` can call an HTTP endpoint through a small toolset of your own.
-This example uses an HTTP connection named ``my_api`` -- point it at the same
-server that runs your model, using the same base URL as the ``pydanticai``
-connection but without the trailing ``/v1``, because the tool adds
-``/v1/models`` itself:
+``AgentOperator`` can call an HTTP endpoint through
+:ref:`HttpToolset <howto/toolset:http>`. This example uses an HTTP connection named
+``my_api`` -- point it at the same server that runs your model, using the same base URL
+as the ``pydanticai`` connection but without the trailing ``/v1``, because the tool's
+endpoint is ``v1/models``:
 
 .. tab-set::
 
@@ -267,17 +267,21 @@ connection but without the trailing ``/v1``, because the tool adds
     :start-after: [START howto_agent_self_hosted]
     :end-before: [END howto_agent_self_hosted]
 
-The ``list_models`` tool takes no arguments. It fixes the method (``GET``) and
-the endpoint (``/v1/models``, the OpenAI-compatible model list every one of
-these servers exposes) itself, and returns the parsed JSON body, so the model
-reads the real response. See :ref:`howto/toolset:custom` for how to write a
-toolset.
+The ``list_models`` tool takes no arguments. ``HttpToolset`` fixes the method
+(``GET``) and the endpoint (``v1/models``, the OpenAI-compatible model list
+every one of these servers exposes), and returns the parsed JSON body, so the
+model reads the real response. Its ``timeout`` parameter (30 seconds by default)
+limits how long it waits to connect and for each read of the response.
 
 Because the tool fixes the endpoint, the ``system_prompt`` does not need to
 tell the model where to look.
 
-If the server answers outside the 2xx/3xx range, the call raises and the task fails;
-the model does not get to retry (see :ref:`howto/toolset:custom`).
+If the server answers with a status that is not ``2xx``, ``HttpToolset`` sends the
+status and the start of the body back to the model as a retry. The model may call
+again, and the run fails if the call still fails once the retry budget (the agent's
+``retries``, one by default) is used up. The model may also answer without the model
+list, in which case the task succeeds. A server that cannot be reached fails the task
+(see :ref:`howto/toolset:http` and :ref:`toolset-retry-budget`).
 
 .. _self_hosted_models_ensure_model_ready:
 

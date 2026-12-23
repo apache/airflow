@@ -594,8 +594,8 @@ dags:
       - [start_upstream, stop_upstream]
 
   # Params of a Dag and of its tasks: a default with a schema, a description, a param with no default,
-  # a null default and a default that holds a dict. A task takes the params of the Dag with its own on
-  # top, and a param of the task with the name of one of the Dag replaces it.
+  # a null default and a default that holds a dict. A task takes the params of the Dag, then its own.
+  # A param of the task with the name of one of the Dag replaces it in the same place.
   - dag_id: conformance_params
     requires: [params]
     spec:

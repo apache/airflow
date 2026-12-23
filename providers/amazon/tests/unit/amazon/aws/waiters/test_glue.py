@@ -49,7 +49,9 @@ class TestGlueDataQualityRuleSetEvaluationRunCompleteWaiter(TestGlueDataQualityC
 
     @pytest.fixture
     def mock_get_job(self):
-        with mock.patch.object(self.client, "get_data_quality_ruleset_evaluation_run") as mock_getter:
+        with mock.patch.object(
+            self.client, "get_data_quality_ruleset_evaluation_run", autospec=True
+        ) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", GlueDataQualityRuleSetEvaluationRunSensor.SUCCESS_STATES)
@@ -80,7 +82,9 @@ class TestGlueDataQualityRuleRecommendationRunCompleteWaiter(TestGlueDataQuality
 
     @pytest.fixture
     def mock_get_job(self):
-        with mock.patch.object(self.client, "get_data_quality_rule_recommendation_run") as mock_getter:
+        with mock.patch.object(
+            self.client, "get_data_quality_rule_recommendation_run", autospec=True
+        ) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", GlueDataQualityRuleRecommendationRunSensor.SUCCESS_STATES)
@@ -118,7 +122,7 @@ class TestGlueJobCompleteWaiter(TestGlueJobCompleteCustomWaiterBase):
 
     @pytest.fixture
     def mock_get_job(self):
-        with mock.patch.object(self.client, "get_job_run") as mock_getter:
+        with mock.patch.object(self.client, "get_job_run", autospec=True) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", ["SUCCEEDED"])

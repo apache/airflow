@@ -48,7 +48,7 @@ class TestQuickSightIngestionCompleteWaiter(TestQuickSightCustomWaitersBase):
 
     @pytest.fixture
     def mock_describe_ingestion(self):
-        with mock.patch.object(self.client, "describe_ingestion") as mock_getter:
+        with mock.patch.object(self.client, "describe_ingestion", autospec=True) as mock_getter:
             yield mock_getter
 
     def test_ingestion_complete(self, mock_describe_ingestion):

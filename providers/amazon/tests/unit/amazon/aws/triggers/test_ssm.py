@@ -80,11 +80,11 @@ class TestSsmRunCommandTrigger:
         assert kwargs.get("botocore_config") == {"retries": {"max_attempts": 3}}
 
     @pytest.mark.asyncio
-    @mock.patch.object(SsmHook, "get_async_conn")
-    @mock.patch.object(SsmHook, "get_waiter")
+    @mock.patch.object(SsmHook, "get_async_conn", autospec=True)
+    @mock.patch.object(SsmHook, "get_waiter", autospec=True)
     async def test_run_success(self, mock_get_waiter, mock_get_async_conn, mock_ssm_list_invocations):
         mock_client = mock_ssm_list_invocations(mock_get_async_conn)
-        mock_get_waiter().wait = mock.AsyncMock(name="wait")
+        mock_get_waiter.return_value.wait = mock.AsyncMock(name="wait")
 
         trigger = SsmRunCommandTrigger(command_id=COMMAND_ID)
         generator = trigger.run()
@@ -92,21 +92,21 @@ class TestSsmRunCommandTrigger:
 
         assert response == TriggerEvent({"status": "success", "command_id": COMMAND_ID})
         assert_expected_waiter_type(mock_get_waiter, EXPECTED_WAITER_NAME)
-        assert mock_get_waiter().wait.call_count == 2
-        mock_get_waiter().wait.assert_any_call(
+        assert mock_get_waiter.return_value.wait.call_count == 2
+        mock_get_waiter.return_value.wait.assert_any_call(
             CommandId=COMMAND_ID, InstanceId=INSTANCE_ID_1, WaiterConfig={"MaxAttempts": 1}
         )
-        mock_get_waiter().wait.assert_any_call(
+        mock_get_waiter.return_value.wait.assert_any_call(
             CommandId=COMMAND_ID, InstanceId=INSTANCE_ID_2, WaiterConfig={"MaxAttempts": 1}
         )
         mock_client.list_command_invocations.assert_called_once_with(CommandId=COMMAND_ID)
 
     @pytest.mark.asyncio
-    @mock.patch.object(SsmHook, "get_async_conn")
-    @mock.patch.object(SsmHook, "get_waiter")
+    @mock.patch.object(SsmHook, "get_async_conn", autospec=True)
+    @mock.patch.object(SsmHook, "get_waiter", autospec=True)
     async def test_run_fails(self, mock_get_waiter, mock_get_async_conn, mock_ssm_list_invocations):
         mock_client = mock_ssm_list_invocations(mock_get_async_conn)
-        mock_get_waiter().wait.side_effect = WaiterError(
+        mock_get_waiter.return_value.wait.side_effect = WaiterError(
             "name", "terminal failure", {"CommandInvocations": [{"CommandId": COMMAND_ID}]}
         )
         # Mock get_command_invocation to return AWS-level failure
@@ -121,9 +121,9 @@ class TestSsmRunCommandTrigger:
             await generator.asend(None)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait")
-    @mock.patch.object(SsmHook, "get_async_conn")
-    @mock.patch.object(SsmHook, "get_waiter")
+    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait", autospec=True)
+    @mock.patch.object(SsmHook, "get_async_conn", autospec=True)
+    @mock.patch.object(SsmHook, "get_waiter", autospec=True)
     async def test_trigger_default_fails_on_waiter_error(
         self, mock_get_waiter, mock_get_async_conn, mock_async_wait, mock_ssm_list_invocations
     ):
@@ -142,9 +142,9 @@ class TestSsmRunCommandTrigger:
             await generator.asend(None)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait")
-    @mock.patch.object(SsmHook, "get_async_conn")
-    @mock.patch.object(SsmHook, "get_waiter")
+    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait", autospec=True)
+    @mock.patch.object(SsmHook, "get_async_conn", autospec=True)
+    @mock.patch.object(SsmHook, "get_waiter", autospec=True)
     async def test_trigger_enhanced_mode_tolerates_failed_status(
         self, mock_get_waiter, mock_get_async_conn, mock_async_wait, mock_ssm_list_invocations
     ):
@@ -166,9 +166,9 @@ class TestSsmRunCommandTrigger:
         assert mock_client.get_command_invocation.call_count == 2
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait")
-    @mock.patch.object(SsmHook, "get_async_conn")
-    @mock.patch.object(SsmHook, "get_waiter")
+    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait", autospec=True)
+    @mock.patch.object(SsmHook, "get_async_conn", autospec=True)
+    @mock.patch.object(SsmHook, "get_waiter", autospec=True)
     async def test_trigger_enhanced_mode_fails_on_aws_errors(
         self, mock_get_waiter, mock_get_async_conn, mock_async_wait, mock_ssm_list_invocations
     ):
@@ -214,9 +214,9 @@ class TestSsmRunCommandTrigger:
         assert kwargs.get("fail_on_nonzero_exit") is True
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait")
-    @mock.patch.object(SsmHook, "get_async_conn")
-    @mock.patch.object(SsmHook, "get_waiter")
+    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait", autospec=True)
+    @mock.patch.object(SsmHook, "get_async_conn", autospec=True)
+    @mock.patch.object(SsmHook, "get_waiter", autospec=True)
     async def test_trigger_yields_failure_event_instead_of_raising(
         self, mock_get_waiter, mock_get_async_conn, mock_async_wait, mock_ssm_list_invocations
     ):
@@ -242,9 +242,9 @@ class TestSsmRunCommandTrigger:
         assert "Command failed with status Failed (exit code: 1)" in response.payload["message"]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait")
-    @mock.patch.object(SsmHook, "get_async_conn")
-    @mock.patch.object(SsmHook, "get_waiter")
+    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait", autospec=True)
+    @mock.patch.object(SsmHook, "get_async_conn", autospec=True)
+    @mock.patch.object(SsmHook, "get_waiter", autospec=True)
     async def test_trigger_yields_failure_event_for_different_exit_codes(
         self, mock_get_waiter, mock_get_async_conn, mock_async_wait, mock_ssm_list_invocations
     ):
@@ -266,9 +266,9 @@ class TestSsmRunCommandTrigger:
         assert response.payload["command_status"] == "Failed"
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait")
-    @mock.patch.object(SsmHook, "get_async_conn")
-    @mock.patch.object(SsmHook, "get_waiter")
+    @mock.patch("airflow.providers.amazon.aws.triggers.ssm.async_wait", autospec=True)
+    @mock.patch.object(SsmHook, "get_async_conn", autospec=True)
+    @mock.patch.object(SsmHook, "get_waiter", autospec=True)
     async def test_trigger_continues_on_second_instance_after_first_fails(
         self, mock_get_waiter, mock_get_async_conn, mock_async_wait, mock_ssm_list_invocations
     ):

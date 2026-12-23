@@ -97,7 +97,7 @@ export interface ApprovalSpec<
   readonly defaults?: "Approve" | "Reject";
   /**
    * On "Reject", skip every task downstream rather than only the tasks directly downstream.
-   * Defaults to false.
+   * Defaults to false. Either way, a teardown is not skipped.
    */
   readonly ignoreDownstreamTriggerRules?: boolean;
   /**

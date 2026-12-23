@@ -33,9 +33,11 @@ import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.TriggerDagRun
+import org.apache.airflow.sdk.checkSetupDownstream
 import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.SchemaFields
+import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
 import java.nio.file.InvalidPathException
 import java.nio.file.Paths
 import java.time.Duration
@@ -97,6 +99,7 @@ internal fun serializeDag(
   // Group edges mean tasks only once the Dag is complete, so they are worked
   // out here rather than carried on the groups themselves.
   val expansion = dag.expandGroupEdges()
+  checkSetupDownstream(dag, expansion)
   val downstream = linkedMapOf<String, MutableList<String>>()
   dag.tasks.forEach { (taskId, def) ->
     expansion.upstreamsOf(def).forEach { upstream ->
@@ -236,6 +239,13 @@ private fun serializeTask(
     if (key !in OMITTED_TASK_KEYS && !matchesSchemaDefault(SchemaFields.TASK[key], value)) {
       data[key] = unwrapTypeEncoding(serializeValue(value))
     }
+  }
+  // The role comes from the verb that declared the task, never from configuration.
+  if (def.isSetup) data["is_setup"] = true
+  if (def.isTeardown) {
+    data["is_teardown"] = true
+    data["trigger_rule"] = TEARDOWN_TRIGGER_RULE
+    if (def.onFailureFailDagrun) data["on_failure_fail_dagrun"] = true
   }
   if (!downstream.isNullOrEmpty()) {
     data["downstream_task_ids"] = downstream.sorted()

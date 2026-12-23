@@ -176,7 +176,7 @@ class TestKinesisMessageQueueTriggerIntegration:
         async def mock_run():
             yield sample_event
 
-        with mock.patch.object(KinesisTrigger, "run", return_value=mock_run()):
+        with mock.patch.object(KinesisTrigger, "run", return_value=mock_run(), autospec=True):
             events = []
             async for event in trigger.run():
                 events.append(event)

@@ -102,6 +102,19 @@ class AddExecutionTimeoutToSupervisorTIRunContext(VersionChange):
     )
 
 
+class AddParamsToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``params`` field carrying the params of a stub task, which the supervisor resolves.
+
+    The supervisor-schema mirror of the execution API's ``AddParamsToTIRunContext``,
+    named apart so the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("params").didnt_exist,)
+
+
 class AddExternalClearTargetToSucceedTask(VersionChange):
     """
     Add the ``external_clear_target`` a task reports with its success, for cross-Dag clears.

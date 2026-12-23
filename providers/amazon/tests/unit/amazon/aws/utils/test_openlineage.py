@@ -35,7 +35,7 @@ from airflow.providers.common.compat.openlineage.facet import (
 )
 
 
-@mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.get_records")
+@mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.get_records", autospec=True)
 def test_get_facets_from_redshift_table_sql_hook(mock_get_records):
     mock_get_records.return_value = [
         ("column1", "varchar", "Column 1 description", "Table description"),
@@ -55,7 +55,7 @@ def test_get_facets_from_redshift_table_sql_hook(mock_get_records):
     assert result["schema"].fields[0].description == "Column 1 description"
 
 
-@mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query")
+@mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.execute_query", autospec=True)
 @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
 def test_get_facets_from_redshift_table_data_hook(mock_connection, mock_execute_query):
     mock_execute_query.return_value = QueryExecutionOutput(statement_id="statement_id", session_id=None)
@@ -89,7 +89,7 @@ def test_get_facets_from_redshift_table_data_hook(mock_connection, mock_execute_
     assert result["schema"].fields[0].description == "Column 1 description"
 
 
-@mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.get_records")
+@mock.patch("airflow.providers.amazon.aws.hooks.redshift_sql.RedshiftSQLHook.get_records", autospec=True)
 def test_get_facets_no_records_sql_hook(mock_get_records):
     mock_get_records.return_value = []
 
