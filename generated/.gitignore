@@ -1,5 +1,6 @@
 provider_dependencies.json*
 _build
 _inventory_cache
+_swagger_ui_cache
 _doctrees
 apis

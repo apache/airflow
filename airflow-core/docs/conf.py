@@ -44,6 +44,7 @@ from docs.utils.conf_constants import (
     SWAGGER_BUNDLE_URI,
     SWAGGER_CSS_URI,
     SWAGGER_PRESENT_URI,
+    cache_swagger_ui_asset,
     filter_autoapi_ignore_entries,
     get_autodoc_mock_imports,
     get_configs_and_deprecations,
@@ -92,9 +93,9 @@ extensions = BASIC_SPHINX_EXTENSIONS
 
 extensions.append(SPHINX_SWAGGER_EXTENSION)
 
-swagger_present_uri = SWAGGER_PRESENT_URI
-swagger_bundle_uri = SWAGGER_BUNDLE_URI
-swagger_css_uri = SWAGGER_CSS_URI
+swagger_present_uri = cache_swagger_ui_asset(SWAGGER_PRESENT_URI)
+swagger_bundle_uri = cache_swagger_ui_asset(SWAGGER_BUNDLE_URI)
+swagger_css_uri = cache_swagger_ui_asset(SWAGGER_CSS_URI)
 swagger_mirror_external_resources = True  # Ensure we embed external resources prevent tracking
 
 extensions.extend(
