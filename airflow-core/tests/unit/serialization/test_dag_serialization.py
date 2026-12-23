@@ -78,6 +78,7 @@ from airflow.sdk import (
     task_group,
     teardown,
 )
+from airflow.sdk._shared.secrets_masker import reset_secrets_masker
 from airflow.sdk.bases.decorator import DecoratedOperator
 from airflow.sdk.bases.operator import OPERATOR_DEFAULTS, BaseOperator
 from airflow.sdk.definitions._internal.expandinput import EXPAND_INPUT_EMPTY
@@ -85,6 +86,7 @@ from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.deadline import AsyncCallback, DeadlineAlert, DeadlineReference
 from airflow.sdk.definitions.operator_resources import Resources
 from airflow.sdk.definitions.param import Param, ParamsDict
+from airflow.sdk.log import mask_secret
 from airflow.security import permissions
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
@@ -139,6 +141,14 @@ from unit.models import TEST_DAGS_FOLDER
 
 if TYPE_CHECKING:
     from airflow.sdk.definitions.context import Context
+
+
+@pytest.fixture
+def empty_secrets_masker():
+    """Start with no masked values, and leave none for the tests that follow."""
+    reset_secrets_masker()
+    yield
+    reset_secrets_masker()
 
 
 def _operator_equal(a, b):
@@ -5918,3 +5928,30 @@ class TestFillConfigDefaults:
         DagSerialization.fill_config_defaults(data)
 
         assert data == {"__version": 3}
+
+
+@pytest.mark.enable_redact
+@pytest.mark.usefixtures("empty_secrets_masker")
+def test_values_read_while_parsing_are_masked_unless_a_task_needs_them():
+    token = "value-of-the-token"
+    mask_secret(token)
+    pod = {"image": token}
+    with DAG("dag", schedule=None, default_args={"env": {"TOKEN": token}, "owner": "me"}) as dag:
+        BashOperator(task_id="plain", bash_command=f"run {token}", executor_config=pod)
+        BashOperator.partial(task_id="mapped", env={"TOKEN": token}, queue=token).expand(
+            bash_command=[f"run {token}", "run"]
+        )
+
+    data = DagSerialization.to_dict(dag)
+    tasks = {task["__var"]["task_id"]: task["__var"] for task in data["dag"]["tasks"]}
+
+    assert token not in json.dumps(data["dag"]["default_args"])
+    assert tasks["plain"]["bash_command"] == "run ***"
+    assert token not in json.dumps(tasks["mapped"]["partial_kwargs"]["env"])
+
+    restored = DagSerialization.from_dict(data)
+    assert restored.default_args["owner"] == "me"
+    assert restored.get_task("plain").executor_config == pod
+    mapped = restored.get_task("mapped")
+    assert mapped.queue == token
+    assert mapped._get_specified_expand_input().value == {"bash_command": [f"run {token}", "run"]}

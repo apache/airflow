@@ -20,9 +20,20 @@ import json
 
 import pytest
 
+from airflow.sdk._shared.secrets_masker import reset_secrets_masker
 from airflow.sdk.definitions._internal.types import SET_DURING_EXECUTION
+from airflow.sdk.log import mask_secret
 from airflow.serialization.definitions.notset import NOTSET
-from airflow.serialization.helpers import serialize_template_field
+from airflow.serialization.helpers import mask_registered_values_in_encoded, serialize_template_field
+from airflow.serialization.serialized_objects import BaseSerialization
+
+
+@pytest.fixture
+def empty_secrets_masker():
+    """Start with no masked values, and leave none for the tests that follow."""
+    reset_secrets_masker()
+    yield
+    reset_secrets_masker()
 
 
 def test_serialize_template_field_with_very_small_max_length(monkeypatch):
@@ -68,6 +79,66 @@ def test_serialize_template_field_masks_dotted_sensitive_keys_on_truncation(monk
     assert access_key_value not in result, "S3 access key must not appear in truncated output"
     assert token_value not in result, "JWT token must not appear in truncated output"
     assert "***" in result
+
+
+@pytest.mark.enable_redact
+@pytest.mark.usefixtures("empty_secrets_masker")
+@pytest.mark.parametrize("max_length", ["4096", "50"])
+def test_serialize_template_field_masks_registered_values_at_any_length(monkeypatch, max_length):
+    monkeypatch.setenv("AIRFLOW__CORE__MAX_TEMPLATED_FIELD_LENGTH", max_length)
+    mask_secret("value-of-the-token")
+
+    result = serialize_template_field(
+        {"env": ["TOKEN=value-of-the-token"], "password": "{{ conn.db.login }}"}, "command"
+    )
+
+    assert "value-of-the" not in str(result)
+    if max_length == "4096":
+        # The key name alone masks nothing, so changing this expression still gives a new Dag version.
+        assert result == {"env": ["TOKEN=***"], "password": "{{ conn.db.login }}"}
+
+
+@pytest.mark.enable_redact
+@pytest.mark.usefixtures("empty_secrets_masker")
+def test_serialize_template_field_keeps_the_address_of_failure_emails():
+    mask_secret("team@example.com")
+
+    assert serialize_template_field(["team@example.com"], "email") == ["team@example.com"]
+
+
+@pytest.mark.enable_redact
+@pytest.mark.usefixtures("empty_secrets_masker")
+def test_mask_registered_values_in_encoded_keeps_references():
+    mask_secret("get_token")
+    reference = {"__type": "xcomref", "__var": {"task_id": "get_token", "key": "return_value"}}
+
+    assert mask_registered_values_in_encoded(
+        {"__type": "dict", "__var": {"a": reference, "b": {"__type": "tuple", "__var": ["get_token", 1]}}}
+    ) == {"__type": "dict", "__var": {"a": reference, "b": {"__type": "tuple", "__var": ["***", 1]}}}
+
+
+@pytest.mark.enable_redact
+@pytest.mark.usefixtures("empty_secrets_masker")
+def test_values_are_masked_in_numbers_and_in_dicts_with_a_type_key():
+    mask_secret("1234567")
+    value = {
+        "id": 1234567,
+        "count": 3,
+        "flag": True,
+        "a": {"__type": "dict", "b": "x 1234567"},
+        "__type": ["1234567"],
+    }
+    expected = {
+        "id": "***",
+        "count": 3,
+        "flag": True,
+        "a": {"__type": "dict", "b": "x ***"},
+        "__type": ["***"],
+    }
+
+    assert serialize_template_field(value, "conf") == expected
+    encoded = mask_registered_values_in_encoded(BaseSerialization.serialize(value))
+    assert BaseSerialization.deserialize(encoded) == expected
 
 
 def test_serialize_template_field_with_notset():

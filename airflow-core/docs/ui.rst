@@ -352,8 +352,10 @@ a description or tag.
 
 The **Before** and **After** columns, and the names in each path, are shown only to users who can read the
 Dag's code. Other users still see what kind of change was made, with identifying names in the path masked and
-the values marked as hidden. A large comparison is cut at 500 changes by
-default; set **Max changes** (up to 5000) to see more. The selected versions are kept in the URL, so a
+the values marked as hidden. Values under a sensitive key name are shown as ``***``, and so are the values
+in fields that are stored as the Dag file set them because running a task needs them, such as
+``executor_config`` and the arguments of a mapped task. Such a change is still listed. A large comparison is
+cut at 500 changes by default; set **Max changes** (up to 5000) to see more. The selected versions are kept in the URL, so a
 comparison can be shared as a link.
 
 .. tab-set::

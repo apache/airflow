@@ -111,7 +111,11 @@ from airflow.serialization.encoders import (
     ensure_serialized_asset,
 )
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
-from airflow.serialization.helpers import TimetableNotRegistered, serialize_template_field
+from airflow.serialization.helpers import (
+    TimetableNotRegistered,
+    mask_registered_values_in_encoded,
+    serialize_template_field,
+)
 from airflow.serialization.json_schema import load_arg_bindings_schema, load_dag_schema
 from airflow.settings import DAGS_FOLDER, json
 from airflow.task.priority_strategy import (
@@ -1024,7 +1028,11 @@ class OperatorSerialization(DAGNode, BaseSerialization):
                     if bool(v):
                         serialized_op["partial_kwargs"][f"has_{k}"] = True
                     continue
-                serialized_op["partial_kwargs"].update({k: cls.serialize(v)})
+                serialized_value = cls.serialize(v)
+                # The scheduler reads back only the arguments of BaseOperator.
+                if k not in cls._FORBIDDEN_TEMPLATE_FIELDS and k != "email":
+                    serialized_value = mask_registered_values_in_encoded(serialized_value)
+                serialized_op["partial_kwargs"][k] = serialized_value
 
         # Store python_callable_name instead of python_callable.
         # exclude_module=True ensures stable names across bundle version changes.
@@ -1843,6 +1851,10 @@ class DagSerialization(BaseSerialization):
                         flags_to_remove.append(k)
                 for k in flags_to_remove:
                     del default_args_dict[k]
+                # Each task already holds the arguments it took from here.
+                serialized_dag["default_args"] = mask_registered_values_in_encoded(
+                    serialized_dag["default_args"]
+                )
 
             return serialized_dag
         except SerializationError:
