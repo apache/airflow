@@ -915,6 +915,25 @@
       ],
       "default": null,
       "title": "On Failure Callback"
+    },
+    "doc_md": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FileRef"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dag documentation"
     }
   },
   "required": [
