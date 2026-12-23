@@ -553,7 +553,11 @@ def test_retrieval_merges_vector_and_keyword_search():
     )
 
 
-def test_a_sub_question_about_one_year_finds_only_that_years_filing(example, tmp_path):
+def test_a_sub_question_about_one_year_finds_only_that_years_filing(example, tmp_path, monkeypatch):
+    # The in-memory store stands in for the example's PGVectorStore, which searches by keyword too.
+    monkeypatch.setattr(
+        "airflow.providers.common.ai.operators.llamaindex_retrieval._check_keyword_search", lambda store: None
+    )
     fiscal_2025 = _checked_filing(example, tmp_path)
     fiscal_2024 = copy.deepcopy(fiscal_2025)
     for document in fiscal_2024["documents"]:
@@ -690,7 +694,9 @@ def test_the_report_publishes_only_what_the_passages_it_cites_support():
         ],
         risks=[
             _statement("AAPL", "Demand in China is weaker.", ["S1"], "Demand was weaker in Greater China."),
-            _statement("MSFT", "Datacenter capacity is short.", ["S3"], "Capacity is constrained."),
+            _statement(
+                "MSFT", "Datacenter capacity is short.", ["S3"], "Datacenter capacity is constrained."
+            ),
         ],
     )
 
@@ -764,7 +770,10 @@ def test_labels_and_quotes_are_compared_the_way_the_model_may_write_them():
     )
 
     assert [row["status"] for row in rows] == ["published"]
-    assert "- Services grew. [S1, S2]" in text
+    # The quote stays on one line, inside its blockquote.
+    assert (
+        '- Services grew. [S1, S2]\n  > "\u201cservices net sales rose 14% to $96 billion.\u201d"\n'
+    ) in text
 
 
 def test_a_statement_with_a_figure_its_passages_do_not_hold_is_held_back():
@@ -786,7 +795,7 @@ def test_a_statement_with_a_figure_its_passages_do_not_hold_is_held_back():
     )
 
     assert [(row["status"], row["reason"]) for row in rows] == [
-        ("held_back", "states figures that are not in the passages it cites: 18"),
+        ("held_back", "states figures that are not in the passages it cites: 18%"),
         ("published", None),
     ]
 
@@ -797,7 +806,59 @@ def test_figures_match_however_they_are_written():
         "AAPL", "Net sales were $1234 million and margin 46.2% in 2024.", ["S1"], "Margin was 46.2%."
     )
 
-    assert filings_10k.unsupported_reason(statement, sources) is None
+    assert filings_10k.get_unsupported_reason(statement, sources) is None
+
+
+@pytest.mark.parametrize(
+    ("finding", "passage", "missing"),
+    [
+        pytest.param("Sales were $96 billion.", "Sales were $96 million.", "96 billion", id="other-scale"),
+        pytest.param("Sales rose 18%.", "We sell in 18 countries.", "18%", id="percent-against-a-count"),
+        pytest.param("Sales rose 18 percent.", "Sales rose 18%.", None, id="percent-spelled-out"),
+        pytest.param("Sales fell 2%.", "| Sales | (2 | )% |", None, id="percent-in-table-cells"),
+        pytest.param("Sales were $96,169 million.", "| $ | 96,169 |", None, id="table-without-its-unit"),
+        pytest.param("Sales were $1.2bn.", "Sales were $1.2 billion.", None, id="suffix"),
+        pytest.param("Sales were $1.2bn.", "Sales were $1 billion.", "1.2bn", id="suffix-keeps-decimals"),
+        pytest.param("As Item 7 says, sales rose 5%.", "Sales rose 5%.", None, id="item-number"),
+        pytest.param(
+            "COVID-19 cut 401(k), Rule 12b-2 and 10-K costs 5%.", "Costs fell 5%.", None, id="names"
+        ),
+        pytest.param("Item 7 shows 14 stores.", "Item 14 lists 7 stores.", "14", id="item-is-no-figure"),
+    ],
+)
+def test_a_figure_matches_by_its_number_and_unit(finding, passage, missing):
+    quote = "Our results for the year."
+    sources = {"S1": {"ticker": "AAPL", "text": f"{quote} {passage}"}}
+
+    reason = filings_10k.get_unsupported_reason(_statement("AAPL", finding, ["S1"], quote), sources)
+
+    assert reason == (missing and f"states figures that are not in the passages it cites: {missing}")
+
+
+@pytest.mark.parametrize(
+    ("finding", "quote", "reason"),
+    [
+        pytest.param(
+            "Services grew.",
+            "Services net sales rose 14% to $96 billion.",
+            "its quote is not in the passages it cites",
+            id="quotes-an-uncited-passage",
+        ),
+        pytest.param(
+            "Services grew 14%.",
+            "Demand was weaker in Greater China.",
+            "states figures that are not in the passages it cites: 14%",
+            id="figure-from-an-uncited-passage",
+        ),
+        pytest.param("iPhone sales fell.", "iPhone", "its quote is shorter than 4 words", id="one-word"),
+        pytest.param("iPhone sales fell.", ".", "its quote is shorter than 4 words", id="no-word"),
+    ],
+)
+def test_only_the_cited_passages_and_a_whole_quote_support_a_statement(finding, quote, reason):
+    # S2, retrieved for the same company, holds the services quote and the 14%; the finding cites S1.
+    _, [row] = _format_report(findings=[_statement("AAPL", finding, ["S1"], quote)])
+
+    assert (row["status"], row["reason"]) == ("held_back", reason)
 
 
 def test_the_summary_and_recommendations_are_marked_as_not_checked():
@@ -813,18 +874,26 @@ def test_the_summary_and_recommendations_are_marked_as_not_checked():
 
 def test_the_number_of_sources_a_finding_needs_can_be_raised(monkeypatch):
     sources = {
-        "S1": {"ticker": "AAPL", "text": "Revenue rose."},
-        "S2": {"ticker": "AAPL", "text": "Margins fell."},
+        "S1": _chunk("Revenue rose in every segment.", "AAPL", "Item 7. MD&A"),
+        "S2": _chunk("Margins fell.", "AAPL", "Item 7. MD&A"),
     }
+    sources = {label: {"text": chunk["text"], **chunk["metadata"]} for label, chunk in sources.items()}
     monkeypatch.setattr(filings_10k, "MIN_SOURCES_PER_FINDING", 2)
 
     assert (
-        filings_10k.unsupported_reason(_statement("AAPL", "f", ["S1", "S2"], "Revenue rose."), sources)
+        filings_10k.get_unsupported_reason(
+            _statement("AAPL", "f", ["S1", "S2"], "Revenue rose in every segment."), sources
+        )
         is None
     )
-    assert filings_10k.unsupported_reason(_statement("AAPL", "f", ["S1"], "Revenue rose."), sources) == (
-        "cites only 1 of the 2 passages it needs"
-    )
+    # One passage cited twice is one passage.
+    for labels in (["S1"], ["S1", "[s1]"]):
+        statement = _statement("AAPL", "f", labels, "Revenue rose in every segment.")
+        assert filings_10k.get_unsupported_reason(statement, sources) == (
+            "cites only 1 of the 2 passages it needs"
+        )
+        [row] = filings_10k.check_report({"company_findings": [statement]}, sources)
+        assert [source["label"] for source in row["sources"]] == ["S1"]
 
 
 def test_each_passage_says_which_fiscal_year_its_filing_covers():

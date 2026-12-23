@@ -599,7 +599,9 @@ rests on, and a sentence quoted word for word from one of them.
                 for row in rows_of_kind:
                     if row["ticker"] == ticker:
                         labels = ", ".join(source["label"] for source in row["sources"])
-                        lines.append(f'- {row["finding"]} [{labels}]\n  > "{row["quote"]}"')
+                        # On one line, since a line break in it would end the blockquote.
+                        quote = " ".join(row["quote"].split())
+                        lines.append(f'- {row["finding"]} [{labels}]\n  > "{quote}"')
 
         if report.get("recommendations"):
             lines.append("\n# Recommendations")
