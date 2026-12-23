@@ -27,11 +27,11 @@ Proposed.
 ## Context
 
 Python's task runner drives every operator the same way. It renders `template_fields`
-([task_runner.py#L2357](https://github.com/apache/airflow/blob/b181181061355ac2e4dbd63211ee9ef4090cc013/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L2357)), then calls `pre_execute`, `execute` and `post_execute`
-([task_runner.py#L3317-L3327](https://github.com/apache/airflow/blob/b181181061355ac2e4dbd63211ee9ef4090cc013/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3317-L3327)). It pushes the `return_value` XCom unless the result is `None`
-([task_runner.py#L3452-L3466](https://github.com/apache/airflow/blob/b181181061355ac2e4dbd63211ee9ef4090cc013/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3452-L3466)), and calls `on_kill` when the task gets SIGTERM
-([task_runner.py#L2499](https://github.com/apache/airflow/blob/b181181061355ac2e4dbd63211ee9ef4090cc013/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L2499)). A stub task skips the operator hooks and only runs its handler
-([task_runner.py#L3288-L3289](https://github.com/apache/airflow/blob/b181181061355ac2e4dbd63211ee9ef4090cc013/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3288-L3289)).
+([task_runner.py#L2375](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L2375)), then calls `pre_execute`, `execute` and `post_execute`
+([task_runner.py#L3335-L3345](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3335-L3345)). It pushes the `return_value` XCom unless `do_xcom_push` is false or the result is `None`
+([task_runner.py#L3470-L3484](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3470-L3484)), and calls `on_kill` when the task gets SIGTERM
+([task_runner.py#L2517](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L2517)). A stub task skips the operator hooks and only runs its handler
+([task_runner.py#L3306-L3307](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3306-L3307)).
 
 On main, a Lang SDK runs task functions and the handlers behind `@task.stub` tasks, plus a few built-ins such as `triggerDagRun`. Each
 has only `execute`, and there is no interface for a provider operator.
@@ -49,26 +49,60 @@ has only `execute`, and there is no interface for a provider operator.
    ```
    resolve       find the operator: TaskOperator for a normal task, or a provider operator (ADR-0026)
    construct     decode the argument bindings (ADR-0007)
-   render        render template fields in Python through the supervisor
+   render        render template fields in Python through the supervisor (decision 4)
    preExecute?   (args)
    execute       (args) -> result, under execution_timeout
-   postExecute?  (args)
-   report        push return_value unless null, then SucceedTask, RetryTask or TaskState
+   postExecute?  (args, result)
+   report        push return_value (rules below), then SucceedTask, RetryTask or TaskState
 
-   onKill?       on SIGTERM or timeout, after the SDK's cancel signal fires
+   onKill?       on SIGTERM or timeout, after the SDK's cancel signal fires (decision 5)
    ```
 
    An error in `preExecute`, `execute` or `postExecute` fails the task, or retries it, and pushes no XCom.
-   `postExecute` gets no result, because Python's runner calls an overridden `post_execute` without one
-   ([task_runner.py#L3420-L3421](https://github.com/apache/airflow/blob/b181181061355ac2e4dbd63211ee9ef4090cc013/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3420-L3421)).
-4. **A normal task runs as a `TaskOperator`.** A task function, the handler behind a `@task.stub` task and a Java `Task` keep their
+   `report` pushes `return_value` unless `do_xcom_push` is false or the result is the SDK's "no value": `undefined` in
+   TypeScript, nil in Go and null in Java. TypeScript still pushes `null`.
+   `postExecute` gets the result, as `BaseOperator.post_execute` documents. Python's runner calls an overridden
+   `post_execute` without it ([task_runner.py#L3438-L3439](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3438-L3439)), which
+   [#73471](https://github.com/apache/airflow/issues/73471) reports as a bug and
+   [#73473](https://github.com/apache/airflow/pull/73473) proposes to fix.
+4. **The supervisor renders template fields in the Python sidecar.** A runtime has no Jinja. After `construct` it sends
+   its template fields to the supervisor as `RenderTemplateFields`. Only literals render. A field bound to another
+   task's result is already decoded, and Python does not render a resolved `XComArg` either, so the runtime sends it
+   as `resolved` and the Rendered Template tab shows it as is.
+
+   ```
+   runtime                          supervisor                        Python sidecar
+   construct: decode bindings
+   RenderTemplateFields{
+     literals: {name: value},  ---> SidecarCall RenderTemplateFields --> builds the TI template context
+     resolved: {name: value} }      (literals only)                      (ds, ti, dag_run, params,
+                                    <--- RenderedFields{name: value} --- macros, var, conn), renders
+                                    SetRenderedFields(literals+resolved,   strings, walks lists/dicts
+                                      masked as Python does)  -> Rendered Template tab
+   <--- RenderedTemplateFields{name: value}
+   preExecute ...
+   ```
+
+   The sidecar has only the built-in macros. It has no `user_defined_macros` or `user_defined_filters`, no
+   `template_searchpath` and no `render_template_as_native_obj`, so a template renders to a string. A render error
+   fails the try, and retries apply. An operator that Python implements (ADR-0025) renders on the Python worker, as
+   any Python task does.
+   `SidecarCall` ([comms.py#L49](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_sidecar/comms.py#L49)) and `SetRenderedFields` ([comms.py#L1290](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/comms.py#L1290)) exist on main.
+   `RenderTemplateFields`, `RenderedFields` and `RenderedTemplateFields` are new.
+5. **The runner waits for `onKill` before it reports the final state and exits.** On SIGTERM the SDK fires its cancel
+   signal, then calls `onKill`. Java waits for `onKill` today. In TypeScript and Go the signal usually ends `execute`
+   first, so without the wait the process could exit while a remote cancel is still running. `onKill` has to finish
+   within the SDK's grace period and `killed_task_cleanup_time`, whichever is shorter. TypeScript's limit today is
+   `ABORT_GRACE_PERIOD_MS`, 30 s ([runtime.ts#L89](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/ts-sdk/src/coordinator/runtime.ts#L89)).
+6. **A normal task runs as a `TaskOperator`.** A task function, the handler behind a `@task.stub` task and a Java `Task` keep their
    authoring shape. `TaskOperator` gives them `execute`, which returns the task's result, and `onKill` where the
    SDK already has one (Java's `StoppableTask`). They get no template fields, `preExecute` or `postExecute`, as
    Python's stub path does.
-5. **Operator arguments are typed per SDK.** An argument marked as a template field is rendered before
-   `preExecute`. An argument can also take another task's result. How a provider names its operator and its
-   arguments is in ADR-0026.
-6. **Later ADRs add to the interface:** sensors (ADR-0028), deferral (ADR-0029) and resumable jobs (ADR-0030).
+7. **Operator arguments are typed per SDK.** An argument marked as a template field is rendered before
+   `preExecute` (decision 4). An argument can also take another task's result. How a provider names its operator and
+   its arguments is in ADR-0026.
+8. **Only sensors add to the interface for now.** ADR-0028 adds them. Lang SDK tasks cannot defer yet (ADR-0029), and
+   resumable jobs (ADR-0030) are a helper that `execute` calls, so neither changes the lifecycle.
 
 | | Interface | Template fields | Normal task |
 |---|---|---|---|
@@ -80,4 +114,5 @@ has only `execute`, and there is no interface for a provider operator.
 
 - Cancellation, retries and the `return_value` XCom behave the same for every kind of task.
 - Python operator authors find the same hooks in the same order.
+- A Lang SDK operator's template fields show in the Rendered Template tab, with secrets masked as Python masks them.
 - A Java task method's return value is pushed by the runner, not by generated `client.setXCom` code.

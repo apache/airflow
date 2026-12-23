@@ -36,7 +36,10 @@ value with `client.setXCom`.
    default methods that do nothing.
 2. Arguments are `@Param` fields, filled before `preExecute`. `@Param(templated = true)` marks a template field.
 3. `onKill` keeps the `StoppableTask` contract. `Context.isCancelled` returns true first, then `onKill` runs once
-   on its own thread, while `execute` may still run.
+   on its own thread, while `execute` may still run. The runner waits for it before it reports the final state, as it
+   does today. Only a task that has an `onKill` catches SIGTERM: an `Operator` that overrides it, a `StoppableTask`,
+   and a `@Airflow.Task` or `@Airflow.TaskHandler` method with an `@Airflow.OnKill` method. The JVM of any other task,
+   a plain `Task` or an `Operator` without `onKill`, still exits on SIGTERM, and `Context.isCancelled` throws for it.
 4. Scheduling arguments are set where the task is added: `@Airflow.Task(retries = 2)` in the annotation style,
    `.config("retries", 2)` in the interface style.
 5. In the annotation style, a `@Airflow.Task` method that returns `OperatorTask<R>` adds a provider operator
@@ -59,7 +62,7 @@ public interface Operator<R> {
 
   default void preExecute(Context context, Client client) throws Exception {}
 
-  default void postExecute(Context context, Client client) throws Exception {}
+  default void postExecute(Context context, Client client, R result) throws Exception {}
 
   default void onKill(Context context, Client client) throws Exception {}
 }
@@ -67,7 +70,7 @@ public interface Operator<R> {
 @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.TYPE)
 public @interface ProviderOperator {
   String module();
-  String name() default "";
+  String name();
   String description() default "";
   boolean canSkipDownstream() default false;
 }
@@ -137,8 +140,8 @@ final class TaskOperator implements Operator<Object> {
 | Task | Becomes |
 |---|---|
 | `Task` / `StoppableTask` (interface style) | `new TaskOperator(task)`, which returns null |
-| `@Airflow.Task`, with `@Airflow.OnKill` (annotation style) | the generated `ValueTask`, also a `StoppableTask`, then `TaskOperator` |
-| `@Airflow.TaskHandler` | the generated `ValueTask`, then `TaskOperator` |
+| `@Airflow.Task` or `@Airflow.TaskHandler`, with `@Airflow.OnKill` | the generated `ValueTask`, also a `StoppableTask`, then `TaskOperator` |
+| `@Airflow.TaskHandler`, without `@Airflow.OnKill` | the generated `ValueTask`, then `TaskOperator` |
 | `@ProviderOperator` class | the class itself |
 
 `runTask` in `execution/Task.kt` becomes the one runner of the ADR-0027 steps.
@@ -223,12 +226,12 @@ public class SubmitJob implements Operator<String> {
 
   @Override
   public String execute(Context context, Client client) throws Exception {
-    var submit = HttpRequest.newBuilder(URI.create(baseUrl + "/jobs?wait=true"))
+    var submit = HttpRequest.newBuilder(URI.create(baseUrl + "/jobs"))
         .POST(HttpRequest.BodyPublishers.ofString(job))
         .build();
-    String[] idAndState = http.send(submit, HttpResponse.BodyHandlers.ofString()).body().split(" ", 2);
-    jobId = idAndState[0];
-    return idAndState[1];
+    jobId = http.send(submit, HttpResponse.BodyHandlers.ofString()).body();
+    var status = HttpRequest.newBuilder(URI.create(baseUrl + "/jobs/" + jobId + "?wait=true")).build();
+    return http.send(status, HttpResponse.BodyHandlers.ofString()).body();
   }
 
   @Override
@@ -241,7 +244,8 @@ public class SubmitJob implements Operator<String> {
 ```
 
 The spec generator writes the Dag-side binding, `org.apache.airflow.providers.example.operators.BashOperator`,
-with a builder per `@Param`. Both Dag styles use it.
+with a builder per `@Param`. Both Dag styles use it. `@ProviderOperator.name` is required, and the binding takes it
+as its class name, so the implementing class needs another simple name, such as `Bash` for `BashOperator`.
 
 Interface style:
 

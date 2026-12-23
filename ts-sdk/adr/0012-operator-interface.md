@@ -39,8 +39,12 @@ task is a function, and `Operator` in `ts-sdk/src/sdk/operator.ts` is the intern
    `getContext()` and the client with `getClient()`. Go and Java pass the context as an argument because their
    task functions do.
 3. `getContext().signal` aborts first, then `onKill` runs. `onKill` is for cleanup that the signal cannot reach,
-   such as cancelling a remote job. It must finish before Airflow sends SIGKILL.
-4. Scheduling arguments are the `TaskOptions` given to `dag.task(taskId, operatorTask, options)`.
+   such as cancelling a remote job. The runner waits for it before it reports the final state (ADR-0027). It has to
+   finish within the shorter of the runtime's grace period and `killed_task_cleanup_time`. For now that is
+   `ABORT_GRACE_PERIOD_MS`, 30 s ([runtime.ts#L89](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/ts-sdk/src/coordinator/runtime.ts#L89)), which ends the process before the default 60 s SIGKILL.
+4. A provider operator is an `Operator<TArgs, TResult>` value, as `triggerDagRun(spec)` is. Its inputs and the
+   scheduling arguments go where a handler's go, in `dag.task(taskId, operator, inputs, options)`, which returns a
+   `TaskRef`.
 
 ## Signature
 
@@ -49,7 +53,7 @@ task is a function, and `Operator` in `ts-sdk/src/sdk/operator.ts` is the intern
 export abstract class BaseOperator<TArgs = void, TResult = unknown> {
   abstract execute(args: TArgs): TResult | Promise<TResult>;
   preExecute?(args: TArgs): void | Promise<void>;
-  postExecute?(args: TArgs): void | Promise<void>;
+  postExecute?(args: TArgs, result: TResult): void | Promise<void>;
   /** Runs after `getContext().signal` aborts, when the task is killed or times out. */
   onKill?(): void | Promise<void>;
 }
@@ -96,7 +100,11 @@ export interface BashArgs {
 class Bash extends BaseOperator<BashArgs, string> {
   execute({ bashCommand, env }: BashArgs): Promise<string> {
     return new Promise((resolve, reject) => {
-      const child = spawn("bash", ["-c", bashCommand], { env: { ...env }, signal: getContext().signal });
+      const child = spawn("bash", ["-c", bashCommand], {
+        env: { ...env },
+        signal: getContext().signal,
+        stdio: ["ignore", "pipe", "inherit"],
+      });
       let out = "";
       child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
       child.on("error", reject);
@@ -132,14 +140,11 @@ class SubmitJob extends BaseOperator<SubmitJobArgs, string> {
   }
 
   async execute({ job }: SubmitJobArgs): Promise<string> {
-    const res = await fetch(`${this.baseUrl}/jobs?wait=true`, {
-      method: "POST",
-      body: JSON.stringify({ job }),
-      signal: getContext().signal,
-    });
-    const body = (await res.json()) as { id: string; state: string };
-    this.jobId = body.id;
-    return body.state;
+    const { signal } = getContext();
+    const submitted = await fetch(`${this.baseUrl}/jobs`, { method: "POST", body: JSON.stringify({ job }), signal });
+    this.jobId = ((await submitted.json()) as { id: string }).id;
+    const ended = await fetch(`${this.baseUrl}/jobs/${this.jobId}?wait=true`, { signal });
+    return ((await ended.json()) as { state: string }).state;
   }
 
   async onKill(): Promise<void> {
@@ -158,8 +163,8 @@ export const SubmitJobOperator = defineProviderOperator<SubmitJobArgs, string>(
 );
 
 const dag = new Dag("reference_operators", { queue: "typescript" });
-const hello = dag.task("hello", BashOperator({ bashCommand: "echo {{ run_id }}" }), { retries: 2 });
-dag.task("submit", SubmitJobOperator({ job: hello }));
+const hello = dag.task("hello", BashOperator, { bashCommand: "echo {{ run_id }}" }, { retries: 2 });
+dag.task("submit", SubmitJobOperator, { job: hello });
 ```
 
 ## Consequences

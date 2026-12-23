@@ -41,7 +41,8 @@ is a Go function given to `DagRef.Task` or `airflow.TaskHandler`.
 3. A provider declares an operator with `provider.Define(meta, newOperator)` (Go ADR 17). `newOperator` runs once
    per task run, so `OnKill` sees only that run's state. The call returns a function from arguments to an
    `airflow.OperatorTask`, which `DagRef.Task` adds like a task function.
-4. `actx` is cancelled first, then `OnKill` runs with a fresh context that has a short deadline.
+4. `actx` is cancelled first, then `OnKill` runs with a fresh context. Its deadline is the shorter of the SDK's grace
+   period and `killed_task_cleanup_time`. The runner waits for `OnKill` before it reports the final state (ADR-0027).
 5. Scheduling arguments are the `airflow.TaskSpec` given to `DagRef.Task`.
 
 ## Signature
@@ -59,11 +60,11 @@ type PreExecuter[A any] interface {
 }
 
 // PostExecuter is optional. The runtime calls PostExecute after Execute and before it pushes the result.
-type PostExecuter[A any] interface {
-    PostExecute(actx Context, args A) error
+type PostExecuter[A, R any] interface {
+    PostExecute(actx Context, args A, result R) error
 }
 
-// Killer is optional. OnKill runs after actx is cancelled, with a context that has a short deadline.
+// Killer is optional. OnKill runs after actx is cancelled, with a context that has a deadline.
 type Killer interface {
     OnKill(ctx context.Context)
 }
@@ -123,6 +124,7 @@ import (
     "net/http"
     "os/exec"
     "strings"
+    "sync/atomic"
 
     "github.com/apache/airflow/go-sdk/airflow"
     "github.com/apache/airflow/go-sdk/provider"
@@ -158,7 +160,7 @@ type SubmitJobArgs struct {
 
 type SubmitJob struct {
     baseURL string
-    jobID   string
+    jobID   atomic.Pointer[string] // OnKill runs on another goroutine
 }
 
 var _ airflow.Killer = (*SubmitJob)(nil)
@@ -176,30 +178,39 @@ func (o *SubmitJob) PreExecute(actx airflow.Context, args SubmitJobArgs) error {
     return nil
 }
 
-func (o *SubmitJob) Execute(actx airflow.Context, args SubmitJobArgs) (string, error) {
-    body, _ := json.Marshal(map[string]string{"job": args.Job.Value()})
-    req, err := http.NewRequestWithContext(actx, http.MethodPost, o.baseURL+"/jobs?wait=true", bytes.NewReader(body))
+type job struct{ ID, State string }
+
+func (o *SubmitJob) send(ctx context.Context, method, path string, body []byte) (job, error) {
+    req, err := http.NewRequestWithContext(ctx, method, o.baseURL+path, bytes.NewReader(body))
     if err != nil {
-        return "", err
+        return job{}, err
     }
     resp, err := http.DefaultClient.Do(req)
     if err != nil {
-        return "", err
+        return job{}, err
     }
     defer resp.Body.Close()
-    var job struct{ ID, State string }
-    if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
+    var j job
+    return j, json.NewDecoder(resp.Body).Decode(&j)
+}
+
+func (o *SubmitJob) Execute(actx airflow.Context, args SubmitJobArgs) (string, error) {
+    body, _ := json.Marshal(map[string]string{"job": args.Job.Value()})
+    submitted, err := o.send(actx, http.MethodPost, "/jobs", body)
+    if err != nil {
         return "", err
     }
-    o.jobID = job.ID
-    return job.State, nil
+    o.jobID.Store(&submitted.ID)
+    ended, err := o.send(actx, http.MethodGet, "/jobs/"+submitted.ID+"?wait=true", nil)
+    return ended.State, err
 }
 
 func (o *SubmitJob) OnKill(ctx context.Context) {
-    if o.jobID == "" {
+    id := o.jobID.Load()
+    if id == nil {
         return
     }
-    req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, o.baseURL+"/jobs/"+o.jobID, nil)
+    req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, o.baseURL+"/jobs/"+*id, nil)
     if resp, err := http.DefaultClient.Do(req); err == nil {
         resp.Body.Close()
     }
