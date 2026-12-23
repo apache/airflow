@@ -627,11 +627,11 @@ With `.expandKwargs(…)`, each key of this index's dict follows *Which signatur
 | Process | What it does |
 |---|---|
 | API server | Counts the live instances in this instance's region, so inside a loop it counts one iteration. |
-| Supervisor | Forwards it, and gives it to the sidecar for resolution. |
+| Supervisor | Forwards it. |
 | SDK runtime | Exposes it to the handler read-only, so a handler can say "index 3 of 10". It is **not** used to resolve arguments. |
 
-Python also uses it to pick which upstream map indexes a mapped-task-group member pulls. The sidecar
-runs that same code for a Lang-SDK task, so no SDK implements it.
+Python picks which upstream map indexes a mapped-task-group member pulls from `GetTICount`, which also counts removed instances, not from this count.
+The sidecar runs that same code for a Lang-SDK task, so no SDK implements it.
 
 ### map()
 

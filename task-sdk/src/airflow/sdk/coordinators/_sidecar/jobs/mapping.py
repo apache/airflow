@@ -29,6 +29,7 @@ from __future__ import annotations
 import inspect
 import json
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
@@ -224,20 +225,13 @@ def build_runtime_ti(ti: TaskInstance, ti_context: TIRunContext, task: Any) -> R
         bundle_instance=None,
         _ti_context_from_server=ti_context,
         max_tries=ti_context.max_tries,
-        start_date=ti_context.start_date or ti_context.dag_run.start_date,
+        start_date=ti_context.start_date or datetime.now(tz=UTC),
     )
 
 
 def build_resolution_context(ti: TaskInstance, ti_context: TIRunContext, task: Any) -> Context:
-    """
-    Build the context that ``resolve`` and the ``map()`` callables read, as a running Python task's.
-
-    The server already counted this instance's expansion, so the context carries it instead of having
-    ``PlainXComArg.resolve`` ask for it.
-    """
-    context = build_runtime_ti(ti, ti_context, task).get_template_context()
-    context["expanded_ti_count"] = ti_context.expanded_ti_count
-    return context
+    """Build the context that ``resolve`` and the ``map()`` callables read, as a running Python task's."""
+    return build_runtime_ti(ti, ti_context, task).get_template_context()
 
 
 def bind_call_arguments(task: Any, context: Context) -> tuple[inspect.BoundArguments, set[str]]:

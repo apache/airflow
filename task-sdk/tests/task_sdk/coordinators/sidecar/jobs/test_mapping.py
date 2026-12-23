@@ -122,11 +122,12 @@ def test_should_resolve_mapped_bindings(entries, map_index, expected):
     assert should_resolve_mapped_bindings(_ti("t", map_index), arg_bindings) is expected
 
 
-def _responder(mock_supervisor_comms, mapped=None, **xcoms):
+def _responder(mock_supervisor_comms, mapped=None, ti_count=2, **xcoms):
     """
     Answer the XCom requests of resolving: ``xcoms`` by task id, and ``mapped`` as a mapped task's rows.
 
-    A request for one map index of a mapped task gets its row, as the server answers it.
+    A request for one map index of a mapped task gets its row, as the server answers it. ``ti_count``
+    answers ``GetTICount``, which counts removed instances too.
     """
     mapped = mapped or {}
 
@@ -141,7 +142,7 @@ def _responder(mock_supervisor_comms, mapped=None, **xcoms):
             case GetXComSequenceItem(task_id=task_id, offset=offset) if task_id in mapped:
                 return XComSequenceIndexResult(root=mapped[task_id][offset])
             case GetTICount():
-                return TICount(count=2)
+                return TICount(count=ti_count)
         return mock.DEFAULT
 
     mock_supervisor_comms.send.side_effect = respond
@@ -567,10 +568,12 @@ def test_the_dag_file_and_its_map_callables_run_as_in_a_python_task(rows, make_t
 
 def test_a_map_callable_sees_the_context_of_a_running_python_task(rows, make_ti_context):
     seen: list[tuple] = []
+    started = datetime.datetime.now(tz=datetime.UTC)
 
     def read_context(path):
         context = get_current_context()
-        seen.append((context["run_id"], dict(context["params"]), context["ti"].state))
+        ti = context["ti"]
+        seen.append((context["run_id"], dict(context["params"]), ti.state, ti.start_date >= started))
         return path
 
     with DAG("d", params={"limit": 5}):
@@ -586,7 +589,7 @@ def test_a_map_callable_sees_the_context_of_a_running_python_task(rows, make_ti_
 
     _resolve(make_ti_context, operator, 0, [_PARAM])
 
-    assert seen == [("r", {"limit": 5}, TaskInstanceState.RUNNING)]
+    assert seen == [("r", {"limit": 5}, TaskInstanceState.RUNNING, True)]
 
 
 @mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True)
@@ -905,6 +908,16 @@ def test_a_task_group_member_resolves_as_a_python_task_does(
     scale = {"name": "scale", "kind": "literal", "value": 3, "from_default": True}
 
     assert _resolve(make_ti_context, operator, 1, [entry, scale]) == [expected, scale]
+
+
+def test_a_member_of_a_shrunk_group_reads_its_own_upstream_row(mock_supervisor_comms, make_ti_context):
+    _responder(mock_supervisor_comms, mapped={"group.make": [["a"], ["b"], ["c"], ["d"]]}, ti_count=4)
+    entry = {"name": "x", "kind": "sequence", "task_id": "group.make"}
+    scale = {"name": "scale", "kind": "literal", "value": 3, "from_default": True}
+
+    resolved = _resolve(make_ti_context, _group_member(same_group=True), 1, [entry, scale])
+
+    assert resolved[0] == {"name": "x", "kind": "literal", "value": ["b"]}
 
 
 def test_a_reduce_stays_a_sequence_that_fetches_nothing(mock_supervisor_comms, make_ti_context):
