@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 
 import pendulum
 import tenacity
-from aiohttp import ClientConnectionError
+from aiohttp import ClientConnectionError, WSServerHandshakeError
 from kubernetes.client.rest import ApiException as SyncApiException
 from kubernetes_asyncio.client.exceptions import ApiException as AsyncApiException
 from slugify import slugify
@@ -73,8 +73,8 @@ TRANSIENT_CONNECTION_ERRORS: tuple[type[Exception], ...] = (
 
 
 def _should_retry_api(exc: BaseException) -> bool:
-    """Retry on selected ApiException status codes, plus plain HTTP/timeout errors."""
-    if isinstance(exc, (SyncApiException, AsyncApiException)):
+    """Retry on selected HTTP status codes, plus plain HTTP/timeout errors."""
+    if isinstance(exc, (SyncApiException, AsyncApiException, WSServerHandshakeError)):
         return exc.status in TRANSIENT_STATUS_CODES
     return isinstance(exc, TRANSIENT_CONNECTION_ERRORS)
 
