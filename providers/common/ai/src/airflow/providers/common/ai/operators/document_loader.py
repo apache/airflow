@@ -596,9 +596,13 @@ class DocumentLoaderOperator(BaseOperator):
         reader = csv.DictReader(io.StringIO(text))
         documents = []
         for row_idx, row in enumerate(reader):
-            # Skip empty cells to avoid noisy "col: ," in the text.
-            row_text = ", ".join(f"{k}: {v}" for k, v in row.items() if v != "")
-            documents.append({"text": row_text, "metadata": {"row_index": row_idx}})
+            # DictReader collects the cells past the last column in a list under the key None.
+            extra_cells = row.pop(None, [])
+            # Skip empty cells to avoid noisy "col: ," in the text. A cell missing from the end of
+            # a short row is None.
+            parts = [f"{k}: {v}" for k, v in row.items() if v]
+            parts += [cell for cell in extra_cells if cell]
+            documents.append({"text": ", ".join(parts), "metadata": {"row_index": row_idx}})
         return documents
 
     def _parse_json_text(self, text: str) -> list[dict[str, Any]]:

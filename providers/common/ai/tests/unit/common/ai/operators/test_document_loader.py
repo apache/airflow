@@ -157,6 +157,19 @@ class TestCsvParser:
         assert "age: " not in result[1]["text"]
         assert "Bob" in result[1]["text"]
 
+    @pytest.mark.parametrize(
+        ("row", "expected"),
+        [
+            pytest.param("Alice", "name: Alice", id="missing-cells"),
+            pytest.param("Alice,30,Paris,,x", "name: Alice, age: 30, Paris, x", id="extra-cells"),
+        ],
+    )
+    def test_csv_row_length_differs_from_header(self, row, expected):
+        raw = f"name,age\n{row}\n".encode()
+        op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".csv")
+
+        assert op.execute(context={}) == [{"text": expected, "metadata": {"row_index": 0}}]
+
     def test_csv_from_bytes(self):
         raw = b"col1,col2\nval1,val2\n"
         op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".csv")
