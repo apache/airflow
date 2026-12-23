@@ -45,8 +45,17 @@ that a task attempt has stopped still terminate that attempt.
 
 Local worker status includes communication failure, outage duration, the last
 successful communication, acquisition pause, and pending report count and age.
-A normally draining worker waits for required reports; external
-SIGTERM permits exit after local processes stop even if reports remain unsent.
+
+A draining worker waits for required reports after its last process exits. When
+``drain_timeout_sec`` is set, it stops waiting once ``drain_timeout_sec`` plus
+``drain_kill_grace_sec`` have passed since the drain started. Without it, a drain during
+an outage lasts until the outage ends. After an external SIGTERM or a permanent API
+error, such as rejected credentials, the worker waits at most ``api_operation_timeout``
+for the reports. The offline announcement that follows can take the same time again, so
+allow for the time your tasks need to stop plus twice ``api_operation_timeout`` in the
+Kubernetes ``terminationGracePeriodSeconds`` or the systemd ``TimeoutStopSec``.
+After a permanent API error the worker fetches no more jobs, but it keeps sending
+heartbeats, logs and reports for the jobs that still run.
 Pending reports are lost if the worker process exits or is forcibly terminated.
 Log upload remains best effort. Lost responses to a committed job fetch and
 durable recovery across worker restarts require additional protocol support.
