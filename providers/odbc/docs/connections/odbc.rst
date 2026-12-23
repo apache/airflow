@@ -77,6 +77,16 @@ Extra (optional)
         ``extra`` field.  By default this is not allowed.  If enabling this functionality, you should make sure
         that you trust the users who can edit connections in the UI to not use it maliciously.
 
+        The same setting applies to the other parameters that decide which driver is used: ``FILEDSN`` and
+        ``SAVEFILE`` in ``extra``, and ``driver``, ``FILEDSN``, ``SAVEFILE`` and ``encoding`` under
+        ``connect_kwargs``. By default they are ignored and a warning is logged.
+
+    .. note::
+        If the value of a connection field or of a parameter in ``extra`` contains a semicolon, it is enclosed in
+        braces (``{}``) in the connection string, so it is always the value of that one parameter. A value you
+        already enclosed in braces is used as it is. To set more parameters, add each one to ``extra`` under its
+        own name. Parameter names cannot contain ``;``, ``=``, ``{`` or ``}``.
+
     .. note::
         You are responsible for installing an ODBC driver on your system.
 
