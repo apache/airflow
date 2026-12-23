@@ -1011,16 +1011,18 @@ class MappedOperator(AbstractOperator):
         :param resolved_kwargs: Items returned by ``_expand_mapped_kwargs``
             whose values must not render.
         """
-        # Resolved values are skipped by name, and by identity since an operator
-        # may store an argument under another name. An object a partial value also
-        # holds is left to the name check: equal constants in a Dag file are one object.
+        # A field still holding its resolved value is skipped, even if a partial
+        # value holds the same object: equal constants in a Dag file are one object.
+        resolved_fields = {f for f, v in resolved_kwargs.items() if getattr(unmapped_task, f, None) is v}
+        # Others are skipped by identity, for an argument stored under another
+        # name, unless a partial value holds the same object.
         partial_oids = {id(v) for v in self.partial_kwargs.values()}
         seen_oids = {id(v) for v in resolved_kwargs.values()} - partial_oids
         # Rendered through the unmapped task in one call for all fields, since
         # operators override _do_render_template_fields expecting that.
         unmapped_task._do_render_template_fields(
             parent=unmapped_task,
-            template_fields=[f for f in self.template_fields if f not in resolved_kwargs],
+            template_fields=[f for f in self.template_fields if f not in resolved_fields],
             context=context,
             jinja_env=jinja_env,
             seen_oids=seen_oids,

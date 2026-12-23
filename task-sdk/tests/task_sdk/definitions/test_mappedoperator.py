@@ -737,6 +737,42 @@ def test_mapped_resolved_value_under_another_name_is_not_rendered(
     assert ti.task.source == "{{ ds }}"
 
 
+class _DefaultingOperator(BaseOperator):
+    """An operator that replaces an empty argument with a template."""
+
+    template_fields = ("arg",)
+
+    def __init__(self, *, arg: str | None, **kwargs):
+        super().__init__(**kwargs)
+        self.arg = arg or "{{ ds }}"
+
+    def execute(self, context):
+        pass
+
+
+@pytest.mark.parametrize(
+    "expand",
+    [
+        pytest.param(
+            lambda partial, upstream: partial.expand(arg=upstream.output.map(lambda _: None)),
+            id="upstream",
+        ),
+        pytest.param(lambda partial, upstream: partial.expand(arg=[literal(None)]), id="literal"),
+    ],
+)
+def test_mapped_resolved_value_replaced_when_constructed_is_rendered(
+    expand, create_runtime_ti, mock_supervisor_comms
+):
+    with DAG("test_dag"):
+        upstream = BaseOperator(task_id="op1")
+        mapped = expand(_DefaultingOperator.partial(task_id="a"), upstream)
+    _mock_upstream_output(mock_supervisor_comms)
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg == "2024-12-01"
+
+
 def test_expand_kwargs_literal_row_renders_upstream_output(create_runtime_ti, mock_supervisor_comms):
     with DAG("test_dag"):
         task1 = BaseOperator(task_id="op1")
