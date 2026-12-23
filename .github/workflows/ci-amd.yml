@@ -381,7 +381,6 @@ jobs:
       # yamllint disable rule:line-length
       providers-compatibility-tests-matrix: >
         ${{ steps.selective-checks.outputs.providers-compatibility-tests-matrix }}
-      providers-distribution-test-types: ${{ steps.selective-checks.outputs.providers-distribution-test-types }}
       providers-test-types-list-as-strings-in-json: >-
         ${{ steps.selective-checks.outputs.providers-test-types-list-as-strings-in-json }}
       providers-split-test-types-list-as-strings-in-json: >-
@@ -438,7 +437,6 @@ jobs:
       shared-distributions-as-json: ${{ steps.selective-checks.outputs.shared-distributions-as-json }}
       skip-prek-hooks: ${{ steps.selective-checks.outputs.skip-prek-hooks }}
       skip-providers-tests: ${{ steps.selective-checks.outputs.skip-providers-tests }}
-      run-providers-package-tests: ${{ steps.selective-checks.outputs.run-providers-package-tests }}
       run-providers-compatibility-tests: >-
         ${{ steps.selective-checks.outputs.run-providers-compatibility-tests }}
       run-providers-branch-tip-compatibility-tests: >-
@@ -863,8 +861,9 @@ jobs:
       contents: read
       packages: read
     if: >
+      needs.build-info.outputs.skip-providers-tests != 'true' &&
       needs.build-info.outputs.latest-versions-only != 'true' &&
-      needs.build-info.outputs.providers-distribution-test-types != ''
+      needs.build-info.outputs.run-unit-tests == 'true'
     with:
       merge-with: ${{ needs.build-info.outputs.merge-with }}
       runners: ${{ needs.build-info.outputs.runner-type }}
@@ -876,12 +875,12 @@ jobs:
       # yamllint disable rule:line-length
       providers-compatibility-tests-matrix: >
         ${{ needs.build-info.outputs.providers-compatibility-tests-matrix }}
-      run-package-tests: ${{ needs.build-info.outputs.run-providers-package-tests == 'true' }}
+      skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       run-providers-compatibility-tests: >-
         ${{ needs.build-info.outputs.run-providers-compatibility-tests }}
       python-versions: ${{ needs.build-info.outputs.python-versions }}
       providers-test-types-list-as-strings-in-json: >
-        ${{ needs.build-info.outputs.providers-distribution-test-types }}
+        ${{ needs.build-info.outputs.providers-test-types-list-as-strings-in-json }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
 
   providers-branch-tip:

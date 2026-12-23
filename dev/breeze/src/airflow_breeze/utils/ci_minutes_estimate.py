@@ -202,7 +202,7 @@ def estimate_ci_minutes(selective_checks: Any) -> CiMinutesEstimate:
                 )
             )
         groups.append(EstimatedJobGroup("Integration and system tests", *INTEGRATION_ESTIMATE))
-    # The provider estimate bundles unit, package and Compat jobs. It does not model Compat-only runs.
+    # Like the provider test jobs of ci-amd.yml, which all need run-unit-tests.
     if selective_checks.run_unit_tests and not selective_checks.skip_providers_tests:
         providers_group = estimate_providers_group(
             selective_checks._get_providers_test_types_to_run(split_to_individual_providers=True)

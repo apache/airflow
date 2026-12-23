@@ -131,7 +131,6 @@ NOT_RUNNABLE_LOCALLY: frozenset[str] = frozenset(
         "run_generic_basic_tests",
         "run_image_build_time_check",
         "run_docs_publish",
-        "run_providers_package_tests",
         "run_providers_compatibility_tests",
         "run_providers_branch_tip_compatibility_tests",
     }

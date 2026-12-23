@@ -2200,6 +2200,38 @@ def test_expected_output_pull_request_main(
 
 
 @pytest.mark.parametrize(
+    ("files", "release_unit_tests"),
+    [
+        pytest.param(("devel-common/pyproject.toml",), False, id="toml-only"),
+        pytest.param(("devel-common/pyproject.toml", "uv.lock"), True, id="with-lock"),
+        pytest.param(
+            ("devel-common/pyproject.toml", "airflow-core/src/airflow/ui/src/pages/Dag/Dag.tsx"),
+            False,
+            id="with-ui",
+        ),
+    ],
+)
+def test_devel_common_dependencies_run_all_provider_tests_on_main(
+    files: tuple[str, ...], release_unit_tests: bool
+):
+    checks = SelectiveChecks(files=files, commit_ref=NEUTRAL_COMMIT, default_branch="main")
+    assert_outputs_are_printed(
+        {
+            "run-unit-tests": "true",
+            "skip-providers-tests": "false",
+            "providers-test-types-list-as-strings-in-json": ALL_PROVIDERS_SELECTIVE_TEST_TYPES_AS_JSON,
+            "run-providers-compatibility-tests": "true",
+            "full-tests-needed": "false",
+        },
+        str(checks),
+    )
+
+    release = SelectiveChecks(files=files, commit_ref=NEUTRAL_COMMIT, default_branch="v3-4-test")
+    assert release.run_unit_tests is release_unit_tests
+    assert release.skip_providers_tests
+
+
+@pytest.mark.parametrize(
     "hook",
     [
         "ktlint",
@@ -4990,71 +5022,6 @@ def test_provider_change_runs_no_integration_on_a_release_branch():
     assert selective_checks.testable_providers_integrations == []
 
 
-@pytest.mark.parametrize(
-    ("extra_files", "run_unit_tests", "skip_providers_tests", "run_package_tests"),
-    [
-        pytest.param((), "false", "false", "false", id="alone"),
-        pytest.param(("uv.lock",), "true", "true", "false", id="with-lock"),
-        pytest.param(
-            ("providers/http/src/airflow/providers/http/hooks/http.py",),
-            "true",
-            "false",
-            "true",
-            id="with-source",
-        ),
-    ],
-)
-def test_devel_common_dependencies_select_provider_compatibility(
-    extra_files, run_unit_tests, skip_providers_tests, run_package_tests
-):
-    checks = SelectiveChecks(
-        files=("devel-common/pyproject.toml", *extra_files),
-        commit_ref=NEUTRAL_COMMIT,
-        github_event=GithubEvents.PULL_REQUEST,
-        default_branch="main",
-    )
-    outputs = get_outputs_from_stderr(str(checks))
-    assert outputs.get("providers-distribution-test-types") == ALL_PROVIDERS_SELECTIVE_TEST_TYPES_AS_JSON
-    assert outputs["run-providers-compatibility-tests"] == "true"
-    assert outputs["run-unit-tests"] == run_unit_tests
-    assert outputs["run-providers-package-tests"] == run_package_tests
-    assert outputs["skip-providers-tests"] == skip_providers_tests
-
-
-def test_devel_common_compatibility_respects_platform_exclusions():
-    checks = SelectiveChecks(
-        files=("devel-common/pyproject.toml",),
-        commit_ref=NEUTRAL_COMMIT,
-        github_event=GithubEvents.PULL_REQUEST,
-        default_branch="main",
-        platform=CI_ARM_PLATFORM,
-    )
-    outputs = get_outputs_from_stderr(str(checks))
-    assert (
-        "Providers[-amazon,celery,google,ibm.db2,ibm.mq,standard]"
-        in outputs["providers-distribution-test-types"]
-    )
-
-
-@pytest.mark.parametrize(
-    ("files", "branch"),
-    [
-        (("uv.lock",), "main"),
-        (("providers/elasticsearch/pyproject.toml", "uv.lock"), "main"),
-        (("airflow-ctl/pyproject.toml", "uv.lock"), "main"),
-        (("devel-common/pyproject.toml", "uv.lock"), "v3-4-test"),
-    ],
-)
-def test_lock_update_skips_provider_distributions(files, branch):
-    checks = SelectiveChecks(
-        files=files, commit_ref=NEUTRAL_COMMIT, github_event=GithubEvents.PULL_REQUEST, default_branch=branch
-    )
-    outputs = get_outputs_from_stderr(str(checks))
-    assert outputs["skip-providers-tests"] == "true"
-    assert "providers-distribution-test-types" not in outputs
-    assert outputs["run-providers-package-tests"] == "false"
-
-
 def test_lock_file_with_dependency_bump_selects_no_individual_provider_tests():
     selective_checks = SelectiveChecks(
         files=("providers/elasticsearch/pyproject.toml", "uv.lock"),
@@ -7095,9 +7062,6 @@ TASK_SDK_SOURCE = "task-sdk/src/airflow/sdk/bases/operator.py"
             True,
             id="provider-source",
         ),
-        pytest.param(
-            ("providers/http/src/airflow/providers/http/hooks/http.py",), (), True, id="provider-only"
-        ),
         pytest.param((TASK_SDK_SOURCE,), ("full tests needed",), True, id="full-tests-label"),
         pytest.param((TASK_SDK_SOURCE,), ("upgrade to newer dependencies",), True, id="upgrade-label"),
     ],
@@ -7114,7 +7078,6 @@ def test_provider_compatibility_tests_skip_only_changes_hidden_from_them(
     )
     assert checks.skip_providers_tests is False
     assert checks.run_providers_compatibility_tests is expected
-    assert checks.providers_distribution_test_types == checks.providers_test_types_list_as_strings_in_json
 
 
 @pytest.mark.parametrize(

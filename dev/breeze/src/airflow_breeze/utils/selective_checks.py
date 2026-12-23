@@ -1508,6 +1508,12 @@ class SelectiveChecks:
         return False
 
     @cached_property
+    def _devel_common_dependencies_changed_on_main(self) -> bool:
+        return self._default_branch == "main" and bool(
+            self._matching_files(FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES)
+        )
+
+    @cached_property
     @_scoped_to_component_branch
     def run_mypy_providers(self) -> bool:
         # Non-provider mypy checks run as part of regular static checks (prek hooks).
@@ -1518,10 +1524,7 @@ class SelectiveChecks:
                 FileGroupForCi.ALL_PROVIDERS_DISTRIBUTION_CONFIG_FILES, CI_FILE_GROUP_MATCHES
             )
             or self._are_all_providers_affected()
-            or (
-                self._matching_files(FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES)
-                and self._default_branch == "main"
-            )
+            or self._devel_common_dependencies_changed_on_main
             or self.full_tests_needed
         ) and self._default_branch == "main"
 
@@ -1829,6 +1832,8 @@ class SelectiveChecks:
             return True
         if self._is_canary_run():
             return True
+        if self._devel_common_dependencies_changed_on_main:
+            return True
         if _only_new_ui_files():
             return False
         # we should run all test
@@ -1844,8 +1849,8 @@ class SelectiveChecks:
         """
         True when unit tests run only because uv.lock changed.
 
-        Only core tests run then. A ``pyproject.toml`` change selects all providers, and a uv.lock
-        change that comes with it must not make the provider unit test jobs run.
+        A provider or airflow-ctl ``pyproject.toml`` change selects all providers but does not
+        trigger unit tests on its own, so an accompanying lock update must not run provider unit tests.
         """
         return self.is_uv_lock_update and not self._unit_tests_needed_without_uv_lock
 
@@ -2261,27 +2266,7 @@ class SelectiveChecks:
     def providers_test_types_list_as_strings_in_json(self) -> str:
         if not self.run_unit_tests:
             return "[]"
-        return self._get_grouped_provider_test_types(self._get_providers_test_types_for_branch())
-
-    @cached_property
-    @_scoped_to_component_branch
-    def run_providers_package_tests(self) -> bool:
-        """Select the wheel and sdist checks alongside provider unit tests."""
-        return self.run_unit_tests and not self.skip_providers_tests
-
-    @cached_property
-    def providers_distribution_test_types(self) -> str | None:
-        """Grouped test types for the provider distributions workflow, including Compat-only runs."""
-        if self.run_providers_package_tests:
-            return self.providers_test_types_list_as_strings_in_json
-        # Installing released Airflow can remove dependencies that this checkout's test helpers need.
-        if not self._no_provider_tests_selected and self._matching_files(
-            FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES
-        ):
-            return self._get_grouped_provider_test_types({"Providers"})
-        return None
-
-    def _get_grouped_provider_test_types(self, current_test_types: set[str]) -> str:
+        current_test_types = self._get_providers_test_types_for_branch()
         self._extract_long_provider_tests(current_test_types)
         self._filter_platform_excluded_test_types(current_test_types)
         return json.dumps(_get_test_list_as_json([sorted(current_test_types)]))
@@ -2580,10 +2565,7 @@ class SelectiveChecks:
         # Non-provider mypy checks run as prek hooks in static checks.
         # Skip them when their relevant files haven't changed, unless devel-common
         # pyproject.toml changes on main (which affects all mypy checks).
-        if not (
-            self._matching_files(FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES)
-            and self._default_branch == "main"
-        ):
+        if not self._devel_common_dependencies_changed_on_main:
             if (
                 not self._matching_files(FileGroupForCi.ALL_AIRFLOW_PYTHON_FILES, CI_FILE_GROUP_MATCHES)
                 and not self.is_uv_lock_update

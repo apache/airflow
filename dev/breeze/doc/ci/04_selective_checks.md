@@ -208,10 +208,9 @@ flowchart TD
     CB -->|no| FTN
     FTN{full_tests_needed?} -->|yes| ALL[every run_* area = ON<br/>all versions, all test types]
     FTN -->|no| SEL[selective: gate each area on its file group]
-    SEL -->|devel-common/pyproject.toml on main| COMPAT[Provider Compat tests against released Airflow<br/>unless latest versions only]
     SEL --> RUT{run_unit_tests?}
-    RUT -->|canary OR uv.lock changed OR any source file matched| UNIT[unit tests ON<br/>test types chosen by matched files]
-    RUT -->|only new-UI files, or no source files| NOUNIT[unit tests OFF]
+    RUT -->|canary OR uv.lock OR non-UI source files<br/>OR devel-common/pyproject.toml on main| UNIT[unit tests ON<br/>test types chosen by matched files]
+    RUT -->|otherwise| NOUNIT[unit tests OFF]
     SEL --> AREAS[run_ui_tests, run_kubernetes_tests,<br/>run_helm_tests*, docs_build, run_api_tests,<br/>run_python_scans, run_task_sdk_tests, ...]
     UNIT --> IMG
     AREAS --> IMG
@@ -294,7 +293,7 @@ representative examples (file → effect):
 | `airflow-core/docs/...rst`                            | `docs_build` (+ CI image)                                             | matches `DOC_FILES`; docs need the CI image to render |
 | `providers/amazon/.../s3.py`                          | unit tests with `Providers[amazon, …dependents]` + `Always`          | a provider file → only that provider and its direct dependents |
 | `airflow-core/src/airflow/jobs/scheduler_job_runner.py` | unit tests with **all** core test types                            | a core/other file → escape hatch runs all core types |
-| `devel-common/pyproject.toml` with or without `uv.lock` | provider `Compat` jobs on `main` unless `latest versions only` is set, plus the usual checks for the changed files | test helpers from the checkout must work with released Airflow versions |
+| `devel-common/pyproject.toml`, with or without `uv.lock` | all provider unit tests and the usual provider distribution checks on `main` | the providers share the test helpers and their dependencies |
 | `uv.lock`, alone or with a provider or airflow-ctl `pyproject.toml` | unit tests with **all** core test types, Task SDK tests, `mypy-airflow-core` and `mypy-task-sdk`; no provider unit tests | a lock bump can upgrade a library that core or the Task SDK imports; the lock file alone does not make provider unit tests run |
 | `pyproject.toml`                                       | **full matrix, all versions**                                        | dependency surface changed → `_should_run_all_tests_and_versions` |
 | `.github/workflows/ci-amd.yml` or `dev/breeze/src/...` | **full matrix**                                                      | environment files → can change the whole CI environment |
@@ -515,15 +514,19 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
 * On a component's release branch (`chart/...`, `airflow-ctl/...`) only that component's tests run, always,
   with the images they need (none for airflow-ctl); other tests do not run, provider tests are skipped,
   and docs build only the chart's package. Static checks still run. See [Stage 2](#stage-2--decide-which-jobs-run).
-* In selective mode, unit tests normally require a source change. A change to `uv.lock` also runs unit
-  tests, while `devel-common/pyproject.toml` can select provider compatibility tests on its own.
+* In selective mode, changes to non-UI source files or `uv.lock` trigger unit tests. On `main`,
+  `devel-common/pyproject.toml` also triggers unit tests because every provider uses the shared pytest
+  plugin. This runs all provider tests, including Compat against released Airflow versions unless the
+  `latest versions only` label skips the provider distribution checks. Changing just this file also
+  selects the `Always` core tests, the standalone Airflow check, Special tests, lowest-dependency tests,
+  system tests and provider integrations.
 * `CI Image building` is enabled if either test are run, docs are build, or `uv.lock` changed.
 * `Task SDK tests` and the `mypy-task-sdk` check run when `Task SDK files` or `uv.lock` changed, because a
   lock file bump can upgrade a library the Task SDK imports (for example `kubernetes` in serde). Unlike a
   Task SDK file change, a `uv.lock` change alone does not select the tests of all providers.
 * For the same reason, a `uv.lock` change runs unit tests with all core test types and the
   `mypy-airflow-core` check. The system tests follow the unit tests, so they run too. When unit tests run
-  only because `uv.lock` changed, the provider unit test type lists are empty and `skip-providers-tests` is
+  only because `uv.lock` changed, the provider test type lists are empty and `skip-providers-tests` is
   `true`, so no provider unit test job runs. This holds when a provider or airflow-ctl `pyproject.toml`
   changed with the lock file, although such a change selects all providers. In that case the core jobs of
   the special tests run too, because they run when unit tests run and dependencies are upgraded.
@@ -549,11 +552,7 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
     notes or the docs tooling changed.
 * The provider compatibility tests (the `Compat` jobs of `Provider distributions tests`) run the selected
   provider tests against released Airflow versions from PyPI, with `airflow-core/src` and `task-sdk/src`
-  hidden from the container. On `main`, changing `devel-common/pyproject.toml` selects all providers for
-  these jobs even when provider unit tests are off, because the test helpers come from the checkout.
-  This also applies when `uv.lock` changes with it. The wheel and sdist jobs still require provider unit
-  tests. The `latest versions only` label skips the whole provider distributions workflow.
-  The compatibility tests are skipped when every changed file is a Python file in those two trees,
+  hidden from the container. They are skipped when every changed file is a Python file in those two trees,
   except the version files `airflow/__init__.py` and `airflow/sdk/__init__.py`, a Python file in
   `task-sdk/tests/`, a document or image in `airflow-core/docs/` or `task-sdk/docs/`, an
   `airflow-core/newsfragments/*.rst` file, or a `generated/known_*.txt` allowlist of the prek hooks. Other files in the docs trees, such as a nested prek config, keep
@@ -856,7 +855,6 @@ GitHub Actions to pass the list of parameters to a command to execute
 | prod-image-build                                        | Whether PROD image build is needed                                                                      | true                                     |      |
 | providers-branch-tip-compatibility-tests-latest-release | The latest release in the compatibility matrix (airflow_version, python_version, removed_providers): the release branch tip tests cover the vX-Y-test branches from its X.Y on | \{\}                                     |      |
 | providers-compatibility-tests-matrix                    | Matrix of providers compatibility tests: (python_version, airflow_version, removed_providers). Excludes unbuilt python versions and the entry whose airflow_version equals the current branch version (unreleased on a vX-Y-test branch until GA) | \[{}\]                                   |      |
-| providers-distribution-test-types                       | Grouped test types for the provider distributions workflow, including all eligible providers for `devel-common/pyproject.toml` on `main`. The workflow also checks `latest-versions-only`. | \[{}\] |      |
 | providers-test-types-list-as-strings-in-json            | Which test types should be run for unit tests for providers                                             | Providers Providers\[-google\]           | *    |
 | providers-split-test-types-list-as-strings-in-json      | Provider test types for the jobs running them in parallel in the CI image (one per provider on RunsOn)  | Providers Providers\[-google\]           | *    |
 | providers-xdist-test-types-list-as-strings-in-json      | Which test types the Non-DB (xdist) provider tests run, with no provider split out                      | Providers                                | *    |
@@ -877,7 +875,6 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-mypy                                                | Whether mypy check is supposed to run in this build                                                     | true                                     |      |
 | run-providers-branch-tip-compatibility-tests            | Whether the provider tests from main run against Airflow built from the release branch tips: canary runs, the `full tests needed` label, or a change to their workflow; only on main, off on component branches | false                                    |      |
 | run-providers-compatibility-tests                       | Whether the provider tests run against released Airflow versions: false when every changed file is hidden from them (Task SDK or core Python sources, Task SDK tests, their docs, the prek allowlists); off on component branches | true                                     |      |
-| run-providers-package-tests                             | Select the wheel and sdist jobs when provider unit tests are enabled                                    | true                                     |      |
 | run-shared-distributions-tests                          | Whether the shared distributions tests run: `shared/`, `devel-common/`, `dev/mypy/`, the root `pyproject.toml` or `uv.lock` changed; off on component branches | true                                     |      |
 | run-system-tests                                        | Whether system tests should be run ("true"/"false")                                                     | true                                     |      |
 | run-task-sdk-tests                                      | Whether Task SDK tests should be run: Task SDK files or `uv.lock` changed ("true"/"false")              | true                                     |      |
@@ -886,7 +883,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-ts-sdk-e2e-tests                                    | Whether TypeScript SDK e2e tests should be run — on runtime-affecting `ts-sdk/`, TS e2e test, Node coordinator, or native Lang-SDK Dag parsing changes ("true"/"false") | true                                     |      |
 | run-ts-sdk-tests                                        | Whether TypeScript SDK unit tests should be run — on `ts-sdk/` changes except Markdown, `api-docs/`, and `docs/` ("true"/"false") | true                                     |      |
 | run-ui-tests                                            | Whether UI tests should be run ("true"/"false")                                                         | true                                     |      |
-| run-unit-tests                                          | Whether unit tests should be run: full tests, a canary run, or a source file or `uv.lock` changed ("true"/"false") | true                                     |      |
+| run-unit-tests                                          | Whether to run unit tests for full or canary runs, non-UI source changes, `uv.lock`, or `devel-common/pyproject.toml` on `main` ("true"/"false") | true                                     |      |
 | run-www-tests                                           | Whether Legacy WWW tests should be run ("true"/"false")                                                 | true                                     |      |
 | run-yaml-dag-e2e-tests                                  | Whether YAML Dag e2e tests should be run — on YAML Dag fixture/suite, its Go handler, executable coordinator, or native Lang-SDK Dag parsing changes ("true"/"false") | true                                     |      |
 | amd-runners                                             | List of labels assigned for runners for that build for public AMD runners                               | \["ubuntu-22.04"\]                       |      |
@@ -894,7 +891,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | runner-type                                             | Runner labels for the CI jobs on this platform: public, or a RunsOn template jobs fill with cpu/ram     | \["ubuntu-22.04"\]                       |      |
 | selected-providers-list-as-string                       | List of providers affected when they are selectively affected.                                          | airbyte http                             | *    |
 | skip-prek-hooks                                         | Which prek hooks should be skipped during the static-checks run                                         | flynt,identity                           |      |
-| skip-providers-tests                                    | When provider unit tests should be skipped (on non-main branch, when no provider changes detected, or when unit tests run only because `uv.lock` changed) | true                                     |      |
+| skip-providers-tests                                    | When provider tests should be skipped (on non-main branch, when no provider changes detected, or when unit tests run only because `uv.lock` changed) | true                                     |      |
 | sqlite-exclude                                          | Which versions of Sqlite to exclude for tests as JSON array                                             | []                                       |      |
 | testable-core-integrations                              | List of core integrations that are testable in the build as JSON array                                  | \['celery', 'kerberos'\]                 |      |
 | testable-providers-integrations                         | List of provider integrations that are testable in the build as JSON array; empty on non-main branches  | \['mongo', 'kafka'\]                     |      |
@@ -957,7 +954,7 @@ under xdist against two to three minutes of preparing the image.
 On RunsOn `providers-split-test-types-list-as-strings-in-json`, which the provider jobs running in the CI
 image read, lists each provider as its own test type, in one job, instead of the long-running providers
 plus one group of all the others, so the job is not left waiting on that group. The provider
-compatibility tests keep the grouped test types in `providers-distribution-test-types`, because each of their
+compatibility tests keep the grouped `providers-test-types-list-as-strings-in-json`, because each of their
 test types installs an Airflow version first. The Non-DB xdist jobs read
 `providers-xdist-test-types-list-as-strings-in-json` instead, which never splits the providers: xdist runs
 them all in one pytest anyway.
