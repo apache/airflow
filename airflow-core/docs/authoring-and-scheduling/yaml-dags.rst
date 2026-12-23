@@ -112,9 +112,11 @@ Dag-level keys
     ``params``. An unknown key is reported as an error.
 
     ``doc_md`` is the Dag's documentation in Markdown. A string is used as
-    written. You can use ``{$f: path}`` to load the Markdown in its own file
-    (see `Values are literal by default`_). The path is resolved against the
-    directory containing the document:
+    written, even one that ends in ``.md``; Airflow 3.4 read such a string from
+    a file. You can use ``{$f: path}`` to load the Markdown in its own file (see
+    `Values are literal by default`_). The path is resolved against the
+    directory containing the document, and a path outside it, including an
+    absolute path, is rejected:
 
     .. code-block:: yaml
 
