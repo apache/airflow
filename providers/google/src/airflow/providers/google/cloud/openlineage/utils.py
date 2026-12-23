@@ -522,6 +522,7 @@ def _is_dataproc_batch_of_supported_type(batch: dict | Batch) -> bool:
         True if the batch is of a supported type (`spark_batch` or
         `pyspark_batch`), otherwise False.
     """
+    # Imported here so the BigQuery operators can load without google-cloud-dataproc installed.
     from google.cloud.dataproc_v1 import Batch
 
     supported_job_types = ("spark_batch", "pyspark_batch")
@@ -549,6 +550,7 @@ def _extract_dataproc_batch_properties(batch: dict | Batch) -> dict:
     Returns:
         Extracted `properties` if found, otherwise an empty dictionary.
     """
+    # Imported here so the BigQuery operators can load without google-cloud-dataproc installed.
     from google.cloud.dataproc_v1 import Batch, RuntimeConfig
 
     if isinstance(batch, Batch):
@@ -572,6 +574,7 @@ def _replace_dataproc_batch_properties(batch: dict | Batch, new_properties: dict
     Returns:
         A modified copy of the Dataproc batch definition with updated properties.
     """
+    # Imported here so the BigQuery operators can load without google-cloud-dataproc installed.
     from google.cloud.dataproc_v1 import Batch, RuntimeConfig
 
     batch = copy.deepcopy(batch)
