@@ -18,8 +18,10 @@
 from __future__ import annotations
 
 import ast
+import inspect
+import textwrap
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from airflow.providers.common.compat.sdk import (
     DecoratedOperator,
@@ -29,6 +31,26 @@ from airflow.providers.common.compat.sdk import (
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
+
+
+def _check_empty_body(python_source: str) -> None:
+    module = ast.parse(python_source)
+
+    if len(module.body) != 1:
+        raise RuntimeError("Expected a single statement")
+    fn = module.body[0]
+    if not isinstance(fn, ast.FunctionDef):
+        raise RuntimeError("Expected a single sync function")
+    for stmt in fn.body:
+        if isinstance(stmt, ast.Pass):
+            continue
+        if isinstance(stmt, ast.Expr):
+            if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, (str, type(...))):
+                continue
+
+        raise ValueError(
+            f"Functions passed to @task.stub must be an empty function (`pass`, or `...` only) (got {stmt})"
+        )
 
 
 class _StubOperator(DecoratedOperator):
@@ -59,26 +81,7 @@ class _StubOperator(DecoratedOperator):
                 "tasks execute on a lang-sdk runtime and never evaluate the policy. Use `retries` "
                 "instead."
             )
-        # Validate python callable
-        module = ast.parse(self.get_python_source())
-
-        if len(module.body) != 1:
-            raise RuntimeError("Expected a single statement")
-        fn = module.body[0]
-        if not isinstance(fn, ast.FunctionDef):
-            raise RuntimeError("Expected a single sync function")
-        for stmt in fn.body:
-            if isinstance(stmt, ast.Pass):
-                continue
-            if isinstance(stmt, ast.Expr):
-                if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, (str, type(...))):
-                    continue
-
-            raise ValueError(
-                f"Functions passed to @task.stub must be an empty function (`pass`, or `...` only) (got {stmt})"
-            )
-
-        ...
+        _check_empty_body(self.get_python_source())
 
     def execute(self, context: Context) -> Any:
         raise RuntimeError(
@@ -100,10 +103,23 @@ def stub(
     environment via the Task Execution Interface.
 
     """
-    return task_decorator_factory(
-        decorated_operator_class=_StubOperator,
-        python_callable=python_callable,
-        queue=queue,
-        executor=executor,
-        **kwargs,
-    )
+
+    # A mapped stub never runs the operator's constructor while the Dag is parsed, so check
+    # the body here to make a non-empty one an import error for mapped stubs too.
+    def decorate(fn: Callable) -> TaskDecorator:
+        if callable(fn):
+            source_lines = [
+                line for line in inspect.getsource(fn).splitlines() if not line.strip().startswith("#")
+            ]
+            _check_empty_body(textwrap.dedent("\n".join(source_lines)))
+        return task_decorator_factory(
+            decorated_operator_class=_StubOperator,
+            python_callable=fn,
+            queue=queue,
+            executor=executor,
+            **kwargs,
+        )
+
+    if python_callable is not None:
+        return decorate(python_callable)
+    return cast("TaskDecorator", decorate)

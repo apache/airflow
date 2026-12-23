@@ -76,6 +76,29 @@ def test_stub_signature(fn, error):
         stub(fn)()
 
 
+@pytest.mark.parametrize(
+    "decorate",
+    [
+        pytest.param(stub, id="bare"),
+        pytest.param(stub(queue="q"), id="with-arguments"),
+    ],
+)
+def test_a_stub_with_a_body_fails_when_decorated(decorate):
+    """A mapped stub never runs the operator's constructor while the Dag is parsed."""
+    with pytest.raises(ValueError, match="must be an empty function"):
+        decorate(fn_code)
+
+
+def test_a_mapped_stub_defined_with_the_decorator_parses():
+    @stub(queue="q")
+    def nested(x):
+        # A comment line is not part of the body.
+        ...
+
+    with DAG("test_mapped_stub"):
+        nested.expand(x=[1, 2])
+
+
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="retry_policy added in Airflow 3.3")
 def test_stub_rejects_retry_policy():
     from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy
