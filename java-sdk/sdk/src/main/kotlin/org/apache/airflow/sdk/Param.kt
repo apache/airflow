@@ -23,8 +23,8 @@ import java.math.BigInteger
 import java.util.Collections
 
 /**
- * A Dag or task param: a default value, a description and a JSON schema that
- * the run's conf is validated against. It is Python's `Param`.
+ * A Dag or task param: a default value, a description and a JSON schema. It is
+ * Python's `Param`.
  *
  * A [Param] is immutable. [description] and [schema] return a new one:
  *
@@ -34,8 +34,10 @@ import java.util.Collections
  * ```
  *
  * Declare it with [DagDef.param] or [TaskRef.param], or with the
- * [Airflow.Params] annotation. Airflow builds the trigger form from the params
- * and validates the conf of a triggered run against them.
+ * [Airflow.Params] annotation. Airflow builds the trigger form from the Dag's
+ * params, and when it creates a run it validates the conf against the Dag's
+ * params only, so a run that leaves out a required param of a task is still
+ * created.
  *
  * The SDK does not check a default against its [schema] when the Dag is defined, because it has no JSON Schema
  * validator. Python's `DAG` rejects a Dag with a schedule whose default does not match its schema, and the SDK
