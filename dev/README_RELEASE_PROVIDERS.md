@@ -1392,8 +1392,8 @@ gh issue edit <ISSUE_NUMBER> --repo apache/airflow --body-file files/provider_is
 ### 4. Follow the test reports during the vote
 
 Whenever you check the status of the vote, read the new comments in the testing issue too. For each
-comment that confirms a change works, add a positive reaction and tick the boxes of the PRs it covers,
-since testers do not always tick them. Look into comments that report a problem before you react: they
+comment that confirms a change works, add a random positive reaction (👍, ❤️, 🎉 or 🚀) and tick the
+boxes of the PRs it covers, since testers do not always tick them. Look into comments that report a problem before you react: they
 can lead to excluding a provider.
 
 With the `magpie-release-management` plugin, ask your agent for the status of the wave. It lists the
