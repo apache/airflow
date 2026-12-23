@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import MagicMock
 
+import lazy_object_proxy
 import pytest
 from slugify import slugify
 
@@ -55,6 +56,7 @@ from airflow.providers.standard.operators.python import (
     PythonOperator,
     PythonVirtualenvOperator,
     ShortCircuitOperator,
+    _load_cloudpickle,
     _parse_version_info,
     _PythonVersionInfo,
     get_current_context,
@@ -1092,6 +1094,44 @@ class BaseTestPythonVirtualenvOperator(BasePythonTest):
             **self.default_kwargs(),
         )
         with pytest.raises(AirflowException, match=r"cannot be pickled.*\['bad_obj'\]"):
+            op._write_args(tmp_path / "args.pkl")
+
+    def test_write_args_non_serializable_op_args(self, tmp_path):
+        """Non-serializable op_args should be reported by position, next to any bad op_kwargs."""
+
+        class NonSerializable:
+            def __reduce__(self):
+                raise TypeError("cannot pickle this")
+
+        def f(x, y, z):
+            return x
+
+        op = self.opcls(
+            task_id="task",
+            python_callable=f,
+            op_args=["hello", NonSerializable()],
+            op_kwargs={"z": NonSerializable()},
+            **self.default_kwargs(),
+        )
+        with pytest.raises(AirflowException, match=r"cannot be pickled: op_args\[1\], op_kwargs\['z'\]\."):
+            op._write_args(tmp_path / "args.pkl")
+
+    @mock.patch.dict("sys.modules", {"cloudpickle": None})
+    def test_write_args_missing_serializer_library(self, tmp_path):
+        """A missing serializer library should not be reported as unpicklable op_kwargs."""
+
+        def f(x):
+            return x
+
+        op = self.opcls(
+            task_id="task",
+            python_callable=f,
+            op_kwargs={"x": "hello"},
+            **self.default_kwargs(serializer="cloudpickle"),
+        )
+        # The module-level proxy caches the library once any other test has used it.
+        op.pickling_library = lazy_object_proxy.Proxy(_load_cloudpickle)
+        with pytest.raises(ModuleNotFoundError, match="cloudpickle"):
             op._write_args(tmp_path / "args.pkl")
 
     @pytest.mark.db_test

@@ -634,23 +634,27 @@ class _BasePythonVirtualenvOperator(PythonOperator, metaclass=ABCMeta):
         if self.op_args or self.op_kwargs:
             self.log.info("Use %r as serializer.", self.serializer)
             resolved_kwargs = resolve_proxies(self.op_kwargs)
+            # Look up ``dumps`` outside the ``try``: this imports the library, and a missing one
+            # must not be reported as unpicklable arguments.
+            dumps = self.pickling_library.dumps
             try:
-                file.write_bytes(
-                    self.pickling_library.dumps({"args": self.op_args, "kwargs": resolved_kwargs})
-                )
+                file.write_bytes(dumps({"args": self.op_args, "kwargs": resolved_kwargs}))
             except Exception:
-                # Identify which specific kwarg(s) failed to serialize so the
+                # Identify which specific argument(s) failed to serialize so the
                 # user gets a clear error instead of an opaque PicklingError.
-                bad_keys: list[str] = []
-                for key, value in resolved_kwargs.items():
+                bad_args: list[str] = []
+                for name, value in chain(
+                    ((f"op_args[{index}]", value) for index, value in enumerate(self.op_args)),
+                    ((f"op_kwargs[{key!r}]", value) for key, value in resolved_kwargs.items()),
+                ):
                     try:
-                        self.pickling_library.dumps(value)
+                        dumps(value)
                     except Exception:
-                        bad_keys.append(key)
-                if bad_keys:
+                        bad_args.append(name)
+                if bad_args:
                     raise AirflowException(
-                        f"Failed to serialize op_kwargs. The following keys contain objects that "
-                        f"cannot be pickled: {bad_keys}. This often happens when "
+                        f"Failed to serialize op_args/op_kwargs. The following arguments contain objects "
+                        f"that cannot be pickled: {', '.join(bad_args)}. This often happens when "
                         f"render_template_as_native_obj=True and templates like '{{{{ ti }}}}' "
                         f"resolve to live Airflow objects instead of strings. Use string "
                         f"representations or pass only the specific attributes you need "
