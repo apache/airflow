@@ -2261,7 +2261,27 @@ class SelectiveChecks:
     def providers_test_types_list_as_strings_in_json(self) -> str:
         if not self.run_unit_tests:
             return "[]"
-        current_test_types = self._get_providers_test_types_for_branch()
+        return self._get_grouped_provider_test_types(self._get_providers_test_types_for_branch())
+
+    @cached_property
+    @_scoped_to_component_branch
+    def run_providers_package_tests(self) -> bool:
+        """Select the wheel and sdist checks alongside provider unit tests."""
+        return self.run_unit_tests and not self.skip_providers_tests
+
+    @cached_property
+    def providers_distribution_test_types(self) -> str | None:
+        """Grouped test types for the provider distributions workflow, including Compat-only runs."""
+        if self.run_providers_package_tests:
+            return self.providers_test_types_list_as_strings_in_json
+        # Installing released Airflow can remove dependencies that this checkout's test helpers need.
+        if not self._no_provider_tests_selected and self._matching_files(
+            FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES
+        ):
+            return self._get_grouped_provider_test_types({"Providers"})
+        return None
+
+    def _get_grouped_provider_test_types(self, current_test_types: set[str]) -> str:
         self._extract_long_provider_tests(current_test_types)
         self._filter_platform_excluded_test_types(current_test_types)
         return json.dumps(_get_test_list_as_json([sorted(current_test_types)]))
