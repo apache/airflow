@@ -274,7 +274,7 @@ DagFactory resolves `dependencies` by adding the group's id as a prefix even und
 - **Existing documents keep their meaning, except one with a task id that starts with a dot.** Groups only add syntax: an item without `id:` was already an error, and `task_group` is still rejected as a task argument, now with a message that points to `group:` items. A task id that starts with a dot fails validation from the format version that adds groups, and no migration rewrites it, since that would change the Dag.
 - **Shared defaults are repeated per task.** Each task in a group lists the template it extends, since a group's template does not reach its tasks.
 - **Group-level callbacks cannot be written.** Each task carries its own, directly or through a template. They can be added later as group keys.
-- **`doc_md` on a group is a literal string.** It cannot be read from a file with `$f`, as a task's task-level `doc_md` cannot either.
+- **`doc_md` on a group is a literal string.** It cannot be read from a file with `$f`, as a task's task-level `doc_md` cannot either. The builder sets it past `TaskGroup`'s converter, which would otherwise read a value ending in `.md` from a file, as it does for the Dag's `doc_md`.
 - **An empty group is rejected, though Python allows one.** An empty group is of questionable value at best, and the restriction can be lifted later if someone asks for it.
 - **The JSON Schema becomes recursive**: an item of `tasks:` is a task or a group, and a group holds `tasks:`.
 

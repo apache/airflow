@@ -32,6 +32,9 @@ if TYPE_CHECKING:
     from airflow.serialization.serialized_objects import SerializedOperator
 
 
+_SENT_ARG_BINDING_KINDS = frozenset({"xcom", "literal"})
+
+
 def client_supports_arg_bindings() -> bool:
     """
     Whether the request's negotiated API version can receive ``arg_bindings``.
@@ -63,13 +66,17 @@ def get_arg_bindings(task: SerializedOperator) -> list | None:
     """
     Return the TaskFlow arg spec of *task* if it is a stub task.
 
-    Mapped (``.expand()``) stubs never capture a parse-time spec, so they resolve to
-    ``None`` here and keep the legacy ignored-args behavior; per-map-index delivery
-    lands in a follow-up.
+    A spec holding a kind that is held back until #79317, such as the ``param`` entries of a mapped
+    stub, resolves to ``None`` and keeps the legacy ignored-args behavior.
     """
     if not task.is_stub:
         return None
-    return task.arg_bindings
+    # TODO: #79317 sends these kinds to a client that can read them, and fails the task for an older one.
+    if (bindings := task.arg_bindings) and any(
+        entry.get("kind") not in _SENT_ARG_BINDING_KINDS for entry in bindings
+    ):
+        return None
+    return bindings
 
 
 def get_execution_timeout(task: SerializedOperator) -> float | None:
