@@ -117,8 +117,8 @@ DAG_ENTITY_ATTRIBUTE_NAME = "dag_entity"
 # Airflow versions lack some members.
 ADMIN_ACCESS_VIEW_NAMES = frozenset({"AUDIT_LOGS_ALL", "DAG_BUNDLES", "IMPORT_ERRORS_ALL", "REPARSE_ALL"})
 # ``AccessView`` values among the above that are checked against ``OpView``, which the CLI grants from
-# ``Op`` up. In multi-team mode only a team's records are, on ``OpView:<team>``; the others stay on
-# ``AdminView``.
+# ``Op`` up. In multi-team mode, only a team's records are checked there, on ``OpView:<team>``. The
+# others stay on ``AdminView``.
 OP_ACCESS_VIEW_NAMES = frozenset({"DAG_BUNDLES"})
 
 

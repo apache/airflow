@@ -216,7 +216,8 @@ import errors for files with no registered Dag, reparsing such files, and Dag bu
 the check is made on ``AdminView:<team>`` instead, which ``create-team`` grants to that team's ``Admin``
 role and to ``SuperAdmin`` through the ``AdminViewAccess-<team>`` permission. A team's Dag bundles are
 checked on ``OpView:<team>``, which ``create-team`` grants to that team's ``Op`` and ``Admin`` roles and
-to ``SuperAdmin`` through the ``OpViewAccess-<team>`` permission. The global ``AdminView``
+to ``SuperAdmin`` through the ``OpViewAccess-<team>`` permission, and the ``MenuAccess-Op-<team>`` permission
+gives that team's ``Op`` and ``Admin`` the ``Dag Bundles`` menu item. The global ``AdminView``
 resource is granted to ``SuperAdmin`` only. The other views are checked against the ``View`` resource,
 which every team role can read.
 

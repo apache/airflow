@@ -84,6 +84,12 @@ TEAM_ADMIN_MENU_ITEMS = TEAM_MENU_ITEMS | {
     MenuItem.VARIABLES,
     MenuItem.XCOMS,
 }
+# From Airflow 3.4.1, a team's Dag bundles are checked against ``OpView:<team>``, granted from ``Op`` up.
+TEAM_OP_MENU_ITEMS = (
+    {MenuItem.DAG_BUNDLES}
+    if hasattr(MenuItem, "DAG_BUNDLES") and not IS_DAG_BUNDLES_MENU_FOR_ALL_ROLES
+    else set()
+)
 TEAM_ROLE_NAMES = ("Viewer", "User", "Op", "Admin")
 SUPER_ADMIN_ROLE_NAME = "SuperAdmin"
 # Non-team permission created by earlier versions of the CLI: GET, LIST and MENU on every resource,
@@ -1442,6 +1448,31 @@ def _attach_team_menu_permissions(
         _dry_run=_dry_run,
         authz_settings=authz_settings,
     )
+    if not TEAM_OP_MENU_ITEMS:
+        return
+    menu_op_permission_name = f"MenuAccess-Op-{team}"
+    team_op_menu_resources = [item.value for item in sorted(TEAM_OP_MENU_ITEMS, key=lambda item: item.value)]
+    _ensure_scope_permission(
+        client,
+        client_uuid,
+        name=menu_op_permission_name,
+        scope_names=["MENU"],
+        resource_names=team_op_menu_resources,
+        decision_strategy="AFFIRMATIVE",
+        _dry_run=_dry_run,
+    )
+    for role_name in ("Op", "Admin"):
+        _attach_policy_to_scope_permission(
+            client,
+            client_uuid,
+            permission_name=menu_op_permission_name,
+            policy_name=_team_role_policy_name(team, role_name),
+            scope_names=["MENU"],
+            resource_names=team_op_menu_resources,
+            decision_strategy="AFFIRMATIVE",
+            _dry_run=_dry_run,
+            authz_settings=authz_settings,
+        )
 
 
 def _attach_superadmin_permissions(

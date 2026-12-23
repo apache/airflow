@@ -93,6 +93,7 @@ EXPECTED_TEAM_MENU_RESOURCES = sorted(["Assets", "Dags", "Docs", *DAG_BUNDLES_ME
 EXPECTED_TEAM_ADMIN_MENU_RESOURCES = sorted(
     ["Assets", "Connections", "Dags", "Docs", "Pools", "Variables", "XComs", *DAG_BUNDLES_MENU]
 )
+EXPECTED_TEAM_OP_MENU_RESOURCES = sorted(OP_MENU & {"Dag Bundles"})
 
 
 @pytest.mark.parametrize(
@@ -2031,6 +2032,44 @@ class TestCommands:
             decision_strategy="AFFIRMATIVE",
             _dry_run=False,
         )
+        team_op_menu_permissions = [
+            c
+            for c in mock_ensure_scope_permission.call_args_list
+            if c.kwargs["name"] == "MenuAccess-Op-team-a"
+        ]
+        team_op_menu_calls = [
+            c
+            for c in mock_attach_policy.call_args_list
+            if c.kwargs["permission_name"] == "MenuAccess-Op-team-a"
+        ]
+        if EXPECTED_TEAM_OP_MENU_RESOURCES:
+            assert team_op_menu_permissions == [
+                call(
+                    client,
+                    "test-id",
+                    name="MenuAccess-Op-team-a",
+                    scope_names=["MENU"],
+                    resource_names=EXPECTED_TEAM_OP_MENU_RESOURCES,
+                    decision_strategy="AFFIRMATIVE",
+                    _dry_run=False,
+                )
+            ]
+            assert team_op_menu_calls == [
+                call(
+                    client,
+                    "test-id",
+                    permission_name="MenuAccess-Op-team-a",
+                    policy_name=policy_name,
+                    scope_names=["MENU"],
+                    resource_names=EXPECTED_TEAM_OP_MENU_RESOURCES,
+                    decision_strategy="AFFIRMATIVE",
+                    _dry_run=False,
+                    authz_settings=None,
+                )
+                for policy_name in ["Allow-Op-team-a", "Allow-Admin-team-a"]
+            ]
+        else:
+            assert team_op_menu_permissions == team_op_menu_calls == []
         mock_ensure_strategy.assert_called_once_with(client, "test-id", _dry_run=False)
         client.get_client_authz_scopes.assert_called_once_with("test-id")
 
