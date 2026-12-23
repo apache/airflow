@@ -856,6 +856,19 @@ class TestGetDags(TestDagEndpoint):
         response = test_client.get("/dags", params=params)
         assert response.status_code == 403
 
+    @pytest.mark.parametrize("params", [{}, {"order_by": "dag_id"}, {"paused": False}])
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+        autospec=True,
+        side_effect=lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.RUN
+        ),
+    )
+    def test_get_dags_without_dag_run_params_does_not_need_dag_run_access(self, _, test_client, params):
+        response = test_client.get("/dags", params=params)
+        assert response.status_code == 200
+        assert DAG1_ID in [dag["dag_id"] for dag in response.json()["dags"]]
+
     @pytest.mark.parametrize(
         ("filter_value", "expected_ids"),
         [
