@@ -39,7 +39,6 @@ repos:
         language: python
         files: ^src/airflow/.*\.py$
         require_serial: true
-        exclude: ^src/airflow/kubernetes/
         entry: ../scripts/ci/prek/check_airflow_imports.py
           --pattern '^airflow\.kubernetes'
           --message "You should only import kubernetes code from `airflow.providers.cncf.kubernetes`."
@@ -50,7 +49,6 @@ repos:
         language: python
         files: ^src/airflow/.*\.py$
         require_serial: true
-        exclude: ^src/airflow/openlineage/.*
         entry: ../scripts/ci/prek/check_airflow_imports.py
           --pattern '^openlineage\.client\.(facet|run)'
           --message "You should import from `airflow.providers.common.compat.openlineage.facet` instead."
@@ -66,7 +64,6 @@ repos:
           ^src/airflow/exceptions\.py$|
           ^src/airflow/models/renderedtifields\.py$|
           ^src/airflow/serialization/serialized_objects\.py$|
-          ^src/airflow/serialization/serializers/kubernetes\.py$|
           ^src/airflow/utils/sqlalchemy\.py$
         entry: ../scripts/ci/prek/check_airflow_imports.py
           --pattern '^airflow\.providers\.cncf\.kubernetes'
@@ -98,7 +95,6 @@ repos:
         entry: ../scripts/ci/prek/new_session_in_provide_session.py
         pass_filenames: true
         files: ^src/airflow/.+\.py$
-        exclude: ^src/airflow/serialization/pydantic/.*
       - id: check-base-operator-partial-arguments
         name: Check BaseOperator and partial() arguments
         env:
@@ -128,7 +124,7 @@ repos:
           ^src/airflow/api_fastapi/auth/managers/simple/ui/
         entry: ../scripts/ci/prek/compile_ui_assets.py
         pass_filenames: false
-        additional_dependencies: ['pnpm@10.25.0']
+        additional_dependencies: ['pnpm@10.34.9']
       - id: compile-ui-assets-dev
         name: Compile ui assets in dev mode (manual)
         env:
@@ -142,7 +138,7 @@ repos:
           ^src/airflow/api_fastapi/auth/managers/simple/ui/
         entry: ../scripts/ci/prek/compile_ui_assets_dev.py
         pass_filenames: false
-        additional_dependencies: ['pnpm@10.25.0']
+        additional_dependencies: ['pnpm@10.34.9']
       - id: check-tests-in-the-right-folders
         name: Check if tests are in the right folders
         env:
@@ -242,7 +238,7 @@ repos:
         name: Compile / format / lint UI
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
-        description: TS types generation / oxlint / ESLint / Oxfmt new UI files
+        description: TS types generation / oxlint / Oxfmt new UI files
         language: node
         files: |
           (?x)
@@ -253,7 +249,7 @@ repos:
           ^src/airflow/ui/node-modules/.*|
           ^src/airflow/ui/.pnpm-store
         entry: ../scripts/ci/prek/ts_compile_lint_ui.py
-        additional_dependencies: ['pnpm@10.25.0']
+        additional_dependencies: ['pnpm@10.34.9']
         pass_filenames: true
         require_serial: true
       - id: ts-compile-lint-simple-auth-manager-ui
@@ -272,7 +268,7 @@ repos:
           ^src/airflow/api_fastapi/node-modules/.*|
           ^src/airflow/api_fastapi/.pnpm-store
         entry: ../scripts/ci/prek/ts_compile_lint_simple_auth_manager_ui.py
-        additional_dependencies: ['pnpm@10.25.0']
+        additional_dependencies: ['pnpm@10.34.9']
         pass_filenames: true
         require_serial: true
       - id: mypy-airflow-core
@@ -362,8 +358,6 @@ repos:
         #                      secrets masker imports
         exclude: >
           (?x)
-          ^tests/integration/otel/dags/otel_test_dag_with_pause_between_tasks\.py$|
-          ^tests/integration/otel/dags/otel_test_dag_with_pause_in_task\.py$|
           ^tests/integration/otel/test_otel\.py$|
           ^tests/unit/core/test_configuration\.py$|
           ^tests/unit/models/test_renderedtifields\.py$|

@@ -96,7 +96,7 @@ export const SearchBar = ({
       endElement={
         Boolean(value) || advancedSearch ? (
           <Box alignItems="center" bg="bg" display="flex" gap={1} mr={-2}>
-            {Boolean(value) ? (
+            {value ? (
               <IconButton
                 data-testid="clear-search"
                 label={translate("search.clear")}
@@ -114,6 +114,7 @@ export const SearchBar = ({
       startElement={<Icon as={FiSearch} color="fg.subtle" />}
     >
       <Input
+        aria-label={placeholder}
         data-testid="search-dags"
         onChange={onSearchChange}
         placeholder={

@@ -158,7 +158,8 @@ Every LLM call goes through a Pydantic AI connection (``conn_type``
 - ``host`` -- the server's base URL.
 - ``password`` -- left empty for a keyless local server. That triggers two
   separate things: the Airflow hook forwards no key at all when ``password``
-  is empty (only ``base_url`` goes to the provider constructor); pydantic-ai's
+  is empty (only ``base_url`` goes to the provider constructor, renamed when
+  the class takes it under another name); pydantic-ai's
   provider class then fills in its own placeholder API key and does send
   that placeholder in the actual HTTP request. A server with no auth check
   doesn't care, so the request still succeeds either way.
@@ -232,31 +233,55 @@ Tool calling needs a model that supports pydantic-ai's ``tools`` capability
         Its docs note that smaller models, or ones not trained for tool use,
         may return improperly formatted tool calls.
 
-``AgentOperator`` can wrap an existing Airflow hook as a tool via
-``HookToolset``. This example wraps an HTTP connection named ``my_api`` --
-point it at any reachable HTTP endpoint that returns JSON:
+``AgentOperator`` can call an HTTP endpoint through
+:ref:`HttpToolset <howto/toolset:http>`. This example uses an HTTP connection named
+``my_api`` -- point it at the same server that runs your model, using the same base URL
+as the ``pydanticai`` connection but without the trailing ``/v1``, because the tool's
+endpoint is ``v1/models``:
 
-.. code-block:: bash
+.. tab-set::
 
-    export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "<your reachable API base URL>"}'
+    .. tab-item:: Ollama
+        :sync: ollama
+
+        .. code-block:: bash
+
+            export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "http://localhost:11434"}'
+
+    .. tab-item:: vLLM
+        :sync: vllm
+
+        .. code-block:: bash
+
+            export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "http://localhost:8000"}'
+
+    .. tab-item:: LM Studio
+        :sync: lmstudio
+
+        .. code-block:: bash
+
+            export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "http://localhost:1234"}'
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent.py
     :language: python
     :start-after: [START howto_agent_self_hosted]
     :end-before: [END howto_agent_self_hosted]
 
-The hook above is constructed with ``method="GET"`` because the target
-endpoint -- the OpenAI-compatible model list (``/v1/models``) every one of
-these servers exposes -- is GET-only, while ``HttpHook``
-defaults to ``method="POST"``
-(:class:`~airflow.providers.http.hooks.http.HttpHook`) -- fixed once the
-hook is constructed, not something the model can change per call.
+The ``list_models`` tool takes no arguments. ``HttpToolset`` fixes the method
+(``GET``) and the endpoint (``v1/models``, the OpenAI-compatible model list
+every one of these servers exposes), and returns the parsed JSON body, so the
+model reads the real response. Its ``timeout`` parameter (30 seconds by default)
+limits how long it waits to connect and for each read of the response.
 
-The prompt itself just asks a natural question -- it's the ``system_prompt``
-that tells the agent where to find the answer (``GET /v1/models``), so the
-model doesn't have to guess a path. That matters because ``HttpHook`` raises
-on any response outside the 2xx/3xx range: if the model guessed wrong, the
-task would fail outright rather than the agent recovering gracefully.
+Because the tool fixes the endpoint, the ``system_prompt`` does not need to
+tell the model where to look.
+
+If the server answers with a status that is not ``2xx``, ``HttpToolset`` sends the
+status and the start of the body back to the model as a retry. The model may call
+again, and the run fails if the call still fails once the retry budget (the agent's
+``retries``, one by default) is used up. The model may also answer without the model
+list, in which case the task succeeds. A server that cannot be reached fails the task
+(see :ref:`howto/toolset:http` and :ref:`toolset-retry-budget`).
 
 .. _self_hosted_models_ensure_model_ready:
 
@@ -425,8 +450,7 @@ Routing through an AI gateway
 --------------------------------
 
 The same wiring routes through a bearer-token AI gateway instead of talking
-to the server directly -- swap three connection fields and nothing else
-changes:
+to the server directly -- swap three fields on the ``pydanticai`` connection:
 
 - ``host`` -- the gateway's base URL, with no ``/v1`` suffix; pydantic-ai's
   ``openai`` provider appends the API path itself.
@@ -438,6 +462,17 @@ Only ``api_key`` and ``base_url`` reach the provider class -- there is no
 extension point for custom headers. A gateway that authenticates with a
 bearer token works through this connection shape; one that requires
 additional custom headers does not.
+
+If you use the ``list_models`` tool from the example above, point the ``my_api``
+connection at the gateway too, otherwise the tool keeps listing the models of the
+server it was set up against instead of the gateway's routes. Use the same
+host as the ``pydanticai`` connection (no ``/v1``) and send the token as an
+``Authorization`` header in ``extra``. The HTTP connection's ``password`` is only
+used together with ``login`` for basic auth, so it does not carry a bearer token:
+
+.. code-block:: bash
+
+    export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "https://gateway.example.com", "extra": {"Authorization": "Bearer <your-token>"}}'
 
 You can validate this pattern locally with any OpenAI-compatible proxy that
 speaks bearer-token auth -- for example, LiteLLM's proxy mode running in
@@ -482,13 +517,10 @@ its OpenAI provider, and there's no separate ``ollama`` extra.
 
 .. note::
 
-   ``LiteLLMProvider`` is an exception: its constructor takes ``api_base``
-   instead of ``base_url``, so passing ``host`` raises a ``TypeError`` that
-   the hook re-raises as a ``ValueError``: the connection is rejected rather
-   than falling back to environment-variable auth. Point a LiteLLM proxy's
-   OpenAI-compatible endpoint via ``openai:<model>`` instead -- this is the
-   same proxy role used in the gateway section above, just addressed through
-   the working prefix rather than the rejected ``litellm:`` one.
+   ``LiteLLMProvider`` takes ``api_base`` instead of ``base_url``, so the hook
+   sends ``host`` to it as ``api_base``. ``password`` is sent as ``api_key``.
+   Pointing a LiteLLM proxy's OpenAI-compatible endpoint via ``openai:<model>``
+   (the proxy role used in the gateway section above) works as well.
 
 .. _self_hosted_models_other_servers:
 

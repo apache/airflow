@@ -267,7 +267,7 @@ class TestKinesisAnalyticsV2StartApplicationOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(KinesisAnalyticsV2Hook, "get_waiter")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "get_waiter", autospec=True)
     def test_start_application_wait_combinations(
         self, _, wait_for_completion, deferrable, mock_conn, kinesis_analytics_v2_hook
     ):
@@ -436,7 +436,7 @@ class TestKinesisAnalyticsV2StopApplicationOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(KinesisAnalyticsV2Hook, "get_waiter")
+    @mock.patch.object(KinesisAnalyticsV2Hook, "get_waiter", autospec=True)
     def test_stop_application_wait_combinations(
         self, _, wait_for_completion, deferrable, mock_conn, kinesis_analytics_v2_hook
     ):

@@ -14,5 +14,3 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-GET /api/v2/eventLogs/{event_log_id}::default
-GET /api/v2/eventLogs/{event_log_id}::multi_team

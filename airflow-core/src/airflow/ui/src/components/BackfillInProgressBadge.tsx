@@ -16,15 +16,17 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Badge } from "@chakra-ui/react";
+import { Badge, HStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { RiArrowGoBackFill } from "react-icons/ri";
 
-import { useBackfillServiceListBackfillsUi } from "openapi/queries";
+import { useBackfillServiceListBackfills } from "openapi/queries";
 
 import { RouterLink } from "src/system-components";
 
 import { useAutoRefresh } from "src/utils";
+
+import { BackfillProgressBar } from "./BackfillProgressBar";
 
 type Props = {
   readonly dagId: string;
@@ -37,27 +39,32 @@ export const BackfillInProgressBadge = ({ dagId }: Props) => {
   // on a paused Dag, so the badge has to keep up with it either way.
   const refetchInterval = useAutoRefresh({});
 
-  const { data } = useBackfillServiceListBackfillsUi({ active: true, dagId }, undefined, {
+  const { data } = useBackfillServiceListBackfills({ active: true, dagId }, undefined, {
     enabled: dagId !== "",
-    // Only poll while something is still running, so an idle Dag page does not tick against
-    // /ui/backfills forever.
+    // Only poll while something is actively running, so an idle or paused Dag page does not
+    // tick against /api/v2/backfills forever.
     refetchInterval: (query) =>
-      query.state.data?.backfills.some((backfill) => backfill.completed_at === null)
+      query.state.data?.backfills.some((backfill) => backfill.completed_at === null && !backfill.is_paused)
         ? refetchInterval
         : false,
   });
 
   // An active backfill may already be finished; only an incomplete one is in progress.
-  if (!(data?.backfills ?? []).some((backfill) => backfill.completed_at === null)) {
+  const inProgress = data?.backfills.find((backfill) => backfill.completed_at === null);
+
+  if (inProgress === undefined) {
     return undefined;
   }
 
   return (
-    <RouterLink to={`/dags/${dagId}/backfills`}>
-      <Badge colorPalette="info" cursor="pointer" variant="subtle">
-        <RiArrowGoBackFill size={12} />
-        {translate("banner.backfillInProgress")}
-      </Badge>
-    </RouterLink>
+    <HStack gap={3}>
+      <RouterLink to={`/dags/${dagId}/backfills`}>
+        <Badge colorPalette="info" cursor="pointer" variant="subtle">
+          <RiArrowGoBackFill size={12} />
+          {translate("banner.backfillInProgress")}
+        </Badge>
+      </RouterLink>
+      <BackfillProgressBar backfillId={inProgress.id} />
+    </HStack>
   );
 };

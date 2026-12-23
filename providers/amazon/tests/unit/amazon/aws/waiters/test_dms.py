@@ -46,22 +46,22 @@ class TestCustomDmsWaiters:
 
     @pytest.fixture
     def mock_describe_replication(self):
-        with mock.patch.object(self.client, "describe_replications") as m:
+        with mock.patch.object(self.client, "describe_replications", autospec=True) as m:
             yield m
 
     @pytest.fixture
     def mock_describe_replication_tasks(self):
-        with mock.patch.object(self.client, "describe_replication_tasks") as m:
+        with mock.patch.object(self.client, "describe_replication_tasks", autospec=True) as m:
             yield m
 
     @pytest.fixture
     def mock_describe_replication_configs(self):
-        with mock.patch.object(self.client, "describe_replication_configs") as m:
+        with mock.patch.object(self.client, "describe_replication_configs", autospec=True) as m:
             yield m
 
     @pytest.fixture
     def mock_describe_table_statistics(self):
-        with mock.patch.object(self.client, "describe_table_statistics") as m:
+        with mock.patch.object(self.client, "describe_table_statistics", autospec=True) as m:
             yield m
 
     def test_wait_for_replication_terminal_status(self, mock_describe_replication):

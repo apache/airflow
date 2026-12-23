@@ -46,6 +46,7 @@ from airflow.exceptions import (
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.listeners.listener import get_listener_manager
 from airflow.models.pool import Pool
+from airflow.sdk.definitions.context import _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME  # noqa: SDK001
 from airflow.sdk.exceptions import AirflowDagCycleException, TaskGroupCycleDeprecationWarning
 from airflow.sdk.importers import DagImportError, get_importer_registry
 from airflow.serialization.definitions.dag import SerializedDAG
@@ -63,7 +64,13 @@ if TYPE_CHECKING:
 
     from airflow import DAG
     from airflow.models.dagwarning import DagWarning
-    from airflow.sdk.importers import AbstractDagImporter, DagDefinition, DagImportWarning, DagSourceCode
+    from airflow.sdk.importers import (
+        AbstractDagImporter,
+        DagDefinition,
+        DagImporterRegistry,
+        DagImportWarning,
+        DagSourceCode,
+    )
 
     BaggedDAG: TypeAlias = DAG | LangSDKSerializedDAG
     """A Dag a Dag bag holds: a Python Dag, or a native Dag from a Lang-SDK runtime."""
@@ -122,13 +129,18 @@ def _get_bundle_team_name(bundle_name: str | None) -> str | None:
     return DagBundlesManager()._bundle_config[bundle_name].team_name
 
 
-def _validate_executor_fields(dag: DAG | SerializedDAG, bundle_name: str | None = None) -> None:
+def _validate_executor_fields(
+    dag: DAG | SerializedDAG,
+    bundle_name: str | None = None,
+    *,
+    team_name: str | None | ArgNotSet = NOTSET,
+) -> None:
     """Validate that executors specified in tasks are available and owned by the same team as the dag bundle."""
     import logging
 
     log = logging.getLogger(__name__)
 
-    dag_team_name = _get_bundle_team_name(bundle_name)
+    dag_team_name = team_name if is_arg_set(team_name) else _get_bundle_team_name(bundle_name)
     if dag_team_name:
         log.debug("Found team '%s' for DAG '%s' via bundle '%s'", dag_team_name, dag.dag_id, bundle_name)
 
@@ -155,9 +167,12 @@ def _validate_executor_fields(dag: DAG | SerializedDAG, bundle_name: str | None 
 def _assign_default_team_pools(
     dag: DAG,
     bundle_name: str | None = None,
+    *,
+    team_name: str | None | ArgNotSet = NOTSET,
 ) -> None:
     """Assign the default team pool to tasks that do not explicitly specify a pool."""
-    if not (dag_team_name := _get_bundle_team_name(bundle_name)):
+    dag_team_name = team_name if is_arg_set(team_name) else _get_bundle_team_name(bundle_name)
+    if not dag_team_name:
         return
 
     for task in dag.tasks:
@@ -183,7 +198,6 @@ class DagBag(LoggingMixin):
         de-serializing the DAG? This flag is set to False in Scheduler so that Extra Operator links
         are not loaded to not run User code in Scheduler.
     :param collect_dags: when True, collects dags during class initialization.
-    :param known_pools: If not none, then generate warnings if a Task attempts to use an unknown pool.
     :param parse_lang_sdk_files: when ``True``, parses each file a coordinator's Dag importer claims with
         the coordinator's runtime and bags its Dags as ``SerializedDAG`` objects. When ``False``, such a
         file is an import error.
@@ -195,15 +209,18 @@ class DagBag(LoggingMixin):
         safe_mode: bool | ArgNotSet = NOTSET,
         load_op_links: bool = True,
         collect_dags: bool = True,
-        known_pools: set[str] | None = None,
+        *,
         bundle_path: Path | None = None,
         bundle_name: str | None = None,
         parse_lang_sdk_files: bool = False,
+        importer_registry: DagImporterRegistry | None = None,
+        team_name: str | None | ArgNotSet = NOTSET,
     ):
         super().__init__()
         self.bundle_path = bundle_path
         self.bundle_name = bundle_name
         self.parse_lang_sdk_files = parse_lang_sdk_files
+        self._team_name = team_name
 
         dag_folder = dag_folder or settings.DAGS_FOLDER
         self.dag_folder = dag_folder
@@ -220,8 +237,9 @@ class DagBag(LoggingMixin):
         # Only used by SchedulerJob to compare the dag_hash to identify change in DAGs
         self.dags_hash: dict[str, str] = {}
 
-        self.known_pools = known_pools
-        self._importer_registry = get_importer_registry(bundle_name)
+        self._importer_registry = (
+            importer_registry if importer_registry is not None else get_importer_registry(bundle_name)
+        )
         # Importers only read the bundle's name and path, so a bag built without a bundle
         # hands them its Dag folder instead.
         self._bundle = LocalDagBundle(
@@ -380,8 +398,8 @@ class DagBag(LoggingMixin):
                 dag.relative_fileloc = self._get_relative_fileloc(fileloc)
                 dag.bundle_name = self.bundle_name
                 dag.validate()
-                _validate_executor_fields(dag, self.bundle_name)
-                _assign_default_team_pools(dag, self.bundle_name)
+                _validate_executor_fields(dag, self.bundle_name, team_name=self._team_name)
+                _assign_default_team_pools(dag, self.bundle_name, team_name=self._team_name)
                 self.bag_dag(dag=dag)
                 bagged_dags.append(dag)
             except AirflowClusterPolicySkipDag:
@@ -461,21 +479,6 @@ class DagBag(LoggingMixin):
                     dag_warnings.add(
                         DagWarning(dag.dag_id, import_warning.warning_type, import_warning.message)
                     )
-
-        # None means this feature is not enabled. Empty set means we don't know about any pools at all!
-        if self.known_pools is None:
-            return dag_warnings
-
-        for dag in self.dags.values():
-            nonexistent_pools = {task.pool for task in dag.tasks} - self.known_pools
-            if nonexistent_pools:
-                dag_warnings.add(
-                    DagWarning(
-                        dag.dag_id,
-                        DagWarningType.NONEXISTENT_POOL,
-                        f"Dag '{dag.dag_id}' references non-existent pools: {sorted(nonexistent_pools)!r}",
-                    )
-                )
         return dag_warnings
 
     def _get_relative_fileloc(self, filepath: str) -> str:
@@ -522,10 +525,8 @@ class DagBag(LoggingMixin):
                 if getattr(task, "end_from_trigger", False) and get_listener_manager().has_listeners:
                     raise AirflowException(
                         "Listeners are not supported with end_from_trigger=True for deferrable operators. "
-                        "Task %s in DAG %s has end_from_trigger=True with listeners from plugins. "
-                        "Set end_from_trigger=False to use listeners.",
-                        task.task_id,
-                        dag.dag_id,
+                        f"Task {task.task_id} in DAG {dag.dag_id} has end_from_trigger=True "
+                        "with listeners from plugins. Set end_from_trigger=False to use listeners."
                     )
 
                 settings.task_policy(task)
@@ -655,6 +656,12 @@ class BundleDagBag(DagBag):
 
         if str(bundle_path) not in sys.path:
             sys.path.append(str(bundle_path))
+
+        # Left set after parsing, like the Dag and task IDs, so it is still readable while a task runs.
+        if bundle_name := kwargs.get("bundle_name"):
+            os.environ[_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME] = bundle_name
+        else:
+            os.environ.pop(_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME, None)
 
         kwargs["bundle_path"] = bundle_path
         super().__init__(*args, **kwargs)
