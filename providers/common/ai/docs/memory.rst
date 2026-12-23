@@ -205,6 +205,9 @@ What ends up in the repository, and when:
   commit. If the agent added to the same file again later, as it does with ``MEMORY.md``,
   reverting one of the earlier commits can still be a conflict, because a later commit changed
   the lines next to it.
+  A squash merge of a ``push_branch`` pull request puts all its notes and receipts into one
+  commit: reverting it takes back every note at once, and is a conflict in the receipts once a later
+  write has changed them. A merge commit or a rebase merge keeps the separate commits.
 - The commit message is ``Update agent memory: <path>``, or ``Delete agent memory: <path>``,
   and ``Record agent memory receipts`` for the receipts. Inside a task it ends with the
   trailers ``Airflow-Dag-Id``, ``Airflow-Task-Id``, ``Airflow-Run-Id``, ``Airflow-Try-Number``
@@ -287,6 +290,7 @@ The reason is a warning in the task log in each of these cases.
   again and sees your edits. If the branch is deleted while a task is running, the next write of
   that task starts again from ``main`` too. That is also so when the branch was deleted without a
   merge: the notes that were not merged do not come back.
+  Merge with a merge commit or a rebase merge if you want to revert single notes later.
 
 Requirements and limits:
 
