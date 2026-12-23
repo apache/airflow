@@ -262,6 +262,24 @@ metadata:
             ),
             (
                 "3.0.0",
+                "https://{{ .Release.Name }}.example.org/airflow",
+                None,
+                "http://release-name-api-server:8080/airflow/execution/",
+            ),
+            (
+                "3.0.0",
+                "http://example.com/{{ .Release.Name }}/airflow",
+                None,
+                "http://release-name-api-server:8080/release-name/airflow/execution/",
+            ),
+            (
+                "3.0.0",
+                "https://{{ .Release.Name }}.example.org",
+                None,
+                "http://release-name-api-server:8080/execution/",
+            ),
+            (
+                "3.0.0",
                 "http://example.com/airflow",
                 "http://service:9090/execution/",
                 "http://service:9090/execution/",
