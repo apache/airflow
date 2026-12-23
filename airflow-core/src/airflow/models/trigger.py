@@ -50,7 +50,7 @@ from airflow.models.asset import AssetWatcherModel
 from airflow.models.base import Base, StringID
 from airflow.models.taskinstance import TaskInstance
 from airflow.serialization.enums import stringify_encoding_keys
-from airflow.triggers.base import AssetTriggerEvent, BaseTaskEndEvent
+from airflow.triggers.base import AssetTriggerEvent, BaseTaskEndEvent, TriggerEvent
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.sqlalchemy import UtcDateTime, with_row_locks
 from airflow.utils.state import TaskInstanceState
@@ -60,7 +60,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql import ColumnElement, Select
 
     from airflow.models.dagbag import DBDagBag
-    from airflow.triggers.base import BaseTrigger, TriggerEvent
+    from airflow.triggers.base import BaseTrigger
 
 TRIGGER_FAIL_REPR = "__fail__"
 """String value to represent trigger failure.
@@ -989,6 +989,36 @@ def _fail_unresumable_task_instance(
     task_instance.state = TaskInstanceState.SCHEDULED
     task_instance.scheduled_dttm = timezone.utcnow()
     session.flush()
+
+
+def resolve_input_timeout(ti: TaskInstance, *, now: datetime.datetime, session: Session) -> bool:
+    """Resume an expired input request, returning whether a response or defaults were available."""
+    detail = ti.hitl_detail
+    if detail is not None and detail.responded_at is not None:
+        # A response may have arrived just before the scheduler acquired the row lock.
+        event = TriggerEvent(detail.as_resume_event_payload(timedout=False))
+    elif detail is not None and detail.defaults is not None:
+        detail.chosen_options = list(detail.defaults)
+        detail.params_input = {
+            key: value["value"] if isinstance(value, dict) and "value" in value else value
+            for key, value in (detail.params or {}).items()
+        }
+        detail.responded_by = None
+        detail.responded_at = now
+        session.add(detail)
+        event = TriggerEvent(detail.as_resume_event_payload(timedout=True))
+    else:
+        # The operator translates this event to HITLTimeoutError in execute_complete.
+        event = TriggerEvent(
+            {
+                "error": "The Human-in-the-loop response timeout has passed without a response.",
+                "error_type": "timeout",
+            }
+        )
+        handle_event_submit(event, task_instance=ti, session=session)
+        return False
+    handle_event_submit(event, task_instance=ti, session=session)
+    return True
 
 
 @singledispatch

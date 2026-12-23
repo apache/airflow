@@ -53,6 +53,7 @@ from airflow.sdk.exceptions import (
 )
 
 PROTOCOL_VERSION = 1
+TaskIndex = int | tuple[int, ...]
 PROJECT_HOME_NAME = ".airflow"
 CHILD_MODULE = "airflow.local_run"
 # What the launcher names the directory it makes for a run's request, result and, without history, database.
@@ -76,23 +77,24 @@ class DagRunResult:
     dag_id: str
     run_id: str
     state: str
-    task_states: Mapping[tuple[str, int], str]
+    task_states: Mapping[tuple[str, TaskIndex], str]
     # None when the run kept no history.
     project_home: Path | None
-    outputs: Mapping[tuple[str, int, str], Any] = field(default_factory=dict, repr=False)
-    output_errors: Mapping[tuple[str, int, str], str] = field(default_factory=dict, repr=False)
+    outputs: Mapping[tuple[str, TaskIndex, str], Any] = field(default_factory=dict, repr=False)
+    output_errors: Mapping[tuple[str, TaskIndex, str], str] = field(default_factory=dict, repr=False)
 
     @property
     def succeeded(self) -> bool:
         return self.state == "success"
 
-    def output(self, task_id: str, map_index: int = -1, key: str = "return_value") -> Any:
+    def output(self, task_id: str, map_index: TaskIndex = -1, key: str = "return_value") -> Any:
         """
         Return the XCom value a task instance pushed during this run.
 
         A task that succeeded without pushing ``return_value`` returned ``None``: Airflow does not
         store ``None`` return values. For a mapped task, the default ``map_index`` returns the values of
-        all its instances, in map index order.
+        all its instances, in map index order. Inside a loop, pass the iteration number for a plain task
+        or a tuple of enclosing iteration numbers followed by the mapped position for a mapped task.
 
         :raises KeyError: the run has no such task instance, or it did not succeed and pushed nothing.
         :raises ValueError: the value exists but could not be transferred out of the run.
@@ -186,12 +188,15 @@ def run_dag_file(
 
     # A try left running by a second Ctrl-C can still write to a home in here while it is being removed.
     with tempfile.TemporaryDirectory(prefix=LAUNCHER_DIRECTORY_PREFIX, ignore_cleanup_errors=True) as tmp:
-        if keep_history:
-            home = prepare_project_home(root)
-        else:
-            home = Path(tmp, "home")
-            home.mkdir()
-        env = build_child_environment(os.environ, home=home, root=root)
+        try:
+            if keep_history:
+                home = prepare_project_home(root)
+            else:
+                home = Path(tmp, "home")
+                home.mkdir()
+            env = build_child_environment(os.environ, home=home, root=root)
+        except OSError as error:
+            raise LocalRunConfigError(f"Cannot prepare the local run in {root}: {error}") from error
         request_path = Path(tmp, "request.json")
         result_path = Path(tmp, "result.pickle")
         request_path.write_text(
@@ -287,7 +292,7 @@ def build_result(
         raise error(payload["error"])
     if payload.get("cancelled"):
         raise KeyboardInterrupt
-    outputs: dict[tuple[str, int, str], Any] = {}
+    outputs: dict[tuple[str, TaskIndex, str], Any] = {}
     output_errors = dict(payload["output_errors"])
     for key, data in payload["outputs"].items():
         try:

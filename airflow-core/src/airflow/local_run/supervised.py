@@ -182,13 +182,13 @@ class SupervisedTries:
     def _resume_after_trigger(self, ti: TaskInstance, workload: ExecuteTask) -> None:
         """Run the deferred try's trigger here, then schedule the task to resume, as the triggerer would."""
         trigger_row = self._session.get_one(Trigger, ti.trigger_id)
-        trigger = import_string(trigger_row.classpath)(**trigger_row.kwargs)
         timeout = (
             max(0, (ti.trigger_timeout - timezone.utcnow()).total_seconds())
             if ti.trigger_timeout is not None
             else None
         )
         try:
+            trigger = import_string(trigger_row.classpath)(**trigger_row.kwargs)
             event = InProcessTestSupervisor.run_trigger_in_process(
                 trigger=trigger, ti=workload.ti, timeout=timeout
             )
@@ -198,10 +198,11 @@ class SupervisedTries:
             ti.next_kwargs = {"error": TriggerFailureReason.TRIGGER_TIMEOUT}
             ti.scheduled_dttm = timezone.utcnow()
             ti.trigger_id = None
+        except Exception as error:
+            Trigger.submit_failure(trigger_row.id, exc=error, session=self._session)
         else:
             if event is None:
-                ti.state = TaskInstanceState.SCHEDULED
-                ti.trigger_id = None
+                Trigger.submit_failure(trigger_row.id, session=self._session)
             else:
                 Trigger.submit_event(trigger_row.id, event, session=self._session)
         self._session.commit()

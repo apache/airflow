@@ -485,7 +485,7 @@ class DagExecutionError(RuntimeError):
         for task_id, map_index in sorted(
             key for key, state in result.task_states.items() if state == "failed"
         ):
-            label = task_id if map_index < 0 else f"{task_id}[{map_index}]"
+            label = task_id if map_index == -1 else f"{task_id}[{map_index}]"
             failed.append(label)
         message = f"Dag {result.dag_id!r} failed (run {result.run_id})"
         if failed:

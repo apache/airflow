@@ -155,6 +155,8 @@ def build_child_environment(base: Mapping[str, str], *, home: Path, root: Path) 
     env.update(
         {
             "AIRFLOW_HOME": str(home),
+            # Unsetting AIRFLOW_CONFIG would still load an existing AIRFLOW_HOME/airflow.cfg.
+            "AIRFLOW_CONFIG": os.devnull,
             "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN": f"sqlite:///{database}",
             "AIRFLOW__CORE__DAGS_FOLDER": str(root),
             "AIRFLOW__CORE__LOAD_EXAMPLES": "False",

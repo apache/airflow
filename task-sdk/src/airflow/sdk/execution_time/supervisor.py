@@ -2860,6 +2860,14 @@ class InProcessTestSupervisor(ActivitySubprocess):
                     if deadline.expired():
                         raise TaskDeferralTimeout("Trigger deadline expired") from error
                     raise
+                except (KeyboardInterrupt, asyncio.CancelledError):
+                    # asyncio.run cancels the pending coroutine when SIGINT interrupts the event loop.
+                    with suppress(Exception, asyncio.CancelledError):
+                        await asyncio.wait_for(
+                            trigger.on_kill(),
+                            timeout=conf.getint("triggerer", "on_kill_timeout", fallback=30),
+                        )
+                    raise
                 finally:
                     with suppress(Exception):
                         await trigger.cleanup()

@@ -121,8 +121,9 @@ def test_try_that_cannot_run_does_not_leave_its_task_waiting(
 )
 @mock.patch.object(supervised, "import_string", autospec=True)
 @pytest.mark.parametrize(("seconds_left", "timeout"), [(None, None), (-1, 0), (30, 30)])
-def test_trigger_without_an_event_lets_the_task_resume(
-    import_string, run_trigger, session, ti, time_machine, seconds_left, timeout
+@mock.patch.object(Trigger, "submit_failure", autospec=True)
+def test_trigger_without_an_event_schedules_a_failure(
+    submit_failure, import_string, run_trigger, session, ti, time_machine, seconds_left, timeout
 ):
     now = datetime(2026, 1, 1, tzinfo=UTC)
     time_machine.move_to(now, tick=False)
@@ -137,6 +138,5 @@ def test_trigger_without_an_event_lets_the_task_resume(
     run_trigger.assert_called_once_with(
         trigger=import_string.return_value.return_value, ti=workload.ti, timeout=timeout
     )
-    assert ti.state == TaskInstanceState.SCHEDULED
-    assert ti.trigger_id is None
+    submit_failure.assert_called_once_with(session.get_one.return_value.id, session=session)
     session.commit.assert_called_once_with()

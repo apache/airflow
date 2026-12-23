@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import base64
+import os
 from unittest import mock
 
 import pytest
@@ -93,7 +94,8 @@ class TestInheritedSettings:
         assert env["AIRFLOW__CORE__MIN_SERIALIZED_DAG_UPDATE_INTERVAL"] == "0"
         assert env["AIRFLOW__CORE__FERNET_KEY"] == read_or_create_fernet_key(tmp_path / ".airflow")
         assert len(env["AIRFLOW__API_AUTH__JWT_SECRET"]) >= 64
-        assert not {"AIRFLOW_CONFIG", "_AIRFLOW__AS_LIBRARY", "__AIRFLOW_SUPERVISOR_FD"} & env.keys()
+        assert env["AIRFLOW_CONFIG"] == os.devnull
+        assert not {"_AIRFLOW__AS_LIBRARY", "__AIRFLOW_SUPERVISOR_FD"} & env.keys()
         assert "AIRFLOW__SECRETS__BACKEND" not in env
 
     @pytest.mark.parametrize(

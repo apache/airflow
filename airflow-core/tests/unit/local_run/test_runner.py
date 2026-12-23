@@ -120,6 +120,241 @@ def query(project: Path, sql: str) -> list[tuple]:
         return conn.execute(sql).fetchall()
 
 
+def test_interrupt_drains_teardown_and_records_failure(project, tmp_path):
+    source = write_dag_file(
+        project,
+        "pipeline.py",
+        """
+        import threading
+        from pathlib import Path
+        from airflow.sdk import dag, task
+
+        @task
+        def prepare():
+            return "ready"
+
+        @task
+        def work():
+            Path(__file__).with_suffix(".started").write_text("ready")
+            threading.Event().wait(120)
+
+        @task
+        def cleanup():
+            Path(__file__).with_suffix(".cleaned").touch()
+
+        @dag(schedule=None)
+        def example():
+            setup = prepare().as_setup()
+            setup >> work() >> cleanup().as_teardown(setups=setup)
+
+        workflow = example()
+        """,
+    )
+    child, _ = start_run(project, tmp_path, source, source.with_suffix(".started"))
+    child.send_signal(signal.SIGINT)
+    assert child.wait(timeout=60) == 130
+    assert source.with_suffix(".cleaned").exists()
+    assert query(project, "SELECT state FROM dag_run") == [("failed",)]
+
+
+def test_interrupt_cancels_a_pending_trigger_before_cleanup(project, tmp_path):
+    source = write_dag_file(
+        project,
+        "pipeline.py",
+        """
+        import asyncio
+        from pathlib import Path
+        from airflow.sdk import BaseOperator, dag
+        from airflow.triggers.base import BaseTrigger, TriggerEvent
+
+        class Pending(BaseTrigger):
+            def serialize(self):
+                return (f"{__name__}.Pending", {})
+
+            async def run(self):
+                Path(__file__).with_suffix(".started").write_text("ready")
+                await asyncio.Event().wait()
+                yield TriggerEvent(True)
+
+            async def on_kill(self):
+                Path(__file__).with_suffix(".killed").touch()
+
+            async def cleanup(self):
+                if Path(__file__).with_suffix(".killed").exists():
+                    Path(__file__).with_suffix(".cleaned").touch()
+
+        class Waiting(BaseOperator):
+            def execute(self, context):
+                self.defer(trigger=Pending(), method_name="resume")
+
+        @dag(schedule=None)
+        def example():
+            Waiting(task_id="waiting")
+
+        workflow = example()
+        """,
+    )
+    child, _ = start_run(project, tmp_path, source, source.with_suffix(".started"))
+    child.send_signal(signal.SIGINT)
+    assert child.wait(timeout=60) == 130
+    assert source.with_suffix(".cleaned").exists()
+
+
+def test_existing_airflow_config_is_ignored(project, monkeypatch):
+    monkeypatch.delenv("AIRFLOW__CORE__DEFAULT_TASK_RETRIES", raising=False)
+    (prepare_project_home(project) / "airflow.cfg").write_text("[core]\ndefault_task_retries = 19\n")
+    source = write_dag_file(
+        project,
+        "pipeline.py",
+        """
+        from airflow.sdk import dag, task
+        from airflow.configuration import conf
+
+        @task
+        def read():
+            return conf.getint("core", "default_task_retries")
+
+        @dag(schedule=None)
+        def sample():
+            read()
+
+        workflow = sample()
+        """,
+    )
+    assert run_dag_file(source).output("read") != 19
+
+
+def test_loop_outputs_keep_each_iteration_and_mapped_position(project):
+    source = write_dag_file(
+        project,
+        "pipeline.py",
+        """
+        from airflow.sdk import dag, task, task_group
+
+        @dag(schedule=None)
+        def example():
+            @task_group
+            def batch():
+                @task
+                def items(*, loop):
+                    return [loop.index, loop.index + 1]
+
+                @task
+                def process(value):
+                    return value * 10
+
+                process.expand(value=items())
+
+            batch.loop(max_iterations=2)
+
+        workflow = example()
+        """,
+    )
+    result = run_dag_file(source)
+    assert result.output("batch.items") == [[1, 2], [2, 3]]
+    assert result.output("batch.process") == [10, 20, 20, 30]
+    assert result.output("batch.process", (2, 0)) == 20
+    assert result.task_states["batch.process", (1, 0)] == "success"
+
+
+@pytest.mark.parametrize(("timeout", "defaults"), [(True, ["yes"]), (True, None), (False, None)])
+def test_input_wait_without_a_scheduler(project, timeout, defaults):
+    source = write_dag_file(
+        project,
+        "pipeline.py",
+        f"""
+        from datetime import timedelta
+        from airflow.sdk import dag
+        from airflow.providers.standard.operators.hitl import HITLOperator
+
+        @dag(schedule=None)
+        def example():
+            HITLOperator(task_id="answer", subject="Proceed?", options=["yes", "no"],
+                response_timeout=timedelta(milliseconds=1) if {timeout} else None, defaults={defaults!r})
+
+        workflow = example()
+        """,
+    )
+    if not timeout:
+        with pytest.raises(LocalRunUsageError, match="response timeout"):
+            run_dag_file(source, keep_history=False)
+    elif defaults:
+        assert run_dag_file(source, keep_history=False).output("answer")["chosen_options"] == defaults
+    else:
+        with pytest.raises(DagExecutionError) as exc:
+            run_dag_file(source, keep_history=False)
+        assert exc.value.result.task_states["answer", -1] == "failed"
+
+
+def test_unsatisfied_dependency_on_a_finished_run_explains_recovery(project):
+    source = write_dag_file(
+        project,
+        "pipeline.py",
+        """
+        from airflow.sdk import dag, task
+
+        @task(depends_on_past=True)
+        def check():
+            raise ValueError("broken")
+
+        @dag(schedule=None, catchup=False)
+        def example():
+            check()
+
+        workflow = example()
+        """,
+    )
+    with pytest.raises(DagExecutionError):
+        run_dag_file(source)
+    source.write_text(source.read_text().replace('raise ValueError("broken")', 'return "fixed"'))
+    with pytest.raises(LocalRunUsageError, match="depends_on_past.*keep_history=False"):
+        run_dag_file(source)
+    assert query(project, "SELECT state FROM dag_run") == [("failed",), ("failed",)]
+    assert run_dag_file(source, keep_history=False).output("check") == "fixed"
+
+
+@pytest.mark.parametrize("action", ["return", 'raise ValueError("trigger error")'])
+def test_broken_trigger_follows_normal_task_retry_policy(project, action):
+    source = write_dag_file(
+        project,
+        "pipeline.py",
+        f"""
+        from datetime import timedelta
+        from pathlib import Path
+        from airflow.sdk import BaseOperator, dag
+        from airflow.triggers.base import BaseTrigger, TriggerEvent
+
+        class BrokenTrigger(BaseTrigger):
+            def serialize(self):
+                return (f"{{__name__}}.BrokenTrigger", {{}})
+
+            async def run(self):
+                {action}
+                yield TriggerEvent(True)
+
+        def record_retry(context):
+            Path(__file__).with_suffix(".retried").touch()
+
+        class Deferring(BaseOperator):
+            def execute(self, context):
+                if context["ti"].try_number > 1:
+                    return "retried"
+                self.defer(trigger=BrokenTrigger(), method_name="resume")
+
+            def resume(self, context, event=None):
+                return "incorrectly resumed"
+
+        @dag(schedule=None)
+        def example():
+            Deferring(task_id="deferred", retries=1, retry_delay=timedelta(0), on_retry_callback=record_retry)
+
+        workflow = example()
+        """,
+    )
+    assert run_dag_file(source).output("deferred") == "retried"
+    assert source.with_suffix(".retried").exists()
+
+
 def test_runs_are_kept_with_their_outputs(project):
     source = write_dag_file(project, "pipeline.py", PIPELINE)
 
@@ -1083,8 +1318,10 @@ def test_main_exit_codes(tmp_path, request_overrides, outcome, expected_code, ex
 
     with mock.patch.object(
         runner, "execute", autospec=True, side_effect=side_effect, return_value=return_value
-    ):
+    ) as execute:
         assert runner.main([str(tmp_path / "request.json")]) == expected_code
+        if request_overrides:
+            execute.assert_not_called()
 
     payload = pickle.loads((tmp_path / "result.pickle").read_bytes())
     assert payload["version"] == PROTOCOL_VERSION

@@ -486,6 +486,16 @@ class TestRunDagFile:
         with pytest.raises(LocalRunUsageError, match="needs a Dag file; .* is not a file"):
             run_dag_file(tmp_path)
 
+    @pytest.mark.parametrize("blocked", [".airflow", ".airflow/fernet.key"])
+    def test_unusable_history_is_a_setup_error(self, source, blocked):
+        path = source.parent / blocked
+        if path.name == ".airflow":
+            path.touch()
+        else:
+            path.mkdir(parents=True)
+        with pytest.raises(LocalRunConfigError, match="Cannot prepare"):
+            run_dag_file(source)
+
     def test_rejects_non_dict_run_conf(self, source):
         with pytest.raises(TypeError, match="run_conf must be a dict, not list"):
             run_dag_file(source, run_conf=[1])

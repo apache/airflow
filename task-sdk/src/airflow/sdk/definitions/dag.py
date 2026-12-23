@@ -1439,6 +1439,7 @@ def _run_dag_run_to_completion(
     use_executor: bool = False,
     mark_success_pattern: Pattern | str | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_idle: Callable[[Collection[SchedulerTaskInstance]], bool] | None = None,
     execute_try: Callable[[SchedulerTaskInstance, Operator], object] | None = None,
 ) -> None:
     """
@@ -1447,6 +1448,7 @@ def _run_dag_run_to_completion(
     :param should_stop: polled before each loop pass and each task; when it returns True the run
         stops with ``KeyboardInterrupt``. In-process tasks turn an interrupt into an ordinary task
         failure, so without this the remaining tasks would still run after Ctrl-C.
+    :param on_idle: resolve waits that normally need a scheduler. Return True to schedule again immediately.
     :param execute_try: runs one try of a scheduled task instance in place of ``_run_task``, which
         runs it in this process; e.g. to run each try in a process of its own. Not used with
         ``use_executor``.
@@ -1501,6 +1503,9 @@ def _run_dag_run_to_completion(
         # marks the next tasks upstream_failed, and the pass after marks theirs. Only a pass that changed
         # nothing waits, even while another task waits for input, to retry or to reschedule.
         if not scheduled_tis and unfinished and unfinished == previous_unfinished:
+            if on_idle is not None and on_idle(all_tis):
+                session.commit()
+                continue
             if awaiting_input_tis:
                 # Human-in-the-loop tasks stay parked in AWAITING_INPUT: dag.test() never
                 # resolves them itself. Keep the run alive until a response recorded from

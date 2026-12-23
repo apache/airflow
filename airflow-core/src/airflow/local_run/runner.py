@@ -36,7 +36,7 @@ import shutil
 import signal
 import sys
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
@@ -46,6 +46,7 @@ from jsonschema.exceptions import SchemaError
 from packaging.version import Version
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import joinedload
 
 from airflow import settings
 from airflow._shared.timezones import timezone
@@ -57,13 +58,14 @@ from airflow.local_run import BUNDLE_NAME
 from airflow.local_run.supervised import SupervisedTries
 from airflow.models.dag import DagModel
 from airflow.models.dagrun import DagRun
+from airflow.models.dynamic_region import load_region_ancestry
 from airflow.models.taskinstance import TaskInstance
+from airflow.models.trigger import resolve_input_timeout
 from airflow.models.xcom import XComModel
 from airflow.sdk import DAG
 from airflow.sdk.definitions.dag import _run_dag_run_to_completion
 from airflow.sdk.definitions.local_run import (
     LAUNCHER_DIRECTORY_PREFIX,
-    PROTOCOL_VERSION,
     allow_classes_defined_in,
     find_loaded_module,
 )
@@ -71,17 +73,21 @@ from airflow.sdk.execution_time.xcom import XCom
 from airflow.serialization.definitions.notset import is_arg_set
 from airflow.serialization.encoders import coerce_to_core_timetable
 from airflow.serialization.serialized_objects import DagSerialization
+from airflow.ti_deps.deps.prev_dagrun_dep import PrevDagrunDep
 from airflow.utils.db import _REVISION_HEADS_MAP, _get_script_object, initdb, upgradedb
 from airflow.utils.retries import run_with_db_retries
 from airflow.utils.session import create_session
-from airflow.utils.state import DagRunState
+from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
+    from airflow.sdk.definitions.local_run import TaskIndex
     from airflow.serialization.definitions.dag import SerializedDAG
 
+# The installed SDK may speak a different protocol. Check its request before running any user code.
+PROTOCOL_VERSION = 1
 RUN_CREATION_ATTEMPTS = 5
 # How often the run's process checks that the process that started it is still there.
 PARENT_POLL_SECONDS = 1.0
@@ -238,6 +244,42 @@ def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
             if not tries.stop():
                 raise KeyboardInterrupt
 
+        def resolve_waits(instances: Collection[TaskInstance]) -> bool:
+            expired = []
+            now = timezone.utcnow()
+            for ti in instances:
+                if ti.state == TaskInstanceState.AWAITING_INPUT:
+                    if ti.trigger_timeout is None:
+                        raise UsageSetupError(
+                            f"Task {ti.task_id!r} needs human input. Set a response timeout for a local run."
+                        )
+                    if ti.trigger_timeout <= now:
+                        expired.append(ti.id)
+                elif ti.state is None and scheduler_dag.get_task(ti.task_id).depends_on_past:
+                    ti.task = scheduler_dag.get_task(ti.task_id)
+                    if PrevDagrunDep().is_met(ti, session=session):
+                        continue
+                    previous = (
+                        DagRun.get_previous_scheduled_dagrun(dag_run.id, session=session)
+                        if scheduler_dag.catchup
+                        else DagRun.get_previous_dagrun(dag_run, session=session)
+                    )
+                    if previous is not None and previous.state in (DagRunState.SUCCESS, DagRunState.FAILED):
+                        raise UsageSetupError(
+                            f"Task {ti.task_id!r} cannot run because depends_on_past is unmet in "
+                            f"{previous.run_id}. Fix that run or try again with keep_history=False."
+                        )
+            if not expired:
+                return False
+            query = (
+                select(TaskInstance)
+                .where(TaskInstance.id.in_(expired), TaskInstance.state == TaskInstanceState.AWAITING_INPUT)
+                .options(joinedload(TaskInstance.hitl_detail))
+            )
+            for waiting in session.scalars(query):
+                resolve_input_timeout(waiting, now=now, session=session)
+            return True
+
         install_interrupt_handlers(handle_interrupt)
         cancelled = False
         try:
@@ -246,14 +288,27 @@ def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
                 dag_run,
                 session=session,
                 should_stop=interrupted.is_set,
+                on_idle=resolve_waits,
                 execute_try=tries.run,
             )
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, Exception) as error:
             session.rollback()
             set_dag_run_state_to_failed(
                 dag=scheduler_dag, run_id=dag_run.run_id, commit=True, session=session
             )
             session.commit()
+            # The state helper leaves a run active when its teardown tasks still need a scheduler.
+            session.refresh(dag_run)
+            if dag_run.state == DagRunState.RUNNING:
+                _run_dag_run_to_completion(
+                    dag, dag_run, session=session, on_idle=resolve_waits, execute_try=tries.run
+                )
+                dag_run.state = DagRunState.FAILED
+            if not isinstance(error, KeyboardInterrupt):
+                job = session.get_one(Job, dag_run.creating_job_id)
+                job.state = JobState.FAILED
+                job.complete_execution(session=session)
+                raise
             cancelled = True
         # While its job runs, the run belongs to this process; once ended, it is an ordinary manual run again.
         # Ending the job commits the run's outcome too.
@@ -567,15 +622,33 @@ def collect_result(
     dag_run = session.scalars(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)).one()
     task_instances = session.scalars(
         select(TaskInstance).where(TaskInstance.dag_id == dag_id, TaskInstance.run_id == run_id)
+    ).all()
+    regions = load_region_ancestry(
+        {ti.region_id for ti in task_instances}, dag_id=dag_id, run_id=run_id, session=session
     )
-    task_states = {(ti.task_id, ti.map_index): _state_name(ti.state) for ti in task_instances}
+
+    def get_index(ti: TaskInstance) -> TaskIndex:
+        # Mapped positions start over in each iteration of the enclosing loop.
+        indexes = [ti.region_index]
+        region = regions.get(ti.region_id)
+        while (
+            region is not None
+            and region.parent_region_id is not None
+            and region.parent_region_index is not None
+        ):
+            indexes.append(region.parent_region_index)
+            region = regions[region.parent_region_id]
+        return indexes[0] if len(indexes) == 1 else tuple(reversed(indexes))
+
+    indexes = {ti.id: get_index(ti) for ti in task_instances}
+    task_states = {(ti.task_id, indexes[ti.id]): _state_name(ti.state) for ti in task_instances}
     dag_module = find_loaded_module(source)
     if dag_module is not None:
         allow_classes_defined_in(dag_module)
-    outputs: dict[tuple[str, int, str], bytes] = {}
-    output_errors: dict[tuple[str, int, str], str] = {}
-    for row in session.scalars(XComModel.get_many(run_id=run_id, dag_ids=dag_id)):
-        key = (row.task_id, row.map_index, row.key)
+    outputs: dict[tuple[str, TaskIndex, str], bytes] = {}
+    output_errors: dict[tuple[str, TaskIndex, str], str] = {}
+    for row in session.scalars(XComModel.get_many(run_id=run_id, dag_ids=dag_id, region_id=None)):
+        key = (row.task_id, indexes[row.task_instance_id], row.key)
         try:
             value = XCom.deserialize_value(row)
             outputs[key] = pickle.dumps(value)
