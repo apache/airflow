@@ -64,6 +64,8 @@ from airflow.sdk.api.datamodels._generated import (
     PreviousTIResponse,
     TaskArgBinding,
     TaskInstance,
+    TaskParam,
+    TaskParamSource,
     TIRunContext,
 )
 from airflow.sdk.exceptions import ErrorType
@@ -756,6 +758,19 @@ class TestRealBundleArgBindingsDowngrade:
             ValidationError, match="does not match any of the expected tags: 'xcom', 'literal'"
         ):
             real_migrator.downgrade(startup_details, "2026-10-30")
+
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_params_follow_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.params = {
+            "region": TaskParam(value="us", json_schema={"enum": ["us", "eu"]}, source=TaskParamSource.DAG)
+        }
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["params"]["region"]["value"] == "us"
+            assert context["params"]["region"]["source"] == "dag"
+        else:
+            assert "params" not in context
 
     @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
     def test_arg_bindings_kept_from_version_that_added_them(self, real_migrator, startup_details, version):

@@ -37,6 +37,7 @@ import time_machine
 from celery import Celery
 from celery.backends.base import BaseBackend
 from celery.result import AsyncResult
+from celery.signals import worker_ready
 from kombu.asynchronous import set_event_loop
 
 from airflow.executors.base_executor import BaseExecutor
@@ -1642,3 +1643,13 @@ def test_end_synchronous_waits_for_workload_missing_from_fetch(mocker):
     assert get_many.call_count == 2
     assert get_many.call_args_list[1].args[0] == [running]
     sleep.assert_called_once_with(5)
+
+
+@mock.patch("airflow.providers.celery.executors.celery_executor_utils.gc", autospec=True)
+def test_gc_stays_frozen_after_worker_ready(mock_gc):
+    """Pool processes forked after the worker is ready (replacements, autoscaling) must inherit frozen objects too."""
+    celery_executor_utils.on_celery_import_modules()
+    worker_ready.send(sender=None)
+
+    mock_gc.freeze.assert_called_once_with()
+    mock_gc.unfreeze.assert_not_called()

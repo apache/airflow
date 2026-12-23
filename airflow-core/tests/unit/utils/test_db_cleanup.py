@@ -30,6 +30,7 @@ from uuid import uuid4
 import pendulum
 import pytest
 import sqlalchemy as sa
+import time_machine
 from sqlalchemy import (
     Column,
     Integer,
@@ -95,6 +96,7 @@ from airflow.utils.db_cleanup import (
 )
 from airflow.utils.session import create_session
 from airflow.utils.sqlalchemy import CompactUUID
+from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.attempt_ownership import (
@@ -757,6 +759,146 @@ class TestDBCleanup:
             ).all()
 
         assert set(remaining) == {(dag_id, base_date.add(days=2)) for dag_id in dag_ids}
+
+    @pytest.mark.parametrize(
+        ("cutoff_days", "runs", "expected"),
+        [
+            pytest.param(
+                0,
+                [
+                    ("a", "started_old", DagRunType.MANUAL, DagRunState.SUCCESS, -1, 1, 1, 1),
+                    ("a", "started_new", DagRunType.MANUAL, DagRunState.SUCCESS, 1, 1, -1, -1),
+                    ("a", "failed_end_old", DagRunType.MANUAL, DagRunState.FAILED, None, -1, 1, 1),
+                    ("a", "failed_end_new", DagRunType.MANUAL, DagRunState.FAILED, None, 1, -1, -1),
+                    ("a", "success_unstarted_old", DagRunType.MANUAL, DagRunState.SUCCESS, None, -1, 1, 1),
+                    ("a", "cancelled_created_old", DagRunType.MANUAL, DagRunState.FAILED, None, None, -1, 1),
+                    ("a", "cancelled_created_new", DagRunType.MANUAL, DagRunState.FAILED, None, None, 1, -1),
+                    ("a", "pre_3_2_old", DagRunType.MANUAL, DagRunState.FAILED, None, None, None, -1),
+                    ("a", "pre_3_2_new", DagRunType.MANUAL, DagRunState.FAILED, None, None, None, 1),
+                    ("a", "queued_old", DagRunType.MANUAL, DagRunState.QUEUED, None, None, -1, -1),
+                ],
+                {
+                    ("a", "started_new"),
+                    ("a", "failed_end_new"),
+                    ("a", "cancelled_created_new"),
+                    ("a", "pre_3_2_new"),
+                    ("a", "queued_old"),
+                },
+                id="cutoff_precedence",
+            ),
+            pytest.param(
+                10,
+                [
+                    ("unstarted", "failed_0", DagRunType.SCHEDULED, DagRunState.FAILED, None, 0, 0, 0),
+                    ("unstarted", "cancelled_1", DagRunType.SCHEDULED, DagRunState.FAILED, None, None, 1, 0),
+                    ("unstarted", "manual_started", DagRunType.MANUAL, DagRunState.SUCCESS, 0, 1, 0, 0),
+                    ("unstarted", "queued_2", DagRunType.SCHEDULED, DagRunState.QUEUED, None, None, 5, 5),
+                    ("mixed", "started_0", DagRunType.SCHEDULED, DagRunState.SUCCESS, 0, 3, 0, 0),
+                    ("mixed", "failed_later", DagRunType.SCHEDULED, DagRunState.FAILED, None, 1, 0, 0),
+                    ("mixed", "cancelled_later", DagRunType.SCHEDULED, DagRunState.FAILED, None, None, 2, 0),
+                    ("mixed", "queued_1", DagRunType.SCHEDULED, DagRunState.QUEUED, None, None, 5, 5),
+                ],
+                {
+                    ("unstarted", "cancelled_1"),
+                    ("unstarted", "queued_2"),
+                    ("mixed", "started_0"),
+                    ("mixed", "queued_1"),
+                },
+                id="keep_last_precedence",
+            ),
+        ],
+    )
+    def test_dag_run_without_start_date_cleanup_and_keep_last(self, cutoff_days, runs, expected):
+        base = pendulum.DateTime(2022, 1, 1, tzinfo=pendulum.timezone("UTC"))
+        dag_ids = {key: f"test-dag-{key}-{uuid4()}" for key in {run[0] for run in runs}}
+
+        def at(days):
+            return None if days is None else base.add(days=days)
+
+        with create_session() as session:
+            bundle_name = f"testing-{uuid4()}"
+            session.add(DagBundleModel(name=bundle_name))
+            session.flush()
+            session.add_all(DagModel(dag_id=dag_id, bundle_name=bundle_name) for dag_id in dag_ids.values())
+            session.add_all(
+                DagRun(dag_ids[key], run_id=run_id, run_type=run_type, run_after=at(run_after))
+                for key, run_id, run_type, *_, run_after in runs
+            )
+            session.flush()
+            # Bypass DagRun.set_state (overwrites start_date/end_date) and created_at's INSERT default.
+            for key, run_id, _, state, start, end, created, _ in runs:
+                session.execute(
+                    sa.update(DagRun)
+                    .where(DagRun.dag_id == dag_ids[key], DagRun.run_id == run_id)
+                    .values(state=state, start_date=at(start), end_date=at(end), created_at=at(created))
+                )
+            session.commit()
+
+            _cleanup_table(
+                **config_dict["dag_run"].__dict__,
+                clean_before_timestamp=base.add(days=cutoff_days),
+                dry_run=False,
+                session=session,
+                skip_archive=True,
+            )
+
+            remaining = set(
+                session.execute(
+                    select(DagRun.dag_id, DagRun.run_id).where(DagRun.dag_id.in_(dag_ids.values()))
+                ).all()
+            )
+
+        assert remaining == {(dag_ids[key], run_id) for key, run_id in expected}
+
+    def test_run_cleanup_deletes_failed_and_cancelled_queued_runs_and_keeps_requeued_run(self):
+        created = pendulum.DateTime(2022, 1, 1, tzinfo=pendulum.timezone("UTC"))
+        bundle_name = f"testing-{uuid4()}"
+        dag_id = f"test-dag-{uuid4()}"
+
+        with create_session() as session:
+            session.add(DagBundleModel(name=bundle_name))
+            session.flush()
+            session.add(DagModel(dag_id=dag_id, bundle_name=bundle_name))
+            with time_machine.travel(created, tick=False):
+                failed, cancelled, requeued = (
+                    DagRun(
+                        dag_id,
+                        run_id=run_id,
+                        run_type=DagRunType.MANUAL,
+                        state=DagRunState.QUEUED,
+                        run_after=created,
+                    )
+                    for run_id in ("failed_while_queued", "cancelled_backfill", "requeued")
+                )
+                session.add_all([failed, cancelled, requeued])
+                session.flush()
+                failed.state = DagRunState.FAILED
+                session.execute(
+                    sa.update(DagRun)
+                    .where(
+                        DagRun.dag_id == dag_id,
+                        DagRun.run_id == "cancelled_backfill",
+                        DagRun.state == DagRunState.QUEUED,
+                    )
+                    .values(state=DagRunState.FAILED)
+                    .execution_options(synchronize_session=False)
+                )
+                for state in (DagRunState.RUNNING, DagRunState.SUCCESS, DagRunState.QUEUED):
+                    requeued.state = state
+            session.commit()
+
+            run_cleanup(
+                clean_before_timestamp=created.add(years=1),
+                table_names=["dag_run"],
+                confirm=False,
+                skip_archive=True,
+                session=session,
+                error_on_cleanup_failure=True,
+            )
+
+            remaining = set(session.scalars(select(DagRun.run_id).where(DagRun.dag_id == dag_id)))
+
+        assert remaining == {"requeued"}
 
     @pytest.mark.parametrize(
         "batch_size",
