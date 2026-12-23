@@ -130,6 +130,13 @@ _SIDECAR_REQUEST_ANSWERS: tuple[type[BaseModel], ...] = (
 )
 """What the supervisor answers ``SIDECAR_REQUESTS`` with. ``MaskSecret`` is not answered."""
 
+_SIDECAR_MESSAGES: tuple[type[BaseModel], ...] = (
+    AwaitSidecarCall,
+    SidecarCallDone,
+    SidecarCallFailed,
+    *SIDECAR_REQUESTS,
+)
+
 _FromSidecar = Annotated[
     AwaitSidecarCall
     | SidecarCallDone
@@ -419,6 +426,11 @@ class _SidecarComms(CommsDecoder[Any, _FromSidecar]):
     """The sidecar's channel to the supervisor, whose requests a call's timeout does not interrupt."""
 
     def send(self, msg: _FromSidecar) -> Any:
+        if not isinstance(msg, _SIDECAR_MESSAGES):
+            raise RuntimeError(
+                "The Python sidecar only reads Connections, Variables, XComs and earlier Dag runs, "
+                f"so it cannot send {type(msg).__name__}"
+            )
         # Signal handlers run only in the main thread, so only its requests can be interrupted.
         if threading.current_thread() is not threading.main_thread():
             return super().send(msg)

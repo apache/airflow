@@ -68,6 +68,7 @@ from airflow.sdk.execution_time.comms import (
     GetVariable,
     PreviousDagRunResult,
     PrevSuccessfulDagRunResult,
+    PutVariable,
     TICount,
     VariableResult,
     XComCountResponse,
@@ -296,6 +297,17 @@ def test_serve_sends_requests_through_its_own_comms(mock_serve_calls, mock_comms
     assert isinstance(comms, _SidecarComms)
     assert task_runner.SUPERVISOR_COMMS is comms
     mock_serve_calls.assert_called_once_with(comms, _ECHO_APP, _CTX)
+
+
+def test_a_request_the_supervisor_does_not_take_from_the_sidecar_is_refused():
+    sidecar_end, supervisor_end = socket.socketpair()
+    comms = _SidecarComms(socket=sidecar_end, body_decoder=build_decoder(_ECHO_APP))
+    try:
+        with pytest.raises(RuntimeError, match="so it cannot send PutVariable"):
+            comms.send(PutVariable(key="token", value="v", description=None))
+    finally:
+        sidecar_end.close()
+        supervisor_end.close()
 
 
 def test_failed_call_reports_the_error():
