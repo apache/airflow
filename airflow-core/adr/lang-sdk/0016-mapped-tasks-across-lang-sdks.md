@@ -374,7 +374,8 @@ In either mode, a task whose parameters disagree with the stored bindings, such 
 A mapped instance with no `_arg_bindings`, such as one serialized before this change, keeps ignoring its arguments and starts no sidecar to resolve them.
 
 Resolving is a new job on the sidecar protocol of #75184, beside the XCom backend calls.
-That protocol widens: today the sidecar can send only its XCom backend call handshake and results, `GetConnection`, `GetVariable` and `MaskSecret`, and resolving adds the four requests above.
+That protocol widens: today the sidecar can send only its XCom backend call handshake and results, `GetConnection`, `GetVariable` and `MaskSecret`, and resolving adds the four requests above and the other reads a `map()` callable can make: `GetXComSequenceSlice`, `GetVariableKeys`, `GetPreviousDagRun`, `GetPrevSuccessfulDagRun`, `GetDagRunState` and `GetDRCount`.
+A write, such as `SetXCom` or `PutVariable`, is refused.
 The supervisor sends `ResolveTaskArgs`, and the sidecar answers `ArgBindingsResult` or `ArgBindingsFailed`:
 
 ```python

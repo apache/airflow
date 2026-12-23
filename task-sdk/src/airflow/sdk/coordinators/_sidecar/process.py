@@ -50,12 +50,17 @@ from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
     ConnectionResult,
+    DagRunStateResult,
+    DRCount,
     ErrorResponse,
     GetConnection,
+    GetDagRunState,
+    GetDRCount,
     GetPreviousDagRun,
     GetPrevSuccessfulDagRun,
     GetTICount,
     GetVariable,
+    GetVariableKeys,
     GetXCom,
     GetXComCount,
     GetXComSequenceItem,
@@ -64,6 +69,7 @@ from airflow.sdk.execution_time.comms import (
     PreviousDagRunResult,
     PrevSuccessfulDagRunResult,
     TICount,
+    VariableKeysResult,
     VariableResult,
     XComCountResponse,
     XComResult,
@@ -99,10 +105,13 @@ EXITED_ERROR = "The Python sidecar exited before it answered"
 
 SIDECAR_REQUESTS: tuple[type[BaseModel], ...] = (
     GetConnection,
+    GetDagRunState,
+    GetDRCount,
     GetPreviousDagRun,
     GetPrevSuccessfulDagRun,
     GetTICount,
     GetVariable,
+    GetVariableKeys,
     GetXCom,
     GetXComCount,
     GetXComSequenceItem,
@@ -118,10 +127,13 @@ the supervisor never calls back into a sidecar that is busy.
 
 _SIDECAR_REQUEST_ANSWERS: tuple[type[BaseModel], ...] = (
     ConnectionResult,
+    DagRunStateResult,
+    DRCount,
     ErrorResponse,
     PreviousDagRunResult,
     PrevSuccessfulDagRunResult,
     TICount,
+    VariableKeysResult,
     VariableResult,
     XComCountResponse,
     XComResult,
@@ -142,10 +154,13 @@ _FromSidecar = Annotated[
     | SidecarCallDone
     | SidecarCallFailed
     | GetConnection
+    | GetDagRunState
+    | GetDRCount
     | GetPreviousDagRun
     | GetPrevSuccessfulDagRun
     | GetTICount
     | GetVariable
+    | GetVariableKeys
     | GetXCom
     | GetXComCount
     | GetXComSequenceItem

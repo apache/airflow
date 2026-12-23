@@ -37,6 +37,7 @@ from uuid6 import uuid7
 
 from airflow.sdk import Connection
 from airflow.sdk.api.client import Client
+from airflow.sdk.api.datamodels._generated import DagRunState
 from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
 from airflow.sdk.coordinators._sidecar.app import SidecarApp, SidecarRouter
 from airflow.sdk.coordinators._sidecar.comms import (
@@ -65,11 +66,14 @@ from airflow.sdk.coordinators._sidecar.task import run_task_sidecar
 from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
+    DagRunStateResult,
+    DRCount,
     GetVariable,
     PreviousDagRunResult,
     PrevSuccessfulDagRunResult,
     PutVariable,
     TICount,
+    VariableKeysResult,
     VariableResult,
     XComCountResponse,
     XComResult,
@@ -208,9 +212,12 @@ class TestDecoders:
             pytest.param(TICount(count=3), id="task-instance-count"),
             pytest.param(PreviousDagRunResult(), id="previous-dag-run"),
             pytest.param(PrevSuccessfulDagRunResult(), id="previous-successful-dag-run"),
+            pytest.param(DagRunStateResult(state=DagRunState.SUCCESS), id="dag-run-state"),
+            pytest.param(DRCount(count=2), id="dag-run-count"),
+            pytest.param(VariableKeysResult(keys=["k"], total_entries=1), id="variable-keys"),
         ],
     )
-    def test_the_sidecar_decodes_the_answers_to_the_xcom_task_instance_and_dag_run_requests(self, answer):
+    def test_the_sidecar_decodes_the_answers_to_its_read_requests(self, answer):
         assert build_decoder(_ECHO_APP).validate_python(answer.model_dump()) == answer
 
     def test_the_sidecar_decodes_no_call_its_app_does_not_take(self):
