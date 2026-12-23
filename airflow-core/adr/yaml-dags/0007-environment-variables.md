@@ -45,7 +45,7 @@ tasks:
       region: {$envsub: "${REGION:-us-east-1}"}
 ```
 
-**The substitution happens at parse time, and its result is stored in the serialized Dag.** This is the main difference from templating with `$t`, which renders when the task runs. It is deliberate: DagFactory substitutes when the file is parsed, and its Dags depend on that, for example to give a Dag ID per environment. It also has security implications, which Decisions 5 and 11 address.
+**The substitution happens at parse time, and its result can be stored in the serialized Dag.** This is the main difference from templating with `$t`, which renders when the task runs. It is deliberate: DagFactory substitutes when the file is parsed, and its Dags depend on that, for example to give a Dag ID per environment. It also has security implications, which Decisions 5 and 11 address.
 
 ## Decision
 
@@ -67,9 +67,9 @@ tasks:
 4. **A variable that is not set, and has no default, is an error.**
    - It is reported as a Dag import error that names the variable. This differs from DagFactory, which leaves the text as written.
 
-5. **`$envsub` substitutes at parse time, and the result is stored in the serialized Dag.**
+5. **`$envsub` substitutes at parse time, and the result can be stored in the serialized Dag.**
    - It is evaluated when the Dag is built, every time the file is parsed, not when the task runs. This differs from `$t`, whose template is stored and rendered on the worker when the task runs.
-   - The serialized Dag holds the substituted value, not the reference. The substituted value is stored in the metadata database, kept in each Dag version, and sent to every component that reads the serialized Dag, including the API server, which shows it in the UI and the API to anyone who can view the Dag.
+   - The serialized Dag holds the substituted value, not the reference, wherever the value reaches it: a Dag- or task-level key that serialization keeps, a field the operator templates, or a mapped task's arguments. There it is stored in the metadata database, kept in each Dag version, and sent to every component that reads the serialized Dag, including the API server, which shows it in the UI and the API to anyone who can view the Dag. An argument serialization does not keep, such as a plain `bash_command` on an unmapped `uses:` task, is not stored. Which arguments are kept is a detail of serialization that can change, so a document cannot rely on a value staying out of it.
    - The choice is deliberate to match DagFactory.
    - It is evaluated before anything that uses its value, such as merging `extends` and checking task references, so a substituted string works wherever the same string written in the document would.
    - The environment is the one of the process that parses the file: the Dag processor, a worker that parses the file to run a task or a callback, and any other component that parses Dag files. The variables a document reads must have the same values in all of them. Otherwise, the Dag a worker builds can differ from the one the scheduler planned.
@@ -108,7 +108,7 @@ tasks:
     - In a Dag- or task-level key and in a timetable's `with:`, an older document can hold a literal mapping whose `$` key is `$envsub`, or, in a timetable's `with:`, `$const`. When the format version change upgrades an older document, it wraps each such mapping in `$const`, so the document keeps its meaning. In Dag- and task-level keys, `$const` was an error before, so recognizing it there is an addition.
 
 11. **The documentation of `$envsub` opens with a prominent warning.**
-    - When the marker is implemented, its section of the YAML Dag documentation starts with a warning admonition, not a note further down. It states that the substitution happens at parse time; that the substituted value is stored in plain text in the serialized Dag and the metadata database, kept in Dag version history, and visible in the UI and API to anyone who can view the Dag; that it is not masked; that this differs from `$t`, which renders when the task runs; and that secrets therefore belong in Connections and Variables, read at run time, never in `$envsub`.
+    - When the marker is implemented, its section of the YAML Dag documentation starts with a warning admonition, not a note further down. It states that the substitution happens at parse time; that the substituted value can be stored in plain text in the serialized Dag and the metadata database, kept in Dag version history, and visible in the UI and API to anyone who can view the Dag, and must be assumed to be; that it is not masked; that this differs from `$t`, which renders when the task runs; and that secrets therefore belong in Connections and Variables, read at run time, never in `$envsub`.
     - The section then documents the syntax of Decisions 1 and 2, and the conversion of Decision 7, including each case where the string is kept as a string.
 
 ## More examples
@@ -173,8 +173,8 @@ with:
 - **A DagFactory Dag that injects structure through a variable has no equivalent.** Such a Dag is rewritten, for example as one document per environment, or with the varying structure in a function given with `$import`.
 - **A DagFactory Dag that relies on unset variables being left as text now fails to import.** The reference gives a default, such as `${NAME:-}` for an empty string, where that was intended.
 - **A required variable cannot carry its own error message, and a variable set to an empty string cannot be kept over a default.** Both are reserved forms in Decision 2, `${NAME:?message}` and `${NAME-default}`, and can be added later with their POSIX meaning.
-- **Every substituted value is stored in plain text, and is visible to anyone who can view the Dag.** It is in the serialized Dag in the metadata database, in every Dag version that holds it after the variable changes, and in the UI and API. It is not registered with the secrets masker, so it is not masked. A Dag author who names a variable therefore publishes its value to every viewer of the Dag, and Airflow does not stop it; the author decides what to expose. Secrets belong in Connections and Variables, read when the task runs, for example with `$t` and `{{ var.value.name }}`. The documentation says so prominently (Decision 11).
-- **Changing a variable's value changes the Dag.** Where the value reaches serialization, the next parse creates a new Dag version. A change to `dag_id` creates a different Dag, and the old one stops being parsed.
+- **A substituted value can be stored in plain text, and is then visible to anyone who can view the Dag.** Whether it is depends on where it is used (Decision 5), so a Dag author treats every value as exposed. It can be in the serialized Dag in the metadata database, in every Dag version that holds it after the variable changes, and in the UI and API. It is not registered with the secrets masker, so it is not masked. A Dag author who names a variable therefore publishes its value to every viewer of the Dag, and Airflow does not stop it; the author decides what to expose. Secrets belong in Connections and Variables, read when the task runs, for example with `$t` and `{{ var.value.name }}`. The documentation says so prominently (Decision 11).
+- **Changing a variable's value changes the Dag.** Where the value reaches serialization, the next parse creates a new Dag version. A change to `dag_id` creates a different Dag, and the old one stops being parsed. A variable used only in an argument that is not serialized creates no new Dag version.
 - **A `run:` task cannot take a typed value from `$envsub`.** Its handler receives a string, so a parameter that needs another type is declared as a string and parsed in the handler.
 - **Environments that differ between components give inconsistent Dags.** Airflow does not check that the Dag processor and workers see the same values. A deployment sets the variables for every component that parses Dag files, including parsing that runs on workers.
 
