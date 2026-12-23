@@ -80,6 +80,9 @@ MERMAID_DIRECTIVE = re.compile(r"^\s*\.\. mermaid::", re.MULTILINE)
 INSTALL_MERMAID_CLI_SCRIPT = AIRFLOW_CONTENT_ROOT_PATH / "scripts" / "in_container" / "install_mermaid_cli.sh"
 CHROMIUM_PATH = Path("/usr/bin/chromium")
 
+# Keep in sync with task-sdk/docs/conf.py and dev/mypy/docs/conf.py, which omit pagefind_search.
+PACKAGES_WITHOUT_PAGEFIND = {"task-sdk", "apache-airflow-mypy"}
+
 console = Console(force_terminal=True, color_system="standard", width=CONSOLE_WIDTH)
 
 T = TypeVar("T")
@@ -325,6 +328,20 @@ def is_command_available(command):
     return shutil.which(command) is not None
 
 
+def check_pagefind(packages: Iterable[str]) -> None:
+    """Check the search binary before each Sphinx worker can stall waiting for a dead service."""
+    if not set(packages) - PACKAGES_WITHOUT_PAGEFIND:
+        return
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "pagefind", "--version"], check=True, timeout=10, stdout=subprocess.DEVNULL
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise click.ClickException(
+            f"Pagefind failed to start. Set PAGEFIND_BINARY_PATH to a working executable.\n{e}"
+        ) from e
+
+
 def _uses_mermaid(package_name: str) -> bool:
     src_dir = AirflowDocsBuilder(package_name=package_name)._src_dir
     return any(MERMAID_DIRECTIVE.search(rst.read_text()) for rst in src_dir.rglob("*.rst"))
@@ -502,6 +519,7 @@ def build_docs(
     if filters_to_add:
         package_filters = tuple(set(package_filters).union(set(filters_to_add)))
     packages_to_build = find_packages_to_build(available_packages, package_filters)
+    check_pagefind(packages_to_build)
     for package_name in packages_to_build:
         builder = AirflowDocsBuilder(package_name=package_name)
         api_dir = builder._api_dir
