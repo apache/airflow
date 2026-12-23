@@ -127,10 +127,11 @@ example because the model sent invalid arguments with it. All this applies to ``
 ``Agent(...)`` needs ``AttemptFailureCapability`` for it (see :doc:`frameworks/pydantic_ai`).
 
 A capability of the agent can recover such a call by running it again from
-``wrap_tool_execute``: if that run succeeds, the error no longer fails the task. A capability that
-only returns another value or raises ``ModelRetry`` from that hook, without running the tool
-again, does not recover it, and the task still fails. A tool that was skipped because of the error
-fails the task too, unless it is run again after the first call is recovered.
+``wrap_tool_execute``: if that run succeeds before ``run_code`` ends, the error no longer fails
+the task. A capability that only returns another value or raises ``ModelRetry`` from that hook,
+without running the tool again, does not recover it, and the task still fails. A tool that was
+skipped because of the error fails the task too, unless it is run again, still before ``run_code``
+ends, once every call that failed is recovered.
 
 Importing ``CodeMode`` in the Dag file loads pydantic-ai-harness and Monty each time the file is
 parsed. Keep code mode agents in their own Dag file if the rest of the file does not need them.

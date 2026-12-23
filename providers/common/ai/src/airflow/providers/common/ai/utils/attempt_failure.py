@@ -102,18 +102,29 @@ class _NestedFailures:
     """The attempt-failing errors of one run's nested calls, by ``tool_call_id``."""
 
     errors: dict[str, Exception] = field(default_factory=dict)
-    # Ids whose tool ran and failed. A call that was skipped has an error here too, but is not one.
+    # Ids whose tool ran and failed. A skipped call is in ``errors`` only.
     failed: set[str] = field(default_factory=set)
 
     def record(self, call_id: str, error: Exception) -> None:
         self.errors[call_id] = error
         self.failed.add(call_id)
 
+    def record_skipped(self, call_id: str, error: Exception) -> None:
+        """Keep ``error`` for a call that did not run because of it."""
+        self.errors[call_id] = error
+
     def find_blocking(self, call_id: str) -> Exception | None:
-        """Return the error that stops ``call_id`` from running, if any. A retry of a failed call runs."""
+        """
+        Return the error that stops ``call_id`` from running, if any.
+
+        A retry of a failed call runs. A skipped call runs again once no call that failed is left,
+        whatever other calls were skipped. Any other call is stopped by every record.
+        """
         if call_id in self.failed:
             return None
-        return _pick(e for i, e in self.errors.items() if i != call_id)
+        if call_id in self.errors:
+            return _pick(e for i, e in self.errors.items() if i in self.failed)
+        return _pick(self.errors.values())
 
     def find(self) -> Exception | None:
         return _pick(self.errors.values())
@@ -155,8 +166,8 @@ class AttemptFailureCapability(AbstractCapability[Any]):
     its error counts even if the snippet does not use the call or never runs: the next
     ``run_code`` call to end raises it, or else the end of the run does. While such an error
     stands, no other tool a snippet calls runs, and a call skipped for that fails the attempt too,
-    unless it is run again after the first one is recovered. A tool the model calls directly is
-    left alone.
+    unless it is run again once every call that failed is recovered. A tool the model calls
+    directly is left alone.
 
     :meth:`~airflow.providers.common.ai.hooks.pydantic_ai.PydanticAIHook.create_agent` adds it to
     every agent it builds, so add it yourself only to an agent you build with ``Agent(...)``.
@@ -233,7 +244,7 @@ class AttemptFailureCapability(AbstractCapability[Any]):
         if (failure := self._failures.find_blocking(call.tool_call_id)) is not None:
             # The attempt is failing already, so a side effect of this call would only repeat on the retry.
             # Kept for this call too: it did not run, even if the other one is recovered later.
-            self._failures.errors[call.tool_call_id] = failure
+            self._failures.record_skipped(call.tool_call_id, failure)
             raise failure
         try:
             result = await handler(args)
