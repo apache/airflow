@@ -125,6 +125,25 @@ class TestErrorCallback:
 
 
 class TestKafkaConsumerHookWithQueue:
+    def test_throttle_per_error_code(self, mocker):
+        diagnostics: queue.Queue[str] = queue.Queue()
+        factory = mocker.patch("airflow.providers.apache.kafka.hooks.consume.Consumer", spec=True)
+        KafkaConsumerHook(["orders"], error_queue=diagnostics)._get_client({})
+        callback = factory.call_args.args[0]["error_cb"]
+        mocker.patch("airflow.providers.apache.kafka.hooks.consume.monotonic", side_effect=[0, 1, 59, 60])
+        first = KafkaError(KafkaError._TRANSPORT, "connection refused")
+        other = KafkaError(KafkaError._ALL_BROKERS_DOWN)
+        retry = KafkaError(KafkaError._TRANSPORT, "retry failed")
+
+        callback(first)
+        callback(other)
+        callback(retry)
+        callback(retry)
+
+        for error in (first, other, retry):
+            assert diagnostics.get_nowait() == f"Kafka broker error: {error}"
+        assert diagnostics.empty()
+
     @pytest.mark.parametrize("custom_callback", [False, True])
     def test_configured_callback_behavior(self, mocker, custom_callback):
         diagnostics: queue.Queue[str] = queue.Queue(maxsize=1)

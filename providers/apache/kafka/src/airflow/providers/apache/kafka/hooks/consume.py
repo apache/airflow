@@ -17,8 +17,8 @@
 from __future__ import annotations
 
 import queue
-from collections.abc import Sequence
-from functools import partial
+from collections.abc import Callable, Sequence
+from time import monotonic
 
 from confluent_kafka import Consumer, KafkaError
 
@@ -52,6 +52,21 @@ def error_callback(err: KafkaError, error_queue: queue.Queue[str] | None = None)
         print("Exception received: ", err)
 
 
+def _diagnostic_callback(error_queue: queue.Queue[str]) -> Callable[[KafkaError], None]:
+    """Report each broker error code at most once per minute for this consumer."""
+    last_reported: dict[int, float] = {}
+
+    def report(err: KafkaError) -> None:
+        code = err.code()
+        now = monotonic()
+        if code in last_reported and now - last_reported[code] < 60:
+            return
+        error_callback(err, error_queue=error_queue)
+        last_reported[code] = now
+
+    return report
+
+
 class KafkaConsumerHook(KafkaBaseHook):
     """
     A hook for creating a Kafka Consumer.
@@ -78,9 +93,7 @@ class KafkaConsumerHook(KafkaBaseHook):
         # none was provided for ``error_cb``.
         if config_shallow.get("error_cb") is None:
             config_shallow["error_cb"] = (
-                error_callback
-                if self.error_queue is None
-                else partial(error_callback, error_queue=self.error_queue)
+                error_callback if self.error_queue is None else _diagnostic_callback(self.error_queue)
             )
         return Consumer(config_shallow)
 

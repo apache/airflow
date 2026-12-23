@@ -714,9 +714,7 @@ class TestKafkaBrokerDiagnostics:
             autospec=True,
             return_value={"bootstrap.servers": "localhost:9092", "enable.auto.commit": False},
         )
-        broker_errors = [
-            KafkaError(KafkaError._TRANSPORT, f"broker unavailable {i}") for i in range(diagnostic_count)
-        ]
+        broker_errors = [KafkaError(i + 1, f"broker unavailable {i}") for i in range(diagnostic_count)]
 
         def create_consumer(config):
             def poll(timeout):
