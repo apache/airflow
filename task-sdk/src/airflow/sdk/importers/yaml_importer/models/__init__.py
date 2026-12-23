@@ -53,6 +53,7 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     FileRef as FileRef,
     ImportRef as ImportRef,
     MappedArgRef as MappedArgRef,
+    TemplateSource as TemplateSource,
     Value as Value,
     XComRef as XComRef,
     is_marker_key as is_marker_key,

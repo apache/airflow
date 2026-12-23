@@ -25,7 +25,7 @@ import textwrap
 import zipfile
 from collections.abc import Mapping
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 from unittest import mock
 
 import pendulum
@@ -34,6 +34,7 @@ from dateutil.relativedelta import relativedelta
 
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG, Asset, BaseOperator, Context, DeadlineReference, TaskGroup, XComArg, task_group
+from airflow.sdk.bases.notifier import BaseNotifier
 from airflow.sdk.definitions._internal.expandinput import (
     DictOfListsExpandInput,
     ListOfDictsExpandInput,
@@ -2296,3 +2297,200 @@ def test_import_mapped_group_task_with_trigger_rule_always_fails_the_build(mock_
     assert not result.dags
     (error,) = result.errors
     assert "not allowed with trigger rule 'always'" in error.message
+
+
+class _Notifier(BaseNotifier):
+    template_fields = ("channel", "text", "tags")
+
+    sent: list = []
+
+    def __init__(self, channel="#default", text="{{ ds }}", tags=()):
+        super().__init__()
+        self.channel = channel
+        self.text = text
+        self.tags = tags
+
+    def notify(self, context):
+        self.sent.append((self.channel, self.text, self.tags))
+
+
+def _team_notifier(team, text):
+    return _Notifier(channel=team, text=text)
+
+
+def _decorated_notifier(team, text):
+    return _Notifier(channel=team, text=f"[{{{{ ds }}}}] {text}")
+
+
+def _labelled_notifier(label):
+    notifier = _Notifier()
+    notifier.label = label
+    return notifier
+
+
+class _Pair(NamedTuple):
+    a: str
+    b: str
+
+
+def _collection_notifier(item):
+    notifier = _Notifier()
+    notifier.template_fields = ("tuple_field", "set_field", "pair_field")
+    notifier.tuple_field = (item, item)
+    notifier.set_field = {item}
+    notifier.pair_field = _Pair(item, item)
+    return notifier
+
+
+def _get_channel():
+    return "#{{ not_rendered }}"
+
+
+@pytest.fixture(autouse=True)
+def _clear_sent():
+    _Notifier.sent = []
+
+
+def _build_callback(mock_bundle, value: str):
+    result = _import_one(mock_bundle, f"- {{id: t, uses: {OP}}}", extra=f"on_failure_callback: {value}\n")
+    assert result.success, result.errors
+    return result.dags[0].on_failure_callback
+
+
+def test_import_templated_object_renders_only_t_values(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{channel: '#{{{{ ds }}}}', text: {{$t: 'on {{{{ ds }}}}'}}}}}}",
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("#{{ ds }}", "on 2024-01-01", ())]
+
+
+def test_import_templated_object_keeps_unset_defaults_rendering(mock_bundle):
+    callback = _build_callback(mock_bundle, f"{{$import: {M}._Notifier, kwargs: {{channel: c}}}}")
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("c", "2024-01-01", ())]
+
+
+def test_import_templated_object_context_holds_unwrapped_values(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{channel: '#{{{{ x }}}}', text: {{$t: '{{{{ channel }}}}'}}}}}}",
+    )
+    callback({})
+    assert _Notifier.sent == [("#{{ x }}", "#{{ x }}", ())]
+
+
+def test_import_templated_object_through_factory(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._team_notifier, kwargs: {{team: '{{{{ ds }}}}', text: {{$t: '{{{{ ds }}}}'}}}}}}",
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("{{ ds }}", "2024-01-01", ())]
+
+
+def test_import_templated_object_factory_made_string_renders(mock_bundle):
+    callback = _build_callback(
+        mock_bundle, f"{{$import: {M}._decorated_notifier, kwargs: {{team: etl, text: 'hi {{{{ ds }}}}'}}}}"
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("etl", "[2024-01-01] hi 2024-01-01", ())]
+
+
+def test_import_templated_object_factory_made_string_from_t_errors(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}}}",
+        extra=f"on_failure_callback: {{$import: {M}._decorated_notifier, kwargs: {{team: etl, text: {{$t: x}}}}}}\n",
+    )
+    assert not result.dags
+    assert any(
+        "the $t value of 'text' does not reach a templated field of the result unchanged" in e.message
+        for e in result.errors
+    )
+
+
+def test_import_templated_object_t_on_untemplated_argument_errors(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}}}",
+        extra=f"on_failure_callback: {{$import: {M}._labelled_notifier, kwargs: {{label: {{$t: x}}}}}}\n",
+    )
+    assert not result.dags
+    assert any(
+        "the $t value of 'label' does not reach a templated field of the result" in e.message
+        for e in result.errors
+    )
+
+
+def test_import_t_when_result_is_not_templated_object_errors(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{note: {{$import: {M}._make, kwargs: {{x: {{$t: y}}}}}}}}}}",
+    )
+    assert not result.dags
+    assert any(
+        "the $t value of 'x' does not reach a templated field of the result unchanged" in e.message
+        for e in result.errors
+    )
+
+
+def test_import_templated_object_marks_containers(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{channel: [a, {{$t: '{{{{ ds }}}}'}}, '{{{{ ds }}}}'], "
+        f"tags: {{$const: x}}}}}}",
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [(["a", "2024-01-01", "{{ ds }}"], "2024-01-01", "x")]
+
+
+def test_import_templated_object_marks_tuple_set_and_namedtuple(mock_bundle):
+    callback = _build_callback(
+        mock_bundle, f"{{$import: {M}._collection_notifier, kwargs: {{item: '{{{{ ds }}}}'}}}}"
+    )
+    assert all(isinstance(c, LiteralValue) for c in callback.tuple_field)
+    assert all(isinstance(c, LiteralValue) for c in callback.set_field)
+    assert isinstance(callback.pair_field, _Pair)
+    assert all(isinstance(c, LiteralValue) for c in callback.pair_field)
+
+
+def test_import_templated_object_literal_sources(mock_bundle):
+    (mock_bundle.path / "note.txt").write_text("{{ ds }}")
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{channel: {{$f: note.txt}}, "
+        f"text: {{$import: {M}._get_channel, args: []}}, tags: [{{$const: '{{{{ ds }}}}'}}]}}}}",
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("{{ ds }}", "#{{ not_rendered }}", ["{{ ds }}"])]
+
+
+def test_import_t_file_renders_file_text(mock_bundle):
+    (mock_bundle.path / "msg.txt").write_text("on {{ ds }}")
+    callback = _build_callback(
+        mock_bundle, f"{{$import: {M}._Notifier, kwargs: {{text: {{$t: {{$f: msg.txt}}}}}}}}"
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("#default", "on 2024-01-01", ())]
+
+
+def test_import_t_does_not_make_enclosing_field_render(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{payload: {{$import: {M}._Notifier, kwargs: {{text: {{$t: '{{{{ ds }}}}'}}}}}}}}}}",
+    )
+    assert result.success, result.errors
+    task = result.dags[0].get_task("t")
+    assert isinstance(task.payload, _Notifier)
+    assert "payload" not in task.template_fields
+
+
+def test_import_templated_object_nested_notifier_unchanged(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{text: {{$import: {M}._Notifier, kwargs: {{text: {{$t: '{{{{ ds }}}}'}}}}}}}}}}",
+    )
+    assert isinstance(callback.text, _Notifier)
+    assert callback.text.text == "{{ ds }}"  # The inner object's $t stays a template.
