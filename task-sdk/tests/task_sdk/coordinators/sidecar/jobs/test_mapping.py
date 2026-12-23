@@ -56,6 +56,7 @@ from airflow.sdk.definitions.context import (
     get_current_context,
     get_parsing_context,
 )
+from airflow.sdk.definitions.xcom_arg import PlainXComArg
 from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
 from airflow.sdk.execution_time import context as context_module
 from airflow.sdk.execution_time.comms import (
@@ -70,6 +71,7 @@ from airflow.sdk.execution_time.comms import (
     XComResult,
     XComSequenceIndexResult,
 )
+from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.serde import (
     _extra_allowed,
     _get_patterns,
@@ -290,6 +292,7 @@ def _expand_kwargs(**options):
 
 _PATH, _BUCKET = {"name": "path", "kind": "param"}, {"name": "bucket", "kind": "param"}
 _MINIMUM = {"name": "minimum", "kind": "param", "default": 0}
+_TOTALS = {"name": "totals", "kind": "param"}
 
 
 def test_expand_kwargs_takes_each_parameter_from_the_dict_or_its_fallback(
@@ -936,6 +939,55 @@ def test_a_member_of_a_shrunk_group_reads_its_own_upstream_row(mock_supervisor_c
     resolved = _resolve(make_ti_context, _group_member(same_group=True), 1, [entry, scale])
 
     assert resolved[0] == {"name": "x", "kind": "literal", "value": ["b"]}
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param({"previous_iteration": True}, id="previous-iteration"),
+        pytest.param({"key": "other"}, id="another-key"),
+    ],
+)
+def test_a_sequence_its_binding_cannot_name_is_sent_as_a_list(
+    mock_supervisor_comms, make_ti_context, options
+):
+    _responder(mock_supervisor_comms, mapped={"produce": [1, 2]}, rows=["a"])
+    key = options.get("key", "return_value")
+    with DAG("d"):
+
+        @task
+        def produce(n):
+            return n
+
+        @task
+        def rows():
+            return []
+
+        @task
+        def report(row, totals): ...
+
+        made = produce.expand(n=[1, 2])
+
+        def read_totals(row):
+            ti = get_current_context()["ti"]
+            source = PlainXComArg(made.operator, key=key)
+            return LazyXComSequence(
+                xcom_arg=source, ti=ti, previous_iteration=options.get("previous_iteration", False)
+            )
+
+        listed = rows()
+        operator = report.expand(row=listed, totals=listed.map(read_totals)).operator
+
+    resolved = _resolve(make_ti_context, operator, 0, [{"name": "row", "kind": "param"}, _TOTALS])
+
+    assert resolved[1] == {"name": "totals", "kind": "literal", "value": [1, 2]}
+    reads = [c.args[0] for c in mock_supervisor_comms.send.call_args_list]
+    assert any(
+        isinstance(m, GetXComSequenceItem)
+        and m.key == key
+        and m.previous_iteration is options.get("previous_iteration", False)
+        for m in reads
+    )
 
 
 def test_a_reduce_stays_a_sequence_that_fetches_nothing(mock_supervisor_comms, make_ti_context):

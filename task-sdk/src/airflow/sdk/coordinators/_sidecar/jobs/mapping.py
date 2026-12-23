@@ -36,6 +36,7 @@ import structlog
 from pydantic import BaseModel, Field, SerializationInfo, field_serializer, field_validator
 
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TaskInstanceState, TIRunContext
+from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._sidecar.app import SidecarRouter
 from airflow.sdk.coordinators._sidecar.comms import SidecarCall
@@ -288,7 +289,16 @@ def build_argument_binding(
 def build_value_binding(
     entry: Mapping[str, Any], value: Any, *, from_default: bool = False
 ) -> dict[str, Any]:
-    """Get the ``sequence`` binding for a mapped producer's whole output, else the ``literal`` of *value*."""
+    """
+    Get the ``sequence`` binding for a mapped producer's whole output, else the ``literal`` of *value*.
+
+    The binding names only the producer, so a sequence of another key or of the previous loop iteration,
+    such as one a ``map()`` callable returns, is sent as a list.
+    """
+    if isinstance(value, LazyXComSequence) and (
+        value._previous_iteration or value._xcom_arg.key != BaseXCom.XCOM_RETURN_KEY
+    ):
+        value = list(value)
     if isinstance(value, LazyXComSequence):
         binding: dict[str, Any] = {
             "name": entry["name"],

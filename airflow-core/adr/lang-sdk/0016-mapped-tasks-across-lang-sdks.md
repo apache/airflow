@@ -409,6 +409,7 @@ So the order of a multi-key `expand()` and of a literal dict is the order the SD
 Two instances that saw different orders could otherwise pick the same combination of a cross product.
 
 The sidecar turns each resolved value into a binding with the JSON rules of a `literal`: a tuple becomes an array, and a `LazyXComSequence` becomes a `sequence` binding.
+A `sequence` names only its producer, so a `LazyXComSequence` of another XCom key or of the previous loop iteration is sent as an array instead.
 A value that is not JSON-serializable fails the task.
 
 ### A Python Dag with stub TaskHandler
