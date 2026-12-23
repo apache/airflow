@@ -1,0 +1,619 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+"""
+Run one Dag from a file in a process whose environment already selects the project's home.
+
+Started as ``python -m airflow.local_run REQUEST_FILE`` by :func:`airflow.sdk.definitions.local_run.run_dag_file`,
+which set ``AIRFLOW_HOME`` and the database before this interpreter imported Airflow.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import fcntl
+import getpass
+import json
+import logging
+import os
+import pickle
+import re
+import shutil
+import signal
+import sys
+import threading
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from types import FrameType
+from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
+
+from jsonschema.exceptions import SchemaError
+from packaging.version import Version
+from sqlalchemy import inspect, select, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
+
+from airflow import settings
+from airflow._shared.timezones import timezone
+from airflow.api.common.mark_tasks import set_dag_run_state_to_failed
+from airflow.dag_processing.bundles.manager import DagBundlesManager
+from airflow.dag_processing.dagbag import BundleDagBag, sync_bag_to_db
+from airflow.jobs.job import Job, JobState
+from airflow.local_run import BUNDLE_NAME
+from airflow.local_run.supervised import SupervisedTries
+from airflow.models.dag import DagModel
+from airflow.models.dagrun import DagRun
+from airflow.models.taskinstance import TaskInstance
+from airflow.models.xcom import XComModel
+from airflow.sdk import DAG
+from airflow.sdk.definitions.dag import _run_dag_run_to_completion
+from airflow.sdk.definitions.local_run import (
+    LAUNCHER_DIRECTORY_PREFIX,
+    PROTOCOL_VERSION,
+    allow_classes_defined_in,
+    find_loaded_module,
+)
+from airflow.sdk.execution_time.xcom import XCom
+from airflow.serialization.definitions.notset import is_arg_set
+from airflow.serialization.encoders import coerce_to_core_timetable
+from airflow.serialization.serialized_objects import DagSerialization
+from airflow.utils.db import _REVISION_HEADS_MAP, _get_script_object, initdb, upgradedb
+from airflow.utils.retries import run_with_db_retries
+from airflow.utils.session import create_session
+from airflow.utils.state import DagRunState
+from airflow.utils.types import DagRunTriggeredByType, DagRunType
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+    from airflow.serialization.definitions.dag import SerializedDAG
+
+RUN_CREATION_ATTEMPTS = 5
+# How often the run's process checks that the process that started it is still there.
+PARENT_POLL_SECONDS = 1.0
+# What stops a run: Ctrl-C, and the SIGTERM and SIGHUP that reach its process group when the launcher is
+# terminated or its terminal closes. Left to their defaults they would end this process, not its tries.
+INTERRUPT_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+# The job a local run's process registers, and records as its run's creator while it drives the run.
+LOCAL_RUN_JOB_TYPE = "LocalRunJob"
+_DagT = TypeVar("_DagT")
+
+
+class LocalRunSetupError(Exception):
+    """The run could not start; the message is shown to the user as is."""
+
+    kind: str | None = None
+
+
+class UsageSetupError(LocalRunSetupError):
+    """The run cannot start as asked, e.g. the conf breaks one of the Dag's params."""
+
+    kind = "usage"
+
+
+class DagFileSetupError(LocalRunSetupError):
+    """The Dag file does not give the run a Dag it can run, e.g. it fails to import."""
+
+    kind = "dag_file"
+
+
+class ConfigSetupError(LocalRunSetupError):
+    """The project or this environment is not set up for the run, e.g. its history cannot be written to."""
+
+    kind = "config"
+
+
+def main(argv: list[str]) -> int:
+    request = json.loads(Path(argv[0]).read_text())
+    result_path = Path(request["result_path"])
+    watch = LauncherWatch(request.get("parent_pid"))
+    try:
+        if request.get("version") != PROTOCOL_VERSION:
+            raise ConfigSetupError(f"Unsupported local run request version {request.get('version')!r}")
+        payload = execute(request, watch)
+    except LocalRunSetupError as e:
+        payload = {"version": PROTOCOL_VERSION, "error": str(e), "error_kind": e.kind}
+    except KeyboardInterrupt:
+        payload = {"version": PROTOCOL_VERSION, "cancelled": True}
+    watch.stop()
+    write_result(result_path, payload)
+    if watch.is_orphaned() and result_path.parent.name.startswith(LAUNCHER_DIRECTORY_PREFIX):
+        # No one is left to read the result or to remove what the launcher made for this run.
+        shutil.rmtree(result_path.parent, ignore_errors=True)
+    if payload.get("cancelled"):
+        return 130
+    if payload.get("error"):
+        return 2
+    return 0 if payload["state"] == DagRunState.SUCCESS else 1
+
+
+class LauncherWatch:
+    """
+    Interrupts this process as Ctrl-C does once the process that started it is gone.
+
+    The launcher stops the run when it is interrupted. Killed, it cannot, and the run's tasks would go on.
+    """
+
+    def __init__(self, parent_pid: int | None) -> None:
+        self.orphaned = threading.Event()
+        self._parent_pid = parent_pid
+        self._stopped = threading.Event()
+
+    def start(self) -> None:
+        if self._parent_pid:
+            threading.Thread(
+                target=interrupt_when_orphaned,
+                args=(self._parent_pid, self.orphaned, self._stopped),
+                daemon=True,
+            ).start()
+
+    def stop(self) -> None:
+        self._stopped.set()
+
+    def is_orphaned(self) -> bool:
+        """Whether the launcher is gone, also if it went after the last check."""
+        return self.orphaned.is_set() or (self._parent_pid is not None and os.getppid() != self._parent_pid)
+
+
+def interrupt_when_orphaned(parent_pid: int, orphaned: threading.Event, stop: threading.Event) -> None:
+    """Send this process the interrupt of Ctrl-C once ``parent_pid`` is no longer its parent."""
+    while not stop.wait(PARENT_POLL_SECONDS):
+        if os.getppid() != parent_pid:
+            orphaned.set()
+            os.kill(os.getpid(), signal.SIGINT)
+            return
+
+
+def execute(request: dict[str, Any], watch: LauncherWatch | None = None) -> dict[str, Any]:
+    if watch is not None:
+        watch.start()
+    try:
+        return run_requested_dag(request)
+    finally:
+        # Otherwise dispose_orm() at exit closes the async engine's aiosqlite connections outside an
+        # event loop, and SQLAlchemy reports each one as a MissingGreenlet error.
+        asyncio.run(settings.dispose_async_engine())
+
+
+def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
+    source = Path(request["source"])
+    root = Path(settings.DAGS_FOLDER)
+    home = Path(os.environ["AIRFLOW_HOME"])
+    keep_history = request.get("keep_history", True)
+    if keep_history:
+        with explain_history_errors(home):
+            ensure_database(home)
+    else:
+        # The caller made this home for the run alone, so the database is always new.
+        initdb()
+    bundles = DagBundlesManager()
+    parsed = import_dag_file(source, root)
+    dag = select_dag(
+        {found_id: found for found_id, found in parsed.dags.items() if isinstance(found, DAG)},
+        request.get("dag_id"),
+        source,
+    )
+    triggered_by = DagRunTriggeredByType(request["triggered_by"])
+
+    # The thread-local scoped session, as in dag.test(): helpers inside the run loop open
+    # ``create_session()`` and must get this same session, or SQLite's write lock deadlocks the thread.
+    if settings.Session is None:
+        raise RuntimeError("Session not configured. Call configure_orm() first.")
+    session = settings.Session()
+    try:
+        with explain_history_errors(home):
+            scheduler_dag, dag_run = start_run(
+                parsed,
+                dag,
+                source=source,
+                root=root,
+                home=home,
+                bundles=bundles,
+                run_conf=request.get("run_conf"),
+                triggered_by=triggered_by,
+            )
+        interrupted = threading.Event()
+        tries = SupervisedTries(session=session)
+
+        def handle_interrupt(signum, frame):
+            interrupted.set()
+            # Further Ctrl-C presses would interrupt recording the cancellation.
+            for interrupt in INTERRUPT_SIGNALS:
+                signal.signal(interrupt, signal.SIG_IGN)
+            # A try in a process of its own is interrupted instead; once it ended, the run loop stops.
+            if not tries.stop():
+                raise KeyboardInterrupt
+
+        install_interrupt_handlers(handle_interrupt)
+        cancelled = False
+        try:
+            _run_dag_run_to_completion(
+                dag,
+                dag_run,
+                session=session,
+                should_stop=interrupted.is_set,
+                execute_try=tries.run,
+            )
+        except KeyboardInterrupt:
+            session.rollback()
+            set_dag_run_state_to_failed(
+                dag=scheduler_dag, run_id=dag_run.run_id, commit=True, session=session
+            )
+            session.commit()
+            cancelled = True
+        # While its job runs, the run belongs to this process; once ended, it is an ordinary manual run again.
+        # Ending the job commits the run's outcome too.
+        job = session.get_one(Job, dag_run.creating_job_id)
+        job.state = JobState.SUCCESS
+        job.complete_execution(session=session)
+        return collect_result(
+            dag_run.dag_id,
+            dag_run.run_id,
+            source=source,
+            cancelled=cancelled,
+            session=session,
+        )
+    finally:
+        session.close()
+
+
+def install_interrupt_handlers(handler: Callable[[int, FrameType | None], None]) -> None:
+    for interrupt in INTERRUPT_SIGNALS:
+        # A hangup that was ignored on purpose, as nohup does, stays ignored.
+        if interrupt != signal.SIGHUP or signal.getsignal(interrupt) != signal.SIG_IGN:
+            signal.signal(interrupt, handler)
+
+
+def start_run(
+    parsed: BundleDagBag,
+    dag: DAG,
+    *,
+    source: Path,
+    root: Path,
+    home: Path,
+    bundles: DagBundlesManager,
+    run_conf: dict | None,
+    triggered_by: DagRunTriggeredByType,
+) -> tuple[SerializedDAG, DagRun]:
+    """
+    Store the file's Dags and create the run, committed in the thread's session, which the run loop uses.
+
+    Starts in one project take turns. A run that is already executing can still commit between this step's
+    reads and its writes, which SQLite in WAL mode reports at once as a locked database instead of waiting;
+    only a new transaction gets past it.
+    """
+    if TYPE_CHECKING:
+        assert settings.Session is not None
+    session = settings.Session()
+    for attempt in run_with_db_retries():
+        with attempt, project_lock(home):
+            try:
+                register_dags(parsed, source, root, bundles, session=session)
+                session.commit()
+                scheduler_dag, dag_run = create_dag_run(dag, run_conf, triggered_by, session=session)
+                session.commit()
+            except DBAPIError:
+                session.rollback()
+                raise
+    return scheduler_dag, dag_run
+
+
+@contextmanager
+def project_lock(home: Path) -> Iterator[None]:
+    with open(home / ".lock", "w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+
+
+# The errors of a project directory that cannot be written to, as opposed to the errors of whatever else a start does.
+HISTORY_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOSPC, errno.EDQUOT, errno.ENOENT})
+
+
+@contextmanager
+def explain_history_errors(home: Path) -> Iterator[None]:
+    """Turn what keeps the project's history from being used into a setup error that says what and where."""
+    try:
+        yield
+    except DBAPIError as e:
+        message = f"The project database in {home} cannot be used: {e.orig}."
+        if "locked" in str(e.orig):
+            message += " Another local run is writing to it. Try again when that ends."
+        elif any(cause in str(e.orig) for cause in ("readonly", "unable to open", "disk is full")):
+            message += f" Check the permissions and the free space of {home}."
+        else:
+            message += f" If it is damaged, delete {home} to start a new history."
+        raise ConfigSetupError(message) from None
+    except OSError as e:
+        if e.errno not in HISTORY_ERRNOS:
+            raise
+        raise ConfigSetupError(f"The project directory {home} cannot be used: {e}") from None
+
+
+def ensure_database(home: Path) -> None:
+    """Create the project database, or migrate it to this Airflow version; refuse one it cannot use."""
+    with project_lock(home):
+        with create_session() as session:
+            current = read_schema_revision(session)
+        if current is None:
+            initdb()
+            return
+        if current == get_newest_revision():
+            return
+        # Imported only when the schema may need migrating: importing Alembic is a noticeable part of a rerun.
+        from alembic.util import CommandError
+
+        script = _get_script_object()
+        if current in script.get_heads():
+            return
+        try:
+            script.get_revision(current)
+        except CommandError:
+            raise ConfigSetupError(
+                f"The project database in {home} was created by a newer Airflow version (schema {current}). "
+                f"Upgrade Airflow, or delete {home} to start a new history."
+            ) from None
+        upgradedb()
+
+
+def read_schema_revision(session: Session) -> str | None:
+    """Return the schema revision Alembic recorded in the database, None for a new database."""
+    if not inspect(session.connection()).has_table("alembic_version"):
+        return None
+    return session.scalar(text("SELECT version_num FROM alembic_version"))
+
+
+def get_newest_revision() -> str:
+    """Return the newest migration's revision, which a prek hook keeps in ``_REVISION_HEADS_MAP``."""
+    return _REVISION_HEADS_MAP[max(_REVISION_HEADS_MAP, key=Version)]
+
+
+def import_dag_file(source: Path, root: Path) -> BundleDagBag:
+    """
+    Import ``source`` the way Airflow discovers Dags; its ``__main__`` block does not run.
+
+    Imports in the file resolve from the project root, as they do in each task's process and when deployed,
+    not from the file's own directory as under ``python file.py``.
+    """
+    bag = BundleDagBag(dag_folder=source, bundle_path=root, bundle_name=BUNDLE_NAME, collect_dags=False)
+    bag.collect_dags(dag_folder=source, only_if_updated=False, safe_mode=False)
+    if bag.import_errors:
+        details = "\n".join(error.rstrip() for error in bag.import_errors.values())
+        hint = suggest_project_root_import(details, source, root)
+        raise DagFileSetupError(f"Importing {source} failed:\n{details}" + (f"\n{hint}" if hint else ""))
+    return bag
+
+
+def suggest_project_root_import(import_error: str, source: Path, root: Path) -> str | None:
+    """Name the import that works for a missing module that is next to a Dag file below the project root."""
+    if source.parent == root or not (match := re.search(r"No module named '([^'.]+)", import_error)):
+        return None
+    name = match.group(1)
+    if not ((source.parent / f"{name}.py").is_file() or (source.parent / name).is_dir()):
+        return None
+    package = ".".join(source.parent.relative_to(root).parts)
+    # ``python sub/pipeline.py`` puts sub/, not the project root, on the path of the caller's own process.
+    return (
+        f"{name!r} is next to {source.name}, but Dag files import from the project root, as when deployed: "
+        f"import it as {package}.{name}, and run the file as `python -m {package}.{source.stem}` from the "
+        "project root."
+    )
+
+
+def select_dag(dags: Mapping[str, _DagT], dag_id: str | None, source: Path) -> _DagT:
+    """Return the Dag of ``dags``, those ``source`` defines, that ``dag_id`` names, or the only one."""
+    if dag_id is None:
+        if len(dags) == 1:
+            return next(iter(dags.values()))
+        if not dags:
+            raise DagFileSetupError(
+                f"No Dags found in {source}. Create the Dag at module level, for example `workflow = example()`."
+            )
+        raise UsageSetupError(
+            f"{source} defines several Dags ({', '.join(sorted(dags))}); choose one with dag_id."
+        )
+    if dag_id not in dags:
+        defined = f" It defines: {', '.join(sorted(dags))}." if dags else ""
+        # A file that defines other Dags was most likely given the wrong Dag ID.
+        error = UsageSetupError if dags else DagFileSetupError
+        raise error(
+            f"{source} does not define Dag {dag_id!r} at module level.{defined} A local run imports the file "
+            "the way Airflow discovers Dags, so the Dag must be created at module level."
+        )
+    return dags[dag_id]
+
+
+def register_dags(
+    parsed: BundleDagBag,
+    source: Path,
+    root: Path,
+    bundles: DagBundlesManager,
+    *,
+    session: Session,
+) -> None:
+    """Store the file's Dags; a Dag ID still defined by another existing file in the project is refused."""
+    bundles.sync_bundles_to_db(session=session)
+    # The Dag rows reference the bundle row; without a flush SQLAlchemy may insert them first.
+    session.flush()
+    relative = source.relative_to(root).as_posix()
+    for dag_model in session.scalars(select(DagModel).where(DagModel.dag_id.in_(list(parsed.dags)))):
+        other = dag_model.relative_fileloc
+        if other and other != relative and (root / other).exists():
+            raise DagFileSetupError(
+                f"Dag ID {dag_model.dag_id!r} is already used by {other} in this project; "
+                "rename one of the Dags so their histories stay separate."
+            )
+    sync_bag_to_db(parsed, BUNDLE_NAME, None, session=session)
+
+
+def build_scheduler_dag(dag: DAG) -> SerializedDAG:
+    dag.validate()
+    scheduler_dag = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag))
+    # Serialization drops callbacks; the run loop finds them on the scheduler Dag, as in dag.test().
+    scheduler_dag.on_success_callback = dag.on_success_callback  # type: ignore[attr-defined]
+    scheduler_dag.on_failure_callback = dag.on_failure_callback  # type: ignore[attr-defined]
+    return scheduler_dag
+
+
+def find_login_name() -> str | None:
+    """Return the name of the user running, or None where the system has no name for their ID, as a container can."""
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):
+        return None
+
+
+def start_local_run_job(*, session: Session) -> Job:
+    """Add the running job of this process, which the run it drives names as its ``creating_job_id``."""
+    job = Job(job_type=LOCAL_RUN_JOB_TYPE, state=JobState.RUNNING)
+    session.add(job)
+    session.flush()
+    return job
+
+
+def create_dag_run(
+    dag: DAG, run_conf: dict | None, triggered_by: DagRunTriggeredByType, *, session: Session
+) -> tuple[SerializedDAG, DagRun]:
+    """
+    Create a new run with its own logical date.
+
+    ``get_or_create_dagrun`` (used by ``dag.test()``) deletes a run sharing the logical date, which a
+    concurrent local run of the same Dag could hit; here a collision retries with a fresh timestamp.
+    """
+    scheduler_dag = build_scheduler_dag(dag)
+    check_params(scheduler_dag, run_conf)
+    timetable = coerce_to_core_timetable(dag.timetable)
+    # Committed with the run, so that the run never exists without the job that drives it.
+    job = start_local_run_job(session=session)
+    for _ in range(RUN_CREATION_ATTEMPTS):
+        now = timezone.coerce_datetime(timezone.utcnow())
+        try:
+            with session.begin_nested():
+                dag_run = scheduler_dag.create_dagrun(
+                    run_id=DagRun.generate_run_id(
+                        run_type=DagRunType.MANUAL, logical_date=now, run_after=now
+                    ),
+                    logical_date=now,
+                    data_interval=timetable.infer_manual_data_interval(run_after=now),
+                    run_after=now,
+                    conf=run_conf,
+                    run_type=DagRunType.MANUAL,
+                    state=DagRunState.RUNNING,
+                    triggered_by=triggered_by,
+                    triggering_user_name=find_login_name(),
+                    start_date=now,
+                    creating_job_id=job.id,
+                    session=session,
+                )
+        except IntegrityError:
+            continue
+        return scheduler_dag, dag_run
+    raise LocalRunSetupError(f"Could not create a unique run for Dag {dag.dag_id!r}; run it again")
+
+
+def check_params(dag: SerializedDAG, run_conf: dict | None) -> None:
+    """
+    Refuse a run whose params do not validate, as creating it would, but say whether the Dag or the conf is wrong.
+
+    A Dag only validates its params' defaults when it has a schedule, so a default can be wrong until a run.
+    """
+    for name, param in dag.params.deep_merge(run_conf).items():
+        if not is_arg_set(param.value):
+            raise UsageSetupError(f"Dag {dag.dag_id!r} needs a value for param {name!r} in the run's conf")
+        try:
+            param.resolve(raises=True)
+        except SchemaError as e:
+            raise DagFileSetupError(
+                f"Dag {dag.dag_id!r} gives param {name!r} an invalid schema: {str(e).splitlines()[0]}"
+            ) from None
+        except Exception as e:
+            reason = str(e).splitlines()[0]
+            if name in (run_conf or {}):
+                raise UsageSetupError(
+                    f"The run's conf gives Dag {dag.dag_id!r} an invalid {name!r}: {reason}"
+                ) from None
+            raise DagFileSetupError(
+                f"Dag {dag.dag_id!r} gives param {name!r} an invalid default: {reason}"
+            ) from None
+
+
+def collect_result(
+    dag_id: str,
+    run_id: str,
+    *,
+    source: Path,
+    cancelled: bool,
+    session: Session,
+) -> dict[str, Any]:
+    """
+    Read the run's outcome; each output is pickled on its own, so one the caller cannot load spares the rest.
+
+    Outputs are read the way a downstream task reads them.
+    """
+    session.expire_all()
+    dag_run = session.scalars(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)).one()
+    task_instances = session.scalars(
+        select(TaskInstance).where(TaskInstance.dag_id == dag_id, TaskInstance.run_id == run_id)
+    )
+    task_states = {(ti.task_id, ti.map_index): _state_name(ti.state) for ti in task_instances}
+    dag_module = find_loaded_module(source)
+    if dag_module is not None:
+        allow_classes_defined_in(dag_module)
+    outputs: dict[tuple[str, int, str], bytes] = {}
+    output_errors: dict[tuple[str, int, str], str] = {}
+    for row in session.scalars(XComModel.get_many(run_id=run_id, dag_ids=dag_id)):
+        key = (row.task_id, row.map_index, row.key)
+        try:
+            value = XCom.deserialize_value(row)
+            outputs[key] = pickle.dumps(value)
+        except Exception as e:
+            output_errors[key] = f"{type(e).__name__}: {e}"
+    return {
+        "version": PROTOCOL_VERSION,
+        "dag_id": dag_id,
+        "run_id": run_id,
+        "state": _state_name(dag_run.state),
+        "task_states": task_states,
+        "outputs": outputs,
+        "output_errors": output_errors,
+        "dag_module": dag_module,
+        "cancelled": cancelled,
+    }
+
+
+def exit_without_teardown(code: int) -> NoReturn:
+    """
+    End the process once the result is written, without the interpreter's teardown.
+
+    Tearing down Airflow's import graph takes about half a second, which every run would pay. The run is
+    committed and the result file and task logs are closed by now; what remains is closing the database
+    connections and flushing output.
+    """
+    settings.dispose_orm()
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
+def write_result(path: Path, payload: dict[str, Any]) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(pickle.dumps(payload))
+    os.replace(tmp, path)
+
+
+def _state_name(state: Any) -> str:
+    return "none" if state is None else str(getattr(state, "value", state))
