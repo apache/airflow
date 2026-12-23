@@ -1450,7 +1450,7 @@ def test_build_order_keeps_document_order_where_it_can():
         pytest.param("tasks: [{group: g, tooltip: {$t: x}, tasks: [{id: a}]}]", "valid string", id="marker"),
         pytest.param(
             "tasks: [{group: g, doc_md: {$t: x}, tooltip: 1, tasks: [{id: a}]}]",
-            r"(?s)tasks\.0\.group\.tooltip\n.*tasks\.0\.group\.doc_md\n\s+Value error, a group's doc_md is a string or a \$f, not \$t",
+            r"(?s)tasks\.0\.group\.tooltip\n.*tasks\.0\.group\.doc_md\n\s+Value error, doc_md is a string or a \$f, not \$t",
             id="doc-md-marker",
         ),
         pytest.param(

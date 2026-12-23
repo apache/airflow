@@ -412,9 +412,9 @@ The following markers opt a value into special handling:
 
 The ``$t``, ``$x`` and ``$f`` markers may only be used on a field specified by
 the operator as template-able (listed in ``template_fields``), and ``$f`` also
-as the Dag's ``doc_md`` (see `The shape of a document`_). Using them on any
-other field causes an error. ``$const``, ``$import``, and plain values may be
-used anywhere.
+as the ``doc_md`` of the Dag (see `The shape of a document`_) or of a group
+(see `Task groups`_). Using them on any other field causes an error.
+``$const``, ``$import``, and plain values may be used anywhere.
 For an operator you write yourself, the operator decides which fields may accept
 markers; see `Using your own operators`_. ``$expand`` is not limited this way;
 see `Mapped tasks`_.

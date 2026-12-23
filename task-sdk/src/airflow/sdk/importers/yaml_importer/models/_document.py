@@ -425,24 +425,24 @@ _REJECTED_GROUP_KEYS = {
 }
 
 
-def _check_group_doc_md(value: Any) -> Any:
-    """Reject a marker other than ``$f`` as a group's ``doc_md``."""
+def _check_doc_md(value: Any) -> Any:
+    """Reject a marker other than ``$f`` as a ``doc_md``."""
     if (key := _get_marker_key(value)) is not None and key not in FileRef._marker_keys:
-        raise ValueError(f"a group's doc_md is a string or a $f, not {key}")
+        raise ValueError(f"doc_md is a string or a $f, not {key}")
     return value
 
 
-def _group_doc_md_discriminator(v: Any) -> str:
-    """Route a group's ``doc_md``: a ``$f`` reads it from a file, anything else must be a string."""
+def _doc_md_discriminator(v: Any) -> str:
+    """Route a ``doc_md``: a ``$f`` reads it from a file, anything else must be a string."""
     return _get_marker_tag(v, (FileRef,)) or _LITERAL_TAG
 
 
-GroupDocMd = Annotated[
+DocMd = Annotated[
     Annotated[FileRef, Tag(FileRef._marker_keys[0])] | Annotated[StrictStr, Tag(_LITERAL_TAG)],
-    Discriminator(_group_doc_md_discriminator),
-    BeforeValidator(_check_group_doc_md),
+    Discriminator(_doc_md_discriminator),
+    BeforeValidator(_check_doc_md),
 ]
-"""A group's ``doc_md``: the Markdown as written, or a ``$f`` that reads it from a file."""
+"""The Dag's or a group's ``doc_md``: the Markdown as written, or a ``$f`` that reads it from a file."""
 
 
 class Group(BaseModel):
@@ -460,7 +460,7 @@ class Group(BaseModel):
     with_: dict[str, GroupArgumentValue] = Field(default_factory=dict, alias="with", title="Group arguments")
     tooltip: str = Field(default="", strict=True)
     group_display_name: str = Field(default="", strict=True)
-    doc_md: GroupDocMd = ""
+    doc_md: DocMd = ""
     ui_color: str = Field(default="CornflowerBlue", strict=True)
     ui_fgcolor: str = Field(default="#000", strict=True)
     prefix_group_id: bool = Field(default=True, strict=True)
@@ -581,26 +581,6 @@ class TimetableSchedule(BaseModel):
 Schedule = str | None | TimetableSchedule
 
 
-def _check_dag_doc_md(value: Any) -> Any:
-    """Reject a marker other than ``$f`` as the Dag's ``doc_md``."""
-    if (key := _get_marker_key(value)) is not None and key not in FileRef._marker_keys:
-        raise ValueError(f"the Dag's doc_md is a string or a $f, not {key}")
-    return value
-
-
-def _dag_doc_md_discriminator(v: Any) -> str:
-    """Route the Dag's ``doc_md``: a ``$f`` reads it from a file, anything else must be a string."""
-    return _get_marker_tag(v, (FileRef,)) or _LITERAL_TAG
-
-
-DagDocMd = Annotated[
-    Annotated[FileRef, Tag(FileRef._marker_keys[0])] | Annotated[StrictStr, Tag(_LITERAL_TAG)],
-    Discriminator(_dag_doc_md_discriminator),
-    BeforeValidator(_check_dag_doc_md),
-]
-"""The Dag's ``doc_md``: the Markdown as written, or a ``$f`` that reads it from a file."""
-
-
 class DagDocument(BaseModel):
     """
     A Dag represented by one YAML document.
@@ -615,7 +595,7 @@ class DagDocument(BaseModel):
     tasks: list[TaskItem] = Field(default_factory=list)
     on_success_callback: PythonObjects = None
     on_failure_callback: PythonObjects = None
-    doc_md: DagDocMd | None = Field(default=None, title="Dag documentation")
+    doc_md: DocMd | None = Field(default=None, title="Dag documentation")
 
     _structure: DocumentStructure | None = PrivateAttr(default=None)
 

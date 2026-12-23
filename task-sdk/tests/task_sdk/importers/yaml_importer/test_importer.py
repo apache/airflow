@@ -725,7 +725,7 @@ def test_import_dag_doc_md_rejects_other_marker(mock_bundle, marker):
     result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
     assert not result.dags
     messages = [e.message for e in result.errors]
-    assert any("the Dag's doc_md is a string or a $f" in m for m in messages)
+    assert any("doc_md is a string or a $f" in m for m in messages)
     assert any("schedule" in m for m in messages), messages
 
 
