@@ -301,13 +301,14 @@ def test_serve_sends_requests_through_its_own_comms(mock_serve_calls, mock_comms
 
 def test_a_request_the_supervisor_does_not_take_from_the_sidecar_is_refused():
     sidecar_end, supervisor_end = socket.socketpair()
+    # With nobody to answer, a send that got past the check fails at once instead of waiting.
+    supervisor_end.close()
     comms = _SidecarComms(socket=sidecar_end, body_decoder=build_decoder(_ECHO_APP))
     try:
         with pytest.raises(RuntimeError, match="so it cannot send PutVariable"):
             comms.send(PutVariable(key="token", value="v", description=None))
     finally:
         sidecar_end.close()
-        supervisor_end.close()
 
 
 def test_failed_call_reports_the_error():
