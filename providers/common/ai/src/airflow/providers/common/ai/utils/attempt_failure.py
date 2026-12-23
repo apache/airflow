@@ -89,8 +89,8 @@ def _is_nested_in_run_code(ctx: RunContext[Any], call: ToolCallPart) -> bool:
     ``tool_call_id`` of its ``run_code`` call. Some releases the ``code-mode`` extra still allows,
     such as 0.78.0, have no public link between the two, so this relies on the ids they give
     nested calls: ``<run_code id>__<n>``, and ``<run_code id>__spec_<n>`` for one that
-    ``speculate`` starts. ``eager`` and ``speculate`` start calls before ``run_code`` itself runs,
-    so nothing ``run_code`` sets can reach them.
+    ``speculate`` starts. ``eager`` and ``speculate`` start calls before the ``run_code`` call
+    itself runs, so a flag this capability set around that call would miss them.
     """
     if _NESTED_CALL_ID.fullmatch(call.tool_call_id) is None:
         return False
