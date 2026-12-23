@@ -17,13 +17,16 @@
 from __future__ import annotations
 
 import inspect
+import warnings
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import attrs
 
 from airflow.sdk.bases.operator import BaseOperator
+from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.taskgroup import MappedTaskGroup, TaskGroup
+from airflow.sdk.exceptions import RemovedInAirflow4Warning
 
 if TYPE_CHECKING:
     from airflow.sdk.definitions.context import Context
@@ -123,6 +126,22 @@ def check_dag_result_outside_loop(operator: Any) -> None:
                 "publish the result through a task outside the loop"
             )
         group = group.parent_group
+
+
+def check_dag_result_pushes_xcom(operator: Any) -> None:
+    """Warn if the operator does not push its return value, so the Dag has no result."""
+    # A mapped task has no operator of its own until it runs, so only a setting made on the task counts.
+    if isinstance(operator, MappedOperator):
+        do_xcom_push = operator.partial_kwargs.get("do_xcom_push", True)
+    else:
+        do_xcom_push = operator.do_xcom_push
+    if not do_xcom_push:
+        warnings.warn(
+            f"Task {operator.task_id!r} is a Dag result but has do_xcom_push turned off, so the Dag has "
+            "no result unless the task pushes 'return_value' itself. This will be an error in Airflow 4.",
+            RemovedInAirflow4Warning,
+            stacklevel=2,
+        )
 
 
 def _find_loop(group: TaskGroup | None) -> LoopTaskGroup | None:

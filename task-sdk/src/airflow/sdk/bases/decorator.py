@@ -63,7 +63,11 @@ from airflow.sdk.definitions._internal.expandinput import (
     ListOfDictsExpandInput,
     is_mappable,
 )
-from airflow.sdk.definitions._internal.loop import LoopTaskGroup, check_dag_result_outside_loop
+from airflow.sdk.definitions._internal.loop import (
+    LoopTaskGroup,
+    check_dag_result_outside_loop,
+    check_dag_result_pushes_xcom,
+)
 from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.definitions.asset import Asset
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
@@ -597,6 +601,7 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
         op.on_failure_fail_dagrun = on_failure_fail_dagrun
         if self.returns_dag_result:
             check_dag_result_outside_loop(op)
+            check_dag_result_pushes_xcom(op)
         op.returns_dag_result = self.returns_dag_result
         op_doc_attrs = [op.doc, op.doc_json, op.doc_md, op.doc_rst, op.doc_yaml]
         # Set the task's doc_md to the function's docstring if it exists and no other doc* args are set.
@@ -789,6 +794,7 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
         )
         if self.returns_dag_result:
             check_dag_result_outside_loop(operator)
+            check_dag_result_pushes_xcom(operator)
         return operator
 
     def iterate(self, **map_kwargs: OperatorExpandArgument) -> XComArg:
