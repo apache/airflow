@@ -53,8 +53,6 @@ class MemoryVectorStore(BasePydanticVectorStore):
     """
 
     stores_text: bool = True
-    # Whether the store answers keyword searches, as PGVectorStore created with hybrid_search does.
-    keyword_search: bool = True
     _rows: list[dict[str, Any]] = PrivateAttr(default_factory=list)
     _add_calls: list[int] = PrivateAttr(default_factory=list)
     _listed: list[str] = PrivateAttr(default_factory=list)
@@ -166,9 +164,6 @@ class MemoryVectorStore(BasePydanticVectorStore):
             return float(sum(word in query_words for word in re.findall(r"\w+", row["text"].lower())))
 
         if query.mode in (VectorStoreQueryMode.TEXT_SEARCH, VectorStoreQueryMode.SPARSE):
-            if not self.keyword_search:
-                # What LlamaIndex's own file store raises for a mode it doesn't have.
-                raise ValueError(f"Invalid query mode: {query.mode}")
             score, top_k = keyword_rank, query.sparse_top_k or query.similarity_top_k
             candidates = [row for row in candidates if keyword_rank(row) > 0]
         else:

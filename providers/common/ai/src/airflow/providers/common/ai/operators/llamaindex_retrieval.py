@@ -54,6 +54,14 @@ _FILTER_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # the one most tools use: it keeps one search's first few chunks from outweighing everything else.
 _FUSION_K = 60
 
+# The stores hybrid_search works with, as "package.ClassName". Many LlamaIndex stores ignore a query
+# mode they don't have and run the vector search again, so the keyword results would be a copy of the
+# vector results. Add a store once its TEXT_SEARCH mode has been checked to search by keyword.
+_KEYWORD_SEARCH_STORES = frozenset({"llama_index.vector_stores.postgres.PGVectorStore"})
+
+# Postgres's error code for a column that doesn't exist.
+_UNDEFINED_COLUMN = "42703"
+
 
 class LlamaIndexRetrievalOperator(BaseOperator):
     """
@@ -123,8 +131,8 @@ class LlamaIndexRetrievalOperator(BaseOperator):
     :param hybrid_search: Also search the chunks' text for the query's words, and merge the
         two lists by rank with reciprocal rank fusion. A chunk that uses the query's exact
         words, such as a product name or a line item, is then found even when vector search
-        ranks it low. Needs a ``vector_store`` that can search by keyword, such as a
-        ``PGVectorStore`` created with ``hybrid_search=True``. Each chunk's score is then its
+        ranks it low. Needs a ``vector_store`` that returns a ``PGVectorStore`` created with
+        ``hybrid_search=True``, on a table that was created that way too. Each chunk's score is then its
         fusion score, not a similarity: ``1 / (60 + rank)`` added up over the searches that
         found it. ``filters`` apply to both searches.
     :param sparse_top_k: How many chunks the keyword search returns before the merge. Defaults
@@ -169,6 +177,8 @@ class LlamaIndexRetrievalOperator(BaseOperator):
             )
         if sparse_top_k is not None and not hybrid_search:
             raise ValueError("sparse_top_k is used only with hybrid_search=True.")
+        if sparse_top_k is not None and sparse_top_k < 1:
+            raise ValueError(f"sparse_top_k must be at least 1, got {sparse_top_k}.")
         self.query = query
         self.index_persist_dir = index_persist_dir
         self.persist_conn_id = persist_conn_id
@@ -195,12 +205,8 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         index: BaseIndex
         if self.vector_store is not None:
             store = open_vector_store(self.vector_store)
-            # A PGVectorStore created without hybrid_search has no full-text column to search.
-            if self.hybrid_search and getattr(store, "hybrid_search", None) is False:
-                raise AirflowFailException(
-                    f"hybrid_search needs a vector store that can search by keyword, and this "
-                    f"{type(store).__name__} was created with hybrid_search=False."
-                )
+            if self.hybrid_search:
+                _check_keyword_search(store)
             index = VectorStoreIndex.from_vector_store(store, embed_model=embed_model)
         else:
             # ``__init__`` makes sure there is one when there is no vector store.
@@ -261,7 +267,7 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         """Search the chunks' text for the query's words, and merge both lists by rank."""
         from llama_index.core.vector_stores.types import VectorStoreQueryMode
 
-        sparse_top_k = self.sparse_top_k or self.top_k
+        sparse_top_k = self.top_k if self.sparse_top_k is None else self.sparse_top_k
         keyword_retriever = index.as_retriever(
             **{**retriever_kwargs, "similarity_top_k": sparse_top_k},
             sparse_top_k=sparse_top_k,
@@ -269,10 +275,14 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         )
         try:
             keyword_results = keyword_retriever.retrieve(query_bundle)
-        except (NotImplementedError, ValueError) as e:
-            # The store has no keyword search, which a retry won't change.
+        except Exception as e:
+            if not _is_missing_text_column(e):
+                raise
+            # PGVectorStore adds the column only when it creates the table, so a retry won't help.
             raise AirflowFailException(
-                f"hybrid_search needs a vector store that can search by keyword: {e}"
+                "hybrid_search needs the full-text column text_search_tsv, and the vector store's table "
+                "was created without it. Add the column, or fill a new table with a store created with "
+                "hybrid_search=True; the LlamaIndexRetrievalOperator docs show both."
             ) from e
 
         vector_ids = {result.node.node_id for result in vector_results}
@@ -390,6 +400,31 @@ class LlamaIndexRetrievalOperator(BaseOperator):
                 "Did you run LlamaIndexEmbeddingOperator with the same persist_dir first?"
             )
         return storage_context_cls.from_defaults(persist_dir=persist_dir)
+
+
+def _check_keyword_search(store: BasePydanticVectorStore) -> None:
+    """Refuse a store that isn't known to search by keyword, or was created without it."""
+    names = {f"{cls.__module__.removesuffix('.base')}.{cls.__name__}" for cls in type(store).__mro__}
+    if not names & _KEYWORD_SEARCH_STORES:
+        supported = ", ".join(sorted(name.rpartition(".")[2] for name in _KEYWORD_SEARCH_STORES))
+        raise AirflowFailException(
+            f"hybrid_search works with {supported}, and vector_store returned a {type(store).__name__}, "
+            "which isn't known to search by keyword."
+        )
+    if not getattr(store, "hybrid_search", False):
+        raise AirflowFailException(
+            f"hybrid_search needs a store that can search by keyword, and this {type(store).__name__} "
+            "was created with hybrid_search=False."
+        )
+
+
+def _is_missing_text_column(error: Exception) -> bool:
+    """Whether Postgres refused the keyword search because the table has no full-text column."""
+    # SQLAlchemy keeps the driver's own error in ``orig``. psycopg2 calls its code ``pgcode``, and
+    # the other drivers ``sqlstate``.
+    driver_error = getattr(error, "orig", None)
+    code = getattr(driver_error, "pgcode", None) or getattr(driver_error, "sqlstate", None)
+    return code == _UNDEFINED_COLUMN and "text_search_tsv" in str(driver_error)
 
 
 def _check_filter_value(key: str, value: Any, *, into_query_text: bool) -> None:

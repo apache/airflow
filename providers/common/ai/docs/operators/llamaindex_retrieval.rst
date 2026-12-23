@@ -123,7 +123,29 @@ the query's exact words, such as a product name, a line item or an identifier. W
 merges the two lists by rank with reciprocal rank fusion: a chunk near the top of both lists
 comes first, and a chunk only one search found can still make the cut.
 
+The store must be a ``PGVectorStore`` created with ``hybrid_search=True`` and a
+``text_search_config`` such as ``"english"``. The embedding operator has to fill the table with
+the same store, because ``PGVectorStore`` adds the full-text column only when it creates the
+table:
+
 .. code-block:: python
+
+    def filings_store():
+        from llama_index.vector_stores.postgres import PGVectorStore
+
+        conn = BaseHook.get_connection("pgvector_default")
+        return PGVectorStore.from_params(
+            host=conn.host,
+            port=str(conn.port or 5432),
+            database=conn.schema,
+            user=conn.login,
+            password=conn.password,
+            table_name="filings",
+            embed_dim=1536,
+            hybrid_search=True,
+            text_search_config="english",
+        )
+
 
     retrieve = LlamaIndexRetrievalOperator(
         task_id="retrieve",
@@ -136,16 +158,26 @@ comes first, and a chunk only one search found can still make the cut.
         sparse_top_k=10,
     )
 
-- The vector store must be able to search by keyword. For Postgres, create the
-  ``PGVectorStore`` with ``hybrid_search=True`` and a ``text_search_config`` such as
-  ``"english"``, which adds a full-text column when the table is created, so chunks can be
-  searched by keyword without being embedded again. A ``PGVectorStore`` created without it, a
-  store with no keyword search, or a persisted index fails the task without retrying.
+- Any other store, a ``PGVectorStore`` created without ``hybrid_search``, or a table without the
+  full-text column fails the task without retrying. Many LlamaIndex stores ignore a search mode
+  they don't have and run the vector search again, so only a store known to search by keyword is
+  accepted. A persisted index can't search by keyword, so ``index_persist_dir`` with
+  ``hybrid_search=True`` is an error when the Dag file is parsed.
 - Vector search returns ``top_k`` chunks and keyword search ``sparse_top_k`` (``top_k`` when
   unset), and the merged list is cut to ``top_k``. ``filters`` apply to both searches.
 - Each chunk's ``score`` is its fusion score, ``1 / (60 + rank)`` added up over the searches that
   found it, not a similarity, so compare it only with other fusion scores.
 - The task log says how many chunks each search found, and how many only keyword search found.
+
+To search a table that was created without the column, add it once in Postgres. The chunks don't
+need to be embedded again. ``PGVectorStore`` puts ``data_`` before the table's name, and the
+language must be the store's ``text_search_config``:
+
+.. code-block:: sql
+
+    ALTER TABLE data_filings ADD COLUMN text_search_tsv tsvector
+        GENERATED ALWAYS AS (to_tsvector('english', text)) STORED;
+    CREATE INDEX ON data_filings USING gin (text_search_tsv);
 
 ``PGVectorStore``'s own hybrid mode adds the keyword results after the vector results without
 merging the two rankings, so the operator runs the two searches itself and merges them.

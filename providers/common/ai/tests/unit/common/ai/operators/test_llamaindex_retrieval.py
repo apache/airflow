@@ -21,12 +21,18 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from llama_index.core import MockEmbedding
-from llama_index.core.schema import NodeWithScore, TextNode
-from llama_index.core.vector_stores.types import FilterOperator, VectorStoreQueryMode
+from llama_index.core.indices.vector_store import VectorIndexRetriever
+from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
+from llama_index.core.vector_stores.types import (
+    FilterOperator,
+    VectorStoreQueryMode,
+    VectorStoreQueryResult,
+)
 
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import (
     LlamaIndexRetrievalOperator,
+    _check_keyword_search,
     _filter_mismatch,
     _fuse_by_rank,
 )
@@ -536,14 +542,39 @@ _SALES = [
 _SALES_QUESTION = "How much revenue came from iPhone net sales?"
 
 
-class _NoFullTextStore(MemoryVectorStore):
-    """Like a PGVectorStore created without hybrid_search: no full-text column to search."""
+class _KeywordStore(MemoryVectorStore):
+    """Like a PGVectorStore created with hybrid_search, once the fixture below allows it."""
 
-    hybrid_search: bool = False
+    hybrid_search: bool = True
+
+
+class _VectorOnlyStore(MemoryVectorStore):
+    """Like Chroma's and Qdrant's stores: any search mode runs the vector search."""
+
+    def query(self, query, **kwargs):
+        return super().query(dataclasses.replace(query, mode=VectorStoreQueryMode.DEFAULT), **kwargs)
+
+
+class _DatabaseError(Exception):
+    """Like SQLAlchemy's DBAPIError, which keeps the driver's own error in ``orig``."""
+
+    def __init__(self, message, **codes):
+        super().__init__(message)
+        self.orig = Exception(message)
+        for name, code in codes.items():
+            setattr(self.orig, name, code)
+
+
+@pytest.fixture
+def _allow_keyword_store(monkeypatch):
+    monkeypatch.setattr(
+        "airflow.providers.common.ai.operators.llamaindex_retrieval._KEYWORD_SEARCH_STORES",
+        frozenset({f"{_KeywordStore.__module__}.{_KeywordStore.__name__}"}),
+    )
 
 
 def _sales_store(store=None):
-    store = store if store is not None else MemoryVectorStore()
+    store = store if store is not None else _KeywordStore()
     LlamaIndexEmbeddingOperator(
         task_id="embed",
         documents=_SALES,
@@ -565,6 +596,7 @@ def _search(store, **kwargs):
     ).execute(context={})["chunks"]
 
 
+@pytest.mark.usefixtures("_allow_keyword_store")
 class TestRetrievalOperatorHybridSearch:
     def test_finds_a_chunk_with_the_exact_words_that_vector_search_ranks_low(self, caplog):
         store = _sales_store()
@@ -597,6 +629,22 @@ class TestRetrievalOperatorHybridSearch:
         assert (vector_query.mode, vector_query.similarity_top_k) == (VectorStoreQueryMode.DEFAULT, 3)
         assert (keyword_query.mode, keyword_query.sparse_top_k) == (VectorStoreQueryMode.TEXT_SEARCH, 1)
         assert keyword_query.query_str == _SALES_QUESTION
+        # The keyword search's own limit, for a store that reads only similarity_top_k.
+        assert keyword_query.similarity_top_k == 1
+
+    def test_both_searches_share_one_query_so_it_is_embedded_once(self):
+        # Newer LlamaIndex releases don't embed a query for a keyword search, and older ones do
+        # unless the query already carries its embedding.
+        store = _sales_store()
+
+        with patch.object(
+            VectorIndexRetriever, "retrieve", autospec=True, side_effect=VectorIndexRetriever.retrieve
+        ) as retrieve:
+            _search(store, hybrid_search=True)
+
+        vector_call, keyword_call = retrieve.call_args_list
+        assert isinstance(vector_call.args[1], QueryBundle)
+        assert keyword_call.args[1] is vector_call.args[1]
 
     def test_filters_apply_to_both_searches(self):
         store = _sales_store()
@@ -606,20 +654,69 @@ class TestRetrievalOperatorHybridSearch:
         assert [c["metadata"]["document_id"] for c in chunks] == ["msft-1"]
         assert all(query.filters is not None for query in store.queries)
 
-    def test_a_store_without_keyword_search_fails_without_retrying(self):
-        store = _sales_store(MemoryVectorStore(keyword_search=False))
+    @pytest.mark.parametrize(
+        ("store", "message"),
+        [
+            # Without the check the task would succeed, with a keyword list that copies the vector list.
+            pytest.param(
+                _VectorOnlyStore(),
+                "returned a _VectorOnlyStore, which isn't known to search by keyword",
+                id="unknown-store",
+            ),
+            pytest.param(
+                _KeywordStore(hybrid_search=False),
+                "_KeywordStore was created with hybrid_search=False",
+                id="created-without-it",
+            ),
+        ],
+    )
+    def test_a_store_that_cannot_search_by_keyword_fails_before_searching(self, store, message):
+        store = _sales_store(store)
 
-        with pytest.raises(AirflowFailException, match="can search by keyword: Invalid query mode"):
-            _search(store, hybrid_search=True)
-
-    def test_a_pgvector_store_created_without_hybrid_search_fails_before_searching(self):
-        store = _sales_store(_NoFullTextStore())
-
-        with pytest.raises(
-            AirflowFailException, match="_NoFullTextStore was created with hybrid_search=False"
-        ):
+        with pytest.raises(AirflowFailException, match=message):
             _search(store, hybrid_search=True)
         assert store.queries == []
+
+    @pytest.mark.parametrize("attribute", ["pgcode", "sqlstate"])
+    def test_a_table_without_the_full_text_column_fails_without_retrying(self, attribute):
+        store = _sales_store()
+        error = _DatabaseError("column data_filings.text_search_tsv does not exist", **{attribute: "42703"})
+
+        with (
+            patch.object(
+                _KeywordStore,
+                "query",
+                autospec=True,
+                side_effect=[VectorStoreQueryResult(nodes=[], similarities=[], ids=[]), error],
+            ),
+            pytest.raises(AirflowFailException, match="table was created without it"),
+        ):
+            _search(store, hybrid_search=True)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(_DatabaseError("the connection was closed", pgcode="08006"), id="lost-connection"),
+            pytest.param(
+                _DatabaseError("column data_filings.other does not exist", pgcode="42703"), id="other-column"
+            ),
+            pytest.param(ValueError("bad"), id="not-from-the-database"),
+        ],
+    )
+    def test_any_other_error_from_the_keyword_search_can_be_retried(self, error):
+        store = _sales_store()
+
+        with (
+            patch.object(
+                _KeywordStore,
+                "query",
+                autospec=True,
+                side_effect=[VectorStoreQueryResult(nodes=[], similarities=[], ids=[]), error],
+            ),
+            pytest.raises(type(error)) as raised,
+        ):
+            _search(store, hybrid_search=True)
+        assert raised.value is error
 
     @pytest.mark.parametrize(
         ("kwargs", "message"),
@@ -634,11 +731,31 @@ class TestRetrievalOperatorHybridSearch:
                 "only with hybrid_search",
                 id="sparse-top-k-alone",
             ),
+            pytest.param(
+                {"vector_store": MemoryVectorStore, "hybrid_search": True, "sparse_top_k": 0},
+                "sparse_top_k must be at least 1, got 0",
+                id="sparse-top-k-zero",
+            ),
         ],
     )
     def test_settings_hybrid_search_cannot_use_are_refused(self, kwargs, message):
         with pytest.raises(ValueError, match=message):
             LlamaIndexRetrievalOperator(task_id="retrieve", query="q", **kwargs)
+
+
+def test_llamaindexs_own_pgvector_store_is_known_to_search_by_keyword():
+    postgres = pytest.importorskip("llama_index.vector_stores.postgres")
+
+    class CompanyStore(postgres.PGVectorStore):
+        """A team's own subclass counts too."""
+
+    for cls in (postgres.PGVectorStore, CompanyStore):
+        options = {"host": "h", "port": "5432", "database": "d", "user": "u", "password": "p"}
+        _check_keyword_search(
+            cls.from_params(**options, embed_dim=3, hybrid_search=True, text_search_config="english")
+        )
+        with pytest.raises(AirflowFailException, match="was created with hybrid_search=False"):
+            _check_keyword_search(cls.from_params(**options, embed_dim=3))
 
 
 def _ranked(*node_ids):
