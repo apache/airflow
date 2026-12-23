@@ -126,7 +126,7 @@ class TestBatchWaiters:
         mock_jitter = mock.Mock(return_value=0)
         self.batch_waiters.add_jitter = mock_jitter
 
-        with mock.patch.object(self.batch_waiters, "get_waiter") as get_waiter:
+        with mock.patch.object(self.batch_waiters, "get_waiter", spec=True) as get_waiter:
             self.batch_waiters.wait_for_job(self.job_id)
 
             assert get_waiter.call_args_list == [
@@ -156,7 +156,7 @@ class TestBatchWaiters:
         thread_join = mock.Mock()
 
         with (
-            mock.patch.object(self.batch_waiters, "get_waiter") as mock_get_waiter,
+            mock.patch.object(self.batch_waiters, "get_waiter", autospec=True) as mock_get_waiter,
             mock.patch.object(batch_log_fetcher, "start", thread_start) as mock_fetcher_start,
             mock.patch.object(batch_log_fetcher, "stop", thread_stop) as mock_fetcher_stop,
             mock.patch.object(batch_log_fetcher, "join", thread_join) as mock_fetcher_join,
@@ -182,7 +182,7 @@ class TestBatchWaiters:
         mock_jitter = mock.Mock(return_value=0)
         self.batch_waiters.add_jitter = mock_jitter
 
-        with mock.patch.object(self.batch_waiters, "get_waiter") as get_waiter:
+        with mock.patch.object(self.batch_waiters, "get_waiter", autospec=True) as get_waiter:
             mock_waiter = get_waiter.return_value
             mock_waiter.wait.side_effect = ClientError(
                 error_response={"Error": {"Code": "TooManyRequestsException"}},
@@ -200,7 +200,7 @@ class TestBatchWaiters:
         mock_jitter = mock.Mock(return_value=0)
         self.batch_waiters.add_jitter = mock_jitter
 
-        with mock.patch.object(self.batch_waiters, "get_waiter") as get_waiter:
+        with mock.patch.object(self.batch_waiters, "get_waiter", autospec=True) as get_waiter:
             mock_waiter = get_waiter.return_value
             mock_waiter.wait.side_effect = WaiterError(
                 name="JobExists", reason="unit test error", last_response={}
@@ -223,7 +223,7 @@ class TestBatchJobWaiters:
         self.batch_waiters = BatchWaitersHook(region_name=AWS_REGION)
         self.client = self.batch_waiters.client
 
-        with mock.patch.object(self.client, "describe_jobs") as m:
+        with mock.patch.object(self.client, "describe_jobs", autospec=True) as m:
             self.mock_describe_jobs = m
             yield
 

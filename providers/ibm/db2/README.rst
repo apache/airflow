@@ -23,7 +23,7 @@
 
 Package ``apache-airflow-providers-ibm-db2``
 
-Release: ``0.1.0``
+Release: ``0.1.1``
 
 
 `IBM Db2 <https://www.ibm.com/products/db2>`__
@@ -36,7 +36,7 @@ This is a provider package for ``ibm.db2`` provider. All classes for this provid
 are in ``airflow.providers.ibm.db2`` python package.
 
 You can find package information and changelog for the provider
-in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-ibm-db2/0.1.0/>`_.
+in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-ibm-db2/0.1.1/>`_.
 
 Installation
 ------------
@@ -58,7 +58,6 @@ PIP package                                 Version required
 ``apache-airflow-providers-common-sql``     ``>=1.32.0``
 ``ibm-db``                                  ``>=3.2.0; platform_machine != "aarch64"``
 ``ibm-db-sa``                               ``>=0.4.0; platform_machine != "aarch64"``
-``methodtools``                             ``>=0.4.7``
 ==========================================  ==========================================
 
 Optional dependencies
@@ -71,4 +70,4 @@ Extra            Dependencies
 ===============  ========================================
 
 The changelog for the provider package can be found in the
-`changelog <https://airflow.apache.org/docs/apache-airflow-providers-ibm-db2/0.1.0/changelog.html>`_.
+`changelog <https://airflow.apache.org/docs/apache-airflow-providers-ibm-db2/0.1.1/changelog.html>`_.

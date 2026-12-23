@@ -18,8 +18,10 @@
  */
 
 /**
- * Airflow UI lint rules, in the plugin shape both ESLint and oxlint (`jsPlugins`) load.
+ * Airflow UI lint rules, loaded by oxlint through `jsPlugins`.
  */
+import { floBoundary } from "./flo-boundary.js";
+import { namingConvention } from "./naming-convention.js";
 import { noReactNamespaceTypes } from "./no-react-namespace-types.js";
 
 export const airflowNamespace = "airflow";
@@ -27,6 +29,8 @@ export const airflowNamespace = "airflow";
 export default {
   meta: { name: airflowNamespace },
   rules: {
+    "flo-boundary": floBoundary,
+    "naming-convention": namingConvention,
     "no-react-namespace-types": noReactNamespaceTypes,
   },
 };

@@ -126,8 +126,13 @@ On retry the operator checks the prior run's state:
 
 * if it is still running, the operator reconnects and continues polling
 * if it already succeeded, the operator returns immediately without triggering a new run
-* if it failed terminally, or the run no longer exists because its history expired, the operator
-  triggers a fresh run
+* if it failed, timed out or was canceled (result state ``FAILED``, ``TIMEDOUT`` or ``CANCELED``),
+  the operator repairs that run on Airflow 3.5 and later, rerunning only the failed tasks. It
+  triggers a fresh run instead when ``resume_on_retry=False``, when ``cancel_previous_runs=True``,
+  when ``databricks_repair_reason_new_settings`` is set and the failure matches none of its reasons,
+  or on Airflow below 3.5
+* if it never ran, for example ``SKIPPED`` because the job hit its maximum concurrent runs, or its
+  history expired so the run no longer exists, the operator triggers a fresh run
 
 This avoids triggering the same Databricks job twice when a worker is lost mid-run, which is common
 for long-running jobs.
@@ -164,9 +169,9 @@ attempt does depends on the state of the Databricks run at that point:
    * - Succeeded
      - Triggers a new job run.
      - Returns right away without triggering another one.
-   * - Failed or canceled
+   * - Failed, timed out or canceled
      - Triggers a new job run.
-     - Triggers a new job run.
+     - Repairs the run (Airflow 3.5+), except in the cases listed above, which trigger a new job run.
 
 With ``deferrable=True``, the operator does not store the run id, so the next attempt triggers a
 new job run whether or not task state was kept.
@@ -200,6 +205,40 @@ Durable execution requires Airflow 3.3 or newer, since it relies on the task sta
 3.3, ``durable`` has no effect either way: setting it explicitly only emits a warning, and the
 operator always triggers a fresh run on retry, exactly as before this feature existed.
 
+
+Explicit assets
+^^^^^^^^^^^^^^^
+
+Use ``outlets`` to declare the Unity Catalog tables that the job writes to,
+using :class:`~airflow.providers.databricks.assets.databricks.UnityTableIdentity`::
+
+    from airflow.providers.databricks.assets.databricks import UnityTableIdentity
+
+    table = UnityTableIdentity(
+        host="my-workspace.cloud.databricks.com",
+        catalog="main",
+        schema="default",
+        table="my_airflow_table",
+    )
+
+    DatabricksRunNowOperator(
+        task_id="run_now",
+        job_id=jobs_create_named.output,
+        outlets=[table.to_asset()],
+    )
+
+An outlet is a declared output asset and does not automatically verify that the
+job produced a new table commit.
+
+When ``wait_for_termination=False``, a successful task means that the Databricks
+run was submitted successfully, not that the declared table was refreshed.
+The operator emits a warning when outlets are configured in this mode.
+
+With synchronous or deferrable execution, task success follows successful remote
+completion. A declared outlet does not prove that a new Delta commit was written.
+If downstream tasks need the table to be ready, use ``wait_for_termination=True``
+or ``DatabricksSqlSensor``. Remote failure or cancellation does not produce a
+successful outlet event.
 
 DatabricksRunNowDeferrableOperator
 ==================================

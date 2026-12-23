@@ -17,8 +17,11 @@
 
 from __future__ import annotations
 
-from pydantic import JsonValue, RootModel
+from uuid import UUID
 
+from pydantic import RootModel
+
+from airflow.api_fastapi.common.types import DecodedJsonValue
 from airflow.api_fastapi.core_api.base import BaseModel
 
 
@@ -26,7 +29,7 @@ class XComResponse(BaseModel):
     """XCom schema for responses with fields that are needed for Runtime."""
 
     key: str
-    value: JsonValue
+    value: DecodedJsonValue
     """The returned XCom value in a JSON-compatible format."""
 
 
@@ -41,21 +44,34 @@ class GetXComSliceFilterParams(BaseModel):
 
 
 class GetXcomFilterParams(BaseModel):
-    """Class to house the params that can optionally be set for Get XCom."""
+    """
+    Optional query params of Get XCom, selecting which value to read.
 
-    map_index: int = -1
+    ``map_index`` reads one task instance, and ``offset`` one value of a mapped
+    task by position. Without them, the read returns the task's result: an
+    unmapped task's value, or a mapped task's values as a list, as the slice
+    endpoint returns them.
+
+    With ``include_prior_dates``, an omitted ``map_index`` reads -1 instead,
+    since the slice mixes earlier runs' values.
+    """
+
+    map_index: int | None = None
     include_prior_dates: bool = False
     offset: int | None = None
     previous_iteration: bool = False
+    # The producer's region and pass, named explicitly instead of resolved from the reader's.
+    region_id: UUID | None = None
+    region_index: int | None = None
 
 
 class XComSequenceIndexResponse(RootModel):
     """XCom schema with minimal structure for index-based access."""
 
-    root: JsonValue
+    root: DecodedJsonValue
 
 
 class XComSequenceSliceResponse(RootModel):
     """XCom schema with minimal structure for slice-based access."""
 
-    root: list[JsonValue]
+    root: list[DecodedJsonValue]

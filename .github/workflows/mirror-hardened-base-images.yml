@@ -71,7 +71,13 @@ jobs:
   # variable USE_PUBLIC_RUNNERS is "true".
   build-info:
     name: "Build info"
-    runs-on: ["ubuntu-slim"]
+    # The smallest RunsOn runner, not `ubuntu-slim`: the ASF-wide `ubuntu-slim` pool queues for tens of
+    # minutes at busy times, and the upgrade check that dispatches a mirror-only run waits for all of it
+    # (see "Runners" in dev/breeze/doc/ci/05_workflows.md).
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 10
     if: github.repository == 'apache/airflow' && github.ref == 'refs/heads/main'
     permissions:
@@ -128,6 +134,8 @@ jobs:
     # branch must not be able to replace it. Main mirrors every Python version an active release
     # branch still builds on, so the release branches need no runs of their own.
     if: github.repository == 'apache/airflow' && github.ref == 'refs/heads/main'
+    # Holds the Docker Hub credentials for dhi.io; only main can use it.
+    environment: dockerhub-mirror
     concurrency:
       group: mirror-hardened-base-images
       cancel-in-progress: false
@@ -147,12 +155,12 @@ jobs:
           persist-credentials: false
       - name: "Install Breeze"
         uses: ./.github/actions/breeze
-      # dhi.io accepts any Docker Hub account - the free tier covers the images we mirror - so this
-      # reuses the credentials the DockerHub release workflows already use.
+      # dhi.io accepts any Docker Hub account - the free tier covers the images we mirror. The job only
+      # pulls from it, so the dockerhub-mirror environment holds a read-only token.
       - name: "Login to dhi.io"
         env:
           DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USER }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN_RO }}
         run: echo "${DOCKERHUB_TOKEN}" | docker login dhi.io -u "${DOCKERHUB_USER}" --password-stdin
       - name: "Login to ghcr.io"
         env:
@@ -263,7 +271,7 @@ jobs:
       (needs.mirror.outputs.moved-past-pins == 'true' ||
       needs.publish-os-deps-images.outputs.moved-os-deps-images == 'true') &&
       (github.event_name == 'schedule' || inputs.trigger-upgrade-check)
-    runs-on: ["ubuntu-slim"]
+    runs-on: ${{ format(fromJSON(needs.build-info.outputs.runner-type)[0], '2+4', '8+16') }}
     timeout-minutes: 10
     permissions:
       actions: write

@@ -25,7 +25,7 @@ from unittest.mock import patch
 import pytest
 import requests
 from requests import HTTPError
-from requests.exceptions import JSONDecodeError
+from requests.exceptions import ConnectionError, JSONDecodeError
 from tenacity import RetryError
 
 from airflow.providers.google.cloud.hooks.dataprep import GoogleDataprepHook
@@ -883,3 +883,52 @@ class TestGoogleDataprepHookRaiseForStatus:
         with pytest.raises(HTTPError):
             self.hook._raise_for_status(response)
         mock_log.return_value.error.assert_called_once_with(text)
+
+
+class TestGoogleDataprepHookCreatingCalls:
+    """A 200 whose body cannot be decoded was still accepted, so the call must not be sent again."""
+
+    CREATING_CALLS: dict[str, dict] = {
+        "run_job_group": {"body_request": DATA},
+        "create_flow": {"body_request": DATA},
+        "copy_flow": {"flow_id": JOB_ID},
+        "run_flow": {"flow_id": JOB_ID, "body_request": DATA},
+        "create_imported_dataset": {"body_request": {"uri": "gs://test/uri", "name": "test_name"}},
+        "create_wrangled_dataset": {
+            "body_request": {"importedDataset": {"id": "1"}, "flow": {"id": "1"}, "name": "d"}
+        },
+        "create_output_object": {"body_request": {"execution": "dataflow", "flowNodeId": 1}},
+        "create_write_settings": {"body_request": {"path": "gs://test/path", "action": "create"}},
+    }
+
+    def setup_method(self):
+        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True) as conn:
+            conn.return_value.extra_dejson = EXTRA
+            self.hook = GoogleDataprepHook(dataprep_conn_id="dataprep_default")
+
+    @pytest.mark.parametrize(("method", "kwargs"), list(CREATING_CALLS.items()))
+    @patch("airflow.providers.google.cloud.hooks.dataprep.requests.post", autospec=True)
+    def test_accepted_but_unreadable_body_does_not_send_the_request_again(self, mock_post, method, kwargs):
+        accepted = mock.MagicMock(spec=requests.Response)
+        accepted.json.side_effect = JSONDecodeError("Expecting value", "", 0)
+        mock_post.return_value = accepted
+        creating_call = getattr(self.hook, method)
+        creating_call.retry.sleep = mock.Mock(spec=lambda sleep_time: None)
+
+        with pytest.raises(JSONDecodeError, match="Expecting value"):
+            creating_call(**kwargs)
+
+        assert mock_post.call_count == 1
+
+    @patch(
+        "airflow.providers.google.cloud.hooks.dataprep.requests.post",
+        autospec=True,
+        side_effect=[ConnectionError(), mock.MagicMock(spec=requests.Response)],
+    )
+    def test_connection_error_is_still_retried(self, mock_post):
+        """A ConnectionError can also follow an accepted POST, so it stays retryable."""
+        self.hook.create_flow.retry.sleep = mock.Mock(spec=lambda sleep_time: None)
+
+        self.hook.create_flow(body_request=DATA)
+
+        assert mock_post.call_count == 2

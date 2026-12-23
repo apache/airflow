@@ -65,6 +65,37 @@ class TestFeatureStoreHook:
         ):
             self.hook = FeatureStoreHook(gcp_conn_id=TEST_GCP_CONN_ID)
 
+    @pytest.mark.parametrize(
+        ("universe_domain", "location", "custom_endpoint", "expected"),
+        [
+            pytest.param(
+                None, TEST_LOCATION, None, f"{TEST_LOCATION}-aiplatform.googleapis.com:443", id="default"
+            ),
+            pytest.param(None, "global", None, None, id="default-global"),
+            pytest.param(
+                None, TEST_LOCATION, "store.googleapis.com", "store.googleapis.com", id="default-custom"
+            ),
+            pytest.param(
+                "apis-example.goog",
+                TEST_LOCATION,
+                None,
+                f"{TEST_LOCATION}-aiplatform.apis-example.goog:443",
+                id="universe",
+            ),
+            pytest.param(
+                "apis-example.goog",
+                TEST_LOCATION,
+                "store.apis-example.goog",
+                "store.apis-example.goog",
+                id="universe-custom",
+            ),
+        ],
+    )
+    def test_get_api_endpoint(self, universe_domain, location, custom_endpoint, expected):
+        env = {} if universe_domain is None else {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": universe_domain}
+        with mock.patch.dict("os.environ", env, clear=True):
+            assert self.hook._get_api_endpoint(location, custom_endpoint) == expected
+
     @mock.patch(BASE_STRING.format("GoogleBaseHook.get_client_options"))
     @mock.patch(FEATURE_STORE_CLIENT_STRING.format("FeatureOnlineStoreAdminServiceClient"), autospec=True)
     @mock.patch(BASE_STRING.format("GoogleBaseHook.get_credentials"))

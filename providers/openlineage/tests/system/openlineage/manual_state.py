@@ -28,7 +28,8 @@ the same Dags run in the e2e tests and in other deployments:
   ``SYSTEM_TESTS_OL_API_PASSWORD`` are used: exchanged for a token on Airflow 3, as basic auth on Airflow 2.
 
 The REST API version follows the Airflow version the task runs on: ``/api/v2`` on Airflow 3, ``/api/v1`` on 2.
-A request that times out is retried a few times, as the API server may be behind a proxy that sometimes hangs.
+A request that times out or can't connect is retried a few times, and a GET that gets a server error, as the API
+server may stall under load or be behind a proxy that sometimes hangs.
 """
 
 from __future__ import annotations
@@ -55,7 +56,8 @@ API_URL = (os.getenv("SYSTEM_TESTS_OL_API_URL") or "http://airflow-apiserver:808
 IS_API_V2 = AIRFLOW_VERSION.major >= 3
 POLL_INTERVAL_SECONDS = 2
 TOKEN_ATTEMPTS = 10
-REQUEST_ATTEMPTS = 4
+REQUEST_ATTEMPTS = 6
+REQUEST_RETRY_DELAY_SECONDS = 5
 FINISHED_DAG_RUN_STATES = ("success", "failed")
 
 
@@ -110,13 +112,33 @@ def _request(method: str, path: str, **kwargs) -> Any:
                 **_get_auth(),
                 **kwargs,
             )
-            break
-        except requests.exceptions.ReadTimeout:
-            # Reaching the API server through a proxy or an ingress, as a deployment other than the e2e one does,
-            # a request sometimes hangs until its timeout: a new connection usually gets through
+        except (requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError) as e:
+            # The API server can stall for a while under load (it does in the e2e tests), and reached through a
+            # proxy or an ingress a request sometimes hangs: a new connection usually gets through
             if attempt == REQUEST_ATTEMPTS:
                 raise
-            log.warning("%s %s timed out (attempt %s/%s), retrying", method, path, attempt, REQUEST_ATTEMPTS)
+            log.warning(
+                "%s %s failed with %s (attempt %s/%s), retrying",
+                method,
+                path,
+                type(e).__name__,
+                attempt,
+                REQUEST_ATTEMPTS,
+            )
+        else:
+            # Only a GET is retried on a server error: a clear or a state change may have been applied already,
+            # and doing it twice changes the events the Dags check
+            if response.status_code < 500 or method != "GET" or attempt == REQUEST_ATTEMPTS:
+                break
+            log.warning(
+                "%s %s failed with %s (attempt %s/%s), retrying",
+                method,
+                path,
+                response.status_code,
+                attempt,
+                REQUEST_ATTEMPTS,
+            )
+        time.sleep(REQUEST_RETRY_DELAY_SECONDS * attempt)
     if not response.ok:
         raise RuntimeError(f"{method} {path} failed with {response.status_code}: {response.text}")
     return response.json()

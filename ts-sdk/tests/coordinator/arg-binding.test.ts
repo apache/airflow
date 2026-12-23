@@ -26,6 +26,7 @@ import type { ArgBindings } from "../../src/generated/supervisor.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import type { GetXComOpts } from "../../src/sdk/client-types.js";
 import { Dag } from "../../src/sdk/dag.js";
+import { fakeOf, untyped } from "../helpers/casts.js";
 
 function literal(name: string, value: unknown, extra: Record<string, unknown> = {}) {
   return { name, kind: "literal" as const, value, ...extra };
@@ -39,7 +40,7 @@ const NO_RENAMES: ReadonlyMap<string, string> = new Map();
 
 function makeLogs() {
   const warning = vi.fn();
-  const logs = { warning } as unknown as LogChannel;
+  const logs = fakeOf<LogChannel>({ warning });
   return { logs, warning };
 }
 
@@ -50,7 +51,7 @@ function makeClient(upstream: Record<string, XComEntry> = {}) {
     return upstream[opts.taskId ?? ""] ?? { found: false, value: null };
   });
   const pulls: GetXComOpts[] = [];
-  return { client: { getXComEntry } as unknown as CoordinatorClient, getXComEntry, pulls };
+  return { client: fakeOf<CoordinatorClient>({ getXComEntry }), getXComEntry, pulls };
 }
 
 interface BindResult extends BoundArgs {
@@ -82,14 +83,14 @@ describe("a native task's bound arguments", () => {
   it("reach a named handler as the object it destructures", async () => {
     const dag = new Dag("d");
     const seen: unknown[] = [];
-    const store = dag.task("store", async ({ rows }: { rows: number }) => {
+    const store = async ({ rows }: { rows: number }) => {
       seen.push(rows);
-    });
-    store({ rows: 1 });
+    };
+    dag.task("store", store, { rows: 1 });
     const handler = new Bundle(dag).getTaskHandler("d", "store")!;
 
     const { args } = await bind([literal("rows", 7)]);
-    await handler(args as never);
+    await (handler as (args: unknown) => Promise<unknown>)(args);
 
     expect(seen).toEqual([7]);
   });
@@ -217,6 +218,22 @@ describe("resolveArgs", () => {
     expect(warning).not.toHaveBeenCalled();
   });
 
+  it("does not log awaiting or stringifying the arguments as an unbound argument", async () => {
+    const { args, warning } = await bind([literal("rows", 7)]);
+
+    expect(await Promise.resolve(args)).toBe(args);
+    expect(JSON.stringify(args)).toBe('{"rows":7}');
+    expect(warning).not.toHaveBeenCalled();
+  });
+
+  it("binds arguments named then and toJSON", async () => {
+    const { args, warning } = await bind([literal("then", 1), literal("to_json", 2)]);
+
+    const { then, toJSON } = args as { then: number; toJSON: number };
+    expect([then, toJSON]).toEqual([1, 2]);
+    expect(warning).not.toHaveBeenCalled();
+  });
+
   it("folds `in` like a read", async () => {
     const { args } = await bind([literal("region_code", "uk")]);
 
@@ -304,7 +321,7 @@ describe("resolveArgs", () => {
     // An unbound argument reaches the handler as `undefined` and corrupts its
     // output rather than stopping it.
     await expect(bind([xcom("totals", "make_totals")])).rejects.toThrowError(
-      /Task argument "totals" takes the output of upstream task "make_totals", which pushed no return_value XCom/,
+      /Task argument "totals" takes the output of upstream task "make_totals", which pushed no return_value XCom; a task that returns nothing or sets doXcomPush to false pushes none/,
     );
   });
 
@@ -313,7 +330,7 @@ describe("resolveArgs", () => {
     // not four, so the pulls must all be in flight together.
     let inFlight = 0;
     let peak = 0;
-    const client = {
+    const client = fakeOf<CoordinatorClient>({
       getXComEntry: async (opts: GetXComOpts): Promise<XComEntry> => {
         inFlight += 1;
         peak = Math.max(peak, inFlight);
@@ -321,7 +338,7 @@ describe("resolveArgs", () => {
         inFlight -= 1;
         return { found: true, value: opts.taskId ?? null };
       },
-    } as unknown as CoordinatorClient;
+    });
 
     const bound = await resolveArgs(
       [xcom("a", "t_a"), xcom("b", "t_b"), xcom("c", "t_c"), xcom("d", "t_d")],
@@ -387,9 +404,9 @@ describe("resolveArgs", () => {
 
   it("stops mid-pull when the task is aborted", async () => {
     const controller = new AbortController();
-    const client = {
+    const client = fakeOf<CoordinatorClient>({
       getXComEntry: () => new Promise<XComEntry>(() => undefined),
-    } as unknown as CoordinatorClient;
+    });
 
     const pending = resolveArgs([xcom("totals", "make_totals")], {
       client,
@@ -440,10 +457,40 @@ describe("resolveArgs", () => {
   it("refuses a binding kind from a newer Airflow", async () => {
     // Skipping it would leave the argument unbound, and an unbound argument
     // destructures to `undefined` and corrupts the task's output.
-    const unknownKind = [{ name: "totals", kind: "dataset" }] as unknown as ArgBindings;
+    const unknownKind = untyped<ArgBindings>([{ name: "totals", kind: "dataset" }]);
     await expect(bind(unknownKind)).rejects.toThrowError(
       /has binding kind "dataset", which this version of @apache-airflow\/ts-sdk cannot bind/,
     );
+  });
+
+  it.each([
+    [
+      "sequence",
+      { name: "totals", kind: "sequence", task_id: "transform" },
+      /"totals" has binding kind "sequence"/,
+    ],
+    ["param", { name: "row", kind: "param" }, /"row" has binding kind "param"/],
+    ["kwargs", { kind: "kwargs" }, /A task argument has binding kind "kwargs"/],
+  ])(
+    "refuses the %s binding of a mapped task until it is bound",
+    async (_kind, binding, message) => {
+      await expect(bind([binding] as ArgBindings)).rejects.toThrowError(message);
+    },
+  );
+
+  it("refuses a mapped binding before pulling an upstream output", async () => {
+    const mapped = { name: "row", kind: "param" };
+    const { client, getXComEntry } = makeClient({ upstream: { found: true, value: 1 } });
+    const { logs } = makeLogs();
+    await expect(
+      resolveArgs([xcom("total", "upstream"), mapped] as ArgBindings, {
+        client,
+        signal: new AbortController().signal,
+        logs,
+        argNames: NO_RENAMES,
+      }),
+    ).rejects.toThrowError(/has binding kind "param"/);
+    expect(getXComEntry).not.toHaveBeenCalled();
   });
 
   describe("with explicit renames", () => {

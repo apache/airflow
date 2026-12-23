@@ -25,6 +25,7 @@ from datetime import timedelta
 from io import BytesIO
 from tempfile import mkdtemp
 from unittest import mock
+from unittest.mock import ANY
 
 import boto3
 import pytest
@@ -78,30 +79,30 @@ class TestS3CreateBucketOperator:
         )
 
     @mock_aws
-    @mock.patch.object(S3Hook, "create_bucket")
-    @mock.patch.object(S3Hook, "check_for_bucket")
+    @mock.patch.object(S3Hook, "create_bucket", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
     def test_execute_if_bucket_exist(self, mock_check_for_bucket, mock_create_bucket):
         mock_check_for_bucket.return_value = True
         # execute s3 bucket create operator
         self.create_bucket_operator.execute({})
-        mock_check_for_bucket.assert_called_once_with(BUCKET_NAME)
+        mock_check_for_bucket.assert_called_once_with(ANY, BUCKET_NAME)
         mock_create_bucket.assert_not_called()
 
     @mock_aws
-    @mock.patch.object(S3Hook, "create_bucket")
-    @mock.patch.object(S3Hook, "check_for_bucket")
+    @mock.patch.object(S3Hook, "create_bucket", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
     def test_execute_if_not_bucket_exist(self, mock_check_for_bucket, mock_create_bucket):
         mock_check_for_bucket.return_value = False
         # execute s3 bucket create operator
         self.create_bucket_operator.execute({})
-        mock_check_for_bucket.assert_called_once_with(BUCKET_NAME)
+        mock_check_for_bucket.assert_called_once_with(ANY, BUCKET_NAME)
         mock_create_bucket.assert_called_once_with(
-            bucket_name=BUCKET_NAME, region_name=None, bucket_namespace=None
+            ANY, bucket_name=BUCKET_NAME, region_name=None, bucket_namespace=None
         )
 
     @mock_aws
-    @mock.patch.object(S3Hook, "create_bucket")
-    @mock.patch.object(S3Hook, "check_for_bucket")
+    @mock.patch.object(S3Hook, "create_bucket", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
     def test_execute_with_bucket_namespace(self, mock_check_for_bucket, mock_create_bucket):
         mock_check_for_bucket.return_value = False
         operator = S3CreateBucketOperator(
@@ -110,9 +111,9 @@ class TestS3CreateBucketOperator:
             bucket_namespace="account-regional",
         )
         operator.execute({})
-        mock_check_for_bucket.assert_called_once_with(BUCKET_NAME)
+        mock_check_for_bucket.assert_called_once_with(ANY, BUCKET_NAME)
         mock_create_bucket.assert_called_once_with(
-            bucket_name=BUCKET_NAME, region_name=None, bucket_namespace="account-regional"
+            ANY, bucket_name=BUCKET_NAME, region_name=None, bucket_namespace="account-regional"
         )
 
     def test_template_fields(self):
@@ -127,23 +128,23 @@ class TestS3DeleteBucketOperator:
         )
 
     @mock_aws
-    @mock.patch.object(S3Hook, "delete_bucket")
-    @mock.patch.object(S3Hook, "check_for_bucket")
+    @mock.patch.object(S3Hook, "delete_bucket", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
     def test_execute_if_bucket_exist(self, mock_check_for_bucket, mock_delete_bucket):
         mock_check_for_bucket.return_value = True
         # execute s3 bucket delete operator
         self.delete_bucket_operator.execute({})
-        mock_check_for_bucket.assert_called_once_with(BUCKET_NAME)
-        mock_delete_bucket.assert_called_once_with(bucket_name=BUCKET_NAME, force_delete=False)
+        mock_check_for_bucket.assert_called_once_with(ANY, BUCKET_NAME)
+        mock_delete_bucket.assert_called_once_with(ANY, bucket_name=BUCKET_NAME, force_delete=False)
 
     @mock_aws
-    @mock.patch.object(S3Hook, "delete_bucket")
-    @mock.patch.object(S3Hook, "check_for_bucket")
+    @mock.patch.object(S3Hook, "delete_bucket", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
     def test_execute_if_not_bucket_exist(self, mock_check_for_bucket, mock_delete_bucket):
         mock_check_for_bucket.return_value = False
         # execute s3 bucket delete operator
         self.delete_bucket_operator.execute({})
-        mock_check_for_bucket.assert_called_once_with(BUCKET_NAME)
+        mock_check_for_bucket.assert_called_once_with(ANY, BUCKET_NAME)
         mock_delete_bucket.assert_not_called()
 
     def test_template_fields(self):
@@ -158,23 +159,23 @@ class TestS3GetBucketTaggingOperator:
         )
 
     @mock_aws
-    @mock.patch.object(S3Hook, "get_bucket_tagging")
-    @mock.patch.object(S3Hook, "check_for_bucket")
+    @mock.patch.object(S3Hook, "get_bucket_tagging", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
     def test_execute_if_bucket_exist(self, mock_check_for_bucket, get_bucket_tagging):
         mock_check_for_bucket.return_value = True
         # execute s3 get bucket tagging operator
         self.get_bucket_tagging_operator.execute({})
-        mock_check_for_bucket.assert_called_once_with(BUCKET_NAME)
-        get_bucket_tagging.assert_called_once_with(BUCKET_NAME)
+        mock_check_for_bucket.assert_called_once_with(ANY, BUCKET_NAME)
+        get_bucket_tagging.assert_called_once_with(ANY, BUCKET_NAME)
 
     @mock_aws
-    @mock.patch.object(S3Hook, "get_bucket_tagging")
-    @mock.patch.object(S3Hook, "check_for_bucket")
+    @mock.patch.object(S3Hook, "get_bucket_tagging", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
     def test_execute_if_not_bucket_exist(self, mock_check_for_bucket, get_bucket_tagging):
         mock_check_for_bucket.return_value = False
         # execute s3 get bucket tagging operator
         self.get_bucket_tagging_operator.execute({})
-        mock_check_for_bucket.assert_called_once_with(BUCKET_NAME)
+        mock_check_for_bucket.assert_called_once_with(ANY, BUCKET_NAME)
         get_bucket_tagging.assert_not_called()
 
     def test_template_fields(self):
@@ -190,25 +191,25 @@ class TestS3PutBucketTaggingOperator:
         )
 
     @mock_aws
-    @mock.patch.object(S3Hook, "put_bucket_tagging")
-    @mock.patch.object(S3Hook, "check_for_bucket")
+    @mock.patch.object(S3Hook, "put_bucket_tagging", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
     def test_execute_if_bucket_exist(self, mock_check_for_bucket, put_bucket_tagging):
         mock_check_for_bucket.return_value = True
         # execute s3 put bucket tagging operator
         self.put_bucket_tagging_operator.execute({})
-        mock_check_for_bucket.assert_called_once_with(BUCKET_NAME)
+        mock_check_for_bucket.assert_called_once_with(ANY, BUCKET_NAME)
         put_bucket_tagging.assert_called_once_with(
-            key=None, value=None, tag_set=TAG_SET, bucket_name=BUCKET_NAME
+            ANY, key=None, value=None, tag_set=TAG_SET, bucket_name=BUCKET_NAME
         )
 
     @mock_aws
-    @mock.patch.object(S3Hook, "put_bucket_tagging")
-    @mock.patch.object(S3Hook, "check_for_bucket")
+    @mock.patch.object(S3Hook, "put_bucket_tagging", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
     def test_execute_if_not_bucket_exist(self, mock_check_for_bucket, put_bucket_tagging):
         mock_check_for_bucket.return_value = False
         # execute s3 put bucket tagging operator
         self.put_bucket_tagging_operator.execute({})
-        mock_check_for_bucket.assert_called_once_with(BUCKET_NAME)
+        mock_check_for_bucket.assert_called_once_with(ANY, BUCKET_NAME)
         put_bucket_tagging.assert_not_called()
 
     def test_template_fields(self):
@@ -223,23 +224,23 @@ class TestS3DeleteBucketTaggingOperator:
         )
 
     @mock_aws
-    @mock.patch.object(S3Hook, "delete_bucket_tagging")
-    @mock.patch.object(S3Hook, "check_for_bucket")
+    @mock.patch.object(S3Hook, "delete_bucket_tagging", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
     def test_execute_if_bucket_exist(self, mock_check_for_bucket, delete_bucket_tagging):
         mock_check_for_bucket.return_value = True
         # execute s3 delete bucket tagging operator
         self.delete_bucket_tagging_operator.execute({})
-        mock_check_for_bucket.assert_called_once_with(BUCKET_NAME)
-        delete_bucket_tagging.assert_called_once_with(BUCKET_NAME)
+        mock_check_for_bucket.assert_called_once_with(ANY, BUCKET_NAME)
+        delete_bucket_tagging.assert_called_once_with(ANY, BUCKET_NAME)
 
     @mock_aws
-    @mock.patch.object(S3Hook, "delete_bucket_tagging")
-    @mock.patch.object(S3Hook, "check_for_bucket")
+    @mock.patch.object(S3Hook, "delete_bucket_tagging", autospec=True)
+    @mock.patch.object(S3Hook, "check_for_bucket", autospec=True)
     def test_execute_if_not_bucket_exist(self, mock_check_for_bucket, delete_bucket_tagging):
         mock_check_for_bucket.return_value = False
         # execute s3 delete bucket tagging operator
         self.delete_bucket_tagging_operator.execute({})
-        mock_check_for_bucket.assert_called_once_with(BUCKET_NAME)
+        mock_check_for_bucket.assert_called_once_with(ANY, BUCKET_NAME)
         delete_bucket_tagging.assert_not_called()
 
     def test_template_fields(self):
@@ -265,7 +266,7 @@ class TestS3FileTransformOperator:
             if e.errno != errno.ENOENT:
                 raise e
 
-    @mock.patch("subprocess.Popen")
+    @mock.patch("subprocess.Popen", autospec=True)
     @mock.patch.object(S3FileTransformOperator, "log")
     @mock_aws
     def test_execute_with_transform_script(self, mock_log, mock_popen):
@@ -286,7 +287,7 @@ class TestS3FileTransformOperator:
             [mock.call(line.decode(sys.getdefaultencoding())) for line in process_output]
         )
 
-    @mock.patch("subprocess.Popen")
+    @mock.patch("subprocess.Popen", autospec=True)
     @mock_aws
     def test_execute_with_failing_transform_script(self, mock_popen):
         self.mock_process(mock_popen, return_code=42)
@@ -305,7 +306,7 @@ class TestS3FileTransformOperator:
 
         assert str(ctx.value) == "Transform script failed: 42"
 
-    @mock.patch("subprocess.Popen")
+    @mock.patch("subprocess.Popen", autospec=True)
     @mock_aws
     def test_execute_with_transform_script_args(self, mock_popen):
         self.mock_process(mock_popen, process_output=[b"Foo", b"Bar", b"Baz"])
@@ -324,7 +325,9 @@ class TestS3FileTransformOperator:
 
         assert script_args == mock_popen.call_args.args[0][3:]
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.select_key", return_value="input")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.s3.S3Hook.select_key", return_value="input", autospec=True
+    )
     @mock_aws
     def test_execute_with_select_expression(self, mock_select_key):
         input_path, output_path = self.s3_paths()
@@ -342,6 +345,7 @@ class TestS3FileTransformOperator:
         op.execute(None)
 
         mock_select_key.assert_called_once_with(
+            ANY,
             key=input_path,
             expression=select_expression,
             input_serialization=input_serialization,
@@ -352,7 +356,9 @@ class TestS3FileTransformOperator:
         result = conn.get_object(Bucket=self.bucket, Key=self.output_key)
         assert self.content == result["Body"].read()
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.select_key", return_value="input")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.s3.S3Hook.select_key", return_value="input", autospec=True
+    )
     @mock_aws
     def test_execute_with_select_expression_and_serialization_config(self, mock_select_key):
         input_path, output_path = self.s3_paths()
@@ -375,6 +381,7 @@ class TestS3FileTransformOperator:
         input_serialization = select_expr_serialization_config.get("input_serialization")
         output_serialization = select_expr_serialization_config.get("output_serialization")
         mock_select_key.assert_called_once_with(
+            ANY,
             key=input_path,
             expression=select_expression,
             input_serialization=input_serialization,
@@ -827,7 +834,7 @@ class TestS3CopyPrefixOperator:
             continue_on_failure=False,
         )
 
-        with mock.patch.object(op.hook, "copy_object", side_effect=Exception("Copy failed")):
+        with mock.patch.object(op.hook, "copy_object", side_effect=Exception("Copy failed"), autospec=True):
             with pytest.raises(
                 RuntimeError, match=f"Failed to copy {self.source_prefix}file1.txt: Copy failed"
             ):
@@ -855,7 +862,9 @@ class TestS3CopyPrefixOperator:
                 raise Exception("Copy failed for file1")
             return None
 
-        with mock.patch.object(op.hook, "copy_object", side_effect=mock_copy_object) as mock_copy:
+        with mock.patch.object(
+            op.hook, "copy_object", side_effect=mock_copy_object, autospec=True
+        ) as mock_copy:
             with pytest.raises(RuntimeError, match=r"Failed to copy 1 object\(s\)"):
                 op.execute(None)
 
@@ -1251,7 +1260,7 @@ class TestS3DeleteObjectsOperator:
         assert lineage.inputs == expected_inputs
 
     @pytest.mark.parametrize("keys", ("", []))
-    @mock.patch("airflow.providers.amazon.aws.operators.s3.S3Hook")
+    @mock.patch("airflow.providers.amazon.aws.operators.s3.S3Hook", autospec=True)
     def test_get_openlineage_facets_on_complete_no_objects(self, mock_hook, keys):
         op = S3DeleteObjectsOperator(
             task_id="test_task_s3_delete_single_object", bucket="testbucket", keys=keys
@@ -1269,7 +1278,7 @@ class TestS3DeleteObjectsOperator:
 
 
 class TestS3CreateObjectOperator:
-    @mock.patch.object(S3Hook, "load_string")
+    @mock.patch.object(S3Hook, "load_string", autospec=True)
     def test_execute_if_data_is_string(self, mock_load_string):
         data = "data"
         operator = S3CreateObjectOperator(
@@ -1280,9 +1289,11 @@ class TestS3CreateObjectOperator:
         )
         operator.execute(None)
 
-        mock_load_string.assert_called_once_with(data, S3_KEY, BUCKET_NAME, False, False, None, None, None)
+        mock_load_string.assert_called_once_with(
+            ANY, data, S3_KEY, BUCKET_NAME, False, False, None, None, None
+        )
 
-    @mock.patch.object(S3Hook, "load_bytes")
+    @mock.patch.object(S3Hook, "load_bytes", autospec=True)
     def test_execute_if_data_is_bytes(self, mock_load_bytes):
         data = b"data"
         operator = S3CreateObjectOperator(
@@ -1293,9 +1304,9 @@ class TestS3CreateObjectOperator:
         )
         operator.execute(None)
 
-        mock_load_bytes.assert_called_once_with(data, S3_KEY, BUCKET_NAME, False, False, None)
+        mock_load_bytes.assert_called_once_with(ANY, data, S3_KEY, BUCKET_NAME, False, False, None)
 
-    @mock.patch.object(S3Hook, "load_string")
+    @mock.patch.object(S3Hook, "load_string", autospec=True)
     def test_execute_if_s3_bucket_not_provided(self, mock_load_string):
         data = "data"
         operator = S3CreateObjectOperator(
@@ -1305,7 +1316,52 @@ class TestS3CreateObjectOperator:
         )
         operator.execute(None)
 
-        mock_load_string.assert_called_once_with(data, S3_KEY, BUCKET_NAME, False, False, None, None, None)
+        mock_load_string.assert_called_once_with(
+            ANY, data, S3_KEY, BUCKET_NAME, False, False, None, None, None
+        )
+
+    @mock_aws
+    @pytest.mark.parametrize(
+        ("data", "extra_args"),
+        [
+            pytest.param("<h1>report</h1>", {"ContentType": "text/html"}, id="content-type-string"),
+            pytest.param(b'{"status": "ok"}', {"ContentType": "application/json"}, id="content-type-bytes"),
+            pytest.param("report", {"CacheControl": "max-age=3600"}, id="cache-control"),
+            pytest.param("report", {"Metadata": {"team": "data"}}, id="metadata"),
+        ],
+    )
+    def test_execute_with_extra_args(self, data, extra_args):
+        conn = boto3.client("s3")
+        conn.create_bucket(Bucket=BUCKET_NAME)
+        operator = S3CreateObjectOperator(
+            task_id="test-s3-create-object-operator",
+            s3_bucket=BUCKET_NAME,
+            s3_key=S3_KEY,
+            data=data,
+            extra_args=extra_args,
+        )
+        operator.execute(None)
+
+        head = conn.head_object(Bucket=BUCKET_NAME, Key=S3_KEY)
+        assert {key: head[key] for key in extra_args} == extra_args
+
+    @mock_aws
+    def test_execute_with_templated_extra_args(self):
+        conn = boto3.client("s3")
+        conn.create_bucket(Bucket=BUCKET_NAME)
+        operator = S3CreateObjectOperator(
+            task_id="test-s3-create-object-operator",
+            s3_bucket=BUCKET_NAME,
+            s3_key=S3_KEY,
+            data="report",
+            extra_args={"Metadata": {"run_id": "{{ run_id }}"}},
+        )
+        operator.render_template_fields({"run_id": "manual__2026-01-01"})
+        operator.execute(None)
+
+        assert conn.head_object(Bucket=BUCKET_NAME, Key=S3_KEY)["Metadata"] == {
+            "run_id": "manual__2026-01-01"
+        }
 
     @pytest.mark.parametrize(("bucket", "key"), (("bucket", "file.txt"), (None, "s3://bucket/file.txt")))
     def test_get_openlineage_facets_on_start(self, bucket, key):

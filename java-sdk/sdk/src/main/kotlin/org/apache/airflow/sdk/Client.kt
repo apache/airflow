@@ -23,6 +23,7 @@ import org.apache.airflow.sdk.execution.ArgBinding
 import org.apache.airflow.sdk.execution.Client
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.decodeArgBindings
+import org.apache.airflow.sdk.internal.ArgValues
 import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -160,7 +161,7 @@ class Client internal constructor(
    * - For a mapped task, its "collective result": the values of all its
    *   instances in a list, ordered by map index. Instances that pushed nothing
    *   are left out. If none pushed a value, including when the task expanded
-   *   to no instances, the result is an empty list, or `null` on Airflow 3.4.
+   *   to no instances, the result is `null`.
    *
    * A map index reads that one instance's value. One that selects no task
    * instance of the task, such as any map index of a task that is not mapped,
@@ -185,18 +186,89 @@ class Client internal constructor(
       ).value
 
   /**
+   * Reads an XCom value as the untyped [getXCom] does, decoded into [type] as a
+   * task argument is.
+   *
+   * @param type The class to decode the value into.
+   * @param key XCom key to read; defaults to [XCOM_RETURN_KEY].
+   * @param dagId Dag that owns the XCom; defaults to the current Dag.
+   * @param taskId Task that pushed the XCom.
+   * @param runId Run that produced the XCom; defaults to the current run.
+   * @param mapIndex Map index of the task instance to read, or `null` to read
+   *    the task's result, as the untyped [getXCom] reads it.
+   * @param includePriorDates If `true`, also search earlier Dag-run dates.
+   * @return The value, or `null` if none was pushed.
+   * @throws ApiError if the API call fails.
+   */
+  @JvmOverloads fun <T> getXCom(
+    type: Class<T>,
+    key: String = XCOM_RETURN_KEY,
+    dagId: String = details.ti.dagId,
+    taskId: String,
+    runId: String = details.ti.runId,
+    mapIndex: Int? = null,
+    includePriorDates: Boolean = false,
+  ): T? {
+    val value = getXCom(key, dagId, taskId, runId, mapIndex, includePriorDates)
+    @Suppress("UNCHECKED_CAST")
+    return ArgValues.decode(value, type) as T?
+  }
+
+  /**
+   * Every value that task [taskId] stored under [key] in a Dag run, each decoded
+   * into [elementType] when it is read: every iteration of a task in a loop's
+   * body, read from outside the loop. Nothing is fetched until the sequence is
+   * read.
+   *
+   * It takes [getXCom]'s parameters but `mapIndex` and `includePriorDates`: a
+   * sequence holds every value of one run, so it has neither one instance nor
+   * earlier runs to pick.
+   *
+   * @param elementType The class to decode each value into.
+   * @param key XCom key to read; defaults to [XCOM_RETURN_KEY].
+   * @param dagId Dag that owns the values; defaults to the current Dag.
+   * @param taskId Task that pushed the values.
+   * @param runId Run that produced the values; defaults to the current run.
+   */
+  @JvmOverloads fun <E> getXComSequence(
+    elementType: Class<E>,
+    key: String = XCOM_RETURN_KEY,
+    dagId: String = details.ti.dagId,
+    taskId: String,
+    runId: String = details.ti.runId,
+  ): XComSequence<E> =
+    LazyXComSequence(
+      impl,
+      dagId,
+      runId,
+      taskId,
+      key,
+      previousIteration = false,
+      elementType = elementType,
+    )
+
+  /**
    * Pushes an XCom value for downstream tasks to read.
    *
    * @param key XCom key; defaults to [XCOM_RETURN_KEY].
-   * @param value Value to push. Must be JSON-serializable. The SDK rejects byte
-   *    arrays, so encode binary data as a string first, for example with Base64.
+   * @param value Value to push. Must be JSON-serializable; `null` stores a null
+   *    XCom. The SDK rejects byte arrays, so encode binary data as a string
+   *    first, for example with Base64. Objects are encoded with Jackson and the
+   *    Jackson modules in the bundle, so Scala values need `jackson-module-scala`.
+   *    A Java bean, record or Kotlin data class is stored as an object of its
+   *    properties. Without `jackson-module-scala`, a Scala collection or `Option`
+   *    is stored as its bean properties, and a case class, which has none, is
+   *    rejected. A Jackson module that fails to load or register, such as one
+   *    built for another Jackson version, is skipped with a warning in the task
+   *    log.
    * @throws ApiError if the API call fails.
    * @throws IllegalArgumentException if [value] is or contains a type that the
-   *    SDK cannot send, such as a byte array.
+   *    SDK cannot send, such as a byte array or an object with no properties to
+   *    encode.
    */
   @JvmOverloads fun setXCom(
     key: String = XCOM_RETURN_KEY,
-    value: Any,
+    value: Any?,
   ) = impl.setXCom(
     key = key,
     value = value,
@@ -281,11 +353,12 @@ class TaskStateStore internal constructor(
    * Stores [value] under [key], replacing any existing value.
    *
    * @param key State key.
-   * @param value Value to store. Must be JSON-serializable.
+   * @param value Value to store, encoded as for [setXCom][Client.setXCom].
    * @param retention How long to keep the key. Must be positive, or
    *   [NEVER_EXPIRE]; `null` uses `[state_store] default_retention_days`.
-   * @throws IllegalArgumentException if [retention] is zero or negative, or the
-   *   default retention from the environment is not a non-negative integer.
+   * @throws IllegalArgumentException if [value] cannot be sent, if [retention] is
+   *   zero or negative, or if the default retention from the environment is not a
+   *   non-negative integer.
    * @throws IllegalStateException if [retention] is `null` and the coordinator
    *   did not pass `[state_store] default_retention_days` to the JVM.
    * @throws ApiError if the API call fails.
