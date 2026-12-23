@@ -782,14 +782,13 @@ def test_run_once_stops_draining_busy_sockets(jobless_supervisor, mocker, trigge
     TriggerRunnerSupervisor.heartbeat.assert_called_once()
 
 
-def test_run_once_keeps_servicing_runner_activity_for_a_second(jobless_supervisor, mocker):
+def test_run_once_keeps_servicing_runner_activity_for_a_second(jobless_supervisor, mocker, triggerer_clock):
     """Log lines and requests from the runner don't each start another pass of database work."""
     _patch_run_once_database_work(mocker)
-    clock = [100.0]
-    mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", side_effect=lambda: clock[0])
+    triggerer_clock.return_value = 100.0
 
     def service_log_line(self, _):
-        clock[0] += 0.3
+        triggerer_clock.return_value += 0.3
 
     service = mocker.patch.object(
         TriggerRunnerSupervisor, "_service_subprocess", autospec=True, side_effect=service_log_line
@@ -1169,20 +1168,17 @@ def test_heartbeat_watchdog_counts_unread_runner_request(
 
 @pytest.mark.parametrize("request_fails", [False, True], ids=["answered", "failed"])
 def test_heartbeat_watchdog_does_not_count_time_spent_on_runner_request(
-    supervisor_builder, mocker, request_fails
+    supervisor_builder, mocker, request_fails, triggerer_clock
 ):
     """The runner waits for the reply to its request, so that time says nothing about its event loop."""
     supervisor = supervisor_builder()
     perform_heartbeat_mock = mocker.patch(
         "airflow.jobs.triggerer_job_runner.perform_heartbeat", autospec=True
     )
-    monotonic = mocker.patch(
-        "airflow.jobs.triggerer_job_runner.time.monotonic", autospec=True, return_value=0.0
-    )
     mocker.patch.object(TriggerRunnerSupervisor, "make_client", autospec=True)
 
     def get_xcom_for_longer_than_threshold(client, msg):
-        monotonic.return_value += 31.0
+        triggerer_clock.return_value += 31.0
         if request_fails:
             raise RuntimeError("API server did not answer")
         return OKResponse(ok=True), {}
@@ -1195,7 +1191,7 @@ def test_heartbeat_watchdog_does_not_count_time_spent_on_runner_request(
     requests = supervisor.handle_requests(log=mocker.Mock(spec=FilteringBoundLogger))
     next(requests)
     # The runner's previous request was handled just before this one arrived.
-    supervisor._last_runner_comms = monotonic.return_value
+    supervisor._last_runner_comms = triggerer_clock.return_value
 
     requests.send(
         _RequestFrame(id=1, body=GetXCom(key="k", dag_id="d", run_id="r", task_id="t").model_dump())
@@ -2360,11 +2356,11 @@ async def test_trigger_lifecycle(session, supervisor_builder):
         (FileDeleteTrigger("/tmp/foo.txt", poke_interval=1), 1, 0),
     ],
 )
-@patch("time.monotonic", side_effect=itertools.count(start=1, step=60))
-def test_trigger_log(mock_monotonic, trigger, watcher_count, trigger_count, session, capsys):
+def test_trigger_log(triggerer_clock, trigger, watcher_count, trigger_count, session, capsys):
     """
     Checks that the triggerer will log watcher and trigger in separate lines.
     """
+    triggerer_clock.side_effect = itertools.count(start=1, step=60)
     create_trigger_in_db(session, trigger)
     trigger_line = f"{trigger_count} triggers currently running"
     watcher_line = f"{watcher_count} watchers currently running"
@@ -3380,15 +3376,20 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert task_log.read_text() == '{"n": 0}\n'
         assert not orphan.parent.exists()
 
+    @pytest.fixture
+    def watcher_clock(self, mocker):
+        mock_time = mocker.patch("airflow.utils.log.watcher_log.time", autospec=True)
+        mock_time.time.side_effect = time.time
+        return mock_time.monotonic
+
     def test_orphans_are_looked_for_at_start_and_once_more_after_the_health_threshold(
-        self, jobless_supervisor, mocker
+        self, jobless_supervisor, mocker, watcher_clock
     ):
-        clock = mocker.patch("airflow.utils.log.watcher_log.time.monotonic", return_value=1000.0)
         upload = mocker.patch.object(WatcherLogs, "handle_orphaned_trigger_logs", autospec=True)
 
         with conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"}):
             for now in (1000.0, 1010.0, 1031.0, 1100.0):
-                clock.return_value = now
+                watcher_clock.return_value = now
                 jobless_supervisor.watcher_logs.maybe_handle_orphaned_trigger_logs(None)
                 if jobless_supervisor.watcher_logs._orphan_scan_thread is not None:
                     jobless_supervisor.watcher_logs._orphan_scan_thread.join()
@@ -3460,12 +3461,11 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert {"trigger_id": 3, "error": "[Errno 28] No space left on device"} in cap_structlog
         assert jobless_supervisor.logger_cache == {}
 
-    @mock.patch("airflow.jobs.triggerer_job_runner.time.monotonic")
     def test_a_log_file_error_is_reported_at_most_once_a_minute(
-        self, clock, jobless_supervisor, cap_structlog
+        self, triggerer_clock, jobless_supervisor, cap_structlog
     ):
         for now in (100.0, 130.0, 161.0):
-            clock.return_value = now
+            triggerer_clock.return_value = now
             jobless_supervisor._warn_trigger_log_error(5, OSError(28, "No space left on device"))
 
         assert [e.get("trigger_id") for e in cap_structlog if e.get("error")] == [5, 5]
@@ -3776,7 +3776,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         ]
 
     def test_files_a_stopped_scan_left_claimed_are_uploaded_once_the_claim_is_stale(
-        self, supervisor_builder, session, mocker, tmp_path
+        self, supervisor_builder, session, mocker, tmp_path, watcher_clock
     ):
         # Stopped mid-scan, its container restarted at once: both scans of the new triggerer see the claim.
         own = supervisor_builder()
@@ -3786,7 +3786,6 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         claim.touch()
         store = self.S3RemoteLogIO(tmp_path)
         mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
-        clock = mocker.patch("airflow.utils.log.watcher_log.time.monotonic", return_value=1000.0)
         watcher_logs = own.watcher_logs
 
         with conf_vars(
@@ -3798,7 +3797,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
             for now in (1000.0, 1031.0, 1700.0):
                 if now == 1700.0:
                     os.utime(claim, (time.time() - 601, time.time() - 601))
-                clock.return_value = now
+                watcher_clock.return_value = now
                 watcher_logs.maybe_handle_orphaned_trigger_logs(own.job.id)
                 if watcher_logs._orphan_scan_thread is not None:
                     watcher_logs._orphan_scan_thread.join()
@@ -4535,14 +4534,7 @@ class TestTriggerRunner:
         trigger_runner.log = AsyncMock()
         triggerer_clock.side_effect = [1.0, 1.4]
 
-        async def fake_sleep(_):
-            trigger_runner.stop = True
-
-        with (
-            patch("airflow.jobs.triggerer_job_runner.asyncio.sleep", side_effect=fake_sleep),
-            patch("airflow.jobs.triggerer_job_runner.stats.incr") as mock_stats_incr,
-        ):
-            await trigger_runner.block_watchdog()
+        mock_stats_incr = await self._run_watchdog_once(trigger_runner)
 
         trigger_runner.log.ainfo.assert_not_called()
         mock_stats_incr.assert_not_called()
@@ -4565,14 +4557,7 @@ class TestTriggerRunner:
         trigger_runner.log = AsyncMock()
         triggerer_clock.side_effect = [1.0, 1.6]
 
-        async def fake_sleep(_):
-            trigger_runner.stop = True
-
-        with (
-            patch("airflow.jobs.triggerer_job_runner.asyncio.sleep", side_effect=fake_sleep),
-            patch("airflow.jobs.triggerer_job_runner.stats.incr") as mock_stats_incr,
-        ):
-            await trigger_runner.block_watchdog()
+        mock_stats_incr = await self._run_watchdog_once(trigger_runner)
 
         trigger_runner.log.ainfo.assert_awaited_once()
         log_message, elapsed, threshold = trigger_runner.log.ainfo.await_args.args
@@ -4580,6 +4565,19 @@ class TestTriggerRunner:
         assert elapsed == pytest.approx(0.6)
         assert threshold == 0.5
         mock_stats_incr.assert_called_once_with("triggers.blocked_main_thread", tags=expected_tags)
+
+    @staticmethod
+    async def _run_watchdog_once(trigger_runner: TriggerRunner):
+        async def fake_sleep(_):
+            trigger_runner.stop = True
+
+        with (
+            patch("airflow.jobs.triggerer_job_runner.asyncio", autospec=True) as mock_asyncio,
+            patch("airflow.jobs.triggerer_job_runner.stats.incr", autospec=True) as mock_stats_incr,
+        ):
+            mock_asyncio.sleep.side_effect = fake_sleep
+            await trigger_runner.block_watchdog()
+        return mock_stats_incr
 
     def test_run_inline_trigger_canceled(self, session) -> None:
         trigger_runner = TriggerRunner()
@@ -5308,10 +5306,9 @@ class TestTriggerRunner:
         runner.team_name = team_name
         runner.to_create.append(workload)
 
-        with (
-            patch("airflow.jobs.triggerer_job_runner.time.monotonic", return_value=101.5),
-            patch("airflow.jobs.triggerer_job_runner.time.time", return_value=90.0),
-        ):
+        with patch("airflow.jobs.triggerer_job_runner.time", autospec=True) as mock_time:
+            mock_time.monotonic.return_value = 101.5
+            mock_time.time.return_value = 90.0
             await runner.create_triggers()
 
         mock_timing.assert_any_call(
@@ -7614,8 +7611,9 @@ class TestTriggerFailureRecording:
         assert format_trigger_error(exc) == expected
 
     @pytest.fixture
-    def clock(self, mocker):
-        return mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", return_value=1000.0)
+    def clock(self, triggerer_clock):
+        triggerer_clock.return_value = 1000.0
+        return triggerer_clock
 
     @pytest.fixture
     def supervisor(self, jobless_supervisor, mocker, clock):
