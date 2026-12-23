@@ -506,18 +506,6 @@ def _execute_callbacks(
     return failed
 
 
-def _get_unvalidated_params(
-    dag: DAG, task: BaseOperator | MappedOperator, dag_run_conf: dict[str, Any] | None
-) -> dict[str, Any]:
-    """Merge the Dag's params, the task's params and the run's conf as ``process_params`` does, unvalidated."""
-    params: dict[str, Any] = {}
-    for source in (dag.params, task.params):
-        params.update((key, param.value if param.has_value else None) for key, param in source.items())
-    if conf.getboolean("core", "dag_run_conf_overrides_params") and dag_run_conf:
-        params.update(dag_run_conf)
-    return params
-
-
 def _build_dag_callback_context(
     *,
     dag: DAG,
@@ -554,9 +542,7 @@ def _build_dag_callback_context(
             run_id=request.run_id,
             error=str(error),
         )
-    context = runtime_ti.get_template_context(validate_params=False)
-    context["params"] = _get_unvalidated_params(dag, task, dag_run.conf)
-    return context
+    return runtime_ti.get_template_context(validate_params=False)
 
 
 def _execute_dag_callbacks(

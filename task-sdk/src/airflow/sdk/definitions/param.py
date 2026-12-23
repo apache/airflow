@@ -388,6 +388,7 @@ def process_params(
     dagrun_conf: dict[str, Any] | None,
     *,
     suppress_exception: bool,
+    validate: bool = True,
 ) -> dict[str, Any]:
     """Merge, validate params, and convert them into a simple dict."""
     from airflow.sdk.configuration import conf
@@ -406,6 +407,14 @@ def process_params(
         # templates via context["dag_run"].conf even when this setting is False, so those values
         # need to be registered with the masker either way, not only when merged into task params.
         _mask_password_values(params, dagrun_conf)
+
+    if not validate:
+        raw_params = {key: param.value if param.has_value else None for key, param in params.items()}
+        _mask_password_values(params, raw_params)
+        if conf.getboolean("core", "dag_run_conf_overrides_params") and dagrun_conf:
+            logger.debug("Updating task params (%s) with DagRun.conf (%s)", raw_params, dagrun_conf)
+            raw_params.update(dagrun_conf)
+        return raw_params
 
     if conf.getboolean("core", "dag_run_conf_overrides_params") and dagrun_conf:
         # Mask params' own current values before logging params below: dag.params/task.params

@@ -9432,4 +9432,4 @@ def test_get_template_context_validate_params_false(create_runtime_ti):
     assert context["ti"] is ti
     assert "task_instance_key_str" in context
     assert context["dag_run"].conf == {"required_param": 5}
-    assert context["params"] == {"required_param": None, "other": 1}
+    assert context["params"] == {"required_param": 5, "other": 1}

@@ -382,7 +382,11 @@ class RuntimeTaskInstance(TaskInstance):
             dag_run_conf = from_server.dag_run.conf or dag_run_conf
 
         validated_params = process_params(
-            self.task.dag, self.task, dag_run_conf, suppress_exception=not validate_params
+            self.task.dag,
+            self.task,
+            dag_run_conf,
+            suppress_exception=not validate_params,
+            validate=validate_params,
         )
 
         # Cache the context object, which ensures that all calls to get_template_context

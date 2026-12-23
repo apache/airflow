@@ -563,3 +563,94 @@ class TestProcessParams:
 
         assert resolved["one_time_code"] == "super-secret-value"
         mock_mask_secret.assert_any_call("super-secret-value")
+
+    def test_unvalidated_preserves_missing_default_and_invalid_values(self):
+        dag = self._make_dag(
+            {
+                "missing_required": Param(type="string"),
+                "with_default": Param("default_val", type="string"),
+                "falsy_default": Param(0, type="integer"),
+                "invalid_conf": Param(type="string"),
+            }
+        )
+        task = self._make_task()
+
+        resolved = process_params(
+            dag,
+            task,
+            {"invalid_conf": 5, "extra_key": "raw"},
+            suppress_exception=True,
+            validate=False,
+        )
+
+        assert resolved == {
+            "missing_required": None,
+            "with_default": "default_val",
+            "falsy_default": 0,
+            "invalid_conf": 5,
+            "extra_key": "raw",
+        }
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "False"})
+    def test_unvalidated_respects_dag_run_conf_overrides_params_false(self):
+        dag = self._make_dag(
+            {
+                "missing_required": Param(type="string"),
+                "with_default": Param("default_val", type="string"),
+            }
+        )
+        task = self._make_task()
+
+        resolved = process_params(
+            dag,
+            task,
+            {"missing_required": 5, "with_default": "override", "extra_key": "ignored"},
+            suppress_exception=True,
+            validate=False,
+        )
+
+        assert resolved == {
+            "missing_required": None,
+            "with_default": "default_val",
+        }
+
+    @mock.patch("airflow.sdk.definitions.param.mask_secret", autospec=True)
+    def test_unvalidated_masks_password_default_with_empty_conf(self, mock_mask_secret):
+        dag = self._make_dag({"secret": Param("default-secret", type="string", format="password")})
+        task = self._make_task()
+
+        resolved = process_params(dag, task, None, suppress_exception=True, validate=False)
+
+        assert resolved == {"secret": "default-secret"}
+        mock_mask_secret.assert_called_once_with("default-secret")
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "False"})
+    @mock.patch("airflow.sdk.definitions.param.mask_secret", autospec=True)
+    def test_unvalidated_masks_password_when_overrides_params_disabled(self, mock_mask_secret):
+        dag = self._make_dag({"secret": Param("default-secret", type="string", format="password")})
+        task = self._make_task()
+
+        resolved = process_params(
+            dag,
+            task,
+            {"secret": "conf-secret"},
+            suppress_exception=True,
+            validate=False,
+        )
+
+        assert resolved == {"secret": "default-secret"}
+        mock_mask_secret.assert_any_call("conf-secret")
+        mock_mask_secret.assert_any_call("default-secret")
+
+    def test_unvalidated_task_params_override_dag_params(self):
+        dag = self._make_dag(
+            {"shared": Param("dag_val", type="string"), "dag_only": Param("d", type="string")}
+        )
+        task = self._make_task()
+        task.params = ParamsDict(
+            {"shared": Param("task_val", type="string"), "task_only": Param("t", type="string")}
+        )
+
+        resolved = process_params(dag, task, None, suppress_exception=True, validate=False)
+
+        assert resolved == {"shared": "task_val", "dag_only": "d", "task_only": "t"}
