@@ -316,8 +316,8 @@ func (c *CoordinatorClient) PushXCom(
 		RunID:  ti.RunID,
 	}
 	msg.MapIndex = omittedMapIndex(ti.MapIndex)
-	// As the TypeScript SDK does, the map index does not decide: a result task's XComs for its
-	// own Dag, run and task id are all part of the result.
+	// Every XCom a result task writes for its own Dag, run and task id carries dag_result,
+	// whatever its map index. /wait reads only the return_value ones.
 	if self := c.dagResultOf; self != nil &&
 		ti.DagID == self.DagID && ti.RunID == self.RunID && ti.TaskID == self.TaskID {
 		msg.DagResult = true
