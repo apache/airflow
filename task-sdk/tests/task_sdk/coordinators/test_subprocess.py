@@ -45,6 +45,7 @@ from uuid6 import uuid7
 
 from airflow.dag_processing.bundles.base import BaseDagBundle, BundleVersion
 from airflow.dag_processing.bundles.manager import DagBundlesManager
+from airflow.sdk._shared.secrets_masker import mask_secret, reset_secrets_masker
 from airflow.sdk.api.client import Client, ServerResponseError, TaskInstanceOperations
 from airflow.sdk.api.datamodels._generated import (
     BundleInfo,
@@ -3221,6 +3222,22 @@ class TestPopenActivitySubprocessMappedArguments:
         if report is TaskState:
             assert proc._pending_terminal_state_msg.state == TaskInstanceState.FAILED
         mock_kill.assert_called_once_with(proc, signal.SIGKILL)
+
+    @pytest.mark.enable_redact
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_masks_a_secret_in_the_reason(self, mock_kill, make_proc, make_ti_context):
+        """A map() callable's error can carry a secret the task read."""
+        proc, _ = make_proc(ArgBindingsFailed(outcome="fail", error="cannot reach db with hunter2-hunter2"))
+        reset_secrets_masker()
+        mask_secret("hunter2-hunter2")
+        try:
+            proc._prepare_ti_context(proc.ti, self._context(make_ti_context, _PATH_PARAM))
+        finally:
+            reset_secrets_masker()
+
+        assert proc._pending_terminal_state_msg.retry_reason == (
+            "Failed to resolve the task's arguments: cannot reach db with ***"
+        )
 
     @pytest.mark.parametrize(
         ("should_retry", "report"),

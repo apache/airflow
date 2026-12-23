@@ -49,6 +49,7 @@ import structlog
 
 from airflow.dag_processing.bundles.base import BundleVersionLock  # noqa: SDK002
 from airflow.sdk._shared.module_loading import import_string
+from airflow.sdk._shared.secrets_masker import redact
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskArgBinding, TaskInstanceState
 from airflow.sdk.bases.xcom import (
@@ -874,6 +875,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         end_date = datetime.now(tz=UTC)
         if retry is None:
             retry = bool(ti_context.should_retry)
+        # The reason can carry an error from the Dag's own code, such as a map() callable's.
+        reason = str(redact(reason))
         # wait() sends this outcome to the server after the runtime process exits, the same
         # way it sends an outcome that the runtime itself reported.
         self._pending_terminal_state_msg = (
