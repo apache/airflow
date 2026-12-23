@@ -462,6 +462,30 @@ class FailureTest {
   }
 
   @Test
+  @DisplayName("Should write a duration with ASCII digits whatever the JVM's locale")
+  fun shouldWriteATimedeltaInAnyLocale() {
+    val saved = java.util.Locale.getDefault()
+    try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("ar-EG"))
+      assertEquals("1:00:00.500000", pythonTimedelta(Duration.ofHours(1).plusMillis(500)))
+    } finally {
+      java.util.Locale.setDefault(saved)
+    }
+  }
+
+  @Test
+  @DisplayName("Should tell a stop at execution_timeout from another stop")
+  fun shouldTellATimeoutFromAStop() {
+    val second = 1_000_000_000L
+    val timeout = startupDetails { executionTimeout = 10.0 }
+    assertTrue(isExecutionTimeout(timeout, 0, 10 * second), "a stop at the timeout")
+    assertTrue(isExecutionTimeout(timeout, 0, 5 * second), "a stop within the margin the runtime's start takes")
+    assertFalse(isExecutionTimeout(timeout, 0, 5 * second - 1), "a stop well before the timeout")
+    assertFalse(isExecutionTimeout(startupDetails(), 0, 100 * second), "a task without a timeout")
+    assertFalse(isExecutionTimeout(startupDetails { executionTimeout = 0 }, 0, 100 * second), "a zero timeout is none")
+  }
+
+  @Test
   @DisplayName("Should write a duration as Python's str(timedelta) does")
   fun shouldWriteAPythonTimedelta() {
     mapOf(
@@ -652,10 +676,15 @@ class StoppedTask : StoppableTask {
   ) {
     Signal.raise(Signal("TERM"))
     context.awaitCancellation(Duration.ofSeconds(10))
-    throw IOException("stopped")
+    throw throwing()
   }
 
   override fun onKill(context: Context) = Unit
+
+  companion object {
+    @Volatile
+    var throwing: () -> Throwable = { IOException("stopped") }
+  }
 }
 
 /** Fails to initialize, as a task class whose static initializer throws does. */
@@ -801,6 +830,19 @@ class FailureWiringTest {
     assertFalse(asked)
   }
 
+  /** Runs the task [StoppedTask] of [dag], which signals itself to stop, with a Cancellation that catches it. */
+  private fun runStopped(
+    dag: DagDef,
+    adjust: TIRunContext.() -> Unit = {},
+  ): Any {
+    val request = startupDetails("stopped", adjust)
+    return Cancellation().use {
+      val result = TaskRunner.runTask(Bundle(listOf(dag)), request, SdkClient(request, RescheduleClient { null }), it)
+      it.finish()
+      result
+    }
+  }
+
   @Test
   @DisplayName("Should take the standard logic without the policy for a task that fails after Airflow asked it to stop")
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
@@ -812,16 +854,66 @@ class FailureWiringTest {
         asked = true
         RetryDecision.fail()
       }
-      val request = startupDetails("stopped")
+
+      assertInstanceOf(RetryTask::class.java, runStopped(dag))
+      assertFalse(asked)
+    }
+
+  @Test
+  @DisplayName("Should fail at once for an AirflowFailException after a stop request, without a retry")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldFailFastAfterAStopRequest() =
+    withSignalRecorder("TERM") {
+      StoppedTask.throwing = { AirflowFailException("stopped for good") }
+      try {
+        val dag = DagDef("test_dag")
+        dag.task<Void>("stopped", StoppedTask::class.java).retryPolicy { _, _ -> RetryDecision.retry() }
+
+        val result = runStopped(dag)
+
+        assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+      } finally {
+        StoppedTask.throwing = { IOException("stopped") }
+      }
+    }
+
+  @Test
+  @DisplayName("Should ask the policy of a task that Airflow stopped at its execution_timeout")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldAskThePolicyAtExecutionTimeout() =
+    withSignalRecorder("TERM") {
+      val dag = DagDef("test_dag")
+      dag.task<Void>("stopped", StoppedTask::class.java).retryPolicy { _, _ -> RetryDecision.fail("timed out") }
+
+      val result = runStopped(dag) { executionTimeout = 1 }
+
+      assertEquals("timed out", (result as TaskState).retryReason)
+    }
+
+  @Test
+  @DisplayName("Should hold a stop signal while the policy of a task that is not a StoppableTask runs")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldHoldASignalForAnyTasksPolicy() =
+    withSignalRecorder("TERM") { recorded ->
+      PolicyTask.behavior = { throw IOException("boom") }
+      val dag = DagDef("test_dag")
+      val cancellation = Cancellation()
+      dag.task<Void>("task", PolicyTask::class.java).retryPolicy { _, _ ->
+        Signal.raise(Signal("TERM"))
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (cancellation.stopRequestedAt() == null && System.nanoTime() < deadline) Thread.sleep(10)
+        RetryDecision.fail("decided")
+      }
+      val request = startupDetails("task")
       val result =
-        Cancellation().use {
+        cancellation.use {
           val result = TaskRunner.runTask(Bundle(listOf(dag)), request, SdkClient(request, RescheduleClient { null }), it)
           it.finish()
           result
         }
 
-      assertInstanceOf(RetryTask::class.java, result)
-      assertFalse(asked)
+      assertEquals("decided", (result as TaskState).retryReason)
+      assertTrue(recorded.isEmpty(), "the SDK held the signal, so the JVM's own handler never saw it: $recorded")
     }
 
   @Test

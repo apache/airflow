@@ -41,7 +41,10 @@ public class RetryPolicyDag {
     }
   }
 
-  /** Fails with an {@link AuthException}, which the Dag's policy fails at once. */
+  /**
+   * Fails with an {@link AuthException}, which the Dag's policy fails at once. As {@code login_without_policy},
+   * which opts out of the policy, it fails each of its tries instead.
+   */
   public static class Login implements Task {
     @Override
     public void execute(Context context, Client client) {
@@ -68,7 +71,10 @@ public class RetryPolicyDag {
     }
   }
 
-  /** Fails on every try, without the policy that would fail it at once. */
+  /**
+   * Throws {@link AirflowFailException}, so it fails on its first try without asking the policy or using its
+   * retries.
+   */
   public static class CheckRegion implements Task {
     @Override
     public void execute(Context context, Client client) {

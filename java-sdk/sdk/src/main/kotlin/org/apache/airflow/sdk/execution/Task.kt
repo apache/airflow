@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk.execution
 
+import org.apache.airflow.sdk.AirflowFailException
 import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
@@ -41,6 +42,7 @@ import org.apache.airflow.sdk.readLoop
 import org.apache.airflow.sdk.readLoopContext
 import java.lang.reflect.InvocationTargetException
 import java.time.OffsetDateTime
+import java.util.concurrent.TimeUnit
 
 internal object TaskResult {
   fun success(
@@ -181,7 +183,8 @@ internal object TaskRunner {
     val taskDef =
       bundle.taskDef(request.ti.dagId, request.ti.taskId)
         ?: return TaskResult.of(TaskState.State.REMOVED)
-    val failure = Failure(request, RetrySettings.of(taskDef), client.impl)
+    val startedAt = System.nanoTime()
+    val failure = Failure(request, RetrySettings.of(taskDef), client.impl, cancellation)
     taskDef.trigger?.let { trigger ->
       return try {
         TriggerRunner.run(trigger, request, client, fail = failure::fail)
@@ -232,19 +235,48 @@ internal object TaskRunner {
       // The serve coroutine's own cancellation cannot reach this blocking call, so the exception comes
       // from the task.
       logger.error("Error executing task", mapOf("ti" to request.ti, "error" to e, "trace" to e.stackTraceToString()))
-      // The task's code is done, so a stop signal from here on must not call onKill. As in the Go runtime,
-      // a first signal no longer cuts the policy short; a second one stops the JVM.
+      // The task's code is done, so a stop signal from here on must not call onKill. Failure holds a first
+      // signal while the policy runs, for any task, and a second one stops the JVM.
       cancellation?.finish()
+      val stoppedAt = cancellation?.stopRequestedAt()
       when {
         // A misuse of the SDK fails the same way on every try, so neither the policy nor a retry can help.
         e is NonRetryableException -> TaskResult.failure(shouldRetry = false)
+        // It fails the task at once even when Airflow had asked it to stop.
+        e is AirflowFailException -> failure.fail(e)
         // Airflow asked the task to stop, so its policy has nothing to judge, as Python fails a task it
-        // stopped without consulting one.
-        cancellation?.stopRequested() == true -> TaskResult.failure(request.tiContext.shouldRetry)
+        // stopped without consulting one. A stop at execution_timeout is a timeout, which Python's policy
+        // judges.
+        stoppedAt != null && !isExecutionTimeout(request, startedAt, stoppedAt) ->
+          TaskResult.failure(request.tiContext.shouldRetry)
         else -> failure.fail(e)
       }
     }
   }
+}
+
+/**
+ * The supervisor starts the clock of a task's `execution_timeout` when the runtime starts, before the
+ * runtime starts [TaskRunner.runTask], and sends `SIGTERM` `killed_task_cleanup_time` after it elapses.
+ * So a stop that reaches the task this long before the timeout, measured from [TaskRunner.runTask], is
+ * still the timeout: it allows for the time the runtime takes to start, when `killed_task_cleanup_time`
+ * is short.
+ */
+private val EXECUTION_TIMEOUT_MARGIN_NANOS = TimeUnit.SECONDS.toNanos(5)
+
+/**
+ * Whether a stop that reached the task at [stoppedAt] came from its `execution_timeout`: the task has
+ * one, and the stop came at or after it, both by [System.nanoTime] from [startedAt].
+ */
+internal fun isExecutionTimeout(
+  request: StartupDetails,
+  startedAt: Long,
+  stoppedAt: Long,
+): Boolean {
+  val seconds = (request.tiContext?.executionTimeout as? Number)?.toDouble() ?: return false
+  // A zero timeout means none.
+  if (seconds <= 0) return false
+  return stoppedAt - startedAt >= (seconds * 1_000_000_000).toLong() - EXECUTION_TIMEOUT_MARGIN_NANOS
 }
 
 internal fun runTask(

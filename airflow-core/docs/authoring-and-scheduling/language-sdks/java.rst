@@ -731,14 +731,17 @@ failures do not ask it:
 * A task class whose static initializer fails retries as its ``retries`` allow.
 * A task that uses the SDK in a way it does not allow, such as calling ``Context.isCancelled()`` outside a
   ``StoppableTask``, fails without a retry.
-* A ``StoppableTask`` that fails after Airflow asked it to stop retries as its ``retries`` allow, as Python fails a
-  task it stopped without asking its policy. The Java SDK has no timer for ``execution_timeout``, so this is also
-  what happens to a task that the supervisor stops at its ``execution_timeout``.
+* A ``StoppableTask`` that fails after Airflow asked it to stop, such as when a user marked it failed, retries as its
+  ``retries`` allow, as Python fails a task it stopped without asking its policy. The Java SDK has no timer for
+  ``execution_timeout``, so the supervisor stops a task that runs past it too. A stop that comes at or after the
+  task's ``execution_timeout`` counts as the timeout, and a timeout asks the policy, as in Python.
+
+An ``AirflowFailException`` fails the task in each of these cases, a stop included.
 
 A policy that throws, or returns ``null``, counts as ``useDefault()``, and a chain asks its next policy. The policy
 runs after the task's code has returned, and its ``RetryContext`` gives the ``tryNumber``, ``maxTries`` and ``ti``
-of the try that failed. While it runs, a first stop signal is held rather than calling ``onKill``, since the task's
-code is done, and a second one stops the JVM. A policy still running when Airflow stops the task has until the
+of the try that failed. While it runs, the SDK holds a first stop signal for any task, so that the decision still
+reaches Airflow, and a second one stops the JVM. A policy still running when Airflow stops the task has until the
 supervisor's ``SIGKILL``, :ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` seconds after
 its ``SIGTERM``, to decide.
 
@@ -1066,10 +1069,10 @@ the same object as the task method:
       }
     }
 
-After starting such a task, the SDK catches the first ``SIGTERM`` or ``SIGINT``, and the JVM keeps running. Once
-the task has returned or thrown, such as while its :ref:`retry policy <java-sdk/retry-policy>` runs, the SDK holds a
-first signal without calling ``onKill``, and a second one stops the JVM.
-``Context.isCancelled()`` then returns true and the SDK calls ``onKill``. A task that checks for a stop request in a loop
+After starting such a task, the SDK catches the first ``SIGTERM`` or ``SIGINT``, and the JVM keeps running.
+``Context.isCancelled()`` then returns true and the SDK calls ``onKill``. Once the task has returned or thrown, such
+as while its :ref:`retry policy <java-sdk/retry-policy>` runs, the SDK holds a first signal without calling
+``onKill``, and a second one stops the JVM. A task that checks for a stop request in a loop
 can leave ``onKill``, or its ``@Airflow.OnKill`` method, empty. In that loop, it can call
 ``Context.awaitCancellation(timeout)`` instead of ``Thread.sleep``. In a task that is not a ``StoppableTask``,
 ``isCancelled`` and ``awaitCancellation`` throw. ``StoppableTask`` in the

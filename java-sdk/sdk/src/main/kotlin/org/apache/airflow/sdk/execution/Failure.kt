@@ -36,6 +36,7 @@ import org.apache.airflow.sdk.toDateTime
 import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.util.Locale
 
 // What core uses for a Lang SDK task that sets no retries or retry_delay: its serialized operator
 // hard-codes 0 and 300 seconds, and [core] default_task_retries and default_task_retry_delay never
@@ -80,6 +81,8 @@ internal class Failure(
   private val request: StartupDetails,
   private val settings: RetrySettings,
   private val impl: Client,
+  /** Holds a stop signal while the policy runs; null when the task runs without a server, as in a test. */
+  private val cancellation: Cancellation? = null,
   private val now: () -> OffsetDateTime = { OffsetDateTime.now(ZoneOffset.UTC) },
 ) {
   private val shouldRetry: Boolean get() = request.tiContext?.shouldRetry == true
@@ -110,6 +113,7 @@ internal class Failure(
     if (Thread.interrupted()) {
       TaskRunner.logger.info("Cleared the interrupt flag that the task left on its thread, so its retry policy can run")
     }
+    cancellation?.holdForPolicy()
     val decision = evaluatePolicy(policy, error, context)
     TaskRunner.logger.info(
       "Retry policy decision",
@@ -329,8 +333,9 @@ internal fun pythonTimedelta(duration: Duration): String {
   }
   val days = seconds / 86_400
   val inDay = seconds % 86_400
-  var text = "%d:%02d:%02d".format(inDay / 3600, inDay % 3600 / 60, inDay % 60)
-  if (micros > 0) text += ".%06d".format(micros)
+  // Locale.ROOT keeps the digits ASCII, as Python's are, whatever the JVM's locale.
+  var text = "%d:%02d:%02d".format(Locale.ROOT, inDay / 3600, inDay % 3600 / 60, inDay % 60)
+  if (micros > 0) text += ".%06d".format(Locale.ROOT, micros)
   return when {
     days == 1L -> "1 day, $text"
     days > 1 -> "$days days, $text"
