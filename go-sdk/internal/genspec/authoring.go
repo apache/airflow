@@ -221,7 +221,7 @@ var taskShape = authoringShape{
 		// The schema has only the has_retry_policy flag, which the serializer derives from this.
 		"retry_policy": {
 			"goJSONSchema": map[string]any{"type": "RetryPolicy"},
-			"description":  "RetryPolicy decides what to do when the task fails, from the error it failed with. When RetryPolicy is nil, the task takes the RetryPolicy of its DagSpec. RetryNone opts the task out of that one. A loop's gate asks it only about an error that its until function returns or panics with, since a gate's own failures are never retried.",
+			"description":  "RetryPolicy decides what to do when the task fails, from the error it failed with. When RetryPolicy is nil, the task takes the RetryPolicy of its DagSpec. RetryNone opts the task out of that one. A loop's gate does not ask it about the gate's own failures, which are never retried.",
 		},
 	},
 }

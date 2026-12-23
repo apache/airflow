@@ -197,9 +197,8 @@ type TaskSpec struct {
 
 	// RetryPolicy decides what to do when the task fails, from the error it failed
 	// with. When RetryPolicy is nil, the task takes the RetryPolicy of its DagSpec.
-	// RetryNone opts the task out of that one. A loop's gate asks it only about an
-	// error that its until function returns or panics with, since a gate's own
-	// failures are never retried.
+	// RetryNone opts the task out of that one. A loop's gate does not ask it about
+	// the gate's own failures, which are never retried.
 	RetryPolicy RetryPolicy
 
 	// StartDate corresponds to the JSON schema field "start_date".

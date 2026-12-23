@@ -481,8 +481,10 @@ cannot start the task, such as for a malformed argument binding. Those take the 
 asked when the gate of a loop fails on its own, which is never retried. A policy that panics, or returns a
 decision that the builders would reject, counts as ``DecideDefault``, and a chain asks its next policy.
 
-The policy runs after the task's function has returned, under a ``RetryContext`` that gives the ``TryNumber``,
-``MaxTries`` and ``TaskInstance`` of the try that failed. After an ``execution_timeout``, the policy's
+The policy runs under a ``RetryContext`` that gives the ``TryNumber``, ``MaxTries`` and ``TaskInstance`` of the try
+that failed, once the task's function has returned. A function that has not returned when Airflow's SIGTERM arrives
+after its ``execution_timeout`` is left running, and its policy runs beside it, so a policy that shares state with
+its task has to synchronize with it. After an ``execution_timeout``, the policy's
 ``RetryContext`` is not cancelled, but the policy has only what is left of
 :ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>`. A policy still running then is
 stopped with the task, which takes the state its exit gives it.
