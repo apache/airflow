@@ -38,7 +38,7 @@ import anyio
 import pytest
 import pytest_asyncio
 import time_machine
-from aiohttp import ClientConnectionError, ClientResponseError, RequestInfo
+from aiohttp import ClientConnectionError, ClientOSError, ClientResponseError, RequestInfo
 from yarl import URL
 
 from airflow.cli import cli_parser
@@ -788,6 +788,52 @@ class TestEdgeWorker:
         assert not worker_with_job.background_tasks
         if blocked_operation == "logs":
             logs.assert_awaited_once()
+
+    async def test_stalled_logs_leave_time_to_report_all_states_on_shutdown(self, worker_with_job, mocker):
+        first = worker_with_job.jobs.pop()
+        second = Job(first.edge_job.model_copy(update={"task_id": "second"}), _MockProcess(), first.logfile)
+        for job in (first, second):
+            worker_with_job.pending_job_reports[worker_with_job._get_job_key(job.edge_job)] = JobReport(
+                edge_job=job.edge_job, state=TaskInstanceState.SUCCESS, job=job
+            )
+        worker_with_job.api_operation_timeout = 0.5
+
+        async def blocked_logs(*args):
+            await Event().wait()
+
+        mocker.patch.object(worker_with_job, "_push_logs_in_chunks", autospec=True, side_effect=blocked_logs)
+        mocker.patch(
+            "airflow.providers.edge3.cli.worker.worker_set_state",
+            autospec=True,
+            return_value=WorkerSetStateReturn(state=EdgeWorkerState.OFFLINE, queues=None),
+        )
+        mocker.patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
+        worker_with_job.shutdown_handler()
+        await wait_for(worker_with_job.loop(), timeout=5)
+        assert not worker_with_job.pending_job_reports
+
+    async def test_final_logs_are_sent_after_outage_ends(self, worker_with_job, mocker):
+        job = worker_with_job.jobs[0]
+        job.process.generated_returncode = 1
+        job.logfile.write_text("last lines")
+        worker_with_job.push_logs = True
+        worker_with_job._collect_completed_jobs()
+        error = ClientConnectionError("unavailable")
+        logs = mocker.patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True, side_effect=error)
+        state = mocker.patch(
+            "airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True, side_effect=error
+        )
+        await worker_with_job._flush_job_reports()
+        assert len(worker_with_job.pending_job_reports) == 1
+        failed_attempts = logs.await_count
+        logs.side_effect = None
+        state.side_effect = None
+        await worker_with_job._flush_job_reports()
+        sent = [args.kwargs["log_chunk_data"] for args in logs.await_args_list[failed_attempts:]]
+        assert len(sent) == 2
+        assert sent[0] == "last lines"
+        assert sent[1].startswith("Error executing job:")
+        assert not worker_with_job.pending_job_reports
 
     async def test_stalled_final_logs_do_not_discard_completion(self, worker_with_job, mocker):
         job = worker_with_job.jobs[0]
@@ -2008,15 +2054,82 @@ class TestEdgeWorker:
         assert calls[2] == call(
             task=job.edge_job.key,
             log_chunk_time=timezone.utcnow(),
-            log_chunk_data="\\xfc",
+            log_chunk_data="\\xfclog",
             task_instance_id=job.edge_job.task_instance_id,
         )
         assert calls[3] == call(
             task=job.edge_job.key,
             log_chunk_time=timezone.utcnow(),
-            log_chunk_data="log3",
+            log_chunk_data="3",
             task_instance_id=job.edge_job.task_instance_id,
         )
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(ClientConnectionError("unavailable"), id="connection"),
+            pytest.param(ClientOSError(111, "refused"), id="connection-os-error"),
+            pytest.param(
+                ClientResponseError(mock.MagicMock(spec=RequestInfo), (), status=503), id="unavailable"
+            ),
+        ],
+    )
+    async def test_log_push_resumes_from_unacknowledged_chunk(self, worker_with_job, mocker, error):
+        job = worker_with_job.jobs[0]
+        job.logfile.write_text("aaaabbbbcccc")
+        worker_with_job.push_logs = True
+        worker_with_job.push_log_chunk_size = 4
+        logs = mocker.patch(
+            "airflow.providers.edge3.cli.worker.logs_push",
+            autospec=True,
+            side_effect=[None, error, None, None],
+        )
+        assert not await worker_with_job._push_logs_in_chunks(job)
+        assert job.logsize == 4
+        assert await worker_with_job._push_logs_in_chunks(job)
+        sent = [args.kwargs["log_chunk_data"] for args in logs.await_args_list]
+        assert sent == ["aaaa", "bbbb", "bbbb", "cccc"]
+
+    async def test_log_push_deadline_keeps_unacknowledged_logs(self, worker_with_job, mocker):
+        job = worker_with_job.jobs[0]
+        job.logfile.write_text("some log content")
+        worker_with_job.push_logs = True
+        worker_with_job.api_operation_timeout = 0.05
+        entered = Event()
+
+        async def blocked_request(*args, **kwargs):
+            entered.set()
+            await Event().wait()
+
+        mocker.patch(
+            "airflow.providers.edge3.cli.worker.logs_push", autospec=True, side_effect=blocked_request
+        )
+        await wait_for(worker_with_job._push_job_logs(job), timeout=5)
+        assert entered.is_set()
+        assert job.logsize == 0
+
+    async def test_log_push_skips_rejected_chunk(self, worker_with_job, mocker):
+        job = worker_with_job.jobs[0]
+        job.logfile.write_text("aaaabbbb")
+        worker_with_job.push_logs = True
+        worker_with_job.push_log_chunk_size = 4
+        error = ClientResponseError(mock.MagicMock(spec=RequestInfo), (), status=413)
+        logs = mocker.patch(
+            "airflow.providers.edge3.cli.worker.logs_push", autospec=True, side_effect=[error, None]
+        )
+        assert await worker_with_job._push_logs_in_chunks(job)
+        assert [args.kwargs["log_chunk_data"] for args in logs.await_args_list] == ["aaaa", "bbbb"]
+        assert job.logsize == 8
+
+    async def test_log_chunks_are_limited_in_bytes_and_keep_characters_intact(self, worker_with_job, mocker):
+        job = worker_with_job.jobs[0]
+        job.logfile.write_text("abcüde€fg😀", encoding="utf-8")
+        worker_with_job.push_logs = True
+        worker_with_job.push_log_chunk_size = 4
+        logs = mocker.patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
+        await worker_with_job._push_logs_in_chunks(job)
+        sent = [args.kwargs["log_chunk_data"] for args in logs.await_args_list]
+        assert sent == ["abc", "üde", "€f", "g", "😀"]
 
     @patch("airflow.providers.edge3.cli.worker.logger")
     @patch("airflow.providers.edge3.cli.worker.logs_push")
@@ -2189,6 +2302,21 @@ class TestEdgeWorker:
         )
         with pytest.raises(SystemExit, match=r"API endpoint is not ready"):
             await worker_with_job.start()
+
+    @patch("airflow.providers.edge3.cli.worker.worker_register", autospec=True)
+    async def test_registration_is_not_limited_by_operation_timeout(
+        self, mock_register_worker, worker_with_job: EdgeWorker, mocker
+    ):
+        async def register_slowly(*args, **kwargs):
+            await sleep(0.05)
+            return WorkerRegistrationReturn(last_update=timezone.utcnow())
+
+        mock_register_worker.side_effect = register_slowly
+        worker_with_job.api_operation_timeout = 0.01
+        loop = mocker.patch.object(worker_with_job, "loop", autospec=True)
+        mocker.patch("airflow.providers.edge3.cli.worker.worker_set_state", autospec=True)
+        await worker_with_job.start()
+        loop.assert_awaited_once()
 
     @patch("airflow.providers.edge3.cli.worker.worker_register")
     async def test_start_server_error(self, mock_register_worker, worker_with_job: EdgeWorker):

@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import codecs
 import logging
 import math
 import os
@@ -92,6 +93,14 @@ def _make_task_temp_file(prefix: str) -> tuple[IO[bytes], Path]:
     """Create a named temporary file for task output capture and return the open file and its path."""
     f = tempfile.NamedTemporaryFile(prefix=prefix, suffix=".log", delete=False)
     return f, Path(f.name)
+
+
+def _trim_incomplete_character(data: bytes) -> bytes:
+    """Drop a UTF-8 character that is cut off at the end of ``data``, unless nothing else would remain."""
+    decoder = codecs.getincrementaldecoder("utf-8")("backslashreplace")
+    decoder.decode(data)
+    pending = len(decoder.getstate()[0])
+    return data[: len(data) - pending] or data
 
 
 def _edge_hostname() -> str:
@@ -424,12 +433,14 @@ class EdgeWorker:
         except TimeoutError:
             logger.warning("Log upload timed out for %s", job.edge_job.identifier)
 
-    async def _push_final_logs(self, report: JobReport) -> None:
+    async def _push_final_logs(self, report: JobReport) -> bool:
+        """Push the remaining logs and error details. Returns ``False`` if a later attempt can still succeed."""
+        logs_pushed = True
         if report.job is not None:
             log_task = self._log_tasks.get(self._get_job_key(report.edge_job))
             if log_task is not None:
                 await gather(log_task, return_exceptions=True)
-            await self._push_logs_in_chunks(report.job)
+            logs_pushed = await self._push_logs_in_chunks(report.job)
         if report.failure_details is not None:
             try:
                 await logs_push(
@@ -438,8 +449,18 @@ class EdgeWorker:
                     log_chunk_data=f"Error executing job:\n{report.failure_details}",
                     task_instance_id=report.edge_job.task_instance_id,
                 )
-            except Exception:
+            except Exception as error:
                 logger.exception("Failed to push error details for %s", report.edge_job.identifier)
+                if is_recoverable_error(error):
+                    return False
+            report.failure_details = None
+        return logs_pushed
+
+    def _get_final_log_timeout(self) -> float:
+        if self._final_report_deadline is None:
+            return self.api_operation_timeout
+        # Stalled log uploads must leave time to send the state of this job and of the ones after it.
+        return max(0.0, (self._final_report_deadline - time.monotonic()) / 2)
 
     async def _flush_job_reports(self) -> None:
         for job_key, report in list(self.pending_job_reports.items()):
@@ -447,11 +468,10 @@ class EdgeWorker:
                 continue
             if report.state != TaskInstanceState.RUNNING and not report.logs_pushed:
                 try:
-                    async with timeout(self.api_operation_timeout):
-                        await self._push_final_logs(report)
+                    async with timeout(self._get_final_log_timeout()):
+                        report.logs_pushed = await self._push_final_logs(report)
                 except TimeoutError:
                     logger.warning("Final log upload timed out for %s", report.edge_job.identifier)
-                report.logs_pushed = True
             try:
                 async with timeout(self.api_operation_timeout):
                     await jobs_set_state(
@@ -793,57 +813,70 @@ class EdgeWorker:
         fork_process, error_file_path = self._launch_job_fork(workload)
         return Job(edge_job, fork_process, logfile, stderr_file_path=error_file_path)
 
-    async def _push_logs_in_chunks(self, job: Job):
+    async def _push_logs_in_chunks(self, job: Job) -> bool:
+        """
+        Push the part of the task log that the central site has not acknowledged yet.
+
+        Returns ``False`` if a recoverable error interrupted the upload, so that calling again resumes it.
+        """
         aio_logfile = anyio.Path(job.logfile)
         try:
-            if (
-                self.push_logs
-                and await aio_logfile.exists()
-                and (await aio_logfile.stat()).st_size > job.logsize
-            ):
-                async with aio_open(job.logfile, mode="rb") as logf:
+            if not self.push_logs or not await aio_logfile.exists():
+                return True
+            end = (await aio_logfile.stat()).st_size
+            if end <= job.logsize:
+                return True
+            async with aio_open(job.logfile, mode="rb") as logf:
+                while job.logsize < end:
                     await logf.seek(job.logsize, os.SEEK_SET)
-                    read_data = await logf.read()
-                    job.logsize += len(read_data)
-                    # backslashreplace to keep not decoded characters and not raising exception
-                    # replace null with question mark to fix issue during DB push
-                    log_data = read_data.decode(errors="backslashreplace").replace("\x00", "\ufffd")
-                    while True:
-                        chunk_data = log_data[: self.push_log_chunk_size]
-                        log_data = log_data[self.push_log_chunk_size :]
-                        if not chunk_data:
-                            break
-
-                        await logs_push(
-                            task=job.edge_job.key,
-                            log_chunk_time=timezone.utcnow(),
-                            log_chunk_data=chunk_data,
-                            task_instance_id=job.edge_job.task_instance_id,
-                        )
-        except (FileNotFoundError, OSError):
+                    chunk = await logf.read(self.push_log_chunk_size)
+                    if not chunk:
+                        break
+                    if job.logsize + len(chunk) < end:
+                        chunk = _trim_incomplete_character(chunk)
+                    if not await self._push_log_chunk(job, chunk):
+                        return False
+                    job.logsize += len(chunk)
+        except OSError:
             logger.exception("Log file %s vanished while reading, ignoring.", job.logfile)
             # Swallow the exception; the file may have been removed by log rotation or cleanup while we were reading it.
             # We'll catch up on the next heartbeat/log push or file was uploaded by log integration in parallel.
-        except Exception:
+        return True
+
+    async def _push_log_chunk(self, job: Job, chunk: bytes) -> bool:
+        """Push one chunk of a task log. Returns ``False`` if the same chunk should be sent again later."""
+        try:
+            await logs_push(
+                task=job.edge_job.key,
+                log_chunk_time=timezone.utcnow(),
+                # backslashreplace to keep not decoded characters and not raising exception
+                # replace null with question mark to fix issue during DB push
+                log_chunk_data=chunk.decode(errors="backslashreplace").replace("\x00", "\ufffd"),
+                task_instance_id=job.edge_job.task_instance_id,
+            )
+        except Exception as error:
+            if is_recoverable_error(error):
+                logger.warning("Log upload of %s will be resumed later: %s", job.edge_job.identifier, error)
+                return False
             # Log pushing is best effort. The job state must still reach the central site, or the job
             # stays RUNNING there until [scheduler] task_instance_heartbeat_timeout passes.
             logger.exception(
                 "Failed to push logs of %s to the central site. This part of the log will not be sent again.",
                 job.edge_job.identifier,
             )
+        return True
 
     async def start(self):
         """Start the execution in a loop until terminated."""
         try:
-            async with timeout(self.api_operation_timeout):
-                sysinfo = await self._get_sysinfo()
-                register_result = await worker_register(
-                    self.hostname,
-                    EdgeWorkerState.MAINTENANCE_MODE if self.maintenance_mode else EdgeWorkerState.STARTING,
-                    self.queues,
-                    sysinfo,
-                    self.team_name,
-                )
+            sysinfo = await self._get_sysinfo()
+            register_result = await worker_register(
+                self.hostname,
+                EdgeWorkerState.MAINTENANCE_MODE if self.maintenance_mode else EdgeWorkerState.STARTING,
+                self.queues,
+                sysinfo,
+                self.team_name,
+            )
             self.versions_match = register_result.versions_match
             self._last_successful_communication = timezone.utcnow()
         except EdgeWorkerVersionException as e:

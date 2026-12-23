@@ -57,7 +57,10 @@ Kubernetes ``terminationGracePeriodSeconds`` or the systemd ``TimeoutStopSec``.
 After a permanent API error the worker fetches no more jobs, but it keeps sending
 heartbeats, logs and reports for the jobs that still run.
 Pending reports are lost if the worker process exits or is forcibly terminated.
-Log upload remains best effort. Lost responses to a committed job fetch and
+Log upload resumes after an outage from the last part that the Edge API acknowledged, so
+a part whose acknowledgement was lost can appear twice in the task log. It remains best
+effort: a completed job is reported even if the end of its log cannot be uploaded.
+Lost responses to a committed job fetch and
 durable recovery across worker restarts require additional protocol support.
 If the worker cannot start the process of a job, for example because the disk is full,
 it reports that job as failed with the error in the task log and waits longer before
