@@ -58,8 +58,9 @@ report in a comment without ticking their box.
    reactions that the release manager has already left.
 2. Sort the reports that have no reaction from the release manager yet:
    - **Confirmed:** the tester says that the change works in the RC. Propose a positive reaction
-     (`+1`, `heart`, `hooray` or `rocket`) and a tick for each PR the report covers. Tick the box of
-     an issue such a PR fixes too, when the issue has a box of its own.
+     and a tick for each PR the report covers. Pick the reaction at random for each report from
+     `+1`, `heart`, `hooray` and `rocket`, so that testers do not all get the same one. Tick the box
+     of an issue such a PR fixes too, when the issue has a box of its own.
    - **Problem or unclear:** the tester reports a failure, tested something else, or does not say
      which change they tested. Propose no reaction and no tick. Show the report to the release
      manager first, because it can lead to excluding a provider.
