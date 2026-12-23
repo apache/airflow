@@ -387,6 +387,13 @@ def _find_callables(op, name: str) -> list:
     return list(source.callables) if isinstance(source, MapXComArg) else []
 
 
+def _apply_callables(op, name: str, value: Any) -> Any:
+    for fn in _find_callables(op, name):
+        # JSON has no tuple, so a zip() element reaches a runtime as a list.
+        value = fn(tuple(value) if isinstance(value, list) else value)
+    return value
+
+
 def _apply_runtime_steps(bindings: list[dict], op) -> dict[str, Any]:
     """
     Do what ADR-0016's runtime steps do with the bindings.
@@ -397,15 +404,20 @@ def _apply_runtime_steps(bindings: list[dict], op) -> dict[str, Any]:
     """
     args: dict[str, Any] = {}
     spread: dict[str, Any] | None = None
+    # A dict that map() builds is built once per instance, and each kwarg binding takes its key from it.
+    built: tuple[Any] | None = None
     for binding in bindings:
         if binding["kind"] == "sequence":
             args[binding["name"]] = ("sequence", binding["task_id"])
             continue
         value: Any = binding["value"]
         if binding.get("apply_map"):
-            for fn in _find_callables(op, binding["name"]):
-                # JSON has no tuple, so a zip() element reaches a runtime as a list.
-                value = fn(tuple(value) if isinstance(value, list) else value)
+            if binding.get("kwarg") is None:
+                value = _apply_callables(op, binding["name"], value)
+            else:
+                if built is None:
+                    built = (_apply_callables(op, binding["name"], value),)
+                value = built[0]
         if (kwarg := binding.get("kwarg")) is not None:
             value = value[kwarg] if kwarg in value else binding["fallback"]
         if binding.get("spread"):
@@ -624,3 +636,22 @@ def test_a_map_callable_runs_in_python_and_is_left_to_a_dag_definitions_runtime(
         {"name": "x", "kind": "literal", "value": 1, "apply_map": True},
         default,
     ]
+
+
+def test_a_runtime_builds_a_dict_that_map_builds_once_per_instance(create_runtime_ti, mock_supervisor_comms):
+    built = []
+
+    def build_kwargs(pair):
+        built.append(pair)
+        return to_kwargs(pair)
+
+    def scenario():
+        with DAG("d") as dag:
+            stub(fn_xy).expand_kwargs(nums().zip(letters()).map(build_kwargs))
+        return dag, "fn_xy", {("nums", -1): [1, 2], ("letters", -1): ["a", "b", "c"]}, {"fn_xy": 2}
+
+    case = _Case(scenario, create_runtime_ti, mock_supervisor_comms)
+    ti, ti_context = case.get_context(0)
+
+    assert _resolve_from_dag_definition(case, ti, ti_context) == {"x": 1, "y": "a"}
+    assert built == [(1, "a")]
