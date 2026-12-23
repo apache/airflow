@@ -220,7 +220,6 @@ devel-common/tests/unit/sphinx_exts/test_airflow_spelling.py::1
 kubernetes-tests/tests/kubernetes_tests/test_kubernetes_pod_operator.py::31
 providers/apache/spark/tests/unit/apache/spark/operators/test_spark_submit.py::1
 providers/celery/tests/unit/celery/executors/test_celery_kubernetes_executor.py::1
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/decorators/test_kubernetes_commons.py::13
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/executors/test_kubernetes_executor.py::267
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/executors/test_local_kubernetes_executor.py::16
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/operators/test_custom_object_launcher.py::12
