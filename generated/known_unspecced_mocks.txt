@@ -226,7 +226,6 @@ providers/cncf/kubernetes/tests/unit/cncf/kubernetes/cli/test_kubernetes_command
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/decorators/test_kubernetes_commons.py::13
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/executors/test_kubernetes_executor.py::267
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/executors/test_local_kubernetes_executor.py::16
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/hooks/test_kubernetes.py::242
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/operators/test_custom_object_launcher.py::12
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/operators/test_job.py::181
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/operators/test_kueue.py::20
