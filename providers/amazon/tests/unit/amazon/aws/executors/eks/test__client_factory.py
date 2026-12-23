@@ -67,8 +67,8 @@ def ca_dir(tmp_path, monkeypatch):
 def mock_aws():
     with (
         conf_vars({("aws_eks_executor", "cluster_name"): CLUSTER_NAME}),
-        mock.patch.object(_client_factory, "_EksExecutorHook") as eks_hook_cls,
-        mock.patch.object(_client_factory, "StsHook") as sts_hook_cls,
+        mock.patch.object(_client_factory, "_EksExecutorHook", spec=True) as eks_hook_cls,
+        mock.patch.object(_client_factory, "StsHook", spec=True) as sts_hook_cls,
         mock.patch.object(_client_factory, "fetch_access_token_for_cluster", autospec=True) as fetch_token,
     ):
         eks_hook = eks_hook_cls.return_value
@@ -213,7 +213,7 @@ class TestGetEksKubeClient:
 @pytest.mark.parametrize("factory", [_get_eks_kube_client, _get_eks_async_kube_client], ids=["sync", "async"])
 @pytest.mark.asyncio
 # kubernetes_asyncio loads the CA eagerly and the fake PEM is not loadable.
-@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None)
+@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None, autospec=True)
 async def test_builds_client_for_the_teams_cluster(_, mock_aws, monkeypatch, factory):
     monkeypatch.setenv("AIRFLOW__TEAM_A___AWS_EKS_EXECUTOR__CLUSTER_NAME", "team-a-cluster")
     monkeypatch.setenv("AIRFLOW__TEAM_A___AWS_EKS_EXECUTOR__REGION_NAME", "eu-west-1")
@@ -260,7 +260,7 @@ async def test_describe_cluster_user_agent_names_the_executor(
 
 @pytest.mark.asyncio
 # kubernetes_asyncio loads the CA eagerly and the fake PEM is not loadable.
-@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None)
+@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None, autospec=True)
 @mock.patch.object(_client_factory, "time", autospec=True)
 async def test_async_client_refreshes_bearer_token(mock_time, _, mock_aws):
     mock_time.monotonic.return_value = 1000.0
@@ -366,7 +366,7 @@ def _get_request_client(core_v1):
 )
 @pytest.mark.asyncio
 # kubernetes_asyncio loads the CA eagerly and the fake PEM is not loadable.
-@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None)
+@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None, autospec=True)
 async def test_rejected_token_is_replaced_and_request_retried_once(
     _, mock_aws, factory, api_exception_cls, unauthorized_responses, succeeds
 ):
@@ -442,7 +442,7 @@ def test_sync_retry_preserves_request_options(mock_aws, async_req, preload_conte
 @pytest.mark.parametrize("status", [403, 500])
 @pytest.mark.asyncio
 # kubernetes_asyncio loads the CA eagerly and the fake PEM is not loadable.
-@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None)
+@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None, autospec=True)
 async def test_other_errors_are_raised_without_a_new_token_or_retry(
     _, mock_aws, factory, api_exception_cls, status
 ):
@@ -478,7 +478,7 @@ async def test_other_errors_are_raised_without_a_new_token_or_retry(
 )
 @pytest.mark.asyncio
 # kubernetes_asyncio loads the CA eagerly and the fake PEM is not loadable.
-@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None)
+@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None, autospec=True)
 async def test_requests_rejected_with_the_same_token_share_one_new_token(
     _, mock_aws, factory, api_exception_cls
 ):
@@ -545,7 +545,7 @@ async def test_requests_rejected_with_the_same_token_share_one_new_token(
 )
 @pytest.mark.asyncio
 # kubernetes_asyncio loads the CA eagerly and the fake PEM is not loadable.
-@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None)
+@mock.patch.object(_client_factory, "_write_cluster_ca_file", return_value=None, autospec=True)
 @mock.patch.object(_client_factory, "time", autospec=True)
 async def test_retry_after_401_reads_the_connection_again(mock_time, _, mock_aws, factory, api_exception_cls):
     """Keys stored in the Airflow connection, such as in a secrets backend, may have rotated."""

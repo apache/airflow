@@ -44,8 +44,15 @@ from task_sdk import FAKE_BUNDLE, make_client
 from uuid6 import uuid7
 
 from airflow.dag_processing.bundles.base import BaseDagBundle, BundleVersion
+from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.sdk.api.client import Client, TaskInstanceOperations
-from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TaskInstanceState, TIRunContext
+from airflow.sdk.api.datamodels._generated import (
+    BundleInfo,
+    TaskInstance,
+    TaskInstanceState,
+    TaskParam,
+    TIRunContext,
+)
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
@@ -78,6 +85,7 @@ from airflow.sdk.execution_time.comms import (
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    RetryTask,
     SetTaskStateStore,
     SetXCom,
     TaskState,
@@ -1438,6 +1446,235 @@ class TestPopenActivitySubprocessExecutionTimeout:
         assert mock_kill.called is killed
 
 
+class TestPopenActivitySubprocessParams:
+    @pytest.fixture
+    def proc(self):
+        proc = _PopenActivitySubprocess(
+            process_log=structlog.get_logger(logger_name="task"),
+            id=uuid7(),
+            pid=12345,
+            stdin=MagicMock(spec=socket.socket),
+            process=MagicMock(spec=ProcessTracker),
+            client=MagicMock(spec=Client),
+            comm_server=MagicMock(spec=socket.socket),
+            logs_server=MagicMock(spec=socket.socket),
+        )
+        yield proc
+        proc.selector.close()
+
+    @staticmethod
+    def _context(make_ti_context, params, conf=None, **kwargs):
+        return make_ti_context(conf=conf, **kwargs).model_copy(update={"params": params})
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    def test_sends_the_runtime_the_resolved_params(self, proc, make_ti_context):
+        ti_context = self._context(
+            make_ti_context,
+            {
+                "region": TaskParam(value="us", json_schema={"enum": ["us", "eu"]}),
+                "owner": TaskParam(required=True, json_schema={"type": "string"}),
+            },
+            conf={"owner": "jason", "region": "eu"},
+        )
+
+        prepared = proc._prepare_ti_context(_make_ti(), ti_context)
+
+        assert prepared is not None
+        assert {name: param.value for name, param in prepared.params.items()} == {
+            "region": "eu",
+            "owner": "jason",
+        }
+        assert not any(param.required for param in prepared.params.values())
+        assert ti_context.params["owner"].required is True
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(ActivitySubprocess, "_register_pipe_readers", autospec=True)
+    @patch("airflow.sdk.coordinators._subprocess._accept_connections", autospec=True)
+    @patch("airflow.sdk.coordinators._subprocess.subprocess.Popen", autospec=True)
+    def test_startup_details_carry_the_resolved_params(
+        self, mock_popen, mock_accept, mock_register, make_ti_context_dict
+    ):
+        ti = _make_ti()
+        ti_context = {
+            **make_ti_context_dict(conf={"owner": "jason"}),
+            "params": {
+                "owner": {"required": True, "json_schema": {"type": "string"}, "source": "dag"},
+                "days": {"value": 7, "json_schema": {"type": "integer"}, "source": "task"},
+            },
+        }
+        sent: list[dict] = []
+        comm_sock = MagicMock(spec=socket.socket)
+        comm_sock.sendall.side_effect = lambda frame: sent.append(msgspec.msgpack.decode(frame[4:])[1])
+        mock_popen.return_value.pid = 12345
+        mock_accept.side_effect = lambda servers, drains, proc, **kw: (
+            {servers["comm"]: comm_sock, servers["logs"]: MagicMock(spec=socket.socket)},
+            {soc: b"" for soc in drains.values()},
+        )
+
+        _PopenActivitySubprocess.start(
+            what=ti,
+            dag_rel_path="bundle",
+            bundle_info=FAKE_BUNDLE,
+            client=make_client(
+                transport=httpx2.MockTransport(lambda request: httpx2.Response(200, json=ti_context))
+            ),
+            command=["/bin/true"],
+            subprocess_logs_to_stdout=False,
+        )
+
+        [startup] = [body for body in sent if body["type"] == "StartupDetails"]
+        assert startup["ti_context"]["params"] == {
+            "owner": {
+                "value": "jason",
+                "required": False,
+                "description": None,
+                "json_schema": {"type": "string"},
+                "source": "dag",
+            },
+            "days": {
+                "value": 7,
+                "required": False,
+                "description": None,
+                "json_schema": {"type": "integer"},
+                "source": "task",
+            },
+        }
+
+    def test_leaves_a_context_without_params_alone(self, proc, make_ti_context):
+        prepared = proc._prepare_ti_context(_make_ti(), make_ti_context())
+
+        assert prepared is not None
+        assert prepared.params is None
+
+    @pytest.mark.parametrize(
+        ("should_retry", "report"),
+        [
+            pytest.param(True, RetryTask, id="retry"),
+            pytest.param(False, TaskState, id="failed"),
+        ],
+    )
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(_PopenActivitySubprocess, "_delete_xcom", autospec=True)
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_invalid_params_fail_the_try_before_anything_is_cleared(
+        self, mock_kill, mock_delete_xcom, proc, make_ti_context, should_retry, report
+    ):
+        ti_context = self._context(
+            make_ti_context,
+            {"limit": TaskParam(value=5, json_schema={"type": "integer"})},
+            conf={"limit": "many"},
+            should_retry=should_retry,
+        ).model_copy(update={"xcom_keys_to_clear": ["return_value"]})
+
+        prepared = proc._prepare_ti_context(_make_ti(), ti_context)
+
+        assert prepared is None
+        mock_delete_xcom.assert_not_called()
+        mock_kill.assert_called_once_with(proc, signal.SIGKILL)
+        assert isinstance(proc._pending_terminal_state_msg, report)
+        assert proc._pending_terminal_state_msg.retry_reason == "Invalid params: param 'limit' failed 'type'"
+        if report is TaskState:
+            assert proc._pending_terminal_state_msg.state == TaskInstanceState.FAILED
+
+    @pytest.mark.parametrize(
+        ("should_retry", "report"),
+        [
+            pytest.param(True, RetryTask, id="retry"),
+            pytest.param(False, TaskState, id="failed"),
+        ],
+    )
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_an_invalid_param_schema_fails_the_try(
+        self, mock_kill, proc, make_ti_context, should_retry, report
+    ):
+        ti_context = self._context(
+            make_ti_context,
+            {"count": TaskParam(required=True, json_schema={"type": "int"})},
+            conf={"count": 1},
+            should_retry=should_retry,
+        )
+
+        prepared = proc._prepare_ti_context(_make_ti(), ti_context)
+
+        assert prepared is None
+        mock_kill.assert_called_once_with(proc, signal.SIGKILL)
+        assert isinstance(proc._pending_terminal_state_msg, report)
+        assert proc._pending_terminal_state_msg.retry_reason.startswith(
+            "Invalid params: param 'count' has an invalid schema: "
+        )
+        if report is TaskState:
+            assert proc._pending_terminal_state_msg.state == TaskInstanceState.FAILED
+
+    @pytest.mark.parametrize(
+        ("param", "conf"),
+        [
+            pytest.param(
+                TaskParam(required=True), {"credential": "synthetic\\secret"}, id="conf-with-backslash"
+            ),
+            pytest.param(TaskParam(required=True), {"credential": "synthetic secret " * 10}, id="long-conf"),
+            pytest.param(TaskParam(value="synthetic\\secret"), None, id="invalid-default"),
+        ],
+    )
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_the_failure_reason_leaves_out_the_value(self, mock_kill, proc, make_ti_context, param, conf):
+        """The secrets masker cannot catch every form jsonschema quotes a value in, so it is left out."""
+        schema = {"type": "string", "format": "password", "minLength": 500}
+        ti_context = self._context(
+            make_ti_context, {"credential": param.model_copy(update={"json_schema": schema})}, conf=conf
+        )
+
+        assert proc._prepare_ti_context(_make_ti(), ti_context) is None
+
+        reason = proc._pending_terminal_state_msg.retry_reason
+        assert reason == "Invalid params: param 'credential' failed 'minLength'"
+
+    @pytest.mark.parametrize(
+        "ref",
+        [
+            pytest.param("#/$defs/missing", id="missing-pointer"),
+            pytest.param("#missing", id="missing-anchor"),
+        ],
+    )
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_a_param_whose_schema_cannot_be_resolved_fails_the_try(
+        self, mock_kill, proc, make_ti_context, ref
+    ):
+        ti_context = self._context(
+            make_ti_context, {"region": TaskParam(value="us", json_schema={"$ref": ref})}
+        )
+
+        assert proc._prepare_ti_context(_make_ti(), ti_context) is None
+
+        mock_kill.assert_called_once_with(proc, signal.SIGKILL)
+        reason = proc._pending_terminal_state_msg.retry_reason
+        assert reason == "Invalid params: param 'region' has a $ref that cannot be resolved"
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    def test_a_stub_without_params_still_gets_the_conf(self, proc, make_ti_context):
+        ti_context = self._context(make_ti_context, {}, conf={"region": "eu"})
+
+        prepared = proc._prepare_ti_context(_make_ti(), ti_context)
+
+        assert prepared is not None
+        assert {name: param.value for name, param in prepared.params.items()} == {"region": "eu"}
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_a_runtime_on_an_older_schema_skips_params(self, mock_kill, proc, make_ti_context):
+        """A runtime that never reads params runs as it did before they were sent."""
+        proc._subprocess_schema_version = "2026-10-30"
+        params = {"owner": TaskParam(required=True, json_schema={"type": "string"})}
+
+        prepared = proc._prepare_ti_context(_make_ti(), self._context(make_ti_context, params))
+
+        assert prepared is not None
+        assert prepared.params == params
+        mock_kill.assert_not_called()
+
+
 class _RefXCom(BaseXCom):
     """Keeps values in ``stored``, and a reference to each in the XCom row."""
 
@@ -2778,6 +3015,34 @@ class TestExecuteTaskNativeDagFile:
     """A task of a native Dag runs its own Dag file at the version of the run, with no scan."""
 
     BUNDLE_INFO = BundleInfo(name="dags", version="v9")
+
+    def test_native_classification_uses_accepted_bundle_config_when_command_fails(self, tmp_path):
+        config_file = tmp_path / "bundles.json"
+        config_file.write_text(
+            json.dumps(
+                [
+                    {
+                        "name": "dags",
+                        "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                        "kwargs": {"path": str(tmp_path)},
+                    }
+                ]
+            )
+        )
+        with (
+            _native_dag_files("native"),
+            conf_vars(
+                {
+                    ("core", "load_examples"): "False",
+                    ("dag_processor", "dag_bundle_config_list"): None,
+                    ("dag_processor", "dag_bundle_config_list_cmd"): f"cat {config_file}",
+                }
+            ),
+        ):
+            DagBundlesManager()
+            config_file.unlink()
+            coordinator = _NativeStubCoordinator(command=["/runtime"])
+            assert coordinator._is_native_dag_file("dag.native", "dags")
 
     @pytest.fixture(autouse=True)
     def _clean_registry(self):

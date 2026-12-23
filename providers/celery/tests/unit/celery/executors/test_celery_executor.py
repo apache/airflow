@@ -22,7 +22,9 @@ import json
 import logging
 import os
 import signal
+import ssl
 import sys
+import types
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
@@ -35,6 +37,7 @@ import time_machine
 from celery import Celery
 from celery.backends.base import BaseBackend
 from celery.result import AsyncResult
+from celery.signals import worker_ready
 from kombu.asynchronous import set_event_loop
 
 from airflow.executors.base_executor import BaseExecutor
@@ -56,6 +59,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
     AIRFLOW_V_3_4_PLUS,
+    AIRFLOW_V_3_5_PLUS,
 )
 
 if hasattr(BaseExecutor, "get_task_key"):
@@ -76,6 +80,10 @@ if AIRFLOW_V_3_0_PLUS:
     from airflow.models.dag_version import DagVersion
 if AIRFLOW_V_3_2_PLUS:
     from airflow.executors.base_executor import ExecutorConf
+if AIRFLOW_V_3_4_PLUS:
+    from airflow.executors.workloads import WorkloadType
+if AIRFLOW_V_3_5_PLUS:
+    from airflow.models.callback import ExecutorCallback
 from airflow.providers.common.compat.sdk import timezone
 
 if AIRFLOW_V_3_1_PLUS:
@@ -1162,6 +1170,45 @@ class TestCreateCeleryAppTeamIsolation:
             default_config = default_celery.get_default_celery_config(conf)
             assert celery_app.conf.broker_url == default_config["broker_url"]
 
+    def test_celery_config_options_failover_drops_amqp_server_hostname(self):
+        """A module built from DEFAULT_CELERY_CONFIG keeps its broker_use_ssl but may list several brokers."""
+        custom_config = {
+            "broker_url": "amqps://guest:guest@rabbitmq-1:5671//;amqps://guest:guest@rabbitmq-2:5671//",
+            "broker_use_ssl": {"cert_reqs": ssl.CERT_REQUIRED, "server_hostname": None},
+        }
+        original_get = conf.get
+
+        def mock_get(section, key, **kwargs):
+            if section == "celery" and key == "celery_config_options":
+                return "my_custom_module.CELERY_CONFIG"
+            return original_get(section, key, **kwargs)
+
+        with (
+            mock.patch.object(conf, "get", autospec=True, side_effect=mock_get),
+            mock.patch.object(
+                celery_executor_utils,
+                "import_module",
+                autospec=True,
+                return_value=types.SimpleNamespace(CELERY_CONFIG=custom_config),
+            ),
+        ):
+            celery_app = celery_executor_utils.create_celery_app(conf)
+
+        assert celery_app.conf.broker_use_ssl == {"cert_reqs": ssl.CERT_REQUIRED}
+
+    def test_module_level_app_drops_amqp_server_hostname_for_failover(self):
+        custom_config = {
+            "broker_url": "amqps://guest:guest@rabbitmq-1:5671//;amqps://guest:guest@rabbitmq-2:5671//",
+            "broker_use_ssl": {"cert_reqs": ssl.CERT_REQUIRED, "server_hostname": None},
+        }
+
+        with mock.patch.object(
+            celery_executor_utils, "get_celery_configuration", autospec=True, return_value=custom_config
+        ):
+            celery_app = celery_executor_utils._get_celery_app()
+
+        assert celery_app.conf.broker_use_ssl == {"cert_reqs": ssl.CERT_REQUIRED}
+
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="ExecutorConf requires Airflow 3.2+")
     def test_team_specific_broker_not_overwritten(self):
         """Team-specific BROKER_URL set via ExecutorConf must survive create_celery_app()."""
@@ -1346,6 +1393,42 @@ def test_celery_revoke_removes_only_target_attempt(
     assert executor.running == {other_key}
     assert set(executor.workloads) == {other_key}
     assert not executor.queued_tasks
+    revoke.assert_called_once_with("celery-a")
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="Revoking callbacks requires Airflow 3.5+")
+@pytest.mark.parametrize("revoke_side_effect", [None, ConnectionError])
+def test_celery_revoke_callback_removes_only_target_callback(identity_executor, revoke_side_effect, mocker):
+    executor = identity_executor
+    callbacks = {
+        name: workloads.ExecuteCallback(
+            callback={
+                "id": str(uuid4()),
+                "fetch_method": "import_path",
+                "data": {"path": "tests.callbacks.callback"},
+            },
+            dag_rel_path="dag.py",
+            bundle_info=workloads.BundleInfo(name="bundle"),
+            token="",
+            log_path=None,
+        )
+        for name in ("a", "b")
+    }
+    for name, workload in callbacks.items():
+        executor.queue_workload(workload, session=None)
+        executor.running.add(workload.callback.key)
+        executor.workloads[workload.callback.key] = executor.celery_app.AsyncResult(f"celery-{name}")
+    revoke = mocker.patch.object(
+        executor.celery_app.control, "revoke", autospec=True, side_effect=revoke_side_effect
+    )
+    target = mock.create_autospec(ExecutorCallback, instance=True, key=callbacks["a"].callback.key)
+
+    executor.revoke_callback(callback=target)
+
+    other_key = callbacks["b"].callback.key
+    assert executor.running == {other_key}
+    assert set(executor.workloads) == {other_key}
+    assert set(executor.executor_queues[WorkloadType.EXECUTE_CALLBACK]) == {other_key}
     revoke.assert_called_once_with("celery-a")
 
 
@@ -1560,3 +1643,13 @@ def test_end_synchronous_waits_for_workload_missing_from_fetch(mocker):
     assert get_many.call_count == 2
     assert get_many.call_args_list[1].args[0] == [running]
     sleep.assert_called_once_with(5)
+
+
+@mock.patch("airflow.providers.celery.executors.celery_executor_utils.gc", autospec=True)
+def test_gc_stays_frozen_after_worker_ready(mock_gc):
+    """Pool processes forked after the worker is ready (replacements, autoscaling) must inherit frozen objects too."""
+    celery_executor_utils.on_celery_import_modules()
+    worker_ready.send(sender=None)
+
+    mock_gc.freeze.assert_called_once_with()
+    mock_gc.unfreeze.assert_not_called()

@@ -162,6 +162,7 @@ export type AssetResponse = {
     extra?: {
     [key: string]: JsonValue;
 } | null;
+    description?: string | null;
     created_at: string;
     updated_at: string;
     scheduled_dags: Array<DagScheduleAssetReference>;
@@ -222,6 +223,13 @@ export type AssetStateStoreResponse = {
 export type AssetStateStoreWriterKind = 'task' | 'watcher' | 'api';
 
 /**
+ * Payload for pausing or resuming an asset watcher.
+ */
+export type AssetWatcherPatchBody = {
+    is_paused: boolean;
+};
+
+/**
  * Asset watcher serializer for responses.
  */
 export type AssetWatcherResponse = {
@@ -235,6 +243,7 @@ export type AssetWatcherResponse = {
      * Status of the watcher's trigger, as in `GET /triggers`.
      */
     status: TriggerStatus;
+    is_paused: boolean;
 };
 
 /**
@@ -2754,6 +2763,7 @@ export type TriggerAssetWatcherReferenceResponse = {
     asset_name: string;
     asset_uri: string;
     watcher_name: string;
+    is_paused: boolean;
     /**
      * The Dags scheduled on the asset (directly or by an asset name or URI reference), which the watcher's events run; only those the caller can read.
      */
@@ -2859,6 +2869,15 @@ export type TriggerDetailResponse = {
 export type TriggerKind = 'task' | 'callback' | 'asset_watcher';
 
 /**
+ * A trigger's log lines, and whether its continuation token has more to read at once.
+ */
+export type TriggerLogsResponse = {
+    content: Array<StructuredLogMessage> | Array<(string)>;
+    continuation_token: string | null;
+    has_more?: boolean;
+};
+
+/**
  * Trigger serializer for responses.
  */
 export type TriggerResponse = {
@@ -2877,7 +2896,7 @@ export type TriggerResponse = {
 /**
  * How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat.
  */
-export type TriggerStatus = 'pending' | 'running' | 'failing' | 'orphaned' | 'finished';
+export type TriggerStatus = 'pending' | 'running' | 'failing' | 'orphaned' | 'finished' | 'paused';
 
 /**
  * The task instance a trigger runs for.
@@ -4170,6 +4189,14 @@ export type DeleteDagAssetQueuedEventData = {
 
 export type DeleteDagAssetQueuedEventResponse = void;
 
+export type PatchAssetWatcherData = {
+    assetId: number;
+    requestBody: AssetWatcherPatchBody;
+    triggerId: number;
+};
+
+export type PatchAssetWatcherResponse = AssetWatcherResponse;
+
 export type GetAssetsUiData = {
     dagIds?: Array<(string)>;
     /**
@@ -4336,44 +4363,6 @@ export type CreateBackfillDryRunData = {
 };
 
 export type CreateBackfillDryRunResponse = DryRunBackfillCollectionResponse;
-
-export type ListBackfillsUiData = {
-    active?: boolean | null;
-    completedAtGt?: string | null;
-    completedAtGte?: string | null;
-    completedAtLt?: string | null;
-    completedAtLte?: string | null;
-    createdAtGt?: string | null;
-    createdAtGte?: string | null;
-    createdAtLt?: string | null;
-    createdAtLte?: string | null;
-    dagId?: string | null;
-    durationGt?: number | null;
-    durationGte?: number | null;
-    durationLt?: number | null;
-    durationLte?: number | null;
-    fromDateGt?: string | null;
-    fromDateGte?: string | null;
-    fromDateLt?: string | null;
-    fromDateLte?: string | null;
-    limit?: number;
-    maxActiveRunsGt?: number | null;
-    maxActiveRunsGte?: number | null;
-    maxActiveRunsLt?: number | null;
-    maxActiveRunsLte?: number | null;
-    offset?: number;
-    /**
-     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
-     */
-    orderBy?: Array<(string)>;
-    reprocessBehavior?: ReprocessBehavior | null;
-    toDateGt?: string | null;
-    toDateGte?: string | null;
-    toDateLt?: string | null;
-    toDateLte?: string | null;
-};
-
-export type ListBackfillsUiResponse = BackfillCollectionResponse;
 
 export type GetBackfillProgressData = {
     backfillId: number;
@@ -5989,7 +5978,7 @@ export type GetTriggersData = {
      */
     orderBy?: Array<(string)>;
     /**
-     * Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference.
+     * Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference. With a status filter that leaves out ``paused``, only the triggers of those watchers that are not paused.
      */
     scheduledDagId?: string | null;
     /**
@@ -6027,7 +6016,7 @@ export type GetTriggerLogsData = {
     triggerId: number;
 };
 
-export type GetTriggerLogsResponse = TaskInstancesLogResponse;
+export type GetTriggerLogsResponse = TriggerLogsResponse;
 
 export type DeleteVariableData = {
     variableKey: string;
@@ -6532,9 +6521,9 @@ export type $OpenApiTs = {
                  */
                 404: HTTPExceptionResponse;
                 /**
-                 * Validation Error
+                 * Unprocessable Entity
                  */
-                422: HTTPValidationError;
+                422: HTTPExceptionResponse;
             };
         };
     };
@@ -6737,6 +6726,33 @@ export type $OpenApiTs = {
                  * Bad Request
                  */
                 400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/assets/{asset_id}/watchers/{trigger_id}': {
+        patch: {
+            req: PatchAssetWatcherData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: AssetWatcherResponse;
                 /**
                  * Unauthorized
                  */
@@ -7056,25 +7072,6 @@ export type $OpenApiTs = {
                  * Service Unavailable
                  */
                 503: HTTPExceptionResponse;
-            };
-        };
-    };
-    '/ui/backfills': {
-        get: {
-            req: ListBackfillsUiData;
-            res: {
-                /**
-                 * Successful Response
-                 */
-                200: BackfillCollectionResponse;
-                /**
-                 * Not Found
-                 */
-                404: HTTPExceptionResponse;
-                /**
-                 * Validation Error
-                 */
-                422: HTTPValidationError;
             };
         };
     };
@@ -10302,7 +10299,7 @@ export type $OpenApiTs = {
                 /**
                  * Successful Response
                  */
-                200: TaskInstancesLogResponse;
+                200: TriggerLogsResponse;
                 /**
                  * Bad Request
                  */

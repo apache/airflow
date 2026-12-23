@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 from unittest import mock
+from unittest.mock import ANY
 from uuid import uuid4
 
 import pytest
@@ -113,7 +114,8 @@ def mock_executor(set_env_vars) -> AwsLambdaExecutor:
 
 class TestAwsLambdaExecutor:
     @mock.patch(
-        "airflow.providers.amazon.aws.executors.aws_lambda.lambda_executor.AwsLambdaExecutor.change_state"
+        "airflow.providers.amazon.aws.executors.aws_lambda.lambda_executor.AwsLambdaExecutor.change_state",
+        autospec=True,
     )
     def test_execute(self, change_state_mock, mock_airflow_key, mock_executor, mock_cmd):
         """Test execution from end-to-end."""
@@ -133,12 +135,13 @@ class TestAwsLambdaExecutor:
         assert len(mock_executor.running_workloads) == 1
         assert json.dumps(airflow_key._asdict()) in mock_executor.running_workloads
         change_state_mock.assert_called_once_with(
-            airflow_key, TaskInstanceState.RUNNING, ser_airflow_key, remove_running=False
+            ANY, airflow_key, TaskInstanceState.RUNNING, ser_airflow_key, remove_running=False
         )
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3+")
     @mock.patch(
-        "airflow.providers.amazon.aws.executors.aws_lambda.lambda_executor.AwsLambdaExecutor.change_state"
+        "airflow.providers.amazon.aws.executors.aws_lambda.lambda_executor.AwsLambdaExecutor.change_state",
+        autospec=True,
     )
     def test_task_sdk(self, change_state_mock, mock_airflow_key, mock_executor, mock_cmd):
         """Test task sdk execution from end-to-end."""
@@ -198,7 +201,7 @@ class TestAwsLambdaExecutor:
         assert len(mock_executor.running_workloads) == 1
         assert mock_executor.running_workloads[ser_airflow_key] == executor_key
         change_state_mock.assert_called_once_with(
-            executor_key, TaskInstanceState.RUNNING, ser_airflow_key, remove_running=False
+            ANY, executor_key, TaskInstanceState.RUNNING, ser_airflow_key, remove_running=False
         )
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
@@ -357,7 +360,9 @@ class TestAwsLambdaExecutor:
         mock_executor.attempt_workload_runs()
         mock_executor.lambda_client.invoke.assert_not_called()
 
-    @mock.patch.object(lambda_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(
+        lambda_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_success_execute_api_exception(self, mock_backoff, mock_executor, mock_cmd, mock_airflow_key):
         """Test what happens when Lambda throws an initial exception on invoke, but ultimately passes on retries."""
         airflow_key = mock_airflow_key()
@@ -441,7 +446,9 @@ class TestAwsLambdaExecutor:
         # Not a retry so increment attempts.
         assert mock_executor.pending_workloads[0].attempt_number == 2
 
-    @mock.patch.object(lambda_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(
+        lambda_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_attempt_workload_runs_attempts_when_workloads_fail(self, _, mock_executor):
         """
         Test case when all workloads fail to run.
@@ -505,7 +512,9 @@ class TestAwsLambdaExecutor:
                 ("lambda invoke failure", "task_b", 1),
             ]
 
-    @mock.patch.object(lambda_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(
+        lambda_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_attempt_workload_runs_attempts_when_some_workloads_fail(self, _, mock_executor):
         """
         Test case when one workload fails to run, others succeed, and a new workload gets queued.
@@ -574,8 +583,8 @@ class TestAwsLambdaExecutor:
             events = [(x.event, x.task_id, x.try_number) for x in mock_executor._task_event_logs]
             assert events == [("lambda invoke failure", "task_a", 1)]
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync_running_dlq(self, success_mock, fail_mock, mock_executor, mock_airflow_key):
         airflow_key = mock_airflow_key()
         ser_airflow_key = json.dumps(airflow_key._asdict())
@@ -624,8 +633,8 @@ class TestAwsLambdaExecutor:
             "ReceiptHandle": "receipt_handle",
         }
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync_running_success(self, success_mock, fail_mock, mock_executor, mock_airflow_key):
         airflow_key = mock_airflow_key()
         ser_airflow_key = json.dumps(airflow_key._asdict())
@@ -665,8 +674,8 @@ class TestAwsLambdaExecutor:
             "ReceiptHandle": "receipt_handle",
         }
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync_running_fail(self, success_mock, fail_mock, mock_executor, mock_airflow_key):
         airflow_key = mock_airflow_key()
         ser_airflow_key = json.dumps(airflow_key._asdict())
@@ -779,8 +788,8 @@ class TestAwsLambdaExecutor:
         assert mock_executor.sqs_client.receive_message.call_count == 2
         assert mock_executor.sqs_client.delete_message.call_count == 1
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync_running_short_circuit(self, success_mock, fail_mock, mock_executor, mock_airflow_key):
         mock_executor.running_workloads.clear()
         # No running workloads, so we will short circuit.
@@ -795,8 +804,8 @@ class TestAwsLambdaExecutor:
         fail_mock.assert_not_called()
         assert mock_executor.sqs_client.delete_message.call_count == 0
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync_running_no_updates(self, success_mock, fail_mock, mock_executor, mock_airflow_key):
         airflow_key = mock_airflow_key()
         ser_airflow_key = json.dumps(airflow_key._asdict())
@@ -817,8 +826,8 @@ class TestAwsLambdaExecutor:
         fail_mock.assert_not_called()
         assert mock_executor.sqs_client.delete_message.call_count == 0
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync_running_two_workloads_one_relevant(
         self, success_mock, fail_mock, mock_executor, mock_airflow_key
     ):
@@ -861,8 +870,8 @@ class TestAwsLambdaExecutor:
         fail_mock.assert_not_called()
         assert mock_executor.sqs_client.delete_message.call_count == 1
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync_running_unknown_workload(self, success_mock, fail_mock, mock_executor, mock_airflow_key):
         airflow_key = mock_airflow_key()
         ser_airflow_key = json.dumps(airflow_key._asdict())
@@ -1138,8 +1147,8 @@ class TestAwsLambdaExecutor:
         assert len(not_adopted_tasks) == 1
         assert not_adopted_tasks[0] == orphaned_tasks[2]
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_end(self, success_mock, fail_mock, mock_executor, mock_airflow_key):
         """Test that executor can end successfully; waiting for all workloads to naturally exit."""
         airflow_key = mock_airflow_key()
@@ -1207,7 +1216,7 @@ class TestAwsLambdaExecutor:
             ),
         ],
     )
-    @mock.patch.object(lambda_executor.Stats, "timer")
+    @mock.patch.object(lambda_executor.Stats, "timer", autospec=True)
     def test_try_adopt_task_instances_emits_team_name_tag(
         self, mock_timer, mock_executor, team_name, expected_tags
     ):
@@ -1220,7 +1229,7 @@ class TestAwsLambdaExecutor:
             "lambda_executor.adopt_task_instances.duration", tags=expected_tags
         )
 
-    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.lambda_executor.timezone")
+    @mock.patch("airflow.providers.amazon.aws.executors.aws_lambda.lambda_executor.timezone", autospec=True)
     def test_end_timeout(self, mock_timezone, mock_executor, mock_airflow_key):
         """Test that executor can end successfully; waiting for all workloads to naturally exit."""
         # Mock the sync method of the mock_executor object so we can count how many times it was called.

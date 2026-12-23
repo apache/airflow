@@ -1,0 +1,3 @@
+A YAML Dag's string ``doc_md`` is no longer read from a file
+
+The experimental YAML Dag importer used to read a ``doc_md`` ending in ``.md`` from a file. Write ``doc_md: {$f: path}`` instead, with ``$schema`` version 2027-02-28 or later.

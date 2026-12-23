@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from moto import mock_aws
@@ -31,21 +32,21 @@ class TestGlueCatalogPartitionSensor:
     task_id = "test_glue_catalog_partition_sensor"
 
     @mock_aws
-    @mock.patch.object(GlueCatalogHook, "check_for_partition")
+    @mock.patch.object(GlueCatalogHook, "check_for_partition", autospec=True)
     def test_poke(self, mock_check_for_partition):
         mock_check_for_partition.return_value = True
         op = GlueCatalogPartitionSensor(task_id=self.task_id, table_name="tbl")
         assert op.poke({})
 
     @mock_aws
-    @mock.patch.object(GlueCatalogHook, "check_for_partition")
+    @mock.patch.object(GlueCatalogHook, "check_for_partition", autospec=True)
     def test_poke_false(self, mock_check_for_partition):
         mock_check_for_partition.return_value = False
         op = GlueCatalogPartitionSensor(task_id=self.task_id, table_name="tbl")
         assert not op.poke({})
 
     @mock_aws
-    @mock.patch.object(GlueCatalogHook, "check_for_partition")
+    @mock.patch.object(GlueCatalogHook, "check_for_partition", autospec=True)
     def test_poke_default_args(self, mock_check_for_partition):
         table_name = "test_glue_catalog_partition_sensor_tbl"
         op = GlueCatalogPartitionSensor(task_id=self.task_id, table_name=table_name)
@@ -53,10 +54,10 @@ class TestGlueCatalogPartitionSensor:
 
         assert op.hook.region_name is None
         assert op.hook.aws_conn_id == "aws_default"
-        mock_check_for_partition.assert_called_once_with("default", table_name, "ds='{{ ds }}'")
+        mock_check_for_partition.assert_called_once_with(ANY, "default", table_name, "ds='{{ ds }}'")
 
     @mock_aws
-    @mock.patch.object(GlueCatalogHook, "check_for_partition")
+    @mock.patch.object(GlueCatalogHook, "check_for_partition", autospec=True)
     def test_poke_nondefault_args(self, mock_check_for_partition):
         table_name = "my_table"
         expression = "col=val"
@@ -84,16 +85,16 @@ class TestGlueCatalogPartitionSensor:
         assert op.hook.aws_conn_id == aws_conn_id
         assert op.poke_interval == poke_interval
         assert op.timeout == timeout
-        mock_check_for_partition.assert_called_once_with(database_name, table_name, expression)
+        mock_check_for_partition.assert_called_once_with(ANY, database_name, table_name, expression)
 
     @mock_aws
-    @mock.patch.object(GlueCatalogHook, "check_for_partition")
+    @mock.patch.object(GlueCatalogHook, "check_for_partition", autospec=True)
     def test_dot_notation(self, mock_check_for_partition):
         db_table = "my_db.my_tbl"
         op = GlueCatalogPartitionSensor(task_id=self.task_id, table_name=db_table)
         op.poke({})
 
-        mock_check_for_partition.assert_called_once_with("my_db", "my_tbl", "ds='{{ ds }}'")
+        mock_check_for_partition.assert_called_once_with(ANY, "my_db", "my_tbl", "ds='{{ ds }}'")
 
     def test_deferrable_mode_raises_task_deferred(self):
         op = GlueCatalogPartitionSensor(task_id=self.task_id, table_name="tbl", deferrable=True)

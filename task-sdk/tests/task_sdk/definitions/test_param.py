@@ -62,6 +62,15 @@ class TestParam:
         with pytest.raises(ParamValidationError):
             p.resolve("test")
 
+    def test_validation_error_names_the_failed_keyword(self):
+        with pytest.raises(ParamValidationError) as ctx:
+            Param("ap", enum=["us", "eu"]).resolve()
+        assert ctx.value.validator == "enum"
+
+        with pytest.raises(ParamValidationError) as ctx:
+            Param(type="string").resolve()
+        assert ctx.value.validator is None
+
     def test_string_param(self):
         p = Param("test", type="string")
         assert p.resolve() == "test"

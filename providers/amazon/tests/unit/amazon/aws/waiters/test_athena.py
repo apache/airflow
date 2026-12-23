@@ -41,7 +41,7 @@ class TestAthenaSparkCalculationTerminalWaiter:
 
     @pytest.fixture
     def mock_get_calculation(self):
-        with mock.patch.object(self.client, "get_calculation_execution") as mock_getter:
+        with mock.patch.object(self.client, "get_calculation_execution", autospec=True) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", ["COMPLETED", "FAILED", "CANCELED"])

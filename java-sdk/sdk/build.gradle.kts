@@ -507,6 +507,14 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     resolveField(key, prop, override)?.let { add(it) }
                 }
             }.let(::constrained)
+        // Only a teardown has on_failure_fail_dagrun, and a teardown has no trigger_rule: it always gets
+        // all_done_setup_success. So @Airflow.Teardown has the attributes of @Airflow.Task, with the
+        // one swapped for the other.
+        val onFailureFailDagrun =
+            resolveField("on_failure_fail_dagrun", operator.path("properties").path("on_failure_fail_dagrun"), null)
+                ?.takeIf { it.fieldType == "BOOLEAN" }
+                ?: throw GradleException("on_failure_fail_dagrun is missing from the schema or is not a boolean")
+        val teardownFields = taskFields.filter { it.key != "trigger_rule" } + onFailureFailDagrun
         (excludedTaskKeys - excludedSeen).takeIf { it.isNotEmpty() }?.let {
             throw GradleException("Excluded task keys match no eligible schema property; remove or fix: $it")
         }
@@ -594,6 +602,48 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    /** Task ID. Empty derives it from the annotated function's name. */
             |    val id: String = "",
             |${attrLines(taskFields)}
+            |  )
+            |
+            |  /**
+            |   * Annotation to declare a setup task, which provisions what the tasks after it use.
+            |   * It stands where [Task] does, inside a [TaskGroup] class too, and has [Task]'s
+            |   * attributes. Airflow reads the task's role from the Dag, so the Dag run and
+            |   * clearing treat it as a setup, as they do Python's `@setup`.
+            |   *
+            |   * ```java
+            |   * @Airflow.Setup(id = "create_cluster")
+            |   * public String createCluster() { return Clusters.start(); }
+            |   * ```
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Setup(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(taskFields)}
+            |  )
+            |
+            |  /**
+            |   * Annotation to declare a teardown task, which cleans up what a setup task provisioned.
+            |   * It stands where [Task] does, inside a [TaskGroup] class too, and has [Task]'s
+            |   * attributes, except that it has no `triggerRule`, because a teardown always gets
+            |   * `all_done_setup_success`, and it has `onFailureFailDagrun`, which only a teardown has.
+            |   *
+            |   * A teardown pairs with the setup tasks upstream of it, whether the edge carries a value
+            |   * or only orders the two, so a teardown whose parameter takes a setup's result, or that
+            |   * runs `after` it, is paired with it.
+            |   *
+            |   * ```java
+            |   * @Airflow.Teardown(id = "delete_cluster", onFailureFailDagrun = true)
+            |   * public void deleteCluster(String clusterId) { Clusters.stop(clusterId); }
+            |   * ```
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Teardown(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(teardownFields)}
             |  )
             |
             |  /**
@@ -803,6 +853,63 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  annotation class TaskGroup(
             |    val id: String = "",
             |  )
+            |
+            |  /**
+            |   * Marks a nested class as a task loop: a [TaskGroup] whose tasks run
+            |   * again and again, up to [maxIterations] times, until its [Until]
+            |   * method says stop:
+            |   *
+            |   * ```java
+            |   * @Airflow.Loop(id = "refine", maxIterations = 10)
+            |   * static class Refine {
+            |   *   @Airflow.Task(id = "improve")
+            |   *   public double improve(Loop<Metrics> loop) { ... }
+            |   *
+            |   *   @Airflow.Task(id = "evaluate")
+            |   *   public Metrics evaluate(double estimate) { ... }
+            |   *
+            |   *   @Airflow.Until(id = "accurate_enough")
+            |   *   public LoopDecision accurateEnough(Metrics result) { ... }
+            |   * }
+            |   * ```
+            |   *
+            |   * The loop's body ends in exactly one task, its terminal task, which
+            |   * the SDK orders before the gate. A loop with no [Until] method runs
+            |   * [maxIterations] times. A task method in the loop declares a
+            |   * `Loop<T>` parameter, where `T` is the type the terminal task returns,
+            |   * to read its iteration and the previous iteration's result. A task
+            |   * outside the loop reads every iteration of a body task through an
+            |   * `XComSequence<E>` parameter.
+            |   *
+            |   * @param id Group ID within its enclosing group. Empty derives it from
+            |   *    the annotated class's name.
+            |   * @param maxIterations The most iterations the loop runs. At least 1.
+            |   */
+            |  @Target(AnnotationTarget.CLASS)
+            |  @MustBeDocumented
+            |  annotation class Loop(
+            |    val id: String = "",
+            |    val maxIterations: Int,
+            |  )
+            |
+            |  /**
+            |   * Marks the gate of a [Loop]: the method that runs after each
+            |   * iteration and decides whether another follows. It returns a
+            |   * `LoopDecision`, or a `boolean` for a decision with no reason, and
+            |   * takes the loop's terminal result as a data parameter, bound in
+            |   * `depends()` like any other task's.
+            |   *
+            |   * Configuration attributes are [Task]'s, and apply to the gate task,
+            |   * except that registration refuses `triggerRule`, `dependsOnPast`,
+            |   * `startDate` and `endDate`, which would change when the gate runs.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Until(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(taskFields)}
+            |  )
             |}
             |
             """.trimMargin(),
@@ -822,6 +929,24 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     "        ),",
                 ).joinToString("\n")
             }
+
+        // The Field of one schema key, as a constructor call indented by [indent] spaces.
+        fun fieldLiteral(
+            f: DslField,
+            indent: Int,
+        ): String {
+            val pad = " ".repeat(indent)
+            val defaultRepr = f.defaultJson?.let { quote(it) } ?: "null"
+            return listOf(
+                "${pad}Field(",
+                "$pad  \"${f.key}\",",
+                "$pad  \"${f.attribute}\",",
+                "$pad  FieldType.${f.fieldType},",
+                "$pad  $defaultRepr,",
+                "$pad  ${f.notBlank},",
+                "$pad)",
+            ).joinToString("\n")
+        }
 
         outDir.resolve("org/apache/airflow/sdk/internal").apply { mkdirs() }.resolve("SchemaFields.kt").writeText(
             """
@@ -845,6 +970,13 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    linkedMapOf(
             |${tableLines(taskFields)}
             |    )
+            |
+            |  /**
+            |   * The `on_failure_fail_dagrun` key of a task. It is not in [TASK], because only a teardown
+            |   * takes it: `TaskDef.config` accepts it on a teardown, and `@Airflow.Teardown` has the attribute.
+            |   */
+            |  val ON_FAILURE_FAIL_DAGRUN: Field =
+            |${fieldLiteral(onFailureFailDagrun, 4)}
             |}
             |
             """.trimMargin(),
