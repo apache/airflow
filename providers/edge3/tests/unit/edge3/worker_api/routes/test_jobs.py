@@ -149,6 +149,55 @@ class TestJobsApiRoutes:
         state(DAG_ID, TASK_ID, RUN_ID, 1, -1, terminal_state, session)
         assert metric.call_count == 1
 
+    def test_repeated_hand_back_does_not_release_the_claim_of_another_worker(self, session):
+        job = EdgeJobModel(
+            dag_id=DAG_ID,
+            task_id=TASK_ID,
+            run_id=RUN_ID,
+            try_number=1,
+            map_index=-1,
+            state=TaskInstanceState.QUEUED,
+            queue=QUEUE,
+            concurrency_slots=1,
+            command=MOCK_COMMAND_STR,
+        )
+        workers = [
+            EdgeWorkerModel(worker_name=name, state=EdgeWorkerState.IDLE, queues=[QUEUE])
+            for name in ("first", "second")
+        ]
+        session.add_all([job, *workers])
+        session.commit()
+        body = WorkerQueuesBody(free_concurrency=1, queues=[QUEUE])
+
+        assert fetch("first", body, session)
+        state(DAG_ID, TASK_ID, RUN_ID, 1, -1, TaskInstanceState.QUEUED, session, worker_name="first")
+        assert job.state == TaskInstanceState.QUEUED
+        session.commit()
+
+        assert fetch("second", body, session)
+        state(DAG_ID, TASK_ID, RUN_ID, 1, -1, TaskInstanceState.QUEUED, session, worker_name="first")
+        assert (job.state, job.edge_worker) == (TaskInstanceState.RESTARTING, "second")
+
+    @pytest.mark.parametrize("worker_name", ["worker", None])
+    def test_hand_back_is_ignored_for_a_started_job_or_unknown_worker(self, session, worker_name):
+        job_state = TaskInstanceState.RUNNING if worker_name else TaskInstanceState.RESTARTING
+        job = EdgeJobModel(
+            dag_id=DAG_ID,
+            task_id=TASK_ID,
+            run_id=RUN_ID,
+            try_number=1,
+            map_index=-1,
+            state=job_state,
+            queue=QUEUE,
+            concurrency_slots=1,
+            command="execute",
+            edge_worker="worker",
+        )
+        session.add(job)
+        session.commit()
+        state(DAG_ID, TASK_ID, RUN_ID, 1, -1, TaskInstanceState.QUEUED, session, worker_name=worker_name)
+        assert job.state == job_state
+
     @pytest.fixture(autouse=True)
     def setup_test_cases(self, dag_maker, session: Session):
         session.execute(delete(EdgeJobModel))

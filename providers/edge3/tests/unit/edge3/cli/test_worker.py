@@ -636,7 +636,7 @@ class TestEdgeWorker:
 
         mocker.patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True, side_effect=fetch)
         launch = mocker.patch.object(worker_with_job, "_launch_job", autospec=True)
-        state = mocker.patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
+        hand_back = mocker.patch("airflow.providers.edge3.cli.worker.jobs_hand_back", autospec=True)
         fetch_task = create_task(worker_with_job.fetch_and_run_job())
         await wait_for(entered.wait(), timeout=1)
         if reason == "drain":
@@ -650,9 +650,19 @@ class TestEdgeWorker:
         launch.assert_not_called()
         assert not worker_with_job.jobs
         await worker_with_job._flush_job_reports()
-        state.assert_awaited_once_with(
-            job.edge_job.key, TaskInstanceState.QUEUED, task_instance_id=job.edge_job.task_instance_id
+        hand_back.assert_awaited_once_with(
+            worker_with_job.hostname, job.edge_job.key, task_instance_id=job.edge_job.task_instance_id
         )
+
+    async def test_worker_fetches_no_job_until_hand_back_is_confirmed(self, worker_with_job, mocker):
+        edge_job = worker_with_job.jobs.pop().edge_job
+        worker_with_job.pending_job_reports[worker_with_job._get_job_key(edge_job)] = JobReport(
+            edge_job=edge_job, state=TaskInstanceState.QUEUED
+        )
+        mocker.patch("airflow.providers.edge3.cli.worker.jobs_hand_back", autospec=True)
+        assert worker_with_job._is_acquisition_paused()
+        await worker_with_job._flush_job_reports()
+        assert not worker_with_job._is_acquisition_paused()
 
     @pytest.mark.parametrize("reason", ["pending_report", "heartbeat_failure"])
     async def test_in_flight_claim_is_launched_while_reports_pend_or_api_fails(

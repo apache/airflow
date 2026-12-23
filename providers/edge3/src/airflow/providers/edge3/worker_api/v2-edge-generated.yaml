@@ -999,6 +999,13 @@ components:
             format: uuid
           - type: 'null'
           title: Task Instance Id
+        worker_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Worker Name
+          description: Worker that holds the claim. Required to return a job to the
+            queue.
       type: object
       title: Body_state
     BundleInfo:

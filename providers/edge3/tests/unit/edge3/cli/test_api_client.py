@@ -46,6 +46,7 @@ from airflow.providers.edge3.cli.api_client import (
     get_client_timeout,
     is_recoverable_error,
     jobs_fetch,
+    jobs_hand_back,
     jobs_set_state,
     jwt_generator,
     logs_logfile_path,
@@ -209,6 +210,7 @@ class TestApiClient:
                 id="heartbeat",
             ),
             pytest.param(lambda: jobs_set_state(MOCK_KEY, TaskInstanceState.SUCCESS), 12, None, id="state"),
+            pytest.param(lambda: jobs_hand_back("worker", MOCK_KEY), 12, None, id="hand-back"),
             pytest.param(lambda: logs_logfile_path(MOCK_KEY), 12, None, id="logfile-path"),
             pytest.param(lambda: jobs_fetch("worker", None, 1), 300, 12, id="fetch"),
             pytest.param(lambda: logs_push(MOCK_KEY, datetime.now(UTC), "log"), 300, 12, id="logs"),
@@ -392,6 +394,19 @@ async def test_job_state_identity_preserves_signed_request_path(uuid_job):
             auth.jwt_validator.cache_clear()
     assert captured["url"] == "https://worker/edge_worker/v1/jobs/state/dag/task/run/1/-1/success"
     assert captured["data"] == (json.dumps({"task_instance_id": str(task_id)}) if task_id else None)
+
+
+@pytest.mark.parametrize("uuid_job", [False, True])
+@patch("airflow.providers.edge3.cli.api_client._make_generic_request", autospec=True)
+async def test_hand_back_identifies_the_worker_and_the_task_instance(mock_request, uuid_job):
+    task_id = uuid4() if uuid_job else None
+    await jobs_hand_back("worker", MOCK_KEY, task_instance_id=task_id)
+    method, path, data = mock_request.await_args.args
+    assert (method, path) == ("PATCH", "jobs/state/dag/task/run/1/-1/queued")
+    assert json.loads(data) == {
+        "worker_name": "worker",
+        **({"task_instance_id": str(task_id)} if task_id else {}),
+    }
 
 
 @pytest.mark.parametrize("uuid_job", [False, True])

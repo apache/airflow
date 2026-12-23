@@ -51,6 +51,7 @@ from airflow.providers.edge3.cli.api_client import (
     get_client_timeout,
     is_recoverable_error,
     jobs_fetch,
+    jobs_hand_back,
     jobs_set_state,
     logs_push,
     worker_register,
@@ -368,7 +369,10 @@ class EdgeWorker:
         return time.monotonic() - min(report.queued_at for report in self.pending_job_reports.values())
 
     def _is_acquisition_paused(self) -> bool:
-        return bool(self.drain or self.maintenance_mode or self._api_failures or self._permanent_api_error)
+        if self.drain or self.maintenance_mode or self._api_failures or self._permanent_api_error:
+            return True
+        # A repeated hand-back would release the job again if this worker had claimed it anew in the meantime.
+        return any(report.state == TaskInstanceState.QUEUED for report in self.pending_job_reports.values())
 
     def _handle_api_error(self, operation: str, error: BaseException) -> None:
         if self._permanent_api_error is None and not is_recoverable_error(error):
@@ -480,11 +484,18 @@ class EdgeWorker:
                     logger.warning("Final log upload timed out for %s", report.edge_job.identifier)
             try:
                 async with timeout(self.api_operation_timeout):
-                    await jobs_set_state(
-                        report.edge_job.key,
-                        report.state,
-                        task_instance_id=report.edge_job.task_instance_id,
-                    )
+                    if report.state == TaskInstanceState.QUEUED:
+                        await jobs_hand_back(
+                            self.hostname,
+                            report.edge_job.key,
+                            task_instance_id=report.edge_job.task_instance_id,
+                        )
+                    else:
+                        await jobs_set_state(
+                            report.edge_job.key,
+                            report.state,
+                            task_instance_id=report.edge_job.task_instance_id,
+                        )
             except Exception as error:
                 self._handle_api_error("state", error)
                 if self.pending_job_reports.get(job_key) is report:

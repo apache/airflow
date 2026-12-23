@@ -56,11 +56,11 @@ from airflow.providers.edge3.worker_api.datamodels import (
     WorkerSetStateReturn,
     WorkerStateBody,
 )
+from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import TaskInstanceKey
     from airflow.providers.edge3.models.edge_worker import EdgeWorkerState
-    from airflow.utils.state import TaskInstanceState
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +273,21 @@ async def jobs_set_state(
         "PATCH",
         f"jobs/state/{key.dag_id}/{key.task_id}/{key.run_id}/{key.try_number}/{key.map_index}/{state}",
         json.dumps({"task_instance_id": str(task_instance_id)}) if task_instance_id else None,
+        limit_response_time=True,
+    )
+
+
+async def jobs_hand_back(
+    worker_name: str, key: TaskInstanceKey, *, task_instance_id: UUID | None = None
+) -> None:
+    """Return a claimed job that was not started to the queue."""
+    body = {"worker_name": worker_name}
+    if task_instance_id:
+        body["task_instance_id"] = str(task_instance_id)
+    await _make_generic_request(
+        "PATCH",
+        f"jobs/state/{key.dag_id}/{key.task_id}/{key.run_id}/{key.try_number}/{key.map_index}/{TaskInstanceState.QUEUED}",
+        json.dumps(body),
         limit_response_time=True,
     )
 
