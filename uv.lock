@@ -80,6 +80,7 @@ apache-airflow-providers-celery = false
 apache-airflow-providers-clickhousedb = false
 apache-airflow-providers-cloudant = false
 apache-airflow-providers-cncf-kubernetes = false
+apache-airflow-providers-cncf-oras = false
 apache-airflow-providers-cohere = false
 apache-airflow-providers-common-ai = false
 apache-airflow-providers-common-compat = false
@@ -228,6 +229,7 @@ members = [
     "apache-airflow-providers-clickhousedb",
     "apache-airflow-providers-cloudant",
     "apache-airflow-providers-cncf-kubernetes",
+    "apache-airflow-providers-cncf-oras",
     "apache-airflow-providers-cohere",
     "apache-airflow-providers-common-ai",
     "apache-airflow-providers-common-compat",
@@ -4725,6 +4727,41 @@ requires-dist = [
     { name = "kubernetes-asyncio", specifier = ">=32.0.0,<37.0.0" },
     { name = "python-slugify", specifier = ">=5.0" },
     { name = "urllib3", specifier = ">=2.1.0,!=2.6.0" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "apache-airflow", editable = "." },
+    { name = "apache-airflow-devel-common", editable = "devel-common" },
+    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+    { name = "apache-airflow-task-sdk", editable = "task-sdk" },
+]
+docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
+
+[[package]]
+name = "apache-airflow-providers-cncf-oras"
+version = "0.1.0"
+source = { editable = "providers/cncf/oras" }
+dependencies = [
+    { name = "apache-airflow" },
+    { name = "apache-airflow-providers-common-compat" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "apache-airflow" },
+    { name = "apache-airflow-devel-common" },
+    { name = "apache-airflow-providers-common-compat" },
+    { name = "apache-airflow-task-sdk" },
+]
+docs = [
+    { name = "apache-airflow-devel-common", extra = ["docs"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "apache-airflow", editable = "." },
+    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
 ]
 
 [package.metadata.requires-dev]

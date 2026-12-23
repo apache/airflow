@@ -526,7 +526,8 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   the special tests run too, because they run when unit tests run and dependencies are upgraded.
 * The provider integration jobs do not read `skip-providers-tests`. `testable-providers-integrations` is
   empty on non-main branches and when no provider tests are selected, so a provider dependency bump runs
-  its integration also when it comes with `uv.lock`.
+  its integration also when it comes with `uv.lock`. Outside full and canary runs, affected providers
+  determine which integrations run. For example, a change under `providers/cncf/oras/` selects `oras`.
 * Jobs that used to run for every change run only when a file they depend on changed. Full-test runs,
   which include the scheduled canary runs, still run all of them:
   * `Shared distributions tests` run when `shared/`, `devel-common/`, `dev/mypy/`, the root `pyproject.toml`

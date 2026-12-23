@@ -70,6 +70,7 @@ services:
       - ../../../providers/clickhousedb/tests:/opt/airflow/providers/clickhousedb/tests
       - ../../../providers/cloudant/tests:/opt/airflow/providers/cloudant/tests
       - ../../../providers/cncf/kubernetes/tests:/opt/airflow/providers/cncf/kubernetes/tests
+      - ../../../providers/cncf/oras/tests:/opt/airflow/providers/cncf/oras/tests
       - ../../../providers/cohere/tests:/opt/airflow/providers/cohere/tests
       - ../../../providers/common/ai/tests:/opt/airflow/providers/common/ai/tests
       - ../../../providers/common/compat/tests:/opt/airflow/providers/common/compat/tests

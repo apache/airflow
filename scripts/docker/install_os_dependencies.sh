@@ -48,7 +48,7 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
                 ADDITIONAL_DEV_APT_ENV RUNTIME_APT_DEPS ADDITIONAL_RUNTIME_APT_DEPS RUNTIME_APT_COMMAND \
                 ADDITIONAL_RUNTIME_APT_COMMAND ADDITIONAL_RUNTIME_APT_ENV GOLANG_MAJOR_MINOR_VERSION \
                 TEMURIN_VERSION NODEJS_VERSION PNPM_VERSION RUSTUP_DEFAULT_TOOLCHAIN RUSTUP_VERSION \
-                RUSTUP_HOME CARGO_HOME COSIGN_VERSION LDFLAGS EXTRA_CFLAGS DEPENDENCIES_EPOCH_NUMBER \
+                RUSTUP_HOME CARGO_HOME COSIGN_VERSION ORAS_VERSION LDFLAGS EXTRA_CFLAGS DEPENDENCIES_EPOCH_NUMBER \
                 INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT \
                 INSTALL_POSTGRES_CLIENT_SOURCE; do
             printf '%s=%s\n' "${variable}" "${!variable-}"
@@ -77,6 +77,7 @@ AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
 # needs it named (MAJOR.MINOR builds the latest release of that line).
 AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION:-}
 COSIGN_VERSION=${COSIGN_VERSION:-3.0.5}
+ORAS_VERSION=${ORAS_VERSION:-1.4.0}
 if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
     if ! command -v python3 >/dev/null; then
         echo
@@ -818,6 +819,36 @@ function install_nodejs() {
     corepack prepare "pnpm@${PNPM_VERSION}" --activate
 }
 
+function install_oras() {
+    local arch
+    arch="$(dpkg --print-architecture)"
+    declare -A oras_targets=(
+        [amd64]="amd64"
+        [arm64]="arm64"
+    )
+    declare -A oras_sha256s=(
+        # https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_checksums.txt
+        [amd64]="d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1"
+        [arm64]="0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4"
+    )
+    local target="${oras_targets[${arch}]:-}"
+    local oras_sha256="${oras_sha256s[${arch}]:-}"
+    if [[ -z "${target}" || -z "${oras_sha256}" ]]; then
+        echo "Unsupported architecture for oras: ${arch}"
+        exit 1
+    fi
+    local oras_archive="/tmp/oras.tar.gz"
+    local oras_extract_dir
+    oras_extract_dir="$(mktemp -d)"
+    curl -fsSL --retry 3 --retry-delay 5 \
+        "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_linux_${target}.tar.gz" \
+        -o "${oras_archive}"
+    echo "${oras_sha256}  ${oras_archive}" | sha256sum --check
+    tar -xzf "${oras_archive}" -C "${oras_extract_dir}" oras
+    install -m 0755 "${oras_extract_dir}/oras" /usr/local/bin/oras
+    rm -rf "${oras_extract_dir}" "${oras_archive}"
+}
+
 function install_rustup() {
     local arch
     arch="$(dpkg --print-architecture)"
@@ -904,6 +935,7 @@ function install_dev_os_dependencies() {
         install_golang
         install_jdk
         install_nodejs
+        install_oras
     fi
     install_docker_cli
     # On a pinned OS-dependencies image this runs again over packages an earlier run installed, so a
