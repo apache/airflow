@@ -122,7 +122,9 @@ Dag-level keys
 
         doc_md: {$f: README.md}
 
-    No other marker is accepted here.
+    ``$f`` here needs ``$schema`` version 2027-02-28 or later; in a document
+    pinned to an older version, it is an error. No other marker is accepted
+    here.
 
 ``tasks``
     A list of tasks. Each task has an ``id`` and at most one body.
@@ -237,7 +239,8 @@ Four markers opt a value into special handling:
 ``$import`` gives a Python object, and is described in `Python objects`_.
 
 The ``$t``, ``$x`` and ``$f`` markers may only be used on a field specified by
-the operator as template-able (listed in ``template_fields``). Using them on any
+the operator as template-able (listed in ``template_fields``), and ``$f`` also
+as the Dag's ``doc_md`` (see `The shape of a document`_). Using them on any
 other field causes an error. ``$const``, ``$import``, and plain values may be
 used anywhere.
 For an operator you write yourself, the operator decides which fields may accept
