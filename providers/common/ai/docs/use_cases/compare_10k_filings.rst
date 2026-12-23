@@ -22,8 +22,9 @@ An analyst wants to know which of several companies carries the most concentrate
 which is growing fastest, grounded in the filings rather than the model's memory. A weekly
 Dag saves each company's latest 10-K from SEC EDGAR as a file, loads it with
 ``DocumentLoaderOperator``, checks it against a document spec, and indexes the items the
-spec requires. An on-demand Dag has the model split the question per company, retrieves against each index in its own task so a missing
-index retries alone, and writes a structured report. On Airflow 3.1+, a human edits the
+spec requires. An on-demand Dag has the model split the question per company, retrieves each
+company's chunks in its own task so a failed retrieval retries alone, and writes a structured
+report. On Airflow 3.1+, a human edits the
 question on the way in and approves the report on the way out.
 
 Two variants build the same graph: LlamaIndex operators, or LangChain with FAISS.
@@ -35,8 +36,9 @@ What this demonstrates
   filing saved by an earlier run is not downloaded again, and one that cannot be parsed is
   skipped and listed in the ``skipped_files`` XCom.
 * :doc:`../operators/llamaindex_embedding` and
-  :doc:`../operators/llamaindex_retrieval` -- index per ticker on a schedule, retrieve
-  per sub-question on demand.
+  :doc:`../operators/llamaindex_retrieval` -- add every filing's chunks to one Postgres table
+  with pgvector on a schedule, replacing a filing's chunks when it is indexed again, and
+  retrieve per sub-question on demand, filtered to the sub-question's company.
 * :doc:`../operators/llm` -- ``@task.llm`` with structured output for decomposition, and
   ``LLMOperator`` bounded by ``UsageLimits`` for synthesis.
 * :doc:`apache-airflow:authoring-and-scheduling/dynamic-task-mapping` -- the model decides
@@ -49,8 +51,8 @@ What this demonstrates
   come from (its ``source`` section, which ``sec_edgar.py`` follows), the metadata each filing
   must carry, and the items (Business, Risk Factors, MD&A, Financial Statements) it must
   contain. A filing that breaks it is held back, with the reasons in the task log and in
-  ``check_filings``' ``held_back`` XCom, and its company keeps its last good index instead of
-  having the filing's cover pages indexed.
+  ``check_filings``' ``held_back`` XCom, and its company keeps what was indexed from its last
+  filing that passed instead of having the filing's cover pages indexed.
 
 Run it
 ------
@@ -66,11 +68,18 @@ Run it
    retrieval (see :doc:`../connections/llamaindex`); ``pydanticai_default`` does
    decomposition and synthesis.
 
-3. Set the ``EDGAR_USER_AGENT`` environment variable to your name and email, or replace its
+3. For the LlamaIndex variant, install ``llama-index-vector-stores-postgres`` and create a
+   Postgres connection named ``pgvector_default`` to a database where the pgvector extension
+   can be created, such as one run from the ``pgvector/pgvector`` Docker image. The first run
+   creates the extension and the ``data_filings_10k`` table (``PGVectorStore`` adds ``data_`` to
+   the example's ``FILINGS_TABLE``). On Airflow 2, also install ``pgvector<0.5``: later
+   releases need SQLAlchemy 2.
+
+4. Set the ``EDGAR_USER_AGENT`` environment variable to your name and email, or replace its
    default in the example Dag. SEC requires a contact address on every EDGAR request. No API
    key is needed.
 
-4. Run the indexing Dag once, then trigger the analysis:
+5. Run the indexing Dag once, then trigger the analysis:
 
    .. code-block:: bash
 
@@ -84,10 +93,16 @@ versions its question and tickers come from its params (``--conf '{"question": "
 with ``airflow dags test``), and the run finishes without the review step. The
 ``synthesize_report`` XCom holds the ``AnalysisReport``.
 
-The Dags share only the index path ``INDEX_BASE_DIR/<lowercased ticker>``, so index a
-ticker before analyzing it. Filings are saved under the index Dag's ``filings_path`` param,
-one file per filing at ``<CIK>/<accession number>/<document>``. The default is a local
-folder; when tasks run on more than one machine, use object storage, such as
+The LlamaIndex Dags share the ``data_filings_10k`` table. Each chunk carries its filing's ticker,
+and the analysis Dag searches only the sub-question's company, so index a ticker before
+analyzing it. List one ticker per company: GOOG and GOOGL, for example, share one 10-K, and the
+index Dag fails when both are listed. Every chunk of a filing also carries a ``document_id`` made from the filer's CIK,
+the form type and the fiscal period end, such as ``0000320193/10-K/2025-09-27``: indexing the
+filing again replaces its chunks, and the next year's filing is added beside it. The LangChain
+variant keeps one FAISS index per ticker under ``INDEX_BASE_DIR``.
+
+Filings are saved under the index Dag's ``filings_path`` param, one file per filing at
+``<CIK>/<accession number>/<document>``. The default is a local folder; when tasks run on more than one machine, use object storage, such as
 ``s3://aws_default@bucket/filings/10k``, so the task that loads a filing can read what the
 task that saved it wrote.
 
@@ -101,16 +116,25 @@ fetch from EDGAR; the rest says what each filing must carry and contain:
     :language: yaml
     :start-after: under the License.
 
-Raise ``version`` when you change the rules. The indexes don't record it yet: a company whose
-new filing is held back keeps the index built under the earlier version, and nothing in that
-index says so.
+Raise ``version`` when you change the rules. The chunks don't record it yet: a company whose
+new filing is held back keeps the chunks of its last filing that passed, built under the
+earlier version, and nothing in them says so.
 
 The indexing Dag
 ----------------
 
+Both Dags open the pgvector table with ``filings_store``. The operators call it when a task
+runs, so the connection isn't read each time the Dag file is parsed. ``filing_id`` gives each
+filing its ``document_id``:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llamaindex_10k.py
+    :language: python
+    :start-after: [START 10k_filings_store]
+    :end-before: [END 10k_filings_store]
+
 Weekly: one task saves the filings, one mapped ``DocumentLoaderOperator`` per filing parses
-them, one task checks them against the spec, and one mapped ``LlamaIndexEmbeddingOperator``
-per ticker indexes the items:
+them, one task checks them against the spec and gives each filing its ``document_id``, and one
+mapped ``LlamaIndexEmbeddingOperator`` per filing adds the items to the pgvector table:
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llamaindex_10k.py
     :language: python

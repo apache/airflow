@@ -74,7 +74,7 @@ class TestGetEksToken:
     def test_run(self, args, expected_region_name):
         # Instead of trying to mock deep into the CLI execution context, mock the main function itself
         with mock.patch(
-            "airflow.providers.amazon.aws.utils.eks_get_token.fetch_access_token_for_cluster"
+            "airflow.providers.amazon.aws.utils.eks_get_token.fetch_access_token_for_cluster", autospec=True
         ) as mock_fetch_token:
             mock_fetch_token.return_value = "k8s-aws-v1.aHR0cDovL2V4YW1wbGUuY29t"
 
@@ -109,8 +109,8 @@ class TestGetEksToken:
                     "test-cluster", sts_url, region_name=expected_region_name
                 )
 
-    @mock.patch("airflow.providers.amazon.aws.utils.eks_get_token.RequestSigner")
-    @mock.patch("boto3.Session")
+    @mock.patch("airflow.providers.amazon.aws.utils.eks_get_token.RequestSigner", autospec=True)
+    @mock.patch("boto3.Session", spec=True)
     def test_fetch_access_token_for_cluster(self, mock_session, mock_signer):
         """Test the standalone fetch_access_token_for_cluster function."""
         from airflow.providers.amazon.aws.utils.eks_get_token import fetch_access_token_for_cluster
@@ -161,8 +161,8 @@ class TestGetEksToken:
         # Verify the token format
         assert result == "k8s-aws-v1.aHR0cDovL2V4YW1wbGUuY29t"
 
-    @mock.patch("airflow.providers.amazon.aws.utils.eks_get_token.RequestSigner")
-    @mock.patch("boto3.Session")
+    @mock.patch("airflow.providers.amazon.aws.utils.eks_get_token.RequestSigner", autospec=True)
+    @mock.patch("boto3.Session", autospec=True)
     def test_fetch_access_token_for_cluster_uses_provided_session(self, mock_session, mock_signer):
         from airflow.providers.amazon.aws.utils.eks_get_token import fetch_access_token_for_cluster
 

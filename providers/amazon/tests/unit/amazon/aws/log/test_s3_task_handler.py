@@ -340,7 +340,7 @@ class TestS3RemoteLogIO:
     def test_read_does_not_load_the_object_as_a_single_string(self):
         self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"Log line\nLine 2\n")
 
-        with mock.patch.object(S3RemoteLogIO, "s3_read") as s3_read:
+        with mock.patch.object(S3RemoteLogIO, "s3_read", autospec=True) as s3_read:
             messages, logs = self.subject.read("1.log", self.ti)
 
         s3_read.assert_not_called()
@@ -362,7 +362,7 @@ class TestS3RemoteLogIO:
         self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"Log line\n")
         error = ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "GetObject")
 
-        with mock.patch.object(S3Hook, "get_key", side_effect=error):
+        with mock.patch.object(S3Hook, "get_key", side_effect=error, autospec=True):
             _, log_streams = self.subject.stream("1.log", self.ti)
             with caplog.at_level(logging.ERROR):
                 lines = list(log_streams[0])
@@ -374,7 +374,7 @@ class TestS3RemoteLogIO:
         assert errors[0].exc_info is not None
 
     def test_write(self):
-        with mock.patch.object(self.subject.log, "error") as mock_error:
+        with mock.patch.object(self.subject.log, "error", autospec=True) as mock_error:
             self.subject.write("text", self.remote_log_location)
             # We shouldn't expect any error logs in the default working case.
             mock_error.assert_not_called()
@@ -407,7 +407,7 @@ class TestS3RemoteLogIO:
     def test_write_with_acl_policy(self):
         self.subject.acl_policy = "bucket-owner-full-control"
         conn = self.subject.hook.get_conn()
-        with mock.patch.object(conn, "put_object", wraps=conn.put_object) as mock_put_object:
+        with mock.patch.object(conn, "put_object", wraps=conn.put_object, autospec=True) as mock_put_object:
             self.subject.write("text", self.remote_log_location)
         assert mock_put_object.call_args.kwargs["ACL"] == "bucket-owner-full-control"
         body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()

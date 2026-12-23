@@ -1395,7 +1395,7 @@ class TestEksHook:
             ),
         ],
     )
-    @mock.patch.object(EksHook, "get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @mock.patch.object(EksHook, "conn", new_callable=PropertyMock)
     def test_generate_config_file_uses_sts_endpoint_of_hook_connection(
         self, mock_conn, mock_get_connection, extra, expected_sts_endpoint

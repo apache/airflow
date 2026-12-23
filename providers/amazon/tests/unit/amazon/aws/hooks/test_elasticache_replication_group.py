@@ -94,7 +94,7 @@ class TestElastiCacheReplicationGroupHook:
         response = self.hook.is_replication_group_available(replication_group_id=self.REPLICATION_GROUP_ID)
         assert response in (True, False)
 
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_wait_for_availability(self, time_mock):
         self._create_replication_group()
 
@@ -161,7 +161,7 @@ class TestElastiCacheReplicationGroupHook:
             self._raise_replication_group_not_found_exp(),
         ]
 
-    @mock.patch("time.sleep", return_value=None)
+    @mock.patch("time.sleep", return_value=None, autospec=True)
     def test_wait_for_deletion(self, time_mock):
         self._create_replication_group()
 

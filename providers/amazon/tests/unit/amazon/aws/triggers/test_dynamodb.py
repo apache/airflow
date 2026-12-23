@@ -98,7 +98,7 @@ class TestDynamoDBValueSensorTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn", autospec=True)
     async def test_run_success_when_value_matches(self, mock_async_conn):
         client = AsyncMock()
         mock_async_conn.return_value.__aenter__.return_value = client
@@ -119,8 +119,8 @@ class TestDynamoDBValueSensorTrigger:
         assert response == TriggerEvent({"status": "success"})
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep")
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn")
+    @mock.patch("asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn", autospec=True)
     async def test_run_keeps_polling_until_value_matches(self, mock_async_conn, mock_sleep):
         mock_sleep.return_value = True
         client = AsyncMock()
@@ -139,8 +139,8 @@ class TestDynamoDBValueSensorTrigger:
         assert response == TriggerEvent({"status": "success"})
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep")
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn")
+    @mock.patch("asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn", autospec=True)
     async def test_run_tolerates_client_error(self, mock_async_conn, mock_sleep):
         # Same tolerance as the sensor's poke: a ClientError means "not there yet", not failure.
         mock_sleep.return_value = True
@@ -162,7 +162,7 @@ class TestDynamoDBValueSensorTrigger:
         assert response == TriggerEvent({"status": "success"})
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn", autospec=True)
     async def test_run_success_with_multiple_expected_values(self, mock_async_conn):
         client = AsyncMock()
         mock_async_conn.return_value.__aenter__.return_value = client
