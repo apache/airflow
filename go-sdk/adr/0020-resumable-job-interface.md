@@ -34,11 +34,13 @@ ADR records the Go spelling.
 
 ## Decision
 
-1. A job implements `airflow.ResumableJob`. Resuming a failed job is the optional `airflow.FailedJobResumer`
+1. A job implements `airflow.ResumableJob[ID]`. Resuming a failed job is the optional `airflow.FailedJobResumer[ID]`
    interface, checked by the helper as the runtime checks other optional interfaces.
 2. `airflow.ExecuteResumable(actx, job, opts...)` runs it and returns the job result.
-3. Options are functional: `airflow.ExternalIDKey(key)`, `airflow.NotDurable()` and `airflow.NoResumeOnRetry()`.
-4. The job ID is `any` and must encode to JSON.
+3. Options are functional: `airflow.ExternalIDKey(key)`, `airflow.NotDurable()`, `airflow.NoResumeOnRetry()`,
+   `airflow.ResumeStatusChecks(n)` and `airflow.ResumeStatusCheckInterval(d)`.
+4. `ID` is any type that encodes to JSON. The helper decodes the stored ID into `ID` with
+   [`UnmarshalJSONValue`](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/go-sdk/sdk/sdk.go#L184-L191), so the ID has the same type on a retry as on the first try.
 
 ## Example
 
@@ -49,20 +51,20 @@ import "github.com/apache/airflow/go-sdk/airflow"
 
 type sparkJob struct{ spec AppSpec }
 
-func (j sparkJob) SubmitJob(actx airflow.Context) (any, error) { return spark.Submit(actx, j.spec) }
+func (j sparkJob) SubmitJob(actx airflow.Context) (string, error) { return spark.Submit(actx, j.spec) }
 
-func (sparkJob) JobStatus(actx airflow.Context, id any) (string, error) {
-    return spark.Status(actx, id.(string))
+func (sparkJob) JobStatus(actx airflow.Context, id string) (string, error) {
+    return spark.Status(actx, id)
 }
 
 func (sparkJob) IsJobActive(status string) bool    { return status == "SUBMITTED" || status == "RUNNING" }
 func (sparkJob) IsJobSucceeded(status string) bool { return status == "FINISHED" }
 
-func (sparkJob) PollUntilComplete(actx airflow.Context, id any) error {
-    return spark.Wait(actx, id.(string))
+func (sparkJob) PollUntilComplete(actx airflow.Context, id string) error {
+    return spark.Wait(actx, id)
 }
 
-func (sparkJob) JobResult(airflow.Context, any) (any, error) { return nil, nil }
+func (sparkJob) JobResult(airflow.Context, string) (any, error) { return nil, nil }
 
 func runSpark(actx airflow.Context) (any, error) {
     return airflow.ExecuteResumable(actx, sparkJob{spec: appSpec}, airflow.ExternalIDKey("spark_app_id"))
@@ -99,27 +101,29 @@ var SparkSubmitOperator = provider.Define(provider.Meta{
 ```go
 // package airflow
 
-type ResumableJob interface {
-    SubmitJob(actx Context) (any, error)
-    JobStatus(actx Context, id any) (string, error)
+type ResumableJob[ID any] interface {
+    SubmitJob(actx Context) (ID, error)
+    JobStatus(actx Context, id ID) (string, error)
     IsJobActive(status string) bool
     IsJobSucceeded(status string) bool
-    PollUntilComplete(actx Context, id any) error
-    JobResult(actx Context, id any) (any, error)
+    PollUntilComplete(actx Context, id ID) error
+    JobResult(actx Context, id ID) (any, error)
 }
 
 // FailedJobResumer is optional. It returns the ID to poll, or nil to submit a new job.
-type FailedJobResumer interface {
-    ResumeFailedJob(actx Context, id any, status string) (any, error)
+type FailedJobResumer[ID any] interface {
+    ResumeFailedJob(actx Context, id ID, status string) (*ID, error)
 }
 
 type ResumableOption func(*resumableOptions)
 
-func ExternalIDKey(key string) ResumableOption // default "remote_job_id"
-func NotDurable() ResumableOption              // skip the __airflow_durable__ record
-func NoResumeOnRetry() ResumableOption         // always submit a new job
+func ExternalIDKey(key string) ResumableOption                  // default "remote_job_id"
+func NotDurable() ResumableOption                               // store no job ID, so a retry submits a new job
+func NoResumeOnRetry() ResumableOption                          // skip ResumeFailedJob; an active job still reconnects
+func ResumeStatusChecks(n int) ResumableOption                  // default 3
+func ResumeStatusCheckInterval(d time.Duration) ResumableOption // default 10 * time.Second
 
-func ExecuteResumable(actx Context, job ResumableJob, opts ...ResumableOption) (any, error)
+func ExecuteResumable[ID any](actx Context, job ResumableJob[ID], opts ...ResumableOption) (any, error)
 ```
 
 ## Consequences

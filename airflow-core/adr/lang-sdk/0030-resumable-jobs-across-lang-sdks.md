@@ -40,8 +40,10 @@ behavior with no new Execution API endpoint or supervisor message.
 2. A job implements the Python contract. `submitJob`, `getJobStatus`, `isJobActive`, `isJobSucceeded`,
    `pollUntilComplete` and `getJobResult` are required. `resumeFailedJob` is optional: it returns the ID to poll, or
    nothing to submit a new job. Statuses are the external system's raw strings.
-3. Options keep the Python names and defaults: `externalIdKey` (`remote_job_id`), `durable` (true) and
-   `resumeOnRetry` (true). With `durable` off, the helper only submits, polls and returns the result.
+3. Options keep the Python names and defaults: `externalIdKey` (`remote_job_id`), `durable` (true), `resumeOnRetry`
+   (true), `resumeStatusChecks` (3) and `resumeStatusCheckInterval` (10 seconds). With `durable` off, the helper stores
+   no ID and writes no record, so a retry always submits a new job. `resumeOnRetry` only decides whether
+   `resumeFailedJob` is called. An active job is reconnected either way.
 4. Each try takes the same path as in Python:
 
    ```
@@ -53,11 +55,19 @@ behavior with no new Execution API endpoint or supervisor message.
      failed, otherwise           -> submit, store ID, poll, result
    ```
 
-   If `resumeFailedJob` throws, the helper reads the status again before it submits. If it cannot read the status,
-   the try fails, because a guess could start a second job.
+   On a reconnect, Python returns what `poll_until_complete` returns and does not call `get_job_result`
+   ([code](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/bases/resumablejobmixin.py#L167-L174)).
+   The Lang SDKs call `getJobResult`, so a reconnected try returns the same value as a first try.
+
+   If `resumeFailedJob` throws, the helper reads the status up to `resumeStatusChecks` times, waiting
+   `resumeStatusCheckInterval` between reads, because an engine can take a few seconds to show an accepted resume as
+   active ([code](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/bases/resumablejobmixin.py#L385-L406)).
+   It keeps the job if a read shows it active or succeeded, and submits a new one only if every read shows it failed.
+   If it cannot read the status, the try fails, because a guess could start a second job.
 5. The helper writes the same `__airflow_durable__` record as Python, so the durable execution banner on the task logs
    page shows Lang SDK tasks too. A failed write is logged and never fails the task.
-6. The job ID is a JSON value.
+6. The job ID is a JSON value. An SDK with a typed ID decodes the stored value into that type, so the ID has the same
+   type on a retry as on the first try.
 
 Out of scope:
 
