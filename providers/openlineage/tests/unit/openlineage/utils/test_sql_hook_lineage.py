@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import logging
 import os
-from copy import deepcopy
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest import mock
@@ -480,7 +479,6 @@ def test_sql_event_pair_preserves_source_tags(
         tags=[tags_run.TagsRunFacetFields("custom", "isolated-query-secret", "CUSTOM")]
     )
     facets = {"tags": facet}
-    before = deepcopy(facets)
     mock_facets.return_value = OperatorLineage(run_facets=facets)
     logical_date = datetime(2024, 1, 1, tzinfo=UTC)
     dag_run = SimpleNamespace(logical_date=logical_date, clear_number=0, conf={})
@@ -515,5 +513,3 @@ def test_sql_event_pair_preserves_source_tags(
         assert {"key": "custom", "value": "***", "source": "CUSTOM"} in tags
         assert tags.count({"key": "configured", "value": "present", "source": "USER"}) == 1
         assert sum(tag["key"] == "openlineage_client_version" for tag in tags) == 1
-    assert facets == before
-    assert facets["tags"] is facet

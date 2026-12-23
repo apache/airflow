@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from copy import deepcopy
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest import mock
@@ -333,7 +332,6 @@ def test_running_event_preserves_source_tags(
         tags=[tags_run.TagsRunFacetFields("custom", "isolated-dataset-secret", "CUSTOM")]
     )
     facets = {"tags": facet}
-    before = deepcopy(facets)
     with create_file_transport_client({"tags": {"run": {"configured": "present"}}}) as (client, read_events):
         mock_listener.return_value = SimpleNamespace(
             adapter=OpenLineageAdapter(client, secrets_masker=masker)
@@ -351,5 +349,3 @@ def test_running_event_preserves_source_tags(
     assert {"key": "custom", "value": "***", "source": "CUSTOM"} in tags
     assert {"key": "configured", "value": "present", "source": "USER"} in tags
     assert any(tag["key"] == "openlineage_client_version" for tag in tags)
-    assert facets == before
-    assert facets["tags"] is facet

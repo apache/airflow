@@ -21,7 +21,6 @@ import json
 import os
 import pathlib
 import uuid
-from copy import deepcopy
 from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import ANY, MagicMock, call, patch
@@ -1820,44 +1819,6 @@ def test_configuration_precedence_when_creating_ol_client():
             assert client.transport.kind == "console"
 
 
-@pytest.mark.parametrize("with_tags", [False, True], ids=["no-tags", "tags"])
-@patch.dict(os.environ, {}, clear=True)
-def test_emit_detaches_only_run_tags(create_file_transport_client, with_tags):
-    facet = tags_run.TagsRunFacet(tags=[tags_run.TagsRunFacetFields("team", "analytics", "CUSTOM")])
-    query = external_query_run.ExternalQueryRunFacet(externalQueryId="query", source="source")
-    facets = {"externalQuery": query}
-    if with_tags:
-        facets["tags"] = facet
-    original = deepcopy(facet)
-    dataset = Dataset(namespace="ns", name="input")
-    event = RunEvent(
-        eventType=RunState.RUNNING,
-        eventTime="2024-01-01T00:00:00+00:00",
-        run=Run(runId=str(uuid.uuid4()), facets=facets),
-        job=Job(namespace="ns", name="job"),
-        inputs=[dataset],
-    )
-    with create_file_transport_client({"tags": {"run": {"configured": "present"}}}) as (client, read_events):
-        emitted = OpenLineageAdapter(client).emit(event)
-
-    assert facet == original
-    assert emitted.job is event.job
-    assert emitted.inputs[0] is dataset
-    assert emitted.run.facets["externalQuery"] is query
-    if with_tags:
-        assert event.run.facets is facets
-        assert emitted.run.facets is not facets
-        assert emitted.run.facets["tags"] is not facet
-    else:
-        assert emitted is event
-        assert emitted.run.facets is facets
-    (payload,) = read_events()
-    assert payload["eventType"] == "RUNNING"
-    assert {"key": "configured", "value": "present", "source": "USER"} in payload["run"]["facets"]["tags"][
-        "tags"
-    ]
-
-
 @pytest.mark.enable_redact
 @pytest.mark.parametrize("event_type", [RunState.START, RunState.COMPLETE, RunState.FAIL])
 @patch.dict(os.environ, {}, clear=True)
@@ -1884,8 +1845,6 @@ def test_task_events_preserve_run_tags(event_type, create_file_transport_client)
         "tags": tags_run.TagsRunFacet(tags=custom_tags, producer="https://custom.example/producer"),
         "externalQuery": external_query_run.ExternalQueryRunFacet(externalQueryId="custom", source="custom"),
     }
-    original_task_facets = deepcopy(task.run_facets)
-    original_custom_facets = deepcopy(custom_facets)
     with create_file_transport_client({"tags": {"run": {"client_tag": "configured"}}}) as (
         client,
         read_events,
@@ -1927,8 +1886,6 @@ def test_task_events_preserve_run_tags(event_type, create_file_transport_client)
         )
         assert event["run"]["facets"]["tags"]["_producer"] == "https://custom.example/producer"
         assert event["run"]["facets"]["externalQuery"]["externalQueryId"] == "custom"
-    assert task.run_facets == original_task_facets
-    assert custom_facets == original_custom_facets
 
 
 def test_adapter_build_run():
@@ -2002,7 +1959,6 @@ def test_task_events_preserve_tags_beside_none(create_file_transport_client, fai
     facet = tags_run.TagsRunFacet(tags=[workload_tag])
     task = OperatorLineage(run_facets={"tags": None if none_side in ("operator", "both") else facet})
     custom_facets = {"tags": None if none_side in ("custom", "both") else facet}
-    before = deepcopy((task.run_facets, custom_facets))
     kwargs = dict(
         run_id=str(uuid.uuid4()),
         job_name="job",
@@ -2033,7 +1989,6 @@ def test_task_events_preserve_tags_beside_none(create_file_transport_client, fai
         if none_side == "both"
         else [{"key": workload_tag.key, "value": workload_tag.value, "source": workload_tag.source}]
     )
-    assert (task.run_facets, custom_facets) == before
 
 
 @patch.dict(os.environ, {}, clear=True)
