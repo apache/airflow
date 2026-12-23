@@ -30,7 +30,7 @@ enabling event-driven DAGs based on API responses.
 How It Works
 ------------
 
-1. Starts the first polling attempt without an initial polling delay.
+1. Sends a request to the API right away, with no initial delay.
 2. Uses the callable at ``response_check_path`` to evaluate the API response.
 3. If the callable returns ``True``, a ``TriggerEvent`` is emitted, triggering Dags
    scheduled using this ``AssetWatcher``.
