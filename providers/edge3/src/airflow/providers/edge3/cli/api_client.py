@@ -20,6 +20,7 @@ import json
 import logging
 import math
 import os
+from collections.abc import Callable
 from datetime import datetime
 from functools import cache
 from http import HTTPStatus
@@ -30,9 +31,11 @@ from uuid import UUID
 
 from aiohttp import (
     ClientConnectionError,
+    ClientConnectorError,
     ClientResponseError,
     ClientSSLError,
     ClientTimeout,
+    ConnectionTimeoutError,
     ServerFingerprintMismatch,
     request,
 )
@@ -93,6 +96,29 @@ def is_recoverable_error(error: BaseException) -> bool:
     return isinstance(error, (ClientConnectionError, TimeoutError))
 
 
+def _is_unprocessed_request_error(error: BaseException) -> bool:
+    """Determine whether an error shows that the Edge API did not act on the request."""
+    if isinstance(error, ClientResponseError):
+        return error.status == HTTPStatus.TOO_MANY_REQUESTS
+    return isinstance(error, (ClientConnectorError, ConnectionTimeoutError)) and is_recoverable_error(error)
+
+
+@cache
+def get_client_timeout(*, limit_response_time: bool) -> ClientTimeout:
+    """
+    Build the HTTP timeout from ``[edge] api_request_timeout``.
+
+    Without ``limit_response_time`` the configured value limits only the connection setup, and the request as
+    a whole gets the default limit of aiohttp.
+    """
+    seconds = conf.getfloat("edge", "api_request_timeout", fallback=5.0)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("[edge] api_request_timeout must be greater than zero")
+    if limit_response_time:
+        return ClientTimeout(total=seconds)
+    return ClientTimeout(total=300, sock_connect=seconds)
+
+
 @cache
 def jwt_generator() -> JWTGenerator:
     return JWTGenerator(
@@ -102,21 +128,29 @@ def jwt_generator() -> JWTGenerator:
     )
 
 
-@retry(
-    reraise=True,
-    max_attempt_number=API_RETRIES,
-    retry=retry_if_exception(is_recoverable_error),
-    server_error_codes=tuple(range(500, 600)),
-    wait_server_errors=_default_wait,
-    wait_network_errors=_default_wait,
-    wait_timeouts=_default_wait,
-    wait_rate_limited=wait_retry_after(fallback=_default_wait),  # No infinite timeout on HTTP 429
-    before_sleep=before_sleep_log(logger, logging.WARNING),
-    network_errors=ClientConnectionError,
-    timeouts=TimeoutError,
-)
-async def _make_generic_request(
-    method: str, rest_path: str, data: str | None = None, params: dict[str, str] | None = None
+def _retry_requests(is_retryable: Callable[[BaseException], bool]) -> Callable:
+    return retry(
+        reraise=True,
+        max_attempt_number=API_RETRIES,
+        retry=retry_if_exception(is_retryable),
+        server_error_codes=tuple(range(500, 600)),
+        wait_server_errors=_default_wait,
+        wait_network_errors=_default_wait,
+        wait_timeouts=_default_wait,
+        wait_rate_limited=wait_retry_after(fallback=_default_wait),  # No infinite timeout on HTTP 429
+        before_sleep=before_sleep_log(logger, logging.WARNING),
+        network_errors=ClientConnectionError,
+        timeouts=TimeoutError,
+    )
+
+
+async def _send_request(
+    method: str,
+    rest_path: str,
+    data: str | None = None,
+    params: dict[str, str] | None = None,
+    *,
+    limit_response_time: bool = False,
 ) -> Any:
     authorization = jwt_generator().generate({"method": rest_path})
     api_url = conf.get("edge", "api_url")
@@ -129,16 +163,22 @@ async def _make_generic_request(
     api_endpoint = urljoin(api_url, rest_path)
     if params:
         api_endpoint = f"{api_endpoint}?{urlencode(params)}"
-    timeout_seconds = conf.getfloat("edge", "api_request_timeout", fallback=5.0)
-    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
-        raise ValueError("[edge] api_request_timeout must be greater than zero")
     async with request(
-        method, url=api_endpoint, data=data, headers=headers, timeout=ClientTimeout(total=timeout_seconds)
+        method,
+        url=api_endpoint,
+        data=data,
+        headers=headers,
+        timeout=get_client_timeout(limit_response_time=limit_response_time),
     ) as response:
         response.raise_for_status()
         if response.status == HTTPStatus.NO_CONTENT:
             return None
         return await response.json()
+
+
+_make_generic_request = _retry_requests(is_recoverable_error)(_send_request)
+# For requests that change something on each call, such as claiming a job.
+_make_unrepeatable_request = _retry_requests(_is_unprocessed_request_error)(_send_request)
 
 
 async def worker_register(
@@ -150,6 +190,7 @@ async def worker_register(
 ) -> WorkerRegistrationReturn:
     """Register worker with the Edge API."""
     try:
+        # The response time is not limited: a retry after a slow success is refused as a duplicate worker.
         result = await _make_generic_request(
             "POST",
             f"worker/{quote(hostname)}",
@@ -191,6 +232,7 @@ async def worker_set_state(
                 maintenance_comments=maintenance_comments,
                 team_name=team_name,
             ).model_dump_json(exclude_unset=True),
+            limit_response_time=True,
         )
     except ClientResponseError as e:
         if e.status == HTTPStatus.BAD_REQUEST:
@@ -208,7 +250,7 @@ async def jobs_fetch(
     supports_task_instance_uuid: bool = False,
 ) -> EdgeJobFetched | None:
     """Fetch a job to execute on the edge worker."""
-    result = await _make_generic_request(
+    result = await _make_unrepeatable_request(
         "POST",
         f"jobs/fetch/{quote(hostname)}",
         WorkerQueuesBody(
@@ -231,6 +273,7 @@ async def jobs_set_state(
         "PATCH",
         f"jobs/state/{key.dag_id}/{key.task_id}/{key.run_id}/{key.try_number}/{key.map_index}/{state}",
         json.dumps({"task_instance_id": str(task_instance_id)}) if task_instance_id else None,
+        limit_response_time=True,
     )
 
 
@@ -240,6 +283,7 @@ async def logs_logfile_path(task: TaskInstanceKey, *, task_instance_id: UUID | N
         "GET",
         f"logs/logfile_path/{task.dag_id}/{task.task_id}/{task.run_id}/{task.try_number}/{task.map_index}",
         params={"task_instance_id": str(task_instance_id)} if task_instance_id else None,
+        limit_response_time=True,
     )
     base_log_folder = conf.get("logging", "base_log_folder", fallback="NOT AVAILABLE")
     return Path(base_log_folder, result)
