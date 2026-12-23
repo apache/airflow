@@ -639,6 +639,22 @@ class TestSmtpHook:
         mock_conn.close.assert_called_once_with()
         assert hook._smtp_client is None
 
+    @patch(smtplib_string)
+    def test_test_connection_keeps_already_open_connection_usable(self, mock_smtplib):
+        mock_conn = _create_fake_smtp(mock_smtplib)
+        mock_conn.noop.return_value = (250, b"2.0.0 Ok")
+        hook = SmtpHook()
+
+        with hook:
+            assert hook.test_connection() == (True, "Connection successfully tested")
+            mock_conn.close.assert_not_called()
+            hook.send_email_smtp(to=TO_EMAIL, subject=TEST_SUBJECT, html_content=TEST_BODY)
+            mock_conn.sendmail.assert_called_once()
+
+        mock_conn.noop.assert_called_once_with()
+        mock_conn.close.assert_called_once_with()
+        assert hook._smtp_client is None
+
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="Async support was added to BaseNotifier in 3.1.0")
@@ -664,6 +680,25 @@ class TestSmtpHookAsync:
         hook = SmtpHook()
 
         assert await hook.atest_connection() == expected_result
+        client.noop.assert_awaited_once_with()
+        client.quit.assert_awaited_once_with()
+        assert hook._smtp_client is None
+
+    @patch.object(SmtpHook, "_abuild_client", autospec=True)
+    async def test_atest_connection_keeps_already_open_connection_usable(
+        self, build_client, mock_get_connection
+    ):
+        client = mock.create_autospec(aiosmtplib.SMTP, instance=True)
+        client.noop.return_value = aiosmtplib.response.SMTPResponse(250, "response")
+        build_client.return_value = client
+        hook = SmtpHook()
+
+        async with hook:
+            assert await hook.atest_connection() == (True, "Async connection successfully tested")
+            client.quit.assert_not_awaited()
+            await hook.asend_email_smtp(to=TO_EMAIL, subject=TEST_SUBJECT, html_content=TEST_BODY)
+            client.sendmail.assert_awaited_once()
+
         client.noop.assert_awaited_once_with()
         client.quit.assert_awaited_once_with()
         assert hook._smtp_client is None
