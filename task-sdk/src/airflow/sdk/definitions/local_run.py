@@ -25,6 +25,7 @@ of that environment are in :mod:`airflow.sdk.definitions._internal.local_run_set
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib.util
 import io
@@ -37,10 +38,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import FrameType
+from types import FrameType, ModuleType
 from typing import Any, NoReturn
 
 from airflow.sdk.definitions._internal.local_run_settings import build_child_environment
@@ -52,7 +54,7 @@ from airflow.sdk.exceptions import (
     LocalRunUsageError,
 )
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 TaskIndex = int | tuple[int, ...]
 PROJECT_HOME_NAME = ".airflow"
 CHILD_MODULE = "airflow.local_run"
@@ -81,7 +83,12 @@ class DagRunResult:
     # None when the run kept no history.
     project_home: Path | None
     outputs: Mapping[tuple[str, TaskIndex, str], Any] = field(default_factory=dict, repr=False)
+    # A short repr of each output, made by the run's process, so it also shows the outputs that this process
+    # cannot load, e.g. of a class the Dag file defines when this process has not imported the file.
+    output_reprs: Mapping[tuple[str, TaskIndex, str], str] = field(default_factory=dict, repr=False)
     output_errors: Mapping[tuple[str, TaskIndex, str], str] = field(default_factory=dict, repr=False)
+    # The error each failed task instance's last attempt ended with, e.g. "ValueError: boom".
+    failures: Mapping[tuple[str, TaskIndex], str] = field(default_factory=dict, repr=False)
 
     @property
     def succeeded(self) -> bool:
@@ -156,29 +163,38 @@ def run_dag_file(
     dag_id: str | None = None,
     run_conf: dict[str, Any] | None = None,
     triggered_by: str = "test",
+    debug: bool = False,
     keep_history: bool = True,
+    retries: bool = True,
 ) -> DagRunResult:
     """
     Run one Dag defined in ``source`` in its project's environment and wait for it to finish.
 
     :param dag_id: required when the file defines more than one Dag.
+    :param debug: run task tries inside the run's process rather than each in a process of its own.
     :param keep_history: record the run in the project's history. Otherwise it runs against a database of its
         own, deleted when it ends.
+    :param retries: retry failed tasks as their ``retries`` say. Otherwise each task gets one attempt.
     :raises DagExecutionError: the run finished in a failed state.
     :raises LocalRunUsageError: the run cannot start as asked, e.g. the conf breaks one of the Dag's params.
     :raises LocalRunDagFileError: the file failed to import, does not define the Dag, or defines an invalid one.
-    :raises LocalRunConfigError: the project or environment cannot be used for a local run.
+    :raises LocalRunConfigError: the project is not set up for the run, e.g. its ``[tool.airflow]`` table.
     :raises LocalRunError: the run's process ended without reporting a result.
     :raises KeyboardInterrupt: the run was interrupted; it is recorded as failed.
     """
     # The run locks its project with fcntl and starts task tries by fork in process groups of their own.
     if sys.platform == "win32":
         raise LocalRunConfigError("Running a Dag locally needs Linux or macOS; on Windows, run it in WSL2")
+    started_at = time.monotonic()
     source_path = Path(source).resolve()
     if not source_path.is_file():
         raise LocalRunUsageError(f"A local run needs a Dag file; {source_path} is not a file")
     if run_conf is not None and not isinstance(run_conf, dict):
         raise TypeError(f"run_conf must be a dict, not {type(run_conf).__name__}")
+    if not isinstance(retries, bool):
+        raise TypeError(
+            f"retries takes True, to retry as each task's retries say, or False, for one attempt; not {retries!r}"
+        )
     if importlib.util.find_spec(CHILD_MODULE) is None:
         raise LocalRunConfigError(
             "Running a Dag locally needs apache-airflow-core installed in this environment"
@@ -207,8 +223,11 @@ def run_dag_file(
                     "dag_id": dag_id,
                     "run_conf": run_conf,
                     "triggered_by": triggered_by,
+                    "debug": debug,
                     "keep_history": keep_history,
+                    "retries": retries,
                     "result_path": str(result_path),
+                    "started_at": started_at,
                     # So that the run's process can tell when this one is gone and stop what it started.
                     "parent_pid": os.getpid(),
                 }
@@ -224,9 +243,11 @@ def wait_for_child(process: subprocess.Popen) -> int:
     """
     Wait for the child, letting it record a cancelled run when interrupted.
 
-    The child shares the terminal's foreground process group and gets Ctrl-C directly. Forward SIGINT
-    in case only the launcher received the signal. The child ignores repeats while it cleans up.
-    A second interrupt kills the child and what it started.
+    A terminal Ctrl-C reaches the child too, because both share the foreground process group; that keeps
+    ``breakpoint()`` in task code usable. The forwarded SIGINT covers an interrupt sent to this process
+    only, as ``kill`` and a CI cancel send SIGTERM and a closing terminal sends SIGHUP: both are taken as an
+    interrupt. The child ignores repeats while it cleans up. A second interrupt kills the child and what it
+    started.
     """
     with interrupt_on_termination():
         try:
@@ -265,6 +286,7 @@ def interrupt_on_termination() -> Iterator[None]:
 
 def kill_process_tree(process: subprocess.Popen) -> None:
     """Kill the child and what it started: each task try runs in a process group of its own."""
+    # Imported only here: every Dag file imports this module.
     import psutil
 
     try:
@@ -306,7 +328,9 @@ def build_result(
         task_states=payload["task_states"],
         project_home=home,
         outputs=outputs,
+        output_reprs=payload["output_reprs"],
         output_errors=output_errors,
+        failures=payload.get("failures", {}),
     )
     if not result.succeeded:
         raise DagExecutionError(result)
@@ -359,3 +383,65 @@ def find_loaded_module(source: Path) -> str | None:
         if file and os.path.basename(file) == source.name and Path(file).resolve() == source:
             return name
     return None
+
+
+def find_dag_source(dag: object, fileloc: str) -> str:
+    """
+    Return the file a run imports to find ``dag``: where it was constructed, unless the script that runs binds it.
+
+    A Dag built by a factory function in another module has that module as its ``fileloc``, and the module does
+    not hold the Dag. The script that binds it at module level is the file that defines it, as Airflow's file
+    discovery sees it.
+    """
+    script_file = getattr(sys.modules.get("__main__"), "__file__", None)
+    if (
+        not script_file
+        or is_same_file(script_file, fileloc)
+        or not binds_object(sys.modules["__main__"], dag)
+    ):
+        return fileloc
+    constructed_in = next(
+        (
+            module
+            for module in list(sys.modules.values())
+            if isinstance(module, ModuleType) and is_same_file(module.__dict__.get("__file__"), fileloc)
+        ),
+        None,
+    )
+    if constructed_in is not None and binds_object(constructed_in, dag):
+        return fileloc
+    return script_file
+
+
+def is_same_file(first: str | None, second: str | None) -> bool:
+    return bool(first and second and Path(first).resolve() == Path(second).resolve())
+
+
+def binds_object(module: ModuleType, value: object) -> bool:
+    return any(bound is value for bound in list(module.__dict__.values()))
+
+
+def is_unguarded_module_level_call(source: str | os.PathLike[str], caller: FrameType) -> bool:
+    """
+    Whether ``caller`` is ``source``'s module-level code calling in a statement that also runs on import.
+
+    The run's process imports ``source``, so such a call would only be refused there, after that process
+    started. Only a top-level simple statement without a condition is certain to run on import; any other
+    call is left to the check made while importing.
+    """
+    code = caller.f_code
+    path = Path(source).resolve()
+    if code.co_name != "<module>" or Path(code.co_filename).resolve() != path:
+        return False
+    try:
+        module = ast.parse(path.read_bytes(), filename=str(path))
+    except (OSError, SyntaxError, ValueError):
+        return False
+    line = caller.f_lineno
+    statement = next((s for s in module.body if s.lineno <= line <= (s.end_lineno or s.lineno)), None)
+    if not isinstance(statement, (ast.Expr, ast.Assign, ast.AnnAssign, ast.AugAssign)):
+        return False
+    return not any(
+        isinstance(node, (ast.IfExp, ast.BoolOp)) or (isinstance(node, ast.Name) and node.id == "__name__")
+        for node in ast.walk(statement)
+    )

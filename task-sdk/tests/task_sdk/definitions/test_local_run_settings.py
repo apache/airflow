@@ -17,18 +17,25 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
+from pathlib import Path
 from unittest import mock
 
 import pytest
 
 from airflow.sdk.definitions._internal.local_run_settings import (
     build_child_environment,
+    format_setting_value,
     parse_setting_name,
     read_or_create_fernet_key,
 )
 from airflow.sdk.definitions.local_run import prepare_project_home
 from airflow.sdk.exceptions import LocalRunConfigError
+
+
+def write_pyproject(root: Path, text: str) -> None:
+    (root / "pyproject.toml").write_text(text)
 
 
 class TestParseSettingName:
@@ -186,9 +193,151 @@ class TestInheritedSettings:
 
         assert first["AIRFLOW__API_AUTH__JWT_SECRET"] != second["AIRFLOW__API_AUTH__JWT_SECRET"]
 
+
+class TestProjectOptions:
+    def test_options_of_the_project_take_precedence_over_the_shells(self, tmp_path):
+        write_pyproject(
+            tmp_path,
+            "[tool.airflow.logging]\n"
+            'logging_level = "DEBUG"\n'
+            "[tool.airflow.core]\n"
+            "parallelism = 4\n"
+            "dags_are_paused_at_creation = false\n"
+            "[tool.airflow.sdk]\n"
+            'coordinators = { ts = { classpath = "airflow.sdk.coordinators.node.NodeCoordinator" } }\n'
+            'queue_to_coordinator = { typescript = "ts" }\n',
+        )
+        base = {
+            "AIRFLOW__LOGGING__LOGGING_LEVEL": "ERROR",
+            "AIRFLOW__CORE__PARALLELISM": "32",
+            "AIRFLOW__CORE__DEFAULT_TIMEZONE": "Europe/Paris",
+            "AIRFLOW__SDK__QUEUE_TO_COORDINATOR": '{"typescript": "deployment"}',
+        }
+
+        env = build_child_environment(base, home=tmp_path, root=tmp_path)
+
+        assert env["AIRFLOW__LOGGING__LOGGING_LEVEL"] == "DEBUG"
+        assert env["AIRFLOW__CORE__PARALLELISM"] == "4"
+        assert env["AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION"] == "False"
+        assert env["AIRFLOW__CORE__DEFAULT_TIMEZONE"] == "Europe/Paris"
+        assert json.loads(env["AIRFLOW__SDK__COORDINATORS"]) == {
+            "ts": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator"}
+        }
+        assert json.loads(env["AIRFLOW__SDK__QUEUE_TO_COORDINATOR"]) == {"typescript": "ts"}
+
+    def test_an_option_replaces_the_cmd_and_secret_forms_the_shell_sets(self, tmp_path):
+        write_pyproject(tmp_path, "[tool.airflow.core]\nparallelism = 4\n")
+        base = {
+            "AIRFLOW__CORE__PARALLELISM_CMD": "echo 32",
+            "AIRFLOW__CORE__PARALLELISM_SECRET": "parallelism",
+        }
+
+        env = build_child_environment(base, home=tmp_path, root=tmp_path)
+
+        assert env["AIRFLOW__CORE__PARALLELISM"] == "4"
+        assert not {"AIRFLOW__CORE__PARALLELISM_CMD", "AIRFLOW__CORE__PARALLELISM_SECRET"} & env.keys()
+
+    @pytest.mark.parametrize(
+        "pyproject",
+        [
+            pytest.param('[tool.airflow.core]\ndags_folder = "/dags"\n', id="dag-discovery"),
+            pytest.param("[tool.airflow.core]\nload_examples = true\n", id="examples"),
+            pytest.param('[tool.airflow.database]\nsql_alchemy_conn = "postgresql://dev"\n', id="database"),
+            pytest.param("[tool.airflow.database]\nsql_alchemy_pool_size = 5\n", id="database-engine"),
+            pytest.param("[tool.airflow.Database]\nsql_alchemy_pool_size = 5\n", id="mixed-case-section"),
+            pytest.param("[tool.airflow.core]\nLoad_Examples = true\n", id="mixed-case-option"),
+            pytest.param("[tool.airflow.core]\nfernet_key_cmd = 'ignored'\n", id="controlled-command"),
+            pytest.param('[tool.airflow.api_auth]\njwt_secret = "secret"\n', id="execution-api"),
+            pytest.param('[tool.airflow.dag_processor]\ndag_bundle_config_list = "[]"\n', id="bundles"),
+            pytest.param('[tool.airflow.workers]\nsecrets_backend = "vault.Backend"\n', id="workers-backend"),
+            pytest.param('[tool.airflow.secrets]\nbackend = "vault.Backend"\n', id="secrets-backend"),
+            pytest.param('[tool.airflow.logging]\nbase_log_folder = "/logs"\n', id="log-folder"),
+            pytest.param("[tool.airflow.logging]\nremote_logging = true\n", id="remote-logging"),
+        ],
+    )
+    def test_an_option_the_project_controls_is_refused(self, tmp_path, pyproject):
+        write_pyproject(tmp_path, pyproject)
+
+        with pytest.raises(LocalRunConfigError, match=r"cannot be set: a local run controls \["):
+            build_child_environment({}, home=tmp_path, root=tmp_path)
+
     def test_a_home_whose_path_has_a_question_mark_is_refused(self, tmp_path):
         project = tmp_path / "q?mark"
         project.mkdir()
 
         with pytest.raises(LocalRunConfigError, match=r"cannot hold a '\?' in a path"):
             build_child_environment({}, home=prepare_project_home(project), root=project)
+
+    @pytest.mark.parametrize(
+        ("pyproject", "error"),
+        [
+            pytest.param("[tool.airflow.secrets\n", "is not valid TOML", id="invalid-toml"),
+            pytest.param(
+                '[tool.airflow]\nsdk = "node"\n', "must be a table of the options", id="not-a-table"
+            ),
+            pytest.param('tool = { airflow = "x" }\n', "must be a table", id="airflow-not-a-table"),
+        ],
+    )
+    def test_a_malformed_project_table_is_refused(self, tmp_path, pyproject, error):
+        write_pyproject(tmp_path, pyproject)
+
+        with pytest.raises(LocalRunConfigError, match=error):
+            build_child_environment({}, home=tmp_path, root=tmp_path)
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param(True, "True", id="true"),
+            pytest.param(False, "False", id="false"),
+            pytest.param(4, "4", id="int"),
+            pytest.param("text", "text", id="text"),
+            pytest.param(["a", "b"], '["a", "b"]', id="list"),
+            pytest.param({"a": {"b": 1}}, '{"a": {"b": 1}}', id="table"),
+        ],
+    )
+    def test_values_are_given_as_airflow_reads_them_from_the_environment(self, value, expected):
+        assert format_setting_value(value) == expected
+
+    def test_project_classes_are_allowed_on_top_of_airflows_own(self, tmp_path):
+        write_pyproject(
+            tmp_path,
+            '[tool.airflow]\nallowed_deserialization_classes = ["unusual_prefix_*_pipeline.Summary", "models.*"]\n',
+        )
+
+        env = build_child_environment({}, home=tmp_path, root=tmp_path)
+
+        assert (
+            env["AIRFLOW__CORE__ALLOWED_DESERIALIZATION_CLASSES"]
+            == "airflow.* unusual_prefix_*_pipeline.Summary models.*"
+        )
+
+    def test_project_classes_are_allowed_on_top_of_those_the_shell_allows(self, tmp_path):
+        write_pyproject(tmp_path, '[tool.airflow]\nallowed_deserialization_classes = ["models.*"]\n')
+
+        env = build_child_environment(
+            {"AIRFLOW__CORE__ALLOWED_DESERIALIZATION_CLASSES": "airflow.* deployment.*"},
+            home=tmp_path,
+            root=tmp_path,
+        )
+
+        assert env["AIRFLOW__CORE__ALLOWED_DESERIALIZATION_CLASSES"] == "airflow.* deployment.* models.*"
+
+    @pytest.mark.parametrize(
+        "value",
+        [pytest.param('"models.*"', id="not-a-list"), pytest.param("[1]", id="not-names")],
+    )
+    def test_invalid_project_classes_are_refused(self, tmp_path, value):
+        write_pyproject(tmp_path, f"[tool.airflow]\nallowed_deserialization_classes = {value}\n")
+
+        with pytest.raises(LocalRunConfigError, match="takes a list of class names"):
+            build_child_environment({}, home=tmp_path, root=tmp_path)
+
+
+class TestSecrets:
+    def test_other_secrets_options_of_the_project_are_inherited_and_set_like_any_option(self, tmp_path):
+        write_pyproject(tmp_path, "[tool.airflow.secrets]\nuse_cache = true\n")
+
+        env = build_child_environment({}, home=tmp_path, root=tmp_path)
+
+        assert env["AIRFLOW__SECRETS__USE_CACHE"] == "True"
+        assert "AIRFLOW__SECRETS__BACKEND" not in env

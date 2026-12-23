@@ -19,12 +19,15 @@ from __future__ import annotations
 import json
 import os
 import pickle
+import runpy
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
+import time
 import types
 from pathlib import Path
 from typing import Any
@@ -32,6 +35,7 @@ from unittest import mock
 
 import psutil
 import pytest
+import time_machine
 
 from airflow.sdk.definitions import local_run
 from airflow.sdk.definitions.local_run import (
@@ -40,7 +44,9 @@ from airflow.sdk.definitions.local_run import (
     PROTOCOL_VERSION,
     DagRunResult,
     build_result,
+    find_dag_source,
     find_project_root,
+    is_unguarded_module_level_call,
     prepare_project_home,
     run_dag_file,
     wait_for_child,
@@ -78,6 +84,7 @@ def make_payload(**kwargs) -> dict[str, Any]:
         "state": "success",
         "task_states": {("numbers", -1): "success"},
         "outputs": {("numbers", -1, "return_value"): pickle.dumps([1, 2])},
+        "output_reprs": {("numbers", -1, "return_value"): "[1, 2]"},
         "output_errors": {},
         "dag_module": None,
         "cancelled": False,
@@ -313,12 +320,16 @@ class TestBuildResult:
         payload = make_payload(
             state="failed",
             task_states={("numbers", -1): "failed", ("double", 1): "failed"},
+            failures={("double", 1): "ValueError: boom"},
         )
 
-        with pytest.raises(DagExecutionError, match=r"failed tasks: double\[1\], numbers$") as ctx:
+        with pytest.raises(
+            DagExecutionError, match=r"failed tasks: double\[1\] \(ValueError: boom\), numbers$"
+        ) as ctx:
             build_result(payload, 1, tmp_path, tmp_path / "dag.py")
 
         assert ctx.value.result.task_states[("numbers", -1)] == "failed"
+        assert ctx.value.result.failures == {("double", 1): "ValueError: boom"}
 
     @pytest.mark.parametrize(
         ("payload", "error", "match"),
@@ -384,17 +395,22 @@ class TestBuildResult:
         assert type(summary) is callers.Summary
         assert summary.rows == 3
 
-    def test_output_that_cannot_load_here_spares_the_others(self, tmp_path, monkeypatch):
+    def test_output_that_cannot_load_here_spares_the_others_and_keeps_its_repr(self, tmp_path, monkeypatch):
         imported_by_run = define_summary_class("unusual_prefix_0_dag")
         with monkeypatch.context() as m:
             m.setitem(sys.modules, "unusual_prefix_0_dag", imported_by_run)
             data = pickle.dumps(imported_by_run.Summary(3))
+        reprs = {
+            ("numbers", -1, "return_value"): "[1, 2]",
+            ("summary", -1, "return_value"): "Summary(rows=3)",
+        }
         payload = make_payload(
             task_states={("numbers", -1): "success", ("summary", -1): "success"},
             outputs={
                 ("numbers", -1, "return_value"): pickle.dumps([1, 2]),
                 ("summary", -1, "return_value"): data,
             },
+            output_reprs=reprs,
             dag_module="unusual_prefix_0_dag",
         )
 
@@ -405,6 +421,108 @@ class TestBuildResult:
             ValueError, match="Summary is defined in dag.py, which this process has not imported"
         ):
             result.output("summary")
+        assert result.output_reprs == reprs
+
+
+class TestIsUnguardedModuleLevelCall:
+    @pytest.mark.parametrize(
+        ("statement", "expected"),
+        [
+            pytest.param("check()", True, id="top-level"),
+            pytest.param("result = [check()]", True, id="assignment"),
+            pytest.param('if __name__ == "__main__":\n    check()', False, id="guarded"),
+            pytest.param('check() if __name__ == "__main__" else None', False, id="conditional-expression"),
+            pytest.param("def main():\n    check()\n\nmain()", False, id="inside-a-function"),
+            pytest.param("try:\n    check()\nexcept Exception:\n    pass", False, id="compound-statement"),
+        ],
+    )
+    def test_detects_calls_that_importing_the_file_also_makes(self, tmp_path, statement, expected):
+        path = tmp_path / "dag.py"
+        path.write_text(
+            textwrap.dedent(
+                """\
+                import sys
+
+                found = []
+
+                def check():
+                    found.append(is_unguarded_module_level_call(__file__, sys._getframe(1)))
+
+                """
+            )
+            + statement
+            + "\n"
+        )
+
+        namespace = runpy.run_path(
+            str(path),
+            init_globals={"is_unguarded_module_level_call": is_unguarded_module_level_call},
+            run_name="__main__",
+        )
+
+        assert namespace["found"] == [expected]
+
+
+SELECTION_KEYS = (
+    "task_ids",
+    "task_group_ids",
+    "include_upstream",
+    "include_downstream",
+    "run_id",
+    "inputs",
+    "keep_task_state",
+)
+
+
+class TestFindDagSource:
+    @pytest.fixture
+    def dag(self):
+        return object()
+
+    @staticmethod
+    def make_module(name: str, file: Path | None, **bound: Any) -> types.ModuleType:
+        module = types.ModuleType(name)
+        if file is not None:
+            module.__file__ = str(file)
+        module.__dict__.update(bound)
+        return module
+
+    def test_a_script_that_binds_a_dag_built_in_a_factory_module_is_the_source(
+        self, monkeypatch, tmp_path, dag
+    ):
+        factory = self.make_module("factory", tmp_path / "factory.py")
+        script = self.make_module("__main__", tmp_path / "pipeline.py", workflow=dag)
+        monkeypatch.setitem(sys.modules, "factory", factory)
+        monkeypatch.setitem(sys.modules, "__main__", script)
+
+        assert find_dag_source(dag, str(tmp_path / "factory.py")) == str(tmp_path / "pipeline.py")
+
+    def test_the_file_a_dag_was_built_in_stays_the_source_when_it_binds_the_dag_itself(
+        self, monkeypatch, tmp_path, dag
+    ):
+        dags = self.make_module("dags", tmp_path / "dags.py", workflow=dag)
+        script = self.make_module("__main__", tmp_path / "pipeline.py", workflow=dag)
+        monkeypatch.setitem(sys.modules, "dags", dags)
+        monkeypatch.setitem(sys.modules, "__main__", script)
+
+        assert find_dag_source(dag, str(tmp_path / "dags.py")) == str(tmp_path / "dags.py")
+
+    def test_the_script_a_dag_was_built_in_is_the_source(self, monkeypatch, tmp_path, dag):
+        script = self.make_module("__main__", tmp_path / "pipeline.py", workflow=dag)
+        monkeypatch.setitem(sys.modules, "__main__", script)
+
+        assert find_dag_source(dag, str(tmp_path / "pipeline.py")) == str(tmp_path / "pipeline.py")
+
+    def test_a_script_that_does_not_bind_the_dag_is_not_the_source(self, monkeypatch, tmp_path, dag):
+        script = self.make_module("__main__", tmp_path / "pipeline.py", workflow=object())
+        monkeypatch.setitem(sys.modules, "__main__", script)
+
+        assert find_dag_source(dag, str(tmp_path / "factory.py")) == str(tmp_path / "factory.py")
+
+    def test_a_main_module_without_a_file_is_not_the_source(self, monkeypatch, tmp_path, dag):
+        monkeypatch.setitem(sys.modules, "__main__", self.make_module("__main__", None, workflow=dag))
+
+        assert find_dag_source(dag, str(tmp_path / "factory.py")) == str(tmp_path / "factory.py")
 
 
 class TestRunDagFile:
@@ -415,6 +533,7 @@ class TestRunDagFile:
         source.touch()
         return source
 
+    @time_machine.travel("2026-11-09T10:00:00Z", tick=False)
     @mock.patch("airflow.sdk.definitions.local_run.subprocess.Popen", autospec=True)
     def test_runs_child_with_request_and_project_environment(self, mock_popen, source, tmp_path):
         seen = {}
@@ -429,7 +548,11 @@ class TestRunDagFile:
 
         mock_popen.side_effect = fake_child
 
-        result = run_dag_file(source, dag_id="example", run_conf={"n": 1}, triggered_by="cli")
+        before = time.monotonic()
+        result = run_dag_file(
+            source, dag_id="example", run_conf={"n": 1}, triggered_by="cli", debug=True, retries=False
+        )
+        after = time.monotonic()
 
         assert result.output("numbers") == [1, 2]
         assert result.project_home == tmp_path / ".airflow"
@@ -441,10 +564,14 @@ class TestRunDagFile:
             "dag_id": "example",
             "run_conf": {"n": 1},
             "triggered_by": "cli",
+            "debug": True,
             "keep_history": True,
+            "retries": False,
             "result_path": seen["request"]["result_path"],
+            "started_at": mock.ANY,
             "parent_pid": os.getpid(),
         }
+        assert before <= seen["request"]["started_at"] <= after
         assert not Path(seen["request"]["result_path"]).parent.exists()
 
     @mock.patch(
@@ -499,6 +626,10 @@ class TestRunDagFile:
     def test_rejects_non_dict_run_conf(self, source):
         with pytest.raises(TypeError, match="run_conf must be a dict, not list"):
             run_dag_file(source, run_conf=[1])
+
+    def test_rejects_a_number_of_retries(self, source):
+        with pytest.raises(TypeError, match="retries takes True, .* or False, for one attempt; not 1$"):
+            run_dag_file(source, retries=1)
 
     @mock.patch(
         "airflow.sdk.definitions.local_run.importlib.util.find_spec", autospec=True, return_value=None

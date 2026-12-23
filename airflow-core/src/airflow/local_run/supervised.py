@@ -27,21 +27,26 @@ import os
 import signal
 import threading
 import warnings
-from contextlib import suppress
+from contextlib import nullcontext, suppress
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import psutil
 
 from airflow._shared.module_loading import import_string
 from airflow._shared.timezones import timezone
+from airflow.configuration import conf
 from airflow.executors.workloads import ExecuteTask
+from airflow.local_run.logs import capture_task_log
 from airflow.models.trigger import TRIGGER_FAIL_REPR, Trigger, TriggerFailureReason
+from airflow.sdk.api.datamodels._generated import TaskInstance as TaskInstanceSDK
 from airflow.sdk.definitions.dag import FINISHED_STATES
 from airflow.sdk.exceptions import TaskDeferralTimeout
 from airflow.sdk.execution_time.supervisor import (
     ActivitySubprocess,
     InProcessTestSupervisor,
     _configure_logging,
+    run_task_in_process,
 )
 from airflow.utils.state import TaskInstanceState
 
@@ -77,9 +82,9 @@ class SupervisedTries:
         self._running: Callable[[], list[int]] | None = None
         self._left_behind: list[psutil.Process] = []
 
-    def run(self, ti: TaskInstance, task: Operator) -> str:
+    def run(self, ti: TaskInstance, task: Operator, *, debug: bool = False) -> tuple[str, Path]:
         """
-        Run a try of ``ti`` and return the state its supervisor reported.
+        Run a try of ``ti`` and return the state its supervisor reported, and the try's log file.
 
         A try that defers waits here for its trigger, then resumes in a new process, as it would once the
         triggerer fired.
@@ -91,19 +96,25 @@ class SupervisedTries:
                 workload = ExecuteTask.make(ti)
                 if TYPE_CHECKING:
                     assert workload.log_path is not None
-                state = self._supervise(workload, workload.log_path, task)
+                if debug:
+                    # Only the task itself runs inline. Both modes must apply the same trigger transitions.
+                    sdk_ti = TaskInstanceSDK.model_validate(workload.ti, from_attributes=True)
+                    state = run_task_in_process(ti=sdk_ti, task=task).state
+                else:
+                    state = self._supervise(workload, workload.log_path, task)
                 # The Execution API updated the row through a session of its own.
                 self._session.refresh(ti)
+                log_path = Path(conf.get("logging", "base_log_folder"), workload.log_path)
                 if state != TaskInstanceState.DEFERRED:
-                    return state
-                self._resume_after_trigger(ti, workload)
+                    return state, log_path
+                self._resume_after_trigger(ti, workload, None if debug else log_path)
                 if ti.working_set is None:
                     # A failed terminal event archives this attempt and creates its retry's row.
-                    return TaskInstanceState.UP_FOR_RETRY
+                    return TaskInstanceState.UP_FOR_RETRY, log_path
                 if ti.state != TaskInstanceState.SCHEDULED:
                     if TYPE_CHECKING:
                         assert ti.state is not None
-                    return ti.state
+                    return ti.state, log_path
         except Exception:
             # Otherwise the run loop would wait forever for a task left queued.
             self._session.rollback()
@@ -166,6 +177,8 @@ class SupervisedTries:
                 bundle_info=workload.bundle_info,
                 client=client,
                 logger=logger,
+                subprocess_logs_to_stdout=True,
+                tee_stdio=True,
             )
         self._wait_for_try(lambda: [process.pid], process.wait)
         return process.final_state
@@ -179,7 +192,7 @@ class SupervisedTries:
             stop_processes(self._left_behind)
             self._left_behind = []
 
-    def _resume_after_trigger(self, ti: TaskInstance, workload: ExecuteTask) -> None:
+    def _resume_after_trigger(self, ti: TaskInstance, workload: ExecuteTask, log_path: Path | None) -> None:
         """Run the deferred try's trigger here, then schedule the task to resume, as the triggerer would."""
         trigger_row = self._session.get_one(Trigger, ti.trigger_id)
         timeout = (
@@ -189,9 +202,10 @@ class SupervisedTries:
         )
         try:
             trigger = import_string(trigger_row.classpath)(**trigger_row.kwargs)
-            event = InProcessTestSupervisor.run_trigger_in_process(
-                trigger=trigger, ti=workload.ti, timeout=timeout
-            )
+            with capture_task_log(log_path) if log_path is not None else nullcontext():
+                event = InProcessTestSupervisor.run_trigger_in_process(
+                    trigger=trigger, ti=workload.ti, timeout=timeout
+                )
         except TaskDeferralTimeout:
             ti.state = TaskInstanceState.SCHEDULED
             ti.next_method = TRIGGER_FAIL_REPR

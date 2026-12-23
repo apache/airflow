@@ -898,6 +898,9 @@ class WatchedSubprocess:
     subprocess_logs_to_stdout: bool = False
     """Duplicate log messages to stdout, or only send them to ``self.process_log``."""
 
+    tee_stdio: bool = False
+    """Copy the child's raw output to the corresponding terminal stream before log filtering."""
+
     _new_process_group: bool = False
     """Whether the child was placed in its own process group at fork time (see ``start``)."""
 
@@ -1123,15 +1126,20 @@ class WatchedSubprocess:
         log_level: int = logging.INFO,
     ) -> Callable[[socket], bool]:
         """Create a socket handler that forwards logs to a logger."""
+        stream = None
+        if self.tee_stdio:
+            stream = sys.stdout if name == "task.stdout" else sys.stderr
+            loggers = (self.process_log,)
         loggers = tuple(
             reconfigure_logger(
                 log,
                 structlog.processors.CallsiteParameterAdder,
+                level_override=logging.NOTSET if self.tee_stdio else None,
             )
             for log in loggers
         )
         return make_buffered_socket_reader(
-            forward_to_log(loggers, logger=name, level=log_level),
+            forward_to_log(loggers, logger=name, level=log_level, stream=stream),
             data=data,
             on_close=self._on_socket_closed,
         )
@@ -2769,9 +2777,22 @@ class InProcessTestSupervisor(ActivitySubprocess):
             )
 
             # Create a socketpair preemptively, in case the task process runs VirtualEnv operator or run_as_user
-            with supervisor._setup_subprocess_socket():
+            # In-process runs skip task_runner.main() and startup(), which open the Pre Execute group that
+            # run() closes and bind these identifiers onto every task log line.
+            with (
+                supervisor._setup_subprocess_socket(),
+                structlog.contextvars.bound_contextvars(
+                    ti_id=str(what.id),
+                    dag_id=what.dag_id,
+                    task_id=what.task_id,
+                    run_id=what.run_id,
+                    try_number=what.try_number,
+                    map_index=what.map_index,
+                ),
+            ):
                 context = ti.get_template_context()
                 log = structlog.get_logger(logger_name="task")
+                log.info("::group::Pre Execute")
 
                 state, msg, error = run(ti, context, log)
                 context["exception"] = error
@@ -3092,10 +3113,13 @@ def _log_to_target(target: FilteringBoundLogger, level: int, msg: str, **event) 
 
 
 def forward_to_log(
-    target_loggers: tuple[FilteringBoundLogger, ...], logger: str, level: int
+    target_loggers: tuple[FilteringBoundLogger, ...], logger: str, level: int, *, stream: TextIO | None = None
 ) -> Generator[None, bytes | bytearray, None]:
     while True:
         line = yield
+        if stream is not None:
+            stream.write(line.decode("utf-8", errors="replace"))
+            stream.flush()
         # Strip off new line
         line = line.rstrip()
         try:

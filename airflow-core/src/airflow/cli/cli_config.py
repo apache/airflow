@@ -545,6 +545,29 @@ ARG_IMGCAT = Arg(("--imgcat",), help="Displays graph using the imgcat tool.", ac
 # trigger_dag
 ARG_RUN_ID = Arg(("-r", "--run-id"), help="Helps to identify this run")
 ARG_CONF = Arg(("-c", "--conf"), help="JSON string that gets pickled into the DagRun's conf attribute")
+
+# run
+ARG_RUN_FILE = Arg(("file",), help="Python file that defines the Dag")
+ARG_RUN_DEBUG = Arg(
+    ("--debug",),
+    help=(
+        "Run every task try inside the run's process instead of a process of its own, so that a terminal "
+        "debugger such as pdb reads the terminal at breakpoint()"
+    ),
+    action="store_true",
+)
+ARG_RUN_NO_HISTORY = Arg(
+    ("--no-history",),
+    dest="keep_history",
+    action="store_false",
+    help="Run against a database of the run's own, deleted when it ends, instead of the project's history",
+)
+ARG_RUN_NO_RETRIES = Arg(
+    ("--no-retries",),
+    dest="retries",
+    action="store_false",
+    help="Give each task one attempt, whatever its retries say",
+)
 ARG_REPLACE_MICRO = Arg(
     ("--no-replace-microseconds",),
     help="whether microseconds should be zeroed",
@@ -2466,6 +2489,26 @@ core_commands: list[CLICommand] = [
         help="Run an all-in-one copy of Airflow",
         func=lazy_load_command("airflow.cli.commands.standalone_command.standalone"),
         args=(),
+    ),
+    ActionCommand(
+        name="run",
+        help="(Experimental) Run a Dag from its file in the project's local Airflow environment",
+        description=(
+            "(Experimental) The options and exit codes of this command may change until they have stayed the "
+            "same for two minor releases. "
+            "Import the file the way Airflow discovers Dags (its __main__ block does not run), run "
+            "the Dag once, and keep the run in .airflow/ next to the project's pyproject.toml, or, with "
+            "--no-history, nowhere. No scheduler, API server or database setup is needed."
+        ),
+        func=lazy_load_command("airflow.cli.commands.run_command.run"),
+        args=(
+            ARG_RUN_FILE,
+            ARG_DAG_ID_OPT,
+            ARG_CONF,
+            ARG_RUN_DEBUG,
+            ARG_RUN_NO_HISTORY,
+            ARG_RUN_NO_RETRIES,
+        ),
     ),
     GroupCommand(
         name="db-manager",

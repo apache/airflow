@@ -37,8 +37,9 @@ pytestmark = pytest.mark.execution_timeout(180)
         ("TaskFailedEvent", 1, "success", "retried"),
     ],
 )
+@pytest.mark.parametrize("debug", [False, True])
 def test_terminal_trigger_events_do_not_resume_the_finished_attempt(
-    tmp_path, event, retries, expected_state, output
+    tmp_path, event, retries, expected_state, output, debug
 ):
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "terminal-trigger"\nversion = "0"\n')
     source = tmp_path / "pipeline.py"
@@ -82,10 +83,10 @@ def test_terminal_trigger_events_do_not_resume_the_finished_attempt(
 
     if expected_state == "failed":
         with pytest.raises(DagExecutionError) as exc:
-            run_dag_file(source)
+            run_dag_file(source, debug=debug)
         result = exc.value.result
     else:
-        result = run_dag_file(source)
+        result = run_dag_file(source, debug=debug)
 
     assert result.task_states == {("deferred", -1): expected_state}
     assert not source.with_suffix(".resumed").exists()
@@ -99,7 +100,8 @@ def test_terminal_trigger_events_do_not_resume_the_finished_attempt(
         assert attempts == [(1, None), (2, 1)]
 
 
-def test_trigger_deadline_resumes_through_task_failure(tmp_path):
+@pytest.mark.parametrize("debug", [False, True])
+def test_trigger_deadline_resumes_through_task_failure(tmp_path, debug):
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "trigger-timeout"\nversion = "0"\n')
     source = tmp_path / "pipeline.py"
     source.write_text(
@@ -145,7 +147,8 @@ def test_trigger_deadline_resumes_through_task_failure(tmp_path):
     )
 
     with pytest.raises(DagExecutionError) as exc:
-        run_dag_file(source)
+        run_dag_file(source, debug=debug)
 
     assert exc.value.result.task_states == {("deferred", -1): "failed"}
+    assert "Trigger timeout" in exc.value.result.failures[("deferred", -1)]
     assert source.with_suffix(".cleaned").exists()

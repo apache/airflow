@@ -22,6 +22,7 @@ import signal
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest import mock
 
 import psutil
@@ -120,10 +121,11 @@ def test_try_that_cannot_run_does_not_leave_its_task_waiting(
     supervised.InProcessTestSupervisor, "run_trigger_in_process", autospec=True, return_value=None
 )
 @mock.patch.object(supervised, "import_string", autospec=True)
+@mock.patch.object(supervised, "capture_task_log", autospec=True)
 @pytest.mark.parametrize(("seconds_left", "timeout"), [(None, None), (-1, 0), (30, 30)])
 @mock.patch.object(Trigger, "submit_failure", autospec=True)
 def test_trigger_without_an_event_schedules_a_failure(
-    submit_failure, import_string, run_trigger, session, ti, time_machine, seconds_left, timeout
+    submit_failure, _, import_string, run_trigger, session, ti, tmp_path, time_machine, seconds_left, timeout
 ):
     now = datetime(2026, 1, 1, tzinfo=UTC)
     time_machine.move_to(now, tick=False)
@@ -132,7 +134,7 @@ def test_trigger_without_an_event_schedules_a_failure(
     # The workload's fields are pydantic fields, which autospec does not see.
     workload = mock.NonCallableMock(spec=["ti"], ti=mock.sentinel.ti)
 
-    SupervisedTries(session=session)._resume_after_trigger(ti, workload)
+    SupervisedTries(session=session)._resume_after_trigger(ti, workload, Path(tmp_path, "attempt=1.log"))
 
     import_string.return_value.assert_called_once_with(n=1)
     run_trigger.assert_called_once_with(

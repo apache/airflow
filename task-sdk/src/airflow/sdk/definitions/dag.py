@@ -29,6 +29,7 @@ import warnings
 import weakref
 from collections import abc
 from collections.abc import Callable, Collection, Iterable, MutableSet
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 from inspect import signature
 from typing import TYPE_CHECKING, Any, ClassVar, TypeGuard, Union, cast, overload
@@ -44,11 +45,17 @@ from airflow.sdk import TaskInstanceState, TriggerRule, XComArg
 from airflow.sdk._shared.dagnode.cycle import detect_cycle
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.timetable import BaseTimetable
+from airflow.sdk.definitions._internal.local_run_args import (
+    RUN_OPTION_DEFAULTS,
+    merge_run_options,
+    read_script_options,
+)
 from airflow.sdk.definitions._internal.node import DAGNode, validate_key
 from airflow.sdk.definitions._internal.types import NOTSET, ArgNotSet, is_arg_set
 from airflow.sdk.definitions.asset import AssetAll, BaseAsset
 from airflow.sdk.definitions.context import Context
 from airflow.sdk.definitions.deadline import DeadlineAlert
+from airflow.sdk.definitions.local_run import find_dag_source, is_unguarded_module_level_call, run_dag_file
 from airflow.sdk.definitions.param import DagParam, ParamsDict
 from airflow.sdk.definitions.timetables.assets import AssetTriggeredTimetable
 from airflow.sdk.definitions.timetables.simple import ContinuousTimetable, NullTimetable, OnceTimetable
@@ -56,6 +63,7 @@ from airflow.sdk.exceptions import (
     AirflowDagCycleException,
     DuplicateTaskIdFound,
     FailFastDagInvalidTriggerRule,
+    LocalRunDagFileError,
     NodeNotFound,
     ParamValidationError,
     RemovedInAirflow4Warning,
@@ -76,6 +84,7 @@ if TYPE_CHECKING:
     from airflow.sdk.api.datamodels._generated import DagRunType
     from airflow.sdk.definitions.decorators import TaskDecoratorCollection
     from airflow.sdk.definitions.edges import EdgeInfoType
+    from airflow.sdk.definitions.local_run import DagRunResult
     from airflow.sdk.definitions.mappedoperator import MappedOperator
     from airflow.sdk.definitions.taskgroup import TaskGroup
     from airflow.sdk.definitions.xcom_arg import PlainXComArg
@@ -1430,6 +1439,67 @@ class DAG:
             )
         return dr
 
+    def run(
+        self,
+        *,
+        run_conf: dict[str, Any] | None = None,
+        debug: bool = False,
+        keep_history: bool = True,
+        retries: bool = True,
+    ) -> DagRunResult:
+        """
+        Run this Dag once in its project's local Airflow environment and return the detached result.
+
+        This method is experimental, as are the options and exit codes of ``airflow run``: they may change
+        until they have stayed the same for two minor releases.
+
+        The run happens in a separate Python process that imports this Dag's file the way Airflow
+        discovers Dags, so the Dag must be defined at module level, and the call belongs under
+        ``if __name__ == "__main__":``. History is kept in ``.airflow/`` next to the project's
+        ``pyproject.toml`` (or next to the file when there is none). Each task try runs in a process
+        of its own, as on a worker.
+
+        When this Dag's file runs as a script, the options ``airflow run`` takes after the file can also
+        be given on the script's command line, e.g. ``python pipeline.py --no-retries``. Each option may
+        come from either; one given both ways must have the same value, or the run is refused. A keyword
+        argument left at its default counts as not given.
+
+        :param run_conf: configuration for the Dag run
+        :param debug: run every task try inside the run's process instead, so that a terminal debugger such
+            as ``pdb`` reads the terminal at ``breakpoint()``. Module state then carries over from one try to
+            the next.
+        :param keep_history: record the run in ``.airflow/``. Otherwise it runs against a database of its
+            own that is deleted when it ends.
+        :param retries: retry failed tasks as their ``retries`` say. Otherwise each task gets one attempt.
+        :raises DagExecutionError: the run finished in a failed state; ``.result`` holds its outcome.
+        :raises LocalRunUsageError: the run cannot start as asked, e.g. the conf breaks one of the Dag's params.
+        :raises LocalRunDagFileError: the file failed to import, or the Dag is invalid, e.g. a param's default.
+        :raises LocalRunConfigError: the project is not set up for the run, e.g. its ``[tool.airflow]`` table.
+        :raises LocalRunError: the run's process ended without reporting a result.
+        """
+        from airflow.sdk.definitions._internal.contextmanager import DagContext
+
+        source = find_dag_source(self, self.fileloc)
+        if DagContext.current_autoregister_module_name is not None or is_unguarded_module_level_call(
+            source, sys._getframe(1)
+        ):
+            raise LocalRunDagFileError(
+                f'Call {self.dag_id}.run() under `if __name__ == "__main__":`. The run imports this file '
+                "the way Airflow discovers Dags, and that import must not start another run."
+            )
+        keyword_options = {
+            "run_conf": run_conf,
+            "debug": debug,
+            "keep_history": keep_history,
+            "retries": retries,
+        }
+        # Only the actual boolean defaults are omitted. In particular, 1 is not a valid retries flag.
+        given = {
+            name: value for name, value in keyword_options.items() if value is not RUN_OPTION_DEFAULTS[name]
+        }
+        options = merge_run_options(given, read_script_options(source))
+        return run_dag_file(source, dag_id=self.dag_id, **options)
+
 
 def _run_dag_run_to_completion(
     dag: DAG,
@@ -1440,6 +1510,7 @@ def _run_dag_run_to_completion(
     mark_success_pattern: Pattern | str | None = None,
     should_stop: Callable[[], bool] | None = None,
     on_idle: Callable[[Collection[SchedulerTaskInstance]], bool] | None = None,
+    task_context: Callable[[SchedulerTaskInstance], AbstractContextManager[object]] | None = None,
     execute_try: Callable[[SchedulerTaskInstance, Operator], object] | None = None,
 ) -> None:
     """
@@ -1449,6 +1520,8 @@ def _run_dag_run_to_completion(
         stops with ``KeyboardInterrupt``. In-process tasks turn an interrupt into an ordinary task
         failure, so without this the remaining tasks would still run after Ctrl-C.
     :param on_idle: resolve waits that normally need a scheduler. Return True to schedule again immediately.
+    :param task_context: entered around each task that runs in-process (not with ``use_executor``),
+        e.g. to capture its log or report progress once it finished.
     :param execute_try: runs one try of a scheduled task instance in place of ``_run_task``, which
         runs it in this process; e.g. to run each try in a process of its own. Not used with
         ``use_executor``.
@@ -1564,16 +1637,17 @@ def _run_dag_run_to_completion(
                 session.commit()
             else:
                 # Run the task locally
-                try:
-                    if mark_success:
-                        ti.set_state(TaskInstanceState.SUCCESS)
-                        log.info("[DAG TEST] Marking success for %s on %s", task, ti.logical_date)
-                    elif execute_try is not None:
-                        execute_try(ti, task)
-                    else:
-                        _run_task(ti=ti, task=task, run_triggerer=True)
-                except Exception:
-                    log.exception("Task failed; ti=%s", ti)
+                with task_context(ti) if task_context is not None else nullcontext():
+                    try:
+                        if mark_success:
+                            ti.set_state(TaskInstanceState.SUCCESS)
+                            log.info("[DAG TEST] Marking success for %s on %s", task, ti.logical_date)
+                        elif execute_try is not None:
+                            execute_try(ti, task)
+                        else:
+                            _run_task(ti=ti, task=task, run_triggerer=True)
+                    except Exception:
+                        log.exception("Task failed; ti=%s", ti)
         if use_executor:
             executor.heartbeat()
             session.expire_all()

@@ -29,33 +29,47 @@ import fcntl
 import getpass
 import json
 import logging
+import math
 import os
 import pickle
 import re
+import reprlib
 import shutil
 import signal
 import sys
 import threading
+import time
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 from types import FrameType
 from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 
+import structlog
 from jsonschema.exceptions import SchemaError
 from packaging.version import Version
-from sqlalchemy import inspect, select, text
+from sqlalchemy import inspect, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import joinedload
 
 from airflow import settings
 from airflow._shared.timezones import timezone
 from airflow.api.common.mark_tasks import set_dag_run_state_to_failed
+from airflow.configuration import conf
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.dag_processing.dagbag import BundleDagBag, sync_bag_to_db
 from airflow.jobs.job import Job, JobState
 from airflow.local_run import BUNDLE_NAME
-from airflow.local_run.supervised import SupervisedTries
+from airflow.local_run.logs import (
+    TaskFailure,
+    capture_task_log,
+    configure_local_run_logging,
+    get_task_label,
+    read_attempt_failure,
+    record_startup_events,
+)
+from airflow.local_run.supervised import SupervisedTries, find_descendants, stop_processes
 from airflow.models.dag import DagModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dynamic_region import load_region_ancestry
@@ -63,6 +77,7 @@ from airflow.models.taskinstance import TaskInstance
 from airflow.models.trigger import resolve_input_timeout
 from airflow.models.xcom import XComModel
 from airflow.sdk import DAG
+from airflow.sdk._shared.secrets_masker import redact
 from airflow.sdk.definitions.dag import _run_dag_run_to_completion
 from airflow.sdk.definitions.local_run import (
     LAUNCHER_DIRECTORY_PREFIX,
@@ -75,19 +90,23 @@ from airflow.serialization.encoders import coerce_to_core_timetable
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.ti_deps.deps.prev_dagrun_dep import PrevDagrunDep
 from airflow.utils.db import _REVISION_HEADS_MAP, _get_script_object, initdb, upgradedb
+from airflow.utils.log.task_log_address import prepare_task_log_contexts, render_task_log_filename
 from airflow.utils.retries import run_with_db_retries
 from airflow.utils.session import create_session
 from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 if TYPE_CHECKING:
+    from uuid import UUID
+
     from sqlalchemy.orm import Session
 
     from airflow.sdk.definitions.local_run import TaskIndex
+    from airflow.sdk.types import Operator
     from airflow.serialization.definitions.dag import SerializedDAG
 
 # The installed SDK may speak a different protocol. Check its request before running any user code.
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 RUN_CREATION_ATTEMPTS = 5
 # How often the run's process checks that the process that started it is still there.
 PARENT_POLL_SECONDS = 1.0
@@ -99,9 +118,49 @@ LOCAL_RUN_JOB_TYPE = "LocalRunJob"
 _DagT = TypeVar("_DagT")
 
 
+class MaskedOutputRepr(reprlib.Repr):
+    """
+    A ``Repr`` that masks secrets in each string before it is escaped and shortened.
+
+    Masking the finished repr would miss a secret that holds a quote or a backslash, which the repr escapes,
+    or one longer than the repr's limit, which it cuts out of the middle. An object's own repr escapes a
+    secret before this sees it, as it does in a log line, so only the second is avoided there.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.maxstring = 80
+        self.maxother = 80
+        self.maxlist = 10
+        self.maxdict = 10
+
+    def repr_str(self, x: str, level: int) -> str:
+        return super().repr_str(str(redact(x)), level)
+
+    def repr_instance(self, x: Any, level: int) -> str:
+        if isinstance(x, str):
+            # A subclass of str, which reprlib does not send to repr_str.
+            return self.repr_str(x, level)
+        try:
+            text = repr(x)
+        except Exception:
+            return f"<{type(x).__name__} instance at {id(x):#x}>"
+        text = str(redact(text))
+        if len(text) > self.maxother:
+            head = max(0, (self.maxother - 3) // 2)
+            tail = max(0, self.maxother - 3 - head)
+            text = f"{text[:head]}...{text[len(text) - tail :]}"
+        return text
+
+
+OUTPUT_REPR = MaskedOutputRepr()
+
+
 class LocalRunSetupError(Exception):
     """The run could not start; the message is shown to the user as is."""
 
+    # What the user has to fix, if the cause is theirs; the caller raises an exception for it, and ``airflow run``
+    # exits with a code for it.
     kind: str | None = None
 
 
@@ -187,6 +246,7 @@ def interrupt_when_orphaned(parent_pid: int, orphaned: threading.Event, stop: th
 def execute(request: dict[str, Any], watch: LauncherWatch | None = None) -> dict[str, Any]:
     if watch is not None:
         watch.start()
+    configure_local_run_logging()
     try:
         return run_requested_dag(request)
     finally:
@@ -199,15 +259,19 @@ def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
     source = Path(request["source"])
     root = Path(settings.DAGS_FOLDER)
     home = Path(os.environ["AIRFLOW_HOME"])
+    debug = bool(request.get("debug"))
     keep_history = request.get("keep_history", True)
+    retries = request.get("retries", True)
     if keep_history:
         with explain_history_errors(home):
             ensure_database(home)
     else:
         # The caller made this home for the run alone, so the database is always new.
         initdb()
-    bundles = DagBundlesManager()
-    parsed = import_dag_file(source, root)
+    with record_startup_events():
+        bundles = DagBundlesManager()
+        parsed = import_dag_file(source, root)
+    # A bag can also hold serialized Dags from other language importers; only SDK Dags run in-process.
     dag = select_dag(
         {found_id: found for found_id, found in parsed.dags.items() if isinstance(found, DAG)},
         request.get("dag_id"),
@@ -232,6 +296,7 @@ def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
                 run_conf=request.get("run_conf"),
                 triggered_by=triggered_by,
             )
+        heading = f"Running Dag {dag.dag_id!r} from {source.name} (run {dag_run.run_id})"
         interrupted = threading.Event()
         tries = SupervisedTries(session=session)
 
@@ -280,7 +345,45 @@ def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
                 resolve_input_timeout(waiting, now=now, session=session)
             return True
 
+        # Why each task that failed for good failed, for the caller.
+        failures: dict[UUID, str] = {}
+
+        def report_attempt(ti: TaskInstance, state: str, log_path: Path) -> None:
+            failure = None
+            if state in (TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY):
+                failure = read_attempt_failure(log_path, log_kept=keep_history)
+            retry_in = (
+                get_retry_delay(ti, session=session) if state == TaskInstanceState.UP_FOR_RETRY else None
+            )
+            report_task(ti, state, failure, cancelled=interrupted.is_set(), retry_in=retry_in)
+            if state == TaskInstanceState.FAILED and failure is not None:
+                failures[ti.id] = failure.summary
+
+        @contextmanager
+        def capture_try_in_process(ti: TaskInstance) -> Iterator[None]:
+            log_path = get_task_log_path(ti, session=session)
+            try:
+                with capture_task_log(log_path):
+                    yield
+            except OSError as error:
+                raise ConfigSetupError(f"Cannot write task log {log_path}: {error}") from error
+            report_attempt(ti, _state_name(ti.state), log_path)
+
+        # Given to the run loop rather than left to it, so that a failing drop_retries is handled as a failed try.
+        def run_try_in_process(ti: TaskInstance, task: Operator) -> None:
+            if not retries:
+                drop_retries(ti, session=session)
+            tries.run(ti, task, debug=True)
+
+        def run_supervised_try(ti: TaskInstance, task: Operator) -> None:
+            if not retries:
+                drop_retries(ti, session=session)
+            outcome, log_path = tries.run(ti, task)
+            report_attempt(ti, _state_name(outcome), log_path)
+
         install_interrupt_handlers(handle_interrupt)
+        report(heading)
+        started = time.monotonic()
         cancelled = False
         try:
             _run_dag_run_to_completion(
@@ -289,9 +392,13 @@ def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
                 session=session,
                 should_stop=interrupted.is_set,
                 on_idle=resolve_waits,
-                execute_try=tries.run,
+                task_context=capture_try_in_process if debug else None,
+                execute_try=run_try_in_process if debug else run_supervised_try,
             )
         except (KeyboardInterrupt, Exception) as error:
+            # A task interrupted in this process, in debug mode, leaves what it started running, such as a
+            # BashOperator's command in a session of its own.
+            stop_processes(find_descendants(os.getpid()))
             session.rollback()
             set_dag_run_state_to_failed(
                 dag=scheduler_dag, run_id=dag_run.run_id, commit=True, session=session
@@ -301,7 +408,7 @@ def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
             session.refresh(dag_run)
             if dag_run.state == DagRunState.RUNNING:
                 _run_dag_run_to_completion(
-                    dag, dag_run, session=session, on_idle=resolve_waits, execute_try=tries.run
+                    dag, dag_run, session=session, on_idle=resolve_waits, execute_try=run_supervised_try
                 )
                 dag_run.state = DagRunState.FAILED
             if not isinstance(error, KeyboardInterrupt):
@@ -315,13 +422,17 @@ def run_requested_dag(request: dict[str, Any]) -> dict[str, Any]:
         job = session.get_one(Job, dag_run.creating_job_id)
         job.state = JobState.SUCCESS
         job.complete_execution(session=session)
-        return collect_result(
+        payload = collect_result(
             dag_run.dag_id,
             dag_run.run_id,
             source=source,
+            failures=failures,
             cancelled=cancelled,
             session=session,
         )
+        total = time.monotonic() - request["started_at"]
+        report(summarize_run(payload, time.monotonic() - started, total, home if keep_history else None))
+        return payload
     finally:
         session.close()
 
@@ -367,6 +478,112 @@ def start_run(
     return scheduler_dag, dag_run
 
 
+def drop_retries(ti: TaskInstance, *, session: Session) -> None:
+    """
+    Make the attempt about to start the task instance's last, whatever its ``retries`` say.
+
+    The Execution API retries an attempt while ``try_number <= max_tries``. An attempt's ``try_number`` is set when
+    its row is created, as a clear or a mapped task's expansion creates them, except a first attempt's: that is 0
+    until it starts. The attempt's start commits the change.
+    """
+    ti.max_tries = max(ti.try_number - 1, 0)
+    # A try run in this process commits and closes the thread's session, detaching the run loop's other task
+    # instances, so a change to the object alone could be lost.
+    session.execute(update(TaskInstance).where(TaskInstance.id == ti.id).values(max_tries=ti.max_tries))
+
+
+def get_task_log_path(ti: TaskInstance, *, session: Session) -> Path:
+    """Return the file the UI reads for this attempt: its run's log template under ``base_log_folder``."""
+    context = prepare_task_log_contexts([ti], session=session)[ti.id]
+    relative = render_task_log_filename(ti, ti.try_number, context=context)
+    return Path(conf.get("logging", "base_log_folder")) / relative
+
+
+def get_retry_delay(ti: TaskInstance, *, session: Session) -> timedelta | None:
+    """Return how long the retry of ``ti``'s failed attempt waits, as the run loop will work it out."""
+    # The failed attempt's row is archived; its successor waits for the retry.
+    next_try = DagRun.fetch_task_instance(
+        dag_id=ti.dag_id, dag_run_id=ti.run_id, task_id=ti.task_id, map_index=ti.map_index, session=session
+    )
+    if next_try is None or next_try.state != TaskInstanceState.UP_FOR_RETRY:
+        return None
+    # Rows read from the database have no task, which the delay is computed from.
+    next_try.task = ti.task
+    return max(next_try.next_retry_datetime(session=session) - timezone.utcnow(), timedelta(0))
+
+
+def report(message: str) -> None:
+    """Show progress on stderr, keeping the user's stdout for their own output."""
+    print(message, file=sys.stderr, flush=True)
+
+
+def report_task(
+    ti: TaskInstance,
+    state: str,
+    failure: TaskFailure | None,
+    *,
+    cancelled: bool,
+    retry_in: timedelta | None = None,
+) -> None:
+    """Report a finished attempt in ``state``; ``failure`` is why it failed, held back from the terminal."""
+    label = get_task_label(ti.task_id, ti.map_index)
+    if ti.try_number > 1 and state != "up_for_retry":
+        # A try after retries; the retry line already numbers its attempt.
+        label += f" (try {ti.try_number})"
+    if state == "success":
+        report(f"  ✓ {label}")
+    elif cancelled and state in ("failed", "up_for_retry"):
+        report(f"  ✗ {label} cancelled")
+    elif state == "up_for_retry":
+        when = f" in {_describe_delay(retry_in)}" if retry_in else ""
+        reason = f": {failure.summary}" if failure is not None else ""
+        report(f"  ↻ {label} failed attempt {ti.try_number} of {ti.max_tries + 1}, retrying{when}{reason}")
+    elif state == "failed":
+        report(f"  ✗ {label} failed")
+        if failure is not None:
+            report(failure.details)
+            if hint := suggest_allowed_class(failure.summary):
+                report(hint)
+    else:
+        report(f"  · {label} {state}")
+
+
+def suggest_allowed_class(failure: str) -> str | None:
+    """Say how the project allows a class that a task failed to deserialize, given the task's error."""
+    match = re.match(r"ImportError: (\S+) was not found in allow list for deserialization imports", failure)
+    if match is None:
+        return None
+    # Airflow imports a Dag file under a name made from the file's path, which differs from one machine to another.
+    pattern = re.sub(r"^unusual_prefix_[0-9a-f]+_", "unusual_prefix_*_", match[1])
+    return f'To allow it, add it to pyproject.toml: [tool.airflow] allowed_deserialization_classes = ["{pattern}"]'
+
+
+def summarize_run(payload: dict[str, Any], elapsed: float, total: float, home: Path | None) -> str:
+    """
+    Say how the run ended, and where its history is.
+
+    ``elapsed`` is the time its tasks took, and ``total`` that of the whole run, from the call that started it.
+    ``home`` is None for a run that kept no history.
+    """
+    times = f"{elapsed:.1f}s ({total:.1f}s total)"
+    if payload["cancelled"]:
+        outcome = f"Cancelled after {times}"
+    elif payload["state"] == DagRunState.SUCCESS:
+        outcome = f"Succeeded in {times}"
+    else:
+        failed = sorted(
+            get_task_label(task_id, map_index)
+            for (task_id, map_index), state in payload["task_states"].items()
+            if state == "failed"
+        )
+        outcome = f"Failed in {times}" + (f": {', '.join(failed)}" if failed else "")
+    if home:
+        where = f"History: {home}"
+    else:
+        where = "No history kept"
+    return f"{outcome}. {where}"
+
+
 @contextmanager
 def project_lock(home: Path) -> Iterator[None]:
     with open(home / ".lock", "w") as lock_file:
@@ -386,7 +603,7 @@ def explain_history_errors(home: Path) -> Iterator[None]:
     except DBAPIError as e:
         message = f"The project database in {home} cannot be used: {e.orig}."
         if "locked" in str(e.orig):
-            message += " Another local run is writing to it. Try again when that ends."
+            message += " Another airflow run is writing to it; run again when that ends."
         elif any(cause in str(e.orig) for cause in ("readonly", "unable to open", "disk is full")):
             message += f" Check the permissions and the free space of {home}."
         else:
@@ -404,6 +621,7 @@ def ensure_database(home: Path) -> None:
         with create_session() as session:
             current = read_schema_revision(session)
         if current is None:
+            report(f"Creating the project database in {home} (first run only)")
             initdb()
             return
         if current == get_newest_revision():
@@ -421,6 +639,7 @@ def ensure_database(home: Path) -> None:
                 f"The project database in {home} was created by a newer Airflow version (schema {current}). "
                 f"Upgrade Airflow, or delete {home} to start a new history."
             ) from None
+        report(f"Upgrading the project database in {home} to this Airflow version")
         upgradedb()
 
 
@@ -443,12 +662,21 @@ def import_dag_file(source: Path, root: Path) -> BundleDagBag:
     Imports in the file resolve from the project root, as they do in each task's process and when deployed,
     not from the file's own directory as under ``python file.py``.
     """
+    started = time.monotonic()
     bag = BundleDagBag(dag_folder=source, bundle_path=root, bundle_name=BUNDLE_NAME, collect_dags=False)
     bag.collect_dags(dag_folder=source, only_if_updated=False, safe_mode=False)
     if bag.import_errors:
         details = "\n".join(error.rstrip() for error in bag.import_errors.values())
         hint = suggest_project_root_import(details, source, root)
         raise DagFileSetupError(f"Importing {source} failed:\n{details}" + (f"\n{hint}" if hint else ""))
+    structlog.get_logger(logger_name="task").info(
+        "Local run startup parse complete",
+        bundle_name=BUNDLE_NAME,
+        bundle_version=None,
+        dag_file=source.relative_to(root).as_posix(),
+        dag_file_parse_ms=int((time.monotonic() - started) * 1000),
+        parsed_at=timezone.utcnow().isoformat(),
+    )
     return bag
 
 
@@ -464,7 +692,7 @@ def suggest_project_root_import(import_error: str, source: Path, root: Path) -> 
     return (
         f"{name!r} is next to {source.name}, but Dag files import from the project root, as when deployed: "
         f"import it as {package}.{name}, and run the file as `python -m {package}.{source.stem}` from the "
-        "project root."
+        f"project root, or with `airflow run`."
     )
 
 
@@ -478,7 +706,7 @@ def select_dag(dags: Mapping[str, _DagT], dag_id: str | None, source: Path) -> _
                 f"No Dags found in {source}. Create the Dag at module level, for example `workflow = example()`."
             )
         raise UsageSetupError(
-            f"{source} defines several Dags ({', '.join(sorted(dags))}); choose one with dag_id."
+            f"{source} defines several Dags ({', '.join(sorted(dags))}); choose one with --dag-id."
         )
     if dag_id not in dags:
         defined = f" It defines: {', '.join(sorted(dags))}." if dags else ""
@@ -610,13 +838,15 @@ def collect_result(
     run_id: str,
     *,
     source: Path,
+    failures: dict[UUID, str],
     cancelled: bool,
     session: Session,
 ) -> dict[str, Any]:
     """
     Read the run's outcome; each output is pickled on its own, so one the caller cannot load spares the rest.
 
-    Outputs are read the way a downstream task reads them.
+    Outputs are read the way a downstream task reads them, and each comes with a short repr made here, where
+    the Dag file is imported.
     """
     session.expire_all()
     dag_run = session.scalars(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)).one()
@@ -646,11 +876,13 @@ def collect_result(
     if dag_module is not None:
         allow_classes_defined_in(dag_module)
     outputs: dict[tuple[str, TaskIndex, str], bytes] = {}
+    output_reprs: dict[tuple[str, TaskIndex, str], str] = {}
     output_errors: dict[tuple[str, TaskIndex, str], str] = {}
     for row in session.scalars(XComModel.get_many(run_id=run_id, dag_ids=dag_id, region_id=None)):
         key = (row.task_id, indexes[row.task_instance_id], row.key)
         try:
             value = XCom.deserialize_value(row)
+            output_reprs[key] = str(redact(OUTPUT_REPR.repr(value)))
             outputs[key] = pickle.dumps(value)
         except Exception as e:
             output_errors[key] = f"{type(e).__name__}: {e}"
@@ -661,8 +893,12 @@ def collect_result(
         "state": _state_name(dag_run.state),
         "task_states": task_states,
         "outputs": outputs,
+        "output_reprs": output_reprs,
         "output_errors": output_errors,
         "dag_module": dag_module,
+        "failures": {
+            (ti.task_id, indexes[ti.id]): failures[ti.id] for ti in task_instances if ti.id in failures
+        },
         "cancelled": cancelled,
     }
 
@@ -690,3 +926,11 @@ def write_result(path: Path, payload: dict[str, Any]) -> None:
 
 def _state_name(state: Any) -> str:
     return "none" if state is None else str(getattr(state, "value", state))
+
+
+def _describe_delay(delay: timedelta) -> str:
+    minutes, seconds = divmod(math.ceil(delay.total_seconds()), 60)
+    hours, minutes = divmod(minutes, 60)
+    return " ".join(
+        f"{value}{unit}" for value, unit in ((hours, "h"), (minutes, "m"), (seconds, "s")) if value
+    )

@@ -20,24 +20,35 @@ The Airflow settings of a local run: the project's, and the caller's that the ru
 A local run's process is configured through its environment before it imports Airflow, as a deployment's
 components are. The project decides where the run keeps its history, finds its Dags, reaches the Execution API
 and looks up secrets, so those settings never come from the caller's environment, which may be a deployment's.
-Every other setting the caller's environment holds is inherited.
+Every other setting the caller's environment holds is inherited, and an option in ``[tool.airflow]`` of the
+project's ``pyproject.toml`` takes precedence over the inherited value.
+
+This module needs only the standard library: every Dag file imports it through ``airflow.sdk``.
 """
 
 from __future__ import annotations
 
 import base64
 import contextlib
+import json
 import os
 import secrets
 import tempfile
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from airflow.sdk.exceptions import LocalRunConfigError
 
 ENV_PREFIX = "AIRFLOW__"
 # Airflow's per-key settings for the ``[secrets] backend`` arguments, e.g. ``..._KWARG__ROLE_ID``.
 _SECRETS_BACKEND_KWARG_PREFIX = "AIRFLOW__SECRETS__BACKEND_KWARG__"
+# The default of ``[core] allowed_deserialization_classes``, which a project's classes are added to.
+_AIRFLOW_DESERIALIZATION_CLASSES = "airflow.*"
+
+# The ``[tool.airflow]`` key that is not a table of one config section's options.
+_DESERIALIZATION_CLASSES_KEY = "allowed_deserialization_classes"
 
 # Environment variables that name Airflow's home and its configuration file; a run has its own.
 _DROPPED_ENV_NAMES = frozenset({"AIRFLOW_HOME", "AIRFLOW_CONFIG"})
@@ -45,6 +56,7 @@ _DROPPED_ENV_NAMES = frozenset({"AIRFLOW_HOME", "AIRFLOW_CONFIG"})
 _DROPPED_ENV_PREFIXES = ("_AIRFLOW", "__AIRFLOW")
 
 # The settings the project controls, by config section: the options, or None for the whole section.
+# An inherited value is dropped, and ``[tool.airflow]`` cannot set it.
 PROJECT_CONTROLLED_OPTIONS: Mapping[str, frozenset[str] | None] = {
     # Dag discovery: the Dags are the project's files, and examples are off.
     "core": frozenset(
@@ -130,16 +142,90 @@ def read_or_create_fernet_key(home: Path) -> str:
     return key_file.read_text().strip()
 
 
+def read_project_settings(root: Path) -> dict[str, Any]:
+    """
+    Return the ``[tool.airflow]`` table of the project's ``pyproject.toml``, empty when there is none.
+
+    :raises LocalRunConfigError: the file is not valid TOML, or the table is not made of what a run takes.
+    """
+    pyproject = root / "pyproject.toml"
+    if not pyproject.is_file():
+        return {}
+    try:
+        with pyproject.open("rb") as file:
+            table = tomllib.load(file).get("tool", {}).get("airflow", {})
+    except tomllib.TOMLDecodeError as e:
+        raise LocalRunConfigError(f"{pyproject} is not valid TOML: {e}") from None
+    if not isinstance(table, dict):
+        raise LocalRunConfigError(f"[tool.airflow] in {pyproject} must be a table")
+    for name, value in table.items():
+        if name == _DESERIALIZATION_CLASSES_KEY:
+            continue
+        if not isinstance(value, dict):
+            raise LocalRunConfigError(
+                f"{name} in [tool.airflow] of {pyproject} must be a table of the options of the Airflow "
+                f"config section [{name}], e.g. [tool.airflow.{name}]; only {_DESERIALIZATION_CLASSES_KEY} "
+                "takes a list"
+            )
+    return table
+
+
+def read_project_deserialization_classes(root: Path) -> list[str]:
+    """Return the class name patterns that ``allowed_deserialization_classes`` in ``[tool.airflow]`` adds."""
+    classes = read_project_settings(root).get(_DESERIALIZATION_CLASSES_KEY, [])
+    if not isinstance(classes, list) or not all(isinstance(pattern, str) for pattern in classes):
+        raise LocalRunConfigError(
+            f"{_DESERIALIZATION_CLASSES_KEY} in [tool.airflow] of {root / 'pyproject.toml'} takes a list of "
+            'class names, which can be glob patterns, e.g. ["my_project.models.*"]'
+        )
+    return classes
+
+
+def read_project_options(root: Path) -> dict[tuple[str, str], str]:
+    """
+    Return the Airflow options that tables of ``[tool.airflow]`` set, by ``(section, option)``, as text.
+
+    :raises LocalRunConfigError: a table sets an option that the project controls.
+    """
+    options: dict[tuple[str, str], str] = {}
+    for section, table in read_project_settings(root).items():
+        if section == _DESERIALIZATION_CLASSES_KEY:
+            continue
+        for option, value in table.items():
+            setting = parse_setting_name(f"{ENV_PREFIX}{section.upper()}__{option.upper()}")
+            if setting is not None and is_project_controlled(*setting):
+                raise LocalRunConfigError(
+                    f"{option} in [tool.airflow.{section}] of {root / 'pyproject.toml'} cannot be set: a local "
+                    f"run controls [{section}] {option} itself"
+                )
+            options[section, option] = format_setting_value(value)
+    return options
+
+
+def format_setting_value(value: Any) -> str:
+    """Return ``value`` as Airflow reads it from an environment variable; tables and lists as JSON."""
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    return str(value)
+
+
 def build_child_environment(base: Mapping[str, str], *, home: Path, root: Path) -> dict[str, str]:
     """
     Build the environment of the run's process: the caller's, with the project's settings in place of its own.
 
     The project controls its home, database, Dag discovery, Execution API, secrets backend and task logs:
     whatever the caller's environment says about them is dropped, so that a deployment's settings in the shell
-    never point a run at a deployment. Other settings, including ``AIRFLOW_CONN_*`` and ``AIRFLOW_VAR_*``,
-    are inherited.
+    never point a run at a deployment. Other settings are inherited, and the options of ``[tool.airflow]`` in the project's
+    ``pyproject.toml`` replace them. ``AIRFLOW_CONN_*`` and ``AIRFLOW_VAR_*`` are kept, as is every setting of
+    another section, so a task looks up a connection or a variable in the environment, then in the project's
+    database.
 
-    :raises LocalRunConfigError: the path of the project's database has a "?".
+    The classes ``[tool.airflow]`` allows tasks to deserialize are allowed on top of those the caller's environment
+    allows, or Airflow's own.
+
+    :raises LocalRunConfigError: the project's settings are not valid, or the path of its database has a "?".
     """
     database = home / "airflow.db"
     # SQLAlchemy ends the database part of a SQLite URL at the first "?", and a "%3F" stays as typed, so the
@@ -149,7 +235,19 @@ def build_child_environment(base: Mapping[str, str], *, home: Path, root: Path) 
             f"The run's database would be {database}, and a database URL cannot hold a '?' in a path. "
             "Run the project from a folder whose path has none."
         )
+    classes = read_project_deserialization_classes(root)
+    options = read_project_options(root)
     env = inherit_environment(base)
+    for (section, option), value in options.items():
+        name = f"{ENV_PREFIX}{section.upper()}__{option.upper()}"
+        env.pop(f"{name}_CMD", None)
+        env.pop(f"{name}_SECRET", None)
+        env[name] = value
+    if classes:
+        inherited = base.get(
+            "AIRFLOW__CORE__ALLOWED_DESERIALIZATION_CLASSES", _AIRFLOW_DESERIALIZATION_CLASSES
+        )
+        env["AIRFLOW__CORE__ALLOWED_DESERIALIZATION_CLASSES"] = " ".join([inherited, *classes])
     # The default getfqdn() can block for seconds on macOS resolvers; a local run only needs a label.
     env.setdefault("AIRFLOW__CORE__HOSTNAME_CALLABLE", "socket.gethostname")
     env.update(

@@ -28,6 +28,7 @@ import importlib.util
 import json
 import os
 import pickle
+import re
 import signal
 import sqlite3
 import stat
@@ -41,11 +42,14 @@ from unittest import mock
 
 import psutil
 import pytest
+import time_machine
 from alembic.util import CommandError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, scoped_session
 
 from airflow.local_run import runner
+from airflow.local_run.logs import TaskFailure
+from airflow.models.taskinstance import TaskInstance
 from airflow.sdk import DAG, Param
 from airflow.sdk.definitions.local_run import (
     CHILD_MODULE,
@@ -150,7 +154,7 @@ def test_interrupt_drains_teardown_and_records_failure(project, tmp_path):
         workflow = example()
         """,
     )
-    child, _ = start_run(project, tmp_path, source, source.with_suffix(".started"))
+    child, _ = start_run(project, tmp_path, source, source.with_suffix(".started"), debug=False)
     child.send_signal(signal.SIGINT)
     assert child.wait(timeout=60) == 130
     assert source.with_suffix(".cleaned").exists()
@@ -194,10 +198,52 @@ def test_interrupt_cancels_a_pending_trigger_before_cleanup(project, tmp_path):
         workflow = example()
         """,
     )
-    child, _ = start_run(project, tmp_path, source, source.with_suffix(".started"))
+    child, _ = start_run(project, tmp_path, source, source.with_suffix(".started"), debug=False)
     child.send_signal(signal.SIGINT)
     assert child.wait(timeout=60) == 130
     assert source.with_suffix(".cleaned").exists()
+
+
+@pytest.mark.parametrize("json_logs", [True, False])
+@pytest.mark.parametrize("debug", [False, True])
+def test_task_output_survives_console_filtering(project, monkeypatch, capfd, json_logs, debug):
+    monkeypatch.setenv("AIRFLOW__LOGGING__JSON_LOGS", str(json_logs))
+    monkeypatch.setenv("AIRFLOW__LOGGING__LOGGING_LEVEL", "WARNING")
+    source = write_dag_file(
+        project,
+        "pipeline.py",
+        """
+        import structlog
+        from airflow.sdk import dag, task
+
+        structlog.get_logger("pipeline").warning("loading pipeline")
+
+        @task
+        def display():
+            print("hello  ", end="")
+
+        @dag(schedule=None)
+        def sample():
+            display()
+
+        workflow = sample()
+        """,
+    )
+    assert run_dag_file(source, debug=debug).succeeded
+    stdout, stderr = capfd.readouterr()
+    assert stdout == "hello  "
+    assert "loading pipeline" in stderr
+
+
+def test_debug_log_setup_failure_finishes_job_and_run(project):
+    logs = prepare_project_home(project) / "logs"
+    logs.mkdir()
+    (logs / "dag_id=example").touch()
+    source = write_dag_file(project, "pipeline.py", PIPELINE)
+    with pytest.raises(LocalRunConfigError, match="Cannot write task log"):
+        run_dag_file(source, debug=True)
+    assert query(project, "SELECT state FROM dag_run") == [("failed",)]
+    assert query(project, "SELECT state FROM job") == [("failed",)]
 
 
 def test_existing_airflow_config_is_ignored(project, monkeypatch):
@@ -224,11 +270,12 @@ def test_existing_airflow_config_is_ignored(project, monkeypatch):
     assert run_dag_file(source).output("read") != 19
 
 
-def test_loop_outputs_keep_each_iteration_and_mapped_position(project):
+@pytest.mark.parametrize("fail_last", [False, True])
+def test_loop_outputs_keep_each_iteration_and_mapped_position(project, fail_last):
     source = write_dag_file(
         project,
         "pipeline.py",
-        """
+        f"""
         from airflow.sdk import dag, task, task_group
 
         @dag(schedule=None)
@@ -241,6 +288,8 @@ def test_loop_outputs_keep_each_iteration_and_mapped_position(project):
 
                 @task
                 def process(value):
+                    if {fail_last} and value == 3:
+                        raise ValueError("last item")
                     return value * 10
 
                 process.expand(value=items())
@@ -250,6 +299,11 @@ def test_loop_outputs_keep_each_iteration_and_mapped_position(project):
         workflow = example()
         """,
     )
+    if fail_last:
+        with pytest.raises(DagExecutionError) as exc:
+            run_dag_file(source)
+        assert exc.value.result.failures == {("batch.process", (2, 1)): "ValueError: last item"}
+        return
     result = run_dag_file(source)
     assert result.output("batch.items") == [[1, 2], [2, 3]]
     assert result.output("batch.process") == [10, 20, 20, 30]
@@ -314,7 +368,8 @@ def test_unsatisfied_dependency_on_a_finished_run_explains_recovery(project):
 
 
 @pytest.mark.parametrize("action", ["return", 'raise ValueError("trigger error")'])
-def test_broken_trigger_follows_normal_task_retry_policy(project, action):
+@pytest.mark.parametrize("debug", [False, True])
+def test_broken_trigger_follows_normal_task_retry_policy(project, action, debug):
     source = write_dag_file(
         project,
         "pipeline.py",
@@ -351,7 +406,7 @@ def test_broken_trigger_follows_normal_task_retry_policy(project, action):
         workflow = example()
         """,
     )
-    assert run_dag_file(source).output("deferred") == "retried"
+    assert run_dag_file(source, debug=debug).output("deferred") == "retried"
     assert source.with_suffix(".retried").exists()
 
 
@@ -372,12 +427,42 @@ def test_runs_are_kept_with_their_outputs(project):
     assert query(project, "SELECT DISTINCT triggered_by FROM dag_run") == [("TEST",)]
 
 
-def test_run_without_history_leaves_the_project_alone(project):
+def test_run_without_history_leaves_the_project_alone(project, capfd):
     result = run_dag_file(write_dag_file(project, "pipeline.py", PIPELINE), keep_history=False)
 
     assert result.output("total") == 12
     assert result.project_home is None
     assert not (project / ".airflow").exists()
+    err = capfd.readouterr().err
+    assert "Creating the project database" not in err
+    assert re.search(r"Succeeded in \S+ \(\S+ total\)\. No history kept\n", err)
+
+
+def test_failure_without_history_does_not_point_to_the_deleted_log(project, capfd):
+    source = write_dag_file(
+        project,
+        "failing.py",
+        """
+        from airflow.sdk import dag, task
+
+        @task
+        def boom():
+            raise ValueError("boom")
+
+        @dag(schedule=None)
+        def failing():
+            boom()
+
+        workflow = failing()
+        """,
+    )
+
+    with pytest.raises(DagExecutionError):
+        run_dag_file(source, keep_history=False)
+
+    err = capfd.readouterr().err
+    assert re.search(r"\(\d+ frames of Airflow running the task are left out\)\n", err)
+    assert "the task's log has the full traceback" not in err
 
 
 RUN_JOBS = """
@@ -390,6 +475,99 @@ def test_run_is_driven_by_a_job_that_ends_with_it(project):
     run_dag_file(write_dag_file(project, "pipeline.py", PIPELINE))
 
     assert query(project, RUN_JOBS) == [("example", "success", "LocalRunJob", "success")]
+
+
+@time_machine.travel("2000-01-01", tick=False)
+def test_first_run_reports_progress_without_airflow_internals(project, capfd):
+    started = time.monotonic()
+    run_dag_file(write_dag_file(project, "pipeline.py", PIPELINE))
+    elapsed = time.monotonic() - started
+
+    err = capfd.readouterr().err
+    for line in (
+        f"Creating the project database in {project / '.airflow'} (first run only)",
+        "Running Dag 'example' from pipeline.py (run manual__",
+        "  ✓ numbers",
+        "  ✓ double[2]",
+        "  ✓ total",
+    ):
+        assert line in err
+    # The total also counts the time before the tasks ran, from the call that started the run.
+    times = re.search(r"Succeeded in (\d+\.\d)s \((\d+\.\d)s total\)\. History: ", err)
+    assert times is not None
+    assert float(times[2]) > float(times[1])
+    assert float(times[2]) <= elapsed + 0.1
+    for noise in (
+        "MissingGreenlet",
+        "XCom not found",
+        "Context impl",
+        "[DAG TEST]",
+        "Task instance state updated",
+    ):
+        assert noise not in err
+
+
+@pytest.mark.parametrize(
+    ("debug", "parse_event"),
+    [
+        pytest.param(False, "Worker startup parse complete", id="supervised"),
+        pytest.param(True, "Local run startup parse complete", id="debug"),
+    ],
+)
+def test_task_logs_are_written_where_the_ui_reads_them(project, debug, parse_event):
+    source = write_dag_file(
+        project,
+        "logged.py",
+        """
+        from airflow.sdk import dag, task
+
+        @task
+        def hello():
+            print("hello local log")
+            return "hi"
+
+        @dag(schedule=None)
+        def logged():
+            hello()
+
+        workflow = logged()
+        """,
+    )
+
+    result = run_dag_file(source, debug=debug)
+
+    log_file = (
+        project
+        / ".airflow"
+        / "logs"
+        / "dag_id=logged"
+        / f"run_id={result.run_id}"
+        / "task_id=hello"
+        / "attempt=1.log"
+    )
+    events = [json.loads(line) for line in log_file.read_text().splitlines()]
+    # A deployed task's log: the worker's startup in Pre Execute, the task, then Post Execute. A supervised
+    # try is a worker's task process; in debug mode the run's own parse of the Dag file fills Pre Execute.
+    # Installed listener plugins may log lines of their own in between. What the task printed reaches a
+    # supervisor separately from its log events, so its place among them can vary.
+    expected = [
+        "::group::Pre Execute",
+        "DAG bundles loaded: dags-folder",
+        f"Filling up the DagBag from {source}",
+        parse_event,
+        "::endgroup::",
+        "Done. Returned value was: hi",
+        "::group::Post Execute",
+        "Pushing xcom",
+        "::endgroup::",
+    ]
+    assert [e["event"] for e in events if e["event"] in expected] == expected
+    by_event = {e["event"]: e for e in events}
+    assert by_event[parse_event]["bundle_name"] == "dags-folder"
+    assert by_event[parse_event]["dag_file"] == "logged.py"
+    assert isinstance(by_event[parse_event]["dag_file_parse_ms"], int)
+    assert by_event["hello local log"]["logger"] == "task.stdout"
+    assert len({e["ti_id"] for e in events}) == 1
 
 
 def test_structural_edit_rerun_immediately_gets_a_new_dag_version(project):
@@ -411,7 +589,8 @@ def test_structural_edit_rerun_immediately_gets_a_new_dag_version(project):
     ) == [(first.run_id, 1), (second.run_id, 2)]
 
 
-def test_failed_run_raises_with_result(project):
+@pytest.mark.parametrize("debug", [False, True], ids=["supervised", "debug"])
+def test_failed_run_raises_with_result(project, capfd, debug):
     source = write_dag_file(
         project,
         "failing.py",
@@ -438,19 +617,108 @@ def test_failed_run_raises_with_result(project):
         """,
     )
 
-    with pytest.raises(DagExecutionError, match="failed tasks: boom$") as ctx:
-        run_dag_file(source)
+    with pytest.raises(DagExecutionError, match=r"failed tasks: boom \(ValueError: boom\)$") as ctx:
+        run_dag_file(source, debug=debug)
 
     assert ctx.value.result.task_states == {
         ("boom", -1): "failed",
         ("after", -1): "upstream_failed",
         ("last", -1): "upstream_failed",
     }
+    assert ctx.value.result.failures == {("boom", -1): "ValueError: boom"}
     with pytest.raises(KeyError, match="task state: upstream_failed"):
         ctx.value.result.output("after")
+    out, err = capfd.readouterr()
+    # The traceback starts in the Dag file; Airflow's frames that ran the task stay in the task's log.
+    assert f'  ✗ boom failed\nTraceback (most recent call last):\n  File "{source}", line ' in err
+    assert re.search(
+        r"\(\d+ frames of Airflow running the task are left out; the task's log has the full", err
+    )
+    assert (out + err).count("ValueError: boom") == 1
+    for noise in ("Task failed with exception", "No tasks to run"):
+        assert noise not in out + err
+    assert ": boom. History: " in err
 
 
-def test_module_state_starts_fresh_for_each_supervised_try(project):
+def test_retried_attempt_is_reported_on_one_line(project, capfd):
+    source = write_dag_file(
+        project,
+        "flaky.py",
+        """
+        from datetime import timedelta
+        from pathlib import Path
+        from airflow.sdk import dag, task
+
+        @task(retries=1, retry_delay=timedelta(seconds=2))
+        def flaky():
+            marker = Path(__file__).with_name("attempted")
+            if not marker.exists():
+                marker.touch()
+                raise ConnectionError("try again")
+            return "ok"
+
+        @dag(schedule=None)
+        def retrying():
+            flaky()
+
+        workflow = retrying()
+        """,
+    )
+
+    assert run_dag_file(source).output("flaky") == "ok"
+
+    out, err = capfd.readouterr()
+    # The wait left by the time the line is printed rounds up to whole seconds.
+    assert re.search(
+        r"  ↻ flaky failed attempt 1 of 2, retrying in [12]s: ConnectionError: try again\n  ✓ flaky \(try 2\)\n",
+        err,
+    )
+    for noise in ("Traceback", "Task failed with exception", "No tasks to run"):
+        assert noise not in out + err
+
+
+@pytest.mark.parametrize("debug", [False, True], ids=["supervised", "debug"])
+def test_without_retries_each_task_gets_one_attempt(project, capfd, debug):
+    source = write_dag_file(
+        project,
+        "retried.py",
+        """
+        from datetime import timedelta
+        from airflow.sdk import dag, task
+
+        @task(retries=2, retry_delay=timedelta(0))
+        def numbers():
+            return [1, 2]
+
+        @task(retries=2, retry_delay=timedelta(0))
+        def fails(number):
+            raise ValueError("boom")
+
+        @dag(schedule=None)
+        def retried():
+            fails.expand(number=numbers())
+
+        workflow = retried()
+        """,
+    )
+
+    with pytest.raises(DagExecutionError):
+        run_dag_file(source, retries=False, debug=debug)
+
+    assert "↻" not in capfd.readouterr().err
+    assert query(
+        project, "SELECT task_id, try_number, state FROM task_instance WHERE working_set = 1 ORDER BY task_id"
+    ) == [("fails", 1, "failed"), ("fails", 1, "failed"), ("numbers", 1, "success")]
+
+
+@pytest.mark.parametrize(
+    ("debug", "expected_state"),
+    [
+        pytest.param(False, "failed", id="supervised"),
+        pytest.param(True, "success", id="debug"),
+    ],
+)
+def test_module_state_starts_fresh_for_each_supervised_try(project, debug, expected_state):
     source = write_dag_file(
         project,
         "counter.py",
@@ -476,14 +744,16 @@ def test_module_state_starts_fresh_for_each_supervised_try(project):
         """,
     )
 
-    with pytest.raises(DagExecutionError) as ctx:
-        run_dag_file(source)
+    try:
+        result = run_dag_file(source, debug=debug)
+    except DagExecutionError as e:
+        result = e.result
 
-    assert ctx.value.result.task_states == {("counter", -1): "failed"}
+    assert result.task_states == {("counter", -1): expected_state}
     assert query(project, "SELECT COUNT(*) FROM task_instance") == [(3,)]
 
 
-def test_task_that_ends_its_process_fails_only_its_own_try(project):
+def test_task_that_ends_its_process_fails_only_its_own_try(project, capfd):
     source = write_dag_file(
         project,
         "exits.py",
@@ -514,6 +784,9 @@ def test_task_that_ends_its_process_fails_only_its_own_try(project):
 
     assert ctx.value.result.task_states == {("crash", -1): "failed", ("other", -1): "success"}
     assert ctx.value.result.output("other") == 1
+    out, err = capfd.readouterr()
+    assert "about to exit\n" in out
+    assert "  ✗ crash failed\nProcess exited abnormally (exit_code=3)\n" in err
 
 
 def test_deferred_task_resumes_after_its_trigger(project):
@@ -549,6 +822,14 @@ def test_deferred_task_resumes_after_its_trigger(project):
     result = run_dag_file(source)
 
     assert result.output("waits") == ["kept", True]
+    log_file = (
+        project / ".airflow" / "logs" / "dag_id=deferring" / f"run_id={result.run_id}" / "task_id=waits"
+    )
+    events = [json.loads(line) for line in (log_file / "attempt=1.log").read_text().splitlines()]
+    loggers = [e.get("logger", "") for e in events]
+    # Both process starts, and the trigger between them, log to the one attempt.
+    assert [e["event"] for e in events].count("::group::Pre Execute") == 2
+    assert any(name.startswith("airflow.providers.standard.triggers") for name in loggers)
 
 
 def test_outputs_are_the_objects_tasks_returned(project, monkeypatch):
@@ -596,6 +877,81 @@ def test_outputs_are_the_objects_tasks_returned(project, monkeypatch):
     assert result.output("when") == datetime.datetime(2026, 1, 1)
     assert result.output("tags") == {"a", "b"}
     assert result.output("summary") == module.Summary(rows=3)
+
+
+def test_outputs_come_with_short_reprs_made_where_the_dag_file_is_imported(project):
+    source = write_dag_file(
+        project,
+        "objects.py",
+        """
+        from dataclasses import dataclass
+        from airflow.sdk import dag, task
+
+        @dataclass
+        class Summary:
+            rows: int
+
+        @task
+        def summary():
+            return Summary(rows=3)
+
+        @task
+        def text():
+            return "x" * 200
+
+        @dag(schedule=None)
+        def objects():
+            summary()
+            text()
+
+        workflow = objects()
+        """,
+    )
+
+    result = run_dag_file(source)
+
+    with pytest.raises(
+        ValueError, match="Summary is defined in objects.py, which this process has not imported"
+    ):
+        result.output("summary")
+    assert result.output_reprs[("summary", -1, "return_value")] == "Summary(rows=3)"
+    assert len(result.output_reprs[("text", -1, "return_value")]) < 100
+
+
+@pytest.mark.parametrize("debug", [False, True], ids=["supervised", "debug"])
+def test_tasks_pass_the_classes_the_project_allows(project, debug):
+    with (project / "pyproject.toml").open("a") as pyproject:
+        pyproject.write(
+            '[tool.airflow]\nallowed_deserialization_classes = ["unusual_prefix_*_scores.Score"]\n'
+        )
+    source = write_dag_file(
+        project,
+        "scores.py",
+        """
+        from dataclasses import dataclass
+        from airflow.sdk import dag, task
+
+        @dataclass
+        class Score:
+            value: int
+
+        @task
+        def score():
+            return Score(value=3)
+
+        @task
+        def report(score):
+            return f"score {score.value}"
+
+        @dag(schedule=None)
+        def scores():
+            report(score())
+
+        workflow = scores()
+        """,
+    )
+
+    assert run_dag_file(source, debug=debug).output("report") == "score 3"
 
 
 TWO_DAGS = """
@@ -652,6 +1008,13 @@ b = second()
             r"does not define Dag 'example' at module level\. A local run imports",
             id="unknown-in-a-file-without-dags",
         ),
+        pytest.param(
+            PIPELINE + "workflow.run()\n",
+            None,
+            LocalRunDagFileError,
+            r"Call example\.run\(\) under `if __name__ == \"__main__\":`",
+            id="unguarded-run",
+        ),
     ],
 )
 def test_setup_errors_say_what_to_fix(project, source, dag_id, error, match):
@@ -659,6 +1022,51 @@ def test_setup_errors_say_what_to_fix(project, source, dag_id, error, match):
 
     with pytest.raises(error, match=match):
         run_dag_file(path, dag_id=dag_id)
+
+
+@pytest.mark.parametrize(
+    ("main_call", "expected_code", "expected_confs"),
+    [
+        pytest.param("workflow.run()", 0, [(None,), (1,)], id="command-line"),
+        pytest.param('workflow.run(run_conf={"n": 2})', 1, [(None,)], id="differs-from-run"),
+    ],
+)
+def test_a_dag_file_run_as_a_script_takes_airflow_runs_options(
+    project, main_call, expected_code, expected_confs
+):
+    source = write_dag_file(
+        project,
+        "pipeline.py",
+        PIPELINE
+        + f'\nif __name__ == "__main__":\n    result = {main_call}\n    print("total:", result.output("total"))\n',
+    )
+    run_dag_file(source)
+
+    script = subprocess.run(
+        [sys.executable, str(source), "--conf", '{"n": 1}'],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+    assert script.returncode == expected_code, script.stderr
+    if expected_code:
+        assert "--conf on the command line gives {'n': 1}, but run() gives run_conf={'n': 2}" in script.stderr
+    else:
+        assert "total: 12" in script.stdout
+    assert query(project, "SELECT json_extract(conf, '$.n') FROM dag_run ORDER BY id") == expected_confs
+
+
+def test_import_failure_is_reported_once(project, capfd):
+    path = write_dag_file(project, "broken.py", "import not_a_real_module\n")
+
+    with pytest.raises(LocalRunError, match=r"No module named 'not_a_real_module'$"):
+        run_dag_file(path)
+
+    out, err = capfd.readouterr()
+    assert "not_a_real_module" not in out + err
 
 
 def test_conf_that_breaks_a_param_is_refused_before_the_run_starts(project):
@@ -791,13 +1199,23 @@ def test_settings_in_the_shell_are_inherited_but_for_those_the_project_controls(
     assert query(project, "SELECT dag_id FROM dag") == [("settings",)]
 
 
+def test_project_options_replace_the_settings_in_the_shell(project, monkeypatch):
+    monkeypatch.setenv("AIRFLOW__CORE__DEFAULT_TASK_RETRIES", "7")
+    with (project / "pyproject.toml").open("a") as pyproject:
+        pyproject.write("\n[tool.airflow.core]\ndefault_task_retries = 2\n")
+
+    result = run_dag_file(write_dag_file(project, "settings.py", READ_SETTINGS))
+
+    assert result.output("read")[2] == "2"
+
+
 def test_history_is_private_to_its_owner(project):
     run_dag_file(write_dag_file(project, "pipeline.py", PIPELINE))
 
     assert stat.S_IMODE((project / ".airflow").stat().st_mode) == 0o700
 
 
-def write_run_request(tmp_path: Path, source: Path) -> tuple[Path, Path]:
+def write_run_request(tmp_path: Path, source: Path, *, debug: bool) -> tuple[Path, Path]:
     """Write a request as the launcher does; return its path and the path the result will be written to."""
     request = tmp_path / "request.json"
     result_path = tmp_path / "result.pickle"
@@ -809,7 +1227,9 @@ def write_run_request(tmp_path: Path, source: Path) -> tuple[Path, Path]:
                 "dag_id": None,
                 "run_conf": None,
                 "triggered_by": "test",
+                "debug": debug,
                 "result_path": str(result_path),
+                "started_at": time.monotonic(),
             }
         )
     )
@@ -845,14 +1265,16 @@ def write_sleepy_dag(project: Path, started: Path) -> Path:
     )
 
 
-def start_sleepy_run(project: Path, tmp_path: Path) -> tuple[subprocess.Popen, Path, Path]:
+def start_sleepy_run(project: Path, tmp_path: Path, *, debug: bool) -> tuple[subprocess.Popen, Path, Path]:
     """
     Start a run of a slow task in its own process, as the launcher does, and wait until the task is running.
 
     Returns the run's process, the file its result will be written to, and the file holding the task's pid.
     """
     started = tmp_path / "started"
-    child, result_path = start_run(project, tmp_path, write_sleepy_dag(project, started), started)
+    child, result_path = start_run(
+        project, tmp_path, write_sleepy_dag(project, started), started, debug=debug
+    )
     return child, result_path, started
 
 
@@ -864,9 +1286,11 @@ def wait_until_started(process: subprocess.Popen, started: Path) -> None:
         time.sleep(0.2)
 
 
-def start_run(project: Path, tmp_path: Path, source: Path, started: Path) -> tuple[subprocess.Popen, Path]:
+def start_run(
+    project: Path, tmp_path: Path, source: Path, started: Path, *, debug: bool
+) -> tuple[subprocess.Popen, Path]:
     """Start a run in its own process, as the launcher does, and wait until its task writes to ``started``."""
-    request, result_path = write_run_request(tmp_path, source)
+    request, result_path = write_run_request(tmp_path, source, debug=debug)
     child = subprocess.Popen(
         [sys.executable, "-m", CHILD_MODULE, str(request)],
         env=build_child_environment(os.environ, home=prepare_project_home(project), root=project),
@@ -875,8 +1299,9 @@ def start_run(project: Path, tmp_path: Path, source: Path, started: Path) -> tup
     return child, result_path
 
 
-def test_interrupted_child_records_a_failed_run(project, tmp_path):
-    child, result_path, started = start_sleepy_run(project, tmp_path)
+@pytest.mark.parametrize("debug", [False, True], ids=["supervised", "debug"])
+def test_interrupted_child_records_a_failed_run(project, tmp_path, debug):
+    child, result_path, started = start_sleepy_run(project, tmp_path, debug=debug)
 
     child.send_signal(signal.SIGINT)
 
@@ -938,10 +1363,11 @@ STARTS_A_COMMAND = {
 
 
 @pytest.mark.parametrize("starts_a_command", list(STARTS_A_COMMAND.values()), ids=list(STARTS_A_COMMAND))
-def test_interrupt_stops_the_command_a_task_started(project, tmp_path, starts_a_command):
+@pytest.mark.parametrize("debug", [False, True], ids=["supervised", "debug"])
+def test_interrupt_stops_the_command_a_task_started(project, tmp_path, starts_a_command, debug):
     started = tmp_path / "started"
     source = write_dag_file(project, "starts_a_command.py", starts_a_command.format(started=str(started)))
-    child, result_path = start_run(project, tmp_path, source, started)
+    child, result_path = start_run(project, tmp_path, source, started, debug=debug)
     command = psutil.Process(int(started.read_text()))
 
     child.send_signal(signal.SIGINT)
@@ -1106,7 +1532,7 @@ def test_a_history_that_cannot_be_written_is_a_setup_error(project, name, match)
 @pytest.mark.parametrize(
     ("message", "advice"),
     [
-        pytest.param("database is locked", "Another local run is writing to it", id="locked"),
+        pytest.param("database is locked", "Another airflow run is writing to it", id="locked"),
         pytest.param("attempt to write a readonly database", "Check the permissions and", id="readonly"),
         pytest.param("unable to open database file", "Check the permissions and", id="unopenable"),
         pytest.param("database or disk is full", "Check the permissions and", id="full"),
@@ -1168,6 +1594,165 @@ def test_task_logs_stay_in_the_run_whatever_the_shell_says_about_logging(
     assert not elsewhere.exists()
     if keep_history:
         assert list((project / ".airflow" / "logs").rglob("*.log"))
+
+
+def test_printed_outputs_are_masked_as_the_task_log_is(project, monkeypatch):
+    # A password the repr would escape, and a token it would cut the middle out of; a task runs after the one
+    # that returns them, so the masking has to outlast the try that learned the secrets.
+    quoted = "pa'ss\"w\\ord"
+    long = "tok-" + "x1" * 60
+    for conn_id, password in (("QUOTED", quoted), ("LONG", long)):
+        monkeypatch.setenv(
+            f"AIRFLOW_CONN_{conn_id}",
+            json.dumps({"conn_type": "http", "host": "example.com", "password": password}),
+        )
+    source = write_dag_file(
+        project,
+        "leaky.py",
+        """
+        from airflow.sdk import Connection, dag, task
+
+        @task
+        def leak():
+            return {
+                "quoted": Connection.get("quoted").password,
+                "tokens": [Connection.get("long").password],
+            }
+
+        @task
+        def after(leaked):
+            return len(leaked)
+
+        @dag(schedule=None)
+        def leaky():
+            after(leak())
+
+        workflow = leaky()
+        """,
+    )
+
+    result = run_dag_file(source)
+
+    assert result.output("leak") == {"quoted": quoted, "tokens": [long]}
+    assert result.output_reprs[("leak", -1, "return_value")] == "{'quoted': '***', 'tokens': ['***']}"
+    logs = [path.read_text() for path in (project / ".airflow" / "logs").rglob("*.log")]
+    assert logs
+    assert not [log for log in logs if quoted in log or long in log]
+
+
+class Holder:
+    def __repr__(self):
+        return "Holder(" + "a" * 23 + "S3cr3t-value-123456" + "b" * 100 + ")"
+
+
+@mock.patch.object(
+    runner, "redact", autospec=True, side_effect=lambda text: text.replace("S3cr3t-value-123456", "***")
+)
+def test_an_object_in_an_output_is_masked_before_its_repr_is_shortened(_):
+    shown = runner.OUTPUT_REPR.repr([Holder()])
+
+    assert "S3cr3t" not in shown
+    assert "***" in shown
+
+
+class Broken:
+    shown = 0
+
+    def __repr__(self):
+        Broken.shown += 1
+        raise ValueError("no repr")
+
+
+def test_an_object_whose_repr_fails_is_shown_without_asking_twice():
+    assert re.fullmatch(r"\[<Broken instance at 0x[0-9a-f]+>\]", runner.OUTPUT_REPR.repr([Broken()]))
+    assert Broken.shown == 1
+
+
+class Password(str):
+    pass
+
+
+@mock.patch.object(
+    runner, "redact", autospec=True, side_effect=lambda text: text.replace("pa'ss\"w\\ord", "***")
+)
+def test_a_string_subclass_in_an_output_is_masked_as_a_string_is(_):
+    assert runner.OUTPUT_REPR.repr([Password("pa'ss\"w\\ord")]) == "['***']"
+
+
+def test_a_script_runs_a_dag_that_a_factory_module_builds(project):
+    write_dag_file(
+        project,
+        "factory.py",
+        """
+        from airflow.sdk import DAG, task
+
+        def make(dag_id):
+            with DAG(dag_id, schedule=None) as dag:
+
+                @task
+                def hello():
+                    return "hello"
+
+                hello()
+            return dag
+        """,
+    )
+    script = write_dag_file(
+        project,
+        "pipeline.py",
+        """
+        from factory import make
+
+        workflow = make("from_factory")
+
+        if __name__ == "__main__":
+            print("state:", workflow.run().state)
+        """,
+    )
+
+    finished = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, timeout=180, check=False
+    )
+
+    assert finished.returncode == 0, finished.stderr
+    assert "state: success" in finished.stdout
+
+
+BREAKPOINT_DAG = """
+from airflow.sdk import dag, task
+
+@task
+def stop_here():
+    x = 41
+    breakpoint()
+    return x + 1
+
+@dag(schedule=None)
+def stopping():
+    stop_here()
+
+workflow = stopping()
+"""
+
+
+def test_breakpoint_in_debug_mode_opens_the_debugger(project, tmp_path):
+    source = write_dag_file(project, "stopping.py", BREAKPOINT_DAG)
+    request, _ = write_run_request(tmp_path, source, debug=True)
+    env = build_child_environment(os.environ, home=prepare_project_home(project), root=project)
+    env.pop("PYTHONBREAKPOINT", None)
+
+    child = subprocess.run(
+        [sys.executable, "-m", CHILD_MODULE, str(request)],
+        env=env,
+        input="p x * 10\nc\n",
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert child.returncode == 0, child.stderr
+    assert "(Pdb) 410" in child.stdout
 
 
 @mock.patch.object(runner, "create_dag_run", autospec=True)
@@ -1299,6 +1884,7 @@ def test_newest_revision_is_the_migrations_head():
     ("request_overrides", "outcome", "expected_code", "expected_kind"),
     [
         pytest.param({"version": 99}, None, 2, "config", id="bad-version"),
+        pytest.param({"version": 1}, None, 2, "config", id="runtime-only-sdk"),
         pytest.param({}, KeyboardInterrupt, 130, None, id="interrupted-before-run"),
         pytest.param({}, runner.LocalRunSetupError("nope"), 2, None, id="setup-error"),
         pytest.param({}, runner.UsageSetupError("nope"), 2, "usage", id="usage-error"),
@@ -1328,9 +1914,134 @@ def test_main_exit_codes(tmp_path, request_overrides, outcome, expected_code, ex
     assert payload.get("error_kind") == expected_kind
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        pytest.param(
+            {"cancelled": False, "state": "success", "task_states": {}},
+            "Succeeded in 1.5s (4.2s total)",
+            id="success",
+        ),
+        pytest.param(
+            {
+                "cancelled": False,
+                "state": "failed",
+                "task_states": {("b", -1): "failed", ("a", 2): "failed", ("c", -1): "upstream_failed"},
+            },
+            "Failed in 1.5s (4.2s total): a[2], b",
+            id="failed",
+        ),
+        pytest.param(
+            {"cancelled": True, "state": "failed", "task_states": {}},
+            "Cancelled after 1.5s (4.2s total)",
+            id="cancelled",
+        ),
+    ],
+)
+def test_summarize_run(payload, expected):
+    summary = runner.summarize_run(payload, 1.49, 4.16, Path("/p/.airflow"))
+
+    assert summary == f"{expected}. History: /p/.airflow"
+
+
+@pytest.mark.parametrize(
+    ("state", "cancelled", "retry_in", "expected"),
+    [
+        pytest.param("success", False, None, "  ✓ load", id="success"),
+        pytest.param(
+            "up_for_retry",
+            False,
+            datetime.timedelta(minutes=5),
+            "  ↻ load failed attempt 1 of 3, retrying in 5m: ValueError: boom",
+            id="retry",
+        ),
+        pytest.param(
+            "up_for_retry",
+            False,
+            datetime.timedelta(hours=1, minutes=2, seconds=4.2),
+            "  ↻ load failed attempt 1 of 3, retrying in 1h 2m 5s: ValueError: boom",
+            id="retry-long-wait",
+        ),
+        pytest.param(
+            "up_for_retry",
+            False,
+            datetime.timedelta(0),
+            "  ↻ load failed attempt 1 of 3, retrying: ValueError: boom",
+            id="retry-now",
+        ),
+        pytest.param("failed", True, None, "  ✗ load cancelled", id="cancelled"),
+        pytest.param("up_for_retry", True, None, "  ✗ load cancelled", id="cancelled-with-retries-left"),
+        pytest.param("skipped", False, None, "  · load skipped", id="other"),
+    ],
+)
+def test_report_task(capsys, state, cancelled, retry_in, expected):
+    ti = mock.Mock(spec=TaskInstance, task_id="load", map_index=-1, try_number=1, max_tries=2)
+    failure = TaskFailure(summary="ValueError: boom", details="Traceback ...")
+
+    runner.report_task(ti, state, failure, cancelled=cancelled, retry_in=retry_in)
+
+    assert capsys.readouterr().err == f"{expected}\n"
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        pytest.param("success", "  ✓ load (try 2)", id="success"),
+        pytest.param("failed", "  ✗ load (try 2) failed", id="failed"),
+        pytest.param(
+            "up_for_retry", "  ↻ load failed attempt 2 of 3, retrying: ValueError: boom", id="retry"
+        ),
+    ],
+)
+def test_report_task_numbers_a_later_try(capsys, state, expected):
+    ti = mock.Mock(spec=TaskInstance, task_id="load", map_index=-1, try_number=2, max_tries=2)
+    failure = TaskFailure(summary="ValueError: boom", details="Traceback ...")
+
+    runner.report_task(ti, state, failure, cancelled=False, retry_in=datetime.timedelta(0))
+
+    assert capsys.readouterr().err.splitlines()[0] == expected
+
+
+def test_report_task_shows_the_failure_that_ended_the_task(capsys):
+    ti = mock.Mock(spec=TaskInstance, task_id="load", map_index=3, try_number=1)
+    failure = TaskFailure(
+        summary="ValueError: boom", details="Traceback (most recent call last):\nValueError: boom"
+    )
+
+    runner.report_task(ti, "failed", failure, cancelled=False)
+
+    assert (
+        capsys.readouterr().err
+        == "  ✗ load[3] failed\nTraceback (most recent call last):\nValueError: boom\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("classname", "pattern"),
+    [
+        pytest.param("unusual_prefix_9770ab_scores.Score", "unusual_prefix_*_scores.Score", id="dag-file"),
+        pytest.param("my_project.models.Score", "my_project.models.Score", id="module"),
+    ],
+)
+def test_report_task_says_how_to_allow_a_class_a_task_could_not_deserialize(capsys, classname, pattern):
+    ti = mock.Mock(spec=TaskInstance, task_id="report", map_index=-1, try_number=1)
+    error = (
+        f"ImportError: {classname} was not found in allow list for deserialization imports. To allow it, "
+        "add it to allowed_deserialization_classes in the configuration"
+    )
+
+    runner.report_task(ti, "failed", TaskFailure(summary=error, details=error), cancelled=False)
+
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "To allow it, add it to pyproject.toml: [tool.airflow] allowed_deserialization_classes = "
+        f'["{pattern}"]'
+    )
+
+
 @mock.patch.object(runner.settings, "dispose_async_engine", autospec=True)
+@mock.patch.object(runner, "configure_local_run_logging", autospec=True)
 @mock.patch.object(runner, "run_requested_dag", autospec=True, side_effect=runner.LocalRunSetupError("nope"))
-def test_execute_disposes_async_engine_even_when_setup_fails(_, mock_dispose):
+def test_execute_disposes_async_engine_even_when_setup_fails(_, configure_logging, mock_dispose):
     with pytest.raises(runner.LocalRunSetupError):
         runner.execute({})
 

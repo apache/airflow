@@ -473,7 +473,7 @@ class LocalRunDagFileError(LocalRunError):
 
 
 class LocalRunConfigError(LocalRunError):
-    """A local Dag run cannot start because of the project's setup or environment."""
+    """A local Dag run cannot start because of the project's setup, e.g. its ``[tool.airflow]`` table."""
 
 
 class DagExecutionError(RuntimeError):
@@ -486,7 +486,9 @@ class DagExecutionError(RuntimeError):
             key for key, state in result.task_states.items() if state == "failed"
         ):
             label = task_id if map_index == -1 else f"{task_id}[{map_index}]"
-            failed.append(label)
+            # Named here, the task's error is the last line an uncaught failure prints.
+            error = result.failures.get((task_id, map_index))
+            failed.append(f"{label} ({error})" if error else label)
         message = f"Dag {result.dag_id!r} failed (run {result.run_id})"
         if failed:
             message += f"; failed tasks: {', '.join(failed)}"
