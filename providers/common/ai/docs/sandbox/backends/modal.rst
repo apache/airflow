@@ -103,6 +103,23 @@ The ``ColumnMapping`` the task returned to XCom, with ``notes`` shortened here:
 ``modal.Image`` such as the one above. Modal builds a prepared image the first time it
 is used and caches it.
 
+Modal shuts a sandbox down when the command it was started with exits. Many images'
+own default command is a tool that exits at once, so the backend starts every sandbox
+with ``sleep infinity`` instead. ``command`` changes that. Pass ``command=None`` to run
+the image's own default command, for an image that starts a service the agent uses.
+Whatever the sandbox is started with, the image has to provide ``sh``, which every agent
+command runs through, and with the default command it has to provide ``sleep`` too.
+
+``command`` replaces the image's ``CMD``. An image that also sets an ``ENTRYPOINT``
+receives the command as its arguments, so the sandbox runs ``<entrypoint> sleep infinity``.
+A wrapper script that runs its arguments, as the entrypoint of many service images does,
+keeps working. A program such as ``aws`` does not know what to do with them and exits.
+Clear that kind of entrypoint on the image:
+
+.. code-block:: python
+
+    ModalSandboxBackend(image=modal.Image.from_registry("<tag>").entrypoint([]))
+
 .. _modal-network:
 
 Network access
