@@ -425,16 +425,22 @@ _REJECTED_GROUP_KEYS = {
 }
 
 
+def _check_group_doc_md(value: Any) -> Any:
+    """Reject a marker other than ``$f`` as a group's ``doc_md``."""
+    if (key := _get_marker_key(value)) is not None and key not in FileRef._marker_keys:
+        raise ValueError(f"a group's doc_md is a string or a $f, not {key}")
+    return value
+
+
 def _group_doc_md_discriminator(v: Any) -> str:
     """Route a group's ``doc_md``: a ``$f`` reads it from a file, anything else must be a string."""
-    if (key := _get_marker_key(v)) is not None and key not in FileRef._marker_keys:
-        raise ValueError(f"a group's doc_md is a string or a $f, not {key}")
     return _get_marker_tag(v, (FileRef,)) or _LITERAL_TAG
 
 
 GroupDocMd = Annotated[
-    Annotated[StrictStr, Tag(_LITERAL_TAG)] | Annotated[FileRef, Tag(FileRef._marker_keys[0])],
+    Annotated[FileRef, Tag(FileRef._marker_keys[0])] | Annotated[StrictStr, Tag(_LITERAL_TAG)],
     Discriminator(_group_doc_md_discriminator),
+    BeforeValidator(_check_group_doc_md),
 ]
 """A group's ``doc_md``: the Markdown as written, or a ``$f`` that reads it from a file."""
 

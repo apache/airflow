@@ -250,10 +250,10 @@
           "default": "",
           "oneOf": [
             {
-              "type": "string"
+              "$ref": "#/$defs/FileRef"
             },
             {
-              "$ref": "#/$defs/FileRef"
+              "type": "string"
             }
           ],
           "title": "Doc Md"
