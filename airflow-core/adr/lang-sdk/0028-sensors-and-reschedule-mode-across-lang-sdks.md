@@ -45,14 +45,19 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
    `timeout`, `mode` (`poke` or `reschedule`), `exponential_backoff`, `max_wait`, `soft_fail`,
    `never_fail` and `silent_fail`. Setting both `soft_fail` and `never_fail` fails when the Dag is
    read. With no `timeout`, the SDK uses `[sensors] default_timeout`, which the coordinator passes
-   as `AIRFLOW__SENSORS__DEFAULT_TIMEOUT`, the way it already passes `default_deferrable`.
+   as `AIRFLOW__SENSORS__DEFAULT_TIMEOUT`, the way it already passes `default_deferrable`. The two flags
+   differ, as in [Python](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/bases/sensor.py#L206-L243): `soft_fail` skips the task on a timeout, but an ordinary error
+   from `poke` still fails it. `never_fail` skips the task on an ordinary error from `poke`, but a timeout
+   still fails it.
 4. **In reschedule mode, a poke that is not done ends the run.** The runtime sends `RescheduleTask`
    with the next poke time and exits, and the scheduler runs the task again after that time. Each
    run is a new process, so a sensor keeps nothing in memory between pokes.
-5. **`timeout` counts from the first run.** When `task_reschedule_count` is above zero, the start is
-   `first_task_reschedule_start_date`, or `GetTaskRescheduleStartDate` when the run context lacks
-   it. A timeout fails the task without retry, or skips it with `soft_fail`. `execution_timeout`
-   still bounds each run.
+5. **In reschedule mode, `timeout` counts from the first run.** When `task_reschedule_count` is above zero,
+   the start is `first_task_reschedule_start_date`, or `GetTaskRescheduleStartDate` when the run context
+   lacks it, as in [Python](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/bases/sensor.py#L186-L200). In poke mode it counts from the start of each try, so a retry
+   starts the clock again. A timeout fails the task without retry, or skips it with `soft_fail`.
+   `execution_timeout` still bounds each run. Only the runtime reads `task_reschedule_count`. Unlike Python's
+   context, the task context does not expose it to authors.
 6. **Backoff follows Python's formula**, capped by `max_wait` and by the time left before `timeout`.
    In reschedule mode the poke count comes from the elapsed time, as in Python. The jitter does not
    have to match Python's.
@@ -63,6 +68,11 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
    writes `_is_sensor: true` and `reschedule` on the task, as Python does. A Python stub task needs no flag: the
    scheduler checks `reschedule_date` for every task instance in `up_for_reschedule`, and reads `reschedule` only
    to skip that check for a task in no state.
+8. **A provider sensor declares its defaults in its provider meta.** The meta carries `sensorDefaults`
+   (`mode`, `poke_interval`, ...), and the operator spec exports them, so a Dag, or a binding in another
+   language, reads the default `mode` there without loading the sensor. A task's options override them with
+   fields that can be unset. The effective value is Python's default, then `sensorDefaults`, then the task's
+   options. The Dag resolves it when it is built and serializes it.
 
 Deferrable sensors are out of scope (ADR-0029).
 
