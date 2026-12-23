@@ -371,7 +371,11 @@ class Mail:
 
         :returns: True if it has attachments and False if not.
         """
-        return self.mail.get_content_maintype() == "multipart"
+        if self.mail.get_content_maintype() == "multipart":
+            return True
+        # The whole body of a single-part mail can be the attachment. A filename is required because
+        # some mail clients also set "Content-Disposition: inline" on plain text mails.
+        return bool(MailPart(self.mail).is_attachment() and self.mail.get_filename())
 
     def get_attachments_by_name(
         self, name: str, check_regex: bool, find_first: bool = False
