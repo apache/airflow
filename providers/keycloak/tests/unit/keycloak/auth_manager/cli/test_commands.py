@@ -197,7 +197,7 @@ def test_default_permissions_reject_missing_resources_or_scopes(teams, missing_r
     resource_names = [resource.value for resource in KeycloakResource] + [item.value for item in MenuItem]
 
     resource_names.extend(f"{name}:{team}" for team in teams for name in TEAM_SCOPED_RESOURCE_NAMES)
-    resource_names.extend(f"AdminView:{team}" for team in teams)
+    resource_names.extend(f"{view}:{team}" for team in teams for view in ("AdminView", "OpView"))
     client.get_client_authz_resources.return_value = [
         {"_id": f"resource-{name}", "name": name} for name in resource_names if name != missing_resource
     ]
@@ -245,11 +245,14 @@ def test_default_permission_preview_without_existing_resources(capsys):
     ]
 
 
-@pytest.mark.parametrize(("teams", "expected"), [([], True), (["team-a"], False)])
-def test_op_view_resource_created_only_without_teams(teams, expected):
+@pytest.mark.parametrize(
+    ("teams", "expected"),
+    [([], {"OpView"}), (["team-a", "team-b"], {"OpView:team-a", "OpView:team-b"})],
+)
+def test_op_view_resources_to_create(teams, expected):
     standard_names, _ = _get_resource_names_to_create(teams)
 
-    assert ("OpView" in standard_names) is expected
+    assert {name for name in standard_names if name.startswith("OpView")} == expected
 
 
 def test_default_permissions_exclude_generic_menu_resource():
@@ -1194,7 +1197,8 @@ class TestCommands:
             create_resources_command(self.arg_parser.parse_args(params))
 
         expected_team_resources = {f"{name}:team-a" for name in TEAM_SCOPED_RESOURCE_NAMES} | {
-            "AdminView:team-a"
+            "AdminView:team-a",
+            "OpView:team-a",
         }
         created_resource_names = {
             call.kwargs["payload"]["name"]
@@ -1392,6 +1396,7 @@ class TestCommands:
             {"_id": "r14", "name": "Team"},
             {"_id": "r15", "name": "Team:team-a"},
             {"_id": "r16", "name": "AdminView:team-a"},
+            {"_id": "r17", "name": "OpView:team-a"},
         ]
         resources.extend({"_id": f"menu-{item.value}", "name": item.value} for item in MenuItem)
 
@@ -1477,6 +1482,17 @@ class TestCommands:
                 "decisionStrategy": "UNANIMOUS",
                 "scopes": ["1"],
                 "resources": ["r16"],
+            },
+        )
+        client.create_client_authz_scope_permission.assert_any_call(
+            client_id="test-id",
+            payload={
+                "name": "OpViewAccess-team-a",
+                "type": "scope",
+                "logic": "POSITIVE",
+                "decisionStrategy": "UNANIMOUS",
+                "scopes": ["1"],
+                "resources": ["r17"],
             },
         )
         client.create_client_authz_scope_permission.assert_any_call(
@@ -1979,6 +1995,23 @@ class TestCommands:
                 authz_settings=None,
             )
             for policy_name in ["Allow-Admin-team-a", "Allow-SuperAdmin"]
+        ]
+        team_op_view_calls = [
+            c for c in mock_attach_policy.call_args_list if "OpView:team-a" in c.kwargs["resource_names"]
+        ]
+        assert team_op_view_calls == [
+            call(
+                client,
+                "test-id",
+                permission_name="OpViewAccess-team-a",
+                policy_name=policy_name,
+                scope_names=["GET"],
+                resource_names=["OpView:team-a"],
+                decision_strategy="AFFIRMATIVE",
+                _dry_run=False,
+                authz_settings=None,
+            )
+            for policy_name in ["Allow-Op-team-a", "Allow-Admin-team-a", "Allow-SuperAdmin"]
         ]
         mock_ensure_scope_permission.assert_any_call(
             client,

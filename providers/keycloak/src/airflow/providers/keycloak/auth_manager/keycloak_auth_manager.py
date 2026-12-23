@@ -116,8 +116,9 @@ DAG_ENTITY_ATTRIBUTE_NAME = "dag_entity"
 # only with teams (``AdminView:<team>`` also to the team's ``Admin``). Compared by value because older
 # Airflow versions lack some members.
 ADMIN_ACCESS_VIEW_NAMES = frozenset({"AUDIT_LOGS_ALL", "DAG_BUNDLES", "IMPORT_ERRORS_ALL", "REPARSE_ALL"})
-# ``AccessView`` values among the above that, without multi-team mode, are checked against ``OpView``,
-# which the CLI grants from ``Op`` up.
+# ``AccessView`` values among the above that are checked against ``OpView``, which the CLI grants from
+# ``Op`` up. In multi-team mode only a team's records are, on ``OpView:<team>``; the others stay on
+# ``AdminView``.
 OP_ACCESS_VIEW_NAMES = frozenset({"DAG_BUNDLES"})
 
 
@@ -126,6 +127,7 @@ TEAM_SCOPED_RESOURCES = frozenset(
         KeycloakResource.ADMIN_VIEW,
         KeycloakResource.CONNECTION,
         KeycloakResource.DAG,
+        KeycloakResource.OP_VIEW,
         KeycloakResource.POOL,
         KeycloakResource.TEAM,
         KeycloakResource.VARIABLE,
@@ -438,8 +440,8 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         self, *, access_view: AccessView, user: KeycloakAuthManagerUser, team_name: str | None = None
     ) -> bool:
         resource_type = KeycloakResource.VIEW
-        if access_view.value in OP_ACCESS_VIEW_NAMES and not conf.getboolean(
-            "core", "multi_team", fallback=False
+        if access_view.value in OP_ACCESS_VIEW_NAMES and (
+            team_name or not conf.getboolean("core", "multi_team", fallback=False)
         ):
             resource_type = KeycloakResource.OP_VIEW
         elif access_view.value in ADMIN_ACCESS_VIEW_NAMES:
@@ -626,13 +628,15 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
                 log.debug("Received invalid_grant from Keycloak: %s", resp.text)
                 return False
             if resource_type == KeycloakResource.OP_VIEW and error.get("error") == "invalid_resource":
-                # Clients provisioned by an older CLI have no ``OpView``: fall back to ``AdminView``,
-                # which the current CLI grants to fewer roles.
+                # Clients provisioned by an older CLI have no ``OpView`` (``OpView:<team>``): fall back
+                # to ``AdminView`` (``AdminView:<team>``), which the current CLI grants to fewer roles.
+                suffix = f":{team_name}" if is_team_resource else ""
                 log.warning(
                     "Keycloak authorization resource %s is missing; checking %s instead. Re-run "
-                    "`airflow keycloak-auth-manager create-all` to create it.",
-                    KeycloakResource.OP_VIEW.value,
-                    KeycloakResource.ADMIN_VIEW.value,
+                    "`airflow keycloak-auth-manager %s` to create it.",
+                    f"{KeycloakResource.OP_VIEW.value}{suffix}",
+                    f"{KeycloakResource.ADMIN_VIEW.value}{suffix}",
+                    f"create-team {team_name}" if is_team_resource else "create-all",
                 )
                 return self._is_authorized(
                     method=method,
