@@ -22,6 +22,9 @@ import pytest
 
 from airflow.api_fastapi.common.partition_helpers import _extract_partitioned_timetable
 from airflow.exceptions import DeserializationError
+from airflow.models.serialized_dag import SerializedDagModel
+from airflow.serialization.helpers import PartitionMapperNotFound, TimetableNotRegistered
+from airflow.serialization.serialized_objects import LazyDeserializedDAG
 
 
 def _make_serdag(exc: Exception):
@@ -95,3 +98,28 @@ def test_extract_partitioned_timetable_refactor_signal_exceptions_propagate(exc)
             _extract_partitioned_timetable(serdag)
 
     mock_log.warning.assert_not_called()
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_missing_partition_mapper_falls_back_to_non_partitioned(version):
+    data = {"__version": version, "dag": {"dag_id": "bad-dag", "timetable": {}}}
+    serdag = SerializedDagModel(LazyDeserializedDAG(data=data))
+    error = PartitionMapperNotFound("missing.Mapper")
+
+    with mock.patch("airflow.serialization.definitions.dag.decode_timetable", side_effect=error):
+        with pytest.raises(DeserializationError) as exc:
+            _ = serdag.timetable
+        assert exc.value.dag_id == serdag.dag_id
+        assert exc.value.__cause__ is error
+        assert _extract_partitioned_timetable(serdag) is None
+
+
+def test_unregistered_timetable_propagates_unchanged():
+    data = {"__version": 3, "dag": {"dag_id": "bad-dag", "timetable": {}}}
+    serdag = SerializedDagModel(LazyDeserializedDAG(data=data))
+    error = TimetableNotRegistered("missing.Timetable")
+
+    with mock.patch("airflow.serialization.definitions.dag.decode_timetable", side_effect=error):
+        with pytest.raises(TimetableNotRegistered) as exc:
+            _extract_partitioned_timetable(serdag)
+    assert exc.value is error
