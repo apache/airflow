@@ -234,7 +234,6 @@ providers/cncf/kubernetes/tests/unit/cncf/kubernetes/operators/test_kueue.py::20
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/operators/test_pod.py::359
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/operators/test_resource.py::20
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/operators/test_spark_kubernetes.py::56
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/secrets/test_kubernetes_secrets_backend.py::51
 providers/common/ai/tests/unit/common/ai/batch/test_pydantic_ai_backend.py::2
 providers/common/ai/tests/unit/common/ai/conftest.py::2
 providers/common/ai/tests/unit/common/ai/decorators/test_agent.py::1
