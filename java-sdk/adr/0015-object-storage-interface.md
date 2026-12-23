@@ -31,12 +31,14 @@ ADR records the Java spelling.
 ## Decision
 
 1. `ObjectStoragePath`, `FileSystem` and `StorageBackend` live in `org.apache.airflow.sdk`. I/O methods take the
-   task's `Client`, because Java has no ambient client to read connections from.
+   task's `Client`, because Java has no ambient client to read connections from. Methods that move bytes also take its
+   `Context`, for the stop check in decision 3.
 2. Backends are found with `ServiceLoader` through `org.apache.airflow.sdk.StorageBackend`, from the
    `org.apache.airflow:airflow-sdk-storage` artifact for option A or a provider artifact such as
    `org.apache.airflow:airflow-provider-amazon` for option B.
-3. Streams are `InputStream` and `OutputStream`, and failures are `IOException`. A killed task is interrupted, and
-   backends stop the transfer.
+3. Streams are `InputStream` and `OutputStream`, and failures are `IOException`. The runtime does not interrupt a
+   killed task, so in a `StoppableTask` the SDK checks `Context.isCancelled()` between the chunks of a path's streams
+   and throws `IOException`. A plain task's JVM exits on SIGTERM, which ends the transfer.
 4. The runtime writes a returned or pushed path as the Python envelope, and decodes envelopes in XCom pulls and
    argument bindings.
 
@@ -61,14 +63,14 @@ public final class ObjectStoragePath {
   public boolean exists(Client client) throws IOException;
   public FileInfo stat(Client client) throws IOException;
   public Stream<ObjectStoragePath> list(Client client) throws IOException;
-  public InputStream openInputStream(Client client) throws IOException;
-  public OutputStream openOutputStream(Client client) throws IOException;
-  public byte[] readBytes(Client client) throws IOException;
-  public void writeBytes(Client client, byte[] data) throws IOException;
+  public InputStream openInputStream(Context context, Client client) throws IOException;
+  public OutputStream openOutputStream(Context context, Client client) throws IOException;
+  public byte[] readBytes(Context context, Client client) throws IOException;
+  public void writeBytes(Context context, Client client, byte[] data) throws IOException;
   public void mkdir(Client client, boolean existOk) throws IOException;
   public void delete(Client client, boolean recursive) throws IOException;
-  public void copyTo(Client client, ObjectStoragePath dst) throws IOException;
-  public void moveTo(Client client, ObjectStoragePath dst) throws IOException;
+  public void copyTo(Context context, Client client, ObjectStoragePath dst) throws IOException;
+  public void moveTo(Context context, Client client, ObjectStoragePath dst) throws IOException;
 }
 
 public final class FileInfo {
@@ -117,10 +119,10 @@ public class AirQuality {
   static final ObjectStoragePath BASE = ObjectStoragePath.of("s3://aws_default@airflow-tutorial-data/");
 
   @Airflow.Task(id = "get_air_quality_data")
-  public ObjectStoragePath getAirQualityData(Client client) throws IOException {
+  public ObjectStoragePath getAirQualityData(Context context, Client client) throws IOException {
     var path = BASE.resolve("air_quality.json");
     BASE.mkdir(client, true);
-    path.writeBytes(client, Rows.fetch());
+    path.writeBytes(context, client, Rows.fetch());
     return path; // pushed as the Python ObjectStoragePath envelope
   }
 }
@@ -139,7 +141,7 @@ public class AirQualityInterface {
     public void execute(Context context, Client client) throws Exception {
       var path = BASE.resolve("air_quality.json");
       BASE.mkdir(client, true);
-      path.writeBytes(client, Rows.fetch());
+      path.writeBytes(context, client, Rows.fetch());
       client.setXCom(path);
     }
   }
@@ -158,7 +160,9 @@ artifact to add.
 ## Options
 
 Option A, `org.apache.airflow:airflow-sdk-storage`: one generic backend per OpenDAL service, each listed in
-`META-INF/services/org.apache.airflow.sdk.StorageBackend`.
+`META-INF/services/org.apache.airflow.sdk.StorageBackend`. A service lists the connection `extra` keys it maps in
+`extraFields()`. `fileSystem` throws an error that names any other key or any storage option, as core ADR-0031
+requires.
 
 ```java
 /** Maps Airflow connections to one OpenDAL service. */
@@ -166,7 +170,9 @@ public abstract class OpenDalBackend implements StorageBackend {
   /** OpenDAL scheme, such as "s3", "gcs" or "azblob". */
   protected abstract String service();
   protected abstract Set<String> connTypes();
-  protected abstract Map<String, String> config(Connection conn, String container, Map<String, Object> storageOptions);
+  /** The connection extra keys that config maps. */
+  protected abstract Set<String> extraFields();
+  protected abstract Map<String, String> config(Connection conn, String container);
   @Override
   public final FileSystem fileSystem(Client client, String connId, Map<String, Object> storageOptions) throws IOException;
 }
@@ -190,7 +196,12 @@ public final class S3Backend extends OpenDalBackend {
   }
 
   @Override
-  protected Map<String, String> config(Connection conn, String container, Map<String, Object> storageOptions) {
+  protected Set<String> extraFields() {
+    return Set.of();
+  }
+
+  @Override
+  protected Map<String, String> config(Connection conn, String container) {
     return Map.of(
         "bucket", container,
         "access_key_id", Objects.toString(conn.login, ""),
@@ -220,6 +231,7 @@ public final class S3StorageBackend implements StorageBackend {
 - Compare OpenDAL (`org.apache.opendal:opendal` with a jar per platform, about 26 MB for `linux-x86_64`) with the NIO
   providers (`aws-java-nio-spi-for-s3`, `google-cloud-nio`, `azure-storage-blob-nio`).
 - Check that the bundle jar and the provider directory both serve `ServiceLoader` lookups.
+- Check that a transfer in a `StoppableTask` stops when `Context.isCancelled()` turns true.
 
 ## Consequences
 

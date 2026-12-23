@@ -61,7 +61,10 @@ in the Python sidecar would send every byte over two msgpack hops, and tie long 
    A runtime decodes the same envelope from an XCom pull or an argument binding, so paths pass between Python and
    Lang SDK tasks in both directions. `kwargs` holds storage options.
 3. **The SDK owns a small filesystem interface, as fsspec does for Python:** `stat`, `exists`, `list`, `openRead`
-   and `openWrite` (streams), `delete`, `mkdir`, `copy` and `move`. The path's I/O methods call it.
+   and `openWrite` (streams), `delete`, `mkdir`, `copy` and `move`. The path's I/O methods call it. The filesystem's
+   `copy` and `move` take two paths of its own store, so a path's `copy` and `move` call them only when both paths
+   have the same backend and connection ID. Otherwise they stream `openRead` to `openWrite`, and `move` then deletes
+   the source, as Python does.
 4. **A storage backend serves one storage service.** Its `schemes` lists that service's aliases, as in Python, so
    `s3a://` and `s3://` reach the same backend. It builds a filesystem from a connection ID and storage options.
    `file` is built in.

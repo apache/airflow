@@ -157,7 +157,9 @@ module to import.
 
 ## Options
 
-Option A, `github.com/apache/airflow/go-sdk/storage`: the mapping type, plus one subpackage per OpenDAL service.
+Option A, `github.com/apache/airflow/go-sdk/storage`: the mapping type, plus one subpackage per OpenDAL service. A
+service lists the connection `extra` keys it maps in `ExtraFields`. `Backend` returns an error that names any other key
+or any storage option, as core ADR-0031 requires.
 
 ```go
 // Package storage maps Airflow connections to OpenDAL services. Each service is
@@ -172,10 +174,11 @@ import (
 
 // Service maps Airflow connections to one OpenDAL service.
 type Service struct {
-    Schemes   []string
-    Service   string // OpenDAL scheme, such as "s3", "gcs" or "azblob"
-    ConnTypes []string
-    Config    func(conn *sdk.Connection, container string, storageOptions map[string]any) (map[string]string, error)
+    Schemes     []string
+    Service     string // OpenDAL scheme, such as "s3", "gcs" or "azblob"
+    ConnTypes   []string
+    ExtraFields []string // the connection extra keys that Config maps
+    Config      func(conn *sdk.Connection, container string) (map[string]string, error)
 }
 
 // Backend returns a StorageBackend that builds an OpenDAL operator per container.
@@ -193,10 +196,11 @@ import (
 )
 
 var Service = storage.Service{
-    Schemes:   []string{"s3", "s3a", "s3n"},
-    Service:   "s3",
-    ConnTypes: []string{"aws"},
-    Config: func(conn *sdk.Connection, container string, _ map[string]any) (map[string]string, error) {
+    Schemes:     []string{"s3", "s3a", "s3n"},
+    Service:     "s3",
+    ConnTypes:   []string{"aws"},
+    ExtraFields: []string{"region_name"},
+    Config: func(conn *sdk.Connection, container string) (map[string]string, error) {
         region, _ := conn.Extra["region_name"].(string)
         return map[string]string{
             "bucket":            container,

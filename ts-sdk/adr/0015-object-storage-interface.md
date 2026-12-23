@@ -123,21 +123,21 @@ const base = new ObjectStoragePath("s3://aws_default@airflow-tutorial-data/");
 
 export const dag = new Dag("air_quality", { schedule: "@daily", queue: "typescript" });
 
-const getAirQualityData = dag.task("get_air_quality_data", async (): Promise<ObjectStoragePath> => {
+dag.task("get_air_quality_data", async (): Promise<ObjectStoragePath> => {
   const path = base.join("air_quality.json");
   await base.mkdir({ existOk: true });
   await path.writeText(JSON.stringify(await fetchRows()));
   return path; // pushed as the Python ObjectStoragePath envelope
 });
-
-getAirQualityData();
 ```
 
 With no backend for `s3`, `writeText` throws `NoStorageBackendError`, which names the package to install.
 
 ## Options
 
-Option A, `@apache-airflow/ts-sdk-storage`: one generic backend per OpenDAL service.
+Option A, `@apache-airflow/ts-sdk-storage`: one generic backend per OpenDAL service. A service lists the connection
+`extra` keys it maps in `extraFields`. `openDalBackend` throws an error that names any other key or any storage option,
+as core ADR-0031 requires.
 
 ```ts
 import type { ConnectionResult, StorageBackend } from "@apache-airflow/ts-sdk";
@@ -148,11 +148,9 @@ export interface OpenDalService {
   /** OpenDAL scheme, such as "s3", "gcs" or "azdls". */
   readonly service: string;
   readonly connTypes: readonly string[];
-  config(
-    conn: ConnectionResult | null,
-    container: string,
-    storageOptions: Readonly<Record<string, unknown>>,
-  ): Record<string, string>;
+  /** The connection `extra` keys that `config` maps. */
+  readonly extraFields: readonly string[];
+  config(conn: ConnectionResult | null, container: string): Record<string, string>;
 }
 
 export function openDalBackend(service: OpenDalService): StorageBackend;
@@ -165,6 +163,7 @@ export const s3: OpenDalService = {
   schemes: ["s3", "s3a", "s3n"],
   service: "s3",
   connTypes: ["aws"],
+  extraFields: ["region_name"],
   config: (conn, container) => {
     const extra = JSON.parse(conn?.extra ?? "{}");
     return {
