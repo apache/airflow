@@ -240,6 +240,10 @@ class TestInit:
             ({"app_name": ""}, "app_name"),
             ({"command": "sleep infinity"}, "command"),
             ({"command": []}, "command"),
+            ({"command": iter(())}, "command"),
+            ({"command": [""]}, "command"),
+            ({"command": ("sleep", 5)}, "command"),
+            ({"command": b"sleep"}, "command"),
             ({"sandbox_timeout": 0}, "sandbox_timeout"),
             ({"sandbox_timeout": -5}, "sandbox_timeout"),
             ({"idle_timeout": 0}, "idle_timeout"),
@@ -277,6 +281,9 @@ class TestInit:
         ("command", "expected"),
         [
             pytest.param(["tail", "-f", "/dev/null"], ("tail", "-f", "/dev/null"), id="own-command"),
+            pytest.param(
+                iter(["tail", "-f", "/dev/null"]), ("tail", "-f", "/dev/null"), id="one-shot-iterator"
+            ),
             pytest.param(None, (), id="image-default"),
         ],
     )
@@ -1197,7 +1204,7 @@ class TestRunCommand:
             SandboxTerminalError, match="terminated, or it reached its sandbox_timeout"
         ) as caught:
             backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
-        assert "exited with code" not in str(caught.value)
+        assert "stopped with exit code" not in str(caught.value)
 
     def test_gone_sandbox_keeps_the_generic_message_when_poll_raises(self, backend, fake, monkeypatch):
         handle, sandbox = _created(backend, fake)

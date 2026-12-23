@@ -337,11 +337,15 @@ class ModalSandboxBackend(AttachableSandboxBackend):
     ) -> None:
         if isinstance(image, str) and not image:
             raise ValueError("image must not be empty.")
-        if command is not None and (isinstance(command, str) or not command):
-            raise ValueError(
-                "command must be a sequence of arguments such as ('sleep', 'infinity'), or None "
-                f"to run the image's own default command, got {command!r}."
-            )
+        arguments: tuple[str, ...] = ()
+        if command is not None:
+            # A string is itself a sequence of strings, so it would pass as one argument per character.
+            arguments = () if isinstance(command, str) else tuple(command)
+            if not arguments or not all(isinstance(argument, str) and argument for argument in arguments):
+                raise ValueError(
+                    "command must be a sequence of non-empty strings such as ('sleep', 'infinity'), "
+                    f"or None to run the image's own default command, got {command!r}."
+                )
         if not app_name:
             raise ValueError("app_name must not be empty.")
         _validate_positive_finite(sandbox_timeout, "sandbox_timeout")
@@ -373,7 +377,7 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         # Dag-parse time; both wait for _connected_hook.
         self._hook = ModalHook(modal_conn_id=modal_conn_id)
         self._image = image
-        self._command = () if command is None else tuple(command)
+        self._command = arguments
         self._app_name = app_name
         self._create_app_if_missing = create_app_if_missing
         self._sandbox_timeout = int(sandbox_timeout)
