@@ -30,6 +30,7 @@ from airflow.sdk.definitions.asset import (
     AssetAll,
     AssetAny,
     AssetUniqueKey,
+    AssetWatcher,
     BaseAsset,
     Dataset,
     Model,
@@ -40,6 +41,7 @@ from airflow.sdk.definitions.dag import DAG
 from airflow.sdk.io import ObjectStoragePath
 from airflow.sdk.serde import DATA, deserialize, serialize
 from airflow.serialization.definitions.assets import SerializedAsset, SerializedAssetAny
+from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 
 from tests_common.test_utils.dag import create_scheduler_dag
 
@@ -120,6 +122,31 @@ def test_invalid_uris(sql_conn_value, uri, should_raise, monkeypatch):
             Asset(uri=uri)
     else:
         Asset(uri=uri)
+
+
+class _TestEventTrigger(BaseEventTrigger):
+    def serialize(self):
+        return (f"{__name__}._TestEventTrigger", {})
+
+    async def run(self):
+        yield TriggerEvent()
+
+
+@pytest.mark.parametrize(
+    ("name", "should_raise"),
+    [
+        pytest.param("w" * 1500, False, id="at-limit"),
+        pytest.param("w" * 1501, True, id="too-long"),
+        pytest.param("\n\t", True, id="whitespace"),
+    ],
+)
+def test_asset_watcher_name_validation(name, should_raise):
+    if should_raise:
+        with pytest.raises(ValueError, match="AssetWatcher name"):
+            AssetWatcher(name=name, trigger=_TestEventTrigger())
+    else:
+        watcher = AssetWatcher(name=name, trigger=_TestEventTrigger())
+        assert watcher.name == name
 
 
 def test_only_name():

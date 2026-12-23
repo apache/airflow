@@ -260,7 +260,7 @@ def _validate_asset_watcher_trigger(instance, attribute, value):
 class AssetWatcher:
     """A representation of an asset watcher. The name uniquely identifies the watch."""
 
-    name: str
+    name: str = attrs.field(validator=_validate_identifier)
     trigger: BaseEventTrigger = attrs.field(validator=_validate_asset_watcher_trigger)
 
 
