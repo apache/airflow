@@ -30,6 +30,7 @@ from airflow.providers.google.common.hooks.base_google import PROVIDE_PROJECT_ID
 
 # Time to sleep between active checks of the operation results
 TIME_TO_SLEEP_IN_SECONDS = 1
+UPLOAD_TIMEOUT_IN_SECONDS = 300
 
 
 class CloudFunctionsHook(GoogleBaseHook):
@@ -159,15 +160,21 @@ class CloudFunctionsHook(GoogleBaseHook):
 
         upload_url = response.get("uploadUrl")
         with open(zip_path, "rb") as file:
-            requests.put(
+            upload_response = requests.put(
                 url=upload_url,
                 data=file,
+                timeout=UPLOAD_TIMEOUT_IN_SECONDS,
                 # Those two headers needs to be specified according to:
                 # https://cloud.google.com/functions/docs/reference/rest/v1/projects.locations.functions/generateUploadUrl
                 headers={
                     "Content-type": "application/zip",
                     "x-goog-content-length-range": "0,104857600",
                 },
+            )
+        if not upload_response.ok:
+            # Not raise_for_status(): its message contains the signed upload URL, which would end up in logs.
+            raise RuntimeError(
+                f"Uploading {zip_path} failed with HTTP {upload_response.status_code} {upload_response.reason}"
             )
         return upload_url
 

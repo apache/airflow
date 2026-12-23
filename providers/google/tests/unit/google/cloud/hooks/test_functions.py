@@ -87,7 +87,7 @@ class TestFunctionHookNoDefaultProjectId:
 
             execute_method = generate_upload_url_method.return_value.execute
             execute_method.return_value = {"uploadUrl": "http://uploadHere"}
-            requests_put.return_value = None
+            requests_put.return_value.ok = True
             res = self.gcf_function_hook_no_project_id.upload_function_zip(
                 project_id=GCP_PROJECT_ID_HOOK_UNIT_TEST, location=GCF_LOCATION, zip_path="/tmp/path.zip"
             )
@@ -98,6 +98,7 @@ class TestFunctionHookNoDefaultProjectId:
             execute_method.assert_called_once_with(num_retries=5)
             requests_put.assert_called_once_with(
                 data=mock.ANY,
+                timeout=300,
                 headers={"Content-type": "application/zip", "x-goog-content-length-range": "0,104857600"},
                 url="http://uploadHere",
             )
@@ -231,7 +232,7 @@ class TestFunctionHookDefaultProjectId:
 
             execute_method = generate_upload_url_method.return_value.execute
             execute_method.return_value = {"uploadUrl": "http://uploadHere"}
-            requests_put.return_value = None
+            requests_put.return_value.ok = True
             res = self.gcf_function_hook.upload_function_zip(
                 location=GCF_LOCATION,
                 zip_path="/tmp/path.zip",
@@ -244,6 +245,7 @@ class TestFunctionHookDefaultProjectId:
             execute_method.assert_called_once_with(num_retries=5)
             requests_put.assert_called_once_with(
                 data=mock.ANY,
+                timeout=300,
                 headers={"Content-type": "application/zip", "x-goog-content-length-range": "0,104857600"},
                 url="http://uploadHere",
             )
@@ -257,7 +259,7 @@ class TestFunctionHookDefaultProjectId:
 
             execute_method = generate_upload_url_method.return_value.execute
             execute_method.return_value = {"uploadUrl": "http://uploadHere"}
-            requests_put.return_value = None
+            requests_put.return_value.ok = True
             res = self.gcf_function_hook.upload_function_zip(
                 project_id="new-project", location=GCF_LOCATION, zip_path="/tmp/path.zip"
             )
@@ -268,9 +270,28 @@ class TestFunctionHookDefaultProjectId:
             execute_method.assert_called_once_with(num_retries=5)
             requests_put.assert_called_once_with(
                 data=mock.ANY,
+                timeout=300,
                 headers={"Content-type": "application/zip", "x-goog-content-length-range": "0,104857600"},
                 url="http://uploadHere",
             )
+
+    @mock.patch("requests.put")
+    @mock.patch("airflow.providers.google.cloud.hooks.functions.CloudFunctionsHook.get_conn")
+    def test_upload_function_zip_rejected_upload(self, get_conn, requests_put):
+        mck, open_module = get_open_mock()
+        with mock.patch(f"{open_module}.open", mck):
+            functions = get_conn.return_value.projects.return_value.locations.return_value.functions
+            functions.return_value.generateUploadUrl.return_value.execute.return_value = {
+                "uploadUrl": "http://uploadHere?signature=secret"
+            }
+            requests_put.return_value.ok = False
+            requests_put.return_value.status_code = 403
+            requests_put.return_value.reason = "Forbidden"
+            with pytest.raises(RuntimeError, match="HTTP 403 Forbidden") as ctx:
+                self.gcf_function_hook.upload_function_zip(
+                    project_id="new-project", location=GCF_LOCATION, zip_path="/tmp/path.zip"
+                )
+            assert "signature" not in str(ctx.value)
 
     @mock.patch("airflow.providers.google.cloud.hooks.functions.CloudFunctionsHook.get_conn")
     def test_call_function(self, mock_get_conn):
