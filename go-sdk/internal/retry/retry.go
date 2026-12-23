@@ -51,7 +51,9 @@ type Decision struct {
 	// Delay is how long to wait before the next try. nil means the task's retry_delay. Only a retry
 	// or a reschedule takes one.
 	Delay *time.Duration
-	// Reason says why. Airflow shows it as the task instance's retry_reason, except for a default.
+	// Reason says why. Airflow stores it as the task instance's retry_reason for a retry, a fail and
+	// a reschedule past its bound. For a default and a reschedule within its bounds it is only
+	// logged.
 	Reason string
 	// MaxReschedules is how many reschedules of the try a reschedule allows. 0 means unset.
 	MaxReschedules int
@@ -63,8 +65,8 @@ type Decision struct {
 // Option sets an optional field of a Decision.
 type Option func(*Decision)
 
-// WithDelay sets the Delay of a decision. It panics on a negative d, since Python rejects a
-// negative delay.
+// WithDelay sets the Delay of a decision. It panics on a negative d, which core ADR-0021 rejects in
+// every SDK's builders.
 func WithDelay(d time.Duration) Option {
 	if d < 0 {
 		panic(fmt.Sprintf("airflow.WithRetryDelay: the delay is %v; use 0 or more", d))

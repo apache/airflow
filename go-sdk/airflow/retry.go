@@ -74,8 +74,8 @@ const (
 // panics on a negative d.
 func WithRetryDelay(d time.Duration) RetryOption { return retry.WithDelay(d) }
 
-// WithRetryReason sets the reason of a decision, which Airflow shows as the task instance's
-// retry_reason.
+// WithRetryReason sets the reason of a decision. Airflow stores it as the task instance's
+// retry_reason for a retry, a fail and a reschedule past its bound, and only logs it otherwise.
 func WithRetryReason(reason string) RetryOption { return retry.WithReason(reason) }
 
 // DecideRetry runs the task again if it has a retry left, and otherwise fails it. A retry never

@@ -23,9 +23,9 @@ min_airflow_version: "3.5.0"
 # bundle metadata. The render hook fails if the two disagree.
 supervisor_schema_version: "2027-02-28"
 
-# The task runner terminates a task with SucceedTask, RetryTask, or TaskState (failed/removed); only
-# an airflow.TriggerDagRun task emits TaskState skipped or DeferTask. It does not emit RescheduleTask
-# or AwaitInputTask.
+# The task runner terminates a task with SucceedTask, RetryTask, or TaskState (failed/removed), and
+# with RescheduleTask when a retry policy reschedules it; only an airflow.TriggerDagRun task emits
+# TaskState skipped or DeferTask. It does not emit AwaitInputTask.
 states:
   success:
     supported: true

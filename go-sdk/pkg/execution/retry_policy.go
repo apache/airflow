@@ -22,22 +22,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
 	"github.com/apache/airflow/go-sdk/internal/retry"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
+	"github.com/apache/airflow/go-sdk/sdk"
 )
 
-// The coordinator passes [core] default_task_retries and default_task_retry_delay, in seconds, for
-// a task whose TaskSpec sets neither. A Task SDK that does not pass them gets Airflow's defaults.
-const (
-	defaultTaskRetriesEnv    = "AIRFLOW__CORE__DEFAULT_TASK_RETRIES"
-	defaultTaskRetryDelayEnv = "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY"
-	fallbackTaskRetryDelay   = 300 * time.Second
-)
+// defaultTaskRetryDelay is the retry_delay of a task whose TaskSpec sets none. Airflow reads a Go
+// task without one as the schema default, whatever [core] default_task_retry_delay says, so the
+// runtime uses the same value.
+const defaultTaskRetryDelay = 300 * time.Second
 
 // failure ends a task that failed. It asks the task's retry policy what to do and builds the
 // message from the decision, as Python's _handle_current_task_failed does. The error itself goes
@@ -49,7 +47,6 @@ type failure struct {
 	client   *CoordinatorClient
 	logger   *slog.Logger
 	now      func() time.Time
-	getenv   func(string) string
 }
 
 // lookupRetrySettings returns the retry settings of the task the supervisor asked for, or none for
@@ -70,7 +67,10 @@ func (f *failure) fail(ctx context.Context, err error) any {
 	if errors.As(err, &failErr) {
 		return failedTaskState(f.now(), "")
 	}
-	if f.settings.Policy == nil {
+	// Python fails a task that Airflow stopped without asking its policy. A timeout is not such a
+	// stop: it reaches the policy, as AirflowTaskTimeout does.
+	stopped := ctx.Err() != nil && !errors.Is(context.Cause(ctx), sdk.TaskTimeout)
+	if f.settings.Policy == nil || stopped {
 		return standardFailure(f.details.TIContext.ShouldRetry, f.now(), nil, "")
 	}
 	// The policy runs after the task's code returned or was stopped, so a SIGTERM that cancelled
@@ -98,7 +98,8 @@ func (f *failure) failPanic(ctx context.Context, r any) any {
 
 func (f *failure) outcome(ctx context.Context, d retry.Decision) any {
 	shouldRetry := f.details.TIContext.ShouldRetry
-	reason := strings.ToValidUTF8(d.Reason, "\uFFFD")
+	// A NUL would fail the database write of the reason.
+	reason := strings.ReplaceAll(strings.ToValidUTF8(d.Reason, "\uFFFD"), "\x00", "\uFFFD")
 	switch d.Action {
 	case retry.ActionFail:
 		return failedTaskState(f.now(), reason)
@@ -182,25 +183,15 @@ func (f *failure) rescheduleLimit(ctx context.Context, d retry.Decision) (string
 	return "", nil
 }
 
-func (f *failure) retries() int {
-	if f.settings.Retries > 0 {
-		return f.settings.Retries
-	}
-	if n, err := strconv.Atoi(f.getenv(defaultTaskRetriesEnv)); err == nil {
-		return n
-	}
-	return 0
-}
+// retries is the task's Retries. Airflow reads a Go task without one as 0, whatever [core]
+// default_task_retries says.
+func (f *failure) retries() int { return f.settings.Retries }
 
 func (f *failure) retryDelay() time.Duration {
 	if f.settings.RetryDelay != nil {
 		return *f.settings.RetryDelay
 	}
-	if seconds, err := strconv.ParseFloat(f.getenv(defaultTaskRetryDelayEnv), 64); err == nil &&
-		seconds >= 0 {
-		return time.Duration(seconds * float64(time.Second))
-	}
-	return fallbackTaskRetryDelay
+	return defaultTaskRetryDelay
 }
 
 // standardFailure is the standard logic of a failure: RetryTask when ti_context.should_retry is
@@ -236,7 +227,8 @@ func failedTaskState(now time.Time, reason string) genmodels.TaskState {
 // pythonTimedelta writes d as Python's str(timedelta) does, such as "1:00:00" or
 // "2 days, 0:30:00", at the microseconds a timedelta keeps.
 func pythonTimedelta(d time.Duration) string {
-	micros := d.Round(time.Microsecond).Microseconds()
+	// timedelta rounds a fraction of a microsecond half to even.
+	micros := int64(math.RoundToEven(float64(d) / float64(time.Microsecond)))
 	const perDay = 86_400 * 1_000_000
 	days, inDay := micros/perDay, micros%perDay
 	seconds, fraction := inDay/1_000_000, inDay%1_000_000

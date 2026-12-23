@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"runtime/debug"
 	"time"
 
@@ -38,7 +37,7 @@ import (
 // It looks up the task in the bundle, creates a CoordinatorClient for SDK
 // calls, executes the task under its execution_timeout, and returns the terminal
 // body to ship as the final response frame:
-// one of genmodels.SucceedTask, TaskState, RetryTask, or DeferTask. A task from airflow.TriggerDagRun
+// one of genmodels.SucceedTask, TaskState, RetryTask, RescheduleTask, or DeferTask. A task from airflow.TriggerDagRun
 // is the only one that defers, and RunTask runs it without a Go function. When RunTask cannot
 // resolve the execution_timeout, finds it has already elapsed, or arg_bindings is invalid, the
 // task fails without running. It also fails without running when the supervisor does not accept
@@ -76,7 +75,6 @@ func RunTask(
 		client:   client,
 		logger:   logger,
 		now:      time.Now,
-		getenv:   os.Getenv,
 	}
 
 	// runtimeContext carries the task instance and Dag run that binding puts
