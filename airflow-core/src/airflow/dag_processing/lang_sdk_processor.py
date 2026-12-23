@@ -49,6 +49,7 @@ from airflow.dag_processing.processor import (
 )
 from airflow.exceptions import DeserializationError
 from airflow.models.pool import Pool
+from airflow.sdk._shared.secrets_masker import redact  # noqa: SDK001
 from airflow.sdk.coordinators._subprocess import _is_connection_from_pid, _start_server
 from airflow.sdk.execution_time import supervisor
 from airflow.sdk.execution_time.comms import CommsDecoder, ErrorResponse, _RequestFrame
@@ -466,7 +467,8 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
         self.parsing_result = msg.model_copy(
             update={
                 "serialized_dags": serialized_dags,
-                "import_errors": import_errors or None,
+                # The runtime reads connections and variables through this process, which registers them.
+                "import_errors": {path: str(redact(error)) for path, error in import_errors.items()} or None,
                 "dag_source_codes": self._read_dag_source_codes(serialized_dags),
             }
         )

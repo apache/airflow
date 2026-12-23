@@ -254,6 +254,39 @@ class TestDagFileProcessor:
         if result.import_errors:
             assert "VARIABLE_NOT_FOUND" in next(iter(result.import_errors.values()))
 
+    @pytest.mark.enable_redact
+    def test_import_error_does_not_show_values_the_file_read(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, inprocess_client
+    ):
+        def dag_in_a_fn():
+            from airflow.sdk import Connection, Variable
+
+            conn = Connection.get("my_conn")
+            raise ValueError(f"cannot use {Variable.get('api_token')} or {conn.password} on {conn.host}")
+
+        path = write_dag_in_a_fn_to_file(dag_in_a_fn, tmp_path)
+        monkeypatch.setenv("AIRFLOW_VAR_API_TOKEN", "value-of-the-token")
+        monkeypatch.setenv("AIRFLOW_CONN_MY_CONN", "http://user:value-of-the-password@some-host")
+        proc = DagFileProcessorProcess.start(
+            id=1,
+            path=path,
+            bundle_path=tmp_path,
+            bundle_name="testing",
+            dag_file_rel_path=str(path.relative_to(tmp_path)),
+            callbacks=[],
+            logger=MagicMock(spec=FilteringBoundLogger),
+            logger_filehandle=MagicMock(spec=BinaryIO),
+            client=inprocess_client,
+        )
+
+        while not proc.is_ready:
+            proc._service_subprocess(0.1)
+
+        assert proc.parsing_result is not None
+        [error] = (proc.parsing_result.import_errors or {}).values()
+        assert "ValueError: cannot use *** or *** on some-host" in error
+        assert "value-of-the" not in error
+
     @pytest.mark.parametrize(
         ("variable_response", "retry_requested"),
         [

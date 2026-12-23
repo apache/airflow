@@ -49,6 +49,7 @@ from airflow.dag_processing.processor import DagFileParseRequest, DagFileParsing
 from airflow.exceptions import UnknownExecutorException
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.sdk import DAG, BaseOperator, task, task_group
+from airflow.sdk._shared.secrets_masker import reset_secrets_masker
 from airflow.sdk.api.client import Client
 from airflow.sdk.api.datamodels._generated import VariableResponse
 from airflow.sdk.definitions._internal.loop import create_loop
@@ -62,6 +63,7 @@ from airflow.sdk.importers import (
     get_importer_registry,
     reset_importer_registry,
 )
+from airflow.sdk.log import mask_secret
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
 from tests_common.test_utils.config import conf_vars
@@ -75,6 +77,14 @@ from unit.dag_processing.fake_lang_sdk import (
 
 # The oldest supervisor schema version, so the parse request is downgraded.
 OLDEST_SCHEMA_VERSION = "2026-06-16"
+
+
+@pytest.fixture
+def empty_secrets_masker():
+    """Start with no masked values, and leave none for the tests that follow."""
+    reset_secrets_masker()
+    yield
+    reset_secrets_masker()
 
 
 def _serialize_dag(dag_id: str, description: str | None = None) -> LazyDeserializedDAG:
@@ -997,6 +1007,25 @@ def test_a_dag_with_a_loop_core_cannot_run_is_an_import_error(mock_normalize):
     assert [call.args[0] for call in mock_normalize.call_args_list] == [broken.data, ok.data]
     assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["ok"]
     assert proc.parsing_result.import_errors == {"dag.native": "ValueError: loop is broken"}
+
+
+@pytest.mark.enable_redact
+@pytest.mark.usefixtures("empty_secrets_masker")
+def test_import_errors_do_not_show_masked_values():
+    mask_secret("value-of-the-token")
+    proc = _make_process()
+
+    proc._handle_request(
+        DagFileParsingResult(
+            fileloc="/b/dag.native",
+            serialized_dags=[],
+            import_errors={"dag.native": "cannot use value-of-the-token"},
+        ),
+        MagicMock(),
+        1,
+    )
+
+    assert proc.parsing_result.import_errors == {"dag.native": "cannot use ***"}
 
 
 @patch("airflow.dag_processing.lang_sdk_processor.check_mapped_tasks", autospec=True)
