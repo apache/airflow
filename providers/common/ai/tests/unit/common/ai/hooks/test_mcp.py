@@ -221,6 +221,33 @@ class TestMCPHookGetConn:
         )
         mock_toolset_cls.assert_called_once_with(mock_transport_cls.return_value, init_timeout=30)
 
+    @pytest.mark.parametrize(
+        ("transport_path", "extra", "max_retries", "expected_kwargs"),
+        [
+            (_HTTP_TRANSPORT, {}, 0, {"max_retries": 0}),
+            (
+                _STDIO_TRANSPORT,
+                {"transport": "stdio", "command": "uvx"},
+                5,
+                {"init_timeout": 10, "max_retries": 5},
+            ),
+        ],
+    )
+    @patch(_MCP_TOOLSET, autospec=True)
+    def test_max_retries(self, mock_toolset_cls, transport_path, extra, max_retries, expected_kwargs):
+        hook = MCPHook(mcp_conn_id="test_conn", max_retries=max_retries)
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="mcp",
+            host="http://localhost:3001/mcp",
+            extra=json.dumps(extra),
+        )
+        with patch(transport_path, autospec=True) as mock_transport_cls:
+            with patch.object(hook, "get_connection", autospec=True, return_value=conn):
+                hook.get_conn()
+
+        mock_toolset_cls.assert_called_once_with(mock_transport_cls.return_value, **expected_kwargs)
+
     @patch(_MCP_TOOLSET, autospec=True)
     @patch(_STDIO_TRANSPORT, autospec=True)
     def test_args_string_converted_to_list(self, mock_transport_cls, mock_toolset_cls):

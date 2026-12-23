@@ -94,6 +94,9 @@ class MCPHook(BaseHook):
         ``dict[str, str]`` of environment variables for the ``stdio`` subprocess.
         Merged over ``Extra.env`` (``env_provider`` wins on key conflicts). Ignored
         for the ``http``/``sse`` transports.
+    :param max_retries: How many times the model may correct a failed call to a tool of the
+        :meth:`get_conn` toolset. ``None`` (the default) uses the agent's tool retry budget.
+        Does not apply to :meth:`get_client` or :meth:`call_tool`.
     """
 
     conn_name_attr = "mcp_conn_id"
@@ -108,6 +111,7 @@ class MCPHook(BaseHook):
         *,
         token_provider: Callable[[], str] | None = None,
         env_provider: Callable[[], dict[str, str]] | None = None,
+        max_retries: int | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -115,6 +119,7 @@ class MCPHook(BaseHook):
         self.tool_prefix = tool_prefix
         self.token_provider = token_provider
         self.env_provider = env_provider
+        self.max_retries = max_retries
         self._server: Any = None
 
     @staticmethod
@@ -227,11 +232,12 @@ class MCPHook(BaseHook):
             raise AirflowOptionalProviderFeatureException(_MCP_MISSING) from e
 
         transport, init_timeout = self._build_transport(keep_alive=None)
-        toolset = (
-            MCPToolset(transport)
-            if init_timeout is None
-            else MCPToolset(transport, init_timeout=init_timeout)
-        )
+        toolset_kwargs: dict[str, Any] = {}
+        if init_timeout is not None:
+            toolset_kwargs["init_timeout"] = init_timeout
+        if self.max_retries is not None:
+            toolset_kwargs["max_retries"] = self.max_retries
+        toolset = MCPToolset(transport, **toolset_kwargs)
         self._server = toolset.prefixed(self.tool_prefix) if self.tool_prefix else toolset
         return self._server
 
