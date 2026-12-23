@@ -972,13 +972,11 @@ abstract class GenerateDagDslTask : DefaultTask() {
             indent: Int,
         ): String {
             val pad = " ".repeat(indent)
-            val defaultRepr = f.defaultJson?.let { quote(it) } ?: "null"
             return listOf(
                 "${pad}Field(",
                 "$pad  \"${f.key}\",",
                 "$pad  \"${f.attribute}\",",
                 "$pad  FieldType.${f.fieldType},",
-                "$pad  $defaultRepr,",
                 "$pad  ${f.notBlank},",
                 "$pad)",
             ).joinToString("\n")
