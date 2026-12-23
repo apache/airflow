@@ -220,11 +220,17 @@ continue running independently. Local log fetching is stopped in either case.
 In deferrable mode, ``cancel_on_kill`` applies when a user marks the deferred task as
 failed or success, or clears it: the triggerer then stops the ECS task, so its AWS
 credentials need the ``ecs:StopTask`` permission. This requires Airflow 3.4 or later; on
-older versions the ECS task keeps running. A timeout of the deferred task does not stop
-the ECS task.
+older versions the ECS task keeps running.
 
 With ``cancel_on_kill=True``, clearing a deferred task stops its ECS task, so the next
 try usually starts a new ECS task even with ``reattach=True``.
+
+In deferrable mode, the triggerer enforces ``execution_timeout``, counted from the start
+of the Airflow task. When it passes, the triggerer stops the ECS task if
+``cancel_on_kill=True`` and the Airflow task fails with ``AirflowTaskTimeout``. If the
+triggerer cannot act before the deferral timeout, the Airflow task fails without stopping
+the ECS task. On Airflow 2 the deferral timeout falls at the same moment as
+``execution_timeout``, so stopping the ECS task is best effort there.
 
 ``cancel_on_kill`` does not guarantee cleanup after an abrupt worker failure.
 ``stop_task_on_failure`` separately controls cleanup when the ECS waiter fails after

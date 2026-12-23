@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import AsyncMock
@@ -102,6 +103,20 @@ class TestTaskDoneTrigger:
         _, kwargs = trigger.serialize()
         assert ("cancel_on_kill" in kwargs) is serialized
         assert TaskDoneTrigger(**kwargs).cancel_on_kill is cancel_on_kill
+
+    @pytest.mark.parametrize("execution_deadline", [None, 1_700_000_000.0])
+    def test_serialize_writes_execution_deadline_only_when_set(self, execution_deadline):
+        trigger = TaskDoneTrigger(
+            cluster="cluster",
+            task_arn="task_arn",
+            waiter_delay=5,
+            waiter_max_attempts=10,
+            aws_conn_id=None,
+            execution_deadline=execution_deadline,
+        )
+        _, kwargs = trigger.serialize()
+        assert ("execution_deadline" in kwargs) is (execution_deadline is not None)
+        assert TaskDoneTrigger(**kwargs).execution_deadline == execution_deadline
 
     def test_serialize_keeps_log_region_name_as_passed(self):
         trigger = TaskDoneTrigger(
@@ -311,3 +326,75 @@ class TestTaskDoneTrigger:
         assert response.payload["status"] == "success"
         assert response.payload["task_arn"] == "my_task_arn"
         assert response.payload["cluster"] == "cluster"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("cancel_on_kill", "stops_task"), [(True, True), (False, False)])
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.AwsLogsHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook", autospec=True)
+    async def test_run_times_out_after_execution_deadline(
+        self, ecs_hook_cls, logs_hook_cls, cancel_on_kill, stops_task
+    ):
+        waiter = mock.MagicMock(spec=["wait"])
+        waiter.wait = AsyncMock(spec=["__call__"])
+        ecs_client = mock.MagicMock(spec=["get_waiter", "stop_task"])
+        ecs_client.get_waiter.return_value = waiter
+        ecs_client.stop_task = AsyncMock(spec=["__call__"])
+        ecs_hook_cls.return_value = _make_async_hook(ecs_client)
+        logs_hook_cls.return_value = _make_async_hook(mock.MagicMock(spec=[]))
+        trigger = TaskDoneTrigger(
+            cluster="cluster",
+            task_arn="task_arn",
+            waiter_delay=6,
+            waiter_max_attempts=10,
+            aws_conn_id=None,
+            cancel_on_kill=cancel_on_kill,
+            execution_deadline=time.time() - 1,
+        )
+
+        generator = trigger.run()
+        response: TriggerEvent = await generator.asend(None)
+
+        assert response.payload["status"] == "timeout"
+        assert response.payload["task_arn"] == "task_arn"
+        assert response.payload["cluster"] == "cluster"
+        assert "execution_timeout" in response.payload["message"]
+        with pytest.raises(StopAsyncIteration):
+            await generator.asend(None)
+        waiter.wait.assert_not_awaited()
+        if stops_task:
+            ecs_client.stop_task.assert_awaited_once_with(
+                cluster="cluster", task="task_arn", reason="Task exceeded the Airflow execution_timeout"
+            )
+        else:
+            ecs_client.stop_task.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.AwsLogsHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.triggers.ecs.EcsHook", autospec=True)
+    async def test_run_sleeps_no_longer_than_execution_deadline(
+        self, ecs_hook_cls, logs_hook_cls, sleep_mock
+    ):
+        waiter = mock.MagicMock(spec=["wait"])
+        waiter.wait = AsyncMock(
+            spec=["__call__"],
+            side_effect=[WaiterError("name", "reason", {"tasks": [{"lastStatus": "RUNNING"}]}), None],
+        )
+        ecs_client = mock.MagicMock(spec=["get_waiter"])
+        ecs_client.get_waiter.return_value = waiter
+        ecs_hook_cls.return_value = _make_async_hook(ecs_client)
+        logs_hook_cls.return_value = _make_async_hook(mock.MagicMock(spec=[]))
+        trigger = TaskDoneTrigger(
+            cluster="cluster",
+            task_arn="task_arn",
+            waiter_delay=600,
+            waiter_max_attempts=10,
+            aws_conn_id=None,
+            execution_deadline=time.time() + 30,
+        )
+
+        response: TriggerEvent = await trigger.run().asend(None)
+
+        assert response.payload["status"] == "success"
+        sleep_mock.assert_awaited_once()
+        assert 0 < sleep_mock.await_args.args[0] <= 30
