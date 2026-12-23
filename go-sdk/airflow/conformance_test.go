@@ -126,6 +126,9 @@ type conformanceTask struct {
 	Branch        *conformanceBranch `yaml:"branch"`
 	TriggerDagRun yaml.Node          `yaml:"trigger_dag_run"`
 	Spec          yaml.Node          `yaml:"spec"`
+	// IsSetup is set for a task that Setup adds, and IsTeardown for one that Teardown adds.
+	IsSetup    bool `yaml:"is_setup"`
+	IsTeardown bool `yaml:"is_teardown"`
 }
 
 // conformanceBranch makes a task a condition, when it has Then, or a switch, when it has Cases.
@@ -217,11 +220,30 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 			fullID = task.Group + "." + task.TaskID
 		}
 		taskGroups[fullID] = task.Group
+		require.False(t, task.IsSetup && task.IsTeardown,
+			"%s: is_setup and is_teardown cannot both be set", label)
+		if task.IsSetup || task.IsTeardown {
+			require.Nil(
+				t,
+				task.Branch,
+				"%s: a setup or a teardown cannot be combined with branch",
+				label,
+			)
+		}
+		add := func(fn any, opts ...airflow.TaskOption) *airflow.TaskRef {
+			switch {
+			case task.IsSetup:
+				return adder.Setup(fn, opts...)
+			case task.IsTeardown:
+				return adder.Teardown(fn, opts...)
+			}
+			return adder.Task(fn, opts...)
+		}
 		switch {
 		case task.TriggerDagRun.Kind != 0:
 			// A task that triggers a Dag takes no Inputs.
 			trigger := conformanceTriggerDagRun(t, task.TriggerDagRun, label)
-			tasks[fullID] = adder.Task(airflow.TriggerDagRun(trigger), taskSpec)
+			tasks[fullID] = add(airflow.TriggerDagRun(trigger), taskSpec)
 		case task.Branch != nil && len(task.Branch.Cases) > 0:
 			fn := conformanceTaskFunction(params, reflect.TypeFor[*airflow.TaskRef]())
 			deciders = append(deciders, conformanceDecider{
@@ -234,7 +256,7 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 			})
 		default:
 			fn := conformanceTaskFunction(params, reflect.TypeFor[any]())
-			tasks[fullID] = adder.Task(fn, opts...)
+			tasks[fullID] = add(fn, opts...)
 		}
 	}
 
@@ -295,6 +317,8 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 // conformanceAdder is what a Dag and a task group both offer for adding a task.
 type conformanceAdder interface {
 	Task(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
+	Setup(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
+	Teardown(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
 	If(fn any, opts ...airflow.TaskOption) *airflow.IfRef
 	Switch(fn any, opts ...airflow.TaskOption) *airflow.SwitchRef
 }
@@ -396,6 +420,8 @@ func setConformanceField(t *testing.T, field reflect.Value, node *yaml.Node, lab
 		field = field.Elem()
 	}
 	switch {
+	case field.Type() == reflect.TypeFor[[]airflow.Param]():
+		field.Set(reflect.ValueOf(conformanceParams(t, node, label)))
 	case node.Tag == "!datetime":
 		moment, err := time.Parse(time.RFC3339, node.Value)
 		require.NoError(t, err, label)
@@ -408,4 +434,30 @@ func setConformanceField(t *testing.T, field reflect.Value, node *yaml.Node, lab
 		// yaml decodes into the Go type of the field, such as a TriggerRule or a []string.
 		require.NoError(t, node.Decode(field.Addr().Interface()), label)
 	}
+}
+
+// conformanceParam is one entry of the params list of a spec in test_dags.yaml.
+type conformanceParam struct {
+	Name        string         `yaml:"name"`
+	Default     any            `yaml:"default"`
+	Required    bool           `yaml:"required"`
+	Description string         `yaml:"description"`
+	Schema      map[string]any `yaml:"schema"`
+}
+
+func conformanceParams(t *testing.T, node *yaml.Node, label string) []airflow.Param {
+	t.Helper()
+	var entries []conformanceParam
+	require.NoError(t, node.Decode(&entries), label)
+	params := make([]airflow.Param, len(entries))
+	for i, entry := range entries {
+		params[i] = airflow.Param{
+			Name:        entry.Name,
+			Value:       entry.Default,
+			Required:    entry.Required,
+			Description: entry.Description,
+			Schema:      entry.Schema,
+		}
+	}
+	return params
 }

@@ -72,8 +72,8 @@ class TestEC2StateSensorTrigger:
         assert hook._config.read_timeout == 99
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.ec2.EC2Hook.get_instance_state_async")
-    @mock.patch("airflow.providers.amazon.aws.hooks.ec2.EC2Hook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.ec2.EC2Hook.get_instance_state_async", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.ec2.EC2Hook.get_async_conn", autospec=True)
     async def test_ec2_state_sensor_run(self, mock_async_conn, mock_get_instance_state_async):
         mock = AsyncMock()
         mock_async_conn.return_value.__aenter__.return_value = mock
@@ -93,9 +93,9 @@ class TestEC2StateSensorTrigger:
         assert response == TriggerEvent({"status": "success", "message": "target state met"})
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep")
-    @mock.patch("airflow.providers.amazon.aws.hooks.ec2.EC2Hook.get_instance_state_async")
-    @mock.patch("airflow.providers.amazon.aws.hooks.ec2.EC2Hook.get_async_conn")
+    @mock.patch("asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.ec2.EC2Hook.get_instance_state_async", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.ec2.EC2Hook.get_async_conn", autospec=True)
     async def test_ec2_state_sensor_run_multiple(
         self, mock_async_conn, mock_get_instance_state_async, mock_sleep
     ):

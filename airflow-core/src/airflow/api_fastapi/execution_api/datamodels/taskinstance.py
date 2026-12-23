@@ -484,6 +484,34 @@ class LoopContext(BaseModel):
     """The first iteration ``region_id`` holds. Absent for the original region, which holds them from 1."""
 
 
+class TaskParamSource(str, Enum):
+    """Who declared a param of a stub task."""
+
+    DAG = "dag"
+    TASK = "task"
+
+
+class TaskParam(BaseModel):
+    """One param of a stub task, as its serialized Dag stores it."""
+
+    value: JsonValue = None
+    """
+    The param's default. Absent when ``required`` is true.
+
+    A null default is a value, so it is sent as ``null`` with ``required`` false.
+    """
+
+    required: bool = False
+    """True when the param has no default and a value must come from the Dag run conf."""
+
+    description: str | None = None
+
+    json_schema: dict[str, JsonValue] = Field(default_factory=dict)
+    """The JSON schema the value is validated against."""
+
+    source: TaskParamSource | None = None
+
+
 class TIRunContext(BaseModel):
     """Response schema for TaskInstance run context."""
 
@@ -543,9 +571,17 @@ class TIRunContext(BaseModel):
 
     arg_bindings: list[TaskArgBinding] | None = None
     """
-    Ordered positional-argument binding spec for stub (foreign-runtime) tasks.
+    Ordered argument binding spec for stub (foreign-runtime) tasks.
 
     ``None`` for regular tasks and for stub tasks that declare no parameters.
+    """
+
+    needs_mapped_length: bool | None = None
+    """
+    Whether the supervisor has to measure this task's return value.
+
+    Set only for a Lang-SDK task: True when its return value is expanded over downstream.
+    None for a Python task, which measures its own.
     """
 
     execution_timeout: float | None = Field(
@@ -557,6 +593,16 @@ class TIRunContext(BaseModel):
             "and gets no value here."
         ),
     )
+
+    # The title keeps the generated Go model from reusing another field's untyped ``Params`` type.
+    params: Annotated[dict[str, TaskParam] | None, Field(title="TaskParams")] = None
+    """
+    The params of a stub (foreign-runtime) task, in order: the Dag's params with the task's own on top.
+
+    From the API server, they are as the serialized Dag stores them. The supervisor replaces each value with
+    the resolved one before the runtime sees them. ``None`` for a regular task, and empty for a stub with no
+    params.
+    """
 
     multi_team: bool = False
     """

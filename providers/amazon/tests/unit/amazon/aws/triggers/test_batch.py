@@ -56,7 +56,7 @@ class TestBatchJobTrigger:
         assert kwargs["verify"] is False
         assert kwargs["botocore_config"] == {"connect_timeout": 30}
 
-    @patch("airflow.providers.amazon.aws.triggers.batch.BatchClientHook")
+    @patch("airflow.providers.amazon.aws.triggers.batch.BatchClientHook", autospec=True)
     def test_hook_propagates_verify_and_botocore_config(self, mock_hook_cls):
         trigger = BatchJobTrigger(
             job_id="test_job_id",
@@ -106,7 +106,7 @@ class TestBatchCreateComputeEnvironmentTrigger:
         assert kwargs["verify"] is False
         assert kwargs["botocore_config"] == {"connect_timeout": 30}
 
-    @patch("airflow.providers.amazon.aws.triggers.batch.BatchClientHook")
+    @patch("airflow.providers.amazon.aws.triggers.batch.BatchClientHook", autospec=True)
     def test_hook_propagates_verify_and_botocore_config(self, mock_hook_cls):
         trigger = BatchCreateComputeEnvironmentTrigger(
             compute_env_arn="arn:aws:batch:us-east-1:123456789012:compute-environment/test",

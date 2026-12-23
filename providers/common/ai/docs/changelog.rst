@@ -26,6 +26,17 @@ Changelog
 ---------
 
 .. warning::
+  ``ModalSandboxBackend`` **no longer runs the image's default command**
+
+  Modal shuts a sandbox down when the command it was started with exits, so an image whose
+  default command exits at once, such as ``ghcr.io/astral-sh/uv:python3.12-bookworm-slim``,
+  lost its sandbox within seconds. The backend now starts every sandbox with
+  ``sleep infinity``. An image whose default command starts a service the agent uses needs
+  ``command=None`` to keep running it. An image whose ``ENTRYPOINT`` is a program that does
+  not run its arguments still exits, and needs the entrypoint cleared
+  (:ref:`sandbox-backend-modal`).
+
+.. warning::
   ``DocumentLoaderOperator`` **settings it cannot use now fail the task without retrying**
 
   A ``parser`` or file type with no parser ("No parser found for backend", "No parser
@@ -78,6 +89,26 @@ Changelog
   * An ``env`` value that is not a string, such as a number or the ``None`` a function
     returns for a connection without a password, is now refused on every backend before the
     sandbox is created. Before, only some backends refused it. Convert it with ``str()``.
+
+.. warning::
+  **The generic** ``pydanticai`` **connection now passes** ``account`` **from Extra to the provider class**
+
+  The ``account`` key in Extra (a non-empty string) is now sent to the provider class, for
+  example Snowflake's; every other Extra key is still ignored. A provider class that does not
+  accept ``account`` makes ``get_conn()`` raise ``ValueError``. Remove ``account`` from Extra
+  to return to the previous behaviour.
+
+.. note::
+  ``SQLToolset`` now checks the shape of ``allowed_tables`` entries and refuses one more
+  construct it cannot check against the list. An entry that is not ``table`` or
+  ``schema.table``, such as the three-part ``db.public.orders``, raises ``ValueError``, and a
+  single string instead of a list raises ``TypeError``. Both are raised when the toolset is
+  constructed, so such a Dag now fails at import; write each entry as ``table`` or
+  ``schema.table``. While ``allowed_tables`` is set, a query is also refused when it calls a
+  function under ``LATERAL`` other than a subquery or a column generator such as ``UNNEST``,
+  even if the function is listed in ``allowed_functions``. Listing a function in
+  ``allowed_functions`` only permits calling it on values, never reading from it as a table.
+  See :ref:`allowed-tables-enforcement`.
 
 1.3.0
 .....
