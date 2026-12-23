@@ -581,8 +581,11 @@ index with external diff drivers off, but the patch is still data the agent infl
 Review it before you apply it.
 
 The patch holds every changed file, including ones a ``.gitignore`` matches, so expect
-build output and caches in it. It does not carry empty directories, and a git repository
-nested inside the checkout shows up as one changed entry, not as its files.
+build output and caches in it. It does not carry empty directories or the files of a git
+repository nested inside the checkout. For a nested repository git records only the
+commit its ``HEAD`` points to, so it appears in the patch, as one entry, only if it is
+new or its ``HEAD`` moved. Uncommitted edits inside it are not in the patch, and nothing
+reports them.
 
 Why ``check`` and ``destroy`` are separate
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
