@@ -461,7 +461,8 @@ def _apply_runtime_steps(bindings: list[dict], op, stored: Sequence[TaskArgBindi
 
     For each binding in order: apply its map() callables, take its ``kwarg``, and spread a ``spread``
     dict into the arguments. A spread dict leaves the arguments it does not hold to the handler's own
-    defaults.
+    defaults. A task's own built dict fails on a key no ``kwarg`` binding takes; a group member's does
+    not, since it reads only the keys it uses.
 
     :param stored: The task's stored bindings, whose ``group_arg`` names the group key a member reads.
     """
@@ -496,6 +497,10 @@ def _apply_runtime_steps(bindings: list[dict], op, stored: Sequence[TaskArgBindi
             spread = value
         else:
             args[binding["name"]] = _normalize(value)
+    if (made := built.get(None)) is not None and spread is None:
+        named = {binding["kwarg"] for binding in bindings if binding.get("kwarg") is not None}
+        if unknown := sorted(made.keys() - named):
+            raise TypeError(f"The dict map() built has {unknown}, which no parameter takes")
     if spread is not None:
         clashes = args.keys() & spread.keys()
         assert not clashes, f"partial() sets {sorted(clashes)}, which the dict sets too"
@@ -728,3 +733,23 @@ def test_a_runtime_builds_a_dict_that_map_builds_once_per_instance(create_runtim
 
     assert _resolve_from_dag_definition(case, ti, ti_context) == {"x": 1, "y": "a"}
     assert built == [(1, "a")]
+
+
+def test_a_runtime_fails_a_built_dict_with_a_key_no_parameter_takes(create_runtime_ti, mock_supervisor_comms):
+    def with_another_key(pair):
+        return {**to_kwargs(pair), "other": 1}
+
+    def scenario():
+        with DAG("d") as dag:
+            stub(fn_xy).expand_kwargs(nums().zip(letters()).map(with_another_key))
+        return dag, "fn_xy", {("nums", -1): [1, 2], ("letters", -1): ["a", "b"]}, {"fn_xy": 2}
+
+    case = _Case(scenario, create_runtime_ti, mock_supervisor_comms)
+    ti, ti_context = case.get_context(0)
+
+    with pytest.raises(TypeError, match="other"):
+        case.in_python(0)
+    with pytest.raises(TypeError, match="other"):
+        _resolve_from_stub_task(case, ti, ti_context)
+    with pytest.raises(TypeError, match="other"):
+        _resolve_from_dag_definition(case, ti, ti_context)
