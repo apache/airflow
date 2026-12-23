@@ -37,7 +37,7 @@ from airflow.sdk.coordinators._sidecar.jobs.mapping import (
     ArgResolutionError,
     BindingsMismatchError,
     build_literal,
-    build_resolution_context,
+    build_runtime_ti,
     build_value_binding,
     check_bindings_match,
     dump_entries,
@@ -104,9 +104,9 @@ def resolve_dag_definition_bindings(
     try:
         rebuilder = _SerializedDagRebuilder(ti.dag_id, dag_data)
         check_bindings_match(
-            [(entry["kind"], entry.get("name")) for entry in entries],
+            [_get_compared_fields(entry) for entry in entries],
             [
-                (entry["kind"], entry.get("name"))
+                _get_compared_fields(entry)
                 for entry in rebuilder.get_task_data(ti.task_id).get("_arg_bindings") or ()
             ],
         )
@@ -117,8 +117,15 @@ def resolve_dag_definition_bindings(
         raise SerializedDagError(
             f"The serialized Dag cannot be rebuilt into the task: {type(e).__name__}: {e}"
         ) from e
-    context = build_resolution_context(ti, ti_context, task.operator)
+    # No Python callable runs for a Dag definition, so resolving skips the template context and its plugins.
+    operator = task.operator
+    runtime_ti = build_runtime_ti(ti, ti_context, operator)
+    context = cast("Context", {"ti": runtime_ti, "task": operator, "dag": operator.dag})
     return task.resolve(context)
+
+
+def _get_compared_fields(entry: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: entry[key] for key in ("kind", "name", "default", "group_arg") if key in entry}
 
 
 # TODO(#71364): Decouple this rebuild from the core Dag serialization format. The runtime should send the

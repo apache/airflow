@@ -39,6 +39,7 @@ from airflow.sdk.execution_time.comms import (
     XComResult,
     XComSequenceIndexResult,
 )
+from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 
 ROWS = {"__type": "xcomref", "__var": {"task_id": "rows", "key": "return_value"}}
 MAPPED_ROWS = {
@@ -451,11 +452,33 @@ def test_a_spread_dict_that_is_not_json_fails(rows, make_ti_context):
         _resolve(make_ti_context, 0, bindings, dag)
 
 
-def test_bindings_the_serialized_task_does_not_declare_are_a_mismatch(rows, make_ti_context):
-    dag = _build_dag(_build_dict_of_lists(path=ROWS), [{"name": "other", "kind": "param"}])
+@pytest.mark.parametrize(
+    ("stored", "declared"),
+    [
+        pytest.param(_PATH, {"name": "other", "kind": "param"}, id="another-name"),
+        pytest.param(_MINIMUM, _NO_MINIMUM, id="another-default"),
+        pytest.param(_MINIMUM, {"name": "minimum", "kind": "param"}, id="no-default"),
+        pytest.param(
+            _PATH, {**_PATH, "group_arg": {"group_id": "group", "key": "path"}}, id="another-group-key"
+        ),
+    ],
+)
+def test_bindings_the_serialized_task_does_not_declare_are_a_mismatch(
+    rows, make_ti_context, stored, declared
+):
+    dag = _build_dag(_build_dict_of_lists(path=ROWS), [declared])
 
     with pytest.raises(BindingsMismatchError, match="do not match"):
+        _resolve(make_ti_context, 0, [stored], dag)
+
+
+def test_a_dag_definition_is_resolved_without_the_template_context(rows, make_ti_context):
+    dag = _build_dag(_build_dict_of_lists(path=ROWS), [_PATH])
+
+    with mock.patch.object(RuntimeTaskInstance, "get_template_context", autospec=True) as get_context:
         _resolve(make_ti_context, 0, [_PATH], dag)
+
+    get_context.assert_not_called()
 
 
 def test_a_kwargs_entry_needs_an_expand_kwargs_input(rows, make_ti_context):
