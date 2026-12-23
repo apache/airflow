@@ -58,6 +58,7 @@ from airflow.providers.standard.sensors.python import PythonSensor
 from airflow.sdk import task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.serialization.definitions.dag import SerializedDAG
+from airflow.serialization.definitions.mappedoperator import get_mapped_ti_count
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.state.metastore import MetastoreBackend
 from airflow.ti_deps.deps.not_in_retry_period_dep import NotInRetryPeriodDep
@@ -322,6 +323,36 @@ def test_loop_clear_scope_query_count_does_not_grow_with_mapped_width(dag_maker,
         return sum(queries.values())
 
     assert select_scope(8) == select_scope(2)
+
+
+@pytest.mark.parametrize("width", [2, 8])
+@mock.patch("airflow.serialization.definitions.mappedoperator.get_mapped_ti_count", autospec=True)
+def test_loop_clear_reuses_common_mapped_ancestor_count(count_mapped_tis, dag_maker, session, width):
+    @task_group
+    def mapped(value):
+        PythonOperator(task_id="first", python_callable=list, op_kwargs={"value": value}) >> EmptyOperator(
+            task_id="last"
+        )
+
+    @task_group
+    def body():
+        mapped.expand(value=list(range(width)))
+
+    with dag_maker(serialized=True):
+        create_loop(body, max_iterations=3)
+    dr = dag_maker.create_dagrun()
+    tis = dr.get_task_instances(session=session)
+    selected = [ti for ti in tis if ti.task_id == "body.mapped.first"]
+    count_mapped_tis.side_effect = get_mapped_ti_count
+
+    scope = select_loop_clear_scope(selected, session=session)
+
+    assert len(selected) == width
+    assert {ti.id for ti in tis if ti.task_id == "body.mapped.last"} <= scope.retry_ids
+    ancestor_calls = [
+        call for call in count_mapped_tis.call_args_list if call.args[0].node_id == "body.mapped"
+    ]
+    assert len(ancestor_calls) == 2
 
 
 class TestClearTasks:
