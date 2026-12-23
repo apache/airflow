@@ -305,7 +305,7 @@ def build_value_binding(
     if isinstance(value, LazyXComSequence) and (
         value._previous_iteration or value._xcom_arg.key != BaseXCom.XCOM_RETURN_KEY
     ):
-        value = list(value)
+        value = value[:]
     if isinstance(value, LazyXComSequence):
         binding: dict[str, Any] = {
             "name": entry["name"],

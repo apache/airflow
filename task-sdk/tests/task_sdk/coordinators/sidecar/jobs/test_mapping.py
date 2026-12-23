@@ -66,10 +66,12 @@ from airflow.sdk.execution_time.comms import (
     GetXCom,
     GetXComCount,
     GetXComSequenceItem,
+    GetXComSequenceSlice,
     TICount,
     XComCountResponse,
     XComResult,
     XComSequenceIndexResult,
+    XComSequenceSliceResult,
 )
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.serde import (
@@ -143,6 +145,10 @@ def _responder(mock_supervisor_comms, mapped=None, ti_count=2, **xcoms):
                 return XComCountResponse(len=len(mapped[task_id]))
             case GetXComSequenceItem(task_id=task_id, offset=offset) if task_id in mapped:
                 return XComSequenceIndexResult(root=mapped[task_id][offset])
+            case GetXComSequenceSlice(task_id=task_id, start=start, stop=stop, step=step) if (
+                task_id in mapped
+            ):
+                return XComSequenceSliceResult(root=mapped[task_id][start:stop:step])
             case GetTICount():
                 return TICount(count=ti_count)
         return mock.DEFAULT
@@ -1000,12 +1006,11 @@ def test_a_sequence_its_binding_cannot_name_is_sent_as_a_list(
 
     assert resolved[1] == {"name": "totals", "kind": "literal", "value": [1, 2]}
     reads = [c.args[0] for c in mock_supervisor_comms.send.call_args_list]
-    assert any(
-        isinstance(m, GetXComSequenceItem)
-        and m.key == key
-        and m.previous_iteration is options.get("previous_iteration", False)
-        for m in reads
-    )
+    slices = [m for m in reads if isinstance(m, GetXComSequenceSlice)]
+    assert [(m.key, m.previous_iteration) for m in slices] == [
+        (key, options.get("previous_iteration", False))
+    ]
+    assert not any(isinstance(m, GetXComSequenceItem) for m in reads)
 
 
 def test_a_reduce_stays_a_sequence_that_fetches_nothing(mock_supervisor_comms, make_ti_context):
