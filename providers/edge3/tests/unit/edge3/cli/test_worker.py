@@ -297,7 +297,18 @@ class TestEdgeWorker:
         assert worker_with_job.jobs == [job]
         assert heartbeat.await_count == failure_count + 1
 
-    async def test_successful_heartbeat_keeps_failed_state_reporting_paused(self, worker_with_job, mocker):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(ClientConnectionError("state endpoint unavailable"), id="recoverable"),
+            pytest.param(
+                ClientResponseError(mock.MagicMock(spec=RequestInfo), (), status=403), id="permanent"
+            ),
+        ],
+    )
+    async def test_successful_heartbeat_keeps_failed_state_reporting_paused(
+        self, worker_with_job, mocker, error
+    ):
         job = worker_with_job.jobs[0]
         worker_with_job.pending_job_reports[worker_with_job._get_job_key(job.edge_job)] = JobReport(
             edge_job=job.edge_job, state=TaskInstanceState.RUNNING
@@ -305,7 +316,7 @@ class TestEdgeWorker:
         mocker.patch(
             "airflow.providers.edge3.cli.worker.jobs_set_state",
             autospec=True,
-            side_effect=ClientConnectionError("state endpoint unavailable"),
+            side_effect=error,
         )
         mocker.patch(
             "airflow.providers.edge3.cli.worker.worker_set_state",
@@ -315,6 +326,7 @@ class TestEdgeWorker:
         await worker_with_job._flush_job_reports()
         await worker_with_job.heartbeat()
         assert worker_with_job._api_failures == {"state"}
+        assert worker_with_job._next_api_attempt_at > 0
         assert len(worker_with_job.pending_job_reports) == 1
 
     async def test_heartbeat_operation_deadline_preserves_jobs(self, worker_with_job, mocker):
@@ -701,7 +713,26 @@ class TestEdgeWorker:
         assert worker_with_job._permanent_api_error is error
         assert job.is_running
         assert worker_with_job.jobs == [job]
-        assert not worker_with_job._api_failures
+        assert worker_with_job._api_failures == {"heartbeat"}
+
+    async def test_rejected_report_does_not_block_other_reports(self, worker_with_job, mocker):
+        rejected = worker_with_job.jobs.pop().edge_job
+        accepted = rejected.model_copy(update={"task_id": "accepted"})
+        for edge_job in (rejected, accepted):
+            worker_with_job.pending_job_reports[worker_with_job._get_job_key(edge_job)] = JobReport(
+                edge_job=edge_job, state=TaskInstanceState.SUCCESS
+            )
+
+        async def set_state(key, *args, **kwargs):
+            if key == rejected.key:
+                raise ClientResponseError(mock.MagicMock(spec=RequestInfo), (), status=422)
+
+        mocker.patch(
+            "airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True, side_effect=set_state
+        )
+        await worker_with_job._flush_job_reports()
+        await worker_with_job._flush_job_reports()
+        assert list(worker_with_job.pending_job_reports) == [worker_with_job._get_job_key(rejected)]
 
     @pytest.mark.parametrize("blocked_operation", ["heartbeat", "logs"])
     async def test_loop_cancellation_keeps_live_process_and_cancels_communication(
@@ -901,16 +932,94 @@ class TestEdgeWorker:
         assert worker_with_job.jobs == [job]
         assert worker_with_job._is_acquisition_paused()
 
-    async def test_external_shutdown_while_draining_does_not_wait_for_reports(self, worker_with_job, mocker):
+    @pytest.mark.parametrize("in_backoff", [False, True])
+    async def test_external_shutdown_delivers_final_logs_and_state(self, worker_with_job, mocker, in_backoff):
+        job = worker_with_job.jobs[0]
+        job.process = _MockPopen(pid=4242)
+
+        def stop_process(pid, sig):
+            job.process.returncode = -sig
+
+        mocker.patch("airflow.providers.edge3.cli.worker.os.kill", autospec=True, side_effect=stop_process)
+        mocker.patch(
+            "airflow.providers.edge3.cli.worker.worker_set_state",
+            autospec=True,
+            return_value=WorkerSetStateReturn(state=EdgeWorkerState.TERMINATING, queues=None),
+        )
+        logs = mocker.patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
+        state = mocker.patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
+
+        async def shut_down_once():
+            if not worker_with_job._force_shutdown:
+                worker_with_job.shutdown_handler()
+                if in_backoff:
+                    worker_with_job._next_api_attempt_at = float("inf")
+            await sleep(0)
+
+        mocker.patch.object(worker_with_job, "interruptible_sleep", autospec=True, side_effect=shut_down_once)
+        await wait_for(worker_with_job.loop(), timeout=5)
+        assert any(
+            args.kwargs["log_chunk_data"].startswith("Error executing job:") for args in logs.await_args_list
+        )
+        state.assert_awaited_once_with(
+            job.edge_job.key, TaskInstanceState.FAILED, task_instance_id=job.edge_job.task_instance_id
+        )
+        assert not worker_with_job.pending_job_reports
+
+    @pytest.mark.parametrize("reason", ["sigterm", "permanent_error"])
+    async def test_final_report_wait_is_bounded_when_api_does_not_answer(
+        self, worker_with_job, mocker, reason
+    ):
+        job = worker_with_job.jobs.pop()
+        worker_with_job.api_operation_timeout = 0.05
+        worker_with_job.pending_job_reports[worker_with_job._get_job_key(job.edge_job)] = JobReport(
+            edge_job=job.edge_job, state=TaskInstanceState.SUCCESS
+        )
+
+        async def blocked_request(*args, **kwargs):
+            await Event().wait()
+
+        for name in ("worker_set_state", "jobs_set_state"):
+            mocker.patch(
+                f"airflow.providers.edge3.cli.worker.{name}", autospec=True, side_effect=blocked_request
+            )
+        logger = mocker.patch("airflow.providers.edge3.cli.worker.logger", autospec=True)
+        if reason == "sigterm":
+            worker_with_job.shutdown_handler()
+        else:
+            worker_with_job._handle_api_error(
+                "heartbeat", ClientResponseError(mock.MagicMock(spec=RequestInfo), (), status=403)
+            )
+        await wait_for(worker_with_job.loop(), timeout=5)
+        assert worker_with_job.pending_job_reports
+        assert not worker_with_job.background_tasks
+        assert job.edge_job.identifier in logger.warning.call_args.args[1]
+
+    async def test_drain_deadline_covers_pending_reports(self, worker_with_job, mocker):
         job = worker_with_job.jobs.pop()
         worker_with_job.pending_job_reports[worker_with_job._get_job_key(job.edge_job)] = JobReport(
             edge_job=job.edge_job, state=TaskInstanceState.SUCCESS
         )
+        worker_with_job.drain_timeout_sec = 10
+        worker_with_job.drain_kill_grace_sec = 5
+        clock = mocker.patch("airflow.providers.edge3.cli.worker.time", autospec=True)
+        clock.monotonic.return_value = 100.0
+        for name in ("worker_set_state", "jobs_set_state"):
+            mocker.patch(
+                f"airflow.providers.edge3.cli.worker.{name}",
+                autospec=True,
+                side_effect=ClientConnectionError("unavailable"),
+            )
+
+        async def advance_clock():
+            clock.monotonic.return_value += 1
+            await sleep(0)
+
+        mocker.patch.object(worker_with_job, "interruptible_sleep", autospec=True, side_effect=advance_clock)
         worker_with_job.signal_drain()
-        worker_with_job.shutdown_handler()
-        await wait_for(worker_with_job.loop(), timeout=1)
+        await wait_for(worker_with_job.loop(), timeout=5)
+        assert clock.monotonic.return_value == 115
         assert worker_with_job.pending_job_reports
-        assert not worker_with_job.background_tasks
 
     async def test_outage_budget_latches_drain_and_status_remains_local(
         self, worker_with_job, tmp_path, mocker
@@ -979,24 +1088,37 @@ class TestEdgeWorker:
         assert worker_with_job._wakeup.is_set()
         heartbeat.assert_not_called()
 
-    async def test_loop_drains_locally_after_permanent_api_failure(self, worker_with_job, mocker):
+    async def test_running_job_is_still_reported_after_permanent_api_failure(self, worker_with_job, mocker):
         job = worker_with_job.jobs[0]
         job.process._is_alive = True
         job.process.generated_returncode = 0
         error = ClientResponseError(mock.MagicMock(spec=RequestInfo), (), status=403)
-        worker_with_job._handle_api_error("heartbeat", error)
-        heartbeat = mocker.patch("airflow.providers.edge3.cli.worker.worker_set_state", autospec=True)
+        mocker.patch("airflow.providers.edge3.cli.worker.random.uniform", autospec=True, return_value=0)
+        worker_with_job._handle_api_error("fetch", error)
+        heartbeat = mocker.patch(
+            "airflow.providers.edge3.cli.worker.worker_set_state",
+            autospec=True,
+            return_value=WorkerSetStateReturn(state=EdgeWorkerState.TERMINATING, queues=None),
+        )
+        fetch = mocker.patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
+        state = mocker.patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
+        push_logs = mocker.patch.object(worker_with_job, "_push_logs_in_chunks", autospec=True)
 
-        async def observe_exit():
-            job.process._is_alive = False
+        async def finish_job_after_log_push():
+            if push_logs.await_count:
+                job.process._is_alive = False
             await sleep(0)
 
-        mocker.patch.object(worker_with_job, "interruptible_sleep", autospec=True, side_effect=observe_exit)
+        mocker.patch.object(
+            worker_with_job, "interruptible_sleep", autospec=True, side_effect=finish_job_after_log_push
+        )
         await wait_for(worker_with_job.loop(), timeout=5)
-        assert not worker_with_job.jobs
-        assert next(iter(worker_with_job.pending_job_reports.values())).state == TaskInstanceState.SUCCESS
+        heartbeat.assert_awaited()
+        fetch.assert_not_awaited()
+        state.assert_awaited_once_with(
+            job.edge_job.key, TaskInstanceState.SUCCESS, task_instance_id=job.edge_job.task_instance_id
+        )
         assert worker_with_job._permanent_api_error is error
-        heartbeat.assert_not_awaited()
 
     async def test_loop_exits_at_kill_deadline_despite_blocked_communication(self, worker_with_job, mocker):
         job = worker_with_job.jobs[0]

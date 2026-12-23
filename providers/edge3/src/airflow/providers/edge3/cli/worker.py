@@ -169,6 +169,7 @@ class EdgeWorker:
         self._permanent_api_error: BaseException | None = None
         self._last_successful_communication: datetime | None = None
         self._force_shutdown = False
+        self._final_report_deadline: float | None = None
         self._consecutive_launch_failures = 0
         self.drain = False
         self.drain_started_at = None
@@ -355,7 +356,7 @@ class EdgeWorker:
         return bool(self.drain or self.maintenance_mode or self._api_failures or self._permanent_api_error)
 
     def _handle_api_error(self, operation: str, error: BaseException) -> None:
-        if not is_recoverable_error(error):
+        if self._permanent_api_error is None and not is_recoverable_error(error):
             self._permanent_api_error = error
             self._start_draining()
             logger.error(
@@ -363,7 +364,6 @@ class EdgeWorker:
                 extra={"operation": operation},
                 exc_info=(type(error), error, error.__traceback__),
             )
-            return
         self._api_failures.add(operation)
         if self._outage_started_at is None:
             self._outage_started_at = time.monotonic()
@@ -461,12 +461,34 @@ class EdgeWorker:
                     )
             except Exception as error:
                 self._handle_api_error("state", error)
+                if self.pending_job_reports.get(job_key) is report:
+                    # Retry it last, so that a report the server always rejects cannot block the others.
+                    self.pending_job_reports[job_key] = self.pending_job_reports.pop(job_key)
                 return
             self._mark_api_recovered("state")
             if self.pending_job_reports.get(job_key) is report:
                 del self.pending_job_reports[job_key]
                 if report.state != TaskInstanceState.RUNNING:
                     self._log_tasks.pop(job_key, None)
+
+    def _should_wait_for_reports(self) -> bool:
+        """Decide whether a draining worker without jobs stays up to deliver its pending reports."""
+        if not self.pending_job_reports:
+            return False
+        now = time.monotonic()
+        if (
+            self.drain_timeout_sec > 0
+            and self.drain_started_at is not None
+            and now >= self.drain_started_at + self.drain_timeout_sec + self.drain_kill_grace_sec
+        ):
+            return False
+        if not self._force_shutdown and self._permanent_api_error is None:
+            return True
+        if self._final_report_deadline is None:
+            self._final_report_deadline = now + self.api_operation_timeout
+            # A backoff left from an outage can be longer than the time that remains.
+            self._next_api_attempt_at = 0.0
+        return now < self._final_report_deadline
 
     def _drain_policy_description(self) -> str:
         """One-line description of the configured drain-timeout policy for logging."""
@@ -888,13 +910,13 @@ class EdgeWorker:
                 not self.drain
                 or self.jobs
                 or (self._fetch_task is not None and not self._fetch_task.done())
-                or (self.pending_job_reports and not self._force_shutdown and not self._permanent_api_error)
+                or self._should_wait_for_reports()
             ):
                 self._wakeup.clear()
                 self._collect_completed_jobs()
                 self._enforce_api_outage_timeout()
                 now = time.monotonic()
-                if self._permanent_api_error is None and now >= self._next_api_attempt_at:
+                if now >= self._next_api_attempt_at:
                     if (self._heartbeat_task is None or self._heartbeat_task.done()) and (
                         self._heartbeat_requested
                         or now - last_hb >= self.hb_interval
@@ -933,6 +955,14 @@ class EdgeWorker:
                 task.cancel()
             await gather(*tasks, return_exceptions=True)
             self._log_tasks.clear()
+            if self.pending_job_reports:
+                logger.warning(
+                    "Edge worker stops with undelivered job reports: %s",
+                    ", ".join(
+                        f"{report.edge_job.identifier} ({report.state})"
+                        for report in self.pending_job_reports.values()
+                    ),
+                )
 
     def _handle_launch_failure(self, edge_job: EdgeJobFetched) -> None:
         """Report a job whose process could not be started and slow down fetching more of them."""
