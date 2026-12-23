@@ -15,7 +15,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Where an asset watcher's own log lives, relative to the local and remote log folders."""
+"""Where a trigger's log lives, relative to the local and remote log folders."""
 
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
     from uuid import UUID
+
+    from airflow.models.callback import Callback
 
 TRIGGER_LOG_ROOT = "triggers"
 # key=value directory names, as in the default task log path: "=" is in no Dag id or default-pattern run id,
@@ -38,6 +40,9 @@ TRIGGER_LOG_FILE_NAME = "trigger.log"
 TRIGGER_LOG_ROTATED_DIR = "rotated"
 # A released watcher's live file, until its upload: a watcher back here meanwhile writes a new live file.
 TRIGGER_LOG_HELD_FILE_NAME = "trigger.held.log"
+# Left empty next to the live file once older lines were moved aside for a remote handler that keeps no copy of
+# a file, which can remove it once uploaded: the live file is then not all the watcher logged on that triggerer.
+TRIGGER_LOG_ROTATED_MARK_FILE_NAME = "trigger.rotated"
 
 
 def get_trigger_log_dir(trigger_id: int, producer_id: int | UUID | None = None) -> str:
@@ -75,6 +80,11 @@ def get_trigger_log_held_path(log_path: str) -> str:
     return posixpath.join(posixpath.dirname(log_path), TRIGGER_LOG_HELD_FILE_NAME)
 
 
+def get_trigger_log_rotated_mark_path(log_path: str) -> str:
+    """Return the file that says older lines of ``log_path`` were moved aside, even once they are removed."""
+    return posixpath.join(posixpath.dirname(log_path), TRIGGER_LOG_ROTATED_MARK_FILE_NAME)
+
+
 def get_trigger_log_part_path(log_path: str, part: int) -> str:
     """
     Return where a remote handler that stores files uploads rotated file number ``part`` of ``log_path`` from.
@@ -93,3 +103,24 @@ def list_trigger_log_files(producer_dir: Path) -> list[Path]:
         producer_dir / TRIGGER_LOG_HELD_FILE_NAME,
         producer_dir / TRIGGER_LOG_FILE_NAME,
     ]
+
+
+def get_callback_log_relative_path(dag_id: str, run_id: str, callback_id: UUID | str) -> str:
+    """
+    Return the path of the log of a callback run by the triggerer, which its trigger writes.
+
+    One directory per callback: with ``delete_local_logs``, remote handlers delete the log file's parent
+    directory after upload, which must not hold other callbacks' logs.
+    """
+    return f"triggerer_callbacks/{dag_id}/{run_id}/{callback_id}/callback.log"
+
+
+def get_callback_trigger_log_relative_path(callback: Callback) -> str:
+    """Return the log a callback's trigger writes, under ``unknown`` for a Dag or run its context lacks."""
+    from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
+
+    data = callback.data or {}
+    dag_run = ((data.get("kwargs") or {}).get("context") or {}).get("dag_run") or {}
+    dag_id = data.get("dag_id") or dag_run.get("dag_id") or "unknown"
+    run_id = (data.get(DEADLINE_CONTEXT_KEY) or {}).get("run_id") or dag_run.get("dag_run_id") or "unknown"
+    return get_callback_log_relative_path(dag_id, run_id, callback.id)

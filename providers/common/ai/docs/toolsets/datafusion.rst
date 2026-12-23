@@ -37,7 +37,7 @@ querying files on object stores (S3, GCS, Azure Blob Storage, local filesystem, 
    * - ``list_tables``
      - Lists registered table names
    * - ``get_schema``
-     - Returns a table's columns (Arrow schema) as JSON, with a ``name_contains``
+     - Returns a table's columns as JSON, with a ``name_contains``
        filter and a bounded summary on very wide tables (see
        :ref:`bounded-schema-results`)
    * - ``query``
@@ -136,7 +136,8 @@ Parameters
   ``apache-airflow-providers-common-ai[sql]``.
 - ``allow_writes``: Allow data-modifying SQL (CREATE TABLE, CREATE VIEW,
   INSERT INTO, etc.). Default ``False``: only SELECT-family statements are
-  permitted. DataFusion on object stores is mostly read-only, but it does
+  permitted, and a query with a SQL comment or a Unicode-escaped identifier or
+  string (``U&"..."``) is rejected. DataFusion on object stores is mostly read-only, but it does
   support DDL for in-memory tables; this guard blocks those by default.
 - ``max_rows``: Maximum rows returned from the ``query`` tool. Default ``50``.
 - ``max_result_bytes``: Budget for the serialized ``query`` result, and the byte backstop

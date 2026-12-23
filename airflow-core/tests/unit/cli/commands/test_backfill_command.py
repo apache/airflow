@@ -24,11 +24,22 @@ from unittest import mock
 
 import pendulum
 import pytest
+from sqlalchemy import select
 
 import airflow.cli.commands.backfill_command
 from airflow._shared.timezones import timezone
 from airflow.cli import cli_parser
-from airflow.models.backfill import ReprocessBehavior
+from airflow.exceptions import DagNotFound, DagRunTypeNotAllowed
+from airflow.models.backfill import (
+    AlreadyRunningBackfill,
+    DagNonPeriodicScheduleException,
+    InvalidBackfillConf,
+    InvalidBackfillDate,
+    InvalidBackfillDateRange,
+    InvalidBackfillDirection,
+    InvalidReprocessBehavior,
+    ReprocessBehavior,
+)
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_backfills, clear_db_dags, clear_db_runs, parse_and_sync_to_db
@@ -199,7 +210,7 @@ class TestCliBackfill:
         )
 
     def test_backfill_with_invalid_dag_run_conf(self):
-        """Test that invalid JSON in dag_run_conf raises ValueError."""
+        """Test that invalid JSON in dag_run_conf exits with a message instead of a traceback."""
         args = [
             "backfill",
             "create",
@@ -212,7 +223,7 @@ class TestCliBackfill:
             "--dag-run-conf",
             '{"invalid": json}',  # Invalid JSON
         ]
-        with pytest.raises(ValueError, match="Invalid JSON in --dag-run-conf"):
+        with pytest.raises(SystemExit, match="Invalid JSON in --dag-run-conf"):
             airflow.cli.commands.backfill_command.create_backfill(self.parser.parse_args(args))
 
     def test_backfill_create_missing_from_date_raises(self):
@@ -321,3 +332,86 @@ class TestCliBackfill:
         with pytest.raises(SystemExit) as exc_info:
             airflow.cli.commands.backfill_command.create_backfill(self.parser.parse_args(args))
         assert exc_info.value.code == 1
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_backfill_unknown_dag_exits_with_message(self, dry_run):
+        args = [
+            "backfill",
+            "create",
+            "--dag-id",
+            "does_not_exist",
+            "--from-date",
+            DEFAULT_DATE.isoformat(),
+            "--to-date",
+            DEFAULT_DATE.isoformat(),
+        ]
+        if dry_run:
+            args.append("--dry-run")
+        with pytest.raises(SystemExit, match="does_not_exist"):
+            airflow.cli.commands.backfill_command.create_backfill(self.parser.parse_args(args))
+
+    @mock.patch("airflow.cli.commands.backfill_command._do_dry_run", autospec=True)
+    @mock.patch("airflow.cli.commands.backfill_command._create_backfill", autospec=True)
+    @pytest.mark.parametrize("dry_run", [False, True])
+    @pytest.mark.parametrize(
+        "exc_class",
+        [
+            AlreadyRunningBackfill,
+            DagNonPeriodicScheduleException,
+            DagNotFound,
+            DagRunTypeNotAllowed,
+            InvalidBackfillConf,
+            InvalidBackfillDate,
+            InvalidBackfillDateRange,
+            InvalidBackfillDirection,
+            InvalidReprocessBehavior,
+        ],
+    )
+    def test_backfill_request_error_exits_with_message(self, mock_create, mock_dry_run, exc_class, dry_run):
+        # _do_dry_run is a generator, so it raises when iterated, not when called.
+        def raise_when_iterated(**kwargs):
+            yield from ()
+            raise exc_class("backfill rejected")
+
+        mock_create.side_effect = exc_class("backfill rejected")
+        mock_dry_run.side_effect = raise_when_iterated
+        args = [
+            "backfill",
+            "create",
+            "--dag-id",
+            "example_bash_operator",
+            "--from-date",
+            DEFAULT_DATE.isoformat(),
+            "--to-date",
+            DEFAULT_DATE.isoformat(),
+        ]
+        if dry_run:
+            args.append("--dry-run")
+        with pytest.raises(SystemExit) as exc_info:
+            airflow.cli.commands.backfill_command.create_backfill(self.parser.parse_args(args))
+        assert exc_info.value.code == "backfill rejected"
+
+    @mock.patch("airflow.cli.commands.backfill_command._do_dry_run", autospec=True)
+    def test_backfill_dry_run_leaves_no_open_transaction(self, mock_dry_run):
+        sessions = []
+
+        def query_when_iterated(*, session, **kwargs):
+            session.execute(select(1))
+            sessions.append(session)
+            yield from ()
+
+        mock_dry_run.side_effect = query_when_iterated
+        args = [
+            "backfill",
+            "create",
+            "--dag-id",
+            "example_bash_operator",
+            "--from-date",
+            DEFAULT_DATE.isoformat(),
+            "--to-date",
+            DEFAULT_DATE.isoformat(),
+            "--dry-run",
+        ]
+        airflow.cli.commands.backfill_command.create_backfill(self.parser.parse_args(args))
+
+        assert not sessions[0].in_transaction()

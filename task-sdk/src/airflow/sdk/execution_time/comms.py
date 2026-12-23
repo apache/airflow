@@ -65,7 +65,16 @@ from uuid import UUID
 import attrs
 import msgspec
 import structlog
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    SerializerFunctionWrapHandler,
+    TypeAdapter,
+    model_serializer,
+)
 
 from airflow.sdk.api.datamodels._generated import (
     AssetEventDagRunReference,
@@ -81,6 +90,7 @@ from airflow.sdk.api.datamodels._generated import (
     HITLDetailRequest,
     HITLDetailResponse,
     InactiveAssetsResponse,
+    LiteralArgBinding,
     LoopDecisionPayload,
     PreviousTIResponse,
     PrevSuccessfulDagRunResponse,
@@ -100,6 +110,7 @@ from airflow.sdk.api.datamodels._generated import (
     UpdateHITLDetailPayload,
     VariableResponse,
     XComResponse,
+    XComSequenceArgBinding,
     XComSequenceIndexResponse,
     XComSequenceSliceResponse,
 )
@@ -283,6 +294,18 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     # Whether the thread holding _thread_lock is between writing a request and reading its
     # response. Only that thread can read it as True once it holds the lock itself.
     _is_exchanging: bool = attrs.field(default=False, repr=False, init=False)
+    _pending_request_ids: set[int] = attrs.field(factory=set, repr=False, init=False)
+    _received_api_error: bool = attrs.field(default=False, repr=False, init=False)
+
+    @property
+    def has_pending_requests(self) -> bool:
+        """Whether requests await matching responses, including requests interrupted while waiting."""
+        return bool(self._pending_request_ids)
+
+    @property
+    def has_api_errors(self) -> bool:
+        """Whether this decoder has received an API_SERVER_ERROR, even if later requests succeed."""
+        return self._received_api_error
 
     def _make_frame(self, msg: SendMsgType) -> _RequestFrame:
         carrier: dict[str, str] = {}
@@ -300,7 +323,8 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         itself in the middle of a request raises :class:`DeadlockImminentError`, as waiting there
         would never end.
         """
-        frame_bytes = self._make_frame(msg).as_bytes()
+        request_frame = self._make_frame(msg)
+        frame_bytes = request_frame.as_bytes()
         with self._thread_lock:
             # Another thread's request makes the acquire above wait for it. This thread's own lets
             # it in again: in the middle of that request, the call would wait for its own response,
@@ -308,9 +332,11 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
             # channel is free and this call is exchanged whole in between.
             if self._is_exchanging:
                 raise DeadlockImminentError(msg)
-            return self._exchange(msg, frame_bytes)
+            return self._exchange(msg, request_frame.id, frame_bytes)
 
-    def _exchange(self, msg: SendMsgType, frame_bytes: bytes | bytearray) -> ReceiveMsgType | None:
+    def _exchange(
+        self, msg: SendMsgType, request_id: int, frame_bytes: bytes | bytearray
+    ) -> ReceiveMsgType | None:
         """
         Write one request and read its response; the caller holds ``_thread_lock``.
 
@@ -319,6 +345,7 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         """
         self._is_exchanging = True
         try:
+            self._pending_request_ids.add(request_id)
             self.socket.sendall(frame_bytes)
             if isinstance(msg, ResendLoggingFD):
                 if recv_fds is None:
@@ -339,7 +366,7 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
             self._is_exchanging = False
 
     def _acquire_and_exchange(
-        self, msg: SendMsgType, frame_bytes: bytes | bytearray, abandoned: threading.Event
+        self, msg: SendMsgType, request_id: int, frame_bytes: bytes | bytearray, abandoned: threading.Event
     ) -> ReceiveMsgType | None:
         """
         Take ``_thread_lock``, exchange one request and its response, and release it.
@@ -352,7 +379,7 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         with self._thread_lock:
             if abandoned.is_set():
                 return None
-            return self._exchange(msg, frame_bytes)
+            return self._exchange(msg, request_id, frame_bytes)
 
     async def asend(self, msg: SendMsgType) -> ReceiveMsgType | None:
         """
@@ -364,11 +391,17 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         sent has its response drained before the thread lets go of the channel, so the next request
         never reads a response that was not its own.
         """
-        frame_bytes = self._make_frame(msg).as_bytes()
+        request_frame = self._make_frame(msg)
+        frame_bytes = request_frame.as_bytes()
         abandoned = threading.Event()
         try:
             return await asyncio.get_running_loop().run_in_executor(
-                self._worker.get_executor(), self._acquire_and_exchange, msg, frame_bytes, abandoned
+                self._worker.get_executor(),
+                self._acquire_and_exchange,
+                msg,
+                request_frame.id,
+                frame_bytes,
+                abandoned,
             )
         except BaseException:
             abandoned.set()
@@ -425,8 +458,12 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     def _from_frame(self, frame) -> ReceiveMsgType | None:
         from airflow.sdk.exceptions import AirflowRuntimeError
 
+        # Another response must not hide a request interrupted while waiting for its own response.
+        self._pending_request_ids.discard(frame.id)
         if frame.error is not None:
             err = self.err_decoder.validate_python(frame.error)
+            if err.error == ErrorType.API_SERVER_ERROR:
+                self._received_api_error = True
             raise AirflowRuntimeError(error=err)
 
         if frame.body is None:
@@ -617,6 +654,67 @@ class XComResult(XComResponse):
         for communication between the Supervisor and the task process.
         """
         return cls(**xcom_response.model_dump(exclude_defaults=True), type="XComResult")
+
+
+class ResolvedLiteralArgBinding(LiteralArgBinding):
+    """A task argument at one map index, with what the runtime still has to do to it."""
+
+    apply_map: bool = False
+    """Run this argument's ``map()`` callables on the value, which are the Dag definition's own."""
+
+    kwarg: str | None = None
+    """
+    ``expand_kwargs()`` only: take this key of the value, after any ``map()`` callables.
+
+    Set for a parameter ``partial()`` does not set, and with ``strict=False`` for one it does too.
+    """
+
+    fallback: JsonValue | None = None
+    """
+    The value when the dict has no ``kwarg`` key.
+
+    The signature default, or with ``strict=False`` the ``partial()`` value. Present exactly when
+    there is one, so ``null`` is a fallback of ``None``.
+    """
+
+    spread: bool = False
+    """
+    ``expand_kwargs()`` on a Dag definition's own task only: spread the value into the arguments.
+
+    The value, after any ``map()`` callables, is a dict the runtime spreads into the handler's
+    arguments. ``name`` is then ``**``.
+    """
+
+    # No return annotation: with one, the generated schema of this model would be that type instead.
+    @model_serializer(mode="wrap")
+    def _keep_fallback_presence(self, handler: SerializerFunctionWrapHandler):
+        # Here rather than in a message's dump, so every dump path keeps it, a nesting model included.
+        data = handler(self)
+        if "fallback" not in self.model_fields_set:
+            data.pop("fallback", None)
+        return data
+
+
+class ArgBindingsResult(BaseModel):
+    """A mapped task's arguments at this map index, as the Python sidecar resolved them."""
+
+    type: Literal["ArgBindingsResult"] = "ArgBindingsResult"
+    bindings: list[Annotated[ResolvedLiteralArgBinding | XComSequenceArgBinding, Field(discriminator="kind")]]
+
+
+class ArgBindingsFailed(BaseModel):
+    """The Python sidecar could not resolve a mapped task's arguments, and what to do about it."""
+
+    type: Literal["ArgBindingsFailed"] = "ArgBindingsFailed"
+    outcome: Literal["skip", "fail", "fail_without_retry"]
+    """
+    How to end the task.
+
+    ``skip`` when a ``map()`` callable skipped the instance, ``fail_without_retry`` when the task's
+    parameters disagree with its stored bindings, and ``fail`` for any other error.
+    """
+
+    error: str
 
 
 class XComCountResponse(BaseModel):
@@ -904,7 +1002,9 @@ class DagResult(DagResponse):
 
 
 ToTask = Annotated[
-    AssetResult
+    ArgBindingsFailed
+    | ArgBindingsResult
+    | AssetResult
     | AssetsByAliasResult
     | AssetEventsResult
     | AssetStateStoreResult
@@ -1004,7 +1104,21 @@ class GetXCom(BaseModel):
     task_id: str
     map_index: int | None = None
     include_prior_dates: bool = False
+    # The producer's region and pass, named explicitly instead of resolved from the reader's.
+    region_id: UUID | None = None
+    region_index: int | None = None
     type: Literal["GetXCom"] = "GetXCom"
+
+
+class ResolveArgBindings(BaseModel):
+    """Have the Python sidecar resolve a Dag definition's task arguments at this map index."""
+
+    type: Literal["ResolveArgBindings"] = "ResolveArgBindings"
+
+    dag: dict[str, JsonValue] = Field(repr=False)
+    """
+    The serialized Dag document as the runtime writes it for the Dag processor: ``{"__version": ..., "dag": {...}}``.
+    """
 
 
 class GetXComCount(BaseModel):
@@ -1362,6 +1476,7 @@ class GetDag(BaseModel):
 
 ToSupervisor = Annotated[
     AwaitInputTask
+    | ResolveArgBindings
     | ClearAssetStateStoreByName
     | ClearAssetStateStoreByUri
     | ClearTaskStateStore

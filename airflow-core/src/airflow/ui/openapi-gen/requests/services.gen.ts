@@ -3,7 +3,7 @@
 import type { CancelablePromise } from './core/CancelablePromise';
 import { OpenAPI } from './core/OpenAPI';
 import { request as __request } from './core/request';
-import type { GetAssetsData, GetAssetsResponse, GetAssetAliasesData, GetAssetAliasesResponse, GetAssetAliasData, GetAssetAliasResponse, GetAssetEventsData, GetAssetEventsResponse, CreateAssetEventData, CreateAssetEventResponse, MaterializeAssetData, MaterializeAssetResponse, GetAssetQueuedEventsData, GetAssetQueuedEventsResponse, DeleteAssetQueuedEventsData, DeleteAssetQueuedEventsResponse, GetAssetData, GetAssetResponse, GetDagAssetQueuedEventsData, GetDagAssetQueuedEventsResponse, DeleteDagAssetQueuedEventsData, DeleteDagAssetQueuedEventsResponse, GetDagAssetQueuedEventData, GetDagAssetQueuedEventResponse, DeleteDagAssetQueuedEventData, DeleteDagAssetQueuedEventResponse, GetAssetsUiData, GetAssetsUiResponse, NextRunAssetsData, NextRunAssetsResponse2, GetAssetPartitionsData, GetAssetPartitionsResponse, ListBackfillsData, ListBackfillsResponse, CreateBackfillData, CreateBackfillResponse, GetBackfillData, GetBackfillResponse, ListBackfillDagRunsData, ListBackfillDagRunsResponse, PauseBackfillData, PauseBackfillResponse, UnpauseBackfillData, UnpauseBackfillResponse, CancelBackfillData, CancelBackfillResponse, CreateBackfillDryRunData, CreateBackfillDryRunResponse, ListBackfillsUiData, ListBackfillsUiResponse, DeleteConnectionData, DeleteConnectionResponse, GetConnectionData, GetConnectionResponse, PatchConnectionData, PatchConnectionResponse, GetConnectionTestData, GetConnectionTestResponse, EnqueueConnectionTestData, EnqueueConnectionTestResponse, GetConnectionsData, GetConnectionsResponse, PostConnectionData, PostConnectionResponse, BulkConnectionsData, BulkConnectionsResponse, TestConnectionData, TestConnectionResponse, CreateDefaultConnectionsResponse, HookMetaDataResponse, GetDagRunData, GetDagRunResponse, DeleteDagRunData, DeleteDagRunResponse, PatchDagRunData, PatchDagRunResponse, BulkDagRunsData, BulkDagRunsResponse, GetDagRunsData, GetDagRunsResponse, TriggerDagRunData, TriggerDagRunResponse, GetUpstreamAssetEventsData, GetUpstreamAssetEventsResponse, ClearDagRunData, ClearDagRunResponse, WaitDagRunUntilFinishedData, WaitDagRunUntilFinishedResponse, GetListDagRunsBatchData, GetListDagRunsBatchResponse, ClearDagRunsData, ClearDagRunsResponse, ClearDagRunPartitionsData, ClearDagRunPartitionsResponse, GetDagRunStatsData, GetDagRunStatsResponse, GetExecutionData, GetExecutionResponse, GetDagVersionDiffData, GetDagVersionDiffResponse, GetDagSourceData, GetDagSourceResponse, GetDagBundlesData, GetDagBundlesResponse, GetDagBundleData, GetDagBundleResponse, GetDagBundleFilesData, GetDagBundleFilesResponse, GetDagBundleCountResponse, GetDagStatsData, GetDagStatsResponse, GetConfigData, GetConfigResponse, GetConfigValueData, GetConfigValueResponse, GetConfigsResponse, ListDagWarningsData, ListDagWarningsResponse, GetDagsData, GetDagsResponse, PatchDagsData, PatchDagsResponse, GetDagData, GetDagResponse, PatchDagData, PatchDagResponse, DeleteDagData, DeleteDagResponse, GetDagDetailsData, GetDagDetailsResponse, BulkDagsData, BulkDagsResponse, FavoriteDagData, FavoriteDagResponse, UnfavoriteDagData, UnfavoriteDagResponse, GetDagTagsData, GetDagTagsResponse, GetDagsUiData, GetDagsUiResponse, GetDagTimetableTypesUiData, GetDagTimetableTypesUiResponse, GetDagFoldersResponse, GetLatestRunInfoData, GetLatestRunInfoResponse, GetDagRunStateCountsUiData, GetDagRunStateCountsUiResponse, GetRecentTaskInstanceStateCountsUiData, GetRecentTaskInstanceStateCountsUiResponse, GetEventLogData, GetEventLogResponse, GetEventLogsData, GetEventLogsResponse, GetExtraLinksData, GetExtraLinksResponse, GetTaskInstanceData, GetTaskInstanceResponse, PatchTaskInstanceData, PatchTaskInstanceResponse, DeleteTaskInstanceData, DeleteTaskInstanceResponse, GetMappedTaskInstancesData, GetMappedTaskInstancesResponse, GetTaskInstanceDependenciesByMapIndexData, GetTaskInstanceDependenciesByMapIndexResponse, GetTaskInstanceDependenciesData, GetTaskInstanceDependenciesResponse, GetTaskInstanceTriesData, GetTaskInstanceTriesResponse, GetMappedTaskInstanceTriesData, GetMappedTaskInstanceTriesResponse, GetMappedTaskInstanceData, GetMappedTaskInstanceResponse, PatchTaskInstanceByMapIndexData, PatchTaskInstanceByMapIndexResponse, GetTaskInstancesData, GetTaskInstancesResponse, BulkTaskInstancesData, BulkTaskInstancesResponse, GetTaskInstancesBatchData, GetTaskInstancesBatchResponse, GetTaskInstanceTryDetailsData, GetTaskInstanceTryDetailsResponse, GetMappedTaskInstanceTryDetailsData, GetMappedTaskInstanceTryDetailsResponse, PostClearTaskInstancesData, PostClearTaskInstancesResponse, PatchTaskGroupInstancesData, PatchTaskGroupInstancesResponse, PatchTaskGroupInstancesDryRunData, PatchTaskGroupInstancesDryRunResponse, PatchTaskInstanceDryRunByMapIndexData, PatchTaskInstanceDryRunByMapIndexResponse, PatchTaskInstanceDryRunData, PatchTaskInstanceDryRunResponse, GetLogData, GetLogResponse, GetExternalLogUrlData, GetExternalLogUrlResponse, UpdateHitlDetailData, UpdateHitlDetailResponse, GetHitlDetailData, GetHitlDetailResponse, GetHitlDetailTryDetailData, GetHitlDetailTryDetailResponse, GetHitlDetailsData, GetHitlDetailsResponse, GetImportErrorData, GetImportErrorResponse, GetImportErrorsData, GetImportErrorsResponse, GetJobsData, GetJobsResponse, GetPluginsData, GetPluginsResponse, ImportErrorsResponse, DeletePoolData, DeletePoolResponse, GetPoolData, GetPoolResponse, PatchPoolData, PatchPoolResponse, GetPoolsData, GetPoolsResponse, PostPoolData, PostPoolResponse, BulkPoolsData, BulkPoolsResponse, GetProvidersData, GetProvidersResponse, GetProviderData, GetProviderResponse, ListAssetStateStoreData, ListAssetStateStoreResponse, ClearAssetStateStoreData, ClearAssetStateStoreResponse, GetAssetStateStoreData, GetAssetStateStoreResponse, SetAssetStateStoreData, SetAssetStateStoreResponse, DeleteAssetStateStoreData, DeleteAssetStateStoreResponse, ListTaskStateStoreData, ListTaskStateStoreResponse, ClearTaskStateStoreData, ClearTaskStateStoreResponse, GetTaskStateStoreData, GetTaskStateStoreResponse, SetTaskStateStoreData, SetTaskStateStoreResponse, PatchTaskStateStoreData, PatchTaskStateStoreResponse, DeleteTaskStateStoreData, DeleteTaskStateStoreResponse, GetXcomEntryData, GetXcomEntryResponse, UpdateXcomEntryData, UpdateXcomEntryResponse, DeleteXcomEntryData, DeleteXcomEntryResponse, GetXcomEntriesData, GetXcomEntriesResponse, CreateXcomEntryData, CreateXcomEntryResponse, GetTasksData, GetTasksResponse, GetTaskData, GetTaskResponse, GetTriggersData, GetTriggersResponse, GetTriggerData, GetTriggerResponse, DeleteVariableData, DeleteVariableResponse, GetVariableData, GetVariableResponse, PatchVariableData, PatchVariableResponse, GetVariablesData, GetVariablesResponse, PostVariableData, PostVariableResponse, BulkVariablesData, BulkVariablesResponse, ReparseDagFileData, ReparseDagFileResponse, GetDagVersionData, GetDagVersionResponse, GetDagVersionsData, GetDagVersionsResponse, GetHealthResponse, GetVersionResponse, LoginData, LoginResponse, GetCliLoginMetadataResponse, LogoutResponse, GetAuthMenusResponse, GetCurrentUserInfoResponse, GenerateTokenData, GenerateTokenResponse2, GetPartitionedDagRunsData, GetPartitionedDagRunsResponse, GetPendingPartitionedDagRunData, GetPendingPartitionedDagRunResponse, GetDependenciesData, GetDependenciesResponse, HistoricalMetricsData, HistoricalMetricsResponse, DagStatsResponse2, GetDeadlinesData, GetDeadlinesResponse, GetDagDeadlineAlertsData, GetDagDeadlineAlertsResponse, GetCallbackLogsData, GetCallbackLogsResponse, GetDurableExecutionData, GetDurableExecutionResponse, StructureDataData, StructureDataResponse2, GetDagStructureData, GetDagStructureResponse, GetGridRunsData, GetGridRunsResponse, GetGridTiSummariesStreamData, GetGridTiSummariesStreamResponse, GetLoopSummaryData, GetLoopSummaryResponse, GetLoopHistoryData, GetLoopHistoryResponse, GetGanttDataData, GetGanttDataResponse, GetCalendarData, GetCalendarResponse, GetCalendarDeadlinesData, GetCalendarDeadlinesResponse, ListTeamsData, ListTeamsResponse } from './types.gen';
+import type { GetAssetsData, GetAssetsResponse, GetAssetAliasesData, GetAssetAliasesResponse, GetAssetAliasData, GetAssetAliasResponse, GetAssetEventsData, GetAssetEventsResponse, CreateAssetEventData, CreateAssetEventResponse, MaterializeAssetData, MaterializeAssetResponse, GetAssetQueuedEventsData, GetAssetQueuedEventsResponse, DeleteAssetQueuedEventsData, DeleteAssetQueuedEventsResponse, GetAssetData, GetAssetResponse, GetDagAssetQueuedEventsData, GetDagAssetQueuedEventsResponse, DeleteDagAssetQueuedEventsData, DeleteDagAssetQueuedEventsResponse, GetDagAssetQueuedEventData, GetDagAssetQueuedEventResponse, DeleteDagAssetQueuedEventData, DeleteDagAssetQueuedEventResponse, PatchAssetWatcherData, PatchAssetWatcherResponse, GetAssetsUiData, GetAssetsUiResponse, NextRunAssetsData, NextRunAssetsResponse2, GetAssetPartitionsData, GetAssetPartitionsResponse, ListBackfillsData, ListBackfillsResponse, CreateBackfillData, CreateBackfillResponse, GetBackfillData, GetBackfillResponse, ListBackfillDagRunsData, ListBackfillDagRunsResponse, PauseBackfillData, PauseBackfillResponse, UnpauseBackfillData, UnpauseBackfillResponse, CancelBackfillData, CancelBackfillResponse, CreateBackfillDryRunData, CreateBackfillDryRunResponse, GetBackfillProgressData, GetBackfillProgressResponse, DeleteConnectionData, DeleteConnectionResponse, GetConnectionData, GetConnectionResponse, PatchConnectionData, PatchConnectionResponse, GetConnectionTestData, GetConnectionTestResponse, EnqueueConnectionTestData, EnqueueConnectionTestResponse, GetConnectionsData, GetConnectionsResponse, PostConnectionData, PostConnectionResponse, BulkConnectionsData, BulkConnectionsResponse, TestConnectionData, TestConnectionResponse, CreateDefaultConnectionsResponse, HookMetaDataResponse, GetDagRunData, GetDagRunResponse, DeleteDagRunData, DeleteDagRunResponse, PatchDagRunData, PatchDagRunResponse, BulkDagRunsData, BulkDagRunsResponse, GetDagRunsData, GetDagRunsResponse, TriggerDagRunData, TriggerDagRunResponse, GetUpstreamAssetEventsData, GetUpstreamAssetEventsResponse, ClearDagRunData, ClearDagRunResponse, WaitDagRunUntilFinishedData, WaitDagRunUntilFinishedResponse, GetListDagRunsBatchData, GetListDagRunsBatchResponse, ClearDagRunsData, ClearDagRunsResponse, ClearDagRunPartitionsData, ClearDagRunPartitionsResponse, GetDagRunStatsData, GetDagRunStatsResponse, GetExecutionData, GetExecutionResponse, GetDagVersionDiffData, GetDagVersionDiffResponse, GetDagSourceData, GetDagSourceResponse, GetDagBundlesData, GetDagBundlesResponse, GetDagBundleData, GetDagBundleResponse, GetDagBundleFilesData, GetDagBundleFilesResponse, GetDagBundleCountResponse, GetDagStatsData, GetDagStatsResponse, GetConfigData, GetConfigResponse, GetConfigValueData, GetConfigValueResponse, GetConfigsResponse, ListDagWarningsData, ListDagWarningsResponse, GetDagsData, GetDagsResponse, PatchDagsData, PatchDagsResponse, GetDagData, GetDagResponse, PatchDagData, PatchDagResponse, DeleteDagData, DeleteDagResponse, GetDagDetailsData, GetDagDetailsResponse, BulkDagsData, BulkDagsResponse, FavoriteDagData, FavoriteDagResponse, UnfavoriteDagData, UnfavoriteDagResponse, GetDagTagsData, GetDagTagsResponse, GetDagsUiData, GetDagsUiResponse, GetDagTimetableTypesUiData, GetDagTimetableTypesUiResponse, GetDagFoldersResponse, GetLatestRunInfoData, GetLatestRunInfoResponse, GetDagRunStateCountsUiData, GetDagRunStateCountsUiResponse, GetRecentTaskInstanceStateCountsUiData, GetRecentTaskInstanceStateCountsUiResponse, GetEventLogData, GetEventLogResponse, GetEventLogsData, GetEventLogsResponse, GetExtraLinksData, GetExtraLinksResponse, GetTaskInstanceData, GetTaskInstanceResponse, PatchTaskInstanceData, PatchTaskInstanceResponse, DeleteTaskInstanceData, DeleteTaskInstanceResponse, GetMappedTaskInstancesData, GetMappedTaskInstancesResponse, GetTaskInstanceDependenciesByMapIndexData, GetTaskInstanceDependenciesByMapIndexResponse, GetTaskInstanceDependenciesData, GetTaskInstanceDependenciesResponse, GetTaskInstanceTriesData, GetTaskInstanceTriesResponse, GetMappedTaskInstanceTriesData, GetMappedTaskInstanceTriesResponse, GetMappedTaskInstanceData, GetMappedTaskInstanceResponse, PatchTaskInstanceByMapIndexData, PatchTaskInstanceByMapIndexResponse, GetTaskInstancesData, GetTaskInstancesResponse, BulkTaskInstancesData, BulkTaskInstancesResponse, GetTaskInstancesBatchData, GetTaskInstancesBatchResponse, GetTaskInstanceTryDetailsData, GetTaskInstanceTryDetailsResponse, GetMappedTaskInstanceTryDetailsData, GetMappedTaskInstanceTryDetailsResponse, PostClearTaskInstancesData, PostClearTaskInstancesResponse, PatchTaskGroupInstancesData, PatchTaskGroupInstancesResponse, PatchTaskGroupInstancesDryRunData, PatchTaskGroupInstancesDryRunResponse, PatchTaskInstanceDryRunByMapIndexData, PatchTaskInstanceDryRunByMapIndexResponse, PatchTaskInstanceDryRunData, PatchTaskInstanceDryRunResponse, GetLogData, GetLogResponse, GetExternalLogUrlData, GetExternalLogUrlResponse, UpdateHitlDetailData, UpdateHitlDetailResponse, GetHitlDetailData, GetHitlDetailResponse, GetHitlDetailTryDetailData, GetHitlDetailTryDetailResponse, GetHitlDetailsData, GetHitlDetailsResponse, GetImportErrorData, GetImportErrorResponse, GetImportErrorsData, GetImportErrorsResponse, GetJobsData, GetJobsResponse, GetPluginsData, GetPluginsResponse, ImportErrorsResponse, DeletePoolData, DeletePoolResponse, GetPoolData, GetPoolResponse, PatchPoolData, PatchPoolResponse, GetPoolsData, GetPoolsResponse, PostPoolData, PostPoolResponse, BulkPoolsData, BulkPoolsResponse, GetProvidersData, GetProvidersResponse, GetProviderData, GetProviderResponse, ListAssetStateStoreData, ListAssetStateStoreResponse, ClearAssetStateStoreData, ClearAssetStateStoreResponse, GetAssetStateStoreData, GetAssetStateStoreResponse, SetAssetStateStoreData, SetAssetStateStoreResponse, DeleteAssetStateStoreData, DeleteAssetStateStoreResponse, ListTaskStateStoreData, ListTaskStateStoreResponse, ClearTaskStateStoreData, ClearTaskStateStoreResponse, GetTaskStateStoreData, GetTaskStateStoreResponse, SetTaskStateStoreData, SetTaskStateStoreResponse, PatchTaskStateStoreData, PatchTaskStateStoreResponse, DeleteTaskStateStoreData, DeleteTaskStateStoreResponse, GetXcomEntryData, GetXcomEntryResponse, UpdateXcomEntryData, UpdateXcomEntryResponse, DeleteXcomEntryData, DeleteXcomEntryResponse, GetXcomEntriesData, GetXcomEntriesResponse, CreateXcomEntryData, CreateXcomEntryResponse, GetTasksData, GetTasksResponse, GetTaskData, GetTaskResponse, GetTriggersData, GetTriggersResponse, GetTriggerData, GetTriggerResponse, GetTriggerLogsData, GetTriggerLogsResponse, DeleteVariableData, DeleteVariableResponse, GetVariableData, GetVariableResponse, PatchVariableData, PatchVariableResponse, GetVariablesData, GetVariablesResponse, PostVariableData, PostVariableResponse, BulkVariablesData, BulkVariablesResponse, ReparseDagFileData, ReparseDagFileResponse, GetDagVersionData, GetDagVersionResponse, GetDagVersionsData, GetDagVersionsResponse, GetHealthResponse, GetVersionResponse, LoginData, LoginResponse, GetCliLoginMetadataResponse, LogoutResponse, GetAuthMenusResponse, GetCurrentUserInfoResponse, GenerateTokenData, GenerateTokenResponse2, GetPartitionedDagRunsData, GetPartitionedDagRunsResponse, GetPendingPartitionedDagRunData, GetPendingPartitionedDagRunResponse, GetDependenciesData, GetDependenciesResponse, HistoricalMetricsData, HistoricalMetricsResponse, DagStatsResponse2, GetDeadlinesData, GetDeadlinesResponse, GetDagDeadlineAlertsData, GetDagDeadlineAlertsResponse, GetCallbackLogsData, GetCallbackLogsResponse, GetDurableExecutionData, GetDurableExecutionResponse, StructureDataData, StructureDataResponse2, GetDagStructureData, GetDagStructureResponse, GetGridRunsData, GetGridRunsResponse, GetGridTiSummariesStreamData, GetGridTiSummariesStreamResponse, GetLoopSummaryData, GetLoopSummaryResponse, GetLoopHistoryData, GetLoopHistoryResponse, GetGanttDataData, GetGanttDataResponse, GetCalendarData, GetCalendarResponse, GetCalendarDeadlinesData, GetCalendarDeadlinesResponse, ListTeamsData, ListTeamsResponse } from './types.gen';
 
 export class AssetService {
     /**
@@ -184,7 +184,7 @@ export class AssetService {
                 401: 'Unauthorized',
                 403: 'Forbidden',
                 404: 'Not Found',
-                422: 'Validation Error'
+                422: 'Unprocessable Entity'
             }
         });
     }
@@ -420,6 +420,35 @@ export class AssetService {
     }
     
     /**
+     * Patch Asset Watcher
+     * Pause or resume an asset watcher.
+     * @param data The data for the request.
+     * @param data.assetId
+     * @param data.triggerId
+     * @param data.requestBody
+     * @returns AssetWatcherResponse Successful Response
+     * @throws ApiError
+     */
+    public static patchAssetWatcher(data: PatchAssetWatcherData): CancelablePromise<PatchAssetWatcherResponse> {
+        return __request(OpenAPI, {
+            method: 'PATCH',
+            url: '/api/v2/assets/{asset_id}/watchers/{trigger_id}',
+            path: {
+                asset_id: data.assetId,
+                trigger_id: data.triggerId
+            },
+            body: data.requestBody,
+            mediaType: 'application/json',
+            errors: {
+                401: 'Unauthorized',
+                403: 'Forbidden',
+                404: 'Not Found',
+                422: 'Validation Error'
+            }
+        });
+    }
+    
+    /**
      * Get Assets
      * Get assets. Like the public endpoint, but also supports sorting by group and last asset event timestamp.
      * @param data The data for the request.
@@ -533,15 +562,44 @@ export class AssetService {
 export class BackfillService {
     /**
      * List Backfills
+     * List backfills.
+     *
+     * Leave out `dag_id` to list backfills across all Dags the user can read.
      * @param data The data for the request.
      * @param data.dagId
      * @param data.limit
      * @param data.offset
      * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
+     * @param data.fromDateGte
+     * @param data.fromDateGt
+     * @param data.fromDateLte
+     * @param data.fromDateLt
+     * @param data.toDateGte
+     * @param data.toDateGt
+     * @param data.toDateLte
+     * @param data.toDateLt
+     * @param data.createdAtGte
+     * @param data.createdAtGt
+     * @param data.createdAtLte
+     * @param data.createdAtLt
+     * @param data.completedAtGte
+     * @param data.completedAtGt
+     * @param data.completedAtLte
+     * @param data.completedAtLt
+     * @param data.maxActiveRunsGte
+     * @param data.maxActiveRunsGt
+     * @param data.maxActiveRunsLte
+     * @param data.maxActiveRunsLt
+     * @param data.durationGte Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     * @param data.durationGt Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     * @param data.durationLte Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     * @param data.durationLt Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     * @param data.reprocessBehavior
+     * @param data.active `true` returns backfills that have not completed yet, `false` returns completed or cancelled ones.
      * @returns BackfillCollectionResponse Successful Response
      * @throws ApiError
      */
-    public static listBackfills(data: ListBackfillsData): CancelablePromise<ListBackfillsResponse> {
+    public static listBackfills(data: ListBackfillsData = {}): CancelablePromise<ListBackfillsResponse> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/v2/backfills',
@@ -549,7 +607,33 @@ export class BackfillService {
                 dag_id: data.dagId,
                 limit: data.limit,
                 offset: data.offset,
-                order_by: data.orderBy
+                order_by: data.orderBy,
+                from_date_gte: data.fromDateGte,
+                from_date_gt: data.fromDateGt,
+                from_date_lte: data.fromDateLte,
+                from_date_lt: data.fromDateLt,
+                to_date_gte: data.toDateGte,
+                to_date_gt: data.toDateGt,
+                to_date_lte: data.toDateLte,
+                to_date_lt: data.toDateLt,
+                created_at_gte: data.createdAtGte,
+                created_at_gt: data.createdAtGt,
+                created_at_lte: data.createdAtLte,
+                created_at_lt: data.createdAtLt,
+                completed_at_gte: data.completedAtGte,
+                completed_at_gt: data.completedAtGt,
+                completed_at_lte: data.completedAtLte,
+                completed_at_lt: data.completedAtLt,
+                max_active_runs_gte: data.maxActiveRunsGte,
+                max_active_runs_gt: data.maxActiveRunsGt,
+                max_active_runs_lte: data.maxActiveRunsLte,
+                max_active_runs_lt: data.maxActiveRunsLt,
+                duration_gte: data.durationGte,
+                duration_gt: data.durationGt,
+                duration_lte: data.durationLte,
+                duration_lt: data.durationLt,
+                reprocess_behavior: data.reprocessBehavior,
+                active: data.active
             },
             errors: {
                 401: 'Unauthorized',
@@ -737,76 +821,19 @@ export class BackfillService {
     }
     
     /**
-     * List Backfills Ui
+     * Get Backfill Progress
+     * Return Dag run progress counts for a backfill, excluding skipped slots.
      * @param data The data for the request.
-     * @param data.limit
-     * @param data.offset
-     * @param data.fromDateGte
-     * @param data.fromDateGt
-     * @param data.fromDateLte
-     * @param data.fromDateLt
-     * @param data.toDateGte
-     * @param data.toDateGt
-     * @param data.toDateLte
-     * @param data.toDateLt
-     * @param data.createdAtGte
-     * @param data.createdAtGt
-     * @param data.createdAtLte
-     * @param data.createdAtLt
-     * @param data.completedAtGte
-     * @param data.completedAtGt
-     * @param data.completedAtLte
-     * @param data.completedAtLt
-     * @param data.maxActiveRunsGte
-     * @param data.maxActiveRunsGt
-     * @param data.maxActiveRunsLte
-     * @param data.maxActiveRunsLt
-     * @param data.durationGte
-     * @param data.durationGt
-     * @param data.durationLte
-     * @param data.durationLt
-     * @param data.reprocessBehavior
-     * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
-     * @param data.dagId
-     * @param data.active
-     * @returns BackfillCollectionResponse Successful Response
+     * @param data.backfillId
+     * @returns BackfillProgressResponse Successful Response
      * @throws ApiError
      */
-    public static listBackfillsUi(data: ListBackfillsUiData = {}): CancelablePromise<ListBackfillsUiResponse> {
+    public static getBackfillProgress(data: GetBackfillProgressData): CancelablePromise<GetBackfillProgressResponse> {
         return __request(OpenAPI, {
             method: 'GET',
-            url: '/ui/backfills',
-            query: {
-                limit: data.limit,
-                offset: data.offset,
-                from_date_gte: data.fromDateGte,
-                from_date_gt: data.fromDateGt,
-                from_date_lte: data.fromDateLte,
-                from_date_lt: data.fromDateLt,
-                to_date_gte: data.toDateGte,
-                to_date_gt: data.toDateGt,
-                to_date_lte: data.toDateLte,
-                to_date_lt: data.toDateLt,
-                created_at_gte: data.createdAtGte,
-                created_at_gt: data.createdAtGt,
-                created_at_lte: data.createdAtLte,
-                created_at_lt: data.createdAtLt,
-                completed_at_gte: data.completedAtGte,
-                completed_at_gt: data.completedAtGt,
-                completed_at_lte: data.completedAtLte,
-                completed_at_lt: data.completedAtLt,
-                max_active_runs_gte: data.maxActiveRunsGte,
-                max_active_runs_gt: data.maxActiveRunsGt,
-                max_active_runs_lte: data.maxActiveRunsLte,
-                max_active_runs_lt: data.maxActiveRunsLt,
-                duration_gte: data.durationGte,
-                duration_gt: data.durationGt,
-                duration_lte: data.durationLte,
-                duration_lt: data.durationLt,
-                reprocess_behavior: data.reprocessBehavior,
-                order_by: data.orderBy,
-                dag_id: data.dagId,
-                active: data.active
+            url: '/ui/backfills/{backfill_id}/progress',
+            path: {
+                backfill_id: data.backfillId
             },
             errors: {
                 404: 'Not Found',
@@ -1026,6 +1053,9 @@ export class ConnectionService {
      * Test Connection
      * Test an API connection.
      *
+     * Send only ``connection_id`` to test the stored connection as it is, or a complete connection to
+     * test it exactly as given.
+     *
      * This method first creates an in-memory transient conn_id & exports that to an env var,
      * as some hook classes tries to find out the `conn` from their __init__ method & errors out if not found.
      * It also deletes the conn id env connection after the test.
@@ -1041,9 +1071,9 @@ export class ConnectionService {
             body: data.requestBody,
             mediaType: 'application/json',
             errors: {
-                400: 'Bad Request',
                 401: 'Unauthorized',
                 403: 'Forbidden',
+                404: 'Not Found',
                 422: 'Validation Error'
             }
         });
@@ -1937,6 +1967,9 @@ export class DagWarningService {
     /**
      * List Dag Warnings
      * Get a list of Dag warnings.
+     *
+     * Some warnings are computed for a whole Dag file rather than for a single Dag.
+     * Their message is replaced with a placeholder when the file also defines Dags the user cannot read.
      * @param data The data for the request.
      * @param data.dagId
      * @param data.warningType
@@ -2412,19 +2445,24 @@ export class DagService {
     
     /**
      * Get Dag Folders
-     * Get the distinct folders the readable Dags live in, scoped to their bundle.
+     * Get the distinct folders the readable Dags and import errors live in, scoped to their bundle.
      *
      * A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
      * bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
      * path can exist in several bundles, so every folder is paired with its bundle
-     * name to keep them apart. Dags located directly at the bundle root have no folder
-     * and are not represented here. The result powers the folder navigation tree in
-     * the UI, which reconstructs the hierarchy by splitting each path on ``/`` and
-     * groups it under its bundle when more than one bundle is present.
+     * name to keep them apart. Dags located directly at the bundle root are
+     * represented by an empty ``folder`` string so root-only bundles appear
+     * alongside multi-folder bundles and bundle roots stay distinguishable. The
+     * result powers the folder navigation tree in the UI, which reconstructs the
+     * hierarchy by splitting each path on ``/`` and groups it under its bundle
+     * when more than one bundle is present.
      *
      * Stale Dags are left out to match the Dag list, which hides them by default: keeping
      * them would surface folders (or whole bundles, once they stop being parsed) that
      * select down to an empty list.
+     *
+     * Folders of import errors the caller may read through ``GET /importErrors`` are included
+     * too, so a folder whose files all fail to parse can still be selected to see its errors.
      * @returns DagFolderCollectionResponse Successful Response
      * @throws ApiError
      */
@@ -3993,6 +4031,7 @@ export class ImportErrorService {
      * @param data.filenamePrefixPattern Case-sensitive, index-friendly prefix match. See "Filtering with pattern parameters".
      * @param data.filename Exact filename match. Returns only the import error for this specific file path.
      * @param data.bundleName Exact bundle name match. Returns only import errors from this specific bundle.
+     * @param data.filenameFolder Filter import errors by the folder (directory of the bundle-relative ``filename``) the file lives in. Matches the given folder and all of its subfolders; files at the bundle root never match. The value is literal (no wildcards or ``|``). The same folder may exist in several bundles, so combine it with ``bundle_name`` to scope to one bundle. Case sensitivity follows the database column collation.
      * @returns ImportErrorCollectionResponse Successful Response
      * @throws ApiError
      */
@@ -4007,7 +4046,8 @@ export class ImportErrorService {
                 filename_pattern: data.filenamePattern,
                 filename_prefix_pattern: data.filenamePrefixPattern,
                 filename: data.filename,
-                bundle_name: data.bundleName
+                bundle_name: data.bundleName,
+                filename_folder: data.filenameFolder
             },
             errors: {
                 401: 'Unauthorized',
@@ -5052,7 +5092,7 @@ export class TriggerService {
      * @param data.triggererHostname Return only the triggers assigned to the triggerer on this host.
      * @param data.dagId Return only the triggers of this Dag's task instances and callbacks.
      * @param data.assetId Return only the triggers of this asset's watchers.
-     * @param data.scheduledDagId Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference.
+     * @param data.scheduledDagId Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference. With a status filter that leaves out ``paused``, only the triggers of those watchers that are not paused.
      * @param data.teams Return only the triggers of these teams.
      * @returns TriggerCollectionResponse Successful Response
      * @throws ApiError
@@ -5102,6 +5142,60 @@ export class TriggerService {
                 403: 'Forbidden',
                 404: 'Not Found',
                 422: 'Validation Error'
+            }
+        });
+    }
+    
+    /**
+     * Get Trigger Logs
+     * Get the most recent lines a trigger logged, whatever its kind.
+     *
+     * For a deferred task's trigger, the trigger part of that task try's log; for a callback's trigger, the
+     * callback's log; for an asset watcher, its own log files. Lines come from the triggerer running it now,
+     * from remote logging, and from the API server's own log folder, merged in time order. The trigger must be
+     * visible to the caller, as in GET /triggers/{trigger_id}, and the logs of the task, callback or Dag that uses
+     * it readable.
+     *
+     * A response has a continuation token while the trigger's triggerer is live. Passed back, it gets only the
+     * lines logged since. A deferred task's or callback's token reads them from the triggerer that handed it out
+     * alone. An asset watcher's also reads on while its triggerer is late and after it moves to another
+     * triggerer: the rest of its lines on the one it left, then those on the one it is on now. An answer with no
+     * token means the lines can't be read that way any more, as when a deferred task's or callback's trigger
+     * moved to another triggerer: ask again without one. ``has_more``, or the ``Airflow-Has-More`` header of an
+     * NDJSON answer, says the read stopped at the most one request reads: ask again with the token at once for
+     * the rest.
+     *
+     * An API server reads a few trigger logs at once; past that it answers 429 at once: ask again shortly, with the
+     * same token.
+     * @param data The data for the request.
+     * @param data.triggerId
+     * @param data.tailLines Number of most recent log lines to return.
+     * @param data.token The continuation token of an earlier response, to get only the lines logged since.
+     * @param data.accept
+     * @returns TriggerLogsResponse Successful Response
+     * @throws ApiError
+     */
+    public static getTriggerLogs(data: GetTriggerLogsData): CancelablePromise<GetTriggerLogsResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/v2/triggers/{trigger_id}/logs',
+            path: {
+                trigger_id: data.triggerId
+            },
+            headers: {
+                accept: data.accept
+            },
+            query: {
+                tail_lines: data.tailLines,
+                token: data.token
+            },
+            errors: {
+                400: 'Bad Request',
+                401: 'Unauthorized',
+                403: 'Forbidden',
+                404: 'Not Found',
+                422: 'Validation Error',
+                429: 'Too Many Requests'
             }
         });
     }
@@ -6084,6 +6178,9 @@ export class GanttService {
      * @param data The data for the request.
      * @param data.dagId
      * @param data.runId
+     * @param data.mappedTaskIds Also return every try of these mapped tasks' instances, one row per map index.
+     * @param data.mapIndexGte Lowest map index returned for `mapped_task_ids`.
+     * @param data.mapIndexLte Highest map index returned for `mapped_task_ids`.
      * @param data.startDateGte
      * @param data.startDateGt
      * @param data.startDateLte
@@ -6104,6 +6201,9 @@ export class GanttService {
                 run_id: data.runId
             },
             query: {
+                mapped_task_ids: data.mappedTaskIds,
+                map_index_gte: data.mapIndexGte,
+                map_index_lte: data.mapIndexLte,
                 start_date_gte: data.startDateGte,
                 start_date_gt: data.startDateGt,
                 start_date_lte: data.startDateLte,

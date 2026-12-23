@@ -20,9 +20,31 @@ from __future__ import annotations
 
 from typing import Any
 
-from cadwyn import RequestInfo, VersionChange, convert_request_to_next_version_for
+from cadwyn_core import RequestInfo, VersionChange, convert_request_to_next_version_for, schema
+from pydantic import BaseModel, ConfigDict, model_validator
 
-from airflow.sdk.importers.yaml_importer.models import CONST_KEY, XCOM_KEYS, DagDocument
+from airflow.sdk.importers.yaml_importer.models import (
+    CONST_KEY,
+    DAG_CALLBACK_KEYS,
+    EXPAND_KEY,
+    IMPORT_KEY,
+    KEYWORD_KEY,
+    TASK_ASSET_IO_KEYS,
+    TASK_CALLBACK_KEYS,
+    XCOM_KEYS,
+    DagDocument,
+    Task,
+    XComRef,
+)
+
+
+class _KeyedXComOperand(BaseModel):
+    """The operand of the removed ``{$x: {task: t, key: k}}`` form."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task: str
+    key: str | None = None
 
 
 def _flatten_task_values(task: Any) -> Any:
@@ -66,7 +88,13 @@ class FlattenKeyedXComReference(VersionChange):
     """
 
     description = __doc__
-    instructions_to_migrate_to_previous_version = ()
+    instructions_to_migrate_to_previous_version = (
+        schema(XComRef).field("target").had(type=str | _KeyedXComOperand),
+        schema(XComRef).validator("_reject_nested_target").didnt_exist,
+        # It reads XCom targets as task IDs, which the operand above is not. HEAD checks the
+        # references after migration.
+        schema(DagDocument).validator("_check_refs").didnt_exist,
+    )
 
     @convert_request_to_next_version_for(DagDocument)  # type: ignore[arg-type]
     def flatten_keyed_xcom_reference(request: RequestInfo) -> None:
@@ -75,3 +103,83 @@ class FlattenKeyedXComReference(VersionChange):
             body["tasks"] = [_flatten_task_values(task) for task in tasks]
         if isinstance(templates := body.get("templates"), dict):
             body["templates"] = {name: _flatten_task_values(spec) for name, spec in templates.items()}
+
+
+def _is_mapping_value(value: Any) -> bool:
+    return isinstance(value, dict) and (EXPAND_KEY in value or KEYWORD_KEY in value)
+
+
+@model_validator(mode="before")
+def _reject_task_mapping(cls: type[Task], data: Any) -> Any:
+    """Reject ``$expand`` and ``{$: expand}``, which this version does not have."""
+    if not isinstance(data, dict):
+        return data
+    # Head's own validator may already have moved the $expand key to the task.
+    if EXPAND_KEY in data or any(
+        isinstance(args := data.get(name), dict)
+        and (EXPAND_KEY in args or any(_is_mapping_value(v) for v in args.values()))
+        for name in ("with", "run")
+    ):
+        raise ValueError("task mapping ($expand) needs $schema version 2027-02-28 or later")
+    return data
+
+
+class AddTaskMapping(VersionChange):
+    """
+    Map a task over a source with ``$expand``.
+
+    A document of an older version that uses ``$expand`` or ``{$: expand}`` is
+    rejected, instead of being mapped as if it were of this version.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (schema(Task).validator(_reject_task_mapping).existed,)
+
+
+def _contains_import_marker(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_contains_import_marker(item) for item in value)
+    if not isinstance(value, dict) or CONST_KEY in value:
+        return False
+    return IMPORT_KEY in value or any(_contains_import_marker(v) for v in value.values())
+
+
+def _task_uses_import_marker(task: Any) -> bool:
+    return isinstance(task, dict) and any(
+        _contains_import_marker(task.get(k)) for k in ("with", *TASK_CALLBACK_KEYS, *TASK_ASSET_IO_KEYS)
+    )
+
+
+@model_validator(mode="before")
+def _reject_import_marker(cls: type[DagDocument], data: Any) -> Any:
+    """
+    Reject ``$import``, which this version does not have.
+
+    Only keys where it now has a meaning are checked. Elsewhere, such as in
+    ``params``, it is still a literal mapping, as it was in this version.
+    """
+    if not isinstance(data, dict):
+        return data
+    tasks = data.get("tasks")
+    templates = data.get("templates")
+    if (
+        any(_contains_import_marker(data.get(k)) for k in DAG_CALLBACK_KEYS)
+        or (isinstance(tasks, list) and any(_task_uses_import_marker(t) for t in tasks))
+        or (isinstance(templates, dict) and any(_task_uses_import_marker(t) for t in templates.values()))
+    ):
+        raise ValueError("$import needs $schema version 2027-02-28 or later")
+    return data
+
+
+class AddImportMarker(VersionChange):
+    """
+    Refer to a Python object with ``$import``.
+
+    A document of an older version that uses ``$import`` is rejected, instead
+    of having Python objects imported as if it were of this version.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(DagDocument).validator(_reject_import_marker).existed,
+    )

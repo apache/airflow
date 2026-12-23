@@ -549,7 +549,10 @@ class TestClassification:
 
         policy.evaluate(RuntimeError("x"), try_number=1, max_tries=3)
 
-        assert agent.run_sync.call_args.kwargs["model_settings"] == {"timeout": 7.5}
+        assert agent.run_sync.call_args.kwargs["model_settings"] == {
+            "timeout": 7.5,
+            "request_timeout": 7.5,
+        }
 
 
 class TestConfidenceGate:

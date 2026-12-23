@@ -65,6 +65,7 @@ from airflow.providers.common.compat.security.access_view import (
 )
 from airflow.providers.fab.auth_manager.models import Role, User
 from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
+from airflow.providers.fab.auth_manager.security_manager.passwords import is_empty_password
 from airflow.providers.fab.version_compat import AIRFLOW_V_3_1_PLUS
 from airflow.providers.fab.www.app import create_app
 from airflow.providers.fab.www.security import permissions
@@ -455,8 +456,7 @@ class FabAuthManager(BaseAuthManager[User]):
             return self.flask_app.config.get("AUTH_ROLE_PUBLIC")
         return None
 
-    @provide_session
-    def build_public_user(self, *, session: Session = NEW_SESSION) -> AnonymousUser | None:
+    async def build_public_user(self) -> AnonymousUser | None:
         """
         Build an :class:`AnonymousUser` pre-populated with the configured public role.
 
@@ -473,7 +473,8 @@ class FabAuthManager(BaseAuthManager[User]):
             return None
 
         user = AnonymousUser()
-        role = session.scalar(select(Role).where(Role.name == public_role_name))
+        async with create_session_async() as session:
+            role = await session.scalar(select(Role).where(Role.name == public_role_name))
         # ``AnonymousUser.roles``/``perms`` normally resolve lazily through Flask's
         # ``current_app``. Writing ``_roles``/``_perms`` directly freezes a snapshot for
         # the lifetime of a single FastAPI authorization check.
@@ -509,12 +510,11 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         username = body.get("username")
         password = body.get("password")
-        # Treat a password made only of NUL bytes as empty, as Flask-AppBuilder's login API does.
         if (
             not isinstance(username, str)
             or not isinstance(password, str)
             or not username
-            or not password.strip("\x00")
+            or is_empty_password(password)
         ):
             raise ValueError("Username and password must be provided")
 
@@ -675,6 +675,13 @@ class FabAuthManager(BaseAuthManager[User]):
                 resource_type=_MAP_MENU_ITEM_TO_FAB_RESOURCE_TYPE.get(menu_item, menu_item.value),
                 user=user,
             )
+            # The Required Actions page lists task instances, so it needs Task Instance read too.
+            and (
+                menu_item != getattr(MenuItem, "REQUIRED_ACTIONS", None)
+                or self.is_authorized_dag(
+                    method="GET", access_entity=DagAccessEntity.TASK_INSTANCE, user=user
+                )
+            )
         ]
 
     @provide_session
@@ -688,12 +695,15 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         Get the ids of the assets the user has access to.
 
-        Fab auth manager does not allow fine-grained access with assets. Thus, return all the asset ids.
+        Fab auth manager does not allow fine-grained access with assets. Thus, return all the asset ids if
+        the user has access to assets for ``method``, and none otherwise.
 
         :param user: the user
         :param method: the method to filter on
         :param session: the session
         """
+        if not self.is_authorized_asset(method=method, user=user):
+            return set()
         rows = session.execute(select(AssetModel.id)).scalars().all()
         return set(rows)
 
@@ -708,12 +718,15 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         Get connection ids (``conn_id``) the user has access to.
 
-        Fab auth manager does not allow fine-grained access with connections. Thus, return all the connection ids.
+        Fab auth manager does not allow fine-grained access with connections. Thus, return all the connection
+        ids if the user has access to connections for ``method``, and none otherwise.
 
         :param user: the user
         :param method: the method to filter on
         :param session: the session
         """
+        if not self.is_authorized_connection(method=method, user=user):
+            return set()
         rows = session.execute(select(Connection.conn_id)).scalars().all()
         return set(rows)
 
@@ -746,12 +759,15 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         Get pools the user has access to.
 
-        Fab auth manager does not allow fine-grained access with pools. Thus, return all the pool names.
+        Fab auth manager does not allow fine-grained access with pools. Thus, return all the pool names if
+        the user has access to pools for ``method``, and none otherwise.
 
         :param user: the user
         :param method: the method to filter on
         :param session: the session
         """
+        if not self.is_authorized_pool(method=method, user=user):
+            return set()
         rows = session.execute(select(Pool.pool)).scalars().all()
         return {r for r in rows if r is not None}
 
@@ -766,12 +782,15 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         Get variable keys the user has access to.
 
-        Fab auth manager does not allow fine-grained access with variables. Thus, return all the variable keys.
+        Fab auth manager does not allow fine-grained access with variables. Thus, return all the variable keys
+        if the user has access to variables for ``method``, and none otherwise.
 
         :param user: the user
         :param method: the method to filter on
         :param session: the session
         """
+        if not self.is_authorized_variable(method=method, user=user):
+            return set()
         rows = session.execute(select(Variable.key)).scalars().all()
         return set(rows)
 

@@ -25,6 +25,7 @@ from airflow.providers.amazon.aws.exceptions import WaiterMaxAttemptsError
 from airflow.providers.amazon.aws.hooks.athena import AthenaHook
 from airflow.providers.amazon.aws.operators.base_aws import AwsBaseOperator
 from airflow.providers.amazon.aws.triggers.athena import AthenaSparkTrigger
+from airflow.providers.amazon.aws.utils import validate_execute_complete_event
 from airflow.providers.amazon.aws.utils.mixins import aws_template_fields
 from airflow.providers.common.compat.sdk import conf
 
@@ -130,7 +131,6 @@ class AthenaSparkOperator(AwsBaseOperator[AthenaHook]):
                     botocore_config=self.botocore_config,
                 ),
                 method_name="execute_complete",
-                kwargs={"calculation_execution_id": calculation_execution_id},
             )
 
         try:
@@ -159,15 +159,18 @@ class AthenaSparkOperator(AwsBaseOperator[AthenaHook]):
     def execute_complete(
         self,
         context: Context,
-        calculation_execution_id: str,
         event: dict[str, Any] | None = None,
+        # Tasks deferred by 9.41.0 still resume with this in next_kwargs; the event carries the ID now.
+        calculation_execution_id: str | None = None,
     ) -> dict[str, Any]:
         """Handle the trigger result and return calculation metadata."""
+        validated_event = validate_execute_complete_event(event)
+        calculation_execution_id = validated_event["value"]
         self._calculation_execution_id = calculation_execution_id
 
-        if event is None or event.get("status") != "success":
+        if validated_event.get("status") != "success":
             self._stop_calculation(calculation_execution_id)
-            message = "event is None" if event is None else event.get("message", "Unknown trigger error.")
+            message = validated_event.get("message", "Unknown trigger error.")
             raise RuntimeError(
                 f"Error waiting for Athena Spark calculation {calculation_execution_id}: {message}"
             )

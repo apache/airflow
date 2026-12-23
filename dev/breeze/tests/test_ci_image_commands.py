@@ -18,9 +18,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
+from pathlib import Path
 from unittest import mock
 
 import pytest
+import yaml
+from click.testing import CliRunner
 
 from airflow_breeze.commands.ci_image_commands import (
     build_ci_image_if_needed,
@@ -29,11 +33,15 @@ from airflow_breeze.commands.ci_image_commands import (
     import_mount_cache,
     is_ci_image_built_from_current_sources,
     load,
+    pull,
+    run_build_ci_image,
     save,
 )
 from airflow_breeze.global_constants import CI_IMAGE_SOURCES_HASH_LABEL
 from airflow_breeze.params.build_ci_params import BuildCiParams
+from airflow_breeze.utils.console import Output
 from airflow_breeze.utils.md5_build_check import calculate_ci_sources_hash
+from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 
 CI_IMAGE = BuildCiParams(python="3.11").airflow_image_name
 
@@ -237,6 +245,64 @@ def load_snapshot(snapshot_file, image_file_dir):
     )
 
 
+def get_stash_key_of_workflow() -> str:
+    """The key that ci-image-build.yml stashes the image under, for linux/amd64 and Python 3.11."""
+    workflow = yaml.safe_load((AIRFLOW_ROOT_PATH / ".github/workflows/ci-image-build.yml").read_text())
+    keys = [
+        step["with"]["key"]
+        for step in workflow["jobs"]["build-ci-images"]["steps"]
+        if step.get("uses", "").endswith("/stash-save")
+        and step["with"]["key"].startswith("ci-image-save-")
+        and "image-stash-ref" not in step["with"]["key"]
+    ]
+    assert len(keys) == 1
+    key = keys[0].replace("${{ inputs.platform }}", "linux_amd64")
+    return key.replace("${{ env.PYTHON_MAJOR_MINOR_VERSION }}", "3.11")
+
+
+@pytest.mark.parametrize("image_file", [None, Path("ci-image-save-v3-linux_amd64-custom-3.11.tar")])
+@pytest.mark.parametrize("source", ["from_run", "from_pr"])
+@mock.patch("airflow_breeze.commands.ci_image_commands.download_artifact_from_pr", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.download_artifact_from_run_id", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.mark_image_as_rebuilt", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.run_command", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.perform_environment_checks", autospec=True)
+def test_load_downloads_the_artifact_stashed_by_the_workflow(
+    mock_perform_environment_checks,
+    mock_run_command,
+    mock_mark_image_as_rebuilt,
+    mock_download_from_run,
+    mock_download_from_pr,
+    source,
+    image_file,
+    tmp_path,
+):
+    mock_download = {"from_run": mock_download_from_run, "from_pr": mock_download_from_pr}[source]
+    mock_download.side_effect = lambda _id, _prefix, output_file, *_: output_file.touch()
+    mock_run_command.return_value = mock.MagicMock(spec=subprocess.CompletedProcess, returncode=0)
+    expected_file = tmp_path / (image_file or "ci-image-save-v3-linux_amd64-3.11.tar")
+
+    load.callback(
+        **{"from_run": "", "from_pr": "", source: "123"},
+        github_repository="apache/airflow",
+        github_token="token",
+        image_file=image_file,
+        image_file_dir=tmp_path,
+        platform="linux/amd64",
+        python="3.11",
+        skip_image_file_deletion=False,
+        snapshot_file=None,
+        tag_as=None,
+    )
+
+    mock_download.assert_called_once_with(
+        "123", get_stash_key_of_workflow(), expected_file, "apache/airflow", "token"
+    )
+    assert ["docker", "image", "load", "-i", expected_file.as_posix()] in [
+        call.args[0] for call in mock_run_command.call_args_list
+    ]
+
+
 @mock.patch("airflow_breeze.commands.ci_image_commands.mark_image_as_rebuilt", autospec=True)
 @mock.patch("airflow_breeze.commands.ci_image_commands.run_command", autospec=True)
 @mock.patch("airflow_breeze.commands.ci_image_commands.perform_environment_checks", autospec=True)
@@ -309,3 +375,74 @@ def test_save_exits_with_the_snapshot_script_code(
         save_snapshot(tmp_path / "ci-image-snapshot-linux_amd64-3.11.tar.zst", tmp_path)
 
     assert exit_info.value.code == 3
+
+
+@pytest.mark.parametrize(
+    ("parallel", "returncode", "expected_calls"),
+    [
+        pytest.param(
+            False, 0, [mock.call(airflow_image_name=CI_IMAGE, docker_host="tcp://docker:2375")], id="single"
+        ),
+        pytest.param(True, 0, [], id="parallel"),
+        pytest.param(False, 1, [], id="build-fails"),
+    ],
+)
+@mock.patch("airflow_breeze.commands.ci_image_commands.report_unused_ci_images", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.mark_image_as_rebuilt", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.run_command", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.prepare_docker_build_command", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.get_docker_build_env", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.subprocess.run", autospec=True)
+def test_run_build_ci_image_reports_unused_images_only_after_a_single_successful_build(
+    mock_subprocess_run,
+    _mock_get_docker_build_env,
+    _mock_prepare_docker_build_command,
+    mock_run_command,
+    _mock_mark_image_as_rebuilt,
+    mock_report_unused_ci_images,
+    parallel,
+    returncode,
+    expected_calls,
+    tmp_path,
+):
+    mock_subprocess_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+    mock_run_command.return_value = subprocess.CompletedProcess(args=[], returncode=returncode)
+    output = Output(title="3.11", file_name=str(tmp_path / "build.log")) if parallel else None
+
+    run_build_ci_image(
+        ci_image_params=BuildCiParams(python="3.11", docker_host="tcp://docker:2375"),
+        param_description="3.11",
+        output=output,
+    )
+
+    assert mock_report_unused_ci_images.call_args_list == expected_calls
+
+
+@pytest.mark.parametrize(
+    ("pull_result", "exit_code", "expected_calls"),
+    [
+        pytest.param((0, "pulled"), 0, [mock.call(airflow_image_name=CI_IMAGE)], id="pulled"),
+        pytest.param((1, "failed"), 1, [], id="pull-fails"),
+    ],
+)
+@mock.patch("airflow_breeze.commands.ci_image_commands.report_unused_ci_images", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.run_pull_image", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.check_remote_ghcr_io_commands", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.perform_environment_checks", autospec=True)
+def test_pull_reports_unused_images_only_after_a_successful_pull(
+    _mock_perform_environment_checks,
+    _mock_check_remote_ghcr_io_commands,
+    mock_run_pull_image,
+    mock_report_unused_ci_images,
+    pull_result,
+    exit_code,
+    expected_calls,
+    monkeypatch,
+):
+    monkeypatch.setenv("SKIP_SAVING_CHOICES", "true")
+    mock_run_pull_image.return_value = pull_result
+
+    result = CliRunner().invoke(pull, ["--python", "3.11"], catch_exceptions=False)
+
+    assert result.exit_code == exit_code
+    assert mock_report_unused_ci_images.call_args_list == expected_calls

@@ -53,6 +53,7 @@ from airflow.providers.microsoft.azure.utils import (
     get_sync_default_azure_credential,
     parse_blob_account_url,
 )
+from airflow.providers.microsoft.azure.version_compat import AIRFLOW_V_3_0_PLUS
 
 if TYPE_CHECKING:
     from azure.core.credentials import TokenCredential
@@ -94,18 +95,26 @@ class WasbHook(BaseHook):
         from flask_babel import lazy_gettext
         from wtforms import PasswordField, StringField
 
-        return {
+        widgets = {
             "connection_string": PasswordField(
                 lazy_gettext("Blob Storage Connection String (optional)"), widget=BS3PasswordFieldWidget()
             ),
             "shared_access_key": PasswordField(
                 lazy_gettext("Blob Storage Shared Access Key (optional)"), widget=BS3PasswordFieldWidget()
             ),
+            "account_key": PasswordField(
+                lazy_gettext("Blob Storage Account Key (optional)"), widget=BS3PasswordFieldWidget()
+            ),
             "tenant_id": StringField(
                 lazy_gettext("Tenant Id (Active Directory Auth)"), widget=BS3TextFieldWidget()
             ),
             "sas_token": PasswordField(lazy_gettext("SAS Token (optional)"), widget=BS3PasswordFieldWidget()),
         }
+        if not AIRFLOW_V_3_0_PLUS:
+            # The Airflow 2 edit form drops a password extra that is saved without being retyped, so
+            # account_key stays an Extra-only key there, as it was before it had a field.
+            del widgets["account_key"]
+        return widgets
 
     @classmethod
     def get_ui_field_behaviour(cls) -> dict[str, Any]:
