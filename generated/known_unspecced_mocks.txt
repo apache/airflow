@@ -223,7 +223,6 @@ providers/celery/tests/unit/celery/executors/test_celery_kubernetes_executor.py:
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/backcompat/test_backwards_compat_converters.py::15
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/cli/test_definition.py::2
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/cli/test_kubernetes_command.py::51
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/conftest.py::1
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/decorators/test_kubernetes_commons.py::13
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/executors/test_kubernetes_executor.py::267
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/executors/test_local_kubernetes_executor.py::16
@@ -237,13 +236,6 @@ providers/cncf/kubernetes/tests/unit/cncf/kubernetes/operators/test_resource.py:
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/operators/test_spark_kubernetes.py::56
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/secrets/test_kubernetes_secrets_backend.py::51
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/sensors/test_spark_kubernetes.py::15
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_callbacks.py::1
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_client.py::10
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_kube_client.py::3
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_kubernetes_helper_functions.py::2
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_pod_generator.py::3
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_secret.py::3
-providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_template_rendering.py::7
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/triggers/test_job.py::13
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/triggers/test_pod.py::78
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/utils/test_container.py::2
