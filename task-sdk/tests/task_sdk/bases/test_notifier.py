@@ -26,6 +26,7 @@ import jinja2
 import pytest
 
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import literal
 from airflow.sdk.bases.notifier import BaseNotifier
 from airflow.sdk.definitions.dag import DAG
 
@@ -208,3 +209,10 @@ class TestBaseNotifierRendersFromCopy:
         asyncio.run(run_twice())
         assert sent.messages == ["{{ 7 * 7 }}", "{{ 7 * 7 }}"]
         assert notifier.message == "{{ params.x }}"
+
+
+class TestBaseNotifierContext:
+    def test_literal_values_are_unwrapped_in_context(self):
+        notifier = MockNotifier(message={"a": [literal("{{ x }}")], "b": (literal("y"),)})
+        context = notifier._update_context({})
+        assert context["message"] == {"a": ["{{ x }}"], "b": ("y",)}

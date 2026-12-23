@@ -20,7 +20,7 @@ from __future__ import annotations
 import datetime
 import logging
 import os
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -56,6 +56,41 @@ class LiteralValue(ResolveMixin):
 
 
 log = logging.getLogger(__name__)
+
+
+def iter_template_leaves(value: Any) -> Iterator[Any]:
+    """Yield each leaf of *value*, walking the collections :func:`map_template_leaves` does."""
+    match value:
+        case list() | tuple() | set():
+            for item in value:
+                yield from iter_template_leaves(item)
+        case dict():
+            for item in value.values():
+                yield from iter_template_leaves(item)
+        case _:
+            yield value
+
+
+def map_template_leaves(value: Any, func: Callable[[Any], Any]) -> Any:
+    """
+    Rebuild *value* with each leaf replaced by ``func(leaf)``.
+
+    This walks the collections :meth:`Templater.render_template` renders into: a
+    list, tuple (a named tuple keeps its type), dict (values only) and set. Any
+    other value, a string included, is a leaf. *value* itself is not changed.
+    """
+    match value:
+        case list():
+            return [map_template_leaves(item, func) for item in value]
+        case tuple() if hasattr(value, "_fields"):
+            return type(value)(*(map_template_leaves(item, func) for item in value))
+        case tuple():
+            return tuple(map_template_leaves(item, func) for item in value)
+        case dict():
+            return {key: map_template_leaves(item, func) for key, item in value.items()}
+        case set():
+            return {map_template_leaves(item, func) for item in value}
+    return func(value)
 
 
 class Templater:

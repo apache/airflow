@@ -1202,6 +1202,18 @@ def test_import_marker_does_not_take_flags_of_arguments():
 
 
 @pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("{$import: a.f, args: [{$t: x}]}", id="args"),
+        pytest.param("{$import: a.f, kwargs: {x: {$template: x}}}", id="kwargs"),
+        pytest.param("{$import: a.f, kwargs: {x: [{a: {$t: {$f: x.txt}}}]}}", id="nested"),
+    ],
+)
+def test_import_accepts_template_in_arguments(value):
+    _task(f"- {{id: t, uses: X, on_retry_callback: {value}}}")
+
+
+@pytest.mark.parametrize(
     ("value", "message"),
     [
         pytest.param(
@@ -1226,12 +1238,6 @@ def test_import_marker_does_not_take_flags_of_arguments():
             "{$import: a.f, args: [{$expand: [1]}]}",
             r"\$expand cannot be passed to \$import; the call runs once",
             id="expand",
-        ),
-        pytest.param("{$import: a.f, args: [{$t: x}]}", r"\$t cannot be passed to \$import", id="template"),
-        pytest.param(
-            "{$import: a.f, args: [[{$template: x}]]}",
-            r"\$template cannot be passed to \$import",
-            id="nested-template",
         ),
         pytest.param("{$import: a.f, args: [{$zip: []}]}", r"\$zip cannot be passed to \$import", id="zip"),
         pytest.param(

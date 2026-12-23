@@ -800,8 +800,9 @@ what a call returns:
 
 An argument can be a plain value, ``$const``, ``$f``, or another ``$import``,
 also nested in a list or mapping. ``$x`` and ``$expand`` cannot be passed, since
-the call happens once, when the Dag is parsed, before any task runs. ``$t``
-cannot be passed either. Arguments get the date, datetime and delta conversion
+the call happens once, when the Dag is parsed, before any task runs. ``$t`` can
+be passed only to a call that returns a templated object (see `Templated
+objects`_). Arguments get the date, datetime and delta conversion
 described in `Dates, datetimes, and deltas`_, matched against the annotations of
 the called object's parameters. The result itself is passed on as it is
 returned, and is not converted again for the operator's argument.
@@ -820,6 +821,40 @@ returned, and is not converted again for the operator's argument.
           $import: airflow.sdk.ObjectStoragePath
           args: ["s3://bucket/incoming"]
           kwargs: {conn_id: aws}
+
+Templated objects
+~~~~~~~~~~~~~~~~~
+
+Some objects render their own templates, such as a notifier, which renders its
+message every time it is called. Each lists the attributes it renders in
+``template_fields``. An object made by an ``$import`` call follows the rule of
+an operator's fields: a value renders only if it is marked with ``$t``, and
+every other value is passed as written.
+
+.. code-block:: yaml
+
+    on_failure_callback:
+      $import: airflow.providers.slack.notifications.slack.SlackNotifier
+      kwargs:
+        slack_conn_id: slack
+        channel: "#etl"
+        text: {$t: "{{ ti.task_id }} failed"}
+
+Only ``text`` renders here. The called object may be a function that makes the notifier,
+and passes some arguments on, as long as it passes a ``$t`` value on unchanged.
+A string the function builds itself, such as ``f"[{team}] {text}"``, renders
+as a template, and so does any text in it that came from YAML.
+
+``$t`` is an error if the call does not return a templated object, or if the
+value does not reach one of its template fields unchanged. In both cases, remove
+the ``$t``; a plain value is passed to the call as written either way. To pass a
+mapping that has a ``$t`` key as the value itself, wrap it in ``$const``.
+
+The object renders when it renders itself, such as when a notifier is called,
+and not when the task that holds it starts. An ``$import`` under a task's
+``with:`` is not rendered by the task, even if the field renders because of a
+``$t`` elsewhere in it. Code that reads a template field of the object before it
+renders sees a literal marker instead of the string.
 
 Resolving the import path
 ~~~~~~~~~~~~~~~~~~~~~~~~~

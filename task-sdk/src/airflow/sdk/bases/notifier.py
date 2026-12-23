@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Generator, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from airflow.sdk.definitions._internal.logging_mixin import LoggingMixin
-from airflow.sdk.definitions._internal.templater import Templater
+from airflow.sdk.definitions._internal.templater import LiteralValue, Templater, map_template_leaves
 from airflow.sdk.definitions.context import context_merge
 
 if TYPE_CHECKING:
@@ -30,6 +30,11 @@ if TYPE_CHECKING:
 
     from airflow.sdk import DAG
     from airflow.sdk.definitions.context import Context
+
+
+def _unwrap_literal(value: Any) -> Any:
+    """Replace each :class:`LiteralValue` in *value* with what it wraps."""
+    return map_template_leaves(value, lambda leaf: leaf.value if isinstance(leaf, LiteralValue) else leaf)
 
 
 class BaseNotifier(LoggingMixin, Templater):
@@ -67,7 +72,7 @@ class BaseNotifier(LoggingMixin, Templater):
 
         :param context: The airflow context
         """
-        additional_context = ((f, getattr(self, f)) for f in self.template_fields)
+        additional_context = ((f, _unwrap_literal(getattr(self, f))) for f in self.template_fields)
         context_merge(context, additional_context)
         return context
 

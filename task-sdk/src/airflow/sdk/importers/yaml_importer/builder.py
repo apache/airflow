@@ -48,6 +48,11 @@ import structlog
 from airflow.sdk import DAG, BaseOperator, TaskGroup, XComArg, literal, task as task_decos
 from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
+from airflow.sdk.definitions._internal.templater import (
+    Templater,
+    iter_template_leaves,
+    map_template_leaves,
+)
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg
 from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer, coerce_temporal
@@ -60,6 +65,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     ExpandRef,
     FileRef,
     ImportRef,
+    TemplateSource,
     TimetableSchedule,
     is_marker_key,
 )
@@ -327,7 +333,36 @@ class _Builder:
                 f"$import {ref.import_path!r}: the call created a task or task group; "
                 f"add a task to the Dag in 'tasks:' instead"
             )
+        self._mark_templated_object(
+            ref, result, {**{f"args[{i}]": arg for i, arg in enumerate(args)}, **kwargs}
+        )
         return result
+
+    @staticmethod
+    def _mark_templated_object(ref: ImportRef, result: Any, arguments: dict[str, Any]) -> None:
+        """
+        Mark literal the strings the document gave in *result*'s template fields.
+
+        A string is one the document gave if it is the same object as one in
+        *arguments*, which are keyed by the name that an error reports. It
+        renders if it is a :class:`TemplateSource`. A result that does not render
+        itself has no template fields here.
+        """
+        leaves = list(iter_template_leaves(arguments))
+        marker = _TemplateMarker(
+            {id(leaf) for leaf in leaves if isinstance(leaf, str) and not isinstance(leaf, TemplateSource)}
+        )
+        marker.mark_fields(result)
+        for label, value in arguments.items():
+            if any(
+                isinstance(leaf, TemplateSource) and id(leaf) not in marker.reached
+                for leaf in iter_template_leaves(value)
+            ):
+                raise YamlDagBuildError(
+                    f"$import {ref.import_path!r}: the $t value of {label!r} does not reach a templated "
+                    f"field of the result unchanged; remove $t, or if the callee builds a new string "
+                    f"from it, that string renders without $t"
+                )
 
     def _get_registered_node_ids(self) -> tuple[set[str], set[str]]:
         """
@@ -597,6 +632,43 @@ class _LiteralRowBuilder(_DagBoundBuilder):
     def build_xcom_arg(self, ref: XComRef) -> XComArg:
         task = self._dag.get_task(ref.target)
         return LiteralKeysXComArg(task, ref.key, litkeys=self._litkeys)
+
+
+@attrs.define
+class _TemplateMarker:
+    """
+    Mark literal the strings in the template fields of an ``$import`` result.
+
+    Fields are visited as :meth:`Templater.render_template` does, nested objects
+    included. A string in *literal_ids* is wrapped, and a :class:`TemplateSource`
+    is turned back into a plain string, with its id added to *reached*. Both are
+    replaced on the object that holds them.
+    """
+
+    literal_ids: set[int]
+    reached: set[int] = attrs.field(factory=set)
+    _seen: set[int] = attrs.field(factory=set)
+
+    def mark_fields(self, obj: Any) -> None:
+        # Only an object that renders itself has template fields to mark.
+        if not isinstance(obj, Templater) or id(obj) in self._seen:
+            return
+        self._seen.add(id(obj))
+        for name in obj.template_fields:
+            if (value := getattr(obj, name, None)) is not None:
+                setattr(obj, name, map_template_leaves(value, self._mark_leaf))
+
+    def _mark_leaf(self, leaf: Any) -> Any:
+        match leaf:
+            case TemplateSource():
+                self.reached.add(id(leaf))
+                return str(leaf)
+            case str() if id(leaf) in self.literal_ids:
+                return literal(leaf)
+            case str():
+                return leaf
+        self.mark_fields(leaf)
+        return leaf
 
 
 def _check_run_literal(task_id: str, name: str, value: _T) -> _T:

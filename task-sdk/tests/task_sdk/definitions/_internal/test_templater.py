@@ -18,13 +18,20 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import NamedTuple
 from unittest.mock import MagicMock, NonCallableMagicMock
 
 import jinja2
 import pytest
 
 from airflow.sdk import DAG, ObjectStoragePath
-from airflow.sdk.definitions._internal.templater import LiteralValue, SandboxedEnvironment, Templater
+from airflow.sdk.definitions._internal.templater import (
+    LiteralValue,
+    SandboxedEnvironment,
+    Templater,
+    iter_template_leaves,
+    map_template_leaves,
+)
 
 
 class TestTemplater:
@@ -331,3 +338,22 @@ def test_filters(env, name, expected):
     when = datetime(2012, 7, 24, 3, 4, 52, tzinfo=UTC)
     result = env.from_string("{{ date |" + name + " }}").render(date=when)
     assert result == expected
+
+
+class _Pair(NamedTuple):
+    a: str
+    b: str
+
+
+def test_map_template_leaves_rebuilds_collections():
+    value = {"k": ["a", ("b", _Pair("c", "d"))], "s": {"e"}, "n": 1}
+    original = repr(value)
+    result = map_template_leaves(value, lambda leaf: leaf.upper() if isinstance(leaf, str) else leaf)
+    assert result == {"k": ["A", ("B", _Pair("C", "D"))], "s": {"E"}, "n": 1}
+    assert type(result["k"][1][1]) is _Pair
+    assert repr(value) == original
+
+
+def test_iter_template_leaves_walks_collections():
+    value = {"k": ["a", ("b", _Pair("c", "d"))], "s": {"e"}, "n": 1}
+    assert sorted(iter_template_leaves(value), key=str) == [1, "a", "b", "c", "d", "e"]
