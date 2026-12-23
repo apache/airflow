@@ -105,15 +105,22 @@ class ResolveTaskArgs(SidecarCall[ArgBindingsResult | ArgBindingsFailed]):
         Allow the Dag file's import timeout plus ``CALL_HEADROOM``.
 
         The ``get_dagbag_import_timeout`` policy gets the bundle-relative path here, where the Dag processor
-        passes a full path. The headroom covers the rest of the call: the bundle setup, the upstream XCom
-        reads and the ``map()`` callables. An import timeout of 0 or less is no limit.
+        passes a full path, so a policy that fails on it falls back to ``[core] dagbag_import_timeout``. The
+        headroom covers the rest of the call: the bundle setup, the upstream XCom reads and the ``map()``
+        callables. An import timeout of 0 or less is no limit.
         """
+        import_timeout = conf.getfloat("core", "dagbag_import_timeout", fallback=30.0)
         try:
             from airflow import settings  # noqa: SDK002
 
             import_timeout = settings.get_dagbag_import_timeout(self.dag_rel_path)
         except (ImportError, AttributeError):
-            import_timeout = conf.getfloat("core", "dagbag_import_timeout", fallback=30.0)
+            pass
+        except Exception:
+            log.warning(
+                "The get_dagbag_import_timeout policy failed; using [core] dagbag_import_timeout",
+                exc_info=True,
+            )
         return import_timeout + CALL_HEADROOM if import_timeout > 0 else None
 
     def get_fallback(self, error: str) -> ArgBindingsFailed:

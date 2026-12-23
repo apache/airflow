@@ -458,6 +458,15 @@ class TestResolveTaskArgs:
 
         mock_policy.assert_called_once_with("mapped.py")
 
+    @mock.patch(
+        "airflow.settings.get_dagbag_import_timeout",
+        autospec=True,
+        side_effect=FileNotFoundError("mapped.py"),
+    )
+    def test_falls_back_to_dagbag_import_timeout_when_the_policy_fails(self, mock_policy, make_ti_context):
+        with conf_vars({("core", "dagbag_import_timeout"): "45"}):
+            assert _request(make_ti_context, [_PARAM]).get_timeout() == 45.0 + CALL_HEADROOM
+
     def test_a_lost_sidecar_or_a_timeout_fails_the_task_with_its_retries(self, make_ti_context):
         request = _request(make_ti_context, [_PARAM])
 
