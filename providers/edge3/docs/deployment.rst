@@ -74,7 +74,7 @@ A job that a fetch returns after the worker entered drain or maintenance, or no
 longer has the capacity for it, is handed back to the queue for any worker to fetch.
 The Edge API accepts this only from the worker that holds the claim, and the worker
 fetches no other job until the API has confirmed it.
-A returned job is still launched while other reports are pending or communication
+A fetched job is still launched while other reports are pending or communication
 is failing.
 
 Deployment requirements
