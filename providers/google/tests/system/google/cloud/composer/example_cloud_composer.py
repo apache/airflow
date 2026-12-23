@@ -268,6 +268,24 @@ with DAG(
     )
     # [END howto_operator_run_airflow_cli_command_deferrable_mode]
 
+    # [START howto_operator_trigger_dag_run]
+    trigger_dag_run = CloudComposerTriggerDAGRunOperator(
+        task_id="trigger_dag_run",
+        project_id=PROJECT_ID,
+        region=REGION,
+        environment_id=ENVIRONMENT_ID,
+        composer_dag_id="airflow_monitoring",
+    )
+    # [END howto_operator_trigger_dag_run]
+
+    trigger_dag_run_async = CloudComposerTriggerDAGRunOperator(
+        task_id="trigger_dag_run_async",
+        project_id=PROJECT_ID,
+        region=REGION,
+        environment_id=ENVIRONMENT_ID_ASYNC,
+        composer_dag_id="airflow_monitoring",
+    )
+
     # [START howto_sensor_dag_run]
     dag_run_sensor = CloudComposerDAGRunSensor(
         task_id="dag_run_sensor",
@@ -276,6 +294,7 @@ with DAG(
         environment_id=ENVIRONMENT_ID,
         composer_dag_id="airflow_monitoring",
         allowed_states=["success"],
+        composer_dag_run_id="{{ task_instance.xcom_pull('trigger_dag_run')['dag_run_id'] }}",
     )
     # [END howto_sensor_dag_run]
 
@@ -287,19 +306,10 @@ with DAG(
         environment_id=ENVIRONMENT_ID_ASYNC,
         composer_dag_id="airflow_monitoring",
         allowed_states=["success"],
+        composer_dag_run_id="{{ task_instance.xcom_pull('trigger_dag_run_async')['dag_run_id'] }}",
         deferrable=True,
     )
     # [END howto_sensor_dag_run_deferrable_mode]
-
-    # [START howto_operator_trigger_dag_run]
-    trigger_dag_run = CloudComposerTriggerDAGRunOperator(
-        task_id="trigger_dag_run",
-        project_id=PROJECT_ID,
-        region=REGION,
-        environment_id=ENVIRONMENT_ID,
-        composer_dag_id="airflow_monitoring",
-    )
-    # [END howto_operator_trigger_dag_run]
 
     # [START howto_sensor_external_task]
     external_task_sensor = CloudComposerExternalTaskSensor(
@@ -359,8 +369,8 @@ with DAG(
         get_env,
         [update_env, defer_update_env],
         [run_airflow_cli_cmd, defer_run_airflow_cli_cmd],
+        [trigger_dag_run, trigger_dag_run_async],
         [dag_run_sensor, defer_dag_run_sensor],
-        trigger_dag_run,
         [external_task_sensor, defer_external_task_sensor],
         # TEST TEARDOWN
         [delete_env, defer_delete_env],

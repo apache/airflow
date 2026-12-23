@@ -29,7 +29,10 @@ from google.api_core.exceptions import NotFound
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.google.cloud.hooks.cloud_composer import CloudComposerAsyncHook
+from airflow.providers.google.cloud.hooks.cloud_composer import (
+    CloudComposerAsyncHook,
+    get_logical_date_filter,
+)
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 if TYPE_CHECKING:
@@ -239,7 +242,7 @@ class CloudComposerDAGRunTrigger(BaseTrigger):
         )
 
     async def _pull_dag_runs(self) -> list[dict]:
-        """Pull the list of dag runs."""
+        """Pull the specified dag run, or the list of dag runs in the execution range."""
         try:
             environment = await self.gcp_hook.get_environment(
                 project_id=self.project_id,
@@ -256,10 +259,23 @@ class CloudComposerDAGRunTrigger(BaseTrigger):
             self.composer_dag_id,
             self.environment_id,
         )
+        if self.composer_dag_run_id:
+            dag_run = await self.gcp_hook.get_dag_run(
+                composer_airflow_uri=composer_airflow_uri,
+                composer_dag_id=self.composer_dag_id,
+                composer_dag_run_id=self.composer_dag_run_id,
+                composer_airflow_version=self.composer_airflow_version,
+            )
+            if dag_run:
+                return [dag_run]
+            # The API also returns 404 for an unknown Dag. Listing its runs fails in that case instead of waiting.
         dag_runs_response = await self.gcp_hook.get_dag_runs(
             composer_airflow_uri=composer_airflow_uri,
             composer_dag_id=self.composer_dag_id,
             composer_airflow_version=self.composer_airflow_version,
+            query_parameters=get_logical_date_filter(
+                self.start_date, self.end_date, self.composer_airflow_version
+            ),
         )
         dag_runs = dag_runs_response["dag_runs"]
         return dag_runs
