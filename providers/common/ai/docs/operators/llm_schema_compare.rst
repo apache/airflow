@@ -46,6 +46,11 @@ Provide ``db_conn_ids`` pointing to two or more database connections and
     :start-after: [START howto_operator_llm_schema_compare_basic]
     :end-before: [END howto_operator_llm_schema_compare_basic]
 
+``db_conn_ids``, ``table_names`` and ``data_sources`` can be Jinja templates or an
+upstream task's output. Their contents and the number of sources are checked when the
+task runs, after rendering. A Jinja template renders a list only if the Dag sets
+``render_template_as_native_obj=True``; a string value fails the task.
+
 Basic context strategy
 ----------------------
 

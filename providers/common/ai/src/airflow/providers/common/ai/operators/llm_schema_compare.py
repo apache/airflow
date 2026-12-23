@@ -97,6 +97,9 @@ class LLMSchemaCompareOperator(LLMOperator):
     2. **db_conn_ids + table_names** — shorthand for comparing the same table
        across multiple database connections (all must resolve to ``DbApiHook``).
 
+    ``data_sources``, ``db_conn_ids`` and ``table_names`` are template fields and also accept
+    an upstream task's output. Their contents are validated when the task runs, after rendering.
+
     :param prompt: Instructions for the LLM on what to compare and flag.
     :param llm_conn_id: Connection ID for the LLM provider.
     :param model_id: Model identifier (e.g. ``"openai:gpt-6.1-sol"``).
@@ -171,6 +174,31 @@ class LLMSchemaCompareOperator(LLMOperator):
         self.table_names = table_names or []
         self.context_strategy = context_strategy
         self.system_prompt = system_prompt
+
+        if data_sources is None and db_conn_ids is None:
+            raise ValueError("Provide at least one of 'data_sources' or 'db_conn_ids'.")
+
+        # With data_sources, db_conn_ids may render empty and then needs no table_names.
+        if data_sources is None and db_conn_ids is not None and table_names is None:
+            raise ValueError("'table_names' is required when using 'db_conn_ids'.")
+
+    def _validate_sources(self) -> None:
+        """Validate the data source arguments, which are only final once templates are rendered."""
+        # A template or XCom can render to None.
+        self.data_sources = self.data_sources or []
+        self.db_conn_ids = self.db_conn_ids or []
+        self.table_names = self.table_names or []
+
+        # A string would be iterated, and counted, one character at a time.
+        names = ["data_sources", "db_conn_ids"]
+        if self.db_conn_ids:
+            names.append("table_names")
+        for name in names:
+            if isinstance(getattr(self, name), str):
+                raise ValueError(
+                    f"'{name}' must be a list, got a string. A Jinja template renders a list only "
+                    "with render_template_as_native_obj=True on the Dag."
+                )
 
         if not self.data_sources and not self.db_conn_ids:
             raise ValueError("Provide at least one of 'data_sources' or 'db_conn_ids'.")
@@ -302,6 +330,7 @@ class LLMSchemaCompareOperator(LLMOperator):
 
     def _build_schema_context(self) -> str:
         """Collect schemas from all configured sources each clearly."""
+        self._validate_sources()
         sections: list[str] = []
 
         for conn_id in self.db_conn_ids:
