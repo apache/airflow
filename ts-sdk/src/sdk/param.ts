@@ -37,8 +37,9 @@ import { isPlainRecord } from "./plain-record.js";
  * JSON Schema validator. Airflow validates the Dag's params when it creates a run, so for a default
  * that does not match its schema the scheduler logs "Failed creating DagRun" and creates no run, and
  * a manual trigger that does not give a valid value is refused with a 400. For a task's param, the
- * run is created, and the worker fails the task before it starts. A Dag with a schedule
- * cannot have a param with `required: true`; only a Dag with no schedule can.
+ * run is created, and unless its `conf` gives a valid value, the worker fails the task before it
+ * starts. A Dag with a schedule cannot have a param with `required: true`; only a Dag with no
+ * schedule can.
  */
 export type Param = {
   readonly description?: string;

@@ -298,8 +298,9 @@ A Dag with a ``schedule`` cannot have a param with no default, as in Python: ``n
 The SDK does not check a default against its schema when the Dag is defined, because it has no JSON Schema
 validator. Airflow validates the Dag's params when it creates a run. For a default that does not match its
 schema, the scheduler logs "Failed creating DagRun" and creates no run, and a manual trigger that does not give
-a valid value is refused with a 400. For a task's param, the run is created, and the worker fails the task
-before it starts, with ``Invalid params``. Check the defaults against their schemas yourself.
+a valid value is refused with a 400. For a task's param, the run is created, and unless its ``conf`` gives a
+valid value, the worker fails the task before it starts, with ``Invalid params``. Check the defaults against
+their schemas yourself.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~

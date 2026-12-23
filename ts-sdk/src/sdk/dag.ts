@@ -149,10 +149,11 @@ export interface DagSpec extends GeneratedDagFields {
    * so for a default that does not match its schema the scheduler logs "Failed creating DagRun" and
    * creates no run, and a manual trigger that does not give a valid value is refused with a 400.
    *
-   * A param name cannot be empty, which Python allows. A name of `__proto__` has to be a computed
-   * key, `["__proto__"]: ...`, as a literal one sets the prototype. The params keep the order of the
-   * object's keys, in which JavaScript puts the names that look like an array index, such as `"10"`,
-   * first.
+   * A param name cannot be empty, which Python allows. Do not name a param `__proto__`, or use that
+   * key inside a value or a schema: the worker sends a task its params, and the TypeScript runtime
+   * cannot decode a message that holds that key, so a task that gets the param cannot start. The
+   * params keep the order of the object's keys, in which JavaScript puts the names that look like an
+   * array index, such as `"10"`, first.
    */
   readonly params?: Readonly<Record<string, Param>>;
 }
