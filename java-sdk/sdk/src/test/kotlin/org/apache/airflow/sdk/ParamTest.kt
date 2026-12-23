@@ -481,6 +481,50 @@ internal class ParamTest {
   }
 
   @Test
+  @DisplayName("Should reject a list or map that contains itself, naming where, and accept a shared object")
+  fun shouldRejectCycles() {
+    val list = mutableListOf<Any?>()
+    list.add(list)
+    val map = linkedMapOf<String, Any?>()
+    map["me"] = map
+    val outer = mutableListOf<Any?>(1)
+    val inner = linkedMapOf<String, Any?>("limit" to outer)
+    outer.add(inner)
+    val schemaCycle = linkedMapOf<String, Any?>()
+    schemaCycle["properties"] = linkedMapOf("a" to schemaCycle)
+
+    assertEquals(
+      "The default of a Param contains itself at [0], so it cannot be sent as JSON",
+      assertThrows(IllegalArgumentException::class.java) { Param.of(list) }.message,
+    )
+    assertEquals(
+      "The default of a Param contains itself at me, so it cannot be sent as JSON",
+      assertThrows(IllegalArgumentException::class.java) { Param.of(map) }.message,
+    )
+    assertEquals(
+      "The default of a Param contains itself at [1].limit[1], so it cannot be sent as JSON",
+      assertThrows(IllegalArgumentException::class.java) { Param.of(listOf(0, inner)) }.message,
+    )
+    assertEquals(
+      "The schema of a Param contains itself at properties.a, so it cannot be sent as JSON",
+      assertThrows(IllegalArgumentException::class.java) { Param.of(1).schema(schemaCycle) }.message,
+    )
+
+    val emptyKey = linkedMapOf<String, Any?>()
+    emptyKey[""] = emptyKey
+    assertEquals(
+      "The default of a Param contains itself at [\"\"], so it cannot be sent as JSON",
+      assertThrows(IllegalArgumentException::class.java) { Param.of(emptyKey) }.message,
+    )
+
+    val shared = listOf(1, 2)
+    assertEquals(
+      mapOf("a" to listOf(1, 2), "b" to listOf(1, 2)),
+      Param.of(mapOf("a" to shared, "b" to shared)).default,
+    )
+  }
+
+  @Test
   @DisplayName("Should print a Param readably")
   fun shouldPrintParam() {
     assertEquals(

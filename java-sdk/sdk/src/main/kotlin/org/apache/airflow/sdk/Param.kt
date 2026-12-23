@@ -21,6 +21,7 @@ package org.apache.airflow.sdk
 
 import java.math.BigInteger
 import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * A Dag or task param: a default value, a description and a JSON schema. It is
@@ -37,12 +38,14 @@ import java.util.Collections
  * [Airflow.Params] annotation. Airflow builds the trigger form from the Dag's
  * params, and when it creates a run it validates the conf against the Dag's
  * params only, so a run that leaves out a required param of a task is still
- * created.
+ * created. The worker then fails that task before it starts, with the reason
+ * "Invalid params".
  *
  * The SDK does not check a default against its [schema] when the Dag is defined, because it has no JSON Schema
  * validator. Python's `DAG` rejects a Dag with a schedule whose default does not match its schema, and the SDK
- * rejects only a [required] param there. Airflow validates the params when it creates a run: the scheduler logs
- * "Failed creating DagRun" and creates no run, and a manual trigger without a valid value is refused with a 400.
+ * rejects only a [required] param there. Airflow validates the Dag's params when it creates a run: the scheduler
+ * logs "Failed creating DagRun" and creates no run, and a manual trigger without a valid value is refused with a
+ * 400. For a task's param, the run is created, and the worker fails the task before it starts.
  */
 class Param private constructor(
   internal val isRequired: Boolean,
@@ -63,7 +66,8 @@ class Param private constructor(
    *
    * @param schema A JSON schema, such as `Map.of("type", "integer", "minimum", 1)`. It holds JSON values only,
    *    which are strings, numbers, booleans, lists, maps with string keys, and null.
-   * @throws IllegalArgumentException if [schema] holds a value that is not JSON, or has the key `default`,
+   * @throws IllegalArgumentException if [schema] holds a value that is not JSON, or a list or map that contains
+   *    itself, or has the key `default`,
    *    `description` or `source`, which the server reads as the param's own, or `self`, which the server cannot
    *    pass on.
    */
@@ -97,7 +101,7 @@ class Param private constructor(
      *
      * @param value A string, number, boolean, list, map with string keys, or null. A null default is a default,
      *    so a run whose conf leaves the param out passes when the schema allows null.
-     * @throws IllegalArgumentException if [value] is not a JSON value.
+     * @throws IllegalArgumentException if [value] is not a JSON value, or is a list or map that contains itself.
      */
     @JvmStatic
     fun of(value: Any?): Param = Param(false, jsonValue(value, "default"), null, emptyMap())
@@ -105,29 +109,58 @@ class Param private constructor(
     /**
      * A param with no default, which a run has to set in its conf. For a param of the Dag, a run whose conf
      * leaves it out fails validation, as a Python `Param` with no default does. Airflow checks the conf against
-     * the Dag's params only, so a run that leaves out a required param of a task is still created.
+     * the Dag's params only, so a run that leaves out a required param of a task is still created, and the
+     * worker then fails that task before it starts, with the reason "Invalid params".
      */
     @JvmStatic
     fun required(): Param = Param(true, null, null, emptyMap())
   }
 }
 
-/** [value] as an immutable copy, rejecting what JSON has no form for. [what] names it in the message. */
+/**
+ * [value] as an immutable copy, rejecting what JSON has no form for. [what] names it in the message, and [path]
+ * is where [value] sits, such as `[1].limit`, empty at the top. [ancestors] holds the lists and maps on the way
+ * down to [value], by identity, so one that contains itself, directly or through nested values, is rejected,
+ * while one object that two sibling values share is accepted.
+ */
 private fun jsonValue(
   value: Any?,
   what: String,
+  path: String = "",
+  ancestors: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap()),
 ): Any? =
   when (value) {
     null, is String, is Boolean -> value
     is Number -> jsonNumber(value, what)
-    is List<*> -> Collections.unmodifiableList(value.map { jsonValue(it, what) })
-    is Map<*, *> -> jsonMap(value, what)
+    is List<*> ->
+      withinAncestors(value, what, path, ancestors) {
+        Collections.unmodifiableList(value.mapIndexed { i, item -> jsonValue(item, what, "$path[$i]", ancestors) })
+      }
+    is Map<*, *> -> jsonMap(value, what, path, ancestors)
     else ->
       throw IllegalArgumentException(
         "The $what of a Param is a ${value.javaClass.name}, which is not a JSON value; use a string, number, " +
           "boolean, list, map with string keys, or null",
       )
   }
+
+/** Runs [copy] on [container] with it added to [ancestors], rejecting a [container] that is already there. */
+private fun <T> withinAncestors(
+  container: Any,
+  what: String,
+  path: String,
+  ancestors: MutableSet<Any>,
+  copy: () -> T,
+): T {
+  require(ancestors.add(container)) {
+    "The $what of a Param contains itself${if (path.isEmpty()) "" else " at $path"}, so it cannot be sent as JSON"
+  }
+  try {
+    return copy()
+  } finally {
+    ancestors.remove(container)
+  }
+}
 
 /**
  * [value] if the SDK can send it, as a `Long` for a `BigInteger` in the range of one. A `BigDecimal`, which
@@ -164,14 +197,23 @@ private fun jsonNumber(
 private fun jsonMap(
   map: Map<*, *>,
   what: String,
-): Map<String, Any?> {
-  val copy = linkedMapOf<String, Any?>()
-  map.forEach { (key, value) ->
-    require(key is String) { "The $what of a Param has a map key that is not a string: $key" }
-    copy[key] = jsonValue(value, what)
+  path: String = "",
+  ancestors: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap()),
+): Map<String, Any?> =
+  withinAncestors(map, what, path, ancestors) {
+    val copy = linkedMapOf<String, Any?>()
+    map.forEach { (key, value) ->
+      require(key is String) { "The $what of a Param has a map key that is not a string: $key" }
+      val at =
+        when {
+          key.isEmpty() -> "$path[\"\"]"
+          path.isEmpty() -> key
+          else -> "$path.$key"
+        }
+      copy[key] = jsonValue(value, what, at, ancestors)
+    }
+    Collections.unmodifiableMap(copy)
   }
-  return Collections.unmodifiableMap(copy)
-}
 
 /**
  * Rejects an empty param [name], as the Go and TypeScript SDKs do, although Python allows one. A blank name is

@@ -133,8 +133,10 @@ object Refs {
    * [params] in the order the Dag serializes them, which the Dag version's hash depends on.
    *
    * A `LinkedHashMap` or a `SortedMap` keeps the order its author chose, and so does a map of fewer than two
-   * entries. The iteration order of any other map, such as `Map.of`, `HashMap` or `Map.copyOf`, changes from one
-   * JVM run to the next, which would give the Dag a new version on every parse, so its params are sorted by name.
+   * entries. Any other map is sorted by name, including a wrapper around a `LinkedHashMap` such as
+   * `Collections.unmodifiableMap(linked)`, because the SDK cannot tell what order the wrapper holds. The iteration
+   * order of a map such as `Map.of`, `HashMap` or `Map.copyOf` changes from one JVM run to the next, which would
+   * give the Dag a new version on every parse.
    * Sorting rather than rejecting such a map is deliberate: it never fails a Dag that would otherwise work, the
    * result is stable, and an author who wants another order chooses it with a `LinkedHashMap`.
    */

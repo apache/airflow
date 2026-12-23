@@ -131,13 +131,10 @@ internal fun serializeDag(
 
 /**
  * [params] as Python's `_serialize_params_dict` writes them: a list of `[name, param]` pairs, which keeps the order
- * the trigger form lists them in. [source] is what Python's `Param.source` holds, `"dag"` or `"task"`, or null
- * for the Dag's own list.
+ * the trigger form lists them in. Each param has a null source, as Python writes the Dag's own list.
  */
-private fun serializeParams(
-  params: Map<String, Param>,
-  source: String? = null,
-): List<List<Any?>> = params.map { (name, param) -> listOf(name, serializeParam(param, source)) }
+private fun serializeParams(params: Map<String, Param>): List<List<Any?>> =
+  params.map { (name, param) -> listOf(name, serializeParam(param, null)) }
 
 /**
  * What Python serializes as a task's params: the Dag's params, already serialized and marked `"dag"` (once per Dag,

@@ -326,7 +326,7 @@ its ``conf``. ``description`` and ``schema`` return a new ``Param``, and ``schem
 ``DagDef.param`` declares them with the interface, and so do ``param`` on a task's handle (``TaskRef``,
 ``TaskDef``, ``ConditionRef`` and ``SwitchRef``). A param of a task overrides the Dag's param of the same name
 for that task. Airflow checks the ``conf`` against the Dag's params only, so a run that leaves out a required
-param of a task is still created:
+param of a task is still created. The worker then fails that task before it starts, with ``Invalid params``:
 
 .. code-block:: java
 
@@ -355,9 +355,10 @@ params instead of the Dag's. A task inside a task group or a loop is named by it
     }
 
 A param name cannot be empty, which Python allows. A default is a string, number, boolean, list, map or
-``null``, and ``Param.of`` rejects anything else. A number is a ``Byte``, ``Short``, ``Integer``, ``Long``,
-``Float`` or ``Double``, or a ``BigInteger`` within the range of a ``Long``. A ``BigDecimal``, as Python's
-``Decimal``, is rejected: pass a ``Double`` or a ``String``. A param name can be declared once.
+``null``, and ``Param.of`` rejects anything else, as well as a list or map that contains itself. A number is a
+``Byte``, ``Short``, ``Integer``, ``Long``, ``Float`` or ``Double``, or a ``BigInteger`` within the range of a
+``Long``. A ``BigDecimal``, as Python's ``Decimal``, is rejected: pass a ``Double`` or a ``String``. A param name
+can be declared once.
 
 The ``schema`` is the JSON schema that a run's ``conf`` value is validated against. It cannot have the top-level
 keys ``default``, ``description`` or ``source``, and ``schema`` rejects them. The server reads those as the
@@ -367,9 +368,10 @@ rejects a top-level ``self`` key, which makes the Dag fail to load. Set the defa
 
 The trigger form lists the params in the order they are declared, and the order is part of what the Dag version's
 hash is made of. A ``LinkedHashMap`` or a ``SortedMap`` that an ``@Airflow.Params`` method returns keeps its
-order, so use a ``LinkedHashMap`` to choose it. Any other map, such as ``Map.of``, ``HashMap`` or ``Map.copyOf``,
-iterates in an order that changes from one JVM run to the next, so the params of such a map are sorted by name.
-Otherwise the Dag would get a new version on every parse. A map with one param needs no order.
+order, so use a ``LinkedHashMap`` to choose it. Any other map is sorted by name, including a wrapper such as
+``Collections.unmodifiableMap(linked)``, which loses its order. A map such as ``Map.of``, ``HashMap`` or
+``Map.copyOf`` iterates in an order that changes from one JVM run to the next, and the Dag would get a new version
+on every parse. A map with one param needs no order.
 
 Params follow these rules:
 
@@ -379,9 +381,10 @@ Params follow these rules:
   that stops a Dag from parsing. Give the param a default, or remove the schedule.
 * **The SDK does not check a default against its schema.** Python's ``DAG`` rejects a Dag with a schedule whose
   default does not match its schema, such as ``Param.of("x").schema(Map.of("type", "integer"))``. The Java SDK has
-  no JSON Schema validator, so it rejects only a required param. Airflow checks the params when it creates a run:
-  for a default that does not match its schema, the scheduler logs ``Failed creating DagRun`` and creates no run,
-  and a manual trigger without a valid value is refused with a 400. Check such a default by hand.
+  no JSON Schema validator, so it rejects only a required param. Airflow checks the Dag's params when it creates a
+  run: for a default that does not match its schema, the scheduler logs ``Failed creating DagRun`` and creates no
+  run, and a manual trigger without a valid value is refused with a 400. For a task's param, the run is created,
+  and the worker fails the task before it starts, with ``Invalid params``. Check such a default by hand.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -1495,7 +1498,7 @@ Limitations
   the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in Java.** ``airflow dags test``, ``tasks test`` and
   ``tasks render`` refuse it, and ``airflow dags reserialize`` skips it.
-* **A task cannot read its params.** Params validate the conf of a run and build the trigger form, and the
-  Java SDK has no call that gives a task their values. Read the conf with ``getConf``. The conf holds only the
-  values the run was triggered with, so a run created without one, such as a scheduled run, has no defaults there.
+* **A task cannot read its params.** The worker sends a task's resolved params to the Java runtime, but the Java
+  SDK has no call that gives them to the task. Read the conf with ``getConf``. The conf holds only the values the
+  run was triggered with, so a run created without one, such as a scheduled run, has no defaults there.
 * **One JVM per task instance.** Tasks cannot share in-process state; use XComs or an external store.
