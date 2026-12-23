@@ -60,6 +60,11 @@ from airflow.sdk.bases.xcom import (
 )
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
+from airflow.sdk.coordinators._params import (
+    InvalidTaskParamError,
+    resolve_task_params,
+    runtime_receives_params,
+)
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
 from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.jobs.xcom import (
@@ -72,7 +77,7 @@ from airflow.sdk.coordinators._sidecar.jobs.xcom import (
 from airflow.sdk.coordinators._sidecar.process import send_unless_exited
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
 from airflow.sdk.exceptions import AirflowConfigException, ErrorType
-from airflow.sdk.execution_time.bundles import initialize_pinned_bundle
+from airflow.sdk.execution_time.bundles import get_bundle_importer_registry, initialize_pinned_bundle
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
     ErrorResponse,
@@ -638,8 +643,24 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         Like ``XCom.delete``, this reads, deletes, then purges each XCom. A failure fails this try, as it
         does for a Python task.
 
-        Also fills in the worker's default ``execution_timeout`` when the task sets none.
+        Also fills in the worker's default ``execution_timeout`` when the task sets none, and resolves
+        ``ti_context.params``: the Dag run conf goes on top when ``[core] dag_run_conf_overrides_params``
+        is on for this worker, then each param is validated. An invalid param or schema fails this try
+        before anything is cleared or started. A runtime on a schema older than ``params`` skips this.
         """
+        # TODO: Split this into one private step per field, such as _prepare_task_params,
+        #  _prepare_task_execution_timeout and _prepare_clear_xcom, each returning its update, and
+        #  apply the collected updates once at the end.
+        resolved_params = None
+        if ti_context.params is not None and runtime_receives_params(self._subprocess_schema_version):
+            try:
+                resolved_params = resolve_task_params(ti_context.params, ti_context.dag_run.conf)
+            except InvalidTaskParamError as e:
+                # The reason never holds the value, which can be a password-format one.
+                reason = f"Invalid params: {e}"
+                self.process_log.error("Invalid params; not running the task", error=reason)
+                self._fail_before_start(ti_context, reason)
+                return None
         # ti_context.execution_timeout is what the API server read from the serialized Dag. A task that
         # sets none gets the worker's default, as a Python task does when the worker parses its Dag.
         # A zero means no timeout, so it does not fall back.
@@ -686,9 +707,10 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # The supervisor has already deleted the listed XComs, so it sends the runtime an empty list.
         # If a runtime also deletes these XComs itself, the empty list keeps the runtime from deleting
         # them a second time.
-        return ti_context.model_copy(
-            update={"xcom_keys_to_clear": [], "execution_timeout": execution_timeout}
-        )
+        update: dict[str, Any] = {"xcom_keys_to_clear": [], "execution_timeout": execution_timeout}
+        if resolved_params is not None:
+            update["params"] = resolved_params
+        return ti_context.model_copy(update=update)
 
     def _fail_before_start(self, ti_context: TIRunContext, reason: str) -> None:
         end_date = datetime.now(tz=UTC)
@@ -1200,7 +1222,8 @@ class SubprocessCoordinator(BaseCoordinator):
             this coordinator does not run. None of these retries.
         """
         try:
-            importer = find_claiming_importer(rel_path, bundle_name)
+            registry = get_bundle_importer_registry(bundle_name)
+            importer = find_claiming_importer(rel_path, bundle_name, registry=registry)
         except Exception as e:
             raise TaskLaunchError(
                 f"Cannot tell whether {rel_path!r} is a native Dag file, because the Dag importers of "

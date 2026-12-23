@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -78,20 +79,20 @@ class TestEksClusterStateSensor:
             target_state=self.target_state,
         )
 
-    @mock.patch.object(EksHook, "get_cluster_state", return_value=ClusterStates.ACTIVE)
+    @mock.patch.object(EksHook, "get_cluster_state", return_value=ClusterStates.ACTIVE, autospec=True)
     def test_poke_reached_target_state(self, mock_get_cluster_state):
         assert self.sensor.poke({}) is True
-        mock_get_cluster_state.assert_called_once_with(clusterName=CLUSTER_NAME)
+        mock_get_cluster_state.assert_called_once_with(ANY, clusterName=CLUSTER_NAME)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_cluster_state")
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_cluster_state", autospec=True)
     @pytest.mark.parametrize("pending_state", CLUSTER_PENDING_STATES)
     def test_poke_reached_pending_state(self, mock_get_cluster_state, pending_state):
         mock_get_cluster_state.return_value = pending_state
 
         assert self.sensor.poke({}) is False
-        mock_get_cluster_state.assert_called_once_with(clusterName=CLUSTER_NAME)
+        mock_get_cluster_state.assert_called_once_with(ANY, clusterName=CLUSTER_NAME)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_cluster_state")
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_cluster_state", autospec=True)
     @pytest.mark.parametrize("unexpected_terminal_state", CLUSTER_UNEXPECTED_TERMINAL_STATES)
     def test_poke_reached_unexpected_terminal_state(self, mock_get_cluster_state, unexpected_terminal_state):
         expected_message = (
@@ -104,7 +105,7 @@ class TestEksClusterStateSensor:
             self.sensor.poke({})
 
         assert str(raised_exception.value) == expected_message
-        mock_get_cluster_state.assert_called_once_with(clusterName=CLUSTER_NAME)
+        mock_get_cluster_state.assert_called_once_with(ANY, clusterName=CLUSTER_NAME)
 
     @pytest.mark.db_test
     def test_region_argument(self, sdk_connection_not_found):
@@ -142,24 +143,26 @@ class TestEksFargateProfileStateSensor:
             )
         assert w.sensor.region_name == "us-east-2"
 
-    @mock.patch.object(EksHook, "get_fargate_profile_state", return_value=FargateProfileStates.ACTIVE)
+    @mock.patch.object(
+        EksHook, "get_fargate_profile_state", return_value=FargateProfileStates.ACTIVE, autospec=True
+    )
     def test_poke_reached_target_state(self, mock_get_fargate_profile_state):
         assert self.sensor.poke({}) is True
         mock_get_fargate_profile_state.assert_called_once_with(
-            clusterName=CLUSTER_NAME, fargateProfileName=FARGATE_PROFILE_NAME
+            ANY, clusterName=CLUSTER_NAME, fargateProfileName=FARGATE_PROFILE_NAME
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_fargate_profile_state")
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_fargate_profile_state", autospec=True)
     @pytest.mark.parametrize("pending_state", FARGATE_PENDING_STATES)
     def test_poke_reached_pending_state(self, mock_get_fargate_profile_state, pending_state):
         mock_get_fargate_profile_state.return_value = pending_state
 
         assert self.sensor.poke({}) is False
         mock_get_fargate_profile_state.assert_called_once_with(
-            clusterName=CLUSTER_NAME, fargateProfileName=FARGATE_PROFILE_NAME
+            ANY, clusterName=CLUSTER_NAME, fargateProfileName=FARGATE_PROFILE_NAME
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_fargate_profile_state")
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_fargate_profile_state", autospec=True)
     @pytest.mark.parametrize("unexpected_terminal_state", FARGATE_UNEXPECTED_TERMINAL_STATES)
     def test_poke_reached_unexpected_terminal_state(
         self, mock_get_fargate_profile_state, unexpected_terminal_state
@@ -175,7 +178,7 @@ class TestEksFargateProfileStateSensor:
 
         assert str(raised_exception.value) == expected_message
         mock_get_fargate_profile_state.assert_called_once_with(
-            clusterName=CLUSTER_NAME, fargateProfileName=FARGATE_PROFILE_NAME
+            ANY, clusterName=CLUSTER_NAME, fargateProfileName=FARGATE_PROFILE_NAME
         )
 
 
@@ -202,24 +205,24 @@ class TestEksNodegroupStateSensor:
             )
         assert w.sensor.region_name == "us-east-2"
 
-    @mock.patch.object(EksHook, "get_nodegroup_state", return_value=NodegroupStates.ACTIVE)
+    @mock.patch.object(EksHook, "get_nodegroup_state", return_value=NodegroupStates.ACTIVE, autospec=True)
     def test_poke_reached_target_state(self, mock_get_nodegroup_state):
         assert self.sensor.poke({}) is True
         mock_get_nodegroup_state.assert_called_once_with(
-            clusterName=CLUSTER_NAME, nodegroupName=NODEGROUP_NAME
+            ANY, clusterName=CLUSTER_NAME, nodegroupName=NODEGROUP_NAME
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_nodegroup_state")
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_nodegroup_state", autospec=True)
     @pytest.mark.parametrize("pending_state", NODEGROUP_PENDING_STATES)
     def test_poke_reached_pending_state(self, mock_get_nodegroup_state, pending_state):
         mock_get_nodegroup_state.return_value = pending_state
 
         assert self.sensor.poke({}) is False
         mock_get_nodegroup_state.assert_called_once_with(
-            clusterName=CLUSTER_NAME, nodegroupName=NODEGROUP_NAME
+            ANY, clusterName=CLUSTER_NAME, nodegroupName=NODEGROUP_NAME
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_nodegroup_state")
+    @mock.patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_nodegroup_state", autospec=True)
     @pytest.mark.parametrize("unexpected_terminal_state", NODEGROUP_UNEXPECTED_TERMINAL_STATES)
     def test_poke_reached_unexpected_terminal_state(
         self, mock_get_nodegroup_state, unexpected_terminal_state
@@ -235,5 +238,5 @@ class TestEksNodegroupStateSensor:
 
         assert str(raised_exception.value) == expected_message
         mock_get_nodegroup_state.assert_called_once_with(
-            clusterName=CLUSTER_NAME, nodegroupName=NODEGROUP_NAME
+            ANY, clusterName=CLUSTER_NAME, nodegroupName=NODEGROUP_NAME
         )

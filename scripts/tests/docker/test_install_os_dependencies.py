@@ -130,6 +130,48 @@ def test_hardened_apt_is_aligned_before_installing_apt_utils(tmp_path, entrypoin
     ]
 
 
+LONG_MADISON_APT_CACHE_STUB = """#!/usr/bin/env bash
+echo " $2 | 3.0.4+deb13u0+dhi0 | http://dhi.io/deb/debian/main trixie/main amd64 Packages"
+echo " $2 | 3.0.3+deb13u0+dhi0 | http://dhi.io/deb/debian/main trixie/main amd64 Packages"
+for _ in $(seq 5000); do
+    echo " $2 |      3.0.4 | http://deb.debian.org/debian trixie/main amd64 Packages"
+done
+"""
+
+
+def test_hardened_apt_alignment_reads_all_of_apt_cache_madison(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (
+        ("apt", '#!/usr/bin/env bash\necho "apt/now 3.0.4+dhi0 amd64 [installed,local]"\n'),
+        ("apt-cache", LONG_MADISON_APT_CACHE_STUB),
+        ("apt-get", '#!/usr/bin/env bash\necho "apt-get $*" >> "${STUB_LOG}"\n'),
+    ):
+        stub = bin_dir / name
+        stub.write_text(body)
+        stub.chmod(0o755)
+    for tool in ("awk", "bash", "seq"):
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    functions_file = tmp_path / "functions.sh"
+    functions_file.write_text(_extract_functions(SCRIPT_PATH))
+    log = tmp_path / "calls.log"
+    log.touch()
+    script = f'set -euo pipefail; source "{functions_file}"; align_image_packages_with_hardened_repository'
+
+    result = subprocess.run(
+        [shutil.which("bash"), "-c", script],
+        env={"PATH": str(bin_dir), "STUB_LOG": str(log)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert log.read_text().splitlines() == [
+        "apt-get install -y --no-install-recommends --allow-downgrades apt=3.0.4+deb13u0+dhi0",
+    ]
+
+
 DPKG_STUB = """#!/usr/bin/env bash
 if [[ $1 == -l ]]; then
     while read -r package; do

@@ -49,6 +49,7 @@ from airflow.utils.log.trigger_log import (
     TRIGGERER_JOB_ID_KEY,
     get_trigger_log_held_path,
     get_trigger_log_part_path,
+    get_trigger_log_rotated_mark_path,
     get_trigger_log_rotated_path,
     list_trigger_log_files,
     parse_trigger_log_dir_id,
@@ -194,10 +195,23 @@ def handler_keeps_no_copy(handler) -> bool:
     """
     Return whether the handler stores no copy of the file, so a file it leaves unchanged is no failed upload.
 
-    That holds for handlers that stream each line as it is written, which have processors, and for handlers
-    that take only task logs.
+    That holds for handlers that stream each line as it is written, which have processors, for handlers that
+    keep the local files, and for handlers that take only task logs.
     """
-    return bool(getattr(handler, "processors", None)) or _takes_only_task_logs(handler)
+    return (
+        bool(getattr(handler, "processors", None))
+        or _keeps_local_files(handler)
+        or _takes_only_task_logs(handler)
+    )
+
+
+def _keeps_local_files(handler) -> bool:
+    """
+    Return whether the handler keeps the local files, as they hold lines it does not send anywhere.
+
+    Their lines are then kept on disk: each rotated file gets its own part number, and nothing is removed.
+    """
+    return getattr(handler, "keeps_local_files", False) is True
 
 
 def _takes_only_task_logs(handler) -> bool:
@@ -285,6 +299,12 @@ def _append_file(lines: Path, kept: Path) -> None:
 def _move_into_rotated_dir(held: Path, rotated: Path) -> None:
     rotated.parent.mkdir(mode=get_log_permissions()[0], parents=True, exist_ok=True)
     os.replace(held, rotated)
+
+
+def _mark_rotated(base: Path, log_path: str) -> None:
+    """Note that older lines of ``log_path`` were moved aside, before a handler that keeps no copy removes them."""
+    with suppress(OSError):
+        (base / get_trigger_log_rotated_mark_path(log_path)).touch(mode=get_log_permissions()[1])
 
 
 def _is_left_unstored(handler, path: Path, *, raised: bool) -> bool:
@@ -428,8 +448,9 @@ class WatcherLogs:
         held = base / get_trigger_log_held_path(log_path)
         if (handler := load_remote_log_handler()) is None or not held.is_file():
             return None
-        if handler_keeps_no_copy(handler):
+        if handler_keeps_no_copy(handler) and not _keeps_local_files(handler):
             path = get_trigger_log_rotated_path(log_path)
+            _mark_rotated(base, log_path)
         else:
             # Taking the next part number here is safe, as the watcher's rotations wait for this upload.
             part = self._rotated_parts[trigger_id] = self._rotated_parts.get(trigger_id, 0) + 1
@@ -457,6 +478,8 @@ class WatcherLogs:
 
         producer_dir = (Path(conf.get("logging", "base_log_folder")) / log_path).parent
         handler = load_remote_log_handler()
+        if handler is not None and _keeps_local_files(handler):
+            return
         if handler is not None and _tells_stored(handler):
             if any(_has_lines(path) for path in list_trigger_log_files(producer_dir)):
                 return  # Lines left mean a failed upload, which the orphan scan at the next start retries.
@@ -530,16 +553,20 @@ class WatcherLogs:
             try:
                 if (handler := load_remote_log_handler()) is None:
                     return
-                if not handler_keeps_no_copy(handler):
-                    # Each rotated file is stored as its own numbered object, counted in memory because
-                    # earlier parts may be gone from disk.
-                    for done in (base / rotated).parent.glob("*.log"):
-                        if done.name != TRIGGER_LOG_FILE_NAME:
-                            with suppress(OSError):
-                                done.unlink()  # The previous part was uploaded or already retried.
+                keeps_local = _keeps_local_files(handler)
+                if keeps_local or not handler_keeps_no_copy(handler):
+                    # Each rotated file is stored as its own numbered object, or kept as its own numbered
+                    # file, counted in memory because earlier parts may be gone from disk.
+                    if not keeps_local:
+                        for done in (base / rotated).parent.glob("*.log"):
+                            if done.name != TRIGGER_LOG_FILE_NAME:
+                                with suppress(OSError):
+                                    done.unlink()  # The previous part was uploaded or already retried.
                     path = get_trigger_log_part_path(log_path, part)
                     # Renamed only now, so the triggerer's log server serves it as the rotated file till then.
                     os.replace(base / rotated, base / path)
+                else:
+                    _mark_rotated(base, log_path)
                 upload_watcher_log_file(handler, path, base / path)
                 raised = False
             except Exception:
@@ -613,11 +640,13 @@ class WatcherLogs:
         A killed triggerer uploads nothing, so its files are uploaded now and their directories removed.
         When remote logging is off or keeps no copy, the files are removed instead, except the most recently
         written for each trigger that still exists. Files of live triggerers, of triggerers without a job, and
-        files whose upload failed are kept.
+        files whose upload failed are kept, and so are all files when the handler keeps the local files.
         """
         from airflow.sdk.log import load_remote_log_handler  # noqa: SDK001
 
         handler = load_remote_log_handler()
+        if handler is not None and _keeps_local_files(handler):
+            return
         base = Path(conf.get("logging", "base_log_folder"))
         dirs_by_job: dict[int, list[Path]] = {}
         dirs_by_trigger: dict[Path, int] = {}

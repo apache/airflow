@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -50,37 +51,37 @@ def deferrable_batch_sensor() -> BatchSensor:
 
 
 class TestBatchSensor:
-    @mock.patch.object(BatchClientHook, "get_job_description")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
     def test_poke_on_success_state(self, mock_get_job_description, batch_sensor: BatchSensor):
         mock_get_job_description.return_value = {"status": "SUCCEEDED"}
         assert batch_sensor.poke({}) is True
-        mock_get_job_description.assert_called_once_with(JOB_ID)
+        mock_get_job_description.assert_called_once_with(ANY, JOB_ID)
 
-    @mock.patch.object(BatchClientHook, "get_job_description")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
     def test_poke_on_failure_state(self, mock_get_job_description, batch_sensor: BatchSensor):
         mock_get_job_description.return_value = {"status": "FAILED"}
         with pytest.raises(AirflowException, match="Batch sensor failed. AWS Batch job status: FAILED"):
             batch_sensor.poke({})
 
-        mock_get_job_description.assert_called_once_with(JOB_ID)
+        mock_get_job_description.assert_called_once_with(ANY, JOB_ID)
 
-    @mock.patch.object(BatchClientHook, "get_job_description")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
     def test_poke_on_invalid_state(self, mock_get_job_description, batch_sensor: BatchSensor):
         mock_get_job_description.return_value = {"status": "INVALID"}
         with pytest.raises(AirflowException, match="Batch sensor failed. AWS Batch job status: INVALID"):
             batch_sensor.poke({})
 
-        mock_get_job_description.assert_called_once_with(JOB_ID)
+        mock_get_job_description.assert_called_once_with(ANY, JOB_ID)
 
     @pytest.mark.parametrize("job_status", ["SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING"])
-    @mock.patch.object(BatchClientHook, "get_job_description")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
     def test_poke_on_intermediate_state(
         self, mock_get_job_description, job_status, batch_sensor: BatchSensor
     ):
         print(job_status)
         mock_get_job_description.return_value = {"status": job_status}
         assert batch_sensor.poke({}) is False
-        mock_get_job_description.assert_called_once_with(JOB_ID)
+        mock_get_job_description.assert_called_once_with(ANY, JOB_ID)
 
     def test_execute_in_deferrable_mode(self, deferrable_batch_sensor: BatchSensor):
         """
@@ -105,7 +106,7 @@ class TestBatchSensor:
             "unknown_state",
         ),
     )
-    @mock.patch.object(BatchClientHook, "get_job_description")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
     def test_fail_poke(self, mock_get_job_description, state):
         mock_get_job_description.return_value = {"status": state}
         batch_sensor = BatchSensor(task_id="batch_job_sensor", job_id=JOB_ID)

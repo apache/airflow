@@ -102,6 +102,7 @@ github:
         - SameerMesiah97
         - sreecharan-desu
         - stephen-bracken
+        - Yanislava
         - yuseok89
 
   # Branch protection lives in the "Branch protection" ruleset below. Keep this key set to `~`:
@@ -277,12 +278,28 @@ github:
         policies:
           - name: main
             type: branch
-    # Holds the Docker Hub credentials that push the released images
-    # (.github/workflows/release_single_dockerhub_image.yml). Release images are built from main or the
-    # vX-Y-stable branches. vX-Y-test is left out on purpose: a committer can merge their own PR there,
-    # while main and vX-Y-stable need a second committer.
+    # Holds the Docker Hub credentials the publish-images job of
+    # .github/workflows/release_dockerhub_image.yml copies the staged release images to Docker Hub with;
+    # the images are built without them. Release images are built from main or the vX-Y-stable branches.
+    # vX-Y-test is left out on purpose: a committer can merge their own PR there, while main and
+    # vX-Y-stable need a second committer. A release manager other than the one who started the run
+    # approves the publish (at most 6 reviewers can be listed).
     dockerhub-release:
       wait_timer: 0
+      prevent_self_review: true
+      required_reviewers:
+        - id: vatsrahul1001
+          type: User
+        - id: potiuk
+          type: User
+        - id: ephraimbuddy
+          type: User
+        - id: kaxil
+          type: User
+        - id: eladkal
+          type: User
+        - id: jedcunningham
+          type: User
       deployment_branch_policy:
         protected_branches: false
         policies:
@@ -339,6 +356,36 @@ github:
         protected_branches: false
         policies:
           - name: "ts-sdk/*"
+            type: tag
+    # Gates the PyPI upload of provider distributions (.github/workflows/publish-providers-to-pypi.yml):
+    # the trusted-publisher entry of every apache-airflow-providers-* project on PyPI accepts only this
+    # environment. The workflow runs on a `providers/<release date>` wave tag, which the "Protect release
+    # tags" ruleset above keeps from moving. Any committer can create such a tag, so the reviewers, the
+    # provider release managers, are the gate: one other than the release manager who started the
+    # publish approves it, after checking that a passed start-providers-pypi-publish.yml run on main
+    # names the tag and commit that GitHub shows for the run, and after reading the build job's list of
+    # files. prevent_self_review does not enforce "other": github-actions[bot] triggers every publish
+    # run, so the publish job refuses an approval by the release manager who started the publish.
+    providers-pypi:
+      wait_timer: 0
+      prevent_self_review: true
+      required_reviewers:
+        - id: potiuk
+          type: User
+        - id: shahar1
+          type: User
+        - id: vincbeck
+          type: User
+        - id: o-nikolas
+          type: User
+        - id: hussein-awala
+          type: User
+        - id: jscheffl
+          type: User
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: "providers/*"
             type: tag
 
   collaborators:

@@ -164,10 +164,10 @@ git tag ts-sdk/1.0.0 <commit-sha>
 git push upstream ts-sdk/1.0.0
 ```
 
-The commit you tag must be on `main` or on a core release branch (`vX-Y-test`
-or `vX-Y-stable`); the workflow rejects anything else. Releasing from a release
-branch is the normal path once a core minor has branched: cherry-pick the SDK
-change there first, then tag that branch's commit.
+Tag a commit on the core release branch (`vX-Y-test` or `vX-Y-stable`):
+cherry-pick the SDK change there first, then tag that branch's commit. See
+[Release branch](../dev/README_RELEASE_LANGUAGE_SDKS.md#release-branch). The
+workflow also accepts a commit on `main`, but releases are not cut from it.
 
 To submit the package to npm's private staging area for review, run:
 
@@ -224,6 +224,9 @@ token-based publishing and revoke obsolete npm automation tokens.
 
 ## Calling a release vote
 
+SDK releases ship together with Airflow core, from its release branch: see
+[Release cycle](../dev/README_RELEASE_LANGUAGE_SDKS.md#release-cycle).
+
 Every release needs a `[VOTE]` on `dev@airflow.apache.org`. The vote is
 formally on the signed source package in `dist/dev`; the npm package is the
 convenience binary.
@@ -240,7 +243,7 @@ towncrier builds from the [newsfragments](#newsfragments) in
 `ts-sdk/newsfragments/`:
 
 ```bash
-uv run --project devel-common towncrier build --draft --version <VERSION> \
+uv run --project devel-common --extra devscripts towncrier build --draft --version <VERSION> \
   --date <YYYY-MM-DD> --dir ts-sdk --config ts-sdk/newsfragments/config.toml
 ```
 
