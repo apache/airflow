@@ -131,11 +131,16 @@ as a task failure.
     Durable replay records each call of a pydantic-ai ``MCPToolset`` under the toolset's
     id, and none is derived from the server's URL or command. Set ``id=`` on the toolset
     itself; an id on a ``Toolset`` capability around it does not reach it. See
-    :ref:`durable-toolset-ids`. Only ``durable=True`` raises this error and the three below;
+    :ref:`durable-toolset-ids`. Only ``durable=True`` raises this error and the four below;
     under the default, the operator turns durable execution off for that task and logs why
     (``Durable execution is off for this task: ...``). With an ``AirflowDurability``
     capability you attach yourself, the default leaves the journal to it and makes none of
     these checks, so give your toolsets ids yourself.
+
+``durable execution cannot be used with the DockerContainer capability, which creates a new sandbox for each run``
+    The capability named here gives every attempt a new sandbox, so a retry would replay the
+    commands of the failed attempt and carry on without the files they wrote. Drop
+    ``durable=True``, or move the sandbox work into its own task. See :ref:`sandbox-harness`.
 
 ``durable execution names the steps of a toolset built per run after the function that builds it, but ... has no __qualname__``
     A function that builds a toolset is named by its module and qualified name, and a

@@ -45,6 +45,7 @@ from pydantic_ai.capabilities import (
     CapabilityOrdering,
     CombinedCapability,
     HandleDeferredToolCalls,
+    LocalWorkspace,
     ModelFallback,
     PrefixTools,
     SelectModel,
@@ -81,7 +82,9 @@ from pydantic_ai.toolsets.combined import CombinedToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
+from pydantic_ai.workspaces import WorkspaceBackend, WorkspaceRef
 from pydantic_ai_harness.code_mode import CodeMode
+from pydantic_ai_harness.opensandbox_sandbox import OpenSandbox
 from typing_extensions import TypeAliasType
 
 from airflow.providers.common.ai.durable import AirflowDurability
@@ -3494,6 +3497,52 @@ class _AttachedRunBackend(TaggedBackend):
         return SandboxExecResult(exit_code=0, stdout="ok\n", stderr="")
 
 
+class _Box(WorkspaceBackend):
+    """A sandbox in memory, created on its first use as the pydantic-ai-harness ones are."""
+
+    def __init__(self, boxes: dict[str, list[str]], ref: WorkspaceRef | None) -> None:
+        self._boxes = boxes
+        self._ref = ref
+
+    @property
+    def ref(self) -> WorkspaceRef | None:
+        return self._ref
+
+    async def working_dir(self) -> str:
+        if self._ref is None:
+            self._ref = WorkspaceRef(provider="box", id=f"box-{len(self._boxes) + 1}")
+            self._boxes[self._ref.id] = []
+        return "/workspace"
+
+
+class _BoxSandbox(AbstractCapability[Any]):
+    """Supplies a new ``_Box`` to a run without a ref, and the box a ref names to a run with one."""
+
+    def __init__(self, boxes: dict[str, list[str]]) -> None:
+        self.boxes = boxes
+
+    def get_workspace(self, ctx: RunContext[Any], *, ref: WorkspaceRef | None) -> _Box:
+        return _Box(self.boxes, ref)
+
+
+class _BrokenSandbox(AbstractCapability[Any]):
+    def get_workspace(self, ctx: RunContext[Any], *, ref: WorkspaceRef | None) -> WorkspaceBackend | None:
+        raise RuntimeError("no credentials here")
+
+
+def _box_tools(boxes: dict[str, list[str]]) -> FunctionToolset:
+    async def save(ctx: RunContext, name: str) -> str:
+        await ctx.workspace.working_dir()
+        boxes[ctx.workspace.ref.id].append(name)
+        return "saved"
+
+    async def list_files(ctx: RunContext) -> list[str]:
+        await ctx.workspace.working_dir()
+        return boxes[ctx.workspace.ref.id]
+
+    return FunctionToolset(tools=[save, list_files], id="box")
+
+
 def _run_ls_then_answer_done(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
     """Call ``run_command`` once, then answer once the tool has returned."""
     if any(part.part_kind == "tool-return" for message in messages for part in message.parts):
@@ -3576,6 +3625,82 @@ class TestAgentOperatorSandboxContinuityGuards:
                 enable_hitl_review=True,
                 toolsets=[_sandbox_toolset().prefixed("box")],
             )
+
+    @pytest.mark.parametrize(
+        "capability",
+        [
+            pytest.param(OpenSandbox(image="python:3.12-slim"), id="direct"),
+            pytest.param(
+                CombinedCapability([WebSearch(), OpenSandbox(image="python:3.12-slim")]), id="combined"
+            ),
+            pytest.param(
+                PrefixTools(wrapped=OpenSandbox(image="python:3.12-slim"), prefix="box"), id="wrapped"
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("passed_as", ["capabilities", "agent_params"])
+    def test_durable_with_a_capability_that_creates_a_sandbox_is_rejected(self, passed_as, capability):
+        capabilities = {"capabilities": [WebSearch(), capability]}
+        with pytest.raises(
+            ValueError,
+            match=rf"cannot be used with the {type(capability).__name__} capability, which creates a new sandbox",
+        ):
+            AgentOperator(
+                task_id="t",
+                prompt="p",
+                llm_conn_id="c",
+                durable=True,
+                **(capabilities if passed_as == "capabilities" else {"agent_params": capabilities}),
+            )
+
+    @pytest.mark.parametrize(
+        "capabilities",
+        [
+            pytest.param([WebSearch()], id="no-workspace"),
+            pytest.param([LocalWorkspace("/")], id="fixed-directory"),
+            pytest.param([OpenSandbox()], id="attaches-only"),
+            pytest.param([LocalWorkspace("/"), OpenSandbox(image="python:3.12-slim")], id="sandbox-not-used"),
+            pytest.param([lambda ctx: OpenSandbox(image="python:3.12-slim")], id="built-per-run"),
+            pytest.param([_BrokenSandbox()], id="get-workspace-raises"),
+        ],
+    )
+    def test_durable_accepts_capabilities_not_seen_to_create_a_sandbox(self, capabilities):
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="c", durable=True, capabilities=capabilities)
+
+        assert op.durable is True
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
+    )
+    def test_hitl_regeneration_continues_in_the_sandbox_a_capability_created(self):
+        """Why review is not refused: the saved conversation names the sandbox, so its files are still there."""
+        boxes: dict[str, list[str]] = {}
+
+        def model_fn(messages, info):
+            last = messages[-1].parts[-1]
+            if isinstance(last, UserPromptPart):
+                tool = "save" if len(messages) == 1 else "list_files"
+                args = {"name": "report.md"} if tool == "save" else {}
+                return ModelResponse(parts=[ToolCallPart(tool, args)])
+            return ModelResponse(parts=[TextPart(str(last.content))])
+
+        def build_op() -> AgentOperator:
+            return _agent_op(
+                model_fn,
+                enable_hitl_review=True,
+                capabilities=[_BoxSandbox(boxes)],
+                toolsets=[_box_tools(boxes)],
+            )
+
+        first = build_op()
+        result = first.build_agent().run_sync("write the report")
+        state = first.dump_review_state(result.all_messages())
+        # The task resumes in another process, so only the saved state reaches the regeneration.
+        history = ModelMessagesTypeAdapter.validate_python(json.loads(state)["messages"])
+        output, _ = build_op().regenerate_with_feedback(feedback="list it", message_history=history)
+
+        assert output == "['report.md']"
+        assert boxes == {"box-1": ["report.md"]}
 
     def test_the_message_names_the_ways_out(self):
         with pytest.raises(
@@ -3998,6 +4123,11 @@ class TestAgentOperatorDurableByDefault:
                 id="sandbox-in-capability-toolsets",
             ),
             pytest.param(
+                {"capabilities": [OpenSandbox(image="python:3.12-slim")]},
+                "durable execution cannot be used with the OpenSandbox capability",
+                id="harness-sandbox",
+            ),
+            pytest.param(
                 {"capabilities": [Toolset(_build_forecast_tools)]},
                 "a Toolset capability builds its toolset when the run starts",
                 id="toolset-capability-built-per-run",
@@ -4022,6 +4152,73 @@ class TestAgentOperatorDurableByDefault:
         assert reason in caplog.text
         # The task never set durable=True, so the reason does not tell it to drop it.
         assert "durable=True" not in caplog.text
+
+    def test_a_retry_with_a_sandbox_capability_writes_its_files_again(self, task_state_store_accessor):
+        """The retry gets a new sandbox; replaying the first attempt's write would leave it empty."""
+        boxes: dict[str, list[str]] = {}
+        fail_after_save = [True]
+
+        def model_fn(messages, info):
+            match sum(isinstance(m, ModelResponse) for m in messages):
+                case 0:
+                    return ModelResponse(parts=[ToolCallPart("save", {"name": "report.md"})])
+                case 1 if fail_after_save[0]:
+                    fail_after_save[0] = False
+                    raise RuntimeError("transient model failure")
+                case 1:
+                    return ModelResponse(parts=[ToolCallPart("list_files", {})])
+            return ModelResponse(parts=[TextPart(str(messages[-1].parts[-1].content))])
+
+        for try_number in (1, 2):
+            op = _agent_op(
+                model_fn, retries=2, capabilities=[_BoxSandbox(boxes)], toolsets=[_box_tools(boxes)]
+            )
+            with pytest.raises(RuntimeError, match="transient") if try_number == 1 else nullcontext():
+                output = op.execute(
+                    context=_durable_context(task_state_store_accessor, try_number=try_number)
+                )
+
+        assert output == "['report.md']"
+        assert boxes == {"box-1": ["report.md"], "box-2": ["report.md"]}
+
+    def test_a_retry_across_the_upgrade_that_refuses_a_sandbox_capability_fails(
+        self, task_state_store_accessor
+    ):
+        """An attempt from before the check journaled its steps; the retry neither replays nor repeats them."""
+        boxes: dict[str, list[str]] = {}
+        fail_after_save = [True]
+
+        def model_fn(messages, info):
+            if len(messages) == 1:
+                return ModelResponse(parts=[ToolCallPart("save", {"name": "report.md"})])
+            if fail_after_save[0]:
+                fail_after_save[0] = False
+                raise RuntimeError("transient model failure")
+            return ModelResponse(parts=[TextPart("done")])
+
+        def attempt(try_number: int, **kwargs: Any) -> Any:
+            op = _agent_op(
+                model_fn, retries=2, capabilities=[_BoxSandbox(boxes)], toolsets=[_box_tools(boxes)], **kwargs
+            )
+            return op.execute(context=_durable_context(task_state_store_accessor, try_number=try_number))
+
+        with (
+            patch(
+                "airflow.providers.common.ai.operators.agent._find_fresh_sandbox_capability",
+                autospec=True,
+                return_value=None,
+            ),
+            pytest.raises(RuntimeError, match="transient"),
+        ):
+            attempt(1)
+        assert [key for key in task_state_store_accessor.data if key.startswith(DURABLE_KEY_PREFIX)]
+
+        with pytest.raises(DurableJournalError, match="_BoxSandbox capability.*Pass durable=False"):
+            attempt(2)
+        assert boxes == {"box-1": ["report.md"]}
+
+        assert attempt(3, durable=False) == "done"
+        assert boxes == {"box-1": ["report.md"], "box-2": ["report.md"]}
 
     def test_an_airflow_durability_capability_passed_in_journals_on_its_own(
         self, task_state_store_accessor, caplog

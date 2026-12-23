@@ -248,6 +248,66 @@ needs one of the other five. How isolation, egress enforcement, command timeouts
 attaching differ between them is on :doc:`backends/index`, and
 :ref:`sandbox-byo` covers plugging in a vendor that is not listed.
 
+.. _sandbox-harness:
+
+Use a pydantic-ai harness sandbox
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``pydantic-ai-harness`` has sandboxes of its own. They are pydantic-ai capabilities, so
+they go in ``capabilities=`` without a ``SandboxToolset``, next to the capability that
+gives the model its tools. ``DockerContainer``, for example, runs the agent's commands in
+a container on the worker host, which needs only the ``docker`` CLI and a daemon, not the
+KVM support that ``sbx`` needs on Linux:
+
+.. code-block:: python
+
+    from pydantic_ai_harness.docker_container import DockerContainer
+    from pydantic_ai_harness.shell import Shell
+
+    from airflow.providers.common.ai.operators.agent import AgentOperator
+
+    AgentOperator(
+        task_id="run_script",
+        prompt="Write and run a script that prints the first 20 prime numbers.",
+        llm_conn_id="pydanticai_default",
+        capabilities=[
+            DockerContainer(image="python:3.12-slim", allow_internet_access=False),
+            Shell(),
+        ],
+    )
+
+``DockerContainer`` needs ``pydantic-ai-harness`` 0.69.0 or later; from 0.60.0 it was
+called ``DockerSandbox``. A container shares the host's kernel, so it isolates less than
+an ``sbx`` microVM does.
+
+Without ``SandboxToolset``, you give up what it adds for Airflow:
+
+- **Cleanup.** Ending the run does not delete a harness sandbox. It stays until you call
+  the capability's ``destroy()`` or a timeout of the provider's removes it, and each task
+  retry creates another one.
+- **Network refusals.** A ``SandboxSpec`` blocks egress by default, and a backend that cannot
+  enforce that refuses to run. ``DockerContainer`` and ``E2BSandbox``, among others, leave the
+  network open unless you pass ``allow_internet_access=False``, and an open
+  ``DockerContainer`` reaches the worker's local network too.
+- **Airflow connections.** Harness sandboxes take their credentials from a client object
+  or the worker's environment, not from a connection ID.
+- **Exports and attaching.** There is no ``exports``, and no ``attach_to``: nothing renders
+  the sandbox ID an upstream task returned, or checks which task the sandbox belongs to.
+
+``AgentOperator`` treats the two alike for durable execution: ``durable=True`` is refused with
+a capability that creates a sandbox for each run, and the default leaves durable execution off
+(:ref:`durable-not-journaled`). ``enable_hitl_review=True`` is allowed, because the saved
+conversation names the sandbox and a regeneration continues in it. The sandbox has to outlast
+the review and be reachable from the worker that resumes the task, which can be another host
+than the one a ``DockerContainer`` runs on. If it is not, the task fails with
+``WorkspaceUnavailableError``.
+
+The harness also has an ``OpenSandbox`` capability (0.66.0 or later) for the same server as
+:doc:`OpenSandboxBackend <backends/opensandbox>`. Its ``allow_internet_access=False`` asks the
+server for deny-all egress but does not read the policy back, so a server that does not enforce
+it goes unnoticed; ``OpenSandboxBackend`` checks the enforced policy and destroys the sandbox
+if it is not the one requested. Choose the backend when the network rule matters.
+
 .. _sandbox-limitations:
 
 When to choose it
