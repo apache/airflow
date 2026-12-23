@@ -226,4 +226,4 @@ func newDag() *airflow.DagRef {
   `listeners`, through Python listeners, as supported. The `stub-task-handler` entry of
   `task-callbacks` stays unsupported. The new
   `deadline-alerts` capability goes into `CAPABILITY_DIMENSIONS` of the compat matrix script with
-  its group and tier, and is marked supported.
+  its group and tier, and is marked supported for Python references only until ADR-0022 lands.

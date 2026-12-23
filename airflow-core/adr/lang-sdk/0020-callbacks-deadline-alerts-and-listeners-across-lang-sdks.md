@@ -111,7 +111,7 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
 8. **A deadline alert takes a built-in reference or a Python reference.** The built-in references are Dag run logical date, Dag run queued at, fixed datetime and average runtime. A custom reference is `python.deadlineReferenceRef(path, kwargs)`, where `path` names a class a plugin registers in [`deadline_references`][deadline_references]. The parse-time Python sidecar builds it and stores what [`encode_deadline_reference`][encode_deadline_reference] writes, as for a Python Dag, so an unregistered class is an import error.
 9. **Both sync and async deadline callbacks are supported.** A sync callback is an SDK function or `python.callbackRef(path, kwargs, executor)`. An async callback is `python.asyncCallbackRef(path, kwargs, queue)` and runs in the triggerer, so it must be Python. A Python reference serializes as the existing [`SyncCallback`][synccallback] or [`AsyncCallback`][asynccallback], which ADR-0019's parse-time sidecar builds, and runs as for a Python Dag.
 10. **An SDK function used as a deadline callback is identified by its qualified name.** Python's `SyncCallback` stores `module.qualname` and does not support a lambda. Likewise the SDK function must be a named function, and each SDK rejects a lambda or an anonymous function when it builds the Dag. Each SDK ADR defines the name, such as `example.com/reports.Escalate` in Go. The callback serializes as a new `DeadlineAlertCallback` (`{path}`), which [`create_from_sdk_def`][create_from_sdk_def] turns into an `ExecutorCallback` with a new `deadline_alert` fetch method, so the worker calls `execute_callback` instead of importing `path`. The decoder accepts the new type without Python's dot-path check, since an SDK name such as Go's can hold a `/`, and Python's `DeadlineAlert` keeps rejecting it, so a Python Dag cannot use it. The runtime loads the Dag and finds the function by `path`, as Python imports it when the callback runs, and the callback fails when no function matches. The alert's `name` stays optional, as in Python. #76303's checks for `import_path` callbacks widen to `deadline_alert`, and its callback context endpoint gains a deadline variant, from which `execute_callback` reads `dag_run` and `deadline`.
-11. **Listeners stay Python.** An SDK has no listener API. When a listener is registered, the Python sidecar runs the task instance hooks for a task in a Lang SDK Dag. The runtime's first message is `TaskStarted`, which carries what listeners such as OpenLineage read, and the supervisor builds a placeholder task from it for the [`RuntimeTaskInstance`][runtimetaskinstance]. `on_task_instance_running` fires after the runtime's declared assets are normalized, the state hook after the task's callbacks, as in Python's `finalize()`, inside the callbacks' window, and `before_stopping` when the runtime exits. For an interrupted task the scheduler fires the failed hook, as for a Python task, and a `@task.stub` task fires none (decision 6). Each hook runs under a new `[sdk] sidecar_hook_timeout`, 5 seconds by default, and a hook that raises or times out is logged and never fails the task. When a call with hooks passes its longer supervisor timeout, the supervisor restarts the sidecar.
+11. **Listeners stay Python.** An SDK has no listener API. When a listener is registered, the Python sidecar runs the task instance hooks for a task in a Lang SDK Dag. The runtime's first message is `TaskStarted`, which carries the task's and the Dag's metadata. The supervisor builds a placeholder task for the [`RuntimeTaskInstance`][runtimetaskinstance] from it and from the run context, which holds the declared assets and the Dag's timetable. `on_task_instance_running` fires once the placeholder task exists, the state hook after the task's callbacks, as in Python's `finalize()`, inside the callbacks' window, and `before_stopping` when the runtime exits. For an interrupted task the scheduler fires the failed hook, as for a Python task, and a `@task.stub` task fires none (decision 6). Each hook runs under a new `[sdk] sidecar_hook_timeout`, 5 seconds by default, and a hook that raises or times out is logged and never fails the task. When a call with hooks passes its longer supervisor timeout, the supervisor restarts the sidecar.
 12. **A Lang SDK task has no email fields.** Python deprecates the task `email` fields for Airflow 4, so no SDK adds `email`, and each drops `email_on_failure` and `email_on_retry`. A failure or retry callback can send an email itself.
 13. **Some features stay unsupported for now**: task callbacks of a `@task.stub` task, an SDK function as an async deadline callback, a `VariableInterval` as a deadline alert's interval, which no SDK's duration type can express, and a listener written in a Lang SDK.
 
@@ -163,21 +163,19 @@ class DeadlineCallbackStartupDetails(BaseCallbackStartupDetails):  # ExecutorCal
 class PlaceholderDag(BaseModel):
     owner: str | None = None
     tags: list[str] = []
-    timetable: dict[str, Any]  # the serialized timetable the SDK writes
 
 
 class TaskStarted(BaseModel):  # runtime to supervisor, first message of a task in a Lang SDK Dag
     task_type: str
     owner: str | None = None
     map_index_template: str | None = None
-    inlets: list[AssetProfile] = []  # declared, with raw URIs
-    outlets: list[AssetProfile] = []
     dag: PlaceholderDag
     type: Literal["TaskStarted"] = "TaskStarted"
 ```
 
 `DeadlineInfo` is the `deadline` that `handle_miss` adds to the callback context today.
-`AssetProfile` is the Execution API model that `StubTaskAssets` of ADR-0019 also uses.
+
+The supervisor takes the placeholder task's inlets and outlets from `TIRunContext.task_assets` (ADR-0019), and the Dag's timetable from a new `TIRunContext.dag_timetable: dict[str, Any] | None`, the stored serialized timetable. `ti_run` sets `dag_timetable` inside the same `is_stub` gate as `task_assets`.
 
 ## Flows
 
@@ -217,11 +215,10 @@ sequenceDiagram
     participant PC as Python callback child
     participant API as Execution API
     SV->>API: start the task instance with the runtime's pid
-    API-->>SV: run context with the task's callback_defs
+    API-->>SV: run context with the task's callback_defs, task_assets and dag_timetable
     SV->>RT: StartupDetails
-    RT->>SV: TaskStarted(task_type, owner, inlets, outlets, dag)
+    RT->>SV: TaskStarted(task_type, owner, dag)
     SV->>HP: on_starting
-    RT->>SV: NormalizeAssetUris for the declared assets
     SV->>HP: on_task_instance_running with the placeholder task
     RT->>RT: on_execute callbacks, then the task function
     RT->>SV: SucceedTask
@@ -244,7 +241,7 @@ sequenceDiagram
     participant PC as Python callback child
     participant API as Execution API
     SV->>RT: StartupDetails
-    RT->>SV: TaskStarted(task_type, owner, inlets, outlets, dag)
+    RT->>SV: TaskStarted(task_type, owner, dag)
     SV->>HP: on_starting, on_task_instance_running
     RT->>RT: on_execute callbacks, then the task function raises
     alt failed
@@ -320,14 +317,14 @@ sequenceDiagram
 
 ## Consequences
 
-- The core changes are `BaseCoordinator.execute_callback` with the Schemas models, the `callback_defs` field of the serialized Dag and task, a `bundle` key in a callback's `data` that `ExecuteCallback.make` reads, `DeadlineAlertCallback` with the `deadline_alert` fetch method, an optional `error` on `TaskState` and `RetryTask`, custom deadline references and listener hooks in the Python sidecar with `[sdk] sidecar_hook_timeout`, and the stub task check in `@task.stub`. The Dag serialization version moves for `callback_defs`, and `dag_version_diff.py` maps the Dag's `callback_defs` to the `callback` category and adds the task's to `_DIFF_V1_PUBLIC_TASK_FIELDS`, so a changed reference shows under `callback`. The Execution API's run context gains the task's `callback_defs` in a new version. The Dag processor passes a Lang SDK Dag's callback requests to `execute_callback` instead of dropping them. Decision 4 assumes the supervisor no longer reports an inferred state after `SucceedTask`, a Python bug fixed in its own PR.
+- The core changes are `BaseCoordinator.execute_callback` with the Schemas models, the `callback_defs` field of the serialized Dag and task, a `bundle` key in a callback's `data` that `ExecuteCallback.make` reads, `DeadlineAlertCallback` with the `deadline_alert` fetch method, an optional `error` on `TaskState` and `RetryTask`, custom deadline references and listener hooks in the Python sidecar with `[sdk] sidecar_hook_timeout`, and the stub task check in `@task.stub`. The Dag serialization version moves for `callback_defs`, and `dag_version_diff.py` maps the Dag's `callback_defs` to the `callback` category and adds the task's to `_DIFF_V1_PUBLIC_TASK_FIELDS`, so a changed reference shows under `callback`. The Execution API's run context gains the task's `callback_defs` and the Dag's `dag_timetable` in a new version. The Dag processor passes a Lang SDK Dag's callback requests to `execute_callback` instead of dropping them. Decision 4 assumes the supervisor no longer reports an inferred state after `SucceedTask`, a Python bug fixed in its own PR.
 - This builds on [#76303] and on the Python sidecar of [ADR-0019][adr-0019].
 - A worker on a Lang SDK queue needs the listener plugins, since the sidecar starts when a listener is registered, and the packages each Python reference imports.
 - Each SDK's `capabilities.yaml` updates `dag-callbacks`, `task-callbacks` and `listeners`, and a new `deadline-alerts` capability goes into the compat matrix and the Language SDKs docs.
 - A Python Dag that passes a callback or `email` to a stub task fails to import until its author removes them. Callbacks for `@task.stub` tasks can be added later. A stub task fires no listener hooks, so OpenLineage gets no events for it.
 - SDK-function interrupted-task and Dag callbacks wait for ADR-0022 with routing on, and SDK-function deadline callbacks wait for it in every setup, while Python references already run. Until then each SDK's `deadline-alerts` capability covers only Python references.
 - A Dag with an SDK-function deadline alert, or a Python reference in a task or Dag callback, needs every component upgraded first. An older coordinator fails `execute_callback` with a reason.
-- The migrator cannot downgrade a new startup message, so `execute_callback` checks the runtime's supervisor schema version first. `execute_callback` fails with a reason for an older runtime, as for an older coordinator. On a task run an older runtime runs no callbacks and sends no `TaskStarted`, which the supervisor logs.
+- The migrator cannot downgrade a new startup message, so `execute_callback` checks the runtime's supervisor schema version first. `execute_callback` fails with a reason for an older runtime, as for an older coordinator. On a task run an older runtime runs no callbacks and sends no `TaskStarted`, which the supervisor logs. An older API server sends no `task_assets` or `dag_timetable`, so the placeholder task has no assets and no timetable.
 - As in Python, a runtime that crashes before it reports a final state runs no callback, and a callback can run twice if the worker dies before the state reaches the server.
 - OpenLineage is partly supported: task START, COMPLETE and FAIL events with the run facets, the declared inlets and outlets, and the outlet events. Operator extractors, hook lineage and the `lineage_parent_id` macros are missing, since they need a Python operator or Python hooks.
 

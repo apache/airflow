@@ -151,7 +151,7 @@ const dag = new Dag("daily_report", {
 });
 
 // An inline function is fine outside a deadline alert.
-dag.task(async function load() { /* ... */ }, {
+dag.task(async function load() { /* ... */ }, undefined, {
   onExecuteCallback: (ctx) => console.log(`starting try ${ctx.ti?.tryNumber}`),
   onFailureCallback: [
     pageTask,
@@ -179,4 +179,4 @@ dag.task(async function load() { /* ... */ }, {
   `listeners`, through Python listeners, as supported. The `stub-task-handler` entry of
   `task-callbacks` stays unsupported. The new
   `deadline-alerts` capability goes into `CAPABILITY_DIMENSIONS` of the compat matrix script with
-  its group and tier, and is marked supported.
+  its group and tier, and is marked supported for Python references only until ADR-0022 lands.
