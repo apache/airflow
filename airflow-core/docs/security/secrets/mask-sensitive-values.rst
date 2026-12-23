@@ -93,6 +93,19 @@ This list can also be extended using the environment variable ``AIRFLOW__CORE__S
      - keyfile_dict
      - Variables UI Only
 
+**Variables that hold a JSON object:**
+
+When a task reads a Variable with ``deserialize_json=True`` and the value is a JSON object, each value in the
+object is masked by the name of its own key. The name of the Variable does not apply to the values in the object,
+even if it contains a sensitive keyword. For example, with a Variable named ``service_secret``:
+
+.. code-block:: json
+
+    {"user": "reporting", "value": "not-masked", "password": "masked"}
+
+only the value of ``password`` is masked when the task prints one of the values. Store every sensitive value under
+a key that contains a sensitive keyword, or mask it yourself as described below.
+
 Adding your own masks
 """""""""""""""""""""
 
