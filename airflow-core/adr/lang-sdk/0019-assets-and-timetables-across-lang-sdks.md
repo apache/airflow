@@ -178,10 +178,10 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
     accessor, and an outlet event for an asset that is not among the task's outlets. Python drops
     these events silently today. A separate Python change makes them raise
     ([#77759](https://github.com/apache/airflow/pull/77759)), and the SDKs land after it.
-12. **A task can read its run's partition.** This ADR adds `partitionKey` (string, nullable) and
-    `partitionDate` (timestamp, nullable) to the `dagRun` of
-    [ADR-0018](0018-task-execution-context-across-lang-sdks.md), read from the start-up `dag_run`,
-    as Python's task context exposes `partition_key` and `partition_date`.
+12. **A task can read its run's partition.** The `dagRun` of
+    [ADR-0018](0018-task-execution-context-across-lang-sdks.md) has `partitionKey` (string, nullable)
+    and `partitionDate` (timestamp, nullable). Each SDK reads them from the start-up `dag_run`, as
+    Python's task context exposes `partition_key` and `partition_date`.
 13. **Not supported for now**: an `@asset`-style asset-producing Dag and a trigger written in a
     Lang SDK. An asset watcher takes a `triggerRef` only. Python's `yield Metadata(...)` has no
     counterpart; a task writes the same `extra` and alias events through outlet events
@@ -349,9 +349,9 @@ sequenceDiagram
 
 A runtime holds raw URIs and cannot run `_sanitize_uri`. The assets a task declares or schedules on
 come normalized in the run context. For a URI built at run time, the runtime sends a supervisor
-message, and the supervisor passes it to the per-task Python sidecar, the process that runs the XCom
-backend today (`coordinators/_xcom_backend.py`). Provider URI handlers run in neither the supervisor
-nor the API server.
+message, and the supervisor passes it to the per-task Python sidecar, the generic sidecar under
+[`coordinators/_sidecar/`](https://github.com/apache/airflow/tree/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_sidecar)
+that runs the XCom backend today. Provider URI handlers run in neither the supervisor nor the API server.
 
 ```python
 class NormalizeAssetUris(BaseModel):  # runtime to supervisor
@@ -538,7 +538,7 @@ parsing flow writes.
 
 - No scheduler or triggerer change. The core changes are:
   - the supervisor: the `NormalizeAssetUris` handler and the asset state store backend path, both
-    through the Python sidecar process, which must land first;
+    through the Python sidecar;
   - the supervisor schema: a new version with `task_assets` and `NormalizeAssetUris`, and a
     `VersionChange` that drops `task_assets` for an older runtime (decision 14);
   - the Execution API: `TIRunContext.task_assets` in a new version, and the
@@ -546,10 +546,10 @@ parsing flow writes.
   - the Lang SDK Dag processor: the registered post-parse steps, one sidecar batch per parse, a
     string or null `timetable` turned into a timetable, and the existing detectors accepting a
     deserialized Dag.
-- Each SDK adds `partitionKey` and `partitionDate` to the `dagRun` of ADR-0018 (decision 12).
+- Each SDK adds `partitionKey` and `partitionDate` to its `dagRun` (decision 12).
 - Two Python sidecar processes run the user code and provider code a Lang SDK needs:
-  - the per-task sidecar, today's XCom backend process, which the supervisor starts for a task. It
-    adds URIs built at run time and the asset state store backend.
+  - the per-task sidecar, which the supervisor starts for a task and which runs only the XCom backend
+    today. It adds URIs built at run time and the asset state store backend.
   - the parse-time sidecar, which the Dag processor starts for one Dag file parse. It runs URI
     handlers and Python refs.
 - Each SDK gains a `python` module as a public interface for referring to objects on the Python

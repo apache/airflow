@@ -325,7 +325,7 @@ dag.task("load", async () => {
   await store.delete("watermark");
   await store.clear();
   return watermark;
-}, { inlets: [orders, customers, exportsAlias], outlets: [orders, exportsAlias] });
+}, undefined, { inlets: [orders, customers, exportsAlias], outlets: [orders, exportsAlias] });
 ```
 
 ## Consequences
