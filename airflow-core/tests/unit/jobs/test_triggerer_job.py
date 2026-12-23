@@ -2371,17 +2371,22 @@ async def test_trigger_lifecycle(session, supervisor_builder):
         (FileDeleteTrigger("/tmp/foo.txt", poke_interval=1), 1, 0),
     ],
 )
-def test_trigger_log(mocker, triggerer_clock, trigger, watcher_count, trigger_count, session, capsys):
+def test_trigger_log(triggerer_clock, trigger, watcher_count, trigger_count, session, capsys):
     """
     Checks that the triggerer will log watcher and trigger in separate lines.
     """
-    triggerer_clock.side_effect = itertools.count(start=time.monotonic(), step=60)
-    mocker.patch.object(TriggerRunner, "clock", triggerer_clock)
+
+    class LogTestSupervisor(TriggerRunnerSupervisor):
+        @classmethod
+        def run_in_process(cls):
+            triggerer_clock.side_effect = itertools.count(start=time.monotonic(), step=60)
+            TriggerRunner(clock=triggerer_clock).run()
+
     create_trigger_in_db(session, trigger)
     trigger_line = f"{trigger_count} triggers currently running"
     watcher_line = f"{watcher_count} watchers currently running"
 
-    trigger_runner_supervisor = TriggerRunnerSupervisor.start(job=Job(id=123456), capacity=10)
+    trigger_runner_supervisor = LogTestSupervisor.start(job=Job(id=123456), capacity=10)
     try:
         trigger_runner_supervisor.load_triggers()
 
@@ -4540,8 +4545,7 @@ class TestTriggerRunner:
     @pytest.fixture
     def watchdog(self, mocker, triggerer_clock):
         with conf_vars({("triggerer", "blocked_main_thread_warning_threshold"): "0.5"}):
-            runner = TriggerRunner()
-        runner.clock = triggerer_clock
+            runner = TriggerRunner(clock=triggerer_clock)
         runner.log = AsyncMock(spec=FilteringBoundLogger)
 
         async def fake_sleep(_):
@@ -4741,8 +4745,7 @@ class TestTriggerRunner:
         self, triggerer_clock, queue_name, cancel_msg
     ) -> None:
         """A repeat cancel/release is delivered only once _CANCEL_REDELIVERY_DELAY has passed."""
-        trigger_runner = TriggerRunner()
-        trigger_runner.clock = triggerer_clock
+        trigger_runner = TriggerRunner(clock=triggerer_clock)
         task = MagicMock(spec=asyncio.Task)
         trigger_runner.triggers = {1: {"task": task, "is_watcher": False, "name": "t", "events": 0}}
         queue = getattr(trigger_runner, queue_name)
@@ -5312,11 +5315,10 @@ class TestTriggerRunner:
             queued_at=100.0,
         )
 
-        runner = TriggerRunner()
+        runner = TriggerRunner(clock=triggerer_clock)
         runner.team_name = team_name
         runner.to_create.append(workload)
 
-        runner.clock = triggerer_clock
         triggerer_clock.return_value = 101.5
         await runner.create_triggers()
 
@@ -5358,8 +5360,7 @@ class TestTriggerRunner:
             encrypted_kwargs="fake",
         )
 
-        runner = TriggerRunner()
-        runner.clock = triggerer_clock
+        runner = TriggerRunner(clock=triggerer_clock)
         triggerer_clock.side_effect = [1.0, 1.5]
         runner.team_name = team_name
         runner.to_create.append(workload)
@@ -6219,9 +6220,16 @@ def test_update_triggers_prevents_duplicate_creation_queue_entries(session, supe
     assert not any(trigger_id == trigger_orm.id for trigger_id, _ in supervisor.failed_triggers)
 
 
-def test_clocks_default_to_monotonic(jobless_supervisor):
+def test_supervisor_clock_defaults_to_monotonic(jobless_supervisor):
     assert jobless_supervisor.clock is time.monotonic
-    assert TriggerRunner().clock is time.monotonic
+
+
+def test_runner_clock_is_per_instance(triggerer_clock):
+    runner = TriggerRunner(clock=triggerer_clock)
+    other = TriggerRunner()
+
+    assert runner.clock is triggerer_clock
+    assert other.clock is time.monotonic
 
 
 def test_update_triggers_delegates_workload_creation(supervisor_builder, mocker, triggerer_clock):

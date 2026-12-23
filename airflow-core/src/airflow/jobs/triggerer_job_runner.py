@@ -2126,8 +2126,6 @@ class TriggerRunner:
     event loop. All communication between this and it's (sync) supervisor is done via sockets
     """
 
-    clock: Callable[[], float] = time.monotonic
-
     # Maps trigger IDs to their running tasks and other info
     triggers: dict[int, TriggerDetails]
 
@@ -2172,8 +2170,9 @@ class TriggerRunner:
 
     comms_decoder: TriggerCommsDecoder
 
-    def __init__(self):
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic):
         super().__init__()
+        self.clock = clock
         self.triggers = {}
         self.trigger_cache = {}
         self.to_create = deque()
