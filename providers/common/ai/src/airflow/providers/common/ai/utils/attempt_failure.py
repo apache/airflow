@@ -85,10 +85,12 @@ def _is_nested_in_run_code(ctx: RunContext[Any], call: ToolCallPart) -> bool:
     """
     Whether a ``run_code`` snippet made ``call``, as opposed to the model directly.
 
-    ``CodeMode`` has no public link from a nested call to its ``run_code`` call. This relies on
-    the ids pydantic-ai-harness gives nested calls: ``<run_code id>__<n>``, and
-    ``<run_code id>__spec_<n>`` for one that ``speculate`` starts. ``eager`` and ``speculate``
-    start calls before ``run_code`` itself runs, so nothing ``run_code`` sets can reach them.
+    pydantic-ai-harness 0.83.0 has a public ``running_cell(ctx)`` that gives a nested call the
+    ``tool_call_id`` of its ``run_code`` call. Some releases the ``code-mode`` extra still allows,
+    such as 0.78.0, have no public link between the two, so this relies on the ids they give
+    nested calls: ``<run_code id>__<n>``, and ``<run_code id>__spec_<n>`` for one that
+    ``speculate`` starts. ``eager`` and ``speculate`` start calls before ``run_code`` itself runs,
+    so nothing ``run_code`` sets can reach them.
     """
     if _NESTED_CALL_ID.fullmatch(call.tool_call_id) is None:
         return False
