@@ -274,7 +274,7 @@ func TestDagRejectsParamsThatPythonOrAirflowRejects(t *testing.T) {
 			name: "a Schema with a source key",
 			spec: DagSpec{Params: []Param{{Name: "a", Schema: map[string]any{"source": "x"}}}},
 			want: `airflow.DagSpec.Params[0] "a": Schema has the key "source", which Airflow reads ` +
-				"as the source of the param; set it on the Param instead",
+				"as the source of the param and the SDK writes itself; drop it",
 		},
 		{
 			name: "a Schema with a self key",

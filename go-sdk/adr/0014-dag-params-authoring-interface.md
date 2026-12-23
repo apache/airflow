@@ -37,7 +37,8 @@ a Dag definition serializes its params, and the worker resolves them for each ta
    A slice keeps the order the trigger form shows, which a map would lose. The `Param` type is
    hand-written, and the two `Params` fields are generated into `spec.gen.go` from overrides in
    `internal/genspec`, like the rest of each spec.
-2. `Required: true` marks a param with no default, which the run's conf must supply. Without it, a nil
+2. `Required: true` marks a param with no default, which the run's conf must supply. Airflow checks the conf
+   against the Dag's params only, so this holds for a param of the Dag. Without it, a nil
    `Value` is a null default. Setting `Required` with a non-nil `Value` panics when the Dag is
    defined, as other invalid specs do.
 3. A task reads the resolved values from `actx.TaskInstance().Params`, or decodes them with
@@ -53,7 +54,7 @@ type Param struct {
     Name string
     // Value is the default. A nil Value is a null default unless Required is set.
     Value any
-    // Required means the param has no default, so the run's conf must supply it.
+    // Required means the param has no default, so the run's conf must supply it (for a param of the Dag).
     Required    bool
     Description string
     // Schema holds JSON Schema keys, such as "type", "enum" and "minimum".

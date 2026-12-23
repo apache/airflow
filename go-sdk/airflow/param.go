@@ -48,17 +48,19 @@ type Param struct {
 	// Value is the default, which must be JSON that Go can encode. A nil Value is a null default
 	// unless Required is set.
 	Value any
-	// Required means the param has no default, so the conf of the run must supply it. Python
-	// writes such a param with a default that is not set. A Param with Required set cannot have a
-	// Value.
+	// Required means the param has no default, so the conf of the run must supply it. Airflow
+	// checks the conf against the params of the Dag only, so a run that leaves out a Required
+	// param of a task is still created. Python writes such a param with a default that is not
+	// set. A Param with Required set cannot have a Value.
 	Required bool
 	// Description is the help text that the trigger form shows. An empty Description is none.
 	Description string
 	// Schema holds JSON Schema keys, such as "type", "enum" and "minimum", that the value of the
 	// param has to match. Python takes the same keys as the keyword arguments of Param. A nil
 	// Schema accepts every value. It cannot have the keys "default", "description" or "source",
-	// which Airflow reads as those of the param, so set them on the Param. It cannot have the key
-	// "self" either, which Airflow cannot load.
+	// which Airflow reads as those of the param: set the default and the description on the Param,
+	// and leave the source to the SDK, which sets it. It cannot have the key "self" either, which
+	// Airflow cannot load.
 	Schema map[string]any
 }
 
@@ -131,6 +133,13 @@ func checkParams(field string, params []Param) ([]Param, error) {
 					return nil, fmt.Errorf(
 						"%s: Schema has the key \"self\", which Airflow cannot load as a top-level "+
 							"key of a Schema; drop it or nest it",
+						where,
+					)
+				}
+				if key == "source" {
+					return nil, fmt.Errorf(
+						"%s: Schema has the key \"source\", which Airflow reads as the source of the "+
+							"param and the SDK writes itself; drop it",
 						where,
 					)
 				}

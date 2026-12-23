@@ -224,14 +224,15 @@ validates the ``conf`` of every run against them, so a run that breaks a param i
 * ``Name`` is the key of the param. It is required, and a slice cannot repeat it. The slice keeps the order that the
   trigger form shows.
 * ``Value`` is the default. A nil ``Value`` is a null default, which a ``Schema`` that forbids null rejects.
-* ``Required`` marks a param with no default, so the ``conf`` of the run must supply it. It cannot be set together
-  with a ``Value``, and a Dag with a ``Schedule`` cannot have one, because the scheduler creates runs without a
-  ``conf``.
+* ``Required`` marks a param with no default, so the ``conf`` of the run must supply it. Airflow checks the
+  ``conf`` against the Dag's params only, so a run that leaves out a required param of a task is still created.
+  ``Required`` cannot be set together with a ``Value``, and a Dag with a ``Schedule`` cannot have a required
+  param, because the scheduler creates runs without a ``conf``.
 * ``Description`` is the help text of the trigger form.
 * ``Schema`` holds JSON Schema keys, such as ``type``, ``enum`` and ``minimum``, as the keyword arguments of
   Python's ``Param``. It cannot have the top-level keys ``default``, ``description`` or ``source``, which Airflow
-  reads as those of the param, so set them on the ``Param``. It cannot have a top-level ``self`` key either, which
-  Airflow cannot load.
+  reads as those of the param. Set the default and the description on the ``Param``; the SDK sets the source
+  itself. It cannot have a top-level ``self`` key either, which Airflow cannot load.
 
 A task's params are the Dag's params with its own added on top, and a task param with the name of a Dag param
 replaces it for that task. ``Value`` and ``Schema`` must be JSON that Go can encode. Python checks every default
