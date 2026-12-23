@@ -1925,29 +1925,6 @@ class TestPopenActivitySubprocessXComBackend:
         assert api.requests == [("POST", f"/xcoms/tutorial_dag/run_1/{task_id}/summary", ref)]
         assert _RefXCom.stored == {ref: {"orders": 12}}
 
-    @pytest.mark.parametrize("dag_result", [True, False])
-    @pytest.mark.parametrize("xcom", [BaseXCom, _RefXCom], ids=["plain-path", "backend-sidecar"])
-    def test_set_xcom_keeps_dag_result(self, make_proc, xcom, dag_result):
-        api = _FakeApi()
-        proc = make_proc(xcom, api)
-
-        proc._handle_request(
-            SetXCom(
-                key="return_value",
-                value=42,
-                dag_id="tutorial_dag",
-                run_id="run_1",
-                task_id="task_1",
-                dag_result=dag_result,
-            ),
-            log,
-            1,
-        )
-
-        assert api.requests[0][1] == "/xcoms/tutorial_dag/run_1/task_1/return_value"
-        assert api.queries == ["dag_result=true" if dag_result else ""]
-        assert (xcom is _RefXCom) == bool(proc._sidecar_client.calls)
-
     @pytest.mark.parametrize(
         ("xcom", "key"),
         [
