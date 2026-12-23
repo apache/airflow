@@ -45,6 +45,38 @@ class VerticaDialect(Dialect):
             "identity": row[4],
         }
 
+    def _search_path(self) -> list[str]:
+        """Return the schemas of the session's search path, in order, with ``$user`` resolved."""
+        # SHOW returns one row: ("search_path", '"$user", public, v_catalog, ...').
+        setting = self.get_records("show search_path")[0][1]
+        user = self.get_records("select current_user()")[0][0]
+        schemas = []
+        for item in setting.split(","):
+            name = item.strip().strip('"')
+            if name == "$user":
+                name = user
+            if name:
+                schemas.append(name)
+        return schemas
+
+    def _find_schema_on_search_path(self, table: str) -> str | None:
+        """
+        Return the schema in which Vertica would find an unqualified table.
+
+        That is the first schema on the search path that has a table with this name.
+        """
+        found = {
+            row[0].lower(): row[0]
+            for row in self.get_records(
+                f"select table_schema from v_catalog.tables where lower(table_name) = lower({self.placeholder})",
+                (table,),
+            )
+        }
+        for schema in self._search_path():
+            if schema.lower() in found:
+                return found[schema.lower()]
+        return None
+
     @lru_cache(maxsize=None)
     def get_column_names(
         self, table: str, schema: str | None = None, predicate: Callable[[T], bool] = lambda column: True
@@ -53,7 +85,8 @@ class VerticaDialect(Dialect):
         Get the table's column names, in the table's column order.
 
         :param table: Name of the target table, optionally with its schema as ``schema.table``
-        :param schema: Name of the target schema; without it, the session's ``current_schema()`` is used
+        :param schema: Name of the target schema; without it, the schema is looked up along the session's
+            search path, as Vertica does for an unqualified table name
         :param predicate: Keep only the columns for which it returns True
         :return: Column names list
         """
@@ -63,9 +96,10 @@ class VerticaDialect(Dialect):
         if schema:
             schema = self.unescape_word(schema)
         else:
-            # current_schema() is a meta-function that Vertica allows only in the select list,
-            # so it can't go into the catalog query's where clause.
-            schema = self.get_records("select current_schema()")[0][0]
+            schema = self._find_schema_on_search_path(table)
+            if schema is None:
+                self.log.debug("Table '%s' was not found in any schema on the search path", table)
+                return []
         # Vertica compares identifiers without regard to case, while the catalog keeps the case they
         # were created with. The placeholder follows the connection: "?" with server-side prepared
         # statements, "%s" otherwise.

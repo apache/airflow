@@ -32,17 +32,42 @@ CATALOG_ROWS = [
 ]
 
 
+class FakeCatalog:
+    """Answers the dialect's queries the way Vertica would."""
+
+    def __init__(self):
+        self.search_path = '"$user", finance, public, v_catalog'
+        self.user = "dbadmin"
+        self.schemas_with_table = ["finance"]
+
+    def get_records(self, hook, sql, parameters=None):
+        if sql == "show search_path":
+            return [("search_path", self.search_path)]
+        if sql == "select current_user()":
+            return [(self.user,)]
+        if "from v_catalog.tables" in sql:
+            return [(schema,) for schema in self.schemas_with_table]
+        return CATALOG_ROWS
+
+
 @pytest.fixture
-def hook():
+def catalog():
+    catalog = FakeCatalog()
+    with mock.patch.object(VerticaHook, "get_records", autospec=True, side_effect=catalog.get_records):
+        yield catalog
+
+
+@pytest.fixture
+def hook(catalog):
     def make(**extra):
         connection = Connection(conn_id="vertica_default", conn_type="vertica", host="host", extra=extra)
         return VerticaHook(connection=connection)
 
-    def get_records(self, sql, parameters=None):
-        return [("finance",)] if sql == "select current_schema()" else CATALOG_ROWS
+    return make
 
-    with mock.patch.object(VerticaHook, "get_records", autospec=True, side_effect=get_records):
-        yield make
+
+def sent_queries(hook):
+    return [call.kwargs["sql"] for call in hook.get_records.call_args_list]
 
 
 def catalog_query(hook):
@@ -61,7 +86,7 @@ def test_hook_uses_the_vertica_dialect(hook):
     ("table", "parameters"),
     [
         pytest.param("finance.table_1", ("finance", "table_1"), id="schema-and-table"),
-        pytest.param("table_1", ("finance", "table_1"), id="table-only-uses-current-schema"),
+        pytest.param("table_1", ("finance", "table_1"), id="table-only-found-on-search-path"),
         pytest.param('"Finance"."Table_1"', ("Finance", "Table_1"), id="quoted"),
     ],
 )
@@ -76,26 +101,46 @@ def test_get_column_names_reads_the_catalog_in_column_order(hook, table, paramet
     # Vertica compares identifiers without regard to case, the catalog keeps their original case.
     assert "lower(table_schema) = lower(%s)" in query
     assert "lower(table_name) = lower(%s)" in query
-    # Vertica allows current_schema() only in the select list, not in a where clause.
-    assert "current_schema" not in query
     assert "order by ordinal_position" in query
 
 
 @pytest.mark.parametrize(
-    ("table", "asks_current_schema"),
+    ("search_path", "schemas_with_table", "expected_schema"),
     [
-        pytest.param("finance.table_1", False, id="with-schema"),
-        pytest.param("table_1", True, id="without-schema"),
+        pytest.param('"$user", public, v_catalog', ["public"], "public", id="later-schema-on-the-path"),
+        pytest.param(
+            '"$user", public, v_catalog', ["public", "dbadmin"], "dbadmin", id="user-schema-comes-first"
+        ),
+        pytest.param("finance, public", ["PUBLIC", "Finance"], "Finance", id="any-case-keeps-catalog-case"),
     ],
 )
-def test_current_schema_is_read_only_without_a_schema(hook, table, asks_current_schema):
+def test_unqualified_table_uses_the_first_schema_on_the_search_path(
+    hook, catalog, search_path, schemas_with_table, expected_schema
+):
+    catalog.search_path = search_path
+    catalog.schemas_with_table = schemas_with_table
     vertica = hook()
 
-    vertica.dialect.get_column_names(table)
+    assert vertica.dialect.get_column_names("table_1") == ["id", "name", "note"]
 
-    sent = [call.kwargs["sql"] for call in vertica.get_records.call_args_list]
-    assert ("select current_schema()" in sent) is asks_current_schema
-    assert len(sent) == (2 if asks_current_schema else 1)
+    _, parameters = catalog_query(vertica)
+    assert parameters == (expected_schema, "table_1")
+
+
+def test_unqualified_table_not_on_the_search_path_has_no_columns(hook, catalog):
+    catalog.schemas_with_table = ["somewhere_else"]
+    vertica = hook()
+
+    assert vertica.dialect.get_column_names("table_1") == []
+    assert not any("from v_catalog.columns" in sql for sql in sent_queries(vertica))
+
+
+def test_qualified_table_does_not_look_at_the_search_path(hook):
+    vertica = hook()
+
+    vertica.dialect.get_column_names("finance.table_1")
+
+    assert len(sent_queries(vertica)) == 1
 
 
 def test_get_target_fields_leaves_out_identity_columns(hook):
