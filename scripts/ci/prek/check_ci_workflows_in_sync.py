@@ -47,11 +47,12 @@ Documented divergences:
    vs ``slack-state-tests-…-amd``, so the de-dup tracker in
    ``slack_notification_state.py`` keeps independent state for each
    platform on the same branch
-9. ``gate`` job, the ``needs: [gate]`` / ``if:`` lines of ``build-info``
-   and ``gate`` in the needs of ``ci-passed`` and ``check-timed-out-jobs``
-   — AMD only. The fork CI gate (AIP-120) decides whether project CI
-   runs for pull requests; ARM has no pull_request or push trigger, and
-   the ``check-run-needed`` step both share skips a fork's scheduled run.
+9. ``gate`` job, the ``needs: [gate]`` / ``if:`` lines of ``build-info``,
+   ``gate`` in the needs of ``ci-passed`` and ``check-timed-out-jobs``,
+   and the ``needs.gate`` check in ``ci-passed.name`` — AMD only. The fork
+   CI gate (AIP-120) decides whether project CI runs for pull requests;
+   ARM has no pull_request or push trigger, and the ``check-run-needed``
+   step both share skips a fork's scheduled run.
 
 Anything else differing between the two files is a drift bug. To
 intentionally introduce a new divergence, update the rules in this script
@@ -285,6 +286,22 @@ AMD_ONLY_GATE_REPLACEMENT = """  build-info:
     needs: [check-run-needed]
     if: needs.check-run-needed.outputs.run-needed == 'true'
 """
+# AMD checks `needs.gate` and `check-run-needed` in `ci-passed.name` so a `ready_for_review` skip
+# after an earlier passing `CI passed` still reports `CI passed` for GitHub's ruleset merge box;
+# ARM has no `gate` job and no `pull_request` trigger.
+AMD_ONLY_CI_PASSED_NAME = """    name: >-
+      ${{ (!contains(needs.*.result, 'failure') && contains(needs.*.result, 'cancelled') &&
+      'CI passed (run cancelled)') ||
+      (needs.build-info.result == 'skipped' &&
+      (github.event_name != 'pull_request' || needs.gate.outputs.project-ci != 'true' ||
+      needs.check-run-needed.outputs.run-needed != 'false') &&
+      'CI passed (project CI not run)') || 'CI passed' }}
+"""
+AMD_ONLY_CI_PASSED_NAME_REPLACEMENT = """    name: >-
+      ${{ (!contains(needs.*.result, 'failure') && contains(needs.*.result, 'cancelled') &&
+      'CI passed (run cancelled)') ||
+      (needs.build-info.result == 'skipped' && 'CI passed (project CI not run)') || 'CI passed' }}
+"""
 
 
 # The header comment block (between the `---` document marker and the
@@ -340,6 +357,8 @@ def normalize(content: str, *, side: str) -> str:
             raise SystemExit("ci-arm.yml contains the AMD-only trigger block — should not.")
         if AMD_ONLY_GATE_BLOCK in content:
             raise SystemExit("ci-arm.yml contains the AMD-only fork CI gate block — should not.")
+        if AMD_ONLY_CI_PASSED_NAME in content:
+            raise SystemExit("ci-arm.yml contains the AMD-only ci-passed name block — should not.")
         content = content.replace(ARM_ONLY_BLOCK, "")
     elif side == "amd":
         if AMD_ONLY_BLOCK not in content:
@@ -348,6 +367,10 @@ def normalize(content: str, *, side: str) -> str:
             raise SystemExit("ci-amd.yml contains the ARM-only trigger block — should not.")
         if AMD_ONLY_GATE_BLOCK not in content:
             raise SystemExit(f"ci-amd.yml is missing its expected fork CI gate block:\n{AMD_ONLY_GATE_BLOCK}")
+        if AMD_ONLY_CI_PASSED_NAME not in content:
+            raise SystemExit(
+                f"ci-amd.yml is missing its expected ci-passed name block:\n{AMD_ONLY_CI_PASSED_NAME}"
+            )
         if content.count(AMD_ONLY_CI_PASSED_GATE_NEED) != 2:
             raise SystemExit(
                 "ci-amd.yml must list `gate` once in the needs of the CI passed job"
@@ -357,6 +380,7 @@ def normalize(content: str, *, side: str) -> str:
             content.replace(AMD_ONLY_BLOCK, "")
             .replace(AMD_ONLY_GATE_BLOCK, AMD_ONLY_GATE_REPLACEMENT)
             .replace(AMD_ONLY_CI_PASSED_GATE_NEED, AMD_ONLY_CI_PASSED_GATE_NEED_REPLACEMENT)
+            .replace(AMD_ONLY_CI_PASSED_NAME, AMD_ONLY_CI_PASSED_NAME_REPLACEMENT)
         )
     else:
         raise ValueError(f"Unknown side: {side}")

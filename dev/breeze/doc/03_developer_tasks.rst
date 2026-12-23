@@ -61,6 +61,23 @@ with ``--builder``. For example:
     # or:
     breeze --builder=default --python 3.11 --backend mysql --mysql-version 8.0
 
+Running Breeze behind a restricted Docker daemon
+------------------------------------------------
+
+An agent sandbox can put a policy-enforcing proxy in front of the Docker daemon. The Apache Magpie
+container gateway is one: it refuses added capabilities, bind mounts from outside the checkout, the
+Docker socket itself, volumes that it did not create, and writable mounts of agent configuration.
+Breeze detects that gateway from ``DOCKER_HOST`` and then leaves out:
+
+* the ``SYS_PTRACE`` capability and the ``/dev/urandom`` mount (``host-access.yml``),
+* the Docker socket, so Docker cannot be used from inside the container,
+* the main git directory of a worktree, so ``git`` does not work inside the container there,
+* the shared ``mypy`` and ``__pycache__`` cache volumes.
+
+It also mounts ``.github`` read-only. Set ``BREEZE_RESTRICTED_DOCKER`` to ``true`` or ``false`` to
+override the detection. Building the CI image does not work through the gateway, which refuses
+BuildKit sessions: build the image from a terminal that reaches the daemon directly.
+
 The choices you make are persisted in the ``./.build/`` cache directory so that next time when you use the
 ``breeze`` script, it could use the values that were used previously. This way you do not have to specify
 them when you run the script. You can delete the ``.build/`` directory in case you want to restore the
@@ -177,6 +194,13 @@ This will create the following test users:
     * user:user           (User role)
     * op:op               (Op role)
     * testadmin:testadmin (Admin role)
+
+**KeycloakAuthManager**
+
+Run Breeze with ``--backend postgres --auth-manager KeycloakAuthManager`` to use the Keycloak auth manager. Breeze
+starts Keycloak and creates a realm and a client for Airflow, but no users or permissions. See
+`Setting up Keycloak Client for Breeze <../../../contributing-docs/21_keycloak_client_settings.rst>`_ for the
+next steps.
 
 .. note::
     ``airflow users`` command is only available when `FAB auth manager <https://airflow.apache.org/docs/apache-airflow-providers-fab/stable/auth-manager/index.html>`_ is enabled.
@@ -598,6 +622,13 @@ Without ``--all``, ``breeze cleanup`` only removes the containers, networks and 
 and the dangling (untagged) Airflow images, so the containers of other projects using the same Docker engine
 are kept. The dangling Docker build cache is shared by all of them, so Breeze asks about it in a separate
 step.
+
+Tagged images, such as CI images for other Python versions or branches, are not removed without ``--all``.
+After ``breeze ci-image build`` without ``--run-in-parallel`` or ``--prepare-buildx-cache``, after
+``breeze ci-image pull`` without ``--run-in-parallel``, and after the automatic CI image build of commands
+such as ``breeze shell``, Breeze lists the other tagged Airflow CI images that no container uses when the
+layers that no other image shares add up to more than 20 GB, so you can remove the ones you no longer need
+with ``docker rmi``.
 
 Breeze will ask you to confirm each step, unless you specify ``--answer yes`` flag.
 

@@ -370,14 +370,9 @@ Other MCP-compatible agentic clients should work as long as the GitHub MCP serve
 the framework loads `SKILL.md` files from the `.claude/skills/` discovery path.
 
 The skill source of truth lives in [`.agents/skills/prepare-providers-documentation/SKILL.md`](../.agents/skills/prepare-providers-documentation/SKILL.md).
-Both Claude Code and OpenAI Codex CLI discover project-local skills via a symlink at
-`.claude/skills/prepare-providers-documentation`. If your local checkout doesn't have that symlink
-(the `.claude/` directory is gitignored), set it up once:
-
-```shell script
-mkdir -p .claude/skills
-ln -s ../../.agents/skills/prepare-providers-documentation .claude/skills/prepare-providers-documentation
-```
+Agents that look in `.claude/skills/` find it through the symlink
+`.claude/skills/prepare-providers-documentation`, which is part of the repository, so a fresh clone
+needs no setup.
 
 Before invoking the skill, set the environment variable ``RELEASE_DATE`` to the date of the release,
 usually current or next day - depending on when you plan to start the release. This can be updated
@@ -2231,6 +2226,17 @@ This should normally not be needed unless there is some problem with the workflo
 > extracts metadata from `provider.yaml` files and PyPI, so it picks up new/updated providers without
 > manual intervention. If you need to rebuild the registry independently, trigger the `registry-build.yml`
 > workflow manually. See [`registry/README.md`](../registry/README.md) for details.
+>
+> These workflows only build: the upload to S3 runs afterwards, in a `Publish artifacts of run <id>` run
+> of [`publish-artifacts-to-s3.yml`](https://github.com/apache/airflow/blob/main/.github/workflows/publish-artifacts-to-s3.yml) that starts when
+> the build succeeds. `breeze workflow-run publish-docs` waits for it; when you dispatch a workflow by
+> hand, check that run too.
+>
+> `breeze workflow-run publish-docs` runs the publishing workflows of the ref you pass. Refs created
+> before the docs upload moved to the workflows of `main` (#78517), such as older tags or `-docs` fix
+> branches made from them, have workflows that upload with AWS keys that are being retired. For such a
+> ref, add `--workflow-branch main`. A ref old enough to lack Breeze options or scripts that the workflows
+> of `main` use cannot be built that way: make a `-docs` branch from it with those backported first.
 
 ## Update providers metadata
 

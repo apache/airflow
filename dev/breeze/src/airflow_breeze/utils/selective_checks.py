@@ -34,6 +34,7 @@ from typing import Any, TypeVar
 
 from airflow_breeze.branch_defaults import AIRFLOW_BRANCH, DEFAULT_AIRFLOW_CONSTRAINTS_BRANCH
 from airflow_breeze.global_constants import (
+    AIRFLOW_CTL_COMPAT_TESTS_MINOR_VERSION_COUNT,
     ALL_PYTHON_MAJOR_MINOR_VERSIONS,
     ALL_TEST_TYPE,
     APACHE_AIRFLOW_GITHUB_REPOSITORY,
@@ -99,6 +100,7 @@ ALL_VERSIONS_LABEL = "all versions"
 CANARY_LABEL = "canary"
 DEBUG_CI_RESOURCES_LABEL = "debug ci resources"
 DEFAULT_VERSIONS_ONLY_LABEL = "default versions only"
+DIAGNOSE_TEST_STALLS_LABEL = "diagnose test stalls"
 DISABLE_IMAGE_CACHE_LABEL = "disable image cache"
 FORCE_PIP_LABEL = "force pip"
 FULL_TESTS_NEEDED_LABEL = "full tests needed"
@@ -163,6 +165,7 @@ class FileGroupForCi(Enum):
     TS_SDK_DOCS_FILES = auto()
     AIRFLOW_CTL_FILES = auto()
     AIRFLOW_CTL_INTEGRATION_TEST_FILES = auto()
+    AIRFLOW_CTL_COMPAT_FILES = auto()
     BREEZE_INTEGRATION_TEST_FILES = auto()
     REMOTE_LOGGING_E2E_SHARED_FILES = auto()
     REMOTE_LOGGING_E2E_S3_FILES = auto()
@@ -173,6 +176,7 @@ class FileGroupForCi(Enum):
     GO_SDK_E2E_FILES = auto()
     OPENLINEAGE_E2E_FILES = auto()
     OPENLINEAGE_E2E_COMPAT_FILES = auto()
+    PROVIDERS_BRANCH_TIP_COMPAT_FILES = auto()
     TS_SDK_E2E_FILES = auto()
     YAML_DAG_E2E_FILES = auto()
     ALL_PYPROJECT_TOML_FILES = auto()
@@ -196,6 +200,7 @@ class FileGroupForCi(Enum):
     DEVEL_TOML_FILES = auto()
     SCRIPTS_FILES = auto()
     UV_LOCK_FILE = auto()
+    CORE_PACKAGING_FILES = auto()
     PREK_FILES = auto()
     OS_DEPENDENCIES_FILES = auto()
     KERBEROS_FILES = auto()
@@ -350,6 +355,11 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^airflow-e2e-tests/tests/airflow_e2e_tests/constants\.py$",
             r"^airflow-e2e-tests/docker/openlineage-compat\.Dockerfile$",
             r"^airflow-e2e-tests/docker/openlineage-compat-db\.yml$",
+        ],
+        FileGroupForCi.PROVIDERS_BRANCH_TIP_COMPAT_FILES: [
+            # run_providers_branch_tip_compatibility_tests ignores full_tests_needed, which a change to this
+            # workflow also sets.
+            r"^\.github/workflows/test-providers-branch-tip\.yml$",
         ],
         FileGroupForCi.TS_SDK_E2E_FILES: [
             # API documentation entry points and Markdown do not affect runtime e2e tests.
@@ -645,6 +655,10 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
         FileGroupForCi.AIRFLOW_CTL_INTEGRATION_TEST_FILES: [
             r"^airflow-ctl-tests/.*\.py$",
         ],
+        FileGroupForCi.AIRFLOW_CTL_COMPAT_FILES: [
+            r"^\.github/workflows/additional-prod-image-tests\.yml$",
+            r"^airflow-core/docs/howto/docker-compose/docker-compose\.yaml$",
+        ],
         FileGroupForCi.DEVEL_TOML_FILES: [
             r"^devel-common/pyproject\.toml$",
         ],
@@ -665,6 +679,11 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^scripts/docker/keys/",
         ],
         FileGroupForCi.UV_LOCK_FILE: [
+            r"^uv\.lock$",
+        ],
+        FileGroupForCi.CORE_PACKAGING_FILES: [
+            r"^airflow-core/pyproject\.toml$",
+            r"^airflow-core/hatch_build\.py$",
             r"^uv\.lock$",
         ],
         FileGroupForCi.KERBEROS_FILES: [
@@ -1071,6 +1090,7 @@ class SelectiveChecks:
         "_fork_push",
         "_fork_changes_truncated",
         "_fork_merge_base",
+        "_push_base_commit",
     }
 
     def __init__(
@@ -1089,6 +1109,7 @@ class SelectiveChecks:
         fork_push: bool = False,
         fork_changes_truncated: bool = False,
         fork_merge_base: str | None = None,
+        push_base_commit: str | None = None,
     ):
         """
         :param fork_push: the push happened in a contributor fork (AIP-120); ``files`` are the
@@ -1126,6 +1147,7 @@ class SelectiveChecks:
         self._fork_push = fork_push
         self._fork_changes_truncated = fork_changes_truncated
         self._fork_merge_base = fork_merge_base
+        self._push_base_commit = push_base_commit
         self._new_toml: dict[str, Any] = {}
         self._old_toml: dict[str, Any] = {}
 
@@ -1679,6 +1701,48 @@ class SelectiveChecks:
         )
 
     @cached_property
+    def airflow_ctl_compat_tests_matrix(self) -> str:
+        """JSON matrix of released Airflow versions the airflowctl integration tests run against."""
+        # airflowctl is released from main; a release branch's copy falls behind main's and never ships.
+        if (
+            self._default_branch != "main"
+            or self._component_branch is not None
+            or self._platform == CI_ARM_PLATFORM
+        ):
+            return json.dumps([])
+        if not (
+            self._is_canary_run()
+            or FULL_TESTS_NEEDED_LABEL in self._pr_labels
+            or self._fork_changes_truncated
+            or any(
+                self._matching_files(group, CI_FILE_GROUP_MATCHES)
+                for group in (
+                    FileGroupForCi.AIRFLOW_CTL_FILES,
+                    FileGroupForCi.AIRFLOW_CTL_INTEGRATION_TEST_FILES,
+                    FileGroupForCi.AIRFLOW_CTL_COMPAT_FILES,
+                )
+            )
+        ):
+            return json.dumps([])
+        from packaging.version import Version
+
+        versioned_checks = sorted(
+            (
+                (Version(str(check["airflow-version"])), check)
+                for check in self._released_compatibility_checks
+            ),
+            key=lambda versioned_check: versioned_check[0],
+        )
+        latest_patch_per_minor = {version.release[:2]: check for version, check in versioned_checks}
+        newest = list(latest_patch_per_minor.values())[-AIRFLOW_CTL_COMPAT_TESTS_MINOR_VERSION_COUNT:]
+        return json.dumps(
+            [
+                {"python-version": check["python-version"], "airflow-version": check["airflow-version"]}
+                for check in newest
+            ]
+        )
+
+    @cached_property
     def run_scripts_tests(self) -> bool:
         return self._should_be_run(FileGroupForCi.SCRIPTS_FILES)
 
@@ -1794,8 +1858,12 @@ class SelectiveChecks:
     @cached_property
     @_scoped_to_component_branch
     def run_generic_basic_tests(self) -> bool:
-        """The standalone Airflow test, which runs for every change."""
-        return True
+        """The standalone Airflow test, run for full tests, unit tests, and core packaging changes."""
+        if self.full_tests_needed or self._is_canary_run():
+            return True
+        if self._matching_files(FileGroupForCi.CORE_PACKAGING_FILES, CI_FILE_GROUP_MATCHES):
+            return True
+        return self.run_unit_tests and not self.only_text_non_doc_files_changed
 
     @cached_property
     @_scoped_to_component_branch
@@ -1845,6 +1913,7 @@ class SelectiveChecks:
             or self.run_go_sdk_e2e_tests
             or self.run_openlineage_e2e_tests
             or self.run_openlineage_e2e_compat_tests
+            or self.airflow_ctl_compat_tests_matrix != "[]"
             or self.run_ts_sdk_e2e_tests
             or self.run_yaml_dag_e2e_tests
             or self.run_ui_e2e_tests
@@ -2533,6 +2602,10 @@ class SelectiveChecks:
         return DEBUG_CI_RESOURCES_LABEL in self._pr_labels
 
     @cached_property
+    def diagnose_test_stalls(self) -> bool:
+        return DIAGNOSE_TEST_STALLS_LABEL in self._pr_labels
+
+    @cached_property
     def disable_airflow_repo_cache(self) -> bool:
         return self.docker_cache == "disabled"
 
@@ -2746,6 +2819,25 @@ class SelectiveChecks:
         return any([file.startswith("airflow-core/src/airflow/migrations/") for file in self._files])
 
     @cached_property
+    def has_added_or_renamed_files(self) -> bool:
+        if self._commit_ref is None:
+            return True
+        base: str
+        if self._fork_push:
+            if self._fork_changes_truncated or not self._fork_merge_base:
+                return True
+            base = self._fork_merge_base
+        elif self._selective_tests_on_push and self._github_event == GithubEvents.PUSH:
+            if not self._push_base_commit:
+                return True
+            base = self._push_base_commit
+        else:
+            base = f"{self._commit_ref}^"
+        cmd = ["git", "diff", "--name-only", "--diff-filter=A", "--no-renames", base, self._commit_ref]
+        result = run_command(cmd, check=False, capture_output=True, text=True, cwd=AIRFLOW_ROOT_PATH)
+        return result.returncode != 0 or bool(result.stdout.strip())
+
+    @cached_property
     @_scoped_to_component_branch
     def run_providers_compatibility_tests(self) -> bool:
         """False when every changed file is hidden from the provider compatibility tests.
@@ -2764,24 +2856,68 @@ class SelectiveChecks:
         return True
 
     @cached_property
-    def providers_compatibility_tests_matrix(self) -> str:
-        """Provider compatibility input matrix for the current run.
+    @_scoped_to_component_branch
+    def run_providers_branch_tip_compatibility_tests(self) -> bool:
+        """Whether to run the provider tests from main against the tips of the release branches.
 
-        Filters out python versions that are not built. Also drops the entry whose
-        ``airflow-version`` matches the current branch version: on a ``vX-Y-test``
-        branch the just-bumped ``X.Y.0`` is added to the matrix by the version-bump
+        A release branch tip moves independently of the pull request, so a pull request can neither cause
+        nor fix a failure there. The tests run on canary runs, with the full tests needed label, and when
+        their own workflow changes; full_tests_needed alone does not run them. Release branches keep
+        outdated copies of the providers, so only main runs them.
+        """
+        if self._default_branch != "main":
+            return False
+        if self._is_canary_run() or FULL_TESTS_NEEDED_LABEL in self._pr_labels:
+            return True
+        return bool(
+            self._matching_files(FileGroupForCi.PROVIDERS_BRANCH_TIP_COMPAT_FILES, CI_FILE_GROUP_MATCHES)
+        )
+
+    @cached_property
+    def providers_branch_tip_compatibility_tests_latest_release(self) -> str:
+        """The latest Airflow release in the compatibility matrix, as a JSON object.
+
+        The CI job tests the ``vX-Y-test`` branches whose ``X.Y`` is at least the ``X.Y`` of this release:
+        its own branch, which makes the next patch release, and the branch of a minor or major release in
+        preparation. Older release branches drop out when the release managers add a new release to the
+        matrix. The job uses the Python version and the removed providers of this release.
+        """
+        released = json.loads(self.providers_compatibility_tests_matrix)
+        if not released:
+            return "{}"
+        return json.dumps(
+            max(released, key=lambda check: tuple(int(part) for part in check["airflow-version"].split(".")))
+        )
+
+    @cached_property
+    def _released_compatibility_checks(self) -> list[dict[str, str | list[str]]]:
+        """Entries of ``PROVIDERS_COMPATIBILITY_TESTS_MATRIX`` for released Airflow versions.
+
+        Drops the entry whose ``airflow-version`` matches the current branch version: on a
+        ``vX-Y-test`` branch the just-bumped ``X.Y.0`` is added to the matrix by the version-bump
         commit before it is released, so compat jobs that pull the released
         ``apache/airflow:X.Y.0`` image/package would fail until GA. The entry starts
         running again once the branch bumps to the next patch (``X.Y.1``) and ``X.Y.0``
         is a real release.
         """
         current_airflow_version = get_airflow_version()
+        return [
+            check
+            for check in PROVIDERS_COMPATIBILITY_TESTS_MATRIX
+            if check["airflow-version"] != current_airflow_version
+        ]
+
+    @cached_property
+    def providers_compatibility_tests_matrix(self) -> str:
+        """Provider compatibility input matrix for the current run.
+
+        Filters out python versions that are not built.
+        """
         return json.dumps(
             [
                 check
-                for check in PROVIDERS_COMPATIBILITY_TESTS_MATRIX
+                for check in self._released_compatibility_checks
                 if check["python-version"] in self.python_versions
-                and check["airflow-version"] != current_airflow_version
             ]
         )
 

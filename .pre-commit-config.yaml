@@ -922,6 +922,14 @@ repos:
           ^shared/logging/src/airflow_shared/logging/remote\.py$|
           ^shared/observability/src/airflow_shared/observability/metrics/stats\.py$|
           ^shared/secrets_backend/src/airflow_shared/secrets_backend/base\.py$
+      - id: check-shared-imports-in-devel-common
+        name: Check for airflow_shared imports in devel-common
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: ./scripts/ci/prek/check_shared_imports_in_devel_common.py
+        language: python
+        types: [python]
+        files: ^devel-common/src/.*\.py$
       - id: check-test-only-imports-in-src
         name: Check for test-only imports in production source
         env:
@@ -1484,6 +1492,25 @@ repos:
           ^scripts/ci/prek/generate_agent_skills\.py$
         pass_filenames: false
         additional_dependencies: ['pyyaml', 'rich>=13.6.0']
+      - id: check-agent-skills
+        name: Check agent skills have a valid header and their symlinks
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        priority: 1000
+        entry: ./scripts/ci/prek/check_agent_skills.py
+        language: python
+        files: >
+          (?x)
+          ^\.agents/skills/|
+          ^\.claude/skills/|
+          ^\.github/skills/|
+          ^\.gitignore$|
+          ^scripts/ci/prek/check_agent_skills\.py$
+        # The default `types: [file]` never matches a symlink, so a commit that only adds or
+        # changes a relay symlink would skip the hook.
+        types: []
+        pass_filenames: false
+        additional_dependencies: ['pyyaml', 'rich>=13.6.0']
       - id: check-documented-commands
         name: Check documented breeze and prek commands exist
         env:
@@ -1742,6 +1769,16 @@ repos:
         pass_filenames: true
         require_serial: true
         files: ^\.github/workflows/.*\.yml$
+      - id: check-fork-ci-tests-merge
+        name: Check fork CI jobs test the pushed commit merged with the base branch
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        description: Every job of a fork run that checks out the pushed commit merges it with the base branch
+        entry: ./scripts/ci/prek/check_fork_ci_tests_merge.py
+        language: python
+        pass_filenames: false
+        require_serial: true
+        files: ^\.github/workflows/.*\.yml$|^scripts/ci/prek/check_fork_ci_tests_merge\.py$
       - id: check-docstring-param-types
         name: Check that docstrings do not specify param types
         env:
