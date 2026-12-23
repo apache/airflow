@@ -3785,7 +3785,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         claim = tmp_path / f"{get_trigger_log_dir(1, dead.id)}/.uploading"
         claim.touch()
         store = self.S3RemoteLogIO(tmp_path)
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", autospec=True, return_value=store)
         watcher_logs = own.watcher_logs
 
         with conf_vars(
@@ -4531,7 +4531,7 @@ class TestTriggerRunner:
         with conf_vars({("triggerer", "blocked_main_thread_warning_threshold"): "0.5"}):
             trigger_runner = TriggerRunner()
 
-        trigger_runner.log = AsyncMock()
+        trigger_runner.log = AsyncMock(spec=FilteringBoundLogger)
         triggerer_clock.side_effect = [1.0, 1.4]
 
         mock_stats_incr = await self._run_watchdog_once(trigger_runner)
@@ -4554,7 +4554,7 @@ class TestTriggerRunner:
             trigger_runner = TriggerRunner()
 
         trigger_runner.team_name = team_name
-        trigger_runner.log = AsyncMock()
+        trigger_runner.log = AsyncMock(spec=FilteringBoundLogger)
         triggerer_clock.side_effect = [1.0, 1.6]
 
         mock_stats_incr = await self._run_watchdog_once(trigger_runner)
@@ -5279,10 +5279,11 @@ class TestTriggerRunner:
             pytest.param(None, {}, id="without_team"),
         ],
     )
-    @patch("airflow.jobs.triggerer_job_runner.stats.timing")
-    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs")
+    @patch("airflow.jobs.triggerer_job_runner.stats.timing", autospec=True)
+    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs", autospec=True)
     @patch(
         "airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath",
+        autospec=True,
         return_value=DateTimeTrigger,
     )
     async def test_create_triggers_emits_queue_delay_metric(
