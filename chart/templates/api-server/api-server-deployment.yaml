@@ -44,7 +44,7 @@ metadata:
       {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- if .Values.apiServer.annotations }}
-  annotations: {{- tpl (toYaml .Values.apiServer.annotations) . | nindent 4 }}
+  annotations: {{- tpl (toYaml .Values.apiServer.annotations) $ | nindent 4 }}
   {{- end }}
 spec:
   {{- if not .Values.apiServer.hpa.enabled }}
