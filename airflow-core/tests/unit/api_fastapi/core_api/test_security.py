@@ -35,6 +35,7 @@ from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_
 from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
 from airflow.api_fastapi.auth.managers.models.resource_details import (
     AccessView,
+    AssetAliasDetails,
     AssetDetails,
     ConnectionDetails,
     DagAccessEntity,
@@ -55,6 +56,7 @@ from airflow.api_fastapi.core_api.security import (
     is_safe_url,
     permitted_asset_filter_factory,
     requires_access_asset,
+    requires_access_asset_alias,
     requires_access_backfill,
     requires_access_connection,
     requires_access_connection_bulk,
@@ -1723,6 +1725,24 @@ class TestFastApiSecurity:
             ),
             pytest.param({"asset_id": "1"}, None, AssetDetails(id="1"), id="missing-asset"),
             pytest.param({}, None, AssetDetails(id=None), id="no-asset-id"),
+            pytest.param(
+                {"asset_id": "+1"},
+                ("simple1", "s3://bucket/key/1"),
+                AssetDetails(id="1", name="simple1", uri="s3://bucket/key/1"),
+                id="plus-sign",
+            ),
+            pytest.param(
+                {"asset_id": "01"},
+                ("simple1", "s3://bucket/key/1"),
+                AssetDetails(id="1", name="simple1", uri="s3://bucket/key/1"),
+                id="leading-zero",
+            ),
+            pytest.param(
+                {"asset_id": " 1 "},
+                ("simple1", "s3://bucket/key/1"),
+                AssetDetails(id="1", name="simple1", uri="s3://bucket/key/1"),
+                id="surrounding-spaces",
+            ),
         ],
     )
     @patch.object(AssetModel, "get_name_and_uri")
@@ -1749,24 +1769,44 @@ class TestFastApiSecurity:
         else:
             mock_get_name_and_uri.assert_not_called()
 
+    @pytest.mark.parametrize("asset_id", ["not-a-number", "¹"])
     @patch.object(AssetModel, "get_name_and_uri")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     def test_requires_access_asset_skips_lookup_for_non_numeric_id(
-        self, mock_get_auth_manager, mock_get_name_and_uri
+        self, mock_get_auth_manager, mock_get_name_and_uri, asset_id
     ):
         auth_manager = Mock(spec=BaseAuthManager)
         auth_manager.is_authorized_asset.return_value = True
         mock_get_auth_manager.return_value = auth_manager
 
         fastapi_request = Mock(spec=Request)
-        fastapi_request.path_params = {"asset_id": "not-a-number"}
+        fastapi_request.path_params = {"asset_id": asset_id}
         user = Mock(spec=BaseUser)
 
         requires_access_asset("GET")(fastapi_request, user)
 
         mock_get_name_and_uri.assert_not_called()
         auth_manager.is_authorized_asset.assert_called_once_with(
-            method="GET", details=AssetDetails(id="not-a-number"), user=user
+            method="GET", details=AssetDetails(id=asset_id), user=user
+        )
+
+    @pytest.mark.parametrize("asset_alias_id", ["+1", "01", " 1 "])
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager", autospec=True)
+    def test_requires_access_asset_alias_authorizes_the_id_the_route_parses(
+        self, mock_get_auth_manager, asset_alias_id
+    ):
+        auth_manager = Mock(spec=BaseAuthManager)
+        auth_manager.is_authorized_asset_alias.return_value = True
+        mock_get_auth_manager.return_value = auth_manager
+
+        fastapi_request = Mock(spec=Request)
+        fastapi_request.path_params = {"asset_alias_id": asset_alias_id}
+        user = Mock(spec=BaseUser)
+
+        requires_access_asset_alias("GET")(fastapi_request, user)
+
+        auth_manager.is_authorized_asset_alias.assert_called_once_with(
+            method="GET", details=AssetAliasDetails(id="1"), user=user
         )
 
     @pytest.mark.parametrize(
