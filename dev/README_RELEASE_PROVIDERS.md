@@ -1389,6 +1389,17 @@ If the issue has already been created on GitHub and you only need to update its 
 gh issue edit <ISSUE_NUMBER> --repo apache/airflow --body-file files/provider_issue.md
 ```
 
+### 4. Follow the test reports during the vote
+
+Whenever you check the status of the vote, read the new comments in the testing issue too. For each
+comment that confirms a change works, add a positive reaction and tick the boxes of the PRs it covers,
+since testers do not always tick them. Look into comments that report a problem before you react: they
+can lead to excluding a provider.
+
+With the `magpie-release-management` plugin, ask your agent for the status of the wave. It lists the
+reactions and ticks it proposes, and applies them after you confirm. The steps are in
+[`release-vote-tally.md`](../.apache-magpie-overrides/release-vote-tally.md).
+
 ## Prepare voting email for Providers release candidate
 
 Make sure the packages are in https://dist.apache.org/repos/dist/dev/airflow/providers/
