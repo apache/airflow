@@ -26,7 +26,7 @@ from airflow.exceptions import DeserializationError
 
 def _make_serdag(exc: Exception):
     """
-    Return a plain SerializedDagModel stand-in whose ``.dag`` property raises ``exc``.
+    Return a plain SerializedDagModel stand-in whose ``.timetable`` property raises ``exc``.
 
     Plain class (not ``MagicMock``) because ``MagicMock.__getattr__`` swallows
     ``AttributeError`` from descriptors and falls back to auto-attribute creation,
@@ -37,7 +37,7 @@ def _make_serdag(exc: Exception):
         dag_id = "bad-dag"
 
         @property
-        def dag(self):
+        def timetable(self):
             raise exc
 
     return _SerDag()

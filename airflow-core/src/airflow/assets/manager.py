@@ -44,7 +44,6 @@ from airflow.models.asset import (
     insert_asset_dag_run_queue_rows,
 )
 from airflow.models.log import Log
-from airflow.serialization.decoders import decode_timetable
 from airflow.timetables.base import compute_rollup_fingerprint
 from airflow.utils.helpers import is_container, prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
@@ -564,11 +563,7 @@ class AssetManager(LoggingMixin):
             if not (serdag := SerializedDagModel.get(dag_id=target_dag.dag_id, session=session)):
                 raise RuntimeError(f"Could not find serialized dag for dag_id={target_dag.dag_id}")
 
-            data = serdag.data
-            if isinstance(data, dict) and data.get("__version") in (2, 3):
-                timetable = decode_timetable(data["dag"]["timetable"])
-            else:
-                timetable = serdag.dag.timetable
+            timetable = serdag.timetable
             if TYPE_CHECKING:
                 assert isinstance(timetable, PartitionedAssetTimetable)
 

@@ -34,7 +34,7 @@ log = structlog.get_logger(logger_name=__name__)
 def _extract_partitioned_timetable(serdag: SerializedDagModel) -> PartitionedAssetTimetable | None:
     """Return the ``PartitionedAssetTimetable`` carried by *serdag*, or ``None``."""
     try:
-        timetable = serdag.dag.timetable
+        timetable = serdag.timetable
     except (DeserializationError, TypeError):
         # ``DeserializationError`` covers structural serialization failures so
         # a corrupted serialized Dag silently degrades to non-partitioned
@@ -44,7 +44,7 @@ def _extract_partitioned_timetable(serdag: SerializedDagModel) -> PartitionedAss
         # incompatible), so a misconfigured rollup Dag also degrades to
         # non-partitioned here rather than 500-ing.
         # ``KeyError`` / ``AttributeError`` / ``ImportError`` are intentionally
-        # not caught: refactor bugs that rename an attribute on ``serdag.dag``
+        # not caught: refactor bugs that rename an attribute on ``serdag``
         # or break an import path must surface to the caller rather than
         # silently downgrading the route to non-rollup.
         log.warning("Failed to deserialize timetable for Dag", dag_id=serdag.dag_id, exc_info=True)

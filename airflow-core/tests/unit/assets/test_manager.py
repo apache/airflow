@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import json
 import logging
 import threading
 from collections import Counter
@@ -26,7 +27,7 @@ from typing import TYPE_CHECKING
 from unittest import mock
 
 import pytest
-from sqlalchemy import event, exc, func, insert, select
+from sqlalchemy import event, exc, func, insert, select, update
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.orm import Session, joinedload
 
@@ -34,6 +35,7 @@ from airflow import settings
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import AssetManager
+from airflow.models import serialized_dag
 from airflow.models.asset import (
     AssetAliasModel,
     AssetDagRunQueue,
@@ -50,6 +52,7 @@ from airflow.models.asset import (
 from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.log import Log
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import Team
 from airflow.models.trigger import Trigger
@@ -1207,13 +1210,6 @@ class TestAssetManager:
         self, session, dag_maker, monkeypatch, storage
     ):
         """Queue partitioned asset events while preserving serialization compatibility."""
-        import json
-
-        from sqlalchemy import update
-
-        from airflow.models import serialized_dag
-        from airflow.models.serialized_dag import SerializedDagModel
-
         _clear_partition_db()
         compressed = storage == "compressed"
         monkeypatch.setattr(serialized_dag, "_COMPRESS_SERIALIZED_DAGS", compressed)
