@@ -639,6 +639,17 @@ class TestSmtpHook:
         mock_conn.close.assert_called_once_with()
         assert hook._smtp_client is None
 
+    @patch(smtplib_string)
+    def test_test_connection_keeps_caller_opened_client(self, mock_smtplib):
+        mock_conn = _create_fake_smtp(mock_smtplib)
+        mock_conn.noop.return_value = (250, b"2.0.0 Ok")
+
+        with SmtpHook() as hook:
+            assert hook.test_connection() == (True, "Connection successfully tested")
+            mock_conn.close.assert_not_called()
+            assert hook._smtp_client is mock_conn
+        mock_conn.close.assert_called_once_with()
+
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="Async support was added to BaseNotifier in 3.1.0")
@@ -667,6 +678,18 @@ class TestSmtpHookAsync:
         client.noop.assert_awaited_once_with()
         client.quit.assert_awaited_once_with()
         assert hook._smtp_client is None
+
+    @patch.object(SmtpHook, "_abuild_client", autospec=True)
+    async def test_atest_connection_keeps_caller_opened_client(self, build_client, mock_get_connection):
+        client = mock.create_autospec(aiosmtplib.SMTP, instance=True)
+        client.noop.return_value = aiosmtplib.response.SMTPResponse(250, "response")
+        build_client.return_value = client
+
+        async with SmtpHook() as hook:
+            assert await hook.atest_connection() == (True, "Async connection successfully tested")
+            client.quit.assert_not_awaited()
+            assert hook._smtp_client is client
+        client.quit.assert_awaited_once_with()
 
     @pytest.mark.parametrize("quit_fails", [False, True])
     async def test_reconnect_after_context_exit(self, mock_get_connection, mocker, quit_fails):
