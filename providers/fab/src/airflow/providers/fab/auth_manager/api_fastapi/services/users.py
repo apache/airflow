@@ -30,6 +30,7 @@ from airflow.providers.fab.auth_manager.api_fastapi.sorting import build_orderin
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 from airflow.providers.fab.auth_manager.models import User
 from airflow.providers.fab.auth_manager.security_manager.override import FabAirflowSecurityManagerOverride
+from airflow.providers.fab.www.security import permissions
 from airflow.providers.fab.www.utils import get_fab_auth_manager
 from airflow.utils.session import create_session
 
@@ -139,9 +140,20 @@ class FABAuthManagerUsers:
         return UserResponse.model_validate(created)
 
     @classmethod
-    def update_user(cls, username: str, body: UserPatchBody, update_mask: str | None = None) -> UserResponse:
-        """Update an existing user."""
-        security_manager = get_fab_auth_manager().security_manager
+    def update_user(
+        cls, username: str, body: UserPatchBody, update_mask: str | None = None, *, caller: User
+    ) -> UserResponse:
+        """
+        Update an existing user.
+
+        :param username: the username of the user to update
+        :param body: the new values
+        :param update_mask: comma-separated list of the fields to update, all of them if not set
+        :param caller: the user making the request, who needs edit access to ``Passwords`` to change
+            the password
+        """
+        auth_manager = get_fab_auth_manager()
+        security_manager = auth_manager.security_manager
 
         user = security_manager.find_user(username=username)
         if user is None:
@@ -162,6 +174,15 @@ class FABAuthManagerUsers:
                 )
         else:
             fields_to_update = all_fields
+
+        change_password = "password" in fields_to_update and body.password is not None
+        if change_password and not auth_manager.is_authorized_custom_view(
+            method="PUT", resource_name=permissions.RESOURCE_PASSWORD, user=caller
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Changing a password requires edit access to `{permissions.RESOURCE_PASSWORD}`",
+            )
 
         # The lookups can return this user itself, e.g. usernames match case-insensitively,
         # so only a different user is a conflict.

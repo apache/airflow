@@ -68,6 +68,8 @@ log = logging.getLogger(__name__)
 
 DEFAULT_IMAGE = "python:3.12-slim"
 DEFAULT_APP_NAME = "airflow-sandbox"
+# What the sandbox runs. Modal ends a sandbox when this exits, so the default outlives it.
+DEFAULT_COMMAND = ("sleep", "infinity")
 # Modal creates this directory if the image does not carry it, so the agent gets a
 # writable working directory rather than "/".
 DEFAULT_WORKDIR = "/workspace"
@@ -96,6 +98,12 @@ _SIGNAL_EXIT_BASE = 128
 # 128 + SIGKILL. Either the guest was killed inside a living sandbox, or the deadline was
 # enforced by a kill rather than reported as -1; see _hit_the_deadline.
 _SIGKILL_EXIT = 137
+# What Sandbox.poll() returns for a sandbox that reached its sandbox_timeout.
+_SANDBOX_TIMEOUT_EXIT = 124
+# The codes Sandbox.poll() returns when the SDK has no exit code of a command to report: the
+# sandbox reached its sandbox_timeout, or it was terminated. A command can exit with either
+# too, so neither says why the sandbox stopped.
+_SDK_SYNTHETIC_EXIT_CODES = frozenset({_SANDBOX_TIMEOUT_EXIT, _SIGKILL_EXIT})
 # Budget for that question. It runs `true`, so anything slower than this means the answer
 # is not going to arrive usefully either way.
 _LIVENESS_TIMEOUT = 10
@@ -256,6 +264,13 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         Default ``"python:3.12-slim"``. An image carrying the packages an agent needs is
         the alternative to opening egress so it can install them:
         ``modal.Image.from_registry("python:3.12-slim").pip_install("pandas")``.
+    :param command: What the sandbox runs for its whole life, as separate arguments. Modal
+        shuts the sandbox down when it exits, so the default, ``("sleep", "infinity")``,
+        never does. It replaces the image's ``CMD``; an image that sets an ``ENTRYPOINT``
+        receives it as arguments, so an entrypoint that does not run its arguments has to
+        be cleared with ``modal.Image.entrypoint([])``.
+        ``None`` runs the image's own default command, for an image that starts a
+        service the agent uses.
     :param app_name: Modal app the sandboxes are created under. Default
         ``"airflow-sandbox"``.
     :param create_app_if_missing: Create the Modal app when it does not exist yet.
@@ -306,6 +321,7 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         *,
         modal_conn_id: str | None = ModalHook.default_conn_name,
         image: str | modal.Image = DEFAULT_IMAGE,
+        command: Sequence[str] | None = DEFAULT_COMMAND,
         app_name: str = DEFAULT_APP_NAME,
         create_app_if_missing: bool = True,
         sandbox_timeout: int = DEFAULT_SANDBOX_TIMEOUT,
@@ -321,6 +337,15 @@ class ModalSandboxBackend(AttachableSandboxBackend):
     ) -> None:
         if isinstance(image, str) and not image:
             raise ValueError("image must not be empty.")
+        arguments: tuple[str, ...] = ()
+        if command is not None:
+            # A string is itself a sequence of strings, so it would pass as one argument per character.
+            arguments = () if isinstance(command, str) else tuple(command)
+            if not arguments or not all(isinstance(argument, str) and argument for argument in arguments):
+                raise ValueError(
+                    "command must be a sequence of non-empty strings such as ('sleep', 'infinity'), "
+                    f"or None to run the image's own default command, got {command!r}."
+                )
         if not app_name:
             raise ValueError("app_name must not be empty.")
         _validate_positive_finite(sandbox_timeout, "sandbox_timeout")
@@ -352,6 +377,7 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         # Dag-parse time; both wait for _connected_hook.
         self._hook = ModalHook(modal_conn_id=modal_conn_id)
         self._image = image
+        self._command = arguments
         self._app_name = app_name
         self._create_app_if_missing = create_app_if_missing
         self._sandbox_timeout = int(sandbox_timeout)
@@ -407,6 +433,7 @@ class ModalSandboxBackend(AttachableSandboxBackend):
             # trip per sandbox is cheaper than the locking a shared cache would need, given
             # the toolset shares one backend across concurrent runs.
             sandbox = self._connected_hook().create_sandbox(
+                *self._command,
                 app_name=self._app_name,
                 create_app_if_missing=self._create_app_if_missing,
                 image=image,
@@ -1118,9 +1145,10 @@ class ModalSandboxBackend(AttachableSandboxBackend):
                 # Reached from create, where no sandbox exists yet, so a missing app or
                 # image must not be reported as a sandbox that died.
                 return SandboxTerminalError(f"Modal could not find what the request named: {error}")
-            return SandboxTerminalError(
-                f"The Modal sandbox is gone: it was terminated, or it reached its sandbox_timeout. {error}"
+            reason = self._describe_own_exit(self._poll_exit_code(sandbox)) or (
+                "The Modal sandbox is gone: it was terminated, or it reached its sandbox_timeout."
             )
+            return SandboxTerminalError(f"{reason} {error}")
         if isinstance(error, modal.exception.SandboxFilesystemError):
             # A bad path, a directory where a file was expected, a permission the guest
             # does not have: all things the model can correct.
@@ -1129,19 +1157,44 @@ class ModalSandboxBackend(AttachableSandboxBackend):
             # A subclass of InvalidError, so it has to be caught first, and it means
             # something different: observed as "Modal Sandbox is shutting down", which is
             # the sandbox going away rather than the request being wrong.
-            return SandboxTerminalError(f"The Modal sandbox is shutting down: {error}")
+            code = self._poll_exit_code(sandbox) if sandbox is not None else None
+            reason = self._describe_own_exit(code) or "The Modal sandbox is shutting down:"
+            return SandboxTerminalError(f"{reason} {error}")
         if isinstance(error, modal.exception.InvalidError):
             # Modal rejected the request itself. Retrying the same call cannot help.
             return SandboxTerminalError(f"Modal rejected the request: {error}")
         # Everything else -- a connection blip, an unmapped server error -- is ambiguous
         # on its own, so ask whether the sandbox is still there before deciding.
-        if sandbox is not None and self._has_finished(sandbox):
-            return SandboxTerminalError(f"The Modal sandbox is no longer running: {error}")
-        return SandboxError(str(error))
+        code = self._poll_exit_code(sandbox) if sandbox is not None else None
+        if code is None:
+            return SandboxError(str(error))
+        reason = self._describe_own_exit(code) or "The Modal sandbox is no longer running:"
+        return SandboxTerminalError(f"{reason} {error}")
 
-    def _has_finished(self, sandbox: str) -> bool:
+    @staticmethod
+    def _describe_own_exit(code: int | None) -> str | None:
         """
-        Whether the sandbox has stopped, used to classify an otherwise ambiguous error.
+        Explain a sandbox that stopped with ``code``, or return ``None`` when it says nothing.
+
+        A sandbox lasts as long as the command it was started with, so one that exits
+        takes the sandbox with it and the next call only hears that the sandbox is gone.
+        """
+        if code is None or code in _SDK_SYNTHETIC_EXIT_CODES:
+            return None
+        return (
+            f"The Modal sandbox is gone: it stopped with exit code {code}. A sandbox lasts only as "
+            "long as the command it was started with, so that command most likely exited. With "
+            "command=None it is the image's default command. Otherwise an image ENTRYPOINT "
+            "received the command as its arguments and did not run them; "
+            "modal.Image.entrypoint([]) clears it."
+        )
+
+    def _poll_exit_code(self, sandbox: str) -> int | None:
+        """
+        Return the exit code of a sandbox that has stopped, or ``None`` while it runs.
+
+        ``None`` also covers a sandbox this instance does not track and a poll that failed.
+        Used to classify an otherwise ambiguous error.
 
         The answer can lag reality: measured against modal 1.5.5, a sandbox that has just
         been terminated still polls as running for around 35 seconds. So an ambiguous error
@@ -1153,7 +1206,7 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         """
         tracked = self._tracked.get(sandbox)
         if tracked is None or tracked.handle is None:
-            return False
+            return None
         with suppress(Exception):
-            return tracked.handle.poll() is not None
-        return False
+            return tracked.handle.poll()
+        return None

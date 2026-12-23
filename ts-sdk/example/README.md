@@ -70,6 +70,7 @@ These Dags are declared entirely in TypeScript:
 | Dag                         | Source               | Shows                                                                                  |
 | --------------------------- | -------------------- | -------------------------------------------------------------------------------------- |
 | `typescript_native_example` | `src/native.ts`      | Task inputs, a task group, `dag.if`, `dag.switch`, and `triggerDagRun`                 |
+| `typescript_params_example` | `src/params.ts`      | Dag and task params, with defaults, schemas, and one that a run has to supply          |
 | `typescript_setup_teardown_*` | `src/setup-teardown.ts` | Setup and teardown tasks, in a Dag and in a task group, and a teardown that fails the Dag run |
 | `ts_hitl_*`                 | `src/hitl.ts`        | One Dag per human-in-the-loop feature, such as approvals, options, timeouts, and forms |
 | `ts_hitl_ai_approval`       | `src/ai-approval.ts` | An agent that asks a person to review its tool call before it acts                     |

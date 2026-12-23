@@ -361,8 +361,8 @@ Non-UTF-8 inputs
 ----------------
 
 The text parsers (``.txt`` / ``.md`` / ``.csv`` / ``.json`` / ``.jsonl`` /
-``.html`` / ``.htm``) and the bytes path default to UTF-8. To handle Windows-1252 CSVs, files with a
-leading ``utf-8-sig`` byte-order mark, or any other encoding, set the
+``.html`` / ``.htm``) and the bytes path default to UTF-8. A leading byte-order mark is removed
+from the decoded text. To handle Windows-1252 CSVs or any other encoding, set the
 ``encoding`` parameter on the operator (and optionally
 ``encoding_errors="replace"`` to tolerate mixed-encoding sources at the cost
 of some character loss). A failed decode includes the offending file path in
