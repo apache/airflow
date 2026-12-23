@@ -24,6 +24,7 @@ import os
 import signal
 import ssl
 import sys
+import threading
 import types
 from datetime import timedelta
 from pathlib import Path
@@ -1786,3 +1787,134 @@ def test_fail_connection_test_drops_unsent_workload(identity_executor, connectio
 
     revoke.assert_not_called()
     assert not _queued_connection_tests(executor)
+
+
+def _send_connection_test(executor, workload, mocker):
+    result = executor.celery_app.AsyncResult("celery-ct")
+    mocker.patch.object(
+        executor,
+        "_send_workloads_to_celery",
+        autospec=True,
+        side_effect=lambda items: [(item[0], None, result) for item in items],
+    )
+    executor.queue_workload(workload, session=None)
+    executor._process_workloads([workload])
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+@pytest.mark.parametrize(
+    ("elapsed", "expired"),
+    [
+        pytest.param(179, False, id="before_deadline"),
+        pytest.param(180, True, id="at_deadline"),
+    ],
+)
+def test_sync_expires_connection_test_never_consumed(
+    identity_executor, connection_test_workload, elapsed, expired, mocker
+):
+    """A test reaped by another scheduler must not occupy a slot of the executor that sent it forever."""
+    executor, key = identity_executor, connection_test_workload.key
+    clock = mocker.patch.object(celery_executor.time, "monotonic", autospec=True, return_value=1000.0)
+    revoke = mocker.patch.object(executor.celery_app.control, "revoke", autospec=True)
+    mocker.patch.object(
+        executor.bulk_state_fetcher, "get_many", autospec=True, return_value={"celery-ct": ("PENDING", None)}
+    )
+    _send_connection_test(executor, connection_test_workload, mocker)
+
+    clock.return_value += elapsed
+    executor.sync()
+
+    assert executor.running == (set() if expired else {key})
+    assert (key in executor.workloads) is not expired
+    assert (key in executor.connection_test_deadlines) is not expired
+    assert revoke.call_args_list == ([mock.call("celery-ct")] if expired else [])
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+def test_finished_connection_test_is_not_expired(identity_executor, connection_test_workload, mocker):
+    executor = identity_executor
+    clock = mocker.patch.object(celery_executor.time, "monotonic", autospec=True, return_value=1000.0)
+    revoke = mocker.patch.object(executor.celery_app.control, "revoke", autospec=True)
+    mocker.patch.object(
+        executor.bulk_state_fetcher, "get_many", autospec=True, return_value={"celery-ct": ("SUCCESS", None)}
+    )
+    _send_connection_test(executor, connection_test_workload, mocker)
+
+    clock.return_value += 1000
+    executor.sync()
+
+    assert not executor.connection_test_deadlines
+    assert not executor.running
+    revoke.assert_not_called()
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+def test_connection_test_publish_failure_sets_no_deadline(
+    identity_executor, connection_test_workload, mocker
+):
+    executor, workload = identity_executor, connection_test_workload
+    error = celery_executor_utils.ExceptionWithTraceback(RuntimeError("broker down"), "traceback")
+    mocker.patch.object(
+        executor, "_send_workloads_to_celery", autospec=True, return_value=[(workload.key, None, error)]
+    )
+    executor.queue_workload(workload, session=None)
+
+    executor._process_workloads([workload])
+
+    assert not executor.connection_test_deadlines
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [("default", False), ("gevent", True), ("eventlet", True)],
+)
+def test_shares_process_with_other_workloads_by_environment(environment, expected, mocker):
+    mocker.patch.object(celery_executor_utils, "detect_environment", autospec=True, return_value=environment)
+    assert celery_executor_utils._shares_process_with_other_workloads() is expected
+
+
+def test_shares_process_with_other_workloads_in_thread_pool():
+    results = []
+    thread = threading.Thread(
+        target=lambda: results.append(celery_executor_utils._shares_process_with_other_workloads())
+    )
+    thread.start()
+    thread.join()
+    assert results == [True]
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+@pytest.mark.parametrize("shared", [True, False])
+def test_execute_workload_rejects_connection_test_in_shared_process(
+    connection_test_workload, mock_celery_app, shared, mocker
+):
+    workload = connection_test_workload
+    mocker.patch.object(
+        celery_executor_utils, "_shares_process_with_other_workloads", autospec=True, return_value=shared
+    )
+    run_workload = mocker.patch.object(BaseExecutor, "run_workload", autospec=True)
+    client = mocker.patch("airflow.sdk.api.client.Client", autospec=True)
+    update_state = mocker.Mock(spec=[])
+    client.return_value.connection_tests = mocker.Mock(spec=["update_state"], update_state=update_state)
+
+    celery_executor_utils.execute_workload.__wrapped__(workload.model_dump_json())
+
+    if shared:
+        run_workload.assert_not_called()
+        update_state.assert_called_once_with(workload.connection_test_id, "failed", mock.ANY)
+        assert "not supported" in update_state.call_args.args[2]
+    else:
+        run_workload.assert_called_once()
+        update_state.assert_not_called()
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+def test_execute_workload_runs_tasks_in_shared_process(execute_task_workload_json, mock_celery_app, mocker):
+    mocker.patch.object(
+        celery_executor_utils, "_shares_process_with_other_workloads", autospec=True, return_value=True
+    )
+    run_workload = mocker.patch.object(BaseExecutor, "run_workload", autospec=True)
+
+    celery_executor_utils.execute_workload.__wrapped__(execute_task_workload_json)
+
+    run_workload.assert_called_once()

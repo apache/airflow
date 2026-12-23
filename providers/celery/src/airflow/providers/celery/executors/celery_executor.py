@@ -160,6 +160,8 @@ class CeleryExecutor(BaseExecutor):
 
         self.bulk_state_fetcher = BulkStateFetcher(self._sync_parallelism, celery_app=self.celery_app)
         self.workloads: dict[WorkloadKey, AsyncResult] = {}
+        # time.monotonic() value after which a sent connection test is dropped, see _expire_connection_tests.
+        self.connection_test_deadlines: dict[WorkloadKey, float] = {}
         self.workload_publish_retries: Counter[WorkloadKey] = Counter()
         self.workload_publish_max_retries = self.conf.getint("celery", "task_publish_max_retries", fallback=3)
 
@@ -208,6 +210,23 @@ class CeleryExecutor(BaseExecutor):
                 raise ValueError(f"{type(self)}._process_workloads cannot handle {type(workload)}")
 
         self._send_workloads(workloads_to_be_sent)
+
+        if AIRFLOW_V_3_3_PLUS:
+            for workload in workload_items:
+                if isinstance(workload, TestConnection) and workload.key in self.workloads:
+                    self.connection_test_deadlines[workload.key] = (
+                        time.monotonic() + self._connection_test_max_lifetime(workload.timeout)
+                    )
+
+    @staticmethod
+    def _connection_test_max_lifetime(timeout: int) -> int:
+        """
+        Return how many seconds after sending it a connection test can still be active.
+
+        The scheduler reaps a test that stays in one state for the timeout plus a grace period. That clock
+        restarts when the test goes from queued to running, so a healthy test can take up to twice as long.
+        """
+        return 2 * (timeout + max(30, timeout // 2))
 
     def _send_workloads(self, workload_tuples_to_send: Sequence[WorkloadInCelery]):
         # Celery state queries will be stuck if we do not use one same backend
@@ -283,6 +302,21 @@ class CeleryExecutor(BaseExecutor):
             self.log.debug("No workload to query celery, skipping sync")
             return
         self.update_all_workload_states()
+        self._expire_connection_tests()
+
+    def _expire_connection_tests(self) -> None:
+        """
+        Drop connection tests that no worker finished in time.
+
+        Any scheduler can reap a stale connection test, but it only cleans up its own executor. Celery
+        reports a message that is never consumed as PENDING forever, so without this the executor that sent
+        the test would keep its slot occupied until the scheduler restarts.
+        """
+        now = time.monotonic()
+        for key, deadline in list(self.connection_test_deadlines.items()):
+            if now >= deadline:
+                self.log.warning("Connection test %s did not finish in time, revoking it", key)
+                self.fail_connection_test(key)
 
     def debug_dump(self) -> None:
         """Debug dump; called in response to SIGUSR2 by the scheduler."""
@@ -307,6 +341,7 @@ class CeleryExecutor(BaseExecutor):
     def change_state(self, key: WorkloadKey, state: WorkloadState, info=None, remove_running=True) -> None:
         super().change_state(key, state, info, remove_running=remove_running)
         self.workloads.pop(key, None)
+        self.connection_test_deadlines.pop(key, None)
 
     def update_task_state(self, key: WorkloadKey, state: str, info: Any) -> None:
         """Update state of a single workload."""
@@ -401,12 +436,8 @@ class CeleryExecutor(BaseExecutor):
         return not_adopted_tis
 
     def fail_connection_test(self, key) -> None:
-        celery_async_result = self.workloads.pop(key, None)
-        if celery_async_result:
-            try:
-                self.celery_app.control.revoke(celery_async_result.task_id)
-            except Exception:
-                self.log.exception("Error revoking connection test %s from celery", key)
+        self.connection_test_deadlines.pop(key, None)
+        self._revoke_celery_result(key, f"connection test {key}")
         super().fail_connection_test(key)
 
     def revoke_task(self, *, ti: TaskInstance):
