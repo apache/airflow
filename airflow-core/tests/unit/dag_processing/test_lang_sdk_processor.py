@@ -48,7 +48,7 @@ from airflow.dag_processing.lang_sdk_processor import (
 from airflow.dag_processing.processor import DagFileParseRequest, DagFileParsingResult
 from airflow.exceptions import UnknownExecutorException
 from airflow.executors.executor_loader import ExecutorLoader
-from airflow.sdk import DAG, BaseOperator, result, task, task_group
+from airflow.sdk import DAG, BaseOperator, task, task_group
 from airflow.sdk.api.client import Client
 from airflow.sdk.api.datamodels._generated import VariableResponse
 from airflow.sdk.definitions._internal.loop import create_loop
@@ -65,6 +65,7 @@ from airflow.sdk.importers import (
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
 from tests_common.test_utils.config import conf_vars
+from unit.dag_processing.dag_result_helpers import serialize_result_dag
 from unit.dag_processing.fake_lang_sdk import (
     FakeCoordinator,
     FakeCoordinatorDagImporter,
@@ -1053,20 +1054,9 @@ def test_an_expand_over_a_loop_task_from_outside_is_refused_by_the_loop_check_fi
     }
 
 
-def _serialize_result_dag(dag_id: str, **task_args) -> LazyDeserializedDAG:
-    @result
-    @task(**task_args)
-    def total():
-        return 1
-
-    with DAG(dag_id, schedule=None) as dag:
-        total()
-    return LazyDeserializedDAG(data=DagSerialization.to_dict(dag))
-
-
 def test_a_dag_result_task_that_pushes_no_xcom_is_an_import_error():
-    broken = _serialize_result_dag("broken", do_xcom_push=False)
-    ok = _serialize_result_dag("ok")
+    broken = LazyDeserializedDAG(data=serialize_result_dag("broken", do_xcom_push=False))
+    ok = LazyDeserializedDAG(data=serialize_result_dag("ok"))
     proc = _make_process()
 
     proc._handle_request(

@@ -23,6 +23,8 @@ from airflow.dag_processing.dag_result_checks import check_dag_result_tasks
 from airflow.sdk import DAG, BaseOperator, result, task
 from airflow.serialization.serialized_objects import DagSerialization
 
+from unit.dag_processing.dag_result_helpers import serialize_result_dag
+
 
 def _set_task_field(data: dict, task_id: str, key: str, value) -> None:
     task = next(task for task in data["dag"]["tasks"] if task["__var"]["task_id"] == task_id)
@@ -33,36 +35,17 @@ def _check(data: dict) -> None:
     check_dag_result_tasks(DagSerialization.validate_serialized_dag(data))
 
 
-def _serialize_result_dag(**task_args) -> dict:
-    @result
-    @task(**task_args)
-    def total():
-        return 1
-
-    with DAG("results", schedule=None) as dag:
-        total()
-    return DagSerialization.to_dict(dag)
-
-
 def test_a_result_task_that_pushes_its_return_value_passes():
-    data = _serialize_result_dag()
+    data = serialize_result_dag()
 
     _check(data)
 
 
 def test_a_result_task_that_does_not_push_is_refused():
-    data = _serialize_result_dag()
+    data = serialize_result_dag()
     _set_task_field(data, "total", "do_xcom_push", False)
 
     with pytest.raises(ValueError, match="Task 'total' is a Dag result but sets do_xcom_push to false"):
-        _check(data)
-
-
-def test_an_empty_result_task_is_refused():
-    data = _serialize_result_dag()
-    _set_task_field(data, "total", "_is_empty", True)
-
-    with pytest.raises(ValueError, match="Task 'total' is a Dag result but is an empty task that never runs"):
         _check(data)
 
 

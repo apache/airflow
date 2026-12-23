@@ -17,9 +17,9 @@
 """
 Check the Dag result tasks of a Dag a language SDK serialized.
 
-A Dag result is a task's return value. An empty task never runs and a task with ``do_xcom_push`` off pushes
-nothing, so neither has a result to report. The Dag processor refuses both for a Dag a language SDK
-serialized. A Python Dag is still accepted as written.
+A Dag result is a task's return value. A task with ``do_xcom_push`` off pushes nothing, so it has no
+result to report. The Dag processor refuses such a task for a Dag a language SDK serialized. A Python Dag
+is still accepted as written.
 """
 
 from __future__ import annotations
@@ -35,11 +35,6 @@ def check_dag_result_tasks(dag: SerializedDAG) -> None:
     for task in dag.task_dict.values():
         if not task.returns_dag_result:
             continue
-        if task.inherits_from_empty_operator:
-            raise ValueError(
-                f"Task {task.task_id!r} is a Dag result but is an empty task that never runs, "
-                "so it has no result"
-            )
         if not task.do_xcom_push:
             raise ValueError(
                 f"Task {task.task_id!r} is a Dag result but sets do_xcom_push to false, so it has no result"

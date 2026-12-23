@@ -379,7 +379,13 @@ XCom references should be defined inside the Python Dag (they are task dependenc
 actually read the values out in the language implementation, and vice versa. See specific language SDK
 documentation on how to do this correctly.
 
-No language SDK runtime supports :func:`@result <airflow.sdk.result>` on a stub task yet. A stub task marked with it still runs and succeeds, but the ``/wait`` API returns no result for it and no error. To get a stub task's return value now, name the task in the request: ``/wait?interval=1&result=<task_id>``. Once a runtime supports ``@result``, put it on top of ``@task.stub``. The API server and the worker's Task SDK must then both be on a version with this support, because older clients do not receive the flag. See :ref:`dag-result`.
+To make the ``/wait`` API return a stub task's value, put :func:`@result <airflow.sdk.result>` on top of
+``@task.stub``. The ``dag-result`` row of the "Python Dag with stub TaskHandler" table in the
+:ref:`compatibility matrix <language-sdks/compat-matrix>` shows which language SDKs support it. If a runtime
+does not, the task still runs and succeeds, but ``/wait`` returns no result for it and reports no error. To
+get the value in that case, name the task in the request: ``/wait?interval=1&result=<task_id>``. The API
+server and the worker's Task SDK must both be on a version that supports ``@result``, because older clients
+do not receive the flag. See :ref:`dag-result`.
 
 .. note::
 
@@ -446,6 +452,8 @@ Both settings can be supplied as environment variables using the standard Airflo
 
     AIRFLOW__SDK__COORDINATORS='{"my-coordinator": {...}}'
     AIRFLOW__SDK__QUEUE_TO_COORDINATOR='{"jdk17": "my-coordinator"}'
+
+.. _language-sdks/compat-matrix:
 
 Compatibility matrix
 --------------------
