@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 import functools
 import importlib.util
+import sys
 import textwrap
 from pathlib import Path
 
@@ -74,6 +75,200 @@ class TestBaseDecorator:
         # Returned source must be valid Python
         ast.parse(cleaned)
         assert cleaned.lstrip().splitlines()[0].startswith("def a_task")
+
+    def test_get_python_source_preserves_hash_lines_in_multiline_fstring(self, tmp_path: Path):
+        code = textwrap.dedent(
+            '''
+            from airflow.sdk import task
+
+            @task.kubernetes(image="python:3.12")
+            def render(topic: str) -> str:
+                # real comment should be stripped
+                return f"""Write a short article.
+            ## Topic
+            {topic}
+            ## Required section
+            Return JSON only."""
+            '''
+        )
+        module_path = tmp_path / "fstring_mod.py"
+        module_path.write_text(code)
+
+        spec = importlib.util.spec_from_file_location("fstring_mod", module_path)
+        assert spec is not None
+        assert spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        op = DummyK8sDecoratedOperator(task_id="t", python_callable=module.render, op_args=("Airflow",))
+        cleaned = op.get_python_source()
+
+        assert "@task.kubernetes" not in cleaned
+        assert "# real comment should be stripped" not in cleaned
+        assert "## Topic" in cleaned
+        assert "## Required section" in cleaned
+
+        namespace: dict = {}
+        exec(compile(cleaned, "<extracted>", "exec"), namespace)
+        assert namespace["render"]("Airflow") == module.render.function("Airflow")
+
+    def test_get_python_source_preserves_hash_lines_in_triple_quoted_strings_and_inline_comments(
+        self, tmp_path: Path
+    ):
+        code = textwrap.dedent(
+            '''
+            from airflow.sdk import task
+
+            @task.kubernetes(image="python:3.12")
+            def build_prompt() -> tuple[str, str, int]:
+                """Docstring
+                # preserved inside docstring
+                """
+            # column-0 comment should be stripped
+                a = """line 1
+            # col-0 hash inside double-quoted string
+                # indented hash inside double-quoted string
+            """
+                b = \'\'\'
+            # col-0 hash inside single-quoted string
+                \'\'\'
+                count = 1  # inline comment stays
+                return a, b, count
+            '''
+        )
+        module_path = tmp_path / "strings_mod.py"
+        module_path.write_text(code)
+
+        spec = importlib.util.spec_from_file_location("strings_mod", module_path)
+        assert spec is not None
+        assert spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        op = DummyK8sDecoratedOperator(task_id="t", python_callable=module.build_prompt)
+        cleaned = op.get_python_source()
+
+        assert "# column-0 comment should be stripped" not in cleaned
+        assert "# preserved inside docstring" in cleaned
+        assert "# col-0 hash inside double-quoted string" in cleaned
+        assert "    # indented hash inside double-quoted string" in cleaned
+        assert "# col-0 hash inside single-quoted string" in cleaned
+        assert "count = 1  # inline comment stays" in cleaned
+
+        namespace: dict = {}
+        exec(compile(cleaned, "<extracted>", "exec"), namespace)
+        assert namespace["build_prompt"]() == module.build_prompt.function()
+
+    def test_get_python_source_indented_function_with_col0_comment_and_fstring(self, tmp_path: Path):
+        code = textwrap.dedent(
+            '''
+            from airflow.sdk import task
+
+            def make_callable():
+                @task.kubernetes(image="python:3.12")
+                def render(topic: str) -> str:
+            # column-0 comment inside indented function
+                    return f"""Header
+            ## Section
+                # indented inside string
+            {topic}
+            """
+                return render
+            '''
+        )
+        module_path = tmp_path / "nested_mod.py"
+        module_path.write_text(code)
+
+        spec = importlib.util.spec_from_file_location("nested_mod", module_path)
+        assert spec is not None
+        assert spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        fn = module.make_callable()
+        op = DummyK8sDecoratedOperator(task_id="t", python_callable=fn, op_args=("Airflow",))
+        cleaned = op.get_python_source()
+
+        assert "@task.kubernetes" not in cleaned
+        assert "# column-0 comment inside indented function" not in cleaned
+        assert cleaned.lstrip().startswith("def render(")
+        assert "## Section" in cleaned
+        assert "    # indented inside string" in cleaned
+
+        namespace: dict = {}
+        exec(compile(cleaned, "<extracted>", "exec"), namespace)
+        assert namespace["render"]("Airflow") == fn.function("Airflow")
+
+    def test_get_python_source_handles_comment_after_closing_quotes_and_unicode_sep(self, tmp_path: Path):
+        code = (
+            "from airflow.sdk import task\n\n"
+            "def make_callable():\n"
+            '    @task.kubernetes(image="python:3.12")\n'
+            "    def emit() -> str:\n"
+            '        x = """a\u2028b\n'
+            "# keep hash\n"
+            '"""  # comment after closing quotes\n'
+            "        # drop standalone comment after unicode line sep\n"
+            "        return x\n"
+            "    return emit\n"
+        )
+        module_path = tmp_path / "edge_mod.py"
+        module_path.write_text(code, encoding="utf-8")
+
+        spec = importlib.util.spec_from_file_location("edge_mod", module_path)
+        assert spec is not None
+        assert spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        fn = module.make_callable()
+        op = DummyK8sDecoratedOperator(task_id="t", python_callable=fn)
+        cleaned = op.get_python_source()
+
+        assert "# keep hash" in cleaned
+        assert "# comment after closing quotes" in cleaned
+        assert "# drop standalone comment after unicode line sep" not in cleaned
+        assert "return x" in cleaned
+
+        namespace: dict = {}
+        exec(compile(cleaned, "<extracted>", "exec"), namespace)
+        assert namespace["emit"]() == fn.function()
+
+    @pytest.mark.skipif(sys.version_info < (3, 14), reason="t-strings require Python 3.14+")
+    def test_get_python_source_preserves_hash_lines_in_multiline_tstring(self, tmp_path: Path):
+        code = textwrap.dedent(
+            '''
+            from airflow.sdk import task
+
+            def make_callable():
+                @task.kubernetes(image="python:3.12")
+                def render(topic: str):
+                    # comment to strip
+                    return t"""Header
+            ## Heading
+            {topic}
+            """
+                return render
+            '''
+        )
+        module_path = tmp_path / "tstring_mod.py"
+        module_path.write_text(code, encoding="utf-8")
+
+        spec = importlib.util.spec_from_file_location("tstring_mod", module_path)
+        assert spec is not None
+        assert spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        fn = module.make_callable()
+        op = DummyK8sDecoratedOperator(task_id="t", python_callable=fn, op_args=("Airflow",))
+        cleaned = op.get_python_source()
+
+        assert "@task.kubernetes" not in cleaned
+        assert "# comment to strip" not in cleaned
+        assert "## Heading" in cleaned
+        assert cleaned.lstrip().startswith("def render(")
+        ast.parse(cleaned)
 
     def test_docstring_used_as_doc_md_is_dedented(self):
         @task
