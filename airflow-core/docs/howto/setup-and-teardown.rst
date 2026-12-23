@@ -84,6 +84,26 @@ Note that if you are attempting to add an already-instantiated task to a setup c
   with my_teardown_task as scope:
       scope.add_task(work_task)  # work_task was already instantiated elsewhere
 
+Passing a value from the setup to the teardown
+""""""""""""""""""""""""""""""""""""""""""""""
+
+A setup usually creates something the teardown has to name, such as a cluster ID. With TaskFlow tasks, return it from the setup and pass it to the teardown. The returned value also works as the ``setups`` argument:
+
+.. code-block:: python
+
+  cluster_id = create_cluster()
+  run_query(cluster_id) >> delete_cluster(cluster_id).as_teardown(setups=cluster_id)
+
+The context manager takes the same value:
+
+.. code-block:: python
+
+  cluster_id = create_cluster()
+  with delete_cluster(cluster_id).as_teardown(setups=cluster_id):
+      run_query(cluster_id) >> summarize()
+
+If ``run_query`` fails, ``delete_cluster`` still runs and still receives the cluster ID, because the value comes from ``create_cluster``, which succeeded.
+
 Setup "scope"
 """""""""""""
 
@@ -193,6 +213,37 @@ Graph:
 .. image:: ../img/ui-dark/setup-teardown-nesting.png
 
 In this example ``s1`` is downstream of ``dag_s1``, so it must wait for ``dag_s1`` to complete successfully.  But ``t1`` and ``dag_t1`` can run concurrently, because ``t1`` is ignored in the expression ``tg >> dag_t1``.  If you clear ``w2``, it will clear ``dag_s1`` and ``dag_t1``, but not anything in the task group.
+
+Setup and teardown in a mapped task group
+"""""""""""""""""""""""""""""""""""""""""
+
+A setup and teardown inside a :ref:`mapped task group <dynamic-task-mapping>` run once for each copy of the group, so every copy creates and removes its own resource:
+
+.. exampleinclude:: /../src/airflow/example_dags/example_setup_teardown_mapped_task_group.py
+    :language: python
+    :start-after: [START example_setup_teardown_mapped_task_group]
+    :end-before: [END example_setup_teardown_mapped_task_group]
+
+With three regions, ``create_cluster``, ``run_query`` and ``delete_cluster`` each have three task instances, with map indexes 0 to 2. A teardown is paired with the setup and work tasks that have its own map index, and receives the value that setup returned.
+
+A failure stays inside its own copy of the group:
+
+  * If ``run_query`` fails in one copy, ``delete_cluster`` still runs in that copy.
+  * If ``create_cluster`` fails in one copy, ``run_query`` and ``delete_cluster`` are set to ``upstream_failed`` in that copy.
+
+In both cases the other copies run and tear down as usual, and the Dag run fails. If the group expands over an empty list, the setup, the work task and the teardown are all skipped and the Dag run succeeds.
+
+A concurrency limit on a work task does not hold back its setup. Here at most two copies of ``run_query`` run at a time:
+
+.. code-block:: python
+
+    @task(max_active_tis_per_dagrun=2)
+    def run_query(cluster_id):
+        print(f"Running the query on {cluster_id}")
+
+The limit applies only to ``run_query``, and ``create_cluster`` runs as soon as its own upstream tasks are done. With eight regions, all eight clusters are created at the start of the Dag run and six of them wait for ``run_query`` to get a slot. Setting the same limit on ``create_cluster`` does not cap the number of live clusters: the setups run two at a time, and each one frees its slot for the next as soon as it finishes.
+
+To keep no more than two clusters alive, create and delete the cluster inside the limited task, in a ``try`` / ``finally`` block, instead of in a setup and teardown. This gives up what a teardown guarantees: when the Dag run is marked failed, a running task is terminated without reaching its ``finally`` block, while a teardown still runs.
 
 Running setups and teardowns in parallel
 """"""""""""""""""""""""""""""""""""""""

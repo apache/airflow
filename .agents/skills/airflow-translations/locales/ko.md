@@ -32,20 +32,32 @@ Use wording already established in existing `ko` locale files first. If a term h
 
 ## Plural Forms
 
-Korean often uses the same wording for singular and plural. Follow established usage in existing `ko` locale files first. If an existing key pair already distinguishes `_one` and `_other`, keep that distinction. If no established wording exists, use the same translation for both.
+Korean resolves every count to `_other`, including 1, so an `_other` string is also shown for a single item. Use the same wording for `_one` and `_other`.
+
+Avoid excessive use of the plural suffix `들`. Do not add it in `_other` keys or menu labels, or where a count or words such as `다음`, `선택된` and `모든` already show the plural. Keep it only where the sentence would otherwise read as a single item.
 
 **English source:**
 
 ```json
 "taskCount_one": "{{count, number}} Task",
-"taskCount_other": "{{count, number}} Tasks"
+"taskCount_other": "{{count, number}} Tasks",
+"firstConfirmMessage_other": "You are about to delete the following connections:",
+"drainDescription": "… The Dag pauses again once all unfinished runs finish."
 ```
 
-**Correct** — identical for both when no established distinction exists:
+**Correct** — same wording for both, `들` only where it is needed:
 
 ```json
 "taskCount_one": "{{count, number}}개 작업",
-"taskCount_other": "{{count, number}}개 작업"
+"taskCount_other": "{{count, number}}개 작업",
+"firstConfirmMessage_other": "다음 커넥션을 삭제하려고 합니다:",
+"drainDescription": "… 이 실행들이 모두 끝나면 Dag가 다시 일시 중지됩니다."
+```
+
+**Incorrect** — `들` is shown even when only one item is selected:
+
+```json
+"firstConfirmMessage_other": "다음 커넥션들을 삭제하려고 합니다:"
 ```
 
 ## Counters and Spacing

@@ -51,6 +51,7 @@ from airflow.example_dags.plugins.business_day_window import BusinessDayWindow
 from airflow.example_dags.plugins.custom_partition_mapper import PrefixStripMapper
 from airflow.example_dags.plugins.workday import AfterWorkdayTimetable
 from airflow.exceptions import SerializationError
+from airflow.jobs.job import Job
 from airflow.models import DagModel, DagRun
 from airflow.models.asset import (
     AssetActive,
@@ -667,6 +668,65 @@ class TestAssetModelOperation:
             ("shared_trigger_asset_a", "a_watcher", trigger.id),
             ("shared_trigger_asset_b", "b_watcher", trigger.id),
         ]
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_reparse_leaving_only_paused_watchers_releases_running_shared_trigger(self, dag_maker, session):
+        """A reparse that removes the unpaused watcher of a running shared trigger lets its owner release it."""
+
+        def build_asset(name: str, *, watched: bool) -> Asset:
+            watchers = (
+                [AssetWatcher(name=f"{name}_watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))]
+                if watched
+                else []
+            )
+            return Asset(name, watchers=watchers)
+
+        with dag_maker(
+            dag_id="test_reparse_paused_watcher_dag",
+            schedule=[build_asset("reparse_a", watched=True), build_asset("reparse_b", watched=True)],
+        ) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        job = Job(job_type="TriggererJob")
+        session.add(job)
+        session.flush()
+        trigger = session.scalars(select(Trigger)).one()
+        trigger.triggerer_id = job.id
+        session.execute(
+            update(AssetWatcherModel)
+            .where(AssetWatcherModel.name == "reparse_a_watcher")
+            .values(is_paused=True)
+        )
+        session.flush()
+
+        reparsed_dag = DAG(
+            dag_id="test_reparse_paused_watcher_dag",
+            schedule=[build_asset("reparse_a", watched=True), build_asset("reparse_b", watched=False)],
+        )
+        AssetModelOperation.collect(
+            {reparsed_dag.dag_id: LazyDeserializedDAG.from_dag(reparsed_dag)}
+        ).add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        assert session.scalars(select(AssetWatcherModel.name)).all() == ["reparse_a_watcher"]
+        Trigger.release_paused(job.id, session=session)
+        session.flush()
+        session.expire_all()
+
+        assert session.scalar(select(Trigger.triggerer_id).where(Trigger.id == trigger.id)) is None
+        assert Trigger.ids_for_triggerer(job.id, session=session) == []
 
     @pytest.mark.usefixtures("testing_dag_bundle")
     def test_add_asset_trigger_references_renamed_watcher(self, dag_maker, session, caplog):

@@ -66,7 +66,7 @@ class TestSesNotifier:
             notifier_kwargs["region_name"] = region_name
 
         notifier = SesNotifier(**notifier_kwargs, **TEST_EMAIL_PARAMS)
-        with mock.patch("airflow.providers.amazon.aws.notifications.ses.SesHook") as mock_hook:
+        with mock.patch("airflow.providers.amazon.aws.notifications.ses.SesHook", autospec=True) as mock_hook:
             hook = notifier.hook
             assert hook is notifier.hook, "Hook property not cached"
             mock_hook.assert_called_once_with(
@@ -82,7 +82,7 @@ class TestSesNotifier:
     async def test_async_notify(self):
         """Test async notification sends correctly."""
         notifier = SesNotifier(**TEST_EMAIL_PARAMS)
-        with mock.patch("airflow.providers.amazon.aws.notifications.ses.SesHook") as mock_hook:
+        with mock.patch("airflow.providers.amazon.aws.notifications.ses.SesHook", autospec=True) as mock_hook:
             mock_hook.return_value.asend_email = mock.AsyncMock()
 
             await notifier.async_notify({})
@@ -104,7 +104,7 @@ class TestSesNotifier:
         }
 
         notifier = SesNotifier(**email_params)
-        with mock.patch("airflow.providers.amazon.aws.notifications.ses.SesHook") as mock_hook:
+        with mock.patch("airflow.providers.amazon.aws.notifications.ses.SesHook", autospec=True) as mock_hook:
             notifier.notify({})
 
             mock_hook.return_value.send_email.assert_called_once_with(**email_params)
@@ -124,7 +124,7 @@ class TestSesNotifier:
         }
 
         notifier = SesNotifier(**templated_params)
-        with mock.patch("airflow.providers.amazon.aws.notifications.ses.SesHook") as mock_hook:
+        with mock.patch("airflow.providers.amazon.aws.notifications.ses.SesHook", autospec=True) as mock_hook:
             context = {
                 "dag": create_dag_without_db("test_ses_notifier_templated"),
                 "var_region": "us-west-1",

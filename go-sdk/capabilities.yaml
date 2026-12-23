@@ -132,7 +132,10 @@ capabilities:
     since: "3.4.0"
     sdk_version: "1.0.0"
   dag-params:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "DagSpec.Params, TaskSpec.Params; a task cannot read its params"
   dag-callbacks:
     supported: false
   explicit-dependencies:
@@ -155,7 +158,15 @@ capabilities:
     sdk_version: "1.0.0"
     note: "DagRef.TaskGroup"
   task-loops:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "TaskGroupRef.Loop"
+  setup-teardown:
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "Setup / Teardown on DagRef and TaskGroupRef"
   if-else-branching:
     supported: true
     since: "3.4.0"

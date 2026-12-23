@@ -95,8 +95,8 @@ class TestRedshiftClusterSensor:
 
         assert op.poke({})
 
-    @mock.patch(f"{MODULE}.RedshiftClusterSensor.defer")
-    @mock.patch(f"{MODULE}.RedshiftClusterSensor.poke", return_value=True)
+    @mock.patch(f"{MODULE}.RedshiftClusterSensor.defer", autospec=True)
+    @mock.patch(f"{MODULE}.RedshiftClusterSensor.poke", return_value=True, autospec=True)
     def test_execute_finish_before_deferred(
         self,
         mock_poke,
@@ -108,7 +108,7 @@ class TestRedshiftClusterSensor:
         deferrable_op.execute({})
         assert not mock_defer.called
 
-    @mock.patch(f"{MODULE}.RedshiftClusterSensor.poke", return_value=False)
+    @mock.patch(f"{MODULE}.RedshiftClusterSensor.poke", return_value=False, autospec=True)
     def test_execute(self, mock_poke, deferrable_op):
         """Test RedshiftClusterSensor that a task with wildcard=True
         is deferred and an RedshiftClusterTrigger will be fired when executed method is called"""
@@ -130,7 +130,7 @@ class TestRedshiftClusterSensor:
     def test_redshift_sensor_async_execute_complete(self, deferrable_op):
         """Asserts that logging occurs as expected"""
 
-        with mock.patch.object(deferrable_op.log, "info") as mock_log_info:
+        with mock.patch.object(deferrable_op.log, "info", autospec=True) as mock_log_info:
             deferrable_op.execute_complete(
                 context=None, event={"status": "success", "cluster_state": "available"}
             )

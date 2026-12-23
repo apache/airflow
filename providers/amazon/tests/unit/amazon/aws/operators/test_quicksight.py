@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -97,9 +98,9 @@ class TestQuickSightCreateIngestionOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(QuickSightCreateIngestionOperator, "defer")
-    @mock.patch.object(QuickSightHook, "wait_for_ingestion")
-    @mock.patch.object(QuickSightHook, "create_ingestion", return_value=MOCK_RESPONSE)
+    @mock.patch.object(QuickSightCreateIngestionOperator, "defer", autospec=True)
+    @mock.patch.object(QuickSightHook, "wait_for_ingestion", autospec=True)
+    @mock.patch.object(QuickSightHook, "create_ingestion", return_value=MOCK_RESPONSE, autospec=True)
     def test_execute_wait_combinations(
         self,
         mock_create_ingestion,
@@ -118,6 +119,7 @@ class TestQuickSightCreateIngestionOperator:
 
         assert response == MOCK_RESPONSE
         mock_create_ingestion.assert_called_once_with(
+            ANY,
             data_set_id=DATA_SET_ID,
             ingestion_id=INGESTION_ID,
             ingestion_type=INGESTION_TYPE,
@@ -126,7 +128,7 @@ class TestQuickSightCreateIngestionOperator:
         assert mock_wait_for_ingestion.call_count == wait_for_completion
         assert mock_defer.call_count == deferrable
 
-    @mock.patch.object(QuickSightHook, "create_ingestion", return_value=MOCK_RESPONSE)
+    @mock.patch.object(QuickSightHook, "create_ingestion", return_value=MOCK_RESPONSE, autospec=True)
     def test_execute_deferrable(self, mock_create_ingestion, mocked_account_id):
         op = QuickSightCreateIngestionOperator(
             **self.default_op_kwargs, deferrable=True, waiter_delay=15, waiter_max_attempts=3
@@ -160,8 +162,8 @@ class TestQuickSightCreateIngestionOperator:
             op.execute_complete({}, event)
 
     @pytest.mark.parametrize("check_interval", [10, "10"], ids=["int", "templated_str"])
-    @mock.patch.object(QuickSightHook, "wait_for_ingestion")
-    @mock.patch.object(QuickSightHook, "create_ingestion", return_value=MOCK_RESPONSE)
+    @mock.patch.object(QuickSightHook, "wait_for_ingestion", autospec=True)
+    @mock.patch.object(QuickSightHook, "create_ingestion", return_value=MOCK_RESPONSE, autospec=True)
     def test_check_interval_deprecation(self, mock_create_ingestion, mock_wait_for_ingestion, check_interval):
         op = QuickSightCreateIngestionOperator(**self.default_op_kwargs, check_interval=check_interval)
 
@@ -169,6 +171,7 @@ class TestQuickSightCreateIngestionOperator:
             op.execute({})
 
         mock_wait_for_ingestion.assert_called_once_with(
+            ANY,
             data_set_id=DATA_SET_ID,
             ingestion_id=INGESTION_ID,
             waiter_delay=10,

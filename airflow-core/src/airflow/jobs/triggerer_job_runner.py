@@ -120,6 +120,7 @@ from airflow.sdk.execution_time.comms import (
     PutVariable,
     SetAssetStateStoreByName,
     SetAssetStateStoreByUri,
+    SetRenderedFields,
     SetXCom,
     TaskStatesResult,
     TICount,
@@ -162,7 +163,9 @@ from airflow.sdk.execution_time.request_handlers import (
     handle_set_xcom,
 )
 from airflow.sdk.execution_time.supervisor import WatchedSubprocess, make_buffered_socket_reader
-from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
+
+# _serialize_rendered_fields is reused so core cannot drift from the worker's redaction.
+from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance, _serialize_rendered_fields
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.triggers.base import BaseEventTrigger, BaseTrigger, DiscrimatedTriggerEvent, TriggerEvent
 from airflow.triggers.callback import PAYLOAD_BODY_KEY, PAYLOAD_STATUS_KEY, CallbackTrigger
@@ -207,6 +210,9 @@ _USER_ACTION_CANCEL_MSG = "__airflow_user_action__"
 # Private sentinel passed as the cancel message when a trigger's row moved to another triggerer, so
 # run_trigger() drops it locally without invoking on_kill()
 _REASSIGNED_CANCEL_MSG = "__airflow_reassigned__"
+# Private sentinel passed as the cancel message when a trigger is paused or unassigned, so
+# run_trigger() drops it without invoking on_kill() and logs the pause distinctly
+_PAUSED_CANCEL_MSG = "__airflow_paused__"
 
 _ON_CANCEL_TIMEOUT: int = conf.getint("triggerer", "on_kill_timeout", fallback=30)
 # The margin past on_kill_timeout covers the log call before on_kill() and the trigger's cleanup()
@@ -404,17 +410,6 @@ TRIGGER_MAINTENANCE_INTERVAL_SECONDS = 1.0
 _T = TypeVar("_T")
 
 
-def _trigger_batch(queue: deque[_T], shutdown_deadline: float) -> Iterator[_T]:
-    """Limit each queue separately so both make progress between heartbeats."""
-    if not queue:
-        return
-    deadline = min(time.monotonic() + TRIGGER_BATCH_BUDGET_SECONDS, shutdown_deadline)
-    for _ in range(TRIGGER_BATCH_SIZE):
-        if not queue or time.monotonic() >= deadline:
-            break
-        yield queue.popleft()
-
-
 def format_trigger_error(exc: list[str] | None) -> str:
     """
     Return the exception type and message of a trigger failure, redacted and truncated.
@@ -536,10 +531,16 @@ class messages:
         to_cancel: set[int]
         # Triggers whose row now belongs to another triggerer; the runner drops them without on_kill()
         to_release: set[int] = Field(default_factory=set)
+        # Triggers whose row is paused or unassigned; the runner drops them without on_kill()
+        to_pause: set[int] = Field(default_factory=set)
         # Seqs of shared-stream trigger events the supervisor has persisted
         # since the previous sync; the runner releases the matching broker
         # advances on receipt.
         events_persisted: list[int] | None = None
+        # Seqs of shared-stream trigger events the supervisor discarded without persisting, as for a paused
+        # asset watcher; the runner lets the broker advance past them once their trigger leaves a stream
+        # others still read.
+        events_discarded: list[int] | None = None
 
 
 ToTriggerRunner = Annotated[
@@ -586,6 +587,7 @@ ToTriggerSupervisor = Annotated[
     | GetAssetStateStoreByUri
     | SetAssetStateStoreByName
     | SetAssetStateStoreByUri
+    | SetRenderedFields
     | GetDagRunState
     | GetDRCount
     | GetPreviousTI
@@ -749,6 +751,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     health_check_threshold = conf.getfloat("triggerer", "triggerer_health_check_threshold")
     runner_health_check_threshold = conf.getfloat("triggerer", "runner_health_check_threshold")
 
+    clock: Callable[[], float] = attrs.field(default=time.monotonic, repr=False)
     runner: TriggerRunner | None = None
     stop: bool = False
 
@@ -813,6 +816,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     cancelling_triggers: set[int] = attrs.field(factory=set, init=False)
 
     releasing_triggers: set[int] = attrs.field(factory=set, init=False)
+    pausing_triggers: set[int] = attrs.field(factory=set, init=False)
 
     # A list of RunTrigger workloads to send to the async process when it next checks in. We can't send it
     # directly as all comms has to be initiated by the subprocess
@@ -824,6 +828,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # Seqs of shared-stream trigger events persisted since the last state
     # sync; drained into TriggerStateSync.events_persisted.
     persisted_event_seqs: deque[int] = attrs.field(factory=deque, init=False)
+    # Drained into TriggerStateSync.events_discarded.
+    discarded_event_seqs: deque[int] = attrs.field(factory=deque, init=False)
+    # Discarded seqs by trigger, until the trigger finishes or its watcher is resumed without it leaving.
+    held_discarded_seqs: dict[int, list[int]] = attrs.field(factory=dict, init=False)
 
     # Outbound queue of failed triggers
     failed_triggers: deque[tuple[int, list[str] | None]] = attrs.field(factory=deque, init=False)
@@ -907,7 +915,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             _handling_trigger_ti_id.reset(token)
             # Set when the request is done, not when it arrives: the runner waits for the reply, so
             # the time spent on the request is not its silence.
-            self._last_runner_comms = time.monotonic()
+            self._last_runner_comms = self.clock()
 
     def _handle_request(self, msg: ToTriggerSupervisor, log: FilteringBoundLogger, req_id: int) -> None:
 
@@ -922,7 +930,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     self.record_trigger_success(entry.trigger_id)
             if msg.failures:
                 self.failed_triggers.extend(msg.failures)
-                now = time.monotonic()
+                now = self.clock()
                 for trigger_id, _ in msg.failures:
                     self.failure_tracker.record_failure(trigger_id, now)
                     self.recovered_triggers.discard(trigger_id)
@@ -930,6 +938,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.running_triggers.discard(id)
                 self.cancelling_triggers.discard(id)
                 self.releasing_triggers.discard(id)
+                self.pausing_triggers.discard(id)
+                self.held_discarded_seqs.pop(id, None)
                 self.finalize_trigger_log(id)
 
             self.check_for_unhandled_triggers(msg.running_ids)
@@ -938,12 +948,17 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             events_persisted: list[int] = []
             while self.persisted_event_seqs:
                 events_persisted.append(self.persisted_event_seqs.popleft())
+            events_discarded: list[int] = []
+            while self.discarded_event_seqs:
+                events_discarded.append(self.discarded_event_seqs.popleft())
 
             response = messages.TriggerStateSync(
                 to_create=[],
                 to_cancel=self.cancelling_triggers,
                 to_release=self.releasing_triggers,
+                to_pause=self.pausing_triggers,
                 events_persisted=events_persisted or None,
+                events_discarded=events_discarded or None,
             )
 
             # Pull out of these dequeues in a thread-safe manner
@@ -951,7 +966,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 workload = self.creating_triggers.popleft()
                 response.to_create.append(workload)
             self.running_triggers.update(m.id for m in response.to_create)
-            self.failure_tracker.record_started((m.id for m in response.to_create), time.monotonic())
+            self.failure_tracker.record_started((m.id for m in response.to_create), self.clock())
             resp = response
 
         elif isinstance(msg, GetConnection):
@@ -1015,6 +1030,15 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         elif isinstance(msg, SetAssetStateStoreByUri):
             handle_set_asset_state_store_by_uri(self.client, msg)
             resp = OKResponse(ok=True)
+        elif isinstance(msg, SetRenderedFields):
+            # Sent only by a task that starts from the triggerer, so the fields belong to the
+            # task instance whose trigger the runner was handling when it sent the request.
+            if (ti_id := _handling_trigger_ti_id.get()) is not None:
+                self.client.task_instances.set_rtif(ti_id, msg.rendered_fields)
+            else:
+                # The runner is answered OK either way, so nothing else would show the drop.
+                log.warning("Dropping rendered fields sent outside a trigger request")
+            resp = OKResponse(ok=True)
         else:
             raise ValueError(f"Unknown message type {type(msg)}")
 
@@ -1030,7 +1054,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         self.watcher_logs.release(trigger_id, factory)
 
     def _warn_trigger_log_error(self, trigger_id: int | None, error: OSError) -> None:
-        now = time.monotonic()
+        now = self.clock()
         if now - self._trigger_log_errors_at.get(trigger_id or 0, -math.inf) >= 60:
             self._trigger_log_errors_at[trigger_id or 0] = now
             log.warning(
@@ -1143,9 +1167,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             # Keep ownership while draining, without loading more triggers.
             if self._shutdown_deadline == math.inf:
                 # The runner can also exit without a stop request.
-                self._shutdown_deadline = time.monotonic() + self._shutdown_drain_timeout
+                self._shutdown_deadline = self.clock() + self._shutdown_drain_timeout
             while self.events or self.failed_triggers:
-                if time.monotonic() >= self._shutdown_deadline:
+                if self.clock() >= self._shutdown_deadline:
                     log.warning(
                         "Trigger shutdown drain timed out",
                         remaining_events=len(self.events),
@@ -1205,7 +1229,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     def request_stop(self) -> None:
         """Include time spent finishing the current iteration in the shutdown budget."""
         if self._shutdown_deadline == math.inf:
-            self._shutdown_deadline = time.monotonic() + self._shutdown_drain_timeout
+            self._shutdown_deadline = self.clock() + self._shutdown_drain_timeout
         self.stop = True
 
     def should_stop(self) -> bool:
@@ -1217,7 +1241,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
     def run_once(self) -> None:
         """Perform a single iteration of the run loop."""
-        now = time.monotonic()
+        now = self.clock()
         maintenance_due = now >= self._next_maintenance
         if maintenance_due:
             self._next_maintenance = now + TRIGGER_MAINTENANCE_INTERVAL_SECONDS
@@ -1226,17 +1250,17 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         if self.events or self.failed_triggers:
             # Each read takes at most 4 KiB per socket. Make room for blocking log writes
             # without waiting for input or letting a busy runner starve the heartbeat.
-            deadline = time.monotonic() + RUNNER_SOCKET_DRAIN_BUDGET_SECONDS
+            deadline = self.clock() + RUNNER_SOCKET_DRAIN_BUDGET_SECONDS
             while self.selector.select(timeout=0):
                 self._service_subprocess(0)
-                if not self.is_alive() or time.monotonic() >= deadline:
+                if not self.is_alive() or self.clock() >= deadline:
                     break
             else:
                 self._check_subprocess_exit()
         else:
             # Coalesce log lines and requests into at most one database pass per second.
-            deadline = time.monotonic() + 1
-            while (remaining := deadline - time.monotonic()) > 0:
+            deadline = self.clock() + 1
+            while (remaining := deadline - self.clock()) > 0:
                 self._service_subprocess(remaining)
                 if self.events or self.failed_triggers or not self.is_alive():
                     break
@@ -1257,7 +1281,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 "TriggerRunnerSupervisor.heartbeat() requires a Job; "
                 "subclasses without a metadata-DB Job must override this method."
             )
-        elapsed = time.monotonic() - self._last_runner_comms
+        elapsed = self.clock() - self._last_runner_comms
         if (
             self.runner_health_check_threshold > 0
             and elapsed > self.runner_health_check_threshold
@@ -1305,33 +1329,74 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         )
         ids = Trigger.ids_for_triggerer(self.job.id, queues=self.queues, team_name=self.team_name)
         self.update_triggers(set(ids))
+        self.release_resumed_discards(set(ids))
+
+    def release_resumed_discards(self, running_ids: set[int]) -> None:
+        """
+        Confirm the discarded seqs of triggers still running here whose watchers were resumed.
+
+        A pause and resume within one loop never release the trigger, so it never leaves its shared
+        stream; without this its discarded events would hold back the stream until it next leaves.
+        Confirming them lets the broker commit them: events discarded while the watcher was paused
+        are dropped, as they are when the trigger leaves a stream others still read.
+        """
+        resumable = self.held_discarded_seqs.keys() & running_ids
+        if not resumable:
+            return
+        with create_session() as session:
+            paused = set(
+                session.scalars(
+                    select(Trigger.id).where(Trigger.id.in_(resumable), Trigger.is_paused_clause())
+                )
+            )
+        for trigger_id in resumable - paused:
+            self.persisted_event_seqs.extend(self.held_discarded_seqs.pop(trigger_id))
+
+    def _trigger_batch(self, queue: deque[_T]) -> Iterator[_T]:
+        """Limit each queue separately so both make progress between heartbeats."""
+        if not queue:
+            return
+        clock = self.clock
+        deadline = min(clock() + TRIGGER_BATCH_BUDGET_SECONDS, self._shutdown_deadline)
+        for _ in range(TRIGGER_BATCH_SIZE):
+            if not queue or clock() >= deadline:
+                break
+            yield queue.popleft()
 
     def handle_events(self):
         """Dispatch a bounded batch of events to wake the relevant task instances."""
-        for entry in _trigger_batch(self.events, self._shutdown_deadline):
+        for entry in self._trigger_batch(self.events):
             # A broker advance needs confirmation on the next runner sync. Once stopping,
             # leave these events for redelivery instead of persisting them twice.
             if entry.persist_seq is not None and self._is_shutting_down():
                 self._events_for_redelivery += 1
                 continue
             # Tell the model to wake up its tasks
-            self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
-            # Only reached when on_trigger_event returned, i.e. the event was
-            # persisted; a raise above leaves the seq unconfirmed so the
-            # bound shared-stream advance fails out and the broker redelivers.
+            persisted = self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
+            # Only reached when on_trigger_event returned; a raise above leaves the seq
+            # unconfirmed so the bound shared-stream advance fails out and the broker
+            # redelivers. An event discarded because every watcher is paused is dropped:
+            # not confirmed but reported, so it does not hold back a stream other
+            # triggers still read. An override that predates the return value returns
+            # None, which still confirms.
             if entry.persist_seq is not None:
-                self.persisted_event_seqs.append(entry.persist_seq)
+                if persisted is False:
+                    self.discarded_event_seqs.append(entry.persist_seq)
+                    self.held_discarded_seqs.setdefault(entry.trigger_id, []).append(entry.persist_seq)
+                else:
+                    self.persisted_event_seqs.append(entry.persist_seq)
             # Emit stat event
             stats.incr("triggers.succeeded", tags=self._trigger_kind_tags(entry.trigger_id))
 
-    def on_trigger_event(self, trigger_id: int, event: TriggerEvent) -> None:
-        """Record that a trigger fired an event."""
+    def on_trigger_event(self, trigger_id: int, event: TriggerEvent) -> bool:
+        """Record that a trigger fired an event; return False if every watcher discarded it as paused."""
         callbacks: list[Callable[[], None]] = []
-        Trigger.submit_event(trigger_id=trigger_id, event=event, callback_sink=callbacks)
+        persisted = Trigger.submit_event(trigger_id=trigger_id, event=event, callback_sink=callbacks)
         # Listeners run after commit so they do not hold row locks, and do not see
         # asset events that are rolled back.
         for callback in callbacks:
             callback()
+        return persisted
 
     def clean_unused(self) -> None:
         """Remove triggers that are no longer needed, retrying database errors in a new transaction."""
@@ -1427,13 +1492,14 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         self.running_triggers -= unhandled
         self.cancelling_triggers -= unhandled
         self.releasing_triggers -= unhandled
+        self.pausing_triggers -= unhandled
         for trigger_id in unhandled:
             self.finalize_trigger_log(trigger_id)
         stats.incr("triggers.state_mismatch", len(unhandled), tags=prune_dict({"team_name": self.team_name}))
 
     def handle_failed_triggers(self):
         """Fail dependent task instances for a bounded batch of failed triggers."""
-        for trigger_id, exc in _trigger_batch(self.failed_triggers, self._shutdown_deadline):
+        for trigger_id, exc in self._trigger_batch(self.failed_triggers):
             self.on_trigger_failure(trigger_id=trigger_id, exc=exc)
             # Emit stat event
             stats.incr("triggers.failed", tags=self._trigger_kind_tags(trigger_id))
@@ -1473,7 +1539,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
     def handle_recovered_triggers(self) -> None:
         """Clear the recorded failures of triggers that fired an event or have stayed up long enough."""
-        for trigger_id, after_failures in self.failure_tracker.pop_recovered(time.monotonic()).items():
+        for trigger_id, after_failures in self.failure_tracker.pop_recovered(self.clock()).items():
             self._mark_recovered(trigger_id, after_failures)
         if self.recovered_triggers:
             trigger_ids, self.recovered_triggers = self.recovered_triggers, set()
@@ -1823,6 +1889,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             (x[0] for x in self.events),
             self.cancelling_triggers,
             self.releasing_triggers,
+            self.pausing_triggers,
             (trigger[0] for trigger in self.failed_triggers),
             (trigger.id for trigger in self.creating_triggers),
         )
@@ -1830,7 +1897,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         # in running_triggers until the runner reports them finished; don't classify them again.
         new_trigger_ids = requested_trigger_ids - known_trigger_ids
         cancel_trigger_ids = (
-            self.running_triggers - requested_trigger_ids - self.cancelling_triggers - self.releasing_triggers
+            self.running_triggers
+            - requested_trigger_ids
+            - self.cancelling_triggers
+            - self.releasing_triggers
+            - self.pausing_triggers
         )
 
         for trigger_id in self.trigger_kinds.keys() - requested_trigger_ids - known_trigger_ids:
@@ -1843,7 +1914,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         if new_trigger_ids:
             workloads_to_create = self.build_trigger_workloads(new_trigger_ids)
 
-            queued_at = time.monotonic()
+            queued_at = self.clock()
 
             for workload in workloads_to_create:
                 workload.queued_at = queued_at
@@ -1851,16 +1922,25 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             self.creating_triggers.extend(workloads_to_create)
 
         if cancel_trigger_ids:
-            # Only the DB tells the two cases apart: a gone row means the task left the
-            # deferred state (user action), a surviving row means assign_unassigned handed
-            # the trigger to a triggerer that is now polling the remote work.
+            # Only the DB tells the cases apart: a gone row means the task left the
+            # deferred state (user action), a surviving row with an owner means
+            # assign_unassigned handed the trigger to another triggerer, and a surviving
+            # row without an owner means it was paused or unassigned.
             assignments = self.fetch_trigger_assignments(cancel_trigger_ids)
-            if assignments:
+            reassigned = {tid: owner for tid, owner in assignments.items() if owner is not None}
+            unassigned = [tid for tid, owner in assignments.items() if owner is None]
+            if reassigned:
                 log.info(
                     "Triggers were reassigned to another triggerer, releasing them without on_kill",
-                    new_owners=assignments,
+                    new_owners=reassigned,
                 )
-                self.releasing_triggers.update(assignments)
+                self.releasing_triggers.update(reassigned)
+            if unassigned:
+                log.info(
+                    "Triggers were paused or unassigned, dropping them without on_kill",
+                    triggers=unassigned,
+                )
+                self.pausing_triggers.update(unassigned)
             self.cancelling_triggers.update(cancel_trigger_ids - assignments.keys())
 
         for trigger_id in [t for t, f in self.logger_cache.items() if isinstance(f, WatcherLoggingFactory)]:
@@ -1934,7 +2014,6 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 log = fallback_log
 
             if exc := event.pop("exception", None):
-                # TODO: convert the dict back to a pretty stack trace
                 event["error_detail"] = exc
             if lvl_name := NAME_TO_LEVEL.get(event.pop("level")):
                 log.log(lvl_name, event.pop("event", None), **event)
@@ -2067,7 +2146,10 @@ class TriggerRunner:
     # Inbound queue of triggers reassigned to another triggerer (dropped locally; on_kill() skipped)
     to_release: deque[int]
 
-    # time.monotonic() at which each id's cancel/release was delivered to its task. The supervisor
+    # Inbound queue of triggers paused or unassigned (dropped locally; on_kill() skipped)
+    to_pause: deque[int]
+
+    # Monotonic time at which each id's cancel/release was delivered to its task. The supervisor
     # re-sends the full cancelling/releasing sets on every sync until a trigger reports finished, and
     # a repeat task.cancel() would land inside run_trigger()'s on_kill() await and abort it long
     # before the [triggerer] on_kill_timeout grace expires. A task still running after
@@ -2093,13 +2175,15 @@ class TriggerRunner:
 
     comms_decoder: TriggerCommsDecoder
 
-    def __init__(self):
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic):
         super().__init__()
+        self.clock = clock
         self.triggers = {}
         self.trigger_cache = {}
         self.to_create = deque()
         self.to_cancel = deque()
         self.to_release = deque()
+        self.to_pause = deque()
         self._cancel_delivered_at = {}
         self.events = deque()
         self.failed_triggers = deque()
@@ -2150,7 +2234,7 @@ class TriggerRunner:
         watchdog = asyncio.create_task(self.block_watchdog())
         stop_event = self._stop_event = anyio.Event()
 
-        last_status = time.monotonic()
+        last_status = self.clock()
         try:
             while not self.stop:
                 # Raise exceptions from the tasks
@@ -2172,7 +2256,7 @@ class TriggerRunner:
                 with anyio.move_on_after(1):
                     await stop_event.wait()
                 # Every minute, log status
-                if (now := time.monotonic()) - last_status >= 60:
+                if (now := self.clock()) - last_status >= 60:
                     watchers = len([trigger for trigger in self.triggers.values() if trigger["is_watcher"]])
                     triggers = len(self.triggers) - watchers
                     self.log.info("%i triggers currently running", triggers)
@@ -2258,13 +2342,50 @@ class TriggerRunner:
             multi_team=conf.getboolean("core", "multi_team"),
         )
 
+    async def record_rendered_fields(self, trigger: BaseTrigger) -> None:
+        """
+        Record the template fields a task that starts from the triggerer renders here.
+
+        Such a task never starts in a worker, so a task that also ends there has nothing else to
+        record its rendered fields and shows none for the whole run. Only the operator fields that
+        ``start_trigger_args.trigger_kwargs`` carries reach the triggerer, and those are exactly
+        the ones ``BaseTrigger`` renders, so those are what this records. Rendering the rest would
+        need the Dag file, which the triggerer deliberately does not load.
+
+        Nothing is recorded for an attempt a worker has already started: that worker wrote the
+        task's own fields when it started, and the triggerer's subset must not replace them.
+
+        Call this after ``trigger.render_template_fields()``, so the values are the rendered ones.
+        """
+        if not trigger.template_fields:
+            return
+
+        # A worker sets ``hostname`` when it starts the attempt, and records the task's full set of
+        # rendered fields as it does. Every trigger of a ``start_from_trigger`` task is built with
+        # the Dag, not only the first, so one the worker deferred to from ``next_method`` gets here
+        # too, carrying values of its own — the link to the next page for ``MSGraphAsyncOperator``,
+        # which re-defers per page. Writing those would swap the task's fields for the trigger's.
+        ti = trigger.task_instance
+        if ti is not None and ti.hostname:
+            return
+
+        try:
+            await self.comms_decoder.asend(
+                SetRenderedFields(rendered_fields=_serialize_rendered_fields(trigger))
+            )
+        except Exception:
+            # These fields are only ever displayed, so no failure here may end the trigger. A task
+            # instance cleared meanwhile answers the write with a 410, which arrives here as an
+            # error response and is logged like any other.
+            self.log.exception("Failed to record rendered template fields")
+
     async def create_triggers(self):
         """Drain the to_create queue and create all new triggers that have been requested in the DB."""
         # Emit batch creation duration only when triggers were processed.
         has_work = bool(self.to_create)
 
         if has_work:
-            creation_start = time.monotonic()
+            creation_start = self.clock()
 
         while self.to_create:
             await asyncio.sleep(0)
@@ -2340,7 +2461,7 @@ class TriggerRunner:
                 # Both run on the same host, so their monotonic timestamps are comparable.
                 stats.timing(
                     "triggerer.trigger_queue_delay",
-                    int((time.monotonic() - workload.queued_at) * 1000),
+                    int((self.clock() - workload.queued_at) * 1000),
                     tags=prune_dict({"team_name": self.team_name}),
                 )
 
@@ -2358,20 +2479,21 @@ class TriggerRunner:
         if has_work:
             stats.timing(
                 "triggerer.batch_trigger_creation_duration",
-                (time.monotonic() - creation_start) * 1000,
+                (self.clock() - creation_start) * 1000,
                 tags=prune_dict({"team_name": self.team_name}),
             )
 
     async def cancel_triggers(self):
-        """Drain to_cancel and to_release; the cancel message tells run_trigger() if on_kill() applies."""
+        """Drain to_cancel, to_release, and to_pause; the cancel message tells run_trigger() if on_kill() applies."""
         for queue, cancel_msg in (
             (self.to_cancel, _USER_ACTION_CANCEL_MSG),
             (self.to_release, _REASSIGNED_CANCEL_MSG),
+            (self.to_pause, _PAUSED_CANCEL_MSG),
         ):
             while queue:
                 trigger_id = queue.popleft()
                 if trigger_id in self.triggers:
-                    now = time.monotonic()
+                    now = self.clock()
                     delivered_at = self._cancel_delivered_at.get(trigger_id)
                     if delivered_at is None or now - delivered_at >= _CANCEL_REDELIVERY_DELAY:
                         self.triggers[trigger_id]["task"].cancel(cancel_msg)
@@ -2506,8 +2628,11 @@ class TriggerRunner:
             self.to_create.extend(resp.to_create)
             self.to_cancel.extend(resp.to_cancel)
             self.to_release.extend(resp.to_release)
+            self.to_pause.extend(resp.to_pause)
             if resp.events_persisted:
                 self._shared_streams.confirm_persisted(resp.events_persisted)
+            if resp.events_discarded:
+                self._shared_streams.mark_discarded(resp.events_discarded)
 
     async def asend(self, msg: messages.TriggerStateChanges) -> messages.TriggerStateSync | None:
         try:
@@ -2536,11 +2661,11 @@ class TriggerRunner:
         we can at least detect the top-level problem.
         """
         while not self.stop:
-            last_run = time.monotonic()
+            last_run = self.clock()
             await asyncio.sleep(0.1)
             # We allow a generous amount of buffer room for now, since it might
             # be a busy event loop.
-            time_elapsed = time.monotonic() - last_run
+            time_elapsed = self.clock() - last_run
             if time_elapsed > self.blocked_main_thread_warning_threshold:
                 await self.log.ainfo(
                     "Triggerer's async thread was blocked for %.2f seconds, "
@@ -2598,6 +2723,9 @@ class TriggerRunner:
             try:
                 if context is not None:
                     trigger.render_template_fields(context=context)
+                    # A context is built only for a task that starts from the triggerer, and one
+                    # that also ends there has no worker run to record its fields.
+                    await self.record_rendered_fields(trigger)
 
                 if event_trigger is not None:
                     try:
@@ -2643,13 +2771,15 @@ class TriggerRunner:
                     self.events.append(TriggerEventEntry(trigger_id=trigger_id, event=event, persist_seq=seq))
                 span.set_status(Status(StatusCode.OK))
             except asyncio.CancelledError as e:
-                # A trigger can be cancelled for three reasons:
+                # A trigger can be cancelled for four reasons:
                 #   - The user acted on the task (mark failed / clear / mark succeeded).
+                #   - The trigger was paused or unassigned (no other triggerer takes it over).
                 #   - The trigger was reassigned to another triggerer (see
                 #     TriggerRunnerSupervisor.update_triggers); the new owner keeps running it.
                 #   - The triggerer is shutting down, here cancel_triggers() is not
                 #     involved — the shutdown path cancels tasks directly without a message.
-                # Only the first case should invoke on_kill().
+                # Only the first case should invoke on_kill(): a paused watcher may resume, or
+                # another triggerer may already run it again, so its external work must survive.
                 #
                 # For timeout, raise immediately without calling on_kill().
                 if timeout := timeout_after:
@@ -2661,6 +2791,10 @@ class TriggerRunner:
                 if e.args and e.args[0] == _REASSIGNED_CANCEL_MSG:
                     await self.log.ainfo(
                         "Trigger reassigned to another triggerer, dropping it without on_kill", name=name
+                    )
+                elif e.args and e.args[0] == _PAUSED_CANCEL_MSG:
+                    await self.log.ainfo(
+                        "Trigger paused or unassigned, dropping it without on_kill", name=name
                     )
                 elif e.args and e.args[0] == _USER_ACTION_CANCEL_MSG:
                     await self.log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)

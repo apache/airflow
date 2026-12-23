@@ -239,13 +239,20 @@ Draft state and labels:
   that time, is closed with an explanation. You can reopen it after setting up fork CI; reopening
   restarts the 30 days.
 * A maintainer can move a single pull request to project CI with the ``use project ci`` label.
-  Project CI then runs on your next push, or when a maintainer closes and reopens the pull request.
+  On its next run, the monitor checks that the label actor has write permission or higher.
+  It then reruns an eligible gated workflow or approves an eligible workflow awaiting approval.
+  If the actor lacks the required permission, the monitor removes the label and explains that
+  a project committer must apply it. If no eligible workflow is available, a new push or closing
+  and reopening the pull request can start project CI.
 
 Like project CI, fork CI tests your branch merged with the target branch, as the target branch was
 when the run started; a push that conflicts with it fails at once and asks you to rebase. The
 ``CI passed`` check that merging requires is reported only when that commit of the target branch is
-fewer than 200 commits behind the target branch. Otherwise the pull request comment asks you to
-rebase on ``upstream/main`` (or the target branch) and push, which runs fork CI again. Details:
+fewer than 300 commits behind the target branch. Otherwise the pull request comment asks you to
+rebase on ``upstream/main`` (or the target branch) and push, which runs fork CI again. On a pull
+request to ``main`` this is checked again while it waits, by the rules in
+`When CI passed asks to rebase`_, so a green pull request that waits long for review can be asked
+to rebase later. Details:
 `Tested base <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#tested-base>`__.
 
 When fork CI fails in code you did not change
@@ -280,7 +287,8 @@ Changes to CI files
 ^^^^^^^^^^^^^^^^^^^
 
 If your pull request changes files that decide which CI jobs run and where (anything under
-``.github/``, ``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
+``.github/``, except files such as templates, ``CODEOWNERS`` and agent skills, anything under
+``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
 ``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``), a run in your fork cannot verify it,
 because that run would use the files you changed. As soon as the monitor sees such a commit, the
 pull request is labelled ``needs project ci`` instead of ``ready for maintainer review``,
@@ -289,8 +297,9 @@ adds ``use project ci`` after review", whatever fork CI does. There is nothing f
 failure only says that the pull request waits for a maintainer. If the pull request is your draft,
 it gets ``needs project ci`` only after you mark it ready for review. If your fork runs CI, its job
 checks still show, for information only. A maintainer reviews the CI change and adds
-``use project ci``, which turns ``CI passed`` to waiting for project CI. Project CI then starts on
-the next push, or when a maintainer closes and reopens the pull request.
+``use project ci``, which turns ``CI passed`` to waiting for project CI. The monitor checks whether the label was added by a user with write access or higher.
+When authorized, it can rerun an eligible gated workflow or approve a waiting workflow.
+Project CI can also start on the next push or when a maintainer closes and reopens the pull request.
 Why: `Trusting a green fork run
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#trusting-a-green-fork-run>`__.
 
@@ -355,10 +364,13 @@ merges. On a pull request to ``main`` that is not a draft, ``CI passed`` therefo
 with "Author's turn: rebase onto main and push" when its latest green run started before
 ``main`` reached a commit that is:
 
-* 199 commits behind the current ``main``, so the run tested a ``main`` 200 or more commits
-  behind, or
+* 299 commits behind the current ``main``, so the run tested a ``main`` 300 or more commits
+  behind (about nine days of ``main``), or
 * the merge of the newest pull request a maintainer labelled ``must rebase``, for example one
   that added a static check open pull requests may fail. The status names that pull request.
+
+On a pull request that uses fork CI, the same two rules apply to the commit of ``main`` that its
+fork run tested, and ``CI passed`` waits with "Author's turn: rebase and push".
 
 Maintainers add ``must rebase`` to a pull request, before or after it merges, when green CI runs
 of an older ``main`` should no longer count once it is in. What counts is when it merged, not when
