@@ -225,6 +225,14 @@ private fun buildDag(case: JsonNode): DagDef {
     val localId = task.path("task_id").asText()
     val branch = task.path("branch")
     val trigger = task.path("trigger_dag_run")
+    val flag = { key: String -> task.path(key).let { !it.isMissingNode && strictBoolean(key, it) } }
+    val isSetup = flag("is_setup")
+    val isTeardown = flag("is_teardown")
+    // As serialize_python.py does: a setup or a teardown is a plain or a trigger task, and not both.
+    require(!(isSetup && isTeardown)) { "task '$localId': is_setup and is_teardown cannot both be set" }
+    require(!(isSetup || isTeardown) || branch.isMissingNode) {
+      "task '$localId': a setup or a teardown cannot be combined with branch"
+    }
     val definition =
       when {
         branch.isMissingNode -> {
@@ -240,15 +248,27 @@ private fun buildDag(case: JsonNode): DagDef {
       when {
         !trigger.isMissingNode ->
           triggerDagRun(trigger).let {
-            if (groupId.isEmpty()) dag.task(localId, it) else groups.getValue(groupId).task(localId, it)
+            val group = if (groupId.isEmpty()) null else groups.getValue(groupId)
+            when {
+              isSetup -> group?.setup(localId, it) ?: dag.setup(localId, it)
+              isTeardown -> group?.teardown(localId, it) ?: dag.teardown(localId, it)
+              else -> group?.task(localId, it) ?: dag.task(localId, it)
+            }
           }
+        isSetup ->
+          if (groupId.isEmpty()) dag.setup<Any?>(localId, definition) else groups.getValue(groupId).setup<Any?>(localId, definition)
+        isTeardown ->
+          if (groupId.isEmpty()) dag.teardown<Any?>(localId, definition) else groups.getValue(groupId).teardown<Any?>(localId, definition)
         groupId.isEmpty() -> dag.task<Any?>(localId, definition)
         else -> groups.getValue(groupId).task<Any?>(localId, definition)
       }
     if (!branch.isMissingNode) {
       deciders += (if (branch.has("cases")) SwitchRef.of(ref) else asCondition(ref)) to branch
     }
-    task.path("spec").fields().forEach { (key, value) -> ref.config(key, toValue(SchemaFields.TASK, key, value)) }
+    // on_failure_fail_dagrun is a setting of a teardown alone, so the generated task table leaves it out.
+    task.path("spec").fields().forEach { (key, value) ->
+      ref.config(key, if (key == "on_failure_fail_dagrun") strictBoolean(key, value) else toValue(SchemaFields.TASK, key, value))
+    }
     // A task's `upstream` handles and its `literals` are its call arguments, in that order, so the
     // Dag carries the binding spec a stub call would. Names are positional, as the Go SDK names
     // them: the interface API has no signature to read parameter names from.
@@ -293,6 +313,15 @@ private fun buildDag(case: JsonNode): DagDef {
     node(edge[0].asText()).before(labeled)
   }
   return dag
+}
+
+/** Reads a yaml boolean as it is, rather than as JsonNode.asBoolean, which also takes "true" or 1. */
+private fun strictBoolean(
+  key: String,
+  value: JsonNode,
+): Boolean {
+  require(value.isBoolean) { "$key is not a boolean: $value" }
+  return value.booleanValue()
 }
 
 /** Reads the template fields of a TriggerDagRunOperator from a task of test_dags.yaml. */
