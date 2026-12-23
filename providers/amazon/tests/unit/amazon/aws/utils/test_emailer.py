@@ -25,7 +25,7 @@ from airflow.providers.amazon.aws.utils.emailer import send_email
 
 
 class TestSendEmailSes:
-    @mock.patch("airflow.providers.amazon.aws.utils.emailer.SesHook")
+    @mock.patch("airflow.providers.amazon.aws.utils.emailer.SesHook", autospec=True)
     def test_send_ses_email(self, mock_hook):
         send_email(
             to="to@test.com",
@@ -48,7 +48,7 @@ class TestSendEmailSes:
             custom_headers={"X-Test-Header": "test-val"},
         )
 
-    @mock.patch("airflow.providers.amazon.aws.utils.emailer.SesHook")
+    @mock.patch("airflow.providers.amazon.aws.utils.emailer.SesHook", autospec=True)
     def test_send_ses_email_no_from_mail(self, mock_hook):
         with pytest.raises(
             RuntimeError, match="The `from_email' configuration has to be set for the SES emailer."

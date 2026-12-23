@@ -20,9 +20,11 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import logging.config
 import os
 import re
 import textwrap
+import threading
 import time
 from datetime import UTC, datetime as dt, timedelta
 from pathlib import Path
@@ -81,6 +83,7 @@ def _cleanup_cloudwatch_handlers():
     # up to FLUSH_TIMEOUT waiting for an undrainable queue — mock_aws is gone.
     # Closing here while mock_aws is still active drains cleanly.
     yield
+    CloudWatchRemoteLogIO._close_live_handlers()
     for handler_ref in logging._handlerList[:]:
         handler = handler_ref()
         if handler is not None and isinstance(handler, CloudWatchLogHandler):
@@ -358,7 +361,7 @@ class TestCloudRemoteLogIO:
         dag_dir = self.local_log_location / "dag_id=a"
         assert dag_dir.exists()
 
-        with mock.patch.object(self.subject, "close"):
+        with mock.patch.object(self.subject, "close", autospec=True):
             self.subject.upload(self.task_log_path, self.ti)
 
         assert not dag_dir.exists()
@@ -372,7 +375,7 @@ class TestCloudRemoteLogIO:
         dag_dir = self.local_log_location / "dag_id=a"
         assert dag_dir.exists()
 
-        with mock.patch.object(self.subject, "close"):
+        with mock.patch.object(self.subject, "close", autospec=True):
             self.subject.upload(self.task_log_path, self.ti)
 
         assert dag_dir.exists()
@@ -385,7 +388,7 @@ class TestCloudRemoteLogIO:
         assert dag_dir.exists()
         absolute_path = self.local_log_location / self.task_log_path
 
-        with mock.patch.object(self.subject, "close"):
+        with mock.patch.object(self.subject, "close", autospec=True):
             self.subject.upload(absolute_path, self.ti)
 
         assert not dag_dir.exists()
@@ -456,12 +459,12 @@ class TestCloudRemoteLogIO:
         """upload() logs a warning and skips deletion for paths outside base_log_folder."""
         outside_path = "/tmp/evil/../../../etc/passwd"
         with conf_vars({("logging", "base_log_folder"): self.local_log_location.as_posix()}):
-            with mock.patch.object(self.subject, "close"):
+            with mock.patch.object(self.subject, "close", autospec=True):
                 self.subject.upload(outside_path, self.ti)
         dag_dir = self.local_log_location / "dag_id=a"
         assert dag_dir.exists()
 
-    @mock.patch("airflow.sdk.log.relative_path_from_logger")
+    @mock.patch("airflow.sdk.log.relative_path_from_logger", autospec=True)
     @mock.patch.object(CloudWatchRemoteLogIO, "handler", new_callable=mock.PropertyMock)
     def test_processors_skip_log_file_outside_base_log_folder(self, mock_handler, mock_relative_path):
         mock_relative_path.side_effect = ValueError("'/elsewhere/x.log' is not in the subpath of '/logs'")
@@ -1292,6 +1295,142 @@ class TestCloudWatchPerStreamFlush:
         assert fake_handler.flush.call_count == 2
         mock_warn.assert_called_once()
 
+    def test_upload_does_not_prevent_handler_rebuild_after_close(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream_a = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
+        stream_b = "triggers/trigger_id=2/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, stream_a, "from-a")
+            subject.upload(stream_a, None)
+
+            closed = subject.handler
+            closed.close()
+            assert closed.shutting_down is True
+
+            self._emit(proc, tmp_path, stream_b, "from-b")
+            subject.upload(stream_b, None)
+
+            assert subject.handler is not closed
+            assert subject.handler.shutting_down is False
+            _, logs = subject.stream(stream_b, None)
+            assert _events(logs) == ["from-b"]
+
+    @pytest.fixture
+    def _restore_logging_state(self):
+        root = logging.getLogger()
+        saved_root = (root.level, list(root.handlers), list(root.filters))
+        manager = logging.Logger.manager
+        saved_disable = manager.disable
+        saved_logger_dict = dict(manager.loggerDict)
+        saved_logger_attrs = {
+            name: (lgr.level, list(lgr.handlers), list(lgr.filters), lgr.propagate, lgr.disabled)
+            for name, lgr in saved_logger_dict.items()
+            if isinstance(lgr, logging.Logger)
+        }
+        saved_handler_list = list(logging._handlerList)
+        saved_handlers = dict(logging._handlers)
+        try:
+            yield
+        finally:
+            root.setLevel(saved_root[0])
+            root.handlers[:] = saved_root[1]
+            root.filters[:] = saved_root[2]
+            manager.disable = saved_disable
+            manager.loggerDict.clear()
+            manager.loggerDict.update(saved_logger_dict)
+            for name, (level, handlers, filters, propagate, disabled) in saved_logger_attrs.items():
+                lgr = manager.loggerDict[name]
+                if isinstance(lgr, logging.Logger):
+                    lgr.setLevel(level)
+                    lgr.handlers[:] = handlers
+                    lgr.filters[:] = filters
+                    lgr.propagate = propagate
+                    lgr.disabled = disabled
+            logging._handlerList[:] = saved_handler_list
+            logging._handlers.clear()
+            logging._handlers.update(saved_handlers)
+
+    def test_dictconfig_reset_keeps_streaming_after_upload(self, tmp_path, _restore_logging_state):
+        subject = self._make_io(tmp_path)
+        stream_a = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
+        stream_b = "triggers/trigger_id=2/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, stream_a, "from-a")
+            subject.upload(stream_a, None)
+
+            handler = subject.handler
+            logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+            assert handler.shutting_down is False
+
+            self._emit(proc, tmp_path, stream_b, "from-b")
+            subject.upload(stream_b, None)
+
+            _, logs = subject.stream(stream_b, None)
+            assert _events(logs) == ["from-b"]
+
+    def test_dictconfig_reset_does_not_block_on_throttled_create_log_stream(
+        self, tmp_path, _restore_logging_state
+    ):
+        subject = self._make_io(tmp_path)
+        stream = "triggers/trigger_id=3/triggerer_job_id=1/trigger.log"
+        in_create = threading.Event()
+        release_create = threading.Event()
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            handler = subject.handler
+            client = handler.cwl_client
+            real_create = client.create_log_stream
+
+            def blocked_create_log_stream(**kwargs):
+                in_create.set()
+                release_create.wait(timeout=5)
+                return real_create(**kwargs)
+
+            with mock.patch.object(
+                client, "create_log_stream", autospec=True, side_effect=blocked_create_log_stream
+            ):
+                try:
+                    self._emit(proc, tmp_path, stream, "queued-while-throttled")
+                    handler.queues[stream].put(handler.FLUSH)
+                    assert in_create.wait(timeout=5)
+
+                    errors: list[BaseException] = []
+
+                    def run_dictconfig() -> None:
+                        try:
+                            logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+                        except BaseException as exc:
+                            errors.append(exc)
+
+                    reset_thread = threading.Thread(target=run_dictconfig, daemon=True)
+                    reset_thread.start()
+                    reset_thread.join(timeout=5)
+
+                    assert not reset_thread.is_alive()
+                    assert not errors
+                    assert handler.shutting_down is False
+                finally:
+                    release_create.set()
+
+    def test_atexit_hook_flushes_queued_logs_without_upload_or_close(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream = "triggers/trigger_id=4/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            for i in range(20):
+                self._emit(proc, tmp_path, stream, f"line-{i}")
+
+            CloudWatchRemoteLogIO._close_live_handlers()
+
+            _, logs = subject.stream(stream, None)
+            assert _events(logs) == [f"line-{i}" for i in range(20)]
+
 
 @pytest.mark.db_test
 class TestCloudwatchTaskHandler:
@@ -1378,10 +1517,10 @@ class TestCloudwatchTaskHandler:
         handler.set_context(self.ti)
         messages = [str(i) for i in range(10)]
 
-        with mock.patch("watchtower.CloudWatchLogHandler.emit") as mock_emit:
+        with mock.patch("watchtower.CloudWatchLogHandler.emit", autospec=True) as mock_emit:
             for message in messages:
                 handler.handle(message)
-            mock_emit.assert_has_calls([call(message) for message in messages])
+            mock_emit.assert_has_calls([call(ANY, message) for message in messages])
 
     # TODO: Remove when we stop testing for 2.11 compatibility
     @conf_vars({("core", "use_historical_filename_templates"): "True"})
@@ -1480,23 +1619,24 @@ class TestCloudwatchTaskHandler:
             ),
         ],
     )
-    @mock.patch.object(AwsLogsHook, "get_log_events")
+    @mock.patch.object(AwsLogsHook, "get_log_events", autospec=True)
     def test_get_cloudwatch_logs(self, mock_get_log_events, end_date, expected_end_time):
         self.ti.end_date = end_date
         self.cloudwatch_task_handler.io.get_cloudwatch_logs(self.remote_log_stream, self.ti)
         mock_get_log_events.assert_called_once_with(
+            ANY,
             log_group=self.remote_log_group,
             log_stream_name=self.remote_log_stream,
             end_time=expected_end_time,
         )
 
-    @mock.patch.object(AwsLogsHook, "get_log_events")
+    @mock.patch.object(AwsLogsHook, "get_log_events", autospec=True)
     def test_get_cloudwatch_logs_missing_stream_yields_hint(self, mock_get_log_events):
         # A missing log stream (no logs written for this try -- e.g. the task logged
         # to stdout instead of remote storage) must not raise (so the log reader does
         # not surface a 500) and must yield a hint instead of nothing, so the reader
         # does not show a blank view that looks like remote logging silently failed.
-        def _raise_not_found(*args, **kwargs):
+        def _raise_not_found(_self, *args, **kwargs):
             raise ClientError({"Error": {"Code": "ResourceNotFoundException"}}, "GetLogEvents")
             yield  # pragma: no cover -- makes this a generator function
 
@@ -1506,10 +1646,10 @@ class TestCloudwatchTaskHandler:
         assert "No log stream found in CloudWatch" in events[0]["message"]
         assert self.remote_log_stream in events[0]["message"]
 
-    @mock.patch.object(AwsLogsHook, "get_log_events")
+    @mock.patch.object(AwsLogsHook, "get_log_events", autospec=True)
     def test_get_cloudwatch_logs_other_client_error_propagates(self, mock_get_log_events):
         # Errors other than a missing stream must still surface.
-        def _raise_access_denied(*args, **kwargs):
+        def _raise_access_denied(_self, *args, **kwargs):
             raise ClientError({"Error": {"Code": "AccessDeniedException"}}, "GetLogEvents")
             yield  # pragma: no cover -- makes this a generator function
 
@@ -1537,7 +1677,7 @@ class TestCloudwatchTaskHandler:
             ),
         ],
     )
-    @mock.patch.object(AwsLogsHook, "get_log_events")
+    @mock.patch.object(AwsLogsHook, "get_log_events", autospec=True)
     def test_write_json_logs(self, mock_get_log_events, conf_json_serialize, expected_serialized_output):
         class ToSerialize:
             def __init__(self):
@@ -1562,8 +1702,8 @@ class TestCloudwatchTaskHandler:
                 },
             )
             with (
-                mock.patch("watchtower.threading.Thread"),
-                mock.patch("watchtower.queue.Queue") as mq,
+                mock.patch("watchtower.threading.Thread", autospec=True),
+                mock.patch("watchtower.queue.Queue", autospec=True) as mq,
             ):
                 handler.handle(message)
                 mq.return_value.put.assert_called_once_with(
@@ -1571,9 +1711,9 @@ class TestCloudwatchTaskHandler:
                 )
 
     def test_close_prevents_duplicate_calls(self):
-        with mock.patch("watchtower.CloudWatchLogHandler.close") as mock_log_handler_close:
-            with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context"):
-                with mock.patch.object(self.cloudwatch_task_handler.io, "upload"):
+        with mock.patch("watchtower.CloudWatchLogHandler.close", autospec=True) as mock_log_handler_close:
+            with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context", autospec=True):
+                with mock.patch.object(self.cloudwatch_task_handler.io, "upload", autospec=True):
                     self.cloudwatch_task_handler.set_context(self.ti)
                     for _ in range(5):
                         self.cloudwatch_task_handler.close()
@@ -1592,9 +1732,9 @@ class TestCloudwatchTaskHandler:
 
     def test_close_calls_upload_once(self):
         """close() calls io.upload() exactly once, even when called multiple times."""
-        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context"):
-            with mock.patch.object(self.cloudwatch_task_handler.io, "upload") as mock_upload:
-                with mock.patch("watchtower.CloudWatchLogHandler.close"):
+        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context", autospec=True):
+            with mock.patch.object(self.cloudwatch_task_handler.io, "upload", autospec=True) as mock_upload:
+                with mock.patch("watchtower.CloudWatchLogHandler.close", autospec=True):
                     self.cloudwatch_task_handler.set_context(self.ti)
                     for _ in range(3):
                         self.cloudwatch_task_handler.close()
@@ -1606,8 +1746,8 @@ class TestCloudwatchTaskHandler:
     def test_close_closes_live_io_handler_after_rebuild(self):
         """close() closes the handler the IO is currently using, not a stale captured reference."""
         handler = self.cloudwatch_task_handler
-        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context"):
-            with mock.patch.object(handler.io, "upload"):
+        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context", autospec=True):
+            with mock.patch.object(handler.io, "upload", autospec=True):
                 handler.set_context(self.ti)
                 stale = handler.handler
                 # Simulate dictConfig closing the handler mid-task and the IO rebuilding it.
@@ -1622,7 +1762,7 @@ class TestCloudwatchTaskHandler:
 
     def test_close_skips_upload_without_set_context(self):
         """close() without a prior set_context() should not call io.upload()."""
-        with mock.patch.object(self.cloudwatch_task_handler.io, "upload") as mock_upload:
+        with mock.patch.object(self.cloudwatch_task_handler.io, "upload", autospec=True) as mock_upload:
             self.cloudwatch_task_handler.close()
             mock_upload.assert_not_called()
 
@@ -1639,8 +1779,8 @@ class TestCloudwatchTaskHandler:
                 self.local_log_location,
                 f"arn:aws:logs:{self.region_name}:11111111:log-group:{self.remote_log_group}",
             )
-        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context"):
-            with mock.patch("watchtower.CloudWatchLogHandler.close"):
+        with mock.patch("airflow.utils.log.file_task_handler.FileTaskHandler.set_context", autospec=True):
+            with mock.patch("watchtower.CloudWatchLogHandler.close", autospec=True):
                 handler.set_context(self.ti)
                 handler.close()
 

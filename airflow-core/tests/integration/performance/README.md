@@ -177,16 +177,47 @@ would add full page images to its WAL.
 
 `perf_dag` in phase 2 takes `PERF_TEST__DAG_RUN_COUNT` and `PERF_TEST__MAPPED_TASK_COUNT`, as above.
 
+## In-flight Dag run load
+
+`test_in_flight_run_load`, in `test_in_flight_runs_perf.py`, measures what the scheduler spends on Dag runs
+that cannot progress: runs whose unfinished task instances are all scheduled, queued, running or deferred,
+such as runs waiting on deferrable sensors or long-running tasks. The scheduler examines the running Dag runs
+in turns, `[scheduler] max_dagruns_per_loop_to_schedule` (20) per loop, least recently examined first, so
+these runs take turns from the runs that can progress, and the cost of examining them sets how long a loop
+takes. Use it for a change to how the scheduler picks the Dag runs to examine or to what an examination
+reads. `test_perf.py` does not show this: a `perf_dag` run always has task instances waiting for the
+previous stage, until its last one.
+
+It creates runs of `perf_in_flight_dag`, independent tasks with empty bodies, sets them running and their task
+instances deferred, with no trigger behind them and no triggerer, so they stay that way and never use a
+worker. It then measures how long the `perf_dag` backlog takes next to them. Run it with:
+
+```bash
+pytest airflow-core/tests/integration/performance/test_in_flight_runs_perf.py -s
+```
+
+| Setting                | Default | Override                           | Effect                                                   |
+|------------------------|---------|------------------------------------|----------------------------------------------------------|
+| `in_flight_run_count`  | `1000`  | `PERF_TEST__IN_FLIGHT_RUN_COUNT`   | Running `perf_in_flight_dag` runs, all task instances deferred. |
+| `TASK_COUNT`           | `50`    | `PERF_TEST__IN_FLIGHT_TASK_COUNT`  | Task instances per in-flight run, set in `dags/perf_in_flight_dag.py`. |
+
+`perf_dag` takes `PERF_TEST__DAG_RUN_COUNT` and `PERF_TEST__MAPPED_TASK_COUNT`, as above. The dashboard's
+scheduler loop duration and scheduler CPU show the cost per loop.
+
 ## Adjusting the harness
 
-- The load: edit the numbers at the top of the test function, or override them in the shell.
+- The load: edit the numbers at the top of the test function, or override them in the shell. A number that
+  shapes a Dag, such as `TASK_COUNT` in `dags/perf_in_flight_dag.py`, is read by the Dag file: change its
+  default there, or override it in the shell.
 - The Dags, the runs or their `conf`: add a scenario in its own `test_*.py`, as a class that subclasses
   `PerformanceHarness` from `harness.py`. Its test functions take the `code_under_test` fixture, create
   their runs with `create_runs` and start the processes with `start_deployment`. `test_perf.py` is the
-  smallest example, `test_running_tasks_perf.py` a larger one.
+  smallest example, `test_running_tasks_perf.py` a larger one, and `test_in_flight_runs_perf.py` one that
+  changes the database before the processes start.
 - Database work that must match a side's schema: a script run with `run_with_code`, like `harness_db.py`.
-- The shape: add a Dag file in `dags/` that reads its sizes from `params`. `create_runs` serializes
-  every Dag in the folder. Keep task bodies empty, or the run turns into a worker throughput test.
+- The shape: add a Dag file in `dags/` that reads its sizes from `params`, or from the environment when a
+  size sets the Dag's tasks, as `dags/perf_in_flight_dag.py` does. `create_runs` serializes every Dag in the
+  folder. Keep task bodies empty, or the run turns into a worker throughput test.
 - A new kind of load or measurement: keep it in its own module, so the next scenario can reuse it, like
   `running_tasks.py` (seeded running tasks, the heartbeat senders) and `db_stats.py` (Postgres counters
   of any table: HOT updates, dead rows, index growth, WAL).

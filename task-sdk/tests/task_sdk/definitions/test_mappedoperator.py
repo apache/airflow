@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from unittest import mock
 
 import pendulum
+import pydantic
 import pytest
 
 from airflow.providers.standard.operators.empty import EmptyOperator
@@ -219,6 +220,19 @@ def test_map_xcom_arg():
         mapped >> finish
 
     assert task1.downstream_list == [mapped]
+
+
+def test_expand_over_classes_that_define_iter_for_their_instances():
+    class ModelA(pydantic.BaseModel):
+        pass
+
+    class ModelB(pydantic.BaseModel):
+        pass
+
+    with DAG("test-dag"):
+        mapped = MockOperator.partial(task_id="task_2").expand(arg2=[ModelA, ModelB])
+
+    assert mapped.expand_input.value == {"arg2": [ModelA, ModelB]}
 
 
 def test_partial_on_instance() -> None:
