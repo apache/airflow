@@ -168,7 +168,6 @@ var taskShape = authoringShape{
 		// later and hard to take away.
 		"is_setup":               "the serializer writes it for a task that DagRef.Setup or TaskGroupRef.Setup added",
 		"is_teardown":            "the serializer writes it for a task that DagRef.Teardown or TaskGroupRef.Teardown added",
-		"returns_dag_result":     "the SDK does not send dag_result on the return-value XCom push",
 		"allow_nested_operators": "Python-only: it warns when an operator executes inside another",
 		"doc":                    "a legacy rendering of the task's docs; only doc_md is exposed",
 		"doc_json":               "a legacy rendering of the task's docs; only doc_md is exposed",
