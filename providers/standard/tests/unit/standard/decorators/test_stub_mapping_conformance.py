@@ -327,6 +327,8 @@ def nested_groups_build_their_own_dicts():
             inner.expand_kwargs(listed.map(to_y))
 
         outer.expand_kwargs(nums().map(to_x))
+    # The scheduler makes 2 x 2 = 4 instances here, but a Python task fails past index 1 with IndexError,
+    # since each group reads its own input at the task's map index. So the scenario checks 2.
     xcoms = {("nums", -1): [1, 2], ("letters", -1): ["a", "b"]}
     return dag, "outer.inner.fn_xy", xcoms, {"outer.inner.fn_xy": 2, "outer.inner": 2, "outer": 2}
 
