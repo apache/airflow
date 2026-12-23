@@ -214,9 +214,9 @@ Adapting it
   problem with the file.
 * Edit ``filings_10k.spec.yaml`` to require other items, such as ``Item 1C. Cybersecurity``; the
   examples embed whichever items the spec requires. An item must be written out in the filing,
-  under the Form 10-K's title or one the spec lists in ``other_titles``, or, with
-  ``if_missing: hold_back``, the whole filing is held back. An item that only points elsewhere is under ``min_section_chars``, so it holds the
-  filing back too: some filers state Item 7A, on market risk, in one line that points into
+  under the Form 10-K's title or one the spec lists in ``other_titles``, or the whole filing is
+  held back, unless the spec gives the item ``if_missing: keep``. An item that only points
+  elsewhere is under ``min_section_chars``, so it holds the filing back too: some filers state Item 7A, on market risk, in one line that points into
   MD&A; NVIDIA's Item 8 is one sentence that points to statements printed under Item 15; and
   Intel names its items only in a cross-reference index. Some items are short even when written
   out: Lyft's Item 7A runs to 1,823 characters and Broadcom's to 1,460. Give such an item a
