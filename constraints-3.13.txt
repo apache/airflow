@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-23T04:07:30.281579
+# This constraints file was automatically generated on 2026-12-23T10:11:01.037103
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -211,7 +211,7 @@ apache-beam==2.79.0rc2
 apache-polaris==1.9.1
 apispec==6.10.1
 apprise==2.4.0
-argcomplete==3.9.1
+argcomplete==3.9.3
 arrow==1.4.0
 asana==5.5.1
 asgiref==3.14.0
@@ -323,7 +323,7 @@ facebook_business==27.0.2
 fastapi-cli==0.0.34
 fastapi==0.168.3
 fastavro==1.14.0
-fastcore==2.3.24
+fastcore==2.3.25
 fasteners==0.20
 fastjsonschema==2.22.3
 filelock==4.7.0
@@ -472,7 +472,7 @@ lazy-importer==0.1.0
 lazy-object-proxy==1.13.1
 libcst==1.10.0
 limits==5.8.0
-linkify-it-py==2.2.2
+linkify-it-py==2.2.3
 lockfile==0.12.2
 logfire-api==6.2.0
 looker_sdk==26.24.0
@@ -704,7 +704,7 @@ tqdm==4.70.2
 traitlets==5.16.1
 trino==0.341.0
 truststore==0.10.5
-turbohtml==1.17.4
+turbohtml==1.17.5
 typer==0.29.5
 types-certifi==2021.10.8.3
 types-requests==2.33.0.20261030
