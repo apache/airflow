@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import importlib
 from datetime import datetime
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -41,9 +42,10 @@ class TestKubernetesCliDefinition:
         else:
             with patch(
                 "airflow.executors.executor_loader.ExecutorLoader.get_executor_names",
+                autospec=True,
             ) as mock_get_executor_names:
                 mock_get_executor_names.return_value = [
-                    MagicMock(
+                    SimpleNamespace(
                         name="KubernetesExecutor",
                         module_path="airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor",
                     )
