@@ -117,7 +117,8 @@ So we want events on a revoked pod to be ignored.
 # Label key naming the workload a pod runs when it is not a task instance: a callback or a connection test.
 CALLBACK_WORKLOAD_TYPE_KEY = "airflow-workload-type"
 
-# Key of the pod annotation that holds the callback ID; the watcher rebuilds the ``CallbackKey`` from this.
+# Key of the pod annotation and label that hold the callback ID.  The watcher rebuilds the ``CallbackKey``
+# from the annotation; the executor finds the pod of a revoked callback by the label.
 CALLBACK_POD_ANNOTATION_KEY = "callback_id"
 
 # Key of the pod annotation and label that hold the connection-test ID.  The watcher rebuilds the

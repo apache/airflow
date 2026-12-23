@@ -485,7 +485,7 @@ class PodGenerator:
             workload_type="callback",
             workload_id=callback_id,
             annotations={CALLBACK_POD_ANNOTATION_KEY: callback_id},
-            labels={},
+            labels={CALLBACK_POD_ANNOTATION_KEY: callback_id},
             kube_image=kube_image,
             args=args,
             base_worker_pod=base_worker_pod,

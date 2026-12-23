@@ -82,6 +82,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
     AIRFLOW_V_3_4_PLUS,
+    AIRFLOW_V_3_5_PLUS,
 )
 
 try:
@@ -104,7 +105,7 @@ else:
 if AIRFLOW_V_3_3_PLUS:
     from airflow.executors.workloads import ExecuteCallback
     from airflow.executors.workloads.callback import CallbackDTO, CallbackFetchMethod
-    from airflow.models.callback import CallbackKey
+    from airflow.models.callback import CallbackKey, ExecutorCallback
     from airflow.models.connection_test import ConnectionTestKey, ConnectionTestState
     from airflow.utils.state import CallbackState
 
@@ -5321,6 +5322,71 @@ class TestKubernetesExecutorCallbacks:
         executor.kube_scheduler.delete_pod.assert_called_once_with(
             pod_name="callback-pod", namespace="default"
         )
+
+    @pytest.fixture
+    def callback(self):
+        return mock.create_autospec(ExecutorCallback, instance=True, key=self.key)
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="Revoking callbacks requires Airflow 3.5+")
+    @pytest.mark.parametrize("revoked", [False, True])
+    def test_revoked_callback_does_not_create_a_pod(
+        self, executor, callback_workload, callback, mocker, revoked
+    ):
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        executor.running = {self.key}
+        executor.task_publish_retries[self.key] = 1
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=[])
+        job = KubernetesJob(self.key, [callback_workload], None, None)
+        if revoked:
+            executor.revoke_callback(callback=callback)
+
+        assert executor._should_create_pod_for_job(job) is not revoked
+        assert (self.key in executor.task_publish_retries) is not revoked
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="Revoking callbacks requires Airflow 3.5+")
+    def test_revoke_callback_deletes_the_pod(self, executor, listed_callback_pod, callback, mocker):
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        executor.running = {self.key}
+        list_pods = mocker.patch.object(
+            executor, "_list_pods", autospec=True, return_value=[listed_callback_pod]
+        )
+
+        executor.revoke_callback(callback=callback)
+
+        assert not executor.running
+        list_pods.assert_called_once_with({"label_selector": f"callback_id={CALLBACK_ID}"})
+        executor.kube_scheduler.patch_pod_revoked.assert_called_once_with(
+            pod_name="callback-pod", namespace="default"
+        )
+        executor.kube_scheduler.delete_pod.assert_called_once_with(
+            pod_name="callback-pod", namespace="default"
+        )
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="Revoking callbacks requires Airflow 3.5+")
+    def test_revoke_callback_removes_an_undispatched_callback(
+        self, executor, callback_workload, callback, mocker
+    ):
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        list_pods = mocker.patch.object(executor, "_list_pods", autospec=True)
+        executor.queue_workload(callback_workload, session=None)
+
+        executor.revoke_callback(callback=callback)
+
+        assert self.key not in self._get_queued_callbacks(executor)
+        list_pods.assert_not_called()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="Revoking callbacks requires Airflow 3.5+")
+    @pytest.mark.parametrize(
+        "error", [ApiException(status=500), ProtocolError("reset")], ids=["api-error", "connection-error"]
+    )
+    def test_revoke_callback_survives_kube_api_errors(self, executor, callback, mocker, error):
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        executor.running = {self.key}
+        mocker.patch.object(executor, "_list_pods", autospec=True, side_effect=error)
+
+        executor.revoke_callback(callback=callback)
+
+        assert not executor.running
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="ExecuteCallback requires Airflow 3.3+")
