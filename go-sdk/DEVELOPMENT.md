@@ -188,7 +188,10 @@ Airflow's deserializer and compares the two serializations field by field. CI ru
 python3 scripts/ci/lang_sdk_serialization/check_go_sdk.py
 ```
 
-The check runs the Dags of the file that need only features this SDK has, which is every feature but `retry_policy`. [`go_native.json`](../airflow-core/tests/unit/dag_processing/lang_sdk_fixtures/go_native.json) holds the Go output for every Dag of the file, including the ones the check leaves out, so that the Airflow core tests check that Airflow loads it. `TestSerializeConformanceDags` says how to rewrite it.
+The check runs the Dags of the file that need only features this SDK has, which is every feature but
+`retry_policy`. [`go_native.json`](../airflow-core/tests/unit/dag_processing/lang_sdk_fixtures/go_native.json)
+holds the Go output for every Dag of the file, including the ones the check leaves out, so that the
+Airflow core tests check that Airflow loads it. `TestSerializeConformanceDags` says how to rewrite it.
 
 ## Calling a release vote
 

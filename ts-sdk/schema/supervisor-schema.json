@@ -2088,7 +2088,7 @@
       "type": "string"
     },
     "EvaluateRetryPolicy": {
-      "description": "Ask a Python retry policy what to do with a failed task. The reply is ``RetryDecisionResult``.\n\nThe supervisor masks secrets in the error before the policy sees it.",
+      "description": "Ask a Python retry policy what to do with a failed task. The reply is ``RetryDecisionResult``.",
       "properties": {
         "type": {
           "const": "EvaluateRetryPolicy",
@@ -3588,11 +3588,7 @@
       "description": "An error a Lang SDK runtime caught, as much of it as a Python retry policy may see.",
       "properties": {
         "language": {
-          "enum": [
-            "typescript",
-            "go",
-            "java"
-          ],
+          "minLength": 1,
           "title": "Language",
           "type": "string"
         },

@@ -83,14 +83,8 @@ FEATURES = frozenset(
     }
 )
 
-DAG_KEYS_NOT_COMPARED = frozenset(
-    {
-        # Name the file a Dag was declared in: Python's own Dag file, or the SDK's bundle.
-        "fileloc",
-        "relative_fileloc",
-        "_processor_dags_folder",
-    }
-)
+# Name the file a Dag was declared in: Python's own Dag file, or the SDK's bundle.
+DAG_KEYS_NOT_COMPARED = frozenset({"fileloc", "relative_fileloc", "_processor_dags_folder"})
 
 # Core finds a loop's gate by this task type, whatever language runs it (ADR-0017 decision 2).
 LOOP_GATE_TASK_TYPE = "LoopGateOperator"
