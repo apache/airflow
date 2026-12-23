@@ -34,8 +34,10 @@ import (
 //
 // Go does not check a Value against its Schema when it defines the Dag. Python does, for a Dag that
 // has a Schedule, and rejects a Value that its Schema rejects. Go rejects only a Required param
-// there, so a scheduled Dag whose Value fails its Schema is accepted. Airflow then creates no
-// scheduled run and logs the error, and refuses a manual trigger that supplies no valid value.
+// there, so a scheduled Dag whose Value fails its Schema is accepted. For a param of the Dag,
+// Airflow then creates no scheduled run and logs the error, and refuses a manual trigger that
+// supplies no valid value. For a param of a task, the run is created, and the worker fails the
+// task before it starts, with "Invalid params".
 //
 //	airflow.DagSpec{Params: []airflow.Param{
 //		{Name: "region", Value: "us", Schema: map[string]any{"enum": []string{"us", "eu"}}},
@@ -50,7 +52,8 @@ type Param struct {
 	Value any
 	// Required means the param has no default, so the conf of the run must supply it. Airflow
 	// checks the conf against the params of the Dag only, so a run that leaves out a Required
-	// param of a task is still created. Python writes such a param with a default that is not
+	// param of a task is still created. The worker then fails that task before it starts, with
+	// "Invalid params". Python writes such a param with a default that is not
 	// set. A Param with Required set cannot have a Value.
 	Required bool
 	// Description is the help text that the trigger form shows. An empty Description is none.
@@ -63,17 +66,6 @@ type Param struct {
 	// Airflow cannot load.
 	Schema map[string]any
 }
-
-// paramClass is the __class that Python's serializer writes for a Param of the Task SDK.
-const paramClass = "airflow.sdk.definitions.param.Param"
-
-// Python writes the source of a param of a task as the level that declared it. A param of the Dag
-// has no source in the serialized Dag, because Python fills it in only when it copies the params
-// of the Dag into a task.
-const (
-	paramSourceDag  = "dag"
-	paramSourceTask = "task"
-)
 
 // paramSchemaReservedKeys are the keys that a Schema cannot have. When Airflow loads a serialized
 // Dag it builds each param from default, description and source and the keys of the schema as
@@ -209,102 +201,4 @@ func copyJSONValue(value any) (any, error) {
 		return nil, err
 	}
 	return jsonvalue.ResolveNumbersOf(copied, value, "")
-}
-
-// mergeParams returns the params of a task as Python builds them: the params of the Dag, then the
-// params of the task on top. A task param that has the name of a Dag param replaces it where it
-// stands. Each entry is paired with the source that Python writes for it.
-func mergeParams(dagParams, taskParams []Param) []sourcedParam {
-	merged := make([]sourcedParam, 0, len(dagParams)+len(taskParams))
-	at := make(map[string]int, len(dagParams)+len(taskParams))
-	add := func(params []Param, source string) {
-		for _, param := range params {
-			if i, ok := at[param.Name]; ok {
-				merged[i] = sourcedParam{Param: param, source: source}
-				continue
-			}
-			at[param.Name] = len(merged)
-			merged = append(merged, sourcedParam{Param: param, source: source})
-		}
-	}
-	add(dagParams, paramSourceDag)
-	add(taskParams, paramSourceTask)
-	return merged
-}
-
-type sourcedParam struct {
-	Param
-	source string
-}
-
-// unsourcedParams pairs each param of the Dag with no source.
-func unsourcedParams(params []Param) []sourcedParam {
-	sourced := make([]sourcedParam, len(params))
-	for i, param := range params {
-		sourced[i] = sourcedParam{Param: param}
-	}
-	return sourced
-}
-
-// serializeParams writes params as Python's DagSerialization writes the params of a Dag or a task:
-// a list of [name, param] pairs, which keeps the order of the params.
-func serializeParams(params []sourcedParam) []any {
-	pairs := make([]any, len(params))
-	for i, param := range params {
-		pairs[i] = []any{param.Name, serializeParam(param)}
-	}
-	return pairs
-}
-
-// serializeParam writes one param as Python's serializer writes a Param. Python encodes the default
-// and the schema with the same encoding that it uses for any value, so a dict is written as
-// {"__type": "dict", "__var": ...} at every level. A param with no default is written as
-// {"__type": "arg_not_set", "__var": null}, and a null default as null. The description and the
-// source are null when they are not set.
-func serializeParam(param sourcedParam) map[string]any {
-	var def any
-	if param.Required {
-		def = map[string]any{"__type": "arg_not_set", "__var": nil}
-	} else {
-		def = encodeParamValue(param.Value)
-	}
-	var description any
-	if param.Description != "" {
-		description = param.Description
-	}
-	var source any
-	if param.source != "" {
-		source = param.source
-	}
-	schema := param.Schema
-	if schema == nil {
-		schema = map[string]any{}
-	}
-	return map[string]any{
-		"__class":     paramClass,
-		"default":     def,
-		"description": description,
-		"schema":      encodeParamValue(schema),
-		"source":      source,
-	}
-}
-
-// encodeParamValue writes a value that checkParams has copied as Python's serializer writes a
-// value of a param. The result shares no map or slice with value.
-func encodeParamValue(value any) any {
-	switch v := value.(type) {
-	case map[string]any:
-		encoded := make(map[string]any, len(v))
-		for key, item := range v {
-			encoded[key] = encodeParamValue(item)
-		}
-		return map[string]any{"__type": "dict", "__var": encoded}
-	case []any:
-		encoded := make([]any, len(v))
-		for i, item := range v {
-			encoded[i] = encodeParamValue(item)
-		}
-		return encoded
-	}
-	return value
 }

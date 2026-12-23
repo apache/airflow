@@ -38,13 +38,14 @@ a Dag definition serializes its params, and the worker resolves them for each ta
    hand-written, and the two `Params` fields are generated into `spec.gen.go` from overrides in
    `internal/genspec`, like the rest of each spec.
 2. `Required: true` marks a param with no default, which the run's conf must supply. Airflow checks the conf
-   against the Dag's params only, so this holds for a param of the Dag. Without it, a nil
+   against the Dag's params only, so a run that leaves out a required param of a task is still created, and the
+   worker fails that task before it starts, with "Invalid params". Without it, a nil
    `Value` is a null default. Setting `Required` with a non-nil `Value` panics when the Dag is
    defined, as other invalid specs do.
 3. A task reads the resolved values from `actx.TaskInstance().Params`, or decodes them with
    `UnmarshalParams`, the same way `DagRun.UnmarshalConf` decodes conf. Both work in a stub
-   TaskHandler too. The SDK does not implement this decision: a task cannot read its params, and the
-   examples below show the API decided here.
+   TaskHandler too. The SDK does not implement this decision: the worker sends the resolved params to the
+   runtime, but the SDK does not pass them to the task. The examples below show the API decided here.
 
 ## Signature
 
@@ -54,7 +55,7 @@ type Param struct {
     Name string
     // Value is the default. A nil Value is a null default unless Required is set.
     Value any
-    // Required means the param has no default, so the run's conf must supply it (for a param of the Dag).
+    // Required means the param has no default, so the run's conf must supply it.
     Required    bool
     Description string
     // Schema holds JSON Schema keys, such as "type", "enum" and "minimum".
