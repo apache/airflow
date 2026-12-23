@@ -37,14 +37,11 @@ import { createLoopGate } from "./loop-gate.js";
 import type { XComSequence } from "./xcom-sequence.js";
 import { getCurrentModuleSource } from "./module-source.js";
 import { isOperator, isOwnOperator, type Operator } from "./operator.js";
+import { checkParams, type Param, type Params } from "./param.js";
+import { isPlainRecord } from "./plain-record.js";
 import { getClient, type TaskFunction } from "./task.js";
 
-/** Internal: whether `value` is an object literal, not an array or a class instance. */
-export function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
+export { isPlainRecord };
 
 /**
  * A copy of `spec` that nothing can change afterwards.
@@ -67,7 +64,16 @@ function deepFreeze(value: unknown, describe: () => string, seen: WeakSet<object
   if (seen.has(value)) {
     throw new Error(`${describe()} refers back to itself, so it cannot be recorded`);
   }
+  // `seen` holds the containers above this one, so a value shared in two places is copied at each.
   seen.add(value);
+  try {
+    return freezeContainer(value, describe, seen);
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function freezeContainer(value: object, describe: () => string, seen: WeakSet<object>): unknown {
   if (Array.isArray(value)) {
     return Object.freeze(value.map((element) => deepFreeze(element, describe, seen)));
   }
@@ -81,7 +87,13 @@ function deepFreeze(value: unknown, describe: () => string, seen: WeakSet<object
   }
   const copy: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(value)) {
-    copy[key] = deepFreeze(nested, describe, seen);
+    // defineProperty, not assignment: `copy["__proto__"] = x` sets the prototype and drops the key.
+    Object.defineProperty(copy, key, {
+      value: deepFreeze(nested, describe, seen),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return Object.freeze(copy);
 }
@@ -91,10 +103,18 @@ function kindOf(value: object): string {
   return prototype?.constructor?.name ?? "value";
 }
 
-const DAG_SPEC_KEYS: ReadonlySet<string> = new Set([...Object.keys(DAG_SCHEMA_FIELDS), "queue"]);
+const DAG_SPEC_KEYS: ReadonlySet<string> = new Set([
+  ...Object.keys(DAG_SCHEMA_FIELDS),
+  "queue",
+  "params",
+]);
 // `taskId` is hand-written rather than generated: the schema's task_id is
 // serializer-owned, and this is the authoring surface's own way to set it.
-const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([...Object.keys(TASK_SCHEMA_FIELDS), "taskId"]);
+const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([
+  ...Object.keys(TASK_SCHEMA_FIELDS),
+  "taskId",
+  "params",
+]);
 
 /**
  * Dag-level options: the schedule, the tags, how many runs may be active, and
@@ -118,6 +138,24 @@ export interface DagSpec extends GeneratedDagFields {
    * A `queue` that is set cannot be blank.
    */
   readonly queue?: string;
+  /**
+   * The Dag's params, by name. A run's `conf` is validated against them, and the trigger form is
+   * built from them. Each task of the Dag carries them too, with the task's own `params` on top.
+   *
+   * A Dag with a `schedule`, `"@once"` and `"@continuous"` included, cannot have a param with no
+   * default (`required: true`), as in Python: the `Dag` throws. Only a Dag with no schedule can. The
+   * defaults are not checked against their schemas here, as Python does for a scheduled Dag, because
+   * the SDK has no JSON Schema validator. Airflow validates the Dag's params when it creates a run,
+   * so for a default that does not match its schema the scheduler logs "Failed creating DagRun" and
+   * creates no run, and a manual trigger that does not give a valid value is refused with a 400.
+   *
+   * A param name cannot be empty, which Python allows. Do not name a param `__proto__`, or use that
+   * key inside a value or a schema: the worker sends a task its params, and the TypeScript runtime
+   * cannot decode a message that holds that key, so a task that gets the param cannot start. The
+   * params keep the order of the object's keys, in which JavaScript puts the names that look like an
+   * array index, such as `"10"`, first.
+   */
+  readonly params?: Readonly<Record<string, Param>>;
 }
 
 /**
@@ -140,6 +178,11 @@ export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "wei
    * no name to take one from.
    */
   readonly taskId?: string;
+  /**
+   * The task's own params, by name, added on top of the Dag's. A task's param of the same name
+   * replaces the Dag's for that task. Names follow the same rules as in `DagSpec.params`.
+   */
+  readonly params?: Readonly<Record<string, Param>>;
 }
 
 // Carries a reference's return type without carrying a value. Not exported, so
@@ -950,10 +993,14 @@ export class Dag {
   }
 
   constructor(dagId: string, spec: DagSpec = {}) {
-    validateDagSpec(dagId, spec);
+    const params = validateDagSpec(dagId, spec);
     brand(this, "Dag");
     this.dagId = dagId;
-    this.spec = freezeSpec(spec, () => `The spec for Dag "${dagId}"`);
+    // The checked copy of the params is what gets recorded, as for a task's spec.
+    this.spec = freezeSpec(
+      spec.params === undefined ? spec : { ...spec, params },
+      () => `The spec for Dag "${dagId}"`,
+    );
     // `airflow-ts-pack` tags each author-owned source file with its own path
     // right before its non-import statements run, so this is the file the
     // author wrote `new Dag(...)` in — even though esbuild has since inlined
@@ -1547,6 +1594,9 @@ export class Dag {
       spec[key] = value[key];
     }
     rejectBlankQueue(spec["queue"], `Dag "${this.dagId}" task "${taskId}"`);
+    if (spec["params"] !== undefined) {
+      spec["params"] = checkParams(spec["params"], `Dag "${this.dagId}" task "${taskId}"`);
+    }
     rejectUnknownRules(spec, `Dag "${this.dagId}" task "${taskId}"`);
     return spec as TaskSpec;
   }
@@ -1753,9 +1803,10 @@ export class Dag {
         : {
             name: named !== undefined && LOOP_GATE_NAME.test(named) ? named : DEFAULT_LOOP_GATE_ID,
           };
-    // Checked now, so a mistake in them is reported at this call rather than when the Dag is read.
+    // Checked now, so a mistake in them is reported at this call rather than when the Dag is read,
+    // and the checked copy is kept, so a later change to the author's params cannot reach the gate.
     const shownId = this.#childId(groupId, "given" in gateId ? gateId.given : gateId.name);
-    this.#taskSpecOf(shownId, gateSpec as TaskOptions);
+    const checkedGateSpec = this.#taskSpecOf(shownId, gateSpec as TaskOptions);
     const inputs =
       until === undefined
         ? undefined
@@ -1764,7 +1815,7 @@ export class Dag {
       maxIterations,
       until,
       inputs,
-      gateSpec: gateSpec as TaskOptions,
+      gateSpec: checkedGateSpec as TaskOptions,
       gateId,
       declaredBefore: new Set(this.#tasks.keys()),
     });
@@ -2357,7 +2408,8 @@ function readFunctionName(handler: unknown): string | undefined {
   return typeof name === "string" && name.length > 0 ? name : undefined;
 }
 
-function validateDagSpec(dagId: string, spec: DagSpec): void {
+/** Checks a Dag's spec, and returns its checked params. */
+function validateDagSpec(dagId: string, spec: DagSpec): Params {
   const value: unknown = spec;
   if (!isPlainRecord(value)) {
     throw new Error(`spec for Dag "${dagId}" must be an object`);
@@ -2368,6 +2420,27 @@ function validateDagSpec(dagId: string, spec: DagSpec): void {
     }
   }
   rejectBlankQueue(value["queue"], `Dag "${dagId}"`);
+  const params = checkParams(value["params"], `Dag "${dagId}"`);
+  rejectRequiredParamsOnSchedule(dagId, value["schedule"], params);
+  return params;
+}
+
+/**
+ * Rejects a param with no default on a scheduled Dag, as Python's DAG does. Defaults are not checked
+ * against their schemas. A null schedule never runs, so only it is exempt.
+ */
+function rejectRequiredParamsOnSchedule(dagId: string, schedule: unknown, params: Params): void {
+  if (schedule === undefined || schedule === null) return;
+  const required = Object.entries(params)
+    .filter(([, param]) => "required" in param)
+    .map(([name]) => `"${name}"`);
+  if (required.length > 0) {
+    throw new Error(
+      `Dag "${dagId}" is not allowed to set a schedule, as ${required.join(", ")} ` +
+        `${required.length === 1 ? "is a required param" : "are required params"} without a ` +
+        `default value; give ${required.length === 1 ? "it" : "each"} a "value", or leave out the schedule`,
+    );
+  }
 }
 
 function rejectBlankQueue(queue: unknown, owner: string): void {
