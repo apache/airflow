@@ -241,7 +241,8 @@ against its ``Schema`` when it defines a Dag with a ``Schedule``, and rejects th
 check a default against its ``Schema`` when it defines the Dag, so such a Dag is accepted. Airflow validates the
 Dag's params when it creates a run: for a default that does not match its ``Schema``, the scheduler logs
 ``Failed creating DagRun`` and creates no run, and a manual trigger without a valid value is refused with a 400.
-For a task's param, the run is created, and the worker fails the task before it starts, with ``Invalid params``.
+For a task's param, the run is created, and unless its ``conf`` gives a valid value, the worker fails the task
+before it starts, with ``Invalid params``.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~

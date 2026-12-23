@@ -36,8 +36,8 @@ import (
 // has a Schedule, and rejects a Value that its Schema rejects. Go rejects only a Required param
 // there, so a scheduled Dag whose Value fails its Schema is accepted. For a param of the Dag,
 // Airflow then creates no scheduled run and logs the error, and refuses a manual trigger that
-// supplies no valid value. For a param of a task, the run is created, and the worker fails the
-// task before it starts, with "Invalid params".
+// supplies no valid value. For a param of a task, the run is created, and unless its conf gives a
+// valid value, the worker fails the task before it starts, with "Invalid params".
 //
 //	airflow.DagSpec{Params: []airflow.Param{
 //		{Name: "region", Value: "us", Schema: map[string]any{"enum": []string{"us", "eu"}}},
