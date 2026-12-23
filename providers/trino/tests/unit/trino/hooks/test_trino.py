@@ -40,7 +40,7 @@ from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 HOOK_GET_CONNECTION = "airflow.providers.trino.hooks.trino.TrinoHook.get_connection"
 BASIC_AUTHENTICATION = "airflow.providers.trino.hooks.trino.trino.auth.BasicAuthentication"
 KERBEROS_AUTHENTICATION = "airflow.providers.trino.hooks.trino.trino.auth.KerberosAuthentication"
-TRINO_DBAPI_CONNECT = "airflow.providers.trino.hooks.trino.trino.dbapi.connect"
+TRINO_DBAPI_CONNECT = "airflow.providers.trino.hooks.trino._TrinoConnection"
 JWT_AUTHENTICATION = "airflow.providers.trino.hooks.trino.trino.auth.JWTAuthentication"
 CERT_AUTHENTICATION = "airflow.providers.trino.hooks.trino.trino.auth.CertificateAuthentication"
 TRINO_CONN_ID = "test_trino"
@@ -297,6 +297,7 @@ class TestTrinoHookConn:
         roles=None,
     ):
         mock_connect.assert_called_once_with(
+            log_query=mock.ANY,
             catalog="hive",
             host="host",
             port=None,
