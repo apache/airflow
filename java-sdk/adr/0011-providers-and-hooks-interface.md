@@ -29,15 +29,19 @@ Proposed. It records the Java spelling of core ADR-0026.
 2. A provider is the Maven artifact `org.apache.airflow:airflow-provider-<name>`, with the SDK as a `provided`
    dependency. Its classes live in `org.apache.airflow.providers.<name>`.
 3. An operator is a class annotated with `@ProviderOperator` that implements `Operator<R>` (Java ADR-0012), with
-   `@Param` fields for its arguments. The annotation processor generates its Dag-side binding in the operator's
-   package, named after the Python class, with a builder per `@Param`. It also writes each operator's argument schema
-   into `provider.json`, which is the provider's operator spec (core ADR-0026). A binding for an operator that Python
-   implements has the same shape (core ADR-0025).
+   `@Param` fields for its arguments. `name`, the Python class name, is required. The annotation processor generates
+   the Dag-side binding under that name in the operator's package, with a builder per `@Param`. A processor cannot
+   generate a type that exists, so the annotated class has another simple name, such as `S3KeySensorImpl` for
+   `S3KeySensor`. The processor also writes each operator's argument schema into `provider.json`, which is the
+   provider's operator spec (core ADR-0026). A binding for an operator that Python implements has the same shape
+   (core ADR-0025).
 4. A provider jar carries `META-INF/airflow/provider.json`. The registry reads it from the bundle's jars and from each
    directory under `java_providers_path`, which gets its own `URLClassLoader`. It loads a class by name on first use.
    A hook class has a public `(Client, String connId)` constructor, so the registry can build it.
 5. The provider runner is a second main class of the SDK jar, `org.apache.airflow.sdk.execution.ProviderRunner`. The
-   Java coordinator starts it, in place of a bundle, for a task that no bundle declares, such as a Python Dag's task.
+   Java coordinator starts it, in place of looking for a bundle, when the run context has `provider_operator`, such
+   as for a Python Dag's task. The runner sets the provider's class loader as the thread context class loader while
+   the operator runs, because `DriverManager` finds JDBC drivers through it.
 6. `OperatorTask.useOperator(classpath, kwargs)` is the untyped escape hatch of core ADR-0025, a static method of
    `org.apache.airflow.sdk.OperatorTask`, because the class path can name an operator implemented in any language.
    `kwargs` takes the Python argument names. A value is a JSON value, an
@@ -73,8 +77,8 @@ package org.apache.airflow.sdk.provider;
 public @interface ProviderOperator {
   /** The Python module. */
   String module();
-  /** The Python class name. Empty takes the annotated class's simple name. */
-  String name() default "";
+  /** The Python class name. It names the generated binding, so it differs from the annotated class's simple name. */
+  String name();
   String description() default "";
   boolean canSkipDownstream() default false;
 }
@@ -255,11 +259,12 @@ directory under `java_providers_path`:
 ```
 
 ```
-Java coordinator    no bundle declares the task
+Java coordinator    TIRunContext.provider_operator is set
   java -cp '<java_providers_path>/sdk/*' org.apache.airflow.sdk.execution.ProviderRunner
     read META-INF/airflow/provider.json of each directory      one URLClassLoader each, no class initialized
-    load TIRunContext.provider_operator's class path            from its provider's class loader
+    load provider_operator's class path                         from its provider's class loader
     build it, set its @Param fields, then run it as Java ADR-0012 describes
+      thread context class loader = the provider's loader      while it runs, so DriverManager finds the driver jar
 ```
 
 ## Consequences

@@ -41,16 +41,19 @@ Dag runs a provider through the provider's own executable in `go_providers_path`
 3. `provider.Define(meta, newOperator)` declares an operator under its Python class path and returns the function a
    Dag calls to add it as a task. `newOperator` runs once per task run, so each run gets a fresh operator (Go
    ADR 18). With a nil `newOperator`, the result binds an operator that Python or another SDK implements (core
-   ADR-0025). Argument struct fields carry the Python name in an `airflow:"name[,required]"` tag.
+   ADR-0025). Argument struct fields carry the Python name in an `airflow:"name[,required]"` tag. A field without
+   `required` is optional, so it is a pointer, a slice or a map. A nil one is left out of the arguments, and the
+   operator takes Python's default.
 4. The registry is internal. A provider executable prints its registrations when run with `--airflow-metadata`,
    so the coordinator learns which executable has which operator without starting a task. No factory runs. The
    output includes each operator's argument schema, read from the argument struct by reflection, so it is also the
    provider's operator spec (core ADR-0026).
 5. `go_providers_path` has the same layout as Java's `java_providers_path`: one directory per provider, named after
    the provider. The SDK's `airflow-provider-runner` sits at the root. Each provider directory also holds the
-   executable's `operator-spec.json`, written at build time from `--airflow-metadata`. For a task that no bundle
-   declares, the runner reads each spec and starts the executable that registers the task's class path. When an
-   executable is newer than its spec, the runner runs it with `--airflow-metadata` instead.
+   executable's `operator-spec.json`, written at build time from `--airflow-metadata`. For a task whose run context
+   has `provider_operator`, the runner reads each spec and starts the executable that registers its class path, and
+   hands it the supervisor's sockets and the startup message. When an executable is newer than its spec, the runner
+   runs it with `--airflow-metadata` instead.
 6. `airflow.UseOperator(classpath, kwargs)` is the untyped escape hatch of core ADR-0025, in package
    `github.com/apache/airflow/go-sdk/airflow`, because the class path can name an operator implemented in any
    language. `kwargs` takes the Python argument names. A value is a JSON value, a
@@ -112,7 +115,7 @@ type Registration struct {
 func Register(r Registration)
 
 // Serve is the main of a provider executable. With --airflow-metadata it prints the registrations and exits.
-// Otherwise it runs the task the provider runner started it for, as a bundle executable does.
+// Otherwise it runs the task on the sockets and the startup message that the provider runner hands it.
 func Serve()
 ```
 
@@ -202,14 +205,18 @@ type HelmUpgradeOperatorArgs struct {
     Release          airflow.Templated[string] `airflow:"release,required"`
     Chart            airflow.Templated[string] `airflow:"chart,required"`
     Values           map[string]any            `airflow:"values"`
-    KubernetesConnID string                    `airflow:"kubernetes_conn_id"`
+    KubernetesConnID *string                   `airflow:"kubernetes_conn_id"`
 }
 
 type helmUpgrade struct{}
 
 // Execute upgrades the release to the local chart, rolls back if the upgrade fails, and returns the new revision.
 func (helmUpgrade) Execute(actx airflow.Context, args HelmUpgradeOperatorArgs) (int, error) {
-    cfg, err := hooks.NewHelmHook(args.KubernetesConnID).Conn(actx)
+    connID := ""
+    if args.KubernetesConnID != nil {
+        connID = *args.KubernetesConnID
+    }
+    cfg, err := hooks.NewHelmHook(connID).Conn(actx)
     if err != nil {
         return 0, err
     }
@@ -277,13 +284,22 @@ worker image holds the runner and one directory per provider under `go_providers
 ```
 
 ```
-Go coordinator      no bundle declares the task
+Go coordinator      TIRunContext.provider_operator is set
   <go_providers_path>/airflow-provider-runner
+    dial the comm and logs sockets, read StartupDetails      as a bundle executable does
     read each provider's operator-spec.json                  no process starts, no factory runs
       or run the executable with --airflow-metadata          when it is newer than its spec
-    start the one that registers TIRunContext.provider_operator's class path
-      provider.Serve()                                       runs the operator as Go ADR 18 describes
+    start the one that registers provider_operator's class path
+      file descriptors 3 and 4  the comm and logs sockets    exec.Cmd.ExtraFiles
+      stdin                     the StartupDetails frame     already read
+      provider.Serve()          runs the operator as Go ADR 18 describes
 ```
+
+The class path is in the startup message, which the runner reads only after it has connected, and the supervisor
+accepts one connection on each socket. So the executable cannot dial again. It takes the two connections from file
+descriptors 3 and 4, and the startup message from stdin. A bundle executable dials the two sockets and reads the
+first frame the same way
+([server.go#L106-L134](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/go-sdk/pkg/execution/server.go#L106-L134)).
 
 ## Consequences
 

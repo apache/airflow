@@ -30,17 +30,21 @@ Proposed. It records the TypeScript spelling of core ADR-0026.
 2. A provider is the npm package `@apache-airflow/providers-<name>`, with `@apache-airflow/ts-sdk` as a peer
    dependency. Its entry module (`.`) calls `registerProvider()` and imports nothing else eagerly. Its
    `package.json` has an `airflow` field, so the provider runner knows to import that entry.
-3. `defineProviderOperator(meta, OperatorClass)` declares an operator under its Python class path, and returns the
-   function a Dag calls to add it as a task. The class extends `BaseOperator` (TS ADR-0012). Without a class, the
-   result binds an operator that Python or another SDK implements (core ADR-0025).
+3. `defineProviderOperator(meta, OperatorClass)` declares an operator under its Python class path, and returns a
+   `ProviderOperator`. It is an `Operator<TArgs, TResult>` value, as `triggerDagRun(spec)` returns one, and a Dag adds
+   it with `dag.task(taskId, operator, inputs, options)`. The class extends `BaseOperator` (TS ADR-0012). Without a
+   class, the result binds an operator that Python or another SDK implements (core ADR-0025).
 4. The provider runner is a second `bin` of `@apache-airflow/ts-sdk`, `airflow-ts-provider-runner`, next to
-   `airflow-ts-pack`. The Node coordinator starts it, in place of a bundle, for a task that no bundle declares, such as
-   a Python Dag's task.
+   `airflow-ts-pack`. The Node coordinator starts it, in place of looking for a bundle, when the run context has
+   `provider_operator`, such as for a Python Dag's task.
 5. `airflow-ts-provider-spec`, a third `bin` of the SDK, writes a provider's operator spec (core ADR-0026). It reads
    each `defineProviderOperator` call's `TArgs` with the TypeScript compiler, because the types are gone at run time.
 6. The registry is internal to the runtime.
-7. `useOperator(classpath, kwargs)` is the untyped escape hatch of core ADR-0025, exported from the package root,
-   because the class path can name an operator implemented in any language. `kwargs` takes the Python argument names.
+7. `useOperator(classpath)` is the untyped escape hatch of core ADR-0025, exported from the package root, because the
+   class path can name an operator implemented in any language. Its inputs take the Python argument names.
+8. A provider operator takes `OperatorInputs<TArgs>` as its inputs, not `TaskInputs<TArgs>`, which rejects a `Date`, a
+   `Record<string, unknown>` and a `Duration`. `Dag.task` and `TaskGroupRef.task` get one overload for it. A
+   `Duration` is for a `timedelta` argument, because a plain number reaches a `timedelta | int` argument as an integer.
 
 ## Signature
 
@@ -62,14 +66,25 @@ export interface ProviderOperatorMeta<TArgs extends object> {
   readonly module: string;
   readonly className: string;
   /** The Python argument name of each TypeScript argument. */
-  readonly params: { readonly [K in keyof TArgs]-?: { readonly name: string; readonly required?: boolean } };
+  readonly params: { readonly [K in keyof TArgs & string]: { readonly name: string; readonly required?: boolean } };
   /** Python names of the arguments that Airflow renders. */
   readonly templateFields?: readonly string[];
   readonly isSensor?: boolean;
 }
 
-/** Called in a Dag with the task's inputs. `dag.task(taskId, operatorTask)` adds it. */
-export type ProviderOperator<TArgs extends object, TResult> = (args: TaskInputs<TArgs>) => OperatorTask<TResult>;
+/** A time span, sent as a `timedelta`. A plain `number` reaches the operator as an integer. */
+export class Duration {
+  static seconds(value: number): Duration;
+  readonly totalSeconds: number;
+}
+
+/** What a Dag gives a provider operator for each argument: a value of its type, or another task's result. */
+export type OperatorInputs<TArgs extends object> = { readonly [K in keyof TArgs]: TaskRef | TArgs[K] };
+
+/** An operator that `dag.task(taskId, operator, inputs, options?)` adds as a task. */
+export interface ProviderOperator<TArgs extends object, TResult> extends Operator<TArgs, TResult> {
+  readonly meta: ProviderOperatorMeta<TArgs>;
+}
 
 export function defineProviderOperator<TArgs extends object, TResult = unknown>(
   meta: ProviderOperatorMeta<TArgs>,
@@ -96,27 +111,35 @@ export function registerProvider(info: ProviderInfo): void;
 ```
 
 ```ts
-/** A `useOperator` argument: a JSON value, a datetime, or another task's result as the whole argument. */
-export type OperatorArg = JsonValue | Date | TaskRef;
+/** `Dag.task` and `TaskGroupRef.task` get one more overload. */
+interface Dag {
+  task<TArgs extends object, TResult>(
+    taskId: string,
+    operator: ProviderOperator<TArgs, TResult>,
+    inputs: OperatorInputs<TArgs>,
+    options?: TaskOptions,
+  ): TaskRef<TResult>;
+}
+```
 
-/** Adds any operator by its Python class path. The arguments take their Python names and are not checked. */
+```ts
+/** A `useOperator` input: a JSON value, a datetime, a duration, or another task's result as the whole argument. */
+export type OperatorArg = JsonValue | Date | Duration | TaskRef;
+
+/** Adds any operator by its Python class path. Its inputs take the Python argument names and are not checked. */
 export function useOperator<TResult = unknown>(
   classpath: string,
-  kwargs?: Readonly<Record<string, OperatorArg>>,
-): OperatorTask<TResult>;
+): ProviderOperator<Record<string, OperatorArg>, TResult>;
 ```
 
 ```ts
 import { useOperator } from "@apache-airflow/ts-sdk";
 
-dag.task(
-  "write_report",
-  useOperator("airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator", {
-    s3_bucket: "reports",
-    s3_key: "runs/{{ run_id }}.json",
-    data: report,
-  }),
-);
+dag.task("write_report", useOperator("airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator"), {
+  s3_bucket: "reports",
+  s3_key: "runs/{{ run_id }}.json",
+  data: report,
+});
 ```
 
 Internal to the runtime:
@@ -235,10 +258,11 @@ import { PlaywrightTestOperator } from "@apache-airflow/providers-playwright/ope
 
 export const dag = new Dag("shop_checks", { schedule: "@hourly" });
 
-dag.task(
-  "smoke_checkout",
-  PlaywrightTestOperator({ testDir: "e2e", grep: "@checkout", baseUrl: "{{ var.value.shop_url }}" }),
-);
+dag.task("smoke_checkout", PlaywrightTestOperator, {
+  testDir: "e2e",
+  grep: "@checkout",
+  baseUrl: "{{ var.value.shop_url }}",
+});
 
 dag.task("read_banner", async () => {
   const context = await new PlaywrightHook("shop").getConn();
@@ -267,7 +291,7 @@ npm install --prefix /opt/airflow/ts @apache-airflow/ts-sdk @apache-airflow/prov
 ```
 
 ```
-Node coordinator     no bundle declares the task
+Node coordinator     TIRunContext.provider_operator is set
   node_modules/.bin/airflow-ts-provider-runner
     import the entry of each package with an "airflow" field   registerProvider() fills the registry
     look up TIRunContext.provider_operator's class path         import() loads only that operator's module

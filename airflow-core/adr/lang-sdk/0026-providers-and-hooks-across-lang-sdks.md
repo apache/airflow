@@ -73,10 +73,11 @@ provider, and the per-SDK ADRs use each SDK's first candidate below.
 
    | Implemented in | Python | TypeScript | Go | Java |
    |---|---|---|---|---|
-   | Python (`amazon`) | `apache-airflow-providers-amazon` (native) | `@apache-airflow/providers-python-amazon` | `github.com/apache/airflow/go-sdk/providers/python/amazon` | `org.apache.airflow:airflow-provider-python-amazon` |
+   | Python (`amazon`) | `apache-airflow-providers-amazon` (native) | `@apache-airflow/providers-python-amazon` | `github.com/apache/airflow/go-sdk/providers/python/amazon/v9` | `org.apache.airflow:airflow-provider-python-amazon` |
    | TypeScript (`playwright`) | `apache-airflow-providers-ts-playwright` | `@apache-airflow/providers-playwright` (native) | `github.com/apache/airflow/go-sdk/providers/ts/playwright` | `org.apache.airflow:airflow-provider-ts-playwright` |
 
-   The Python binding's code is `airflow.providers.<lang>.<name>`, and every operator class path starts with it. A
+   A binding has the provider's version, so a Go binding's path ends in `/vN` from major version 2 (ADR-0025). The
+   Python binding's code is `airflow.providers.<lang>.<name>`, and every operator class path starts with it. A
    native package's code and its entry in the coordinator providers path, for each SDK's first candidate:
 
    | | TypeScript (`playwright`) | Go (`helm`) | Java (`jdbc`) |
@@ -117,9 +118,11 @@ provider, and the per-SDK ADRs use each SDK's first candidate below.
        def __init__(self, *, test_dir: str, grep: str | None = None, base_url: str | None = None, **kwargs): ...
    ```
 
-   `LangSdkBinding` is a Task SDK base class, internal and not exported from `airflow.sdk`. It writes `task_type`,
-   `_task_module`, `_operator_kwargs` and `is_stub`, as ADR-0025's bindings do, and runs nothing in Python. A
-   generated class extends it and fills in the class path. A Python Dag uses `use_operator` from `airflow.sdk`, the
+   `LangSdkBinding` is a public base class of the Task SDK, exported from `airflow.sdk`, for generated bindings only.
+   A hand-written operator extends `BaseOperator`. `LangSdkBinding` writes `task_type`, `_task_module`,
+   `_operator_kwargs`, `is_stub` and the `provider_operator` marker, as ADR-0025's bindings do, and runs nothing in
+   Python. A generated class extends it and fills in the class path, so a Python binding stays a class. Its
+   constructor follows the Task SDK's compatibility rules. A Python Dag uses `use_operator` from `airflow.sdk`, the
    Python spelling of ADR-0025's `useOperator`, for an operator implemented in a Lang SDK without installing the
    Python binding:
 
@@ -154,8 +157,11 @@ provider, and the per-SDK ADRs use each SDK's first candidate below.
 
 6. **Connection types and their UI forms stay in Python.** A Lang SDK provider that adds a connection type declares
    it in its Python binding, released with the same version as the native package. The API server shows that
-   connection form only when the Python binding is installed there. Without it, users still create the connection
-   with the CLI, the REST API or an environment variable, and tasks read it as usual.
+   connection form only when the Python binding is installed there. Without it, `airflow connections add
+   --conn-type` replaces the unknown type with `generic`
+   ([connection_command.py#L319-L329](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/airflow-core/src/airflow/cli/commands/connection_command.py#L319-L329)).
+   Users create the connection with `--conn-json`, the REST API or an environment variable instead, which keep the
+   type, and tasks read it as usual.
 
 7. **Each runtime has a provider registry, which plays the role of `ProvidersManager`.** It is internal, and Dag
    authors never call it. A provider registers its ID, its Python binding, and three maps of lazy entries: operators
@@ -172,12 +178,13 @@ provider, and the per-SDK ADRs use each SDK's first candidate below.
    nothing fails the task with an error naming the package and where to install it.
 
 8. **Each SDK ships a provider runner, a second entry point next to the Dag bundle.** A task from a Python Dag, or
-   from another SDK's Dag, that uses a Lang SDK provider operator has no bundle in the implementing SDK. For a task
-   that no bundle declares, the coordinator starts the provider runner in place of a bundle:
+   from another SDK's Dag, that uses a Lang SDK provider operator has no bundle in the implementing SDK. ADR-0014
+   keeps no task IDs in the bundle metadata, so a coordinator cannot tell which bundle declares a task. It starts the
+   provider runner, in place of looking for a bundle, when `TIRunContext.provider_operator` is set:
 
    ```
    Python Dag        PlaywrightTestOperator(...)    the Python binding writes the class path and arguments
-   worker            coordinator of the implementing SDK, no bundle declares the task
+   worker            coordinator of the implementing SDK, TIRunContext.provider_operator is set
      provider runner   lists the providers path     loads no provider code
                        looks up the class path      loads only that operator
                        builds the operator from TIRunContext.provider_operator and runs it (ADR-0027)
@@ -227,20 +234,23 @@ provider, and the per-SDK ADRs use each SDK's first candidate below.
       "import_statements": {
         "python": "from airflow.providers.amazon.aws.operators.s3 import S3CreateObjectOperator",
         "typescript": "import { S3CreateObjectOperator } from \"@apache-airflow/providers-python-amazon/aws/operators/s3\";",
-        "go": "import \"github.com/apache/airflow/go-sdk/providers/python/amazon\"",
+        "go": "import \"github.com/apache/airflow/go-sdk/providers/python/amazon/v9\"",
         "java": "import org.apache.airflow.providers.python.amazon.aws.operators.s3.S3CreateObjectOperator;"
       }
     }
     ```
 
-    The extraction reads two new inputs next to `provider.yaml`. Every Lang SDK provider has a `provider.yaml` through
-    its Python binding, so `provider.yaml` stays the Registry's single source of providers:
+    The extraction reads two new inputs. It scans `providers/` for `provider.yaml`
+    ([extract_metadata.py#L576](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/dev/registry/extract_metadata.py#L576)),
+    and a Lang SDK provider's spec is outside it, under `<sdk>/providers/`. Every Lang SDK provider has a
+    `provider.yaml` through its Python binding, so `provider.yaml` stays the Registry's single source of providers:
 
     ```
-    providers/*/provider.yaml           (Python providers and Python bindings) ┐
-    providers/**/operator-spec.json                                            ├─> extract ─> providers.json   + implementation_language, packages[]
-    generated bindings in each SDK                                             ┘              modules.json     + import_statements
-                                                                                              versions/{id}/{version}/parameters.json
+    providers/*/provider.yaml                          (Python providers and Python bindings) ┐
+    providers/**/operator-spec.json                    (Python providers)                     │
+    {ts,go,java}-sdk/providers/**/operator-spec.json   (Lang SDK providers)                   ├─> extract ─> providers.json   + implementation_language, packages[]
+    generated bindings in each SDK                                                            ┘              modules.json     + import_statements
+                                                                                                             versions/{id}/{version}/parameters.json
     ```
 
     The Registry changes in this order:
