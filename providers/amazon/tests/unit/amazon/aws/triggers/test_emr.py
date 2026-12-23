@@ -461,8 +461,10 @@ class TestEmrServerlessStartJobTrigger:
         assert await trigger.get_task_state() == TaskInstanceState.DEFERRED
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait")
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel")
+    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel", autospec=True
+    )
     async def test_emr_serverless_trigger_cancellation(self, mock_safe_to_cancel, mock_async_wait):
         """
         Test that EmrServerlessStartJobTrigger cancels the job when task is killed
@@ -498,8 +500,10 @@ class TestEmrServerlessStartJobTrigger:
         mock_hook.conn.cancel_job_run.assert_called_once_with(applicationId="test_app", jobRunId="test_job")
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait")
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel")
+    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel", autospec=True
+    )
     async def test_emr_serverless_trigger_no_cancellation_when_unsafe(
         self, mock_safe_to_cancel, mock_async_wait
     ):
@@ -536,8 +540,10 @@ class TestEmrServerlessStartJobTrigger:
         mock_hook.conn.cancel_job_run.assert_not_called()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait")
-    @mock.patch("airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel")
+    @mock.patch("airflow.providers.amazon.aws.triggers.emr.async_wait", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.triggers.emr.EmrServerlessStartJobTrigger.safe_to_cancel", autospec=True
+    )
     async def test_emr_serverless_trigger_no_cancellation_when_disabled(
         self, mock_safe_to_cancel, mock_async_wait
     ):
@@ -725,7 +731,7 @@ class TestEmrServerlessSessionTrigger:
             botocore_config={"retries": {"max_attempts": 7}},
         )
 
-        with mock.patch.object(EmrServerlessSessionTrigger, "aws_hook_class") as hook_class:
+        with mock.patch.object(EmrServerlessSessionTrigger, "aws_hook_class", autospec=True) as hook_class:
             hook = trigger.hook()
 
         assert hook is hook_class.return_value
@@ -784,7 +790,9 @@ class TestEmrServerlessStopSessionTrigger:
             botocore_config={"retries": {"max_attempts": 7}},
         )
 
-        with mock.patch.object(EmrServerlessStopSessionTrigger, "aws_hook_class") as hook_class:
+        with mock.patch.object(
+            EmrServerlessStopSessionTrigger, "aws_hook_class", autospec=True
+        ) as hook_class:
             hook = trigger.hook()
 
         assert hook is hook_class.return_value

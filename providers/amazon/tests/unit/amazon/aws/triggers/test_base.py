@@ -114,7 +114,7 @@ class TestAwsBaseWaiterTrigger:
         assert args["foz"] == "baz"
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.base.async_wait")
+    @mock.patch("airflow.providers.amazon.aws.triggers.base.async_wait", autospec=True)
     async def test_run(self, wait_mock: MagicMock):
         self.trigger.return_key = "hello"
         self.trigger.return_value = "world"
@@ -131,6 +131,7 @@ class TestAwsBaseWaiterTrigger:
     @mock.patch(
         "airflow.providers.amazon.aws.triggers.base.async_wait",
         side_effect=AirflowException("AWS Glue job failed.\nTerminal failure"),
+        autospec=True,
     )
     async def test_run_error_yields_event(self, wait_mock: MagicMock):
         self.trigger.return_key = "hello"
