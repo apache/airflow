@@ -1367,6 +1367,15 @@ class SelectiveChecks:
                 "and for now we have core tests depending on them.[/]"
             )
             return True
+        # Component and provider release branches can inherit main's branch defaults.
+        # Fork pushes compare against the default branch regardless of the pushed ref.
+        if (
+            self._devel_common_dependencies_changed
+            and self._default_branch == "main"
+            and (self._fork_push or self._target_branch in ("", "main"))
+        ):
+            console_print("[warning]Running full set of tests because devel-common/pyproject.toml changed[/]")
+            return True
         if self._test_helpers_forcing_full_tests:
             console_print(
                 "[warning]Running full set of tests because test helpers that cannot be narrowed to their "
@@ -1508,10 +1517,8 @@ class SelectiveChecks:
         return False
 
     @cached_property
-    def _devel_common_dependencies_changed_on_main(self) -> bool:
-        return self._default_branch == "main" and bool(
-            self._matching_files(FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES)
-        )
+    def _devel_common_dependencies_changed(self) -> bool:
+        return bool(self._matching_files(FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES))
 
     @cached_property
     @_scoped_to_component_branch
@@ -1524,7 +1531,7 @@ class SelectiveChecks:
                 FileGroupForCi.ALL_PROVIDERS_DISTRIBUTION_CONFIG_FILES, CI_FILE_GROUP_MATCHES
             )
             or self._are_all_providers_affected()
-            or self._devel_common_dependencies_changed_on_main
+            or self._devel_common_dependencies_changed
             or self.full_tests_needed
         ) and self._default_branch == "main"
 
@@ -1831,8 +1838,6 @@ class SelectiveChecks:
         if self.full_tests_needed:
             return True
         if self._is_canary_run():
-            return True
-        if self._devel_common_dependencies_changed_on_main:
             return True
         if _only_new_ui_files():
             return False
@@ -2565,7 +2570,7 @@ class SelectiveChecks:
         # Non-provider mypy checks run as prek hooks in static checks.
         # Skip them when their relevant files haven't changed, unless devel-common
         # pyproject.toml changes on main (which affects all mypy checks).
-        if not self._devel_common_dependencies_changed_on_main:
+        if not (self._devel_common_dependencies_changed and self._default_branch == "main"):
             if (
                 not self._matching_files(FileGroupForCi.ALL_AIRFLOW_PYTHON_FILES, CI_FILE_GROUP_MATCHES)
                 and not self.is_uv_lock_update

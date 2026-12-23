@@ -154,11 +154,9 @@ flowchart TD
     D -->|no| YES1[True<br/>run everything]
     B -->|no - PULL_REQUEST| E{commit_ref missing?}
     E -->|yes| YES2[True]
-    E -->|no| Fp{pyproject.toml changed?}
+    E -->|no| Fp{root pyproject.toml changed?}
     Fp -->|yes| YES3[True]
-    Fp -->|no| G{generated provider<br/>dependencies changed?}
-    G -->|yes| YES4[True]
-    G -->|no| NO3[False]
+    Fp -->|no| NO3[False]
 ```
 
 `full_tests_needed` then layers a short-circuit ladder on top: it is `True` if
@@ -176,7 +174,9 @@ flowchart TD
     E2 -->|yes| T
     E2 -->|no| E3{git or standard<br/>provider files?}
     E3 -->|yes| T
-    E3 -->|no| E4{test helper loaded by every test run?<br/>tests_common pytest plugin + its imports}
+    E3 -->|no| D{devel-common/pyproject.toml<br/>changed on main?}
+    D -->|yes| T
+    D -->|no| E4{shared test helper that cannot be narrowed<br/>to specific importers?}
     E4 -->|yes| T
     E4 -->|no| E5{'full tests needed' label?}
     E5 -->|yes| T
@@ -206,10 +206,10 @@ turned on):
 flowchart TD
     CB{target branch chart/... or airflow-ctl/...?} -->|yes| COMP[only that component's tests ON,<br/>whatever changed; see below]
     CB -->|no| FTN
-    FTN{full_tests_needed?} -->|yes| ALL[every run_* area = ON<br/>all versions, all test types]
+    FTN{full_tests_needed?} -->|yes| ALL[full test selection<br/>versions decided separately]
     FTN -->|no| SEL[selective: gate each area on its file group]
     SEL --> RUT{run_unit_tests?}
-    RUT -->|canary OR uv.lock OR non-UI source files<br/>OR devel-common/pyproject.toml on main| UNIT[unit tests ON<br/>test types chosen by matched files]
+    RUT -->|canary OR uv.lock OR non-UI source files| UNIT[unit tests ON<br/>test types chosen by matched files]
     RUT -->|otherwise| NOUNIT[unit tests OFF]
     SEL --> AREAS[run_ui_tests, run_kubernetes_tests,<br/>run_helm_tests*, docs_build, run_api_tests,<br/>run_python_scans, run_task_sdk_tests, ...]
     UNIT --> IMG
@@ -293,9 +293,9 @@ representative examples (file → effect):
 | `airflow-core/docs/...rst`                            | `docs_build` (+ CI image)                                             | matches `DOC_FILES`; docs need the CI image to render |
 | `providers/amazon/.../s3.py`                          | unit tests with `Providers[amazon, …dependents]` + `Always`          | a provider file → only that provider and its direct dependents |
 | `airflow-core/src/airflow/jobs/scheduler_job_runner.py` | unit tests with **all** core test types                            | a core/other file → escape hatch runs all core types |
-| `devel-common/pyproject.toml`, with or without `uv.lock` | all provider unit tests and the usual provider distribution checks on `main` | the providers share the test helpers and their dependencies |
+| `devel-common/pyproject.toml`, with or without `uv.lock` | **full tests** on `main`, default versions | Core, Task SDK, airflow-ctl and provider tests share the same pytest plugin |
 | `uv.lock`, alone or with a provider or airflow-ctl `pyproject.toml` | unit tests with **all** core test types, Task SDK tests, `mypy-airflow-core` and `mypy-task-sdk`; no provider unit tests | a lock bump can upgrade a library that core or the Task SDK imports; the lock file alone does not make provider unit tests run |
-| `pyproject.toml`                                       | **full matrix, all versions**                                        | dependency surface changed → `_should_run_all_tests_and_versions` |
+| Root `pyproject.toml`                                  | **full matrix, all versions**                                        | dependency surface changed → `_should_run_all_tests_and_versions` |
 | `.github/workflows/ci-amd.yml` or `dev/breeze/src/...` | **full matrix**                                                      | environment files → can change the whole CI environment |
 | `.github/workflows/codeql-analysis.yml` (non-test workflow) | **basic checks only**                                           | non-test workflow → cannot affect tests (env-files carve-out) |
 | `scripts/ci/prek/check_*.py` (static-check hook)       | CI image + static checks, **no full matrix**                         | prek hooks are static checks → `Prek files` carve-out |
@@ -342,11 +342,11 @@ flowchart TD
 2. **Pull request, core change** (`scheduler_job_runner.py`). Still `full_tests_needed=False`, but the
    core/other escape hatch adds **all core test types**. Providers are not pulled in (no provider files
    changed). Default versions.
-3. **Pull request that changes `pyproject.toml`** (or a *test* workflow like `.github/workflows/ci-amd.yml`,
-   or the OpenAPI spec). `full_tests_needed=True` (and for `pyproject.toml` also `all_versions=True`). The
-   PR runs the **full matrix** — same as a canary — because the change can affect everything. (A *non-test*
-   workflow such as `codeql-analysis.yml`, or a `scripts/ci/prek/...` static-check hook, does **not** force
-   the full matrix — see the `Environment files` carve-outs above.)
+3. **Pull request to `main` that changes `devel-common/pyproject.toml`**. With or without `uv.lock`,
+   `full_tests_needed=True` and `all_versions=False` by default. This includes provider unit tests and
+   Compat against released Airflow versions. Test workflows such as `.github/workflows/ci-amd.yml` and
+   the OpenAPI spec also trigger full tests. Changing the root `pyproject.toml` additionally sets
+   `all_versions=True`. See the `Environment files` exceptions above for non-test workflows and prek hooks.
 4. **Full run of a release branch** (WORKFLOW_DISPATCH on `v3-1-test`, started by
    `release-branch-ci.yml` a few times a day or by a release manager). `full_tests_needed=True`,
    `all_versions=True`, `is_canary_run=True`. The full matrix plus all canary-only jobs run, and the
@@ -400,7 +400,8 @@ all versions), the cause is almost always a single rule that fired. To find it:
 3. **Check the usual escalation triggers** (any one of these forces the full matrix):
    * an **environment file** changed — `.github/workflows/*`, `dev/breeze/src/*`, `Dockerfile*`,
      `scripts/ci/*`, `scripts/docker/*`, (often this is the surprise: editing CI/breeze itself runs everything);
-   * **`pyproject.toml`** or generated provider dependencies changed (also forces `all_versions`);
+   * **`devel-common/pyproject.toml`** changed on `main` or the **root `pyproject.toml`** changed.
+     Only the root file also enables `all_versions` by default.
    * the **generated OpenAPI spec** or the client generator changed (the API contract);
    * a **`tests_common` helper loaded by every test run** (the pytest plugin, anything it imports,
      conftest or package `__init__` modules), a helper whose importers cannot be narrowed (it was
@@ -489,14 +490,14 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
 
 * `Full tests` case is enabled when the event is PUSH, SCHEDULE or WORKFLOW_DISPATCH, or we
   miss commit info, or any of the important environment files (`pyproject.toml`, `Dockerfile`, `scripts`,
-  etc.) changed, or the API *contract* changed (the generated OpenAPI spec or the client generator —
-  plain API source/test edits that leave the committed spec
-  untouched do **not** force full tests), or a `tests_common` helper loaded by every test run or whose
+  etc.) changed, or `devel-common/pyproject.toml` changed on `main`, or the API *contract* changed
+  (the generated OpenAPI spec or the client generator — plain API source/test edits that leave the
+  committed spec untouched do **not** force full tests), or a `tests_common` helper loaded by every test run or whose
   importers cannot be narrowed (helper deleted or renamed, `git grep` failed, or an importer outside the
   known test trees), or git / standard provider files changed, or when the `full tests needed` label is
   set. Any other changed `tests_common` helper only selects the tests that import it.
-  That enables all matrix combinations of variables (representative) and all possible test type. No further
-  checks are performed. See also [1] note below. Two exceptions narrow this: a PUSH that changed **only**
+  Full tests select all core test types and, on `main`, all providers. The version matrix is decided
+  separately. Two exceptions narrow this: a PUSH that changed **only**
   `.txt`/`.md` files skips full tests, and a PUSH with `--selective-tests-on-push` (which `ci-amd.yml`
   passes for pushes to release branches) is treated like a pull request — selective tests on default
   versions, not a `canary` run. A PUSH in a contributor fork is not a PUSH for this rule either: it is
@@ -506,20 +507,14 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   `apache/airflow`. The high-level flow and worked examples for these cases are in
   [The decision pipeline](#the-decision-pipeline) and
   [Worked examples](#worked-examples-pull-requests-pushes-and-canary-runs) above.
-* Python, Kubernetes, Backend, Kind, Helm versions are limited to "defaults" only unless `Full tests` mode
-  is enabled.
+* Python, Kubernetes and database versions follow `all_versions` and the version labels.
 * `Python scans`, `Javascript scans`, `API tests/codegen`, `UI`, `WWW`, `Kubernetes` tests and `DOC builds`
   are enabled if any of the relevant files have been changed.
-* `Helm` tests are run only if relevant files have been changed and if current branch is `main`.
+* `Helm` tests run on `main` for full tests or when relevant files change.
 * On a component's release branch (`chart/...`, `airflow-ctl/...`) only that component's tests run, always,
   with the images they need (none for airflow-ctl); other tests do not run, provider tests are skipped,
   and docs build only the chart's package. Static checks still run. See [Stage 2](#stage-2--decide-which-jobs-run).
-* In selective mode, changes to non-UI source files or `uv.lock` trigger unit tests. On `main`,
-  `devel-common/pyproject.toml` also triggers unit tests because every provider uses the shared pytest
-  plugin. This runs all provider tests, including Compat against released Airflow versions unless the
-  `latest versions only` label skips the provider distribution checks. Changing just this file also
-  selects the `Always` core tests, the standalone Airflow check, Special tests, lowest-dependency tests,
-  system tests and provider integrations.
+* In selective mode, changes to non-UI source files or `uv.lock` trigger unit tests.
 * `CI Image building` is enabled if either test are run, docs are build, or `uv.lock` changed.
 * `Task SDK tests` and the `mypy-task-sdk` check run when `Task SDK files` or `uv.lock` changed, because a
   lock file bump can upgrade a library the Task SDK imports (for example `kubernetes` in serde). Unlike a
@@ -883,7 +878,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-ts-sdk-e2e-tests                                    | Whether TypeScript SDK e2e tests should be run — on runtime-affecting `ts-sdk/`, TS e2e test, Node coordinator, or native Lang-SDK Dag parsing changes ("true"/"false") | true                                     |      |
 | run-ts-sdk-tests                                        | Whether TypeScript SDK unit tests should be run — on `ts-sdk/` changes except Markdown, `api-docs/`, and `docs/` ("true"/"false") | true                                     |      |
 | run-ui-tests                                            | Whether UI tests should be run ("true"/"false")                                                         | true                                     |      |
-| run-unit-tests                                          | Whether to run unit tests for full or canary runs, non-UI source changes, `uv.lock`, or `devel-common/pyproject.toml` on `main` ("true"/"false") | true                                     |      |
+| run-unit-tests                                          | Whether to run unit tests for full or canary runs, non-UI source changes or `uv.lock` ("true"/"false") | true                                     |      |
 | run-www-tests                                           | Whether Legacy WWW tests should be run ("true"/"false")                                                 | true                                     |      |
 | run-yaml-dag-e2e-tests                                  | Whether YAML Dag e2e tests should be run — on YAML Dag fixture/suite, its Go handler, executable coordinator, or native Lang-SDK Dag parsing changes ("true"/"false") | true                                     |      |
 | amd-runners                                             | List of labels assigned for runners for that build for public AMD runners                               | \["ubuntu-22.04"\]                       |      |
