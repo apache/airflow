@@ -107,7 +107,7 @@ if TYPE_CHECKING:
 
     from airflow.providers.cncf.kubernetes.hooks.kubernetes import PodOperatorHookProtocol
     from airflow.providers.cncf.kubernetes.secret import Secret
-    from airflow.providers.openlineage.extractors.base import OperatorLineage
+    from airflow.providers.openlineage.extractors import OperatorLineage
     from airflow.sdk import Context
 
 log = logging.getLogger(__name__)
@@ -813,7 +813,7 @@ class KubernetesPodOperator(BaseOperator):
     def get_openlineage_facets_on_complete(self, task_instance) -> OperatorLineage:
         """Report the confirmed workload pod separately from the Airflow worker environment."""
         from airflow.providers.common.compat.openlineage.facet import TagsRunFacet, TagsRunFacetFields
-        from airflow.providers.openlineage.extractors.base import OperatorLineage
+        from airflow.providers.openlineage.extractors import OperatorLineage
 
         if not self._supports_openlineage_pod_tags or self._openlineage_pod_identity is None:
             return OperatorLineage()
