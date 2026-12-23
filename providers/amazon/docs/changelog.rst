@@ -27,6 +27,11 @@ Changelog
 ---------
 
 .. note::
+  ``SageMakerEndpointOperator`` now waits for ``max_ingestion_time`` seconds. Without ``deferrable=True``
+  it used that number as a count of status checks, so with the default ``check_interval`` it waited about
+  30 times longer. If a task sets ``max_ingestion_time``, check that it leaves enough time to create the endpoint.
+
+.. note::
   CloudWatch remote log stream names now percent-encode ``%``, ``:``, and ``*`` (for example, ``:`` becomes
   ``%3A`` instead of ``_``) and hash paths over 460 characters so streams stay distinct and within CloudWatch's
   512-character limit. Airflow falls back to reading pre-upgrade stream names, so existing logs remain readable
