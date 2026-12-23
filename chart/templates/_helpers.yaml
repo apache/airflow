@@ -1349,10 +1349,10 @@ Usage:
       {{- $envNames = append $envNames .envName -}}
     {{- end -}}
     {{- with .Values.extraEnv -}}
-      {{- /* On invalid YAML, `fromYamlArray` returns a list holding the error message instead of failing */ -}}
+      {{- /* On invalid YAML, `fromYamlArray` returns the error message as a list item: skip it so the YAML parse error of the rendered `extraEnv` is the one reported */ -}}
       {{- range tpl . $ | fromYamlArray -}}
         {{- if kindIs "map" . -}}
-          {{- $envNames = append $envNames (.name | default "" | toString) -}}
+          {{- $envNames = append $envNames .name -}}
         {{- end -}}
       {{- end -}}
     {{- end -}}

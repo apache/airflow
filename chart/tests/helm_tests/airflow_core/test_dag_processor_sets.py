@@ -235,6 +235,10 @@ class TestDagProcessorSets:
                 ["dags-folder", "two"],
                 id="set-uses-parent-bundles",
             ),
+            pytest.param(
+                {"dagBundleConfigList": [_build_bundle("dags-folder")]}, ["dags-folder"], id="no-sets"
+            ),
+            pytest.param({**TEAM_SETS, "enabled": False}, ["dags-folder"], id="dag-processor-disabled"),
         ],
     )
     def test_shared_config_lists_the_bundles_of_every_dag_processor(self, dag_processor, expected):
@@ -267,6 +271,7 @@ class TestDagProcessorSets:
         [
             pytest.param("3.3.0", TEAM_SETS, id="before-3.3.1"),
             pytest.param("3.1.0", TEAM_SETS, id="3.1.0"),
+            pytest.param("3.4.0", {"dagBundleConfigList": [_build_bundle("dags-folder")]}, id="no-sets"),
         ],
     )
     def test_dag_processors_use_the_shared_config(self, airflow_version, dag_processor):
@@ -277,37 +282,44 @@ class TestDagProcessorSets:
         assert [_get_bundle_list_envs(doc) for doc in docs] == [[] for _ in docs]
 
     @pytest.mark.parametrize(
-        "values",
+        ("values", "expected"),
         [
-            pytest.param({"env": [USER_BUNDLE_LIST_ENV]}, id="env"),
+            pytest.param({"env": [USER_BUNDLE_LIST_ENV]}, USER_BUNDLE_LIST_ENV, id="env"),
             pytest.param(
                 {"secret": [{"envName": BUNDLE_LIST_ENV, "secretName": "bundles", "secretKey": "list"}]},
+                {"name": BUNDLE_LIST_ENV, "valueFrom": {"secretKeyRef": {"name": "bundles", "key": "list"}}},
                 id="secret",
             ),
             pytest.param(
                 {"extraEnv": f"- name: {BUNDLE_LIST_ENV}\n  value: '[]'\n"},
+                USER_BUNDLE_LIST_ENV,
                 id="extra-env",
             ),
-            pytest.param({"dagProcessor": {"env": [USER_BUNDLE_LIST_ENV]}}, id="dag-processor-env"),
+            pytest.param(
+                {"extraEnv": f"- name: '{{{{ \"{BUNDLE_LIST_ENV}\" }}}}'\n  value: '[]'\n"},
+                USER_BUNDLE_LIST_ENV,
+                id="templated-extra-env",
+            ),
+            pytest.param(
+                {"dagProcessor": {"env": [USER_BUNDLE_LIST_ENV]}},
+                USER_BUNDLE_LIST_ENV,
+                id="dag-processor-env",
+            ),
             pytest.param(
                 {"dagProcessor": {"sets": [_build_set("one", env=[USER_BUNDLE_LIST_ENV])]}},
+                USER_BUNDLE_LIST_ENV,
                 id="set-env",
             ),
         ],
     )
-    def test_bundle_list_env_set_by_the_user_is_kept(self, values):
+    def test_bundle_list_env_set_by_the_user_is_kept(self, values, expected):
         dag_processor = values.get("dagProcessor", {})
         docs = render_chart(
             values={**values, "dagProcessor": {"sets": [_build_set("one")], **dag_processor}},
             show_only=[DEPLOYMENT],
         )
 
-        envs = _get_bundle_list_envs(docs[0])
-        assert len(envs) == 1
-        if "secret" in values:
-            assert envs[0]["valueFrom"]["secretKeyRef"] == {"name": "bundles", "key": "list"}
-        else:
-            assert envs[0] == USER_BUNDLE_LIST_ENV
+        assert _get_bundle_list_envs(docs[0]) == [expected]
 
     @pytest.mark.parametrize(
         ("dag_processor", "message"),
@@ -364,6 +376,24 @@ class TestDagProcessorSets:
             )
 
         assert "cannot be set directly together with `dagProcessor.sets`" in ex_ctx.value.stderr.decode()
+
+    def test_invalid_extra_env_reports_the_yaml_error(self):
+        with pytest.raises(CalledProcessError) as ex_ctx:
+            render_chart(
+                values={"extraEnv": "- name: [unclosed\n", "dagProcessor": {"sets": [_build_set("one")]}},
+                show_only=[DEPLOYMENT],
+            )
+
+        assert "YAML parse error" in ex_ctx.value.stderr.decode()
+
+    def test_bundle_config_list_set_directly_without_sets(self):
+        config_value = json.dumps([_build_bundle("one")])
+        docs = render_chart(
+            values={"config": {"dag_processor": {"dag_bundle_config_list": config_value}}},
+            show_only=[CONFIGMAP],
+        )
+
+        assert f"dag_bundle_config_list = {config_value}" in docs[0]["data"]["airflow.cfg"]
 
     def test_pdb_per_set(self):
         docs = render_chart(
