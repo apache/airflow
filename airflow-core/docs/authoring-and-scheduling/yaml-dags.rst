@@ -536,6 +536,22 @@ in ``__init__`` is generally considered bad practice in the first place. Such
 processing should generally be done in ``execute`` instead, which is always
 called after template rendering has been performed.
 
+Including template files
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+A template can pull in another file with Jinja's ``{% include %}``,
+``{% import %}``, or ``{% extends %}``. The file is looked up relative to the
+directory containing the YAML document:
+
+.. code-block:: yaml
+
+    tasks:
+      - id: report
+        uses: airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator
+        with:
+          sql:
+            $t: "{% include 'sql/report.sql' %}"
+
 Accepting a date, datetime, or delta argument
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -965,6 +981,8 @@ implemented in a future release.
   objects`_). A Python object cannot yet be given for other Dag- and task-level
   keys, such as ``executor_config`` or a ``Param`` in ``params``, or for a
   timetable's arguments.
+* **Template search path.** ``template_searchpath`` is not accepted (see
+  `Including template files`_).
 * **Templates in notifier arguments.** ``$t`` cannot be passed to ``$import``,
   so a notifier's message cannot be marked as a template yet.
 
