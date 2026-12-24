@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import time
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -70,8 +70,36 @@ async def test_trigger_recovers_from_transient_poll_error():
 
 
 @pytest.mark.asyncio
-async def test_trigger_kill():
-    trigger = OpenAIAgentSessionTrigger("openai_default", "session", 1, time.time() + 60)
+@pytest.mark.parametrize(
+    ("outcome_max_iterations", "expected_kwargs"), [(None, {}), (3, {"clear_outcome": True})]
+)
+async def test_trigger_kill(outcome_max_iterations, expected_kwargs):
+    trigger = OpenAIAgentSessionTrigger(
+        "openai_default",
+        "session",
+        1,
+        time.time() + 60,
+        outcome_max_iterations=outcome_max_iterations,
+    )
     with patch.object(OpenAIHook, "cancel_agent_session", autospec=True) as cancel:
         await trigger.on_kill()
     assert cancel.call_args.args[1] == "session"
+    assert cancel.call_args.kwargs == expected_kwargs
+
+
+@pytest.mark.asyncio
+async def test_trigger_polls_for_outcome():
+    trigger = OpenAIAgentSessionTrigger(
+        "openai_default", "session", 1, time.time() + 60, outcome_id="outc", outcome_max_iterations=3
+    )
+    event = {"status": "error", "session_id": "session", "message": "Outcome failed"}
+    with patch.object(OpenAIHook, "poll_agent_session", autospec=True, return_value=event) as poll:
+        events = [result.payload async for result in trigger.run()]
+    assert events == [event]
+    poll.assert_called_once_with(ANY, "session", outcome_id="outc", outcome_max_iterations=3)
+
+
+def test_trigger_restores_payload_without_outcome():
+    payload = {"conn_id": "openai_default", "session_id": "session", "poll_interval": 1, "end_time": 2}
+    _, kwargs = OpenAIAgentSessionTrigger(**payload).serialize()
+    assert kwargs == payload

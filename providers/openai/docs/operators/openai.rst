@@ -263,8 +263,10 @@ Managed Agents sessions
 
 Use :class:`~airflow.providers.openai.operators.agent.OpenAIAgentSessionOperator`
 to submit a message to OpenAI's Managed Agents service. The service runs the agent
-loop. Airflow waits for the first turn to complete, optionally releasing the worker
-with ``deferrable=True``. This requires access to the beta Agents API on your
+loop. Without ``outcome``, Airflow waits for the first turn to complete. With
+``outcome``, it waits for the verdict of the :ref:`outcome evaluation
+<howto/operator:OpenAIAgentSessionOperator:outcomes>`. Either way, ``deferrable=True``
+releases the worker while waiting. This requires access to the beta Agents API on your
 configured endpoint.
 
 .. exampleinclude:: /../../openai/tests/system/openai/example_openai_agent.py
@@ -282,20 +284,25 @@ Parameters
   with a model in ``session_kwargs["agent"]``.
 * ``session_kwargs``: SDK session creation options, including agent overrides,
   ``vault_ids`` and ``metadata``. The keys ``input``, ``environment``, ``agent_id``
-  and ``stream`` are reserved.
+  and ``stream`` are reserved, and ``events`` cannot be combined with ``outcome``.
+* ``outcome``: What the session's work is evaluated against, as a dict with the keys
+  ``model``, ``input`` (the evaluation criteria) and ``max_iterations`` (the maximum
+  number of evaluations). Templated. See :ref:`Outcomes
+  <howto/operator:OpenAIAgentSessionOperator:outcomes>`.
 * ``conn_id``: OpenAI connection, defaulting to ``openai_default``.
 * ``deferrable``: Whether to release the worker while waiting. Defaults to the
   Airflow ``operators.default_deferrable`` setting.
 * ``poll_interval``: Seconds between checks, defaulting to 10.
-* ``timeout``: Seconds to wait for completion, defaulting to 3600. A shorter
-  ``execution_timeout`` still applies to a deferred task and preempts the
-  cancel-on-timeout path below.
+* ``timeout``: Seconds to wait for completion, defaulting to 3600. With ``outcome``,
+  this covers all revisions and evaluations. A shorter ``execution_timeout`` still
+  applies to a deferred task and preempts the cancel-on-timeout path below.
 
 Transient polling failures are retried; three consecutive failures fail the task.
 
 The operator returns the session ID. When XCom pushing is enabled, it also writes
-``session_id``, ``turn_id`` and the turn's available token ``usage``. Usage includes
-the Airflow ``try_number``; it represents the current attempt, not cumulative spend
+``session_id``, ``turn_id`` and the turn's available token ``usage``. With ``outcome``,
+``turn_id`` is the latest root turn (subagent turns are ignored) and ``usage`` is that of
+the whole session. Usage includes the Airflow ``try_number``; it represents the current attempt, not cumulative spend
 across retries. Full message histories and artifacts are not stored in XCom.
 Retrieve them with ``OpenAIHook().get_conn().beta.agents.sessions.items`` and
 ``.artifacts`` using the returned session ID.
@@ -307,19 +314,49 @@ not executed by the operator and fail the task when requested; use service-side
 tools instead. A self-hosted environment must have an independently managed worker.
 
 On timeout or polling failure, the operator requests cancellation of its session's
-active turn. It retains the session and artifacts for inspection. Cancellation does
-not delete the environment or guarantee that its resources have been released.
-Killing a synchronous task also requests cancellation. Cancellation of a killed
-deferred task requires Airflow 3.3 or newer; on older versions, cancel it manually.
-A hard worker termination or Airflow execution timeout can bypass cleanup. Retrying
-the task creates another session and can repeat external side effects.
+active turn. With ``outcome``, it first clears the outcome to stop pending evaluations,
+also when the outcome fails or the task is killed. It retains the session and artifacts
+for inspection. Cancellation does not delete the environment or guarantee that its
+resources have been released. Killing a synchronous task also requests cancellation.
+Cancellation of a killed deferred task requires Airflow 3.3 or newer; on older versions,
+cancel it manually. A hard worker termination or Airflow execution timeout can bypass
+cleanup. Retrying the task creates another session and can repeat external side effects.
+
+.. _howto/operator:OpenAIAgentSessionOperator:outcomes:
+
+Outcomes
+^^^^^^^^
+
+An outcome makes the service evaluate the agent's work, which can lead to revision turns.
+With ``outcome``, the task succeeds only when the evaluation verdict is ``pass``.
+
+.. exampleinclude:: /../../openai/tests/system/openai/example_openai_agent_outcome.py
+    :language: python
+    :start-after: [START howto_operator_openai_agent_outcome]
+    :end-before: [END howto_operator_openai_agent_outcome]
+
+The task fails when:
+
+* the verdict is still ``needs_revision`` after ``max_iterations`` evaluations;
+* an evaluation fails or is interrupted;
+* a turn fails or is cancelled, or the session fails;
+* the agent requests a client-side function tool;
+* no verdict is reached within ``timeout``.
+
+To render ``max_iterations`` from a template, set ``render_template_as_native_obj=True``
+on the Dag. Use the ``outcome`` argument rather than a ``set_outcome`` event in
+``session_kwargs["events"]``: with the event alone, the task does not wait for the verdict.
+
+The operator does not check for ``budget_reached``, so a session paused by its spend
+control can keep the task waiting until ``timeout``.
 
 Hook methods
 ^^^^^^^^^^^^
 
 :class:`~airflow.providers.openai.hooks.openai.OpenAIHook` provides
 ``create_agent``, ``create_agent_session``, ``get_agent_session`` and
-``cancel_agent_session``. ``poll_agent_session`` checks the first turn of a fresh,
-exclusively owned session; it is not a general waiter for reused sessions.
+``cancel_agent_session``. ``poll_agent_session`` checks a fresh, exclusively owned
+session: its first turn, or with ``outcome_max_iterations`` the outcome verdict. It is
+not a general waiter for reused sessions.
 For other resources, use the SDK client returned by ``get_conn()``. See the
 `OpenAI Agents API reference <https://developers.openai.com/api/reference/python/resources/beta/subresources/agents>`__.

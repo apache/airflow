@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from enum import Enum, StrEnum
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal, TypeVar, overload
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
         VectorStoreDeleted,
     )
     from openai.types.batch import Batch
+    from openai.types.beta.agents.sessions.outcome_evaluation import OutcomeEvaluation
     from openai.types.chat import (
         ChatCompletionAssistantMessageParam,
         ChatCompletionFunctionMessageParam,
@@ -125,6 +127,40 @@ def build_batch_error(message: str, termination_reason: str | None) -> AirflowEx
         return OpenAIBatchJobException(message)
     exception_class = _TERMINATION_REASON_EXCEPTIONS.get(termination_reason, OpenAIBatchJobException)
     return exception_class(message)
+
+
+def _evaluate_agent_outcome(
+    evaluations: Sequence[OutcomeEvaluation], *, max_iterations: int
+) -> dict[str, str] | None:
+    """
+    Judge a Managed Agents outcome from its evaluations.
+
+    :param evaluations: Evaluations of the outcome, newest first.
+    :param max_iterations: The ``max_iterations`` the outcome was configured with.
+    :return: A ``success`` or ``error`` result, or ``None`` while the verdict is still open.
+    """
+    if not evaluations:
+        return None
+    latest = evaluations[0]
+    if latest.status == "failed":
+        message = f"Agent outcome {latest.outcome_id} evaluation failed"
+        if latest.error is not None:
+            message += f" ({latest.error.code}): {latest.error.message}"
+        return {"status": "error", "message": message}
+    if latest.status == "interrupted":
+        return {"status": "error", "message": f"Agent outcome {latest.outcome_id} evaluation was interrupted"}
+    if latest.status != "completed":
+        return None
+    if latest.verdict == "pass":
+        return {"status": "success"}
+    if latest.verdict == "needs_revision" and len(evaluations) >= max_iterations:
+        message = (
+            f"Agent outcome {latest.outcome_id} still needs revision after {len(evaluations)} evaluation(s)"
+        )
+        if latest.feedback is not None:
+            message += f": {latest.feedback}"
+        return {"status": "error", "message": message}
+    return None
 
 
 def validate_execute_complete_event(event: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -701,29 +737,70 @@ class OpenAIHook(BaseHook):
         """Retrieve a Managed Agents session, including required actions and usage."""
         return self._managed_agents.sessions.retrieve(session_id)
 
-    def cancel_agent_session(self, session_id: str) -> None:
-        """Request cancellation of the session's active turn, preserving its history and artifacts."""
-        self._managed_agents.sessions.events.create(
-            session_id, events=[{"type": "agent.session.input.cancel"}]
-        )
-
-    def poll_agent_session(self, session_id: str) -> dict[str, Any] | None:
+    def cancel_agent_session(self, session_id: str, *, clear_outcome: bool = False) -> None:
         """
-        Check the first turn of a fresh, exclusively owned session.
+        Request cancellation of the session's active turn, preserving its history and artifacts.
+
+        :param session_id: Session to cancel.
+        :param clear_outcome: First stop pending outcome evaluations, so that they cannot request
+            another revision. The cancellation is requested even if this fails.
+        """
+        try:
+            if clear_outcome:
+                self._managed_agents.sessions.events.create(
+                    session_id, events=[{"type": "agent.session.input.clear_outcome"}]
+                )
+        finally:
+            self._managed_agents.sessions.events.create(
+                session_id, events=[{"type": "agent.session.input.cancel"}]
+            )
+
+    def poll_agent_session(
+        self,
+        session_id: str,
+        *,
+        outcome_max_iterations: int | None = None,
+        outcome_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        Check a fresh, exclusively owned session.
+
+        Without an outcome, this judges the first turn. With one, a completed turn is not
+        enough: this waits for the verdict of the outcome evaluation.
 
         Return a terminal result, or ``None`` while waiting. An idle session without
         a visible turn is not completion: the submitted input may still be queued.
         This helper must not be used to wait for subsequent turns of a reused session.
+
+        :param session_id: Session to check.
+        :param outcome_max_iterations: ``max_iterations`` of the session's outcome, or ``None``
+            if the session has no outcome.
+        :param outcome_id: ID of the outcome. Read from the session when not given.
         """
         session = self.get_agent_session(session_id)
-        turns = self._managed_agents.sessions.turns.list(session_id, order="asc", limit=1)
-        turn = turns.data[0] if turns.data else None
+        if outcome_max_iterations is None:
+            turns = self._managed_agents.sessions.turns.list(session_id, order="asc", limit=1)
+            turn = turns.data[0] if turns.data else None
+        else:
+            turns = self._managed_agents.sessions.turns.list(session_id, order="desc", limit=100)
+            turn = next((item for item in turns.data if item.subagent_id is None), None)
         result: dict[str, Any] = {"session_id": session_id}
         if turn is not None:
             result["turn_id"] = turn.id
-            result["usage"] = turn.usage.model_dump(mode="json") if turn.usage is not None else None
+            usage = turn.usage if outcome_max_iterations is None else session.usage
+            result["usage"] = usage.model_dump(mode="json") if usage is not None else None
             if turn.status == "completed":
-                return {**result, "status": "success"}
+                if outcome_max_iterations is None:
+                    return {**result, "status": "success"}
+                if outcome_id is None and session.outcome is not None:
+                    outcome_id = session.outcome.id
+                if outcome_id is not None:
+                    evaluations = self._managed_agents.sessions.outcome_evaluations.list(
+                        outcome_id, session_id=session_id, order="desc", limit=100
+                    )
+                    verdict = _evaluate_agent_outcome(evaluations.data, max_iterations=outcome_max_iterations)
+                    if verdict is not None:
+                        return {**result, **verdict}
             if turn.status in {"failed", "cancelled"}:
                 message = f"Agent turn {turn.id} {turn.status}"
                 if turn.error is not None:
