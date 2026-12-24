@@ -137,18 +137,23 @@ the trigger is restarted) does not get the events the others consume
 meanwhile. They are committed, and the subscriber comes back at the
 current position like any late subscriber. In ack mode the manager
 records, per lane, how many of the events broadcast while it was away
-the others acknowledged or rejected with no failure (an event the
-broker redelivers after that counts again), and the lowest and highest
-:meth:`~SharedStreamProducer.get_event_position` of them, and logs
-them as a warning when a trigger with the same classpath and kwargs
-subscribes again. Events that failed or that no subscriber
-took are left out: the producer is expected to redeliver them, so the
-subscriber that comes back can still get them. The warning also gives
-how many events broadcast while it was away are still unresolved; they
-are missed too if the others acknowledge them. The record is in memory
-only: it is lost when the triggerer restarts or when the trigger comes
-back on another triggerer, and only the latest 100 subscribers that
-left a stream are kept.
+the others acknowledged or rejected with no failure, and the lowest and
+highest :meth:`~SharedStreamProducer.get_event_position` of them, and
+logs them as a warning when a trigger with the same classpath and
+kwargs subscribes again. An event it had taken when it left is counted
+the same way if its trigger events were then discarded, as for a paused
+asset watcher. Events that failed or that no subscriber took are left
+out: the producer is expected to redeliver them, so the subscriber that
+comes back can still get them. The warning also gives how many of these
+events are still unresolved; they are missed too if the others
+acknowledge them. Once an event of the lane has failed, the count and
+the range are an upper bound: a broker that commits cumulatively, such
+as Kafka, redelivers the events after a held one although the others
+had resolved them, so they count again, and a subscriber that comes
+back before that gets them. The record is in memory only: it is lost
+when the triggerer restarts or when the trigger comes back on another
+triggerer, and only the latest 100 subscribers that left a stream are
+kept.
 
 **``shared_stream_subscriber_queue_size`` in ack mode**: the bound is
 still "unprocessed raw events per subscriber". The manager does **not**
@@ -525,6 +530,8 @@ class _SubscriberBinding:
     # come. They keep the event uncommitted while the subscriber stays, so a sole subscriber's event is
     # redelivered; once it leaves a group that others still poll, they are dropped so the group advances.
     discarded_seqs: set[int] = field(default_factory=set)
+    # The record the subscriber started when it left with the event in hand: a discarded event is missed.
+    missed_record: dict[Hashable, _MissedEvents] | None = None
 
 
 @dataclass
@@ -555,7 +562,7 @@ class _OutstandingEntry:
 class _MissedEvents:
     """Events of one lane the other subscribers resolved while a subscriber was away."""
 
-    # Kafka redelivers the events after a held one although they were resolved: they count again.
+    # An upper bound once an event failed: Kafka redelivers the resolved events after a held one.
     consumed: int = 0
     first_position: Any = None
     last_position: Any = None
@@ -1097,6 +1104,14 @@ class _SharedStreamGroup:
                 self._drop_discarded(event_id=event_id, trigger_id=trigger_id, binding=binding)
 
     def _drop_discarded(self, *, event_id: int, trigger_id: int, binding: _SubscriberBinding) -> None:
+        record = binding.missed_record
+        if (
+            binding.discarded_seqs
+            and record is not None
+            and (entry := self._outstanding.get(event_id)) is not None
+            and not any(lanes is record for lanes in entry.missed_by)
+        ):
+            entry.missed_by.append(record)
         for seq in binding.discarded_seqs:
             binding.unconfirmed_seqs.discard(seq)
             self._seq_index.pop(seq, None)
@@ -1224,19 +1239,22 @@ class _SharedStreamGroup:
                 unresolved[entry.lane] = unresolved.get(entry.lane, 0) + 1
         return unresolved
 
-    def _start_missed_record_for(self, trigger_id: int) -> None:
+    def _start_missed_record_for(self, trigger_id: int) -> dict[Hashable, _MissedEvents] | None:
         # A force-failed subscriber gets no more events, so its record starts then, not when it unsubscribes.
         identity = self._identities.pop(trigger_id, None)
         if identity is not None and self._ack_required:
-            self._start_missed_record(identity)
+            return self._start_missed_record(identity)
+        return None
 
-    def _start_missed_record(self, identity: Hashable) -> None:
+    def _start_missed_record(self, identity: Hashable) -> dict[Hashable, _MissedEvents] | None:
         if identity in self._identities.values():
-            return
+            return None
         self._missed.pop(identity, None)
         if len(self._missed) >= _MAX_MISSED_RECORDS_PER_STREAM:
             del self._missed[next(iter(self._missed))]
-        self._missed[identity] = {}
+        record: dict[Hashable, _MissedEvents] = {}
+        self._missed[identity] = record
+        return record
 
     def unsubscribe(self, trigger_id: int) -> None:
         # Active subscribers exit through their consuming task being cancelled
@@ -1245,7 +1263,7 @@ class _SharedStreamGroup:
         self._failed_subscribers.discard(trigger_id)
         # Also when this is the last subscriber: a later subscriber restarts the stream from the
         # committed offset, and the events committed for it are missed by this one as well.
-        self._start_missed_record_for(trigger_id)
+        record = self._start_missed_record_for(trigger_id)
         # Capture the event the subscriber is currently sitting on (if any)
         # before clearing it from the open-windows map.
         open_event_id = self._open_windows.get(trigger_id)
@@ -1279,6 +1297,7 @@ class _SharedStreamGroup:
                 # (window_closed=True, persist confirmations may still be draining) or
                 # is currently sitting on it (open window). Resolve via the acknowledged path.
                 binding.window_closed = True
+                binding.missed_record = record
                 if self._subscribers:
                     self._drop_discarded(event_id=event_id, trigger_id=trigger_id, binding=binding)
                 else:

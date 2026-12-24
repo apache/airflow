@@ -3933,6 +3933,107 @@ async def test_events_still_unresolved_when_the_subscriber_comes_back_are_logged
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resolution", "expected"),
+    [
+        pytest.param(
+            "discard-then-leave",
+            [
+                {
+                    "trigger_id": 3,
+                    "lane": "p0",
+                    "consumed": 1,
+                    "unresolved": 0,
+                    "first_position": 1,
+                    "last_position": 1,
+                }
+            ],
+            id="discard-then-leave",
+        ),
+        pytest.param(
+            "leave-then-discard",
+            [
+                {
+                    "trigger_id": 3,
+                    "lane": "p0",
+                    "consumed": 1,
+                    "unresolved": 0,
+                    "first_position": 1,
+                    "last_position": 1,
+                }
+            ],
+            id="leave-then-discard",
+        ),
+        pytest.param("persisted", [], id="persisted"),
+    ],
+)
+async def test_event_left_with_is_recorded_when_its_trigger_event_is_discarded(caplog, resolution, expected):
+    cls = _make_feed_trigger_class()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        async with _consume_in_background(manager.subscribe(trigger_id=1, trigger=staying, key=key)) as c1:
+            leaving = manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key).__aiter__()
+            await _feed(cls, 1)
+            await c1.wait_for(1)
+            await _pull_raw(leaving)
+            seq = manager.bind_pending_event(trigger_id=2, key=key)
+            assert seq is not None
+            if resolution == "discard-then-leave":
+                manager.mark_discarded([seq])
+                await manager.unsubscribe(2, key)
+            elif resolution == "leave-then-discard":
+                await manager.unsubscribe(2, key)
+                manager.mark_discarded([seq])
+            else:
+                manager.confirm_persisted([seq])
+                await manager.unsubscribe(2, key)
+            await _wait_until_advanced(cls, 1)
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert _get_missed_warnings(caplog) == expected
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+class _GatedFeedProducer(_PositionedFeedProducer):
+    async def advance(self, batch):
+        self._trigger_cls.advance_started.set()
+        await self._trigger_cls.advance_gate.wait()
+        await super().advance(batch)
+
+
+@pytest.mark.asyncio
+async def test_events_no_subscriber_took_are_not_counted_as_unresolved(caplog):
+    cls = _make_feed_trigger_class(_GatedFeedProducer)
+    cls.advance_started = asyncio.Event()
+    cls.advance_gate = asyncio.Event()
+    stuck = cls(region="stuck")
+    key = stuck.shared_stream_key()
+    manager = SharedStreamManager(max_subscriber_queue=1)
+    try:
+        manager.subscribe(trigger_id=1, trigger=stuck, key=key)
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        await manager.unsubscribe(2, key)
+        # The second event overflows the stuck subscriber; their advance then blocks the pump.
+        await _feed(cls, 1, 2)
+        await asyncio.wait_for(cls.advance_started.wait(), timeout=1.0)
+        # No subscriber is left to take these; they wait behind the blocked advance.
+        await _feed(cls, 3, 4)
+        await _wait_until_fanned_out(cls)
+        assert len(manager._groups[key]._outstanding) == 2
+        manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert _get_missed_warnings(caplog) == []
+    finally:
+        cls.advance_gate.set()
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
 async def test_failed_stream_keeps_no_record_entry():
     cls = _make_feed_trigger_class()
     trigger = cls(region="only")
