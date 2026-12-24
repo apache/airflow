@@ -44,6 +44,7 @@ from airflow.sdk.importers.yaml_importer.models._mapping import (
     ZipRef,
 )
 from airflow.sdk.importers.yaml_importer.models._values import (
+    ArgRef,
     ConstRef,
     FileRef,
     ImportArgumentLiteral,
@@ -163,6 +164,7 @@ def _check_node_roles() -> None:
     """List each node by the roles it fills, so mypy checks it against them; never called."""
     _: tuple[type[ArgumentNode], ...] = (ExpandRef, ExpandPlaceholder)
     _values: tuple[type[ValueNode], ...] = (
+        ArgRef,
         XComRef,
         TemplateRef,
         FileRef,
