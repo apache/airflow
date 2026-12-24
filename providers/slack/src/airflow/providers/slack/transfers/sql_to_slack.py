@@ -47,6 +47,7 @@ class SqlToSlackApiFileOperator(BaseSqlToSlackOperator):
         Should contain supported extension which referenced to ``SUPPORTED_FILE_FORMATS``.
         It is also possible to set compression in extension:
         ``filename.csv.gzip``, ``filename.json.zip``, etc.
+        This does not apply to HTML files, because pandas cannot compress them.
     :param sql_hook_params: Extra config params to be passed to the underlying hook.
         Should match the desired hook constructor params.
     :param parameters: The parameters to pass to the SQL query.
