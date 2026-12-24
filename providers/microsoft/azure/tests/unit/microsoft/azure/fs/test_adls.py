@@ -35,7 +35,7 @@ pytestmark = pytest.mark.db_test
 
 @pytest.fixture
 def mocked_blob_file_system():
-    with mock.patch("adlfs.AzureBlobFileSystem") as m:
+    with mock.patch("adlfs.AzureBlobFileSystem", autospec=True) as m:
         yield m
 
 

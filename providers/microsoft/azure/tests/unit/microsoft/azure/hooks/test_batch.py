@@ -67,7 +67,7 @@ class TestAzureBatchHook:
         assert isinstance(conn, BatchClient)
         assert hook.connection is conn, "`connection` property should be cached"
 
-    @mock.patch(f"{MODULE}.get_sync_default_azure_credential")
+    @mock.patch(f"{MODULE}.get_sync_default_azure_credential", autospec=True)
     def test_fallback_to_default_azure_credential_when_name_and_key_is_not_provided(
         self, mock_get_default_credential, create_mock_connections
     ):
@@ -103,10 +103,11 @@ class TestAzureBatchHook:
 
     def test_configure_pool_with_latest_vm(self):
         with mock.patch(
-            "airflow.providers.microsoft.azure.hooks.batch.AzureBatchHook._get_latest_verified_image_vm_and_sku"
+            "airflow.providers.microsoft.azure.hooks.batch.AzureBatchHook._get_latest_verified_image_vm_and_sku",
+            autospec=True,
         ) as mock_getvm:
             hook = AzureBatchHook(azure_batch_conn_id=self.test_vm_conn_id)
-            mock_getvm.return_value = ("test-sku", mock.Mock())
+            mock_getvm.return_value = ("test-sku", mock.Mock(spec=batch_models.BatchVmImageReference))
             pool = hook.configure_pool(
                 pool_id="mypool",
                 vm_size="test_vm_size",
@@ -118,7 +119,7 @@ class TestAzureBatchHook:
             )
             assert isinstance(pool, batch_models.BatchPoolCreateOptions)
 
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_create_pool(self, mock_batch):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_vm_conn_id)
         pool = hook.configure_pool(
@@ -134,18 +135,18 @@ class TestAzureBatchHook:
         hook.create_pool(pool=pool)
         hook.connection.create_pool.assert_called_once_with(pool)
 
-    @mock.patch(f"{MODULE}.time.sleep", return_value=None)
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.time.sleep", return_value=None, autospec=True)
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_wait_for_all_nodes_success_immediately(self, _mock_batch, mock_sleep):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_vm_conn_id)
 
-        pool = mock.Mock()
+        pool = mock.Mock(spec=batch_models.BatchPool)
         pool.id = "mypool"
         pool.target_dedicated_nodes = 2
         pool.resize_errors = None
 
-        node_idle_1 = mock.Mock(state=batch_models.BatchNodeState.IDLE)
-        node_idle_2 = mock.Mock(state=batch_models.BatchNodeState.IDLE)
+        node_idle_1 = mock.Mock(spec=batch_models.BatchNode, state=batch_models.BatchNodeState.IDLE)
+        node_idle_2 = mock.Mock(spec=batch_models.BatchNode, state=batch_models.BatchNodeState.IDLE)
 
         hook.connection.get_pool.return_value = pool
         hook.connection.list_nodes.return_value = [node_idle_1, node_idle_2]
@@ -160,18 +161,18 @@ class TestAzureBatchHook:
         hook.connection.list_nodes.assert_called_once_with("mypool")
         assert mock_sleep.call_count == 0
 
-    @mock.patch(f"{MODULE}.time.sleep", return_value=None)
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.time.sleep", return_value=None, autospec=True)
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_wait_for_all_nodes_waits_for_node_count(self, _mock_batch, mock_sleep):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_vm_conn_id)
 
-        pool = mock.Mock()
+        pool = mock.Mock(spec=batch_models.BatchPool)
         pool.id = "mypool"
         pool.target_dedicated_nodes = 2
         pool.resize_errors = None
 
-        node_idle_1 = mock.Mock(state=batch_models.BatchNodeState.IDLE)
-        node_idle_2 = mock.Mock(state=batch_models.BatchNodeState.IDLE)
+        node_idle_1 = mock.Mock(spec=batch_models.BatchNode, state=batch_models.BatchNodeState.IDLE)
+        node_idle_2 = mock.Mock(spec=batch_models.BatchNode, state=batch_models.BatchNodeState.IDLE)
 
         hook.connection.get_pool.return_value = pool
         hook.connection.list_nodes.side_effect = [
@@ -188,20 +189,20 @@ class TestAzureBatchHook:
         assert hook.connection.list_nodes.call_count == 2
         assert mock_sleep.call_count == 1
 
-    @mock.patch(f"{MODULE}.time.sleep", return_value=None)
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.time.sleep", return_value=None, autospec=True)
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_wait_for_all_nodes_retries_until_ready(self, _mock_batch, mock_sleep):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_vm_conn_id)
 
-        pool = mock.Mock()
+        pool = mock.Mock(spec=batch_models.BatchPool)
         pool.id = "mypool"
         pool.target_dedicated_nodes = 2
         pool.resize_errors = None
 
-        node_starting_1 = mock.Mock(state=batch_models.BatchNodeState.STARTING)
-        node_starting_2 = mock.Mock(state=batch_models.BatchNodeState.STARTING)
-        node_idle_1 = mock.Mock(state=batch_models.BatchNodeState.IDLE)
-        node_idle_2 = mock.Mock(state=batch_models.BatchNodeState.IDLE)
+        node_starting_1 = mock.Mock(spec=batch_models.BatchNode, state=batch_models.BatchNodeState.STARTING)
+        node_starting_2 = mock.Mock(spec=batch_models.BatchNode, state=batch_models.BatchNodeState.STARTING)
+        node_idle_1 = mock.Mock(spec=batch_models.BatchNode, state=batch_models.BatchNodeState.IDLE)
+        node_idle_2 = mock.Mock(spec=batch_models.BatchNode, state=batch_models.BatchNodeState.IDLE)
 
         hook.connection.get_pool.return_value = pool
         hook.connection.list_nodes.side_effect = [
@@ -218,12 +219,12 @@ class TestAzureBatchHook:
         assert hook.connection.list_nodes.call_count == 2
         assert mock_sleep.call_count == 1
 
-    @mock.patch(f"{MODULE}.time.sleep", return_value=None)
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.time.sleep", return_value=None, autospec=True)
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_wait_for_all_nodes_resize_error(self, _mock_batch, mock_sleep):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_vm_conn_id)
 
-        pool = mock.Mock()
+        pool = mock.Mock(spec=batch_models.BatchPool)
         pool.id = "mypool"
         pool.target_dedicated_nodes = 2
         pool.resize_errors = ["resize failed"]
@@ -237,7 +238,7 @@ class TestAzureBatchHook:
             )
         assert mock_sleep.call_count == 0
 
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_job_configuration_and_create_job(self, mock_batch):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_vm_conn_id)
         job = hook.configure_job(job_id="myjob", pool_id="mypool")
@@ -245,7 +246,7 @@ class TestAzureBatchHook:
         assert isinstance(job, batch_models.BatchJobCreateOptions)
         hook.connection.create_job.assert_called_once_with(job)
 
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_add_single_task_to_job(self, mock_batch):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_vm_conn_id)
         task = hook.configure_task(task_id="mytask", command_line="echo hello")
@@ -253,21 +254,21 @@ class TestAzureBatchHook:
         assert isinstance(task, batch_models.BatchTaskCreateOptions)
         hook.connection.create_task.assert_called_once_with("myjob", task)
 
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_wait_for_all_task_to_complete_timeout(self, mock_batch):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_cloud_conn_id)
         with pytest.raises(TimeoutError):
             hook.wait_for_job_tasks_to_complete("myjob", -1)
 
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_wait_for_all_task_to_complete_all_success(self, mock_batch):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_cloud_conn_id)
 
-        task1 = mock.Mock()
+        task1 = mock.Mock(spec=batch_models.BatchTask)
         task1.state = batch_models.BatchTaskState.COMPLETED
         task1.execution_info.result = batch_models.BatchTaskExecutionResult.SUCCESS
 
-        task2 = mock.Mock()
+        task2 = mock.Mock(spec=batch_models.BatchTask)
         task2.state = batch_models.BatchTaskState.COMPLETED
         task2.execution_info.result = batch_models.BatchTaskExecutionResult.SUCCESS
 
@@ -277,15 +278,15 @@ class TestAzureBatchHook:
         assert results == []
         hook.connection.list_tasks.assert_called_once_with("myjob")
 
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_wait_for_all_task_to_complete_failures(self, mock_batch):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_cloud_conn_id)
 
-        task1 = mock.Mock()
+        task1 = mock.Mock(spec=batch_models.BatchTask)
         task1.state = batch_models.BatchTaskState.COMPLETED
         task1.execution_info.result = batch_models.BatchTaskExecutionResult.SUCCESS
 
-        task2 = mock.Mock()
+        task2 = mock.Mock(spec=batch_models.BatchTask)
         task2.state = batch_models.BatchTaskState.COMPLETED
         task2.execution_info.result = batch_models.BatchTaskExecutionResult.FAILURE
 
@@ -295,7 +296,7 @@ class TestAzureBatchHook:
         assert results == [task2]
         hook.connection.list_tasks.assert_called_once_with("myjob")
 
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_connection_success(self, mock_batch):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_cloud_conn_id)
         hook.connection.list_jobs.return_value = iter([])
@@ -303,7 +304,7 @@ class TestAzureBatchHook:
         assert status is True
         assert msg == "Successfully connected to Azure Batch."
 
-    @mock.patch(f"{MODULE}.BatchClient")
+    @mock.patch(f"{MODULE}.BatchClient", autospec=True)
     def test_connection_failure(self, mock_batch):
         hook = AzureBatchHook(azure_batch_conn_id=self.test_cloud_conn_id)
         hook.connection.list_jobs = PropertyMock(side_effect=Exception("Authentication failed."))
