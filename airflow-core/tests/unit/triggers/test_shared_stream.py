@@ -4182,6 +4182,97 @@ async def test_events_a_stopping_stream_still_commits_count_as_unresolved(caplog
 
 
 @pytest.mark.asyncio
+async def test_events_a_stopping_stream_abandons_are_not_counted_as_unresolved(caplog):
+    cls = _make_feed_trigger_class(_GatedFeedProducer)
+    cls.advance_started = asyncio.Event()
+    cls.advance_gate = asyncio.Event()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    next_task = None
+    leaving_last: asyncio.Task | None = None
+    try:
+        stream = manager.subscribe(trigger_id=1, trigger=staying, key=key).__aiter__()
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        await manager.unsubscribe(2, key)
+        await _feed(cls, 1)
+        await _pull_raw(stream)
+        next_task = await _resume_past_yield(stream)
+        await asyncio.wait_for(cls.advance_started.wait(), timeout=1.0)
+        await _feed(cls, 2)
+        await asyncio.wait_for(next_task, timeout=1.0)
+        # Its trigger event is never confirmed once the stream stops, so the event is redelivered.
+        assert manager.bind_pending_event(trigger_id=1, key=key) is not None
+        leaving_last = asyncio.create_task(manager.unsubscribe(1, key))
+        for _ in range(1000):
+            if key not in manager._groups:
+                break
+            await asyncio.sleep(0)
+        manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert [w["unresolved"] for w in _get_missed_warnings(caplog)] == [1]
+    finally:
+        cls.advance_gate.set()
+        if leaving_last is not None:
+            await leaving_last
+        await manager.unsubscribe(3, key)
+
+
+class _GatedRaisingFeedProducer(_PositionedFeedProducer):
+    async def advance(self, batch):
+        self._trigger_cls.advance_started.set()
+        await self._trigger_cls.advance_gate.wait()
+        raise ConnectionError("broker unavailable")
+
+
+@pytest.mark.asyncio
+async def test_stream_whose_advance_failed_counts_nothing_as_unresolved(caplog):
+    cls = _make_feed_trigger_class(_GatedRaisingFeedProducer)
+    cls.advance_started = asyncio.Event()
+    cls.advance_gate = asyncio.Event()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    still_draining: list[bool] = []
+
+    async def consume_then_bring_back_the_leaver() -> None:
+        try:
+            async for _ in manager.subscribe(trigger_id=1, trigger=staying, key=key):
+                pass
+        except ConnectionError:
+            still_draining.append(key in manager._draining)
+            manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+    consumer = None
+    try:
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        consumer = asyncio.create_task(consume_then_bring_back_the_leaver())
+        await asyncio.sleep(0)
+        await manager.unsubscribe(2, key)
+        await _feed(cls, 1)
+        await asyncio.wait_for(cls.advance_started.wait(), timeout=1.0)
+        # Resolved behind the advance that fails, so it is redelivered.
+        await _feed(cls, 2)
+        group = manager._groups[key]
+        for _ in range(1000):
+            if group._outstanding and not any(entry.pending for entry in group._outstanding.values()):
+                break
+            await asyncio.sleep(0)
+        assert len(group._outstanding) == 1
+        cls.advance_gate.set()
+        await asyncio.wait_for(consumer, timeout=1.0)
+
+        assert still_draining == [True], "the leaver must come back while the failed stream is draining"
+        assert _get_missed_warnings(caplog) == []
+    finally:
+        cls.advance_gate.set()
+        if consumer is not None:
+            await _cancel_quietly(consumer)
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
 async def test_record_already_logged_takes_no_more_positions(caplog):
     cls = _make_feed_trigger_class(_FailingPositionFeedProducer)
     staying = cls(region="staying")

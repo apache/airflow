@@ -650,6 +650,8 @@ class _SharedStreamGroup:
         self._event_position_failed: bool = False
         # The entries of the batch the pump is advancing: out of _outstanding, not yet recorded as missed.
         self._advancing: list[_OutstandingEntry] = []
+        # Set when an advance raised: the pump then exits and commits nothing more.
+        self._advance_failed: bool = False
 
     def start(self) -> None:
         """Start the underlying poll loop. Call exactly once per group."""
@@ -753,6 +755,7 @@ class _SharedStreamGroup:
                         await producer.advance(batch)
                     except (Exception, asyncio.CancelledError) as exc:
                         self._advancing = []
+                        self._advance_failed = True
                         failure: Exception
                         if isinstance(exc, asyncio.CancelledError):
                             if (task := asyncio.current_task()) is not None and task.cancelling():
@@ -1244,10 +1247,28 @@ class _SharedStreamGroup:
             return self._ack_drain(trigger_id, queue)
         return _drain(queue)
 
-    def count_unresolved_missed(self, record: dict[Hashable, _MissedEvents]) -> dict[Hashable, int]:
-        """Count, per lane, the events not advanced yet that the subscriber of ``record`` may have missed."""
+    def count_unresolved_missed(
+        self, record: dict[Hashable, _MissedEvents], *, stopping: bool = False
+    ) -> dict[Hashable, int]:
+        """
+        Count, per lane, the events not advanced yet that the subscriber of ``record`` may have missed.
+
+        For a group that is ``stopping``, only the events its pump still advances.
+        """
+        if not stopping:
+            entries = [*self._outstanding.values(), *self._advancing]
+        elif self._advance_failed:
+            entries = []
+        else:
+            # A stopping pump advances only the resolved head of each lane; the rest is redelivered.
+            entries = list(self._advancing)
+            for lane_queue in self._lane_queues.values():
+                for event_id in lane_queue:
+                    if self._outstanding[event_id].pending:
+                        break
+                    entries.append(self._outstanding[event_id])
         unresolved: dict[Hashable, int] = {}
-        for entry in [*self._outstanding.values(), *self._advancing]:
+        for entry in entries:
             if not entry.may_be_missed():
                 continue
             # An event it left with counts while its trigger events may still be discarded.
@@ -1500,8 +1521,8 @@ class SharedStreamManager:
         if lanes is None:
             return
         unresolved: dict[Hashable, int] = {}
-        for live in [group, *self._draining.get(group.key, [])]:
-            for lane, count in live.count_unresolved_missed(lanes).items():
+        for live, stopping in [(group, False), *((g, True) for g in self._draining.get(group.key, []))]:
+            for lane, count in live.count_unresolved_missed(lanes, stopping=stopping).items():
                 unresolved[lane] = unresolved.get(lane, 0) + count
         for lane in [*lanes, *(lane for lane in unresolved if lane not in lanes)]:
             missed = lanes.get(lane, _MissedEvents())
