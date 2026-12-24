@@ -39,8 +39,9 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import Any, Literal
+
+from pydantic_ai import Choice, Choices
 
 from airflow.providers.common.ai.exceptions import LowConfidenceError
 from airflow.providers.common.ai.policies.decision import DecisionPolicy, UncertainAction
@@ -60,7 +61,6 @@ __all__ = [
     "failed_record",
     "finalize_record",
     "initial_decided_by",
-    "picked_key",
     "policy_fails",
     "policy_record",
     "review_reason",
@@ -78,32 +78,6 @@ ReviewReason = Literal["require_approval", "below_threshold", "missing_confidenc
 DecidedBy = Literal["model", "human", "timeout_default", "policy", "timeout", "error"]
 
 _UNCERTAIN: tuple[ReviewReason, ...] = ("below_threshold", "missing_confidence")
-
-_NOT_LOADED = object()
-Choice: Any = _NOT_LOADED
-Choices: Any = _NOT_LOADED
-
-
-def _choice_types() -> tuple[Any, Any]:
-    """
-    Return pydantic-ai's ``(Choice, Choices)``, or ``(None, None)`` before 2.46.0.
-
-    Loaded on first use rather than at import: importing ``pydantic_ai`` costs most of a second,
-    and this module is imported by the retry policy at Dag-parse time, where nothing needs it yet.
-    Tests patch the module attributes directly, which this honours.
-    """
-    global Choice, Choices
-    if Choice is _NOT_LOADED or Choices is _NOT_LOADED:
-        try:
-            from pydantic_ai import (
-                Choice as loaded_choice,
-                Choices as loaded_choices,
-            )
-        except ImportError:  # pydantic-ai < 2.46.0: build the same schema from an Enum instead
-            Choice = Choices = None
-        else:
-            Choice, Choices = loaded_choice, loaded_choices
-    return Choice, Choices
 
 
 def validate_decision_policy(policy: Any) -> DecisionPolicy:
@@ -315,42 +289,10 @@ def described_choices(name: str, options: Mapping[str, str | None]) -> type[Any]
     """
     Build the type a model picks one of ``options`` from, each option carrying its description.
 
-    With a description on any option the schema renders as ``anyOf`` of ``{const, description}``
-    instead of a bare ``enum`` list. That is the one JSON Schema shape that carries a description
-    per value, and it is what both a text model's tool schema and pydantic-ai's decision models
-    read an option's meaning from. On pydantic-ai 2.46+ the type is its ``Choices``; before that,
-    an ``Enum`` whose schema hook emits the same shape. Either way the model has to answer with one
-    of the keys, in the order given, and :func:`picked_key` returns that key whichever type answered.
+    With a description on any option the schema is ``anyOf`` of ``{const, description}`` instead of a
+    bare ``enum`` list. Text models and decision models both read an option's meaning from there.
+    The model has to answer with one of the keys, offered in the order given.
     """
-    keys = list(options)
-    descriptions = {key: text for key, text in options.items() if text}
-    choice, choices = _choice_types()
-    if choices is not None:
-        if not descriptions:
-            return choices(keys, name=name)
-        return choices({key: choice(descriptions.get(key)) for key in keys}, name=name)
-
-    # Generated member names: Enum reserves ``_sunder_`` names and ``mro``, and a key need not be an
-    # identifier. The key is the member's value, which is what the schema, the model and ``picked`` use.
-    enum_cls: type[Enum] = Enum(name, {f"option_{i}": key for i, key in enumerate(keys)})  # type: ignore[misc]
-    if not descriptions:
-        return enum_cls
-
-    def json_schema(cls: type[Enum], core_schema: Any, handler: Any) -> dict[str, Any]:
-        rendered: list[dict[str, Any]] = []
-        for member in cls:
-            option: dict[str, Any] = {"const": member.value, "type": "string"}
-            if text := descriptions.get(member.value):
-                option["description"] = text
-            rendered.append(option)
-        return {"anyOf": rendered, "title": cls.__name__}
-
-    # pydantic looks this hook up on the type when it builds the schema, so attaching it to the
-    # functional-API enum is the same as defining it in a class body.
-    setattr(enum_cls, "__get_pydantic_json_schema__", classmethod(json_schema))
-    return enum_cls
-
-
-def picked_key(value: Any) -> str:
-    """Return the key a picked option stands for: ``Choices`` answers with the key, the Enum fallback with a member."""
-    return value.value if isinstance(value, Enum) else str(value)
+    if not any(options.values()):
+        return Choices(list(options), name=name)
+    return Choices({key: Choice(text or None) for key, text in options.items()}, name=name)

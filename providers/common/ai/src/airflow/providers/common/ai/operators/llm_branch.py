@@ -32,7 +32,6 @@ from airflow.providers.common.ai.utils.decision import (
     describe_confidence,
     described_choices,
     initial_decided_by,
-    picked_key,
     policy_record,
     review_reason,
     threshold_for,
@@ -238,12 +237,9 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
 
         agent = self.build_agent()
         result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
-        output = result.output
 
-        # The output type validated the pick, so it is a task ID (or IDs) in either encoding.
-        branches: str | list[str] = (
-            [picked_key(item) for item in output] if isinstance(output, list) else picked_key(output)
-        )
+        # The output type validated the pick, so it is a task ID, or a list of them.
+        branches: str | list[str] = result.output
 
         if not branches:
             raise ValueError(
