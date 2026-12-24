@@ -24,7 +24,10 @@ from airflow.dag_processing.dagbag import _get_bundle_team_name, _validate_execu
 from airflow.dag_processing.loop_checks import normalize_loops
 from airflow.dag_processing.mapped_task_checks import check_mapped_tasks
 from airflow.models.pool import Pool
+from airflow.serialization.encoders import encode_timetable
 from airflow.serialization.enums import Encoding
+from airflow.serialization.lang_sdk.encoders import build_timetable
+from airflow.serialization.lang_sdk.helpers import is_stored_form
 from airflow.serialization.serialized_objects import DagSerialization
 
 if TYPE_CHECKING:
@@ -56,6 +59,23 @@ class FillConfigDefaults(RawDagStep):
 
     def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
         DagSerialization.fill_config_defaults(data)
+
+
+class BuildTimetables(RawDagStep):
+    """
+    Replace the ``timetable`` of the Dag with the stored form of the timetable its schedule describes.
+
+    An SDK sends a cron expression or a preset as a string, no schedule as null, and a built-in timetable as
+    the import path of its class with the arguments to construct it. The step builds the timetable a Python Dag
+    gets, as ``schedule`` does, with the Dag's own timezone for a cron expression. A timetable in the stored form
+    is left as it is, for the validation to decode.
+    """
+
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        dag = data["dag"]
+        if "timetable" not in dag or is_stored_form(dag["timetable"]):
+            return
+        dag["timetable"] = encode_timetable(build_timetable(dag))
 
 
 class ApplyTeamRules(SerializedDagStep):
@@ -107,7 +127,7 @@ class CheckDagResultTasks(SerializedDagStep):
 
 
 # Run in list order. A step appended to a list runs after the built-in ones.
-PRE_VALIDATE_STEPS: list[RawDagStep] = [FillConfigDefaults()]
+PRE_VALIDATE_STEPS: list[RawDagStep] = [FillConfigDefaults(), BuildTimetables()]
 POST_VALIDATE_STEPS: list[SerializedDagStep] = [
     ApplyTeamRules(),
     NormalizeLoops(),
