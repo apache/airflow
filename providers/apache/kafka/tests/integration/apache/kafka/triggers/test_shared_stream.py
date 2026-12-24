@@ -354,6 +354,10 @@ class TestKafkaSharedStreamProducerIntegration:
         try:
             _produce(topic, [b"m0"])
             assert await asyncio.wait_for(anext(stuck_stream), timeout=30) == b"m0"
+            # Pulling again before the timeout would move past m0 and acknowledge it.
+            await _wait_until(
+                lambda: any(e["event"] == "Ack timeout; force-failing subscriber" for e in caplog)
+            )
             with pytest.raises(AckTimeout):
                 await asyncio.wait_for(anext(stuck_stream), timeout=30)
             assert self._get_committed(topic) < 0
