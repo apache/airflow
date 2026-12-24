@@ -20,19 +20,38 @@ import contextlib
 import copy
 import json
 import logging
+import warnings
 from collections.abc import ItemsView, Iterable, Mapping, MutableMapping, ValuesView
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
+from airflow.sdk._shared.timezones.rfc3339 import is_iso8601_datetime, is_rfc3339_datetime
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
 from airflow.sdk.definitions._internal.types import NOTSET, is_arg_set
-from airflow.sdk.exceptions import ParamValidationError
+from airflow.sdk.exceptions import ParamValidationError, RemovedInAirflow4Warning
+from airflow.sdk.log import mask_secret
 
 if TYPE_CHECKING:
+    from referencing import Registry
+
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.dag import DAG
     from airflow.sdk.types import Operator
 
 logger = logging.getLogger(__name__)
+
+
+def _check_date_time(value: Any) -> bool:
+    if is_rfc3339_datetime(value):
+        return True
+    if not is_iso8601_datetime(value):
+        return False
+    # stacklevel=1: a deeper level lands in a jsonschema frame, where the warning is dropped.
+    warnings.warn(
+        f"Param value {value!r} for format='date-time' is deprecated. Use RFC 3339 with a timezone offset.",
+        RemovedInAirflow4Warning,
+        stacklevel=1,
+    )
+    return True
 
 
 class Param:
@@ -50,6 +69,9 @@ class Param:
     __version__: ClassVar[int] = 1
 
     CLASS_IDENTIFIER = "__class"
+
+    # Where a $ref in the schema resolves; None keeps jsonschema's default, which also fetches remote ones.
+    _schema_registry: ClassVar[Registry | None] = None
 
     def __init__(
         self,
@@ -105,17 +127,21 @@ class Param:
             if suppress_exception:
                 return None
             raise ParamValidationError("No value passed and Param has no default value")
+        format_checker = FormatChecker()
+        format_checker.checks("date-time")(_check_date_time)
         try:
             validate(
                 final_val,
                 self.schema,
-                format_checker=FormatChecker(),
+                format_checker=format_checker,
+                **({} if self._schema_registry is None else {"registry": self._schema_registry}),
             )
 
         except ValidationError as err:
             if suppress_exception:
                 return None
-            raise ParamValidationError(err) from None
+            validator = err.validator if isinstance(err.validator, str) else None
+            raise ParamValidationError(err, validator=validator) from None
         self.value = final_val
         return final_val
 
@@ -303,8 +329,10 @@ class DagParam(ResolveMixin):
     ideal use case of this class is to implicitly convert args passed to a
     method decorated by ``@dag``.
 
-    It can be used to parameterize a Dag. You can overwrite its value by setting
-    it on conf when you trigger your DagRun.
+    It can be used to parameterize a Dag. The value comes from the task's ``params``,
+    so a task-level param with the same name wins over it. You can overwrite it by
+    setting it on conf when you trigger your DagRun, unless
+    ``[core] dag_run_conf_overrides_params`` is ``False``.
 
     This can also be used in templates by accessing ``{{ context.params }}``.
 
@@ -329,14 +357,11 @@ class DagParam(ResolveMixin):
         return ()
 
     def resolve(self, context: Context) -> Any:
-        """Pull DagParam value from DagRun context. This method is run during ``op.execute()``."""
-        with contextlib.suppress(KeyError):
-            if context["dag_run"].conf:
-                return context["dag_run"].conf[self._name]
-        if self._default is not NOTSET:
-            return self._default
+        """Pull DagParam value from the task's params. This method is run during ``op.execute()``."""
         with contextlib.suppress(KeyError):
             return context["params"][self._name]
+        if self._default is not NOTSET:
+            return self._default
         raise RuntimeError(f"No value could be resolved for parameter {self._name}")
 
     def serialize(self) -> dict:
@@ -364,6 +389,35 @@ class DagParam(ResolveMixin):
         return cls(current_dag=current_dag, name=data["name"], default=data["default"])
 
 
+def merge_conf_and_validate_params(params: ParamsDict, dagrun_conf: dict[str, Any] | None) -> dict[str, Any]:
+    """
+    Overlay ``dagrun_conf`` on *params* and validate them, returning the resolved values.
+
+    The conf only applies when ``[core] dag_run_conf_overrides_params`` is on for this process.
+    String values whose schema has ``format="password"`` are registered with the secrets masker.
+    """
+    from airflow.sdk.configuration import conf
+
+    if dagrun_conf:
+        # Mask dagrun_conf's password-format values unconditionally, regardless of
+        # dag_run_conf_overrides_params: dag_run.conf remains accessible to task code and
+        # templates via context["dag_run"].conf even when this setting is False, so those values
+        # need to be registered with the masker either way, not only when merged into task params.
+        _mask_password_values(params, dagrun_conf)
+
+    if conf.getboolean("core", "dag_run_conf_overrides_params") and dagrun_conf:
+        # Mask params' own current values before logging params below: dag.params/task.params
+        # may carry a password-format default that was never overridden by dagrun_conf, and that
+        # default would otherwise be logged raw here before the final masking call after validate().
+        _mask_password_values(params, params.dump())
+        logger.debug("Updating task params (%s) with DagRun.conf (%s)", params, dagrun_conf)
+        params.update(dagrun_conf)
+
+    resolved_params = params.validate()
+    _mask_password_values(params, resolved_params)
+    return resolved_params
+
+
 def process_params(
     dag: DAG,
     task: Operator,
@@ -372,16 +426,24 @@ def process_params(
     suppress_exception: bool,
 ) -> dict[str, Any]:
     """Merge, validate params, and convert them into a simple dict."""
-    from airflow.sdk.configuration import conf
-
-    dagrun_conf = dagrun_conf or {}
-
     params = ParamsDict(suppress_exception=suppress_exception)
     with contextlib.suppress(AttributeError):
         params.update(dag.params)
     if task.params:
         params.update(task.params)
-    if conf.getboolean("core", "dag_run_conf_overrides_params") and dagrun_conf:
-        logger.debug("Updating task params (%s) with DagRun.conf (%s)", params, dagrun_conf)
-        params.update(dagrun_conf)
-    return params.validate()
+    return merge_conf_and_validate_params(params, dagrun_conf)
+
+
+def _mask_password_values(params: ParamsDict, values: dict[str, Any]) -> None:
+    """Register string values declared with schema format="password" as secrets."""
+    for key, value in values.items():
+        if not isinstance(value, str):
+            continue
+        try:
+            param_schema = params.get_param(key).schema
+        except KeyError:
+            continue
+        schema_type = param_schema.get("type")
+        is_string = schema_type == "string" or (isinstance(schema_type, list) and "string" in schema_type)
+        if is_string and param_schema.get("format") == "password":
+            mask_secret(value)

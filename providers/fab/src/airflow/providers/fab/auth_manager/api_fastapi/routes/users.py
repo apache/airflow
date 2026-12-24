@@ -19,6 +19,7 @@ from __future__ import annotations
 from fastapi import Depends, Path, Query, status
 
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
+from airflow.api_fastapi.core_api.security import get_user as get_current_user
 from airflow.providers.fab.auth_manager.api_fastapi.datamodels.users import (
     UserBody,
     UserCollectionResponse,
@@ -26,10 +27,14 @@ from airflow.providers.fab.auth_manager.api_fastapi.datamodels.users import (
     UserResponse,
 )
 from airflow.providers.fab.auth_manager.api_fastapi.parameters import get_effective_limit
-from airflow.providers.fab.auth_manager.api_fastapi.routes.login import _get_flask_app
+from airflow.providers.fab.auth_manager.api_fastapi.routes.login import (
+    _get_flask_app,
+    _release_scoped_session,
+)
 from airflow.providers.fab.auth_manager.api_fastapi.routes.router import fab_router
 from airflow.providers.fab.auth_manager.api_fastapi.security import requires_fab_custom_view
 from airflow.providers.fab.auth_manager.api_fastapi.services.users import FABAuthManagerUsers
+from airflow.providers.fab.auth_manager.models import User
 from airflow.providers.fab.www.security import permissions
 
 
@@ -47,7 +52,7 @@ from airflow.providers.fab.www.security import permissions
     dependencies=[Depends(requires_fab_custom_view("POST", permissions.RESOURCE_USER))],
 )
 def create_user(body: UserBody) -> UserResponse:
-    with _get_flask_app().app_context():
+    with _get_flask_app().app_context(), _release_scoped_session():
         return FABAuthManagerUsers.create_user(body=body)
 
 
@@ -69,7 +74,7 @@ def get_users(
     offset: int = Query(0, ge=0, description="Number of items to skip before starting to collect results."),
 ) -> UserCollectionResponse:
     """List users with pagination and ordering."""
-    with _get_flask_app().app_context():
+    with _get_flask_app().app_context(), _release_scoped_session():
         return FABAuthManagerUsers.get_users(order_by=order_by, limit=limit, offset=offset)
 
 
@@ -86,7 +91,7 @@ def get_users(
 )
 def get_user(username: str = Path(..., min_length=1)) -> UserResponse:
     """Get a user by username."""
-    with _get_flask_app().app_context():
+    with _get_flask_app().app_context(), _release_scoped_session():
         return FABAuthManagerUsers.get_user(username=username)
 
 
@@ -107,10 +112,13 @@ def update_user(
     body: UserPatchBody,
     username: str = Path(..., min_length=1),
     update_mask: str | None = Query(None, description="Comma-separated list of fields to update"),
+    caller: User = Depends(get_current_user),
 ) -> UserResponse:
     """Update an existing user."""
-    with _get_flask_app().app_context():
-        return FABAuthManagerUsers.update_user(username=username, body=body, update_mask=update_mask)
+    with _get_flask_app().app_context(), _release_scoped_session():
+        return FABAuthManagerUsers.update_user(
+            username=username, body=body, update_mask=update_mask, caller=caller
+        )
 
 
 @fab_router.delete(
@@ -127,5 +135,5 @@ def update_user(
 )
 def delete_user(username: str = Path(..., min_length=1)):
     """Delete a user by username."""
-    with _get_flask_app().app_context():
+    with _get_flask_app().app_context(), _release_scoped_session():
         FABAuthManagerUsers.delete_user(username=username)

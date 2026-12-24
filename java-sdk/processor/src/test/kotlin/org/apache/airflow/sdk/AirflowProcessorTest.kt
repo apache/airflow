@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk
 
+import com.google.testing.compile.Compilation
 import com.google.testing.compile.CompilationSubject.assertThat
 import com.google.testing.compile.Compiler
 import com.google.testing.compile.JavaFileObjectSubject
@@ -1955,8 +1956,8 @@ class AirflowProcessorTest {
       )
     assertThat(compilation).failed()
     assertThat(compilation).hadErrorContaining(
-      "@Airflow.TaskGroup class 'Staging' must be nested in an @Airflow.Dag class or in another " +
-        "@Airflow.TaskGroup class",
+      "@Airflow.TaskGroup class 'Staging' must be nested in an @Airflow.Dag class or in an " +
+        "@Airflow.TaskGroup or @Airflow.Loop class",
     )
   }
 
@@ -3071,5 +3072,905 @@ class AirflowProcessorTest {
     Server.create(arrayOf("--describe-sources", target.path)).serve(bundle)
 
     Assertions.assertEquals("""{"orders":"org.apache.airflow.example.TestExample"}""", target.readText())
+  }
+
+  private fun loadGeneratedClasses(compilation: Compilation): ClassLoader {
+    val classes =
+      compilation
+        .generatedFiles()
+        .filter { it.kind == JavaFileObject.Kind.CLASS }
+        .associate {
+          it.name
+            .removePrefix("/CLASS_OUTPUT/")
+            .removeSuffix(".class")
+            .replace('/', '.') to it.openInputStream().readBytes()
+        }
+    return object : ClassLoader(javaClass.classLoader) {
+      override fun findClass(name: String): Class<*> {
+        val bytes = classes[name] ?: throw ClassNotFoundException(name)
+        return defineClass(name, bytes, 0, bytes.size)
+      }
+    }
+  }
+
+  @Test
+  @DisplayName("generate a stoppable task that makes its instance in execute and calls the hook on it")
+  fun generateStoppableTaskForOnKillMethod() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        import org.apache.airflow.sdk.Context;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Task(id = "build_report")
+          public int buildReport(Context context, int instance) { return instance; }
+
+          @Airflow.OnKill(task = "build_report")
+          public void stopReport() throws Exception {}
+
+          @Airflow.Deps
+          static class Wiring implements TestExampleDeps {
+            void depends() { buildReport(lit(1)); }
+          }
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .hasSourceEquivalentTo(
+        "org.apache.airflow.example.TestExampleBuilder",
+        """
+         package org.apache.airflow.example;
+
+         import java.lang.Exception;
+         import java.lang.IllegalStateException;
+         import java.lang.Integer;
+         import java.lang.Override;
+         import java.util.List;
+         import org.apache.airflow.sdk.Client;
+         import org.apache.airflow.sdk.Context;
+         import org.apache.airflow.sdk.DagDef;
+         import org.apache.airflow.sdk.StoppableTask;
+         import org.apache.airflow.sdk.internal.DagSource;
+         import org.apache.airflow.sdk.internal.Refs;
+         import org.apache.airflow.sdk.internal.TaskArgs;
+
+         public final class TestExampleBuilder {
+           public static DagDef build() {
+             var dag = DagSource.declaredBy(new DagDef("TestExample"), TestExample.class);
+             return Refs.record(dag, List.of("build_report"), List.of(), new TestExample.Wiring()::depends);
+           }
+
+           public static final class BuildReport implements StoppableTask {
+             private volatile TestExample instance;
+
+             @Override
+             public void execute(Context context, Client client) throws Exception {
+               TaskArgs args = TaskArgs.of(context, client, 1);
+               int instance = args.require(0, Integer.class);
+               this.instance = new TestExample();
+               if (context.isCancelled()) {
+                 throw new IllegalStateException("Airflow asked the task to stop before it started");
+               }
+               client.setXCom(this.instance.buildReport(context, instance));
+             }
+
+             @Override
+             public void onKill(Context context) throws Exception {
+               TestExample target = this.instance;
+               if (target != null) {
+                 target.stopReport();
+               }
+             }
+           }
+         }
+        """,
+      )
+  }
+
+  @Test
+  @DisplayName("match a hook to a handler by the task id the handler names or derives, and pass it a context")
+  fun generateStoppableHandlers() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        import org.apache.airflow.sdk.Context;
+        public class TestExample {
+          @Airflow.TaskHandler(dag = "etl", task = "score")
+          public void computeScore() {}
+
+          @Airflow.OnKill(task = "score")
+          public void stopScore(Context context) {}
+
+          @Airflow.TaskHandler(dag = "etl")
+          public void audit() {}
+
+          @Airflow.OnKill(task = "audit")
+          public void stopAudit() {}
+
+          @Airflow.TaskHandler(dag = "etl")
+          public void plain() {}
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleHandlers")
+      .hasSourceEquivalentTo(
+        "org.apache.airflow.example.TestExampleHandlers",
+        """
+         package org.apache.airflow.example;
+
+         import java.lang.Exception;
+         import java.lang.IllegalStateException;
+         import java.lang.Override;
+         import org.apache.airflow.sdk.Bundle;
+         import org.apache.airflow.sdk.Client;
+         import org.apache.airflow.sdk.Context;
+         import org.apache.airflow.sdk.StoppableTask;
+         import org.apache.airflow.sdk.Task;
+
+         /**
+          * Registers {@link TestExample}'s task handlers against the Dags the Python file owns.
+          */
+         public final class TestExampleHandlers {
+           public static void registerInto(Bundle bundle) {
+             bundle.register("etl", "score", ComputeScore.class);
+             bundle.register("etl", "audit", Audit.class);
+             bundle.register("etl", "plain", Plain.class);
+           }
+
+           public static final class ComputeScore implements StoppableTask {
+             private volatile TestExample instance;
+
+             @Override
+             public void execute(Context context, Client client) throws Exception {
+               this.instance = new TestExample();
+               if (context.isCancelled()) {
+                 throw new IllegalStateException("Airflow asked the task to stop before it started");
+               }
+               this.instance.computeScore();
+             }
+
+             @Override
+             public void onKill(Context context) throws Exception {
+               TestExample target = this.instance;
+               if (target != null) {
+                 target.stopScore(context);
+               }
+             }
+           }
+
+           public static final class Audit implements StoppableTask {
+             private volatile TestExample instance;
+
+             @Override
+             public void execute(Context context, Client client) throws Exception {
+               this.instance = new TestExample();
+               if (context.isCancelled()) {
+                 throw new IllegalStateException("Airflow asked the task to stop before it started");
+               }
+               this.instance.audit();
+             }
+
+             @Override
+             public void onKill(Context context) throws Exception {
+               TestExample target = this.instance;
+               if (target != null) {
+                 target.stopAudit();
+               }
+             }
+           }
+
+           public static final class Plain implements Task {
+             @Override
+             public void execute(Context context, Client client) throws Exception {
+               new TestExample().plain();
+             }
+           }
+         }
+        """,
+      )
+  }
+
+  @Test
+  @DisplayName("make deciders and tasks in a group stoppable, matching a group's task by its local id")
+  fun generateStoppableDecidersAndGroupTasks() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        import org.apache.airflow.sdk.Task;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Task public void yes() {}
+          @Airflow.Task public void no() {}
+          @Airflow.Task public void other() {}
+
+          @Airflow.If(id = "has_rows")
+          public boolean hasRows() { return true; }
+
+          @Airflow.OnKill(task = "has_rows")
+          public void stopCheck() {}
+
+          @Airflow.Switch(id = "pick")
+          public Class<? extends Task> pick() { return TestExampleBuilder.Other.class; }
+
+          @Airflow.OnKill(task = "pick")
+          public void stopPick() {}
+
+          @Airflow.TaskGroup(id = "checks")
+          static class Checks {
+            @Airflow.Task(id = "audit") public void audit() {}
+
+            @Airflow.OnKill(task = "audit")
+            public void stopAudit() {}
+          }
+
+          @Airflow.Deps
+          static class Wiring implements TestExampleDeps {
+            void depends() {
+              hasRows().Then(yes()).Else(no());
+              pick().Case(other());
+              checks().audit();
+            }
+          }
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    val loader = loadGeneratedClasses(compilation)
+    val generated = { name: String -> loader.loadClass("org.apache.airflow.example.TestExampleBuilder\$$name") }
+    Assertions.assertTrue(ConditionTask::class.java.isAssignableFrom(generated("HasRows")), "a condition should stay a condition")
+    Assertions.assertTrue(SwitchTask::class.java.isAssignableFrom(generated("Pick")), "a switch should stay a switch")
+    listOf("HasRows", "Pick", "Checks_Audit").forEach {
+      Assertions.assertTrue(StoppableTask::class.java.isAssignableFrom(generated(it)), "$it should be stoppable")
+    }
+    Assertions.assertFalse(StoppableTask::class.java.isAssignableFrom(generated("Yes")), "a task without a hook should stay plain")
+  }
+
+  @Test
+  @DisplayName("run the hook of a generated task on the instance that runs the task, and only once there is one")
+  fun generatedTaskCallsHookOnItsInstance() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import java.util.ArrayList;
+        import java.util.List;
+        import org.apache.airflow.sdk.Airflow;
+        public class TestExample {
+          public static final List<String> EVENTS = new ArrayList<>();
+          private boolean ran;
+
+          @Airflow.TaskHandler(dag = "etl", task = "run")
+          public void run() {
+            ran = true;
+            EVENTS.add("run");
+          }
+
+          @Airflow.OnKill(task = "run")
+          public void stop() { EVENTS.add("stop, after run on this instance: " + ran); }
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    val loader = loadGeneratedClasses(compilation)
+    val events = loader.loadClass("org.apache.airflow.example.TestExample").getField("EVENTS").get(null) as List<*>
+    val task =
+      loader
+        .loadClass("org.apache.airflow.example.TestExampleHandlers\$Run")
+        .getDeclaredConstructor()
+        .newInstance() as StoppableTask
+    val context =
+      Context(
+        dagRun = DagRun("d", "r", null, null, null, null, null, emptyMap()),
+        ti = TaskInstance("d", "r", "t", null, 1),
+      )
+
+    task.onKill(context)
+    Assertions.assertEquals(emptyList<String>(), events, "there is no instance to stop before the task starts")
+
+    // The generated method does not use its client, and a real one needs a running server.
+    task.javaClass.getMethod("execute", Context::class.java, Client::class.java).invoke(task, context, null)
+    task.onKill(context)
+    Assertions.assertEquals(listOf("run", "stop, after run on this instance: true"), events)
+  }
+
+  @Test
+  @DisplayName("reject a hook that names a task its class does not declare")
+  fun rejectOnKillForUnknownTask() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        public class TestExample {
+          @Airflow.TaskHandler(dag = "etl", task = "score")
+          public void score() {}
+
+          @Airflow.OnKill(task = "scores")
+          public void stop() {}
+        }
+      """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining(
+      "@Airflow.OnKill method 'stop' names task 'scores', but class TestExample declares no such task; " +
+        "the method must be in the class that declares the task",
+    )
+  }
+
+  @Test
+  @DisplayName("reject a hook in a class that declares no tasks, which no other annotation would process")
+  fun rejectOnKillInClassWithoutTasks() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        public class TestExample {
+          @Airflow.OnKill(task = "score")
+          public void stop() {}
+        }
+      """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining(
+      "@Airflow.OnKill method 'stop' names task 'score', but class TestExample declares no such task",
+    )
+  }
+
+  @Test
+  @DisplayName("reject a hook that names a group's task by its full id")
+  fun rejectOnKillWithGroupPrefix() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.TaskGroup(id = "checks")
+          static class Checks {
+            @Airflow.Task(id = "audit") public void audit() {}
+
+            @Airflow.OnKill(task = "checks.audit")
+            public void stop() {}
+          }
+
+          @Airflow.Deps
+          static class Wiring implements TestExampleDeps {
+            void depends() { checks().audit(); }
+          }
+        }
+      """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining("names task 'checks.audit', but class Checks declares no such task")
+  }
+
+  @Test
+  @DisplayName("reject two hooks for one task")
+  fun rejectTwoOnKillMethodsForOneTask() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        public class TestExample {
+          @Airflow.TaskHandler(dag = "etl", task = "score")
+          public void score() {}
+
+          @Airflow.OnKill(task = "score")
+          public void stopOne() {}
+
+          @Airflow.OnKill(task = "score")
+          public void stopTwo() {}
+        }
+      """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining("Class TestExample declares more than one @Airflow.OnKill method for task 'score'")
+  }
+
+  @Test
+  @DisplayName("reject a hook that names two handlers, which share a task id across Dags")
+  fun rejectOnKillForAmbiguousHandlers() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        public class TestExample {
+          @Airflow.TaskHandler(dag = "etl", task = "score")
+          public void etlScore() {}
+
+          @Airflow.TaskHandler(dag = "ml", task = "score")
+          public void mlScore() {}
+
+          @Airflow.OnKill(task = "score")
+          public void stop() {}
+        }
+      """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining(
+      "@Airflow.OnKill method 'stop' names task 'score', but class TestExample declares more than one such " +
+        "task; move the handlers into separate classes",
+    )
+  }
+
+  @Test
+  @DisplayName("reject a hook for a task, setup or teardown that triggers a Dag run")
+  fun rejectOnKillForTriggerTask() {
+    listOf("Task", "Setup", "Teardown").forEach { annotation ->
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          import org.apache.airflow.sdk.TriggerDagRun;
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.$annotation(id = "trigger")
+            public TriggerDagRun triggerDownstream() { return new TriggerDagRun("downstream"); }
+
+            @Airflow.OnKill(task = "trigger")
+            public void stop() {}
+
+            @Airflow.Deps
+            static class Wiring implements TestExampleDeps {
+              void depends() { triggerDownstream(); }
+            }
+          }
+        """,
+        )
+
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining(
+        "@Airflow.OnKill method 'stop' names task 'trigger', which returns a TriggerDagRun; that task has no body to stop",
+      )
+    }
+  }
+
+  @Test
+  @DisplayName("reject a hook whose parameters are anything but one context")
+  fun rejectOnKillWithOtherParameters() {
+    listOf("String reason", "Context context, Context other").forEach { parameters ->
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          import org.apache.airflow.sdk.Context;
+          public class TestExample {
+            @Airflow.TaskHandler(dag = "etl", task = "score")
+            public void score() {}
+
+            @Airflow.OnKill(task = "score")
+            public void stop($parameters) {}
+          }
+        """,
+        )
+
+      assertThat(compilation).hadErrorContaining("@Airflow.OnKill method 'stop' can take a Context and no other parameter")
+    }
+  }
+
+  @Test
+  @DisplayName("reject a hook that is private, static or abstract")
+  fun rejectPrivateStaticOrAbstractOnKill() {
+    listOf(
+      "" to "private void stop() {}",
+      "" to "public static void stop() {}",
+      "abstract " to "public abstract void stop();",
+    ).forEach { (classModifier, hook) ->
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          public ${classModifier}class TestExample {
+            @Airflow.TaskHandler(dag = "etl", task = "score")
+            public void score() {}
+
+            @Airflow.OnKill(task = "score")
+            $hook
+          }
+        """,
+        )
+
+      assertThat(compilation).hadErrorContaining("@Airflow.OnKill method 'stop' must not be private, static or abstract")
+    }
+  }
+
+  private fun dagWithParams(methods: String) =
+    compile(
+      """
+      package org.apache.airflow.example;
+      import java.util.LinkedHashMap;
+      import java.util.List;
+      import java.util.Map;
+      import org.apache.airflow.sdk.Airflow;
+      import org.apache.airflow.sdk.Param;
+      @Airflow.Dag
+      public class TestExample {
+        @Airflow.Task(id = "report")
+        public void report() {}
+
+        @Airflow.Deps
+        static class Wiring implements TestExampleDeps {
+          void depends() { report(); }
+        }
+
+        $methods
+      }
+    """,
+    )
+
+  @Test
+  @DisplayName("call the @Airflow.Params methods from the builder, after the wiring ran")
+  fun generateBuilderCallsParamsMethods() {
+    val compilation =
+      dagWithParams(
+        """
+        @Airflow.Params
+        static Map<String, Param> params() {
+          var params = new LinkedHashMap<String, Param>();
+          params.put("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))));
+          params.put("owner", Param.required());
+          return params;
+        }
+
+        @Airflow.Params(task = "report")
+        static Map<String, Param> reportParams() { return Map.of("dry_run", Param.of(false)); }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("Refs.record(dag, List.of(\"report\"), List.of(), new TestExample.Wiring()::depends);")
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("Refs.dagParams(dag, TestExample.params());")
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("Refs.taskParams(dag, \"report\", TestExample.reportParams());")
+
+    val build = loadGeneratedClasses(compilation).loadClass("org.apache.airflow.example.TestExampleBuilder").getMethod("build")
+
+    // DagDef's params and tasks are internal to the SDK module, so read them through their JVM getters.
+    fun Any.internal(name: String) =
+      javaClass.methods.first { it.name.startsWith("get$name") && it.name.contains('$') }.invoke(this) as Map<*, *>
+    val dag = build.invoke(null)
+    Assertions.assertEquals(listOf("region", "owner"), dag.internal("Params").keys.toList())
+    Assertions.assertEquals(
+      listOf("dry_run"),
+      dag
+        .internal("Tasks")["report"]!!
+        .internal("Params")
+        .keys
+        .toList(),
+    )
+  }
+
+  @Test
+  @DisplayName("leave the builder's return as it was for a Dag with no @Airflow.Params method")
+  fun generateBuilderWithoutParamsReturnsRecord() {
+    val compilation = dagWithParams("")
+
+    assertThat(compilation).succeeded()
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("return Refs.record(dag,")
+  }
+
+  @Test
+  @DisplayName("reject an @Airflow.Params method the builder cannot call, or that names no task")
+  fun rejectBadParamsMethods() {
+    mapOf(
+      "private static Map<String, Param> p() { return Map.of(); }" to "must be static and not private",
+      "Map<String, Param> p() { return Map.of(); }" to "must be static and not private",
+      "static Map<String, Param> p(int x) { return Map.of(); }" to "must take no parameters",
+      "static Map<String, Param> p() throws java.io.IOException { return Map.of(); }" to
+        "must not throw checked exceptions, because the generated builder calls it where they cannot be thrown: " +
+        "java.io.IOException",
+      "static Map<String, String> p() { return Map.of(); }" to "must return Map<String, Param>",
+      "static Param p() { return Param.required(); }" to "must return Map<String, Param>",
+      "static Map<String, Param> p() { return Map.of(); } " +
+        "@Airflow.Params static Map<String, Param> q() { return Map.of(); }" to
+        "more than one @Airflow.Params method for the Dag",
+    ).forEach { (method, message) ->
+      assertThat(dagWithParams("@Airflow.Params $method")).hadErrorContaining(message)
+    }
+    assertThat(
+      dagWithParams("@Airflow.Params static Map<String, Param> p() throws IllegalStateException { return Map.of(); }"),
+    ).succeeded()
+
+    assertThat(dagWithParams("@Airflow.Params(task = \"nope\") static Map<String, Param> p() { return Map.of(); }"))
+      .hadErrorContaining("@Airflow.Params method 'p' names task 'nope', but Dag class TestExample declares no such task")
+    assertThat(
+      dagWithParams(
+        "@Airflow.Params(task = \"report\") static Map<String, Param> p() { return Map.of(); } " +
+          "@Airflow.Params(task = \"report\") static Map<String, Param> q() { return Map.of(); }",
+      ),
+    ).hadErrorContaining("more than one @Airflow.Params method for task 'report'")
+  }
+
+  /** The text of the source line that the compiler's error with [message] points at. */
+  private fun lineOfError(
+    compilation: Compilation,
+    message: String,
+  ): String {
+    val error = compilation.errors().first { it.getMessage(null).contains(message) }
+    val lines = error.source!!.getCharContent(false).lines()
+    return lines[error.lineNumber.toInt() - 1]
+  }
+
+  @Test
+  @DisplayName("report a bad @Airflow.Params method on the method, not on the Dag class")
+  fun reportParamsErrorsOnTheMethod() {
+    mapOf(
+      "private static Map<String, Param> badModifier() { return Map.of(); }" to "must be static and not private",
+      "static Map<String, Param> badArgs(int x) { return Map.of(); }" to "must take no parameters",
+      "static Map<String, String> badReturn() { return Map.of(); }" to "must return Map<String, Param>",
+      "static Map<String, Param> badTask() { return Map.of(); }" to "names task 'nope'",
+    ).forEach { (method, message) ->
+      val task = if ("badTask" in method) "(task = \"nope\")" else ""
+      val compilation = dagWithParams("@Airflow.Params$task\n$method")
+
+      assertThat(compilation).hadErrorContaining(message)
+      Assertions.assertTrue(lineOfError(compilation, message).contains(method), "error is not on: $method")
+    }
+  }
+
+  @Test
+  @DisplayName("report a second @Airflow.Params method for the Dag on that method")
+  fun reportDuplicateParamsMethodOnTheSecondMethod() {
+    val compilation =
+      dagWithParams(
+        """
+        @Airflow.Params
+        static Map<String, Param> first() { return Map.of(); }
+        @Airflow.Params
+        static Map<String, Param> second() { return Map.of(); }
+      """,
+      )
+
+    Assertions.assertTrue(
+      lineOfError(compilation, "more than one @Airflow.Params method for the Dag").contains("second()"),
+    )
+  }
+
+  @Test
+  @DisplayName("accept an @Airflow.Params method that returns a type assignable to Map<String, Param>")
+  fun acceptAssignableParamsReturnType() {
+    val compilation =
+      dagWithParams(
+        """
+        @Airflow.Params
+        static LinkedHashMap<String, Param> params() {
+          var params = new LinkedHashMap<String, Param>();
+          params.put("b", Param.of(1));
+          params.put("a", Param.required());
+          return params;
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("Refs.dagParams(dag, TestExample.params());")
+  }
+
+  @Test
+  @DisplayName("reject an @Airflow.Params method outside an @Airflow.Dag class")
+  fun rejectParamsOutsideDagClass() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import java.util.Map;
+        import org.apache.airflow.sdk.Airflow;
+        import org.apache.airflow.sdk.Param;
+        public class TestExample {
+          @Airflow.Params
+          static Map<String, Param> params() { return Map.of(); }
+        }
+      """,
+      )
+
+    assertThat(compilation).hadErrorContaining("@Airflow.Params method 'params' must be declared in an @Airflow.Dag class")
+  }
+
+  @Test
+  @DisplayName("declare a setup and a teardown through the TaskDef verbs, with the teardown's option lowered")
+  fun generateSetupAndTeardown() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Setup(id = "create_cluster", retries = 2)
+          public String createCluster() { return "c"; }
+
+          @Airflow.Task public void query(String cluster) {}
+
+          @Airflow.Teardown(id = "delete_cluster", onFailureFailDagrun = true)
+          public void deleteCluster(String cluster) {}
+
+          @Airflow.TaskGroup
+          static class Job {
+            @Airflow.Setup public void create() {}
+            @Airflow.Teardown public void delete() {}
+          }
+
+          @Airflow.Deps
+          static class Wiring implements TestExampleDeps {
+            void depends() {
+              var cluster = createCluster();
+              var queried = query(cluster);
+              deleteCluster(cluster).after(queried);
+              job().create().before(job().delete());
+            }
+          }
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    val view = assertThat(compilation).generatedSourceFile("org.apache.airflow.example.TestExampleDeps")
+    view.contentsAsUtf8String().contains(
+      "TaskDef.setup(\"create_cluster\", TestExampleBuilder.CreateCluster.class).config(\"retries\", 2)",
+    )
+    view.contentsAsUtf8String().contains(
+      "TaskDef.teardown(\"delete_cluster\", TestExampleBuilder.DeleteCluster.class)" +
+        ".config(\"on_failure_fail_dagrun\", true)",
+    )
+    view.contentsAsUtf8String().contains("TaskDef.setup(\"Job.create\", TestExampleBuilder.Job_Create.class)")
+    view.contentsAsUtf8String().contains("TaskDef.teardown(\"Job.delete\", TestExampleBuilder.Job_Delete.class)")
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("public static final class DeleteCluster implements Task {")
+  }
+
+  @Test
+  @DisplayName("fail to compile a teardown that sets a trigger rule")
+  fun rejectTriggerRuleOnTeardown() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Teardown(triggerRule = "all_done") public void cleanup() {}
+        }
+      """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining("triggerRule")
+  }
+
+  @Test
+  @DisplayName("fail to compile on_failure_fail_dagrun on a task or a setup")
+  fun rejectOnFailureFailDagrunOutsideTeardown() {
+    listOf("Task", "Setup").forEach { annotation ->
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.$annotation(onFailureFailDagrun = true) public void t() {}
+          }
+        """,
+        )
+
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining("onFailureFailDagrun")
+    }
+  }
+
+  @Test
+  @DisplayName("declare a setup or teardown that triggers a Dag run, keeping its annotation's settings")
+  fun generateTriggerDagRunSetupAndTeardown() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        import org.apache.airflow.sdk.TriggerDagRun;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Setup(id = "start", retries = 2)
+          public TriggerDagRun start() { return new TriggerDagRun("start_dag"); }
+
+          @Airflow.Teardown(id = "stop", onFailureFailDagrun = true)
+          public TriggerDagRun stop() { return new TriggerDagRun("stop_dag"); }
+
+          @Airflow.Deps
+          static class Wiring implements TestExampleDeps { void depends() { start().before(stop()); } }
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    val view = assertThat(compilation).generatedSourceFile("org.apache.airflow.example.TestExampleDeps")
+    view.contentsAsUtf8String().contains("TaskDef.setup(\"start\", new TestExample().start()).config(\"retries\", 2)")
+    view.contentsAsUtf8String().contains(
+      "TaskDef.teardown(\"stop\", new TestExample().stop()).config(\"on_failure_fail_dagrun\", true)",
+    )
+  }
+
+  @Test
+  @DisplayName("name the setup or teardown annotation when a trigger method takes parameters")
+  fun rejectTriggerDagRunSetupWithParameters() {
+    listOf("Setup", "Teardown").forEach { annotation ->
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          import org.apache.airflow.sdk.TriggerDagRun;
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.$annotation public TriggerDagRun start(long rows) { return new TriggerDagRun("other"); }
+          }
+        """,
+        )
+
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining(
+        "@Airflow.$annotation method 'start' returns a TriggerDagRun, so it runs when the Dag is built",
+      )
+    }
+  }
+
+  @Test
+  @DisplayName("reject a method that declares a setup and a teardown")
+  fun rejectSetupAndTeardownOnOneMethod() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Setup @Airflow.Teardown public void both() {}
+        }
+      """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining("carries @Airflow.Setup, @Airflow.Teardown")
   }
 }

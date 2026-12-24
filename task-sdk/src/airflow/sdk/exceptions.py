@@ -25,6 +25,7 @@ from airflow.sdk import TriggerRule
 
 # Re exporting AirflowConfigException from shared configuration
 from airflow.sdk._shared.configuration.exceptions import AirflowConfigException as AirflowConfigException
+from airflow.sdk._shared.configuration.warning_filters import show_deprecation_warnings
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -101,6 +102,7 @@ class ErrorType(enum.Enum):
     PERMISSION_DENIED = "PERMISSION_DENIED"
     GENERIC_ERROR = "GENERIC_ERROR"
     API_SERVER_ERROR = "API_SERVER_ERROR"
+    XCOM_BACKEND_ERROR = "XCOM_BACKEND_ERROR"
 
 
 class XComForMappingNotPushed(TypeError):
@@ -364,7 +366,16 @@ class XComNotFound(AirflowException):
 
 
 class ParamValidationError(AirflowException, ValueError):
-    """Raise when DAG params is invalid."""
+    """
+    Raise when DAG params is invalid.
+
+    :param validator: The JSON Schema keyword the value failed, such as ``"enum"``, or ``None`` when the
+        value is missing or not JSON.
+    """
+
+    def __init__(self, *args: object, validator: str | None = None) -> None:
+        super().__init__(*args)
+        self.validator = validator
 
 
 class DuplicateTaskIdFound(AirflowException):
@@ -427,6 +438,10 @@ class RemovedInAirflow4Warning(DeprecationWarning):
 
     deprecated_since: str | None = None
     "Indicates the airflow version that started raising this deprecation warning"
+
+
+# Done where the class is defined so that every process able to raise the warning also shows it.
+show_deprecation_warnings(RemovedInAirflow4Warning)
 
 
 class TaskGroupCycleDeprecationWarning(DeprecationWarning):

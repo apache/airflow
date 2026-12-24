@@ -118,7 +118,7 @@ class TestEmrLogsLink(BaseAwsLinksTestCase):
 
 @pytest.fixture
 def mocked_emr_serverless_hook():
-    with mock.patch("airflow.providers.amazon.aws.links.emr.EmrServerlessHook") as m:
+    with mock.patch("airflow.providers.amazon.aws.links.emr.EmrServerlessHook", spec=True) as m:
         yield m
 
 

@@ -110,6 +110,10 @@ source code so it stays up to date as endpoints are added or changed.
      - ``/api/v2/assets/{asset_id}/state-store/{key}``
      - ``Asset``
      - ``PUT``
+   * - ``PATCH``
+     - ``/api/v2/assets/{asset_id}/watchers/{trigger_id}``
+     - ``Asset``
+     - ``PUT``
    * - ``GET``
      - ``/api/v2/auth/cli/metadata``
      - ``Public``
@@ -334,6 +338,10 @@ source code so it stays up to date as endpoints are added or changed.
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails``
      - ``DAG.HITL_DETAIL``
      - ``GET``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails``
+     - ``DAG.TASK_INSTANCE``
+     - ``GET``
    * - ``PATCH``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}``
      - ``DAG.TASK_INSTANCE``
@@ -462,6 +470,10 @@ source code so it stays up to date as endpoints are added or changed.
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
      - ``DAG.HITL_DETAIL``
      - ``GET``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
+     - ``DAG.TASK_INSTANCE``
+     - ``GET``
    * - ``PATCH``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
      - ``DAG.HITL_DETAIL``
@@ -469,6 +481,10 @@ source code so it stays up to date as endpoints are added or changed.
    * - ``GET``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}``
      - ``DAG.HITL_DETAIL``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}``
+     - ``DAG.TASK_INSTANCE``
      - ``GET``
    * - ``GET``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries``
@@ -597,6 +613,10 @@ source code so it stays up to date as endpoints are added or changed.
    * - ``GET``
      - ``/api/v2/triggers/{trigger_id}``
      - ``DAG.TASK_INSTANCE or DAG.RUN or Asset``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/triggers/{trigger_id}/logs``
+     - ``DAG.TASK_INSTANCE or DAG.RUN or Asset``, and ``DAG.TASK_LOGS`` on a Dag that uses the trigger
      - ``GET``
    * - ``GET``
      - ``/api/v2/variables``

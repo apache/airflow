@@ -24,6 +24,7 @@ import re
 from datetime import time, timedelta
 from unittest import mock
 
+import pendulum
 import pytest
 from sqlalchemy import select
 
@@ -56,6 +57,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.standard.sensors.external_task import (
     XCOM_EXTERNAL_RUN_IDS,
+    ExternalClearTarget,
     ExternalDagLink,
     ExternalTaskMarker,
     ExternalTaskSensor,
@@ -67,7 +69,7 @@ from airflow.utils.session import NEW_SESSION, create_session, provide_session
 from airflow.utils.state import DagRunState, State
 from airflow.utils.types import DagRunType
 
-from tests_common.test_utils.compat import OperatorSerialization
+from tests_common.test_utils.compat import DagSerialization, OperatorSerialization
 from tests_common.test_utils.dag import create_scheduler_dag, sync_dag_to_db, sync_dags_to_db
 from tests_common.test_utils.db import clear_db_runs
 from tests_common.test_utils.mock_operators import MockOperator
@@ -1196,9 +1198,10 @@ exit 0
 @pytest.mark.usefixtures("testing_dag_bundle")
 class TestExternalTaskSensorV3:
     def setup_method(self):
-        # Create a mock for TaskInstance with get_ti_count method
-        mock_ti = mock.MagicMock()
-        mock_ti.get_ti_count = mock.MagicMock(return_value=0)  # Default return value
+        # Create a mock for TaskInstance with get_ti_count and get_task_states methods
+        mock_ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "get_dr_count", "xcom_push"])
+        mock_ti.get_ti_count.return_value = 0  # Default return value
+        mock_ti.get_task_states.return_value = {}
 
         self.context = {
             "execution_date": DEFAULT_DATE,
@@ -1218,16 +1221,15 @@ class TestExternalTaskSensorV3:
                 external_task_id="test_external_task_sensor_success",
                 allowed_states=["success"],
             )
-
-        # Mimic DB response to get_ti_count as 1
-        self.context["ti"].get_ti_count.return_value = 1
+        self.context["ti"].get_task_states.return_value = {
+            "run_id": {"test_external_task_sensor_success": "success"}
+        }
 
         op.execute(context=self.context)
 
-        self.context["ti"].get_ti_count.assert_called_once_with(
+        assert self.context["ti"].get_task_states.call_args_list[0] == mock.call(
             dag_id="test_dag_parent",
             logical_dates=[DEFAULT_DATE],
-            states=["success"],
             task_ids=["test_external_task_sensor_success"],
         )
         assert op.external_dates_filter == DEFAULT_DATE.isoformat()
@@ -1243,15 +1245,16 @@ class TestExternalTaskSensorV3:
                 failed_states=[State.FAILED],
             )
 
-        self.context["ti"].get_ti_count.return_value = 1
+        self.context["ti"].get_task_states.return_value = {
+            "run_id": {"test_external_task_sensor_failure": State.FAILED}
+        }
 
         with pytest.raises(ExternalTaskFailedError):
             op.execute(context=self.context)
 
-        self.context["ti"].get_ti_count.assert_called_once_with(
+        assert self.context["ti"].get_task_states.call_args_list[0] == mock.call(
             dag_id="test_dag_parent",
             logical_dates=[DEFAULT_DATE],
-            states=[State.FAILED],
             task_ids=["test_external_task_sensor_failure"],
         )
         assert op.external_dates_filter == DEFAULT_DATE.isoformat()
@@ -1268,15 +1271,16 @@ class TestExternalTaskSensorV3:
                 soft_fail=True,
             )
 
-        self.context["ti"].get_ti_count.return_value = 1
+        self.context["ti"].get_task_states.return_value = {
+            "run_id": {"test_external_task_sensor_soft_fail": State.FAILED}
+        }
 
         with pytest.raises(AirflowSkipException):
             op.execute(context=self.context)
 
-        self.context["ti"].get_ti_count.assert_called_once_with(
+        assert self.context["ti"].get_task_states.call_args_list[0] == mock.call(
             dag_id="test_dag_parent",
             logical_dates=[DEFAULT_DATE],
-            states=[State.FAILED],
             task_ids=["test_external_task_sensor_soft_fail"],
         )
         assert op.external_dates_filter == DEFAULT_DATE.isoformat()
@@ -1291,13 +1295,12 @@ class TestExternalTaskSensorV3:
                 allowed_states=["success"],
             )
 
-        self.context["ti"].get_ti_count.return_value = 2
+        self.context["ti"].get_task_states.return_value = {"run_id": {"task1": "success", "task2": "success"}}
         op.execute(context=self.context)
 
-        self.context["ti"].get_ti_count.assert_called_once_with(
+        assert self.context["ti"].get_task_states.call_args_list[0] == mock.call(
             dag_id="test_dag_parent",
             logical_dates=[DEFAULT_DATE],
-            states=["success"],
             task_ids=["task1", "task2"],
         )
         assert op.external_dates_filter == DEFAULT_DATE.isoformat()
@@ -1312,14 +1315,15 @@ class TestExternalTaskSensorV3:
                 skipped_states=[State.SKIPPED],
             )
 
-        self.context["ti"].get_ti_count.return_value = 1
+        self.context["ti"].get_task_states.return_value = {
+            "run_id": {"test_external_task_sensor_skipped_states": State.SKIPPED}
+        }
         with pytest.raises(AirflowSkipException):
             op.execute(context=self.context)
 
-        self.context["ti"].get_ti_count.assert_called_once_with(
+        assert self.context["ti"].get_task_states.call_args_list[0] == mock.call(
             dag_id="test_dag_parent",
             logical_dates=[DEFAULT_DATE],
-            states=[State.SKIPPED],
             task_ids=["test_external_task_sensor_skipped_states"],
         )
         assert op.external_dates_filter == DEFAULT_DATE.isoformat()
@@ -1364,15 +1368,11 @@ class TestExternalTaskSensorV3:
         self.context["ti"].get_task_states.return_value = {"run_id": {"test_group.task_id": State.SUCCESS}}
         op.execute(context=self.context)
 
-        assert self.context["ti"].get_task_states.call_args_list == [
-            mock.call(dag_id="test_dag_parent", logical_dates=[DEFAULT_DATE], task_group_id="test_group"),
-            mock.call(
-                dag_id="test_dag_parent",
-                task_ids=None,
-                task_group_id="test_group",
-                logical_dates=[DEFAULT_DATE],
-            ),
-        ]
+        # The run IDs for the External Dag link come from the states already read for the checks.
+        self.context["ti"].get_task_states.assert_called_once_with(
+            dag_id="test_dag_parent", logical_dates=[DEFAULT_DATE], task_group_id="test_group"
+        )
+        self.context["ti"].xcom_push.assert_called_once_with(key=XCOM_EXTERNAL_RUN_IDS, value=["run_id"])
         assert op.external_dates_filter == DEFAULT_DATE.isoformat()
 
     @pytest.mark.execution_timeout(10)
@@ -1389,14 +1389,13 @@ class TestExternalTaskSensorV3:
                 allowed_states=["success"],
             )
 
-        self.context["ti"].get_ti_count.return_value = 1
+        self.context["ti"].get_task_states.return_value = {"run_id": {"test_task": "success"}}
         op.execute(context=self.context)
 
         expected_date = DEFAULT_DATE + timedelta(hours=1)
-        self.context["ti"].get_ti_count.assert_called_once_with(
+        assert self.context["ti"].get_task_states.call_args_list[0] == mock.call(
             dag_id="test_dag_parent",
             logical_dates=[expected_date],
-            states=["success"],
             task_ids=["test_task"],
         )
         assert op.external_dates_filter == expected_date.isoformat()
@@ -1412,14 +1411,13 @@ class TestExternalTaskSensorV3:
                 allowed_states=["success"],
             )
 
-        self.context["ti"].get_ti_count.return_value = 1
+        self.context["ti"].get_task_states.return_value = {"run_id": {"test_task": "success"}}
         op.execute(context=self.context)
 
         expected_date = DEFAULT_DATE - timedelta(hours=1)
-        self.context["ti"].get_ti_count.assert_called_once_with(
+        assert self.context["ti"].get_task_states.call_args_list[0] == mock.call(
             dag_id="test_dag_parent",
             logical_dates=[expected_date],
-            states=["success"],
             task_ids=["test_task"],
         )
         assert op.external_dates_filter == expected_date.isoformat()
@@ -1607,15 +1605,11 @@ class TestExternalTaskSensorV3:
         with pytest.raises(ExternalTaskGroupFailedError):
             op.execute(context=self.context)
 
-        assert self.context["ti"].get_task_states.call_args_list == [
-            mock.call(dag_id="test_dag_parent", logical_dates=[DEFAULT_DATE], task_group_id="test_group"),
-            mock.call(
-                dag_id="test_dag_parent",
-                task_ids=None,
-                task_group_id="test_group",
-                logical_dates=[DEFAULT_DATE],
-            ),
-        ]
+        # The run IDs for the External Dag link come from the states already read for the checks.
+        self.context["ti"].get_task_states.assert_called_once_with(
+            dag_id="test_dag_parent", logical_dates=[DEFAULT_DATE], task_group_id="test_group"
+        )
+        self.context["ti"].xcom_push.assert_called_once_with(key=XCOM_EXTERNAL_RUN_IDS, value=["run_id"])
         assert op.external_dates_filter == DEFAULT_DATE.isoformat()
 
     def test_poke_does_not_store_external_run_ids_while_waiting(self):
@@ -1627,11 +1621,14 @@ class TestExternalTaskSensorV3:
             skipped_states=[State.SKIPPED],
         )
         ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "xcom_push"])
-        ti.get_ti_count.return_value = 0
+        ti.get_task_states.return_value = {}
 
         assert op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti}) is False
 
-        ti.get_task_states.assert_not_called()
+        # One read of the task states for the failed, skipped and allowed checks, none to store run ids.
+        ti.get_task_states.assert_called_once_with(
+            dag_id=EXTERNAL_DAG_ID, task_ids=[EXTERNAL_TASK_ID], logical_dates=[DEFAULT_DATE]
+        )
         ti.xcom_push.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -1656,14 +1653,199 @@ class TestExternalTaskSensorV3:
             **sensor_kwargs,
         )
         ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "xcom_push"])
-        ti.get_ti_count.return_value = 1
-        ti.get_task_states.side_effect = RuntimeError("Execution API unavailable")
+        state = sensor_kwargs.get("failed_states", sensor_kwargs.get("skipped_states", [State.SUCCESS]))[0]
+        ti.get_task_states.return_value = {"run_id": {EXTERNAL_TASK_ID: state}}
+        ti.xcom_push.side_effect = RuntimeError("Execution API unavailable")
 
         with expectation:
             assert op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti}) is True
 
+        # The run ids come from the states already read for the checks: one read, then the failing push.
         ti.get_task_states.assert_called_once()
-        ti.xcom_push.assert_not_called()
+        ti.xcom_push.assert_called_once_with(key=XCOM_EXTERNAL_RUN_IDS, value=["run_id"])
+
+    @pytest.mark.parametrize(
+        ("task_ids", "task_states", "expected"),
+        [
+            pytest.param(
+                ["mapped"],
+                {"mapped_0": "success", "mapped_1": "success", "mapped_2": "success"},
+                True,
+                id="mapped-task-with-all-map-indexes-done",
+            ),
+            pytest.param(
+                ["mapped"],
+                {"mapped_0": "success", "mapped_1": "running", "mapped_2": "success"},
+                False,
+                id="mapped-task-with-one-map-index-running",
+            ),
+            pytest.param(
+                ["a", "b"],
+                {"a_0": "success", "a_1": "success", "b": "running"},
+                False,
+                id="map-indexes-of-one-task-do-not-stand-in-for-another",
+            ),
+            pytest.param(
+                ["a", "b"],
+                {"a_0": "success", "a_1": "success"},
+                False,
+                id="task-without-task-instances-yet",
+            ),
+            pytest.param(
+                ["a", "b"],
+                {"a_0": "success", "a_1": "success", "b": "success"},
+                True,
+                id="mapped-and-unmapped-task-done",
+            ),
+            pytest.param(
+                ["mapped"],
+                {"mapped_0": "success", "mapped_1": "success", "mapped_2": "removed"},
+                True,
+                id="removed-map-index-after-a-shorter-rerun",
+            ),
+        ],
+    )
+    def test_poke_with_mapped_tasks(self, task_ids, task_states, expected):
+        op = ExternalTaskSensor(
+            task_id=TASK_ID,
+            external_dag_id=EXTERNAL_DAG_ID,
+            external_task_ids=task_ids,
+        )
+        ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "xcom_push"])
+        ti.get_task_states.return_value = {"run_id": task_states}
+
+        assert op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti}) is expected
+
+        assert ti.get_task_states.call_args_list[0] == mock.call(
+            dag_id=EXTERNAL_DAG_ID, task_ids=task_ids, logical_dates=[DEFAULT_DATE]
+        )
+        ti.get_ti_count.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("task_states", "expectation"),
+        [
+            pytest.param(
+                {"group.a": "failed", "group.b": "running"},
+                pytest.raises(ExternalTaskGroupFailedError),
+                id="one-task-failed-while-another-runs",
+            ),
+            pytest.param(
+                {"group.a": "failed", "group.b": "success"},
+                pytest.raises(ExternalTaskGroupFailedError),
+                id="one-task-failed-and-the-other-succeeded",
+            ),
+            pytest.param(
+                {"group.m_0": "success", "group.m_1": "skipped"},
+                pytest.raises(AirflowSkipException),
+                id="one-map-index-skipped",
+            ),
+            pytest.param(
+                {"group.m_0": "success", "group.m_1": "success", "group.m_2": "removed"},
+                contextlib.nullcontext(True),
+                id="removed-map-index-after-a-shorter-rerun",
+            ),
+            pytest.param(
+                {"group.a": "success", "group.b": "running"},
+                contextlib.nullcontext(False),
+                id="one-task-still-running",
+            ),
+            pytest.param({}, contextlib.nullcontext(False), id="no-task-instances-yet"),
+        ],
+    )
+    def test_poke_with_task_group_partial_outcomes(self, task_states, expectation):
+        op = ExternalTaskSensor(
+            task_id=TASK_ID,
+            external_dag_id=EXTERNAL_DAG_ID,
+            external_task_group_id="group",
+            failed_states=[State.FAILED],
+            skipped_states=[State.SKIPPED],
+        )
+        ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "xcom_push"])
+        ti.get_task_states.return_value = {"run_id": task_states}
+
+        with expectation as expected:
+            assert op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti}) is expected
+
+        # One read for the failed, skipped and allowed checks and for the run IDs of the External Dag link.
+        ti.get_task_states.assert_called_once_with(
+            dag_id=EXTERNAL_DAG_ID, task_group_id="group", logical_dates=[DEFAULT_DATE]
+        )
+        if expected is False:
+            ti.xcom_push.assert_not_called()
+        else:
+            ti.xcom_push.assert_called_once_with(key=XCOM_EXTERNAL_RUN_IDS, value=["run_id"])
+
+    @pytest.mark.parametrize(
+        ("task_instances", "expected"),
+        [
+            pytest.param(
+                [("load", 0, "success"), ("load", 1, "success")],
+                False,
+                id="map-index-1-of-load-does-not-stand-in-for-load_1",
+            ),
+            pytest.param(
+                [("load", 0, "success"), ("load", 1, "success"), ("load_1", -1, "running")],
+                False,
+                id="load_1-still-running",
+            ),
+            pytest.param(
+                [("load", 0, "success"), ("load", 1, "success"), ("load_1", -1, "success")],
+                True,
+                id="both-done",
+            ),
+        ],
+    )
+    def test_poke_with_task_ids_whose_state_keys_could_be_confused(self, task_instances, expected):
+        # get_task_states keys map index 1 of "load" as "load_1", the key of the task "load_1" too: asked for
+        # both at once, one key stands for either task. The sensor asks for them in separate calls.
+        op = ExternalTaskSensor(
+            task_id=TASK_ID,
+            external_dag_id=EXTERNAL_DAG_ID,
+            external_task_ids=["load", "load_1"],
+        )
+        ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "xcom_push"])
+        ti.get_task_states.side_effect = task_states_response(task_instances)
+
+        assert op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti}) is expected
+
+        asked = [c.kwargs["task_ids"] for c in ti.get_task_states.call_args_list if c.kwargs.get("task_ids")]
+        assert asked[:2] == [["load"], ["load_1"]]
+
+    @pytest.mark.parametrize(
+        ("task_states", "sensor_kwargs", "expectation"),
+        [
+            pytest.param(
+                {"a_0": "success", "a_1": "failed", "b": "running"},
+                {"failed_states": [State.FAILED]},
+                pytest.raises(ExternalTaskFailedError),
+                id="one-failed-map-index-fails",
+            ),
+            pytest.param(
+                {"a": "failed", "b": "success"},
+                {"failed_states": [State.FAILED]},
+                pytest.raises(ExternalTaskFailedError),
+                id="one-of-two-tasks-failed",
+            ),
+            pytest.param(
+                {"a": "skipped", "b": "success"},
+                {"skipped_states": [State.SKIPPED]},
+                pytest.raises(AirflowSkipException),
+                id="one-of-two-tasks-skipped",
+            ),
+        ],
+    )
+    def test_poke_fails_or_skips_on_any_task_instance(self, task_states, sensor_kwargs, expectation):
+        op = ExternalTaskSensor(
+            task_id=TASK_ID,
+            external_dag_id=EXTERNAL_DAG_ID,
+            external_task_ids=["a", "b"],
+            **sensor_kwargs,
+        )
+        ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "xcom_push"])
+        ti.get_task_states.return_value = {"run_id": task_states}
+
+        with expectation:
+            op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti})
 
     def test_get_logical_date(self):
         """For AF 3, we check for logical date or dag_run.run_after  in context."""
@@ -2004,6 +2186,171 @@ class TestExternalTaskMarker:
         assert deserialized_op.task_type == "ExternalTaskMarker"
         assert getattr(deserialized_op, "external_dag_id") == "external_task_marker_child"
         assert getattr(deserialized_op, "external_task_id") == "child_task1"
+
+    @pytest.mark.skipif(ExternalClearTarget is None, reason="Airflow without cross-Dag clear targets")
+    @pytest.mark.parametrize(
+        ("rendered_logical_date", "expected"),
+        [
+            pytest.param("2026-10-01T00:00:00+00:00", pendulum.datetime(2026, 10, 1), id="iso-utc"),
+            pytest.param(
+                "2026-10-01T05:30:00+05:30",
+                pendulum.datetime(2026, 10, 1),
+                id="iso-offset",
+            ),
+            pytest.param("2026-10-01", pendulum.datetime(2026, 10, 1), id="date-only-is-utc"),
+        ],
+    )
+    def test_external_clear_target_uses_rendered_fields(self, rendered_logical_date, expected):
+        marker = ExternalTaskMarker(
+            task_id="mark",
+            external_dag_id="child",
+            external_task_id="wait",
+            logical_date=rendered_logical_date,
+            recursion_depth=3,
+        )
+
+        target = marker.get_external_clear_target(context={})
+
+        assert target == ExternalClearTarget(
+            dag_id="child", task_id="wait", logical_date=expected, recursion_depth=3
+        )
+
+    @pytest.mark.skipif(ExternalClearTarget is None, reason="Airflow without cross-Dag clear targets")
+    @pytest.mark.parametrize("rendered_logical_date", ["", "P1D"], ids=["empty", "duration"])
+    def test_external_clear_target_rejects_logical_date_that_is_not_a_datetime(self, rendered_logical_date):
+        marker = ExternalTaskMarker(
+            task_id="mark",
+            external_dag_id="child",
+            external_task_id="wait",
+            logical_date=rendered_logical_date,
+        )
+
+        with pytest.raises(ValueError, match="must render to a date and time"):
+            marker.get_external_clear_target(context={})
+
+    @pytest.mark.skipif(ExternalClearTarget is None, reason="Airflow without cross-Dag clear targets")
+    def test_external_clear_target_without_a_date_leaves_it_to_the_run(self):
+        marker = ExternalTaskMarker(task_id="mark", external_dag_id="child", external_task_id="wait")
+
+        target = marker.get_external_clear_target(context={"logical_date": pendulum.datetime(2026, 10, 1, 5)})
+
+        assert target == ExternalClearTarget(dag_id="child", task_id="wait", logical_date=None)
+
+    @pytest.mark.skipif(ExternalClearTarget is None, reason="Airflow without cross-Dag clear targets")
+    def test_default_marker_renders_in_a_run_without_a_logical_date(self):
+        with DAG("marker_without_logical_date"):
+            marker = ExternalTaskMarker(task_id="mark", external_dag_id="child", external_task_id="wait")
+        context = {"params": {}}
+
+        marker.render_template_fields(context=context)
+
+        assert marker.get_external_clear_target(context=context).logical_date is None
+
+    @pytest.mark.skipif(ExternalClearTarget is None, reason="Airflow without cross-Dag clear targets")
+    def test_external_clear_target_uses_a_logical_date_rendered_as_a_datetime(self):
+        marker = ExternalTaskMarker(
+            task_id="mark",
+            external_dag_id="child",
+            external_task_id="wait",
+            logical_date="{{ logical_date }}",
+        )
+        marker.logical_date = pendulum.datetime(2026, 10, 1)
+
+        target = marker.get_external_clear_target(context={})
+
+        assert target == ExternalClearTarget(
+            dag_id="child", task_id="wait", logical_date=pendulum.datetime(2026, 10, 1)
+        )
+
+    @pytest.mark.skipif(ExternalClearTarget is None, reason="Airflow without cross-Dag clear targets")
+    @pytest.mark.parametrize(
+        ("kwargs", "expected_date"),
+        [
+            pytest.param({}, None, id="run-date"),
+            pytest.param(
+                {"logical_date": "2026-10-01T05:00:00+00:00"},
+                pendulum.datetime(2026, 10, 1, 5),
+                id="literal-date",
+            ),
+            pytest.param(
+                {"logical_date": timezone.datetime(2026, 10, 1)},
+                pendulum.datetime(2026, 10, 1),
+                id="datetime",
+            ),
+        ],
+    )
+    def test_marker_target_known_at_parse_time_skips_the_worker(self, kwargs, expected_date):
+        with DAG("marker_targets"):
+            marker = ExternalTaskMarker(
+                task_id="mark", external_dag_id="child", external_task_id="wait", **kwargs
+            )
+
+        assert marker.external_clear_target == ExternalClearTarget("child", "wait", expected_date)
+        assert marker.inherits_from_empty_operator is True
+
+    @pytest.mark.skipif(ExternalClearTarget is None, reason="Airflow without cross-Dag clear targets")
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({"external_dag_id": "{{ params.child }}"}, id="templated-dag-id"),
+            pytest.param({"external_task_id": "{% if true %}wait{% endif %}"}, id="templated-task-id"),
+            pytest.param({"external_dag_id": lambda context, jinja_env: "child"}, id="callable-dag-id"),
+            pytest.param({"logical_date": "{{ ds }}"}, id="templated-date"),
+            pytest.param({"logical_date": "not a date"}, id="bad-literal-date-left-to-the-worker"),
+        ],
+    )
+    def test_marker_that_needs_rendering_runs_on_a_worker(self, kwargs):
+        with DAG("marker_targets"):
+            marker = ExternalTaskMarker(
+                task_id="mark", **{"external_dag_id": "child", "external_task_id": "wait", **kwargs}
+            )
+
+        assert marker.external_clear_target is None
+        assert marker.inherits_from_empty_operator is False
+
+    @pytest.mark.skipif(ExternalClearTarget is None, reason="Airflow without cross-Dag clear targets")
+    def test_mapped_marker_runs_on_a_worker(self):
+        with DAG("mapped_marker"):
+            marker = ExternalTaskMarker.partial(task_id="mark", external_dag_id="child").expand(
+                external_task_id=["a", "b"]
+            )
+
+        assert marker.inherits_from_empty_operator is False
+
+    @pytest.mark.skipif(ExternalClearTarget is None, reason="Airflow without cross-Dag clear targets")
+    def test_marker_reads_templates_with_the_dag_delimiters(self):
+        with DAG(
+            "marker_delimiters",
+            jinja_environment_kwargs={"variable_start_string": "[[", "variable_end_string": "]]"},
+        ):
+            literal = ExternalTaskMarker(
+                task_id="literal", external_dag_id="{{ x }}", external_task_id="wait"
+            )
+            templated = ExternalTaskMarker(
+                task_id="templated", external_dag_id="[[ x ]]", external_task_id="wait"
+            )
+
+        assert literal.external_clear_target == ExternalClearTarget("{{ x }}", "wait")
+        assert templated.external_clear_target is None
+
+    @pytest.mark.skipif(ExternalClearTarget is None, reason="Airflow without cross-Dag clear targets")
+    def test_marker_target_known_at_parse_time_is_stored_with_the_dag(self):
+        with DAG("marker_stored") as dag:
+            ExternalTaskMarker(
+                task_id="mark", external_dag_id="child", external_task_id="wait", recursion_depth=3
+            )
+
+        serialized = DagSerialization.to_dict(dag)
+        DagSerialization.validate_schema(serialized)
+        task = DagSerialization.from_dict(serialized).task_dict["mark"]
+
+        assert task.external_clear_target == {
+            "dag_id": "child",
+            "task_id": "wait",
+            "logical_date": None,
+            "recursion_depth": 3,
+        }
+        assert task.inherits_from_empty_operator is True
 
 
 @pytest.fixture
@@ -2680,3 +3027,21 @@ class TestExternalDagLink:
 
         url = dag_maker.serialized_dag.get_task("wait").get_extra_links(ti, ExternalDagLink.name)
         assert url.endswith(f"/dags/external_dag/runs/{external_dr.run_id}")
+
+
+def task_states_response(task_instances):
+    """
+    Side effect for get_task_states answering like the Execution API from (task_id, map_index, state).
+
+    Like the API, it keys a task instance ``task_id`` or ``task_id_<map_index>``, so two task instances
+    asked for at once can share a key, and the later one overwrites the other.
+    """
+
+    def get_task_states(*, dag_id, task_ids=None, logical_dates=None, run_ids=None, **_):
+        states = {}
+        for task_id, map_index, state in task_instances:
+            if task_ids is None or task_id in task_ids:
+                states[task_id if map_index < 0 else f"{task_id}_{map_index}"] = state
+        return {"run_id": states}
+
+    return get_task_states

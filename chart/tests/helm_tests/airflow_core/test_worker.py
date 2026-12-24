@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import jmespath
 import pytest
+import yaml
 from chart_utils.helm_template_generator import HelmFailedError, render_chart
 from chart_utils.log_groomer import LogGroomerTestBase
 
@@ -137,6 +138,77 @@ class TestWorker:
         assert jmespath.search("spec.persistentVolumeClaimRetentionPolicy", docs[0]) == {
             "whenDeleted": "Delete",
         }
+
+    @pytest.mark.parametrize(
+        ("worker_image", "expected"),
+        [
+            (None, ["global-repo@sha256:global", "IfNotPresent"]),
+            ({"repository": "worker-repo"}, ["worker-repo:global-tag", "IfNotPresent"]),
+            ({"tag": "worker-tag"}, ["global-repo:worker-tag", "IfNotPresent"]),
+            ({"digest": "sha256:worker"}, ["global-repo@sha256:worker", "IfNotPresent"]),
+            ({"pullPolicy": "Always"}, ["global-repo@sha256:global", "Always"]),
+        ],
+    )
+    def test_worker_image(self, worker_image, expected):
+        docs = render_chart(
+            values={
+                "images": {
+                    "airflow": {"repository": "global-repo", "tag": "global-tag", "digest": "sha256:global"}
+                },
+                "workers": {"celery": {"image": worker_image}},
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[?name=='worker'] | [0].[image, imagePullPolicy]", docs[0]
+            )
+            == expected
+        )
+
+    @pytest.mark.parametrize(
+        ("worker_image", "expected"),
+        [
+            ({"repository": "worker-repo"}, "worker-repo:default-tag"),
+            ({"tag": "worker-tag"}, "default-repo:worker-tag"),
+        ],
+    )
+    def test_worker_image_falls_back_to_chart_defaults(self, worker_image, expected):
+        docs = render_chart(
+            values={
+                "defaultAirflowRepository": "default-repo",
+                "defaultAirflowTag": "default-tag",
+                "defaultAirflowDigest": "sha256:default",
+                "workers": {"celery": {"image": worker_image}},
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search("spec.template.spec.containers[?name=='worker'] | [0].image", docs[0]) == expected
+        )
+
+    def test_worker_image_only_applies_to_worker_container(self):
+        docs = render_chart(
+            values={
+                "images": {"airflow": {"repository": "global-repo", "tag": "global-tag"}},
+                "workers": {
+                    "celery": {
+                        "image": {"repository": "worker-repo", "pullPolicy": "Always"},
+                        "kerberosSidecar": {"enabled": True},
+                    }
+                },
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        containers = jmespath.search("spec.template.spec.[initContainers, containers][]", docs[0])
+        images = {
+            container["name"]: (container["image"], container["imagePullPolicy"]) for container in containers
+        }
+        assert images.pop("worker") == ("worker-repo:global-tag", "Always")
+        assert set(images.values()) == {("global-repo:global-tag", "IfNotPresent")}
 
     def test_disable_wait_for_migration(self):
         docs = render_chart(
@@ -728,6 +800,36 @@ class TestWorker:
 
         livenessprobe = jmespath.search("spec.template.spec.containers[0].livenessProbe", docs[0])
         assert livenessprobe is None
+
+    def test_livenessprobe_termination_grace_period_unset_by_default(self):
+        docs = render_chart(show_only=["templates/workers/worker-deployment.yaml"])
+
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[0].livenessProbe.terminationGracePeriodSeconds", docs[0]
+            )
+            is None
+        )
+
+    def test_livenessprobe_termination_grace_period(self):
+        docs = render_chart(
+            values={"workers": {"celery": {"livenessProbe": {"terminationGracePeriodSeconds": 120}}}},
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[0].livenessProbe.terminationGracePeriodSeconds", docs[0]
+            )
+            == 120
+        )
+
+    def test_livenessprobe_termination_grace_period_rejects_zero(self):
+        with pytest.raises(HelmFailedError):
+            render_chart(
+                values={"workers": {"celery": {"livenessProbe": {"terminationGracePeriodSeconds": 0}}}},
+                show_only=["templates/workers/worker-deployment.yaml"],
+            )
 
     def test_extra_init_container_restart_policy_is_configurable(self):
         docs = render_chart(
@@ -1842,6 +1944,25 @@ class TestWorkerService:
 
         assert jmespath.search("spec.ipFamilyPolicy", docs[0]) is None
         assert jmespath.search("spec.ipFamilies", docs[0]) is None
+
+    def test_selector_excludes_kubernetes_executor_pods(self):
+        docs = render_chart(
+            values={"executor": "KubernetesExecutor,CeleryExecutor"},
+            show_only=[
+                "templates/configmaps/configmap.yaml",
+                "templates/workers/worker-deployment.yaml",
+                "templates/workers/worker-service.yaml",
+            ],
+        )
+
+        configmap, worker, service = docs
+        selector = jmespath.search("spec.selector", service).items()
+        celery_pod_labels = jmespath.search("spec.template.metadata.labels", worker).items()
+        pod_template = yaml.safe_load(jmespath.search('data."pod_template_file.yaml"', configmap))
+        kubernetes_pod_labels = jmespath.search("metadata.labels", pod_template).items()
+
+        assert selector <= celery_pod_labels
+        assert not selector <= kubernetes_pod_labels
 
 
 class TestWorkerCeleryServiceAccount:

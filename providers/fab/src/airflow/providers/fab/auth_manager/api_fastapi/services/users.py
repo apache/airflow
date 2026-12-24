@@ -27,8 +27,10 @@ from airflow.providers.fab.auth_manager.api_fastapi.datamodels.users import (
     UserResponse,
 )
 from airflow.providers.fab.auth_manager.api_fastapi.sorting import build_ordering
+from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 from airflow.providers.fab.auth_manager.models import User
 from airflow.providers.fab.auth_manager.security_manager.override import FabAirflowSecurityManagerOverride
+from airflow.providers.fab.www.security import permissions
 from airflow.providers.fab.www.utils import get_fab_auth_manager
 from airflow.utils.session import create_session
 
@@ -138,9 +140,20 @@ class FABAuthManagerUsers:
         return UserResponse.model_validate(created)
 
     @classmethod
-    def update_user(cls, username: str, body: UserPatchBody, update_mask: str | None = None) -> UserResponse:
-        """Update an existing user."""
-        security_manager = get_fab_auth_manager().security_manager
+    def update_user(
+        cls, username: str, body: UserPatchBody, update_mask: str | None = None, *, caller: User
+    ) -> UserResponse:
+        """
+        Update an existing user.
+
+        :param username: the username of the user to update
+        :param body: the new values
+        :param update_mask: comma-separated list of the fields to update, all of them if not set
+        :param caller: the user making the request, who needs edit access to ``Passwords`` to change
+            the password
+        """
+        auth_manager = get_fab_auth_manager()
+        security_manager = auth_manager.security_manager
 
         user = security_manager.find_user(username=username)
         if user is None:
@@ -148,20 +161,6 @@ class FABAuthManagerUsers:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"The User with username `{username}` was not found",
             )
-
-        if body.username is not None and body.username != username:
-            if security_manager.find_user(username=body.username):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"The username `{body.username}` already exists",
-                )
-
-        if body.email is not None and body.email != user.email:
-            if security_manager.find_user(email=body.email):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"The email `{body.email}` already exists",
-                )
 
         all_fields = {"username", "email", "first_name", "last_name", "roles", "password"}
 
@@ -176,6 +175,27 @@ class FABAuthManagerUsers:
         else:
             fields_to_update = all_fields
 
+        change_password = "password" in fields_to_update and body.password is not None
+        if change_password and not auth_manager.is_authorized_custom_view(
+            method="PUT", resource_name=permissions.RESOURCE_PASSWORD, user=caller
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Changing a password requires edit access to `{permissions.RESOURCE_PASSWORD}`",
+            )
+
+        # The lookups can return this user itself, e.g. usernames match case-insensitively,
+        # so only a different user is a conflict.
+        for field in ("username", "email"):
+            value = getattr(body, field)
+            if field in fields_to_update and value is not None:
+                existing = security_manager.find_user(**{field: value})
+                if existing is not None and existing.id != user.id:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"The {field} `{value}` already exists",
+                    )
+
         if "roles" in fields_to_update and body.roles is not None:
             roles_to_update, missing_role_names = cls._resolve_roles(security_manager, body.roles)
             if missing_role_names:
@@ -187,7 +207,7 @@ class FABAuthManagerUsers:
 
         password_changed = False
         if "password" in fields_to_update and body.password is not None:
-            user.password = security_manager._hash_password(body.password.get_secret_value())
+            security_manager.set_user_password(user, body.password.get_secret_value())
             password_changed = True
 
         if "username" in fields_to_update and body.username is not None:
@@ -214,7 +234,7 @@ class FABAuthManagerUsers:
             # supported way to change a password -- already does this; going through the
             # user-management API must not silently skip it.
             #
-            # Deliberately ordered *after* persistence, unlike `reset_password`.
+            # Deliberately ordered *after* persistence, as in `reset_password`.
             # `reset_user_sessions` commits its deletions immediately, so invalidating
             # first would log the user out even when the password update then fails,
             # leaving the old password working and the user evicted for nothing.
@@ -237,3 +257,4 @@ class FABAuthManagerUsers:
         user.roles = []
         security_manager.session.delete(user)
         security_manager.session.commit()
+        FabAuthManager.evict_cached_user(user.id)

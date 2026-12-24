@@ -15,8 +15,8 @@
     specific language governing permissions and limitations
     under the License.
 
-Dockerfile Changelog
-====================
+Changelog
+=========
 
 The ``Dockerfile`` does not strictly follow the `SemVer <https://semver.org/>`_ approach of
 Apache Airflow when it comes to features and backwards compatibility. While Airflow code strictly
@@ -40,6 +40,29 @@ Airflow 3.5.0
   * The default Python version of the image changed from 3.13 to 3.14. The images without a
     ``-pythonX.Y`` suffix - such as ``apache/airflow:3.5.0``, ``latest`` and their ``slim-`` variants -
     now use Python 3.14. Use the ``-python3.13`` images to stay on Python 3.13.
+
+Airflow 3.4.1
+~~~~~~~~~~~~~
+
+  * ``prek`` is no longer installed in the production image. It is only used to run Airflow's static
+    checks, and its tool environment carried a second copy of ``uv``, together accounting for 44 MB
+    of the image. Users who rely on ``prek`` for validating their customizations can install it
+    explicitly using ``uv tool install prek``, for example in an image extending the released one (see
+    :doc:`build-extending`):
+
+    .. code-block:: Dockerfile
+
+       FROM apache/airflow:3.4.1
+       RUN uv tool install prek
+
+  * Image scanners do not report the versions of OS packages that the image build upgraded anymore. The
+    hardened base image records its packages in ``/var/lib/dpkg/status.d``, which apt does not update,
+    so scanners listed the replaced version next to the installed one. The image now removes those
+    records once dpkg tracks the package, also when images extending it install packages with apt.
+
+  * The released images carry an SBOM, a build provenance attestation, OCI annotations naming their base
+    image, a Sigstore-signed SLSA provenance that covers them, and a Sigstore-signed SBOM of each platform
+    image. See :doc:`security-supply-chain`.
 
 Airflow 3.4.0
 ~~~~~~~~~~~~~

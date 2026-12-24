@@ -33,6 +33,9 @@ import org.apache.airflow.sdk.execution.comm.GetDagRunState
 import org.apache.airflow.sdk.execution.comm.GetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.GetVariable
 import org.apache.airflow.sdk.execution.comm.GetXCom
+import org.apache.airflow.sdk.execution.comm.GetXComCount
+import org.apache.airflow.sdk.execution.comm.GetXComSequenceItem
+import org.apache.airflow.sdk.execution.comm.GetXComSequenceSlice
 import org.apache.airflow.sdk.execution.comm.OKResponse
 import org.apache.airflow.sdk.execution.comm.PutVariable
 import org.apache.airflow.sdk.execution.comm.SetTaskStateStore
@@ -41,7 +44,10 @@ import org.apache.airflow.sdk.execution.comm.SkipDownstreamTasks
 import org.apache.airflow.sdk.execution.comm.TaskStateStoreResult
 import org.apache.airflow.sdk.execution.comm.TriggerDagRun
 import org.apache.airflow.sdk.execution.comm.VariableResult
+import org.apache.airflow.sdk.execution.comm.XComCountResponse
 import org.apache.airflow.sdk.execution.comm.XComResult
+import org.apache.airflow.sdk.execution.comm.XComSequenceIndexResult
+import org.apache.airflow.sdk.execution.comm.XComSequenceSliceResult
 import java.time.OffsetDateTime
 import java.util.UUID
 
@@ -83,7 +89,7 @@ interface Client {
 
   fun setXCom(
     key: String,
-    value: Any,
+    value: Any?,
     dagId: String,
     taskId: String,
     runId: String,
@@ -142,6 +148,53 @@ interface Client {
 
   /** Whether the Dag is paused, which a task may refuse to trigger. */
   fun isDagPaused(dagId: String): Boolean
+
+  // The reads below serve task loops. Each has a body so that a Client written for
+  // a test that does not read a loop need not implement it.
+
+  /**
+   * How many values task [taskId] stored under [key]: one per iteration of a loop
+   * body task read from outside the loop, or in the iteration before the
+   * caller's when [previousIteration] is set.
+   */
+  fun getXComCount(
+    dagId: String,
+    runId: String,
+    taskId: String,
+    key: String,
+    previousIteration: Boolean,
+  ): Int = throw UnsupportedOperationException("GetXComCount")
+
+  /** The value at [offset] of what [getXComCount] counts, or `null` when there is none. */
+  fun getXComSequenceItem(
+    dagId: String,
+    runId: String,
+    taskId: String,
+    key: String,
+    offset: Int,
+    previousIteration: Boolean,
+  ): XComSequenceIndexResult? = throw UnsupportedOperationException("GetXComSequenceItem")
+
+  /** Every value that [getXComCount] counts, in order. */
+  fun getXComSequenceSlice(
+    dagId: String,
+    runId: String,
+    taskId: String,
+    key: String,
+    previousIteration: Boolean,
+  ): List<Any?> = throw UnsupportedOperationException("GetXComSequenceSlice")
+
+  /**
+   * The value task [taskId] stored under [key] in the loop iteration before the
+   * caller's, or `null` when it stored none. The server works the iteration out
+   * from the caller's token.
+   */
+  fun getPreviousIterationXCom(
+    dagId: String,
+    runId: String,
+    taskId: String,
+    key: String,
+  ): Any? = throw UnsupportedOperationException("GetXCom with previous_iteration")
 }
 
 /**
@@ -191,7 +244,7 @@ class CoordinatorClient(
 
   override fun setXCom(
     key: String,
-    value: Any,
+    value: Any?,
     dagId: String,
     taskId: String,
     runId: String,
@@ -227,6 +280,84 @@ class CoordinatorClient(
         it.includePriorDates = includePriorDates
       }
     return runBlocking { exec.communicate<XComResult>(message) }
+  }
+
+  override fun getXComCount(
+    dagId: String,
+    runId: String,
+    taskId: String,
+    key: String,
+    previousIteration: Boolean,
+  ): Int {
+    val message =
+      GetXComCount().also {
+        it.dagId = dagId
+        it.runId = runId
+        it.taskId = taskId
+        it.key = key
+        it.previousIteration = previousIteration
+      }
+    return runBlocking { exec.communicate<XComCountResponse>(message) }.len
+  }
+
+  override fun getXComSequenceItem(
+    dagId: String,
+    runId: String,
+    taskId: String,
+    key: String,
+    offset: Int,
+    previousIteration: Boolean,
+  ): XComSequenceIndexResult? {
+    val message =
+      GetXComSequenceItem().also {
+        it.dagId = dagId
+        it.runId = runId
+        it.taskId = taskId
+        it.key = key
+        it.offset = offset
+        it.previousIteration = previousIteration
+      }
+    return runBlocking {
+      exec.communicateOrNullIf<XComSequenceIndexResult>(message, ErrorResponse.ErrorType.XCOM_NOT_FOUND)
+    }
+  }
+
+  override fun getXComSequenceSlice(
+    dagId: String,
+    runId: String,
+    taskId: String,
+    key: String,
+    previousIteration: Boolean,
+  ): List<Any?> {
+    // start, stop and step stay null, which the supervisor reads as Python's [:].
+    val message =
+      GetXComSequenceSlice().also {
+        it.dagId = dagId
+        it.runId = runId
+        it.taskId = taskId
+        it.key = key
+        it.previousIteration = previousIteration
+      }
+    return runBlocking { exec.communicate<XComSequenceSliceResult>(message) }.root ?: emptyList()
+  }
+
+  override fun getPreviousIterationXCom(
+    dagId: String,
+    runId: String,
+    taskId: String,
+    key: String,
+  ): Any? {
+    val message =
+      GetXCom().also {
+        it.dagId = dagId
+        it.runId = runId
+        it.taskId = taskId
+        it.key = key
+        it.previousIteration = true
+      }
+    return runBlocking {
+      exec.communicateOrNullIf<XComResult>(message, ErrorResponse.ErrorType.XCOM_NOT_FOUND)
+    }?.value
   }
 
   override fun getTaskStateStore(

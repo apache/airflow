@@ -237,13 +237,23 @@ public final class Loop<T> {
 public <T> T getXCom(Class<T> type, String taskId);
 
 // A Class cannot carry XComSequence<Metrics>, so the sequence read names the element type instead.
+// A sequence holds every value of one run, so it takes the key, Dag and run, but neither a map
+// index nor includePriorDates.
 public <E> XComSequence<E> getXComSequence(Class<E> elementType, String taskId);
 
-/** The lazy sequence of ADR-0016, reached as a declared parameter type or as Loop's T. */
+/**
+ * The lazy sequence of ADR-0016, reached as a declared parameter type or as Loop's T. length()
+ * fetches the count once and get() one value per call; toList() fetches every value in one call, as
+ * the TS SDK's slice() does. It is not Iterable: a for-each loop, or Kotlin's last() or first(),
+ * would then fetch every value where get(-1) or get(0) fetches one, so reading them all stays a
+ * call the author can see.
+ */
 public interface XComSequence<E> {
   int length();
 
   E get(int offset);
+
+  List<E> toList();
 }
 
 /** What an until method returns. A boolean return is a decision with no reason. */
@@ -276,8 +286,9 @@ public class LoopTaskRef<T> extends TaskRef<T> {}
 
 ## Consequences
 
-- **A fixed-count loop needs no runtime support.** A `@Airflow.Loop` with no `@Airflow.Until` emits
-  `has_until: false`, which core completes without a worker (ADR-0017 decision 4).
+- **A fixed-count loop's gate only counts.** A `@Airflow.Loop` with no `@Airflow.Until` emits
+  `has_until: false`, and its gate runs on a worker and ends the loop once `index` reaches
+  `maxIterations` (ADR-0017 decision 4).
 - **Neither surface names the terminal.** Both take the body's single leaf and serialize the same
   `terminal_task_id`. The annotation surface binds it into the gate as well, which is what buys the
   compile-time check; the interface surface has no wiring to bind it with.

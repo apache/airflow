@@ -16,7 +16,9 @@
 # under the License.
 from __future__ import annotations
 
+import importlib
 import json
+import sys
 from unittest import mock
 
 import duckdb
@@ -27,10 +29,11 @@ from botocore.exceptions import EndpointConnectionError
 from airflow.models.connection import Connection
 from airflow.providers.amazon.aws.hooks.duckdb import AwsDuckDBHook
 from airflow.providers.amazon.aws.utils.connection_wrapper import AwsConnectionWrapper
+from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 from airflow.providers.duckdb.hooks.duckdb import DuckDBHook
 from airflow.providers.duckdb.operators.duckdb import DuckDBExecuteQueryOperator
 
-GET_CONNECTION = "airflow.providers.amazon.aws.hooks.duckdb.AwsDuckDBHook.get_connection"
+GET_CONNECTION = "airflow.providers.common.compat.sdk.BaseHook.get_connection"
 AWS_BASE_HOOK = "airflow.providers.amazon.aws.hooks.duckdb.AwsBaseHook"
 STS_HOOK = "airflow.providers.amazon.aws.hooks.duckdb.StsHook"
 ARN = "arn:aws:sts::123456789012:assumed-role/airflow-worker/session"
@@ -46,7 +49,7 @@ except ImportError:
 @pytest.fixture
 def aws_base_hook():
     """Patch AwsBaseHook so no AWS calls or connections are needed."""
-    with mock.patch(AWS_BASE_HOOK) as patched:
+    with mock.patch(AWS_BASE_HOOK, spec=True) as patched:
         instance = patched.return_value
         instance.region_name = "us-west-2"
         instance.conn_config = AwsConnectionWrapper(conn=None)
@@ -59,7 +62,7 @@ def aws_base_hook():
 
 @pytest.fixture
 def no_duckdb_connection():
-    with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope")) as patched:
+    with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True) as patched:
         yield patched
 
 
@@ -94,9 +97,9 @@ class TestAwsDuckDBHookConnectionType:
         connection = Connection(conn_id="aws_duck", conn_type=AwsDuckDBHook.conn_type)
         operator = DuckDBExecuteQueryOperator(task_id="t", sql="SELECT 1", conn_id="aws_duck")
         with (
-            mock.patch(GET_CONNECTION, return_value=connection),
+            mock.patch(GET_CONNECTION, return_value=connection, autospec=True),
             mock.patch(
-                "airflow.providers.duckdb.hooks.duckdb.DuckDBHook.get_connection", return_value=connection
+                "airflow.providers.common.compat.sdk.BaseHook.get_connection", return_value=connection
             ),
         ):
             hook = operator.get_db_hook()
@@ -111,6 +114,17 @@ class TestAwsDuckDBHookConnectionType:
 
 
 @pytest.mark.usefixtures("no_duckdb_connection")
+class TestAwsDuckDBHookImport:
+    def test_duckdb_is_not_imported_without_the_duckdb_provider(self):
+        """Importing duckdb starts a thread pool that crashes forked processes, like gunicorn workers."""
+        with mock.patch.dict(sys.modules, {"airflow.providers.duckdb.hooks.duckdb": None}):
+            del sys.modules["duckdb"]
+            del sys.modules["airflow.providers.amazon.aws.hooks.duckdb"]
+            with pytest.raises(AirflowOptionalProviderFeatureException):
+                importlib.import_module("airflow.providers.amazon.aws.hooks.duckdb")
+            assert "duckdb" not in sys.modules
+
+
 class TestAwsDuckDBHookExtensions:
     def test_httpfs_and_aws_extensions_are_required(self, aws_base_hook):
         assert AwsDuckDBHook().get_extensions() == ["httpfs", "aws"]
@@ -292,42 +306,56 @@ class TestAwsDuckDBHookConnectionOverrides:
         return Connection(conn_id="duckdb_default", conn_type="duckdb", extra=json.dumps(extra))
 
     def test_credential_strategy_can_be_set_on_the_connection(self, aws_base_hook):
-        with mock.patch(GET_CONNECTION, return_value=self.duckdb_connection(credential_strategy="none")):
+        with mock.patch(
+            GET_CONNECTION, return_value=self.duckdb_connection(credential_strategy="none"), autospec=True
+        ):
             assert secret_statement(AwsDuckDBHook()) == ""
 
     def test_credential_strategy_on_the_connection_silences_the_warning(self, aws_base_hook):
         aws_base_hook.conn_config = AwsConnectionWrapper(Connection(conn_type="aws", **AWS_KEYS))
         connection = self.duckdb_connection(credential_strategy="credential_chain")
         with (
-            mock.patch(GET_CONNECTION, return_value=connection),
+            mock.patch(GET_CONNECTION, return_value=connection, autospec=True),
             mock.patch.object(AwsDuckDBHook, "log") as log,
         ):
             secret_statement(AwsDuckDBHook())
         log.warning.assert_not_called()
 
     def test_region_can_be_set_on_the_connection(self, aws_base_hook):
-        with mock.patch(GET_CONNECTION, return_value=self.duckdb_connection(region_name="ap-south-1")):
+        with mock.patch(
+            GET_CONNECTION, return_value=self.duckdb_connection(region_name="ap-south-1"), autospec=True
+        ):
             assert AwsDuckDBHook().get_region_name() == "ap-south-1"
 
     def test_endpoint_can_be_set_on_the_connection(self, aws_base_hook):
         with mock.patch(
-            GET_CONNECTION, return_value=self.duckdb_connection(endpoint_url="http://minio:9000")
+            GET_CONNECTION,
+            return_value=self.duckdb_connection(endpoint_url="http://minio:9000"),
+            autospec=True,
         ):
             assert "ENDPOINT 'minio:9000'" in secret_statement(AwsDuckDBHook())
 
     def test_secret_name_can_be_set_on_the_connection(self, aws_base_hook):
-        with mock.patch(GET_CONNECTION, return_value=self.duckdb_connection(secret_name="from_extra")):
+        with mock.patch(
+            GET_CONNECTION, return_value=self.duckdb_connection(secret_name="from_extra"), autospec=True
+        ):
             assert secret_statement(AwsDuckDBHook()).startswith("CREATE OR REPLACE SECRET from_extra (")
 
     def test_credential_chain_can_be_set_on_the_connection(self, aws_base_hook):
-        with mock.patch(GET_CONNECTION, return_value=self.duckdb_connection(credential_chain="env;instance")):
+        with mock.patch(
+            GET_CONNECTION,
+            return_value=self.duckdb_connection(credential_chain="env;instance"),
+            autospec=True,
+        ):
             assert "CHAIN 'env;instance'" in secret_statement(AwsDuckDBHook())
 
     def test_aws_conn_id_defaults_to_aws_default(self, aws_base_hook, no_duckdb_connection):
         assert AwsDuckDBHook().aws_conn_id == "aws_default"
 
     def test_aws_conn_id_can_be_set_on_the_connection(self, aws_base_hook):
-        with mock.patch(GET_CONNECTION, return_value=self.duckdb_connection(aws_conn_id="from_extra")):
+        with mock.patch(
+            GET_CONNECTION, return_value=self.duckdb_connection(aws_conn_id="from_extra"), autospec=True
+        ):
             assert AwsDuckDBHook().aws_conn_id == "from_extra"
 
     def test_aws_conn_id_null_on_the_connection_selects_the_ambient_environment(self, aws_base_hook):
@@ -337,22 +365,28 @@ class TestAwsDuckDBHookConnectionOverrides:
         Resolving it like the other parameters would read it as "not set" and quietly fall back to
         ``aws_default``, which is the opposite of what was asked for.
         """
-        with mock.patch(GET_CONNECTION, return_value=self.duckdb_connection(aws_conn_id=None)):
+        with mock.patch(GET_CONNECTION, return_value=self.duckdb_connection(aws_conn_id=None), autospec=True):
             assert AwsDuckDBHook().aws_conn_id is None
 
     @pytest.mark.parametrize("explicit", ["explicit_conn", None], ids=["a-name", "none"])
     def test_explicit_aws_conn_id_wins_over_the_connection(self, aws_base_hook, explicit):
-        with mock.patch(GET_CONNECTION, return_value=self.duckdb_connection(aws_conn_id="from_extra")):
+        with mock.patch(
+            GET_CONNECTION, return_value=self.duckdb_connection(aws_conn_id="from_extra"), autospec=True
+        ):
             assert AwsDuckDBHook(aws_conn_id=explicit).aws_conn_id == explicit
 
     def test_s3_endpoint_url_can_be_set_on_the_connection(self, aws_base_hook):
         with mock.patch(
-            GET_CONNECTION, return_value=self.duckdb_connection(s3_endpoint_url="http://minio:9000")
+            GET_CONNECTION,
+            return_value=self.duckdb_connection(s3_endpoint_url="http://minio:9000"),
+            autospec=True,
         ):
             assert "ENDPOINT 'minio:9000'" in secret_statement(AwsDuckDBHook())
 
     def test_explicit_argument_wins_over_the_connection_extra(self, aws_base_hook):
-        with mock.patch(GET_CONNECTION, return_value=self.duckdb_connection(secret_name="from_extra")):
+        with mock.patch(
+            GET_CONNECTION, return_value=self.duckdb_connection(secret_name="from_extra"), autospec=True
+        ):
             statement = secret_statement(AwsDuckDBHook(secret_name="explicit"))
         assert statement.startswith("CREATE OR REPLACE SECRET explicit (")
 

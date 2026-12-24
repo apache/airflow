@@ -26,7 +26,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import lazyload
 
 from airflow.exceptions import NotMapped
-from airflow.models.dagrun import DagRun
+from airflow.models.dagrun import DagRun, lock_dag_runs
 from airflow.models.taskinstance import TaskInstance, _get_relevant_map_indexes
 from airflow.serialization.definitions.mappedoperator import get_mapped_ti_count
 from airflow.utils.session import NEW_SESSION, provide_session
@@ -282,10 +282,22 @@ def _set_dag_run_state(dag_id: str, run_id: str, state: DagRunState, session: SA
     :param state: target state
     :param session: database session
     """
+    if state == DagRunState.QUEUED:
+        lock_dag_runs(
+            session,
+            [(dag_id, run_id)],
+            refresh=True,
+        )
+
     dag_run = session.execute(
         select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)
     ).scalar_one()
-    dag_run.state = state
+
+    if state == DagRunState.QUEUED:
+        dag_run.requeue(session=session)
+    else:
+        dag_run.state = state
+
     session.merge(dag_run)
 
 

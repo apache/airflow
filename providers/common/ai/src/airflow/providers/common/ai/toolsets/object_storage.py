@@ -19,13 +19,11 @@
 from __future__ import annotations
 
 import lzma
-import os
 import zlib
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
-from fsspec.implementations.local import LocalFileSystem
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets.abstract import ToolsetTool
@@ -38,12 +36,14 @@ from airflow.providers.common.ai.utils.file_analysis import (
     read_bytes,
     sample_columnar_file,
 )
+from airflow.providers.common.ai.utils.local_paths import is_inside_local_root
 from airflow.providers.common.ai.utils.masking import mask_secrets
 from airflow.providers.common.ai.utils.tool_definition import (
     build_args_validator,
     return_schema_kwargs,
     serialize_for_llm,
 )
+from airflow.providers.common.ai.utils.tool_prefix import ToolPrefixMixin
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, validate_max_retries
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, ObjectStoragePath
 
@@ -109,7 +109,7 @@ _COLUMNAR_FORMATS: tuple[Literal["parquet", "avro"], ...] = ("parquet", "avro")
 _MEDIA_FORMATS = frozenset({"jpeg", "jpg", "pdf", "png"})
 
 
-class ObjectStorageToolset(AirflowToolset):
+class ObjectStorageToolset(ToolPrefixMixin, AirflowToolset):
     """
     Give an agent read-only access to the files under one object-storage path.
 
@@ -171,28 +171,22 @@ class ObjectStorageToolset(AirflowToolset):
         ):
             if value < 1:
                 raise ValueError(f"{name} must be at least 1, got {value}.")
-        if tool_prefix and not tool_prefix.isidentifier():
-            raise ValueError(f"tool_prefix must be a valid Python identifier, got {tool_prefix!r}.")
+        self._set_tool_prefix(tool_prefix)
         self._path = path
         self._conn_id = conn_id
         self._max_files = max_files
         self._max_read_bytes = max_read_bytes
         self._max_output_bytes = max_output_bytes
-        self._tool_prefix = tool_prefix
 
     @property
     def id(self) -> str:
-        suffix = f"-{self._tool_prefix}" if self._tool_prefix else ""
-        return f"object-storage-{self._conn_id or 'default'}{suffix}"
-
-    def _tool_name(self, base: str) -> str:
-        return f"{self._tool_prefix}_{base}" if self._tool_prefix else base
+        return f"object-storage-{self._conn_id or 'default'}{self._get_tool_prefix_id_suffix()}"
 
     async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:
         max_retries = self._get_tool_max_retries(ctx)
         tools: dict[str, ToolsetTool[Any]] = {}
         for base, schema in _SCHEMAS.items():
-            name = self._tool_name(base)
+            name = self._build_tool_name(base)
             tools[name] = ToolsetTool(
                 toolset=self,
                 tool_def=ToolDefinition(
@@ -214,7 +208,7 @@ class ObjectStorageToolset(AirflowToolset):
         ctx: RunContext[Any],
         tool: ToolsetTool[Any],
     ) -> str:
-        base = name.removeprefix(f"{self._tool_prefix}_") if self._tool_prefix else name
+        base = self._find_base_tool_name(name)
         relative = tool_args.get("path") or ""
         try:
             if base == LIST_FILES:
@@ -259,7 +253,7 @@ class ObjectStorageToolset(AirflowToolset):
             raise ToolFailed(f"{relative!r} leaves the storage root; '..' is not allowed.")
         root = self._root()
         target = root.joinpath(*parts) if parts else root
-        if not _inside_local_root(root, target.path):
+        if not is_inside_local_root(root.fs, root.path, target.path):
             raise ToolFailed(f"{relative!r} resolves outside the storage root.")
         return target
 
@@ -275,7 +269,8 @@ class ObjectStorageToolset(AirflowToolset):
             (
                 info
                 for info in directory.fs.ls(directory.path, detail=True)
-                if info["name"].rstrip("/") != own_path and _inside_local_root(root, info["name"])
+                if info["name"].rstrip("/") != own_path
+                and is_inside_local_root(root.fs, root.path, info["name"])
             ),
             key=_entry_name,
         )
@@ -353,20 +348,6 @@ class ObjectStorageToolset(AirflowToolset):
 
 def _entry_name(info: dict[str, Any]) -> str:
     return PurePosixPath(info["name"].rstrip("/")).name
-
-
-def _inside_local_root(root: ObjectStoragePath, path: str) -> bool:
-    """
-    Whether ``path`` stays inside ``root`` once symlinks are resolved, for a root on local disk.
-
-    Checked by filesystem, not scheme: a root written as a plain path has no scheme but is
-    still on the worker's disk, where a symlink under it could point anywhere. Object stores
-    have no symlinks, so any other root is not checked here.
-    """
-    if not isinstance(root.fs, LocalFileSystem):
-        return True
-    real_root = os.path.realpath(root.path)
-    return os.path.commonpath([real_root, os.path.realpath(path)]) == real_root
 
 
 def _as_iso(modified: Any) -> str | None:

@@ -25,7 +25,8 @@ if not AIRFLOW_V_3_1_PLUS:
 
 from collections.abc import Sequence
 from datetime import timedelta
-from unittest.mock import MagicMock, patch
+from typing import TYPE_CHECKING, Literal
+from unittest.mock import ANY, MagicMock, patch
 from uuid import uuid4
 
 from jinja2 import TemplateError
@@ -35,30 +36,22 @@ from pydantic_ai.messages import BinaryContent, UserContent
 from airflow.providers.common.ai.mixins.approval import (
     LLMApprovalMixin,
 )
-from airflow.providers.common.compat.notifier import BaseNotifier
-from airflow.providers.common.compat.sdk import DAG
+from airflow.providers.common.compat.sdk import DAG, BaseOperator
 from airflow.providers.standard.exceptions import HITLRejectException, HITLTriggerEventError
+
+from unit.common.ai.notifiers import CallbackNotifier, RecordingNotifier
 
 if AIRFLOW_V_3_3_PLUS:
     from airflow.sdk.exceptions import TaskAwaitingInput
+
+if TYPE_CHECKING:
+    from airflow.providers.common.compat.notifier import BaseNotifier
+    from airflow.sdk.execution_time.hitl import HITLUser
 
 HITL_TRIGGER_PATH = "airflow.providers.standard.triggers.hitl.HITLTrigger"
 UPSERT_HITL_PATH = "airflow.sdk.execution_time.hitl.upsert_hitl_detail"
 UTCNOW_PATH = "airflow.sdk.timezone.utcnow"
 AWAIT_INPUT_FLAG_PATH = "airflow.providers.common.ai.mixins.approval.AIRFLOW_V_3_3_PLUS"
-
-
-class RecordingNotifier(BaseNotifier):
-    template_fields: Sequence[str] = ("subject", "message")
-
-    def __init__(self, *, subject: str | None = None, message: str = "{{ task.subject }}: {{ task.body }}"):
-        super().__init__()
-        self.subject = subject
-        self.message = message
-        self.sent: list[str] = []
-
-    def notify(self, context):
-        self.sent.append(self.message)
 
 
 class FakeOperator(LLMApprovalMixin):
@@ -70,10 +63,10 @@ class FakeOperator(LLMApprovalMixin):
         prompt: str | Sequence[UserContent] = "Summarize this",
         task_id: str = "test_task",
         approval_timeout: timedelta | None = None,
-        on_approval_timeout: str = "fail",
+        on_approval_timeout: Literal["fail", "approve", "reject"] = "fail",
         allow_modifications: bool = False,
         approval_notifiers: Sequence[BaseNotifier] = (),
-        approval_assigned_users: list[dict[str, str]] | None = None,
+        approval_assigned_users: list[HITLUser] | None = None,
     ):
         self.prompt = prompt
         self.task_id = task_id
@@ -85,6 +78,17 @@ class FakeOperator(LLMApprovalMixin):
 
         self.defer = MagicMock()
         self.log = MagicMock()
+
+
+class MinimalOperator(LLMApprovalMixin):
+    """Sets only the attributes the mixin has no default for."""
+
+    def __init__(self):
+        self.prompt = "Summarize this"
+        self.task_id = "test_task"
+        self.approval_timeout = None
+        self.allow_modifications = False
+        self.defer = MagicMock(spec=BaseOperator.defer)
 
 
 @pytest.fixture
@@ -240,16 +244,15 @@ class TestDeferForApproval:
     @patch(HITL_TRIGGER_PATH, autospec=True)
     @patch(UPSERT_HITL_PATH)
     def test_notifiers_fire_once_the_review_is_open(self, mock_upsert, mock_trigger_cls, context):
-        notifier = MagicMock(spec=BaseNotifier)
-        order = MagicMock()
-        order.attach_mock(mock_upsert, "open_review")
-        order.attach_mock(notifier, "notify")
+        delivered = []
+        notifier = CallbackNotifier(lambda ctx: delivered.append((mock_upsert.call_count, ctx)))
         op = FakeOperator(approval_notifiers=[notifier])
 
         op.defer_for_approval(context, "output")
 
-        notifier.assert_called_once_with(context)
-        assert [call[0] for call in order.mock_calls] == ["open_review", "notify"]
+        [(reviews_open, notified_context)] = delivered
+        assert reviews_open == 1
+        assert notified_context == {**context, "task": op}
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
     @patch(UPSERT_HITL_PATH)
@@ -267,34 +270,47 @@ class TestDeferForApproval:
         ]
         assert set(context) == {"task_instance", "dag", "task"}
 
-    @pytest.mark.parametrize("message", ["{{ 'x' | no_such_filter }}", "{{ task.bodyy }}"])
+    @pytest.mark.parametrize(
+        ("message", "error"),
+        [
+            ("{{ 'x' | no_such_filter }}", TemplateError),
+            ("{{ task.bodyy }}", TemplateError),
+            ("{{ 1 // 0 }}", ZeroDivisionError),
+        ],
+    )
     @patch(HITL_TRIGGER_PATH, autospec=True)
     @patch(UPSERT_HITL_PATH)
-    def test_notifier_template_error_fails_the_task(self, mock_upsert, mock_trigger_cls, context, message):
+    def test_notifier_render_error_fails_before_the_review_opens(
+        self, mock_upsert, mock_trigger_cls, context, message, error
+    ):
         notifier = RecordingNotifier(message=message)
         op = FakeOperator(approval_notifiers=[notifier])
 
-        with pytest.raises(TemplateError):
+        with pytest.raises(error):
             op.defer_for_approval(context, "output")
 
+        mock_upsert.assert_not_called()
         op.defer.assert_not_called()
 
+    @pytest.mark.parametrize("error", [RuntimeError("smtp down"), TemplateError("email body")])
     @patch(HITL_TRIGGER_PATH, autospec=True)
     @patch(UPSERT_HITL_PATH)
-    @patch("airflow.providers.common.ai.mixins.approval.log", autospec=True)
+    @patch("airflow.providers.common.ai.utils.notifiers.log", autospec=True)
     def test_notifier_failure_does_not_stop_the_review(
-        self, mock_log, mock_upsert, mock_trigger_cls, context
+        self, mock_log, mock_upsert, mock_trigger_cls, context, error
     ):
-        failing = MagicMock(spec=BaseNotifier, side_effect=RuntimeError("smtp down"))
-        healthy = MagicMock(spec=BaseNotifier)
+        def fail(_):
+            raise error
+
+        failing = CallbackNotifier(fail)
+        healthy = RecordingNotifier()
         op = FakeOperator(approval_notifiers=[failing, healthy])
 
         op.defer_for_approval(context, "output")
 
-        mock_log.exception.assert_called_once_with(
-            "Approval notifier %s failed; the review stays open", failing
-        )
-        healthy.assert_called_once_with(context)
+        mock_log.exception.assert_called_once_with("Notifier %s failed; the request stays open", ANY)
+        assert len(healthy.sent) == 1
+        mock_upsert.assert_called_once()
         op.defer.assert_called_once()
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
@@ -313,6 +329,17 @@ class TestDeferForApproval:
         approval_op.defer_for_approval(context, "output")
 
         assert mock_upsert.call_args[1]["assigned_users"] == []
+
+    @patch(HITL_TRIGGER_PATH, autospec=True)
+    @patch(UPSERT_HITL_PATH, autospec=True)
+    def test_operator_without_the_optional_attributes_defers(self, mock_upsert, mock_trigger_cls, context):
+        op = MinimalOperator()
+
+        op.defer_for_approval(context, "output")
+
+        assert mock_upsert.call_args[1]["defaults"] is None
+        assert mock_upsert.call_args[1]["assigned_users"] == []
+        op.defer.assert_called_once()
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
     @patch(UPSERT_HITL_PATH)
@@ -749,13 +776,13 @@ class TestAwaitInputForApproval:
 
     @patch(UPSERT_HITL_PATH)
     def test_notifiers_fire_before_awaiting_input(self, mock_upsert, context):
-        notifier = MagicMock(spec=BaseNotifier)
+        notifier = RecordingNotifier()
         op = FakeOperator(approval_notifiers=[notifier])
 
         with pytest.raises(TaskAwaitingInput):
             op.defer_for_approval(context, "output")
 
-        notifier.assert_called_once()
+        assert len(notifier.sent) == 1
 
     @patch(UPSERT_HITL_PATH)
     def test_approval_timeout_carried_on_await(self, mock_upsert, context):

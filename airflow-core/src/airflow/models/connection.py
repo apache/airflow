@@ -32,9 +32,10 @@ from sqlalchemy.orm import Mapped, mapped_column, reconstructor, validates
 from airflow._shared.module_loading import import_string
 from airflow._shared.secrets_backend.base import call_secrets_backend_method
 from airflow._shared.secrets_masker import mask_secret
+from airflow.crypto import get_fernet
 from airflow.exceptions import AirflowException, AirflowNotFoundException
 from airflow.models.base import ID_LEN, Base
-from airflow.models.crypto import FernetFieldsMixin, get_fernet
+from airflow.models.crypto import FernetFieldsMixin
 from airflow.process_context import should_use_task_sdk_api_path
 
 # AirflowSecretsBackendAccessDenied was added to task-sdk in 1.2.2. When
@@ -50,6 +51,7 @@ except ImportError:
         """Compat stub — never raised by task-sdk <1.2.2."""
 
 
+from airflow.secrets.cache import SecretCache
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import NEW_SESSION, provide_session
@@ -565,10 +567,7 @@ class Connection(Base, FernetFieldsMixin, LoggingMixin):
                 "Multi-team mode is not configured in the Airflow environment but the task trying to access the connection belongs to a team"
             )
 
-        from airflow.sdk import SecretCache
-
         # check cache first
-        # enabled only if SecretCache.init() has been called first
         try:
             uri = SecretCache.get_connection_uri(conn_id, team_name=team_name)
             return Connection(conn_id=conn_id, uri=uri)

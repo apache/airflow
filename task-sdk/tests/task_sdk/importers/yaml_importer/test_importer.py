@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import datetime
+import functools
 import inspect
 import textwrap
 import zipfile
@@ -27,14 +28,20 @@ import pendulum
 import pytest
 from dateutil.relativedelta import relativedelta
 
-from airflow.sdk import BaseOperator, XComArg
+from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import DAG, Asset, BaseOperator, TaskGroup, XComArg
+from airflow.sdk.definitions._internal.expandinput import DictOfListsExpandInput, ListOfDictsExpandInput
 from airflow.sdk.definitions._internal.templater import LiteralValue
+from airflow.sdk.definitions._internal.types import NOTSET
+from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.timetables.simple import OnceTimetable
+from airflow.sdk.definitions.xcom_arg import ConcatXComArg, LiteralKeysXComArg, PlainXComArg, ZipXComArg
 from airflow.sdk.importers import ZipMemberDagDefinition
 from airflow.sdk.importers.base import FilesystemDagDefinition
 from airflow.sdk.importers.yaml_importer.importer import YamlDagImporter
+from airflow.serialization.serialized_objects import TaskGroupSerialization
 
-HEAD_SCHEMA = "https://airflow.apache.org/schemas/dag/2026-10-30.json"
+HEAD_SCHEMA = "https://airflow.apache.org/schemas/dag/2027-02-28.json"
 
 
 class _RecordingOperator(BaseOperator):
@@ -141,8 +148,10 @@ def _def(bundle, name: str, body: str) -> FilesystemDagDefinition:
     return FilesystemDagDefinition(path=path)
 
 
-def _doc(tasks: str, *, dag_id: str = "d", extra: str = "") -> str:
-    return f"$schema: {HEAD_SCHEMA}\ndag_id: {dag_id}\n{extra}tasks:\n{textwrap.indent(textwrap.dedent(tasks), '  ')}"
+def _doc(tasks: str, *, dag_id: str = "d", extra: str = "", schema: str = HEAD_SCHEMA) -> str:
+    return (
+        f"$schema: {schema}\ndag_id: {dag_id}\n{extra}tasks:\n{textwrap.indent(textwrap.dedent(tasks), '  ')}"
+    )
 
 
 def test_can_handle():
@@ -304,7 +313,7 @@ def test_import_keyed_xcom_on_uses_task(mock_bundle):
         "dag.yaml",
         _doc(f"""
             - {{id: a, uses: {OP}, with: {{payload: x}}}}
-            - {{id: b, uses: {OP}, with: {{payload: {{$x: {{task: a, key: out}}}}}}}}
+            - {{id: b, uses: {OP}, with: {{payload: {{$x: a, key: out}}}}}}
         """),
     )
     result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
@@ -532,6 +541,10 @@ def test_import_code_task_builds_stub_operator(mock_bundle):
     # The stub is fed a callable whose ordered parameters are the run argument names, so core
     # serialization can build the handler arg-binding spec (AIP-108) from a real signature.
     assert list(inspect.signature(b.python_callable).parameters) == ["value", "label"]
+    assert all(
+        p.kind is inspect.Parameter.KEYWORD_ONLY
+        for p in inspect.signature(b.python_callable).parameters.values()
+    )
 
 
 def test_import_mixed_container_keeps_literal_siblings_literal(mock_bundle):
@@ -564,46 +577,11 @@ def test_import_code_task_rejects_non_identifier_arg(mock_bundle):
     assert any("not a valid identifier" in e.message for e in result.errors)
 
 
-def test_import_run_rejects_template(mock_bundle):
-    definition = _def(mock_bundle, "dag.yaml", _doc("- {id: a, run: {day: {$t: '{{ ds }}'}}}"))
-    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
-    assert not result.dags
-    assert any("template ($t)" in e.message for e in result.errors)
-
-
-def test_import_run_rejects_keyed_xcom(mock_bundle):
-    definition = _def(
-        mock_bundle,
-        "dag.yaml",
-        _doc("""
-            - {id: a, run: {}}
-            - {id: b, run: {v: {$x: {task: a, key: k}}}}
-        """),
-    )
-    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
-    assert not result.dags
-    assert any("keyed XCom" in e.message for e in result.errors)
-
-
 def test_import_run_task_rejects_with(mock_bundle):
     definition = _def(mock_bundle, "dag.yaml", _doc("- {id: t, run: {n: 1}, with: {region: eu}}"))
     result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
     assert not result.dags
     assert any("takes its inputs under 'run:'" in e.message for e in result.errors)
-
-
-def test_import_run_rejects_nested_xcom(mock_bundle):
-    definition = _def(
-        mock_bundle,
-        "dag.yaml",
-        _doc(f"""
-            - {{id: a, uses: {OP}, with: {{payload: x}}}}
-            - {{id: t, run: {{items: [{{$x: a}}]}}}}
-        """),
-    )
-    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
-    assert not result.dags
-    assert any("nested inside a run argument" in e.message for e in result.errors)
 
 
 def test_import_run_rejects_non_json_literal(mock_bundle):
@@ -711,6 +689,44 @@ def test_import_file_ref_reads_verbatim(mock_bundle):
     a = result.dags[0].get_task("a")
     assert a.payload == "SELECT 1"  # file contents, read at build time
     assert tuple(a.template_fields) == ()  # $f is verbatim, not a template
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param("https://airflow.apache.org/schemas/dag/2026-10-30.json", id="2026-10-30"),
+        pytest.param(HEAD_SCHEMA, id="2027-02-28"),
+    ],
+)
+def test_import_dag_doc_md_string_is_literal(mock_bundle, monkeypatch, schema):
+    (mock_bundle.path / "notes.md").write_text("from the file")
+    monkeypatch.chdir(mock_bundle.path)  # DAG's own converter would read notes.md from here
+    definition = _def(mock_bundle, "dag.yaml", _doc("- {id: a}", extra="doc_md: notes.md\n", schema=schema))
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert result.success, result.errors
+    assert result.dags[0].doc_md == "notes.md"
+
+
+@pytest.mark.parametrize("marker", ["$f", "$file"])
+def test_import_dag_doc_md_file_ref_reads_next_to_document(mock_bundle, marker):
+    (mock_bundle.path / "docs").mkdir()
+    (mock_bundle.path / "docs" / "notes.md").write_text("# Notes")
+    definition = _def(
+        mock_bundle, "dag.yaml", _doc("- {id: a}", extra=f"doc_md: {{{marker}: docs/notes.md}}\n")
+    )
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert result.success, result.errors
+    assert result.dags[0].doc_md == "# Notes"
+
+
+@pytest.mark.parametrize("marker", ["{$t: x}", "{$x: a}", "{$const: x}"])
+def test_import_dag_doc_md_rejects_other_marker(mock_bundle, marker):
+    definition = _def(mock_bundle, "dag.yaml", _doc("- {id: a}", extra=f"doc_md: {marker}\nschedule: 5\n"))
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert not result.dags
+    messages = [e.message for e in result.errors]
+    assert any("doc_md is a string or a $f" in m for m in messages)
+    assert any("schedule" in m for m in messages), messages
 
 
 @pytest.mark.parametrize("bad_path", ["../../etc/passwd", "/etc/passwd"])
@@ -835,3 +851,793 @@ def test_import_dependency_cycle_errors(mock_bundle):
     assert "'a'" in error.message
     assert "'b'" in error.message
     assert "'c'" not in error.message
+
+
+def _import_mapped(mock_bundle, tasks: str) -> MappedOperator:
+    """Import *tasks* and return the mapped task ``t``."""
+    definition = _def(mock_bundle, "dag.yaml", _doc(tasks))
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert result.success, result.errors
+    task = result.dags[0].get_task("t")
+    assert isinstance(task, MappedOperator)
+    return task
+
+
+def test_import_expand_literal_list(mock_bundle):
+    t = _import_mapped(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: n, payload: {{$expand: [a, b]}}}}}}"
+    )
+    assert isinstance(t.expand_input, DictOfListsExpandInput)
+    assert t.expand_input.value == {"payload": ["a", "b"]}
+    assert t.partial_kwargs["note"] == "n"
+    assert "payload" not in t.template_fields  # An expanded value is never rendered.
+
+
+def test_import_expand_xcom_and_cross_product(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: up, uses: {OP}, with: {{payload: x}}}}
+        - {{id: t, uses: {OP}, with: {{payload: {{$expand: {{$x: up}}}}, note: {{$expand: [1, 2]}}}}}}
+        """,
+    )
+    payload = t.expand_input.value["payload"]
+    assert isinstance(payload, PlainXComArg)
+    assert payload.operator.task_id == "up"
+    assert t.expand_input.value["note"] == [1, 2]
+    assert t.upstream_task_ids == {"up"}
+
+
+@pytest.mark.parametrize(
+    ("option", "fillvalue"),
+    [
+        pytest.param("", NOTSET, id="shortest"),
+        pytest.param(", default: null", None, id="default-null"),
+        pytest.param(", default: 0", 0, id="default"),
+    ],
+)
+def test_import_expand_zip(mock_bundle, option, fillvalue):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: a, uses: {OP}, with: {{payload: x}}}}
+        - {{id: b, uses: {OP}, with: {{payload: x}}}}
+        - {{id: t, uses: {OP}, with: {{payload: {{$expand: {{$zip: [{{$x: a}}, {{$x: b}}]{option}}}}}}}}}
+        """,
+    )
+    zipped = t.expand_input.value["payload"]
+    assert isinstance(zipped, ZipXComArg)
+    assert [arg.operator.task_id for arg in zipped.args] == ["a", "b"]
+    assert zipped.fillvalue == fillvalue
+
+
+def test_import_expand_concat_of_zip(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: a, uses: {OP}, with: {{payload: x}}}}
+        - {{id: b, uses: {OP}, with: {{payload: x}}}}
+        - {{id: t, uses: {OP}, with: {{payload: {{$expand: {{$concat: [{{$x: a}}, {{$zip: [{{$x: a}}, {{$x: b}}]}}]}}}}}}}}
+        """,
+    )
+    concat = t.expand_input.value["payload"]
+    assert isinstance(concat, ConcatXComArg)
+    assert isinstance(concat.args[0], PlainXComArg)
+    assert isinstance(concat.args[1], ZipXComArg)
+    assert t.upstream_task_ids == {"a", "b"}
+
+
+def test_import_expand_coerces_literal_items(mock_bundle):
+    t = _import_mapped(
+        mock_bundle, f"- {{id: t, uses: {OP_TEMPORAL}, with: {{cutoff: {{$expand: [2024-01-01]}}}}}}"
+    )
+    (cutoff,) = t.expand_input.value["cutoff"]
+    assert isinstance(cutoff, datetime.datetime)
+
+
+def test_import_expand_keeps_partial_template_and_operator_default(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"- {{id: t, uses: {OP_DEFAULT_TEMPLATE}, with: {{payload: {{$expand: [a, b]}}}}}}",
+    )
+    assert set(t.template_fields) == {"preset"}  # Operator default kept; the expanded field dropped.
+    assert t.template_ext == ()
+
+
+def test_import_expand_kwargs_xcom_keeps_rows_literal(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: up, uses: {OP}, with: {{payload: x}}}}
+        - {{id: t, uses: {OP_DEFAULT_TEMPLATE}, with: {{$expand: {{$x: up}}}}}}
+        """,
+    )
+    assert isinstance(t.expand_input, ListOfDictsExpandInput)
+    source = t.expand_input.value
+    assert isinstance(source, LiteralKeysXComArg)
+    assert source.operator.task_id == "up"
+    assert source._litkeys == {"payload", "preset"}  # A row's values for these stay literal when resolved.
+    assert set(t.template_fields) == {"payload", "preset"}  # A default a row leaves unset still renders.
+    assert t.upstream_task_ids == {"up"}
+
+
+def test_import_expand_kwargs_concat_keeps_each_part_literal(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: a, uses: {OP}, with: {{payload: x}}}}
+        - {{id: b, uses: {OP}, with: {{payload: x}}}}
+        - {{id: t, uses: {OP}, with: {{$expand: {{$concat: [{{$x: a}}, {{$x: b}}]}}}}}}
+        """,
+    )
+    concat = t.expand_input.value
+    assert isinstance(concat, ConcatXComArg)
+    assert all(isinstance(part, LiteralKeysXComArg) and part._litkeys == {"payload"} for part in concat.args)
+
+
+def test_import_expand_kwargs_xcom_without_template_fields(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: up, uses: {OP_TEMPORAL}}}
+        - {{id: t, uses: {OP_TEMPORAL}, with: {{$expand: {{$x: up}}}}}}
+        """,
+    )
+    assert type(t.expand_input.value) is PlainXComArg  # Nothing to keep literal.
+
+
+def test_import_expand_kwargs_literal_rows(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: up, uses: {OP}, with: {{payload: x}}}}
+        - id: t
+          uses: {OP}
+          with:
+            $expand:
+              - {{payload: '{{{{ ds }}}}', note: n}}
+              - {{payload: {{$x: up}}}}
+              - {{payload: {{$t: '{{{{ ds }}}}'}}}}
+              - {{$x: up}}
+        """,
+    )
+    plain, xcom_value, template, xcom_row = t.expand_input.value
+    assert plain == {"payload": LiteralValue("{{ ds }}"), "note": "n"}  # Literal by default.
+    assert type(xcom_value["payload"]) is PlainXComArg  # A value, resolved when the field renders.
+    assert template == {"payload": "{{ ds }}"}  # Marked, so it renders.
+    assert isinstance(xcom_row, LiteralKeysXComArg)
+    assert xcom_row._litkeys == {"payload"}
+    assert "payload" in t.template_fields
+    assert t.upstream_task_ids == {"up"}
+
+
+def test_import_expand_kwargs_literal_rows_coerce(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: up, uses: {OP_TEMPORAL}}}
+        - {{id: t, uses: {OP_TEMPORAL}, with: {{$expand: [{{cutoff: 2024-01-01}}, {{$x: up}}]}}}}
+        """,
+    )
+    literal_row, xcom_row = t.expand_input.value
+    assert isinstance(literal_row["cutoff"], datetime.datetime)  # Coerced by its key.
+    assert type(xcom_row) is PlainXComArg  # No template fields, so nothing to keep literal.
+
+
+def test_import_expand_kwargs_marker_on_untemplated_key_errors(mock_bundle):
+    definition = _def(
+        mock_bundle,
+        "dag.yaml",
+        _doc(f"""
+            - {{id: up, uses: {OP}, with: {{payload: x}}}}
+            - {{id: t, uses: {OP}, with: {{$expand: [{{note: {{$x: up}}}}]}}}}
+        """),
+    )
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert not result.dags
+    assert any("not ['note'] in an $expand row" in e.message for e in result.errors)
+
+
+def test_import_expand_unknown_argument_errors(mock_bundle):
+    definition = _def(
+        mock_bundle, "dag.yaml", _doc(f"- {{id: t, uses: {OP}, with: {{nope: {{$expand: [1]}}}}}}")
+    )
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert not result.dags
+    assert any("unexpected keyword argument 'nope'" in e.message for e in result.errors)
+
+
+def _stub_params(task) -> list[tuple[str, inspect._ParameterKind, object]]:
+    return [(p.name, p.kind, p.default) for p in inspect.signature(task.python_callable).parameters.values()]
+
+
+def test_import_run_expand(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: up, uses: {OP}, with: {{payload: x}}}}
+        - {{id: t, run: {{region: eu, row: {{$expand: {{$x: up}}}}, n: {{$expand: [1, 2]}}}}}}
+        """,
+    )
+    assert t.is_stub
+    assert t.partial_kwargs["op_kwargs"] == {"region": "eu"}
+    expand_input = t.op_kwargs_expand_input
+    assert isinstance(expand_input, DictOfListsExpandInput)
+    assert type(expand_input.value["row"]) is PlainXComArg
+    assert expand_input.value["n"] == [1, 2]
+    assert t.upstream_task_ids == {"up"}
+    # Every run argument is a parameter, in order, mapped or not.
+    kw = inspect.Parameter.KEYWORD_ONLY
+    empty = inspect.Parameter.empty
+    assert _stub_params(t) == [("region", kw, empty), ("row", kw, empty), ("n", kw, empty)]
+
+
+def test_import_run_expand_kwargs_placeholder_defaults(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        """
+        - id: t
+          run:
+            scale: {$: expand, default: 2}
+            region: eu
+            row: {$: expand}
+            note: {$: expand, default: null}
+            $expand: [{row: a}, {row: b, scale: 3}]
+        """,
+    )
+    assert t.partial_kwargs["op_kwargs"] == {"region": "eu"}
+    assert isinstance(t.op_kwargs_expand_input, ListOfDictsExpandInput)
+    assert t.op_kwargs_expand_input.value == [{"row": "a"}, {"row": "b", "scale": 3}]
+    # A default may come before a required parameter; the order stays the run arguments'.
+    kw = inspect.Parameter.KEYWORD_ONLY
+    empty = inspect.Parameter.empty
+    assert _stub_params(t) == [
+        ("scale", kw, 2),
+        ("region", kw, empty),
+        ("row", kw, empty),
+        ("note", kw, None),
+    ]
+
+
+def test_import_run_stub_defaults_are_per_task(mock_bundle):
+    definition = _def(
+        mock_bundle,
+        "dag.yaml",
+        _doc("""
+            - {id: a, run: {row: {$: expand, default: 1}, $expand: [{}]}}
+            - {id: b, run: {row: {$: expand}, $expand: [{row: 2}]}}
+            - {id: c, run: {row: 3}}
+        """),
+    )
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert result.success, result.errors
+    dag = result.dags[0]
+    defaults = {tid: _stub_params(dag.get_task(tid))[0][2] for tid in ("a", "b", "c")}
+    assert defaults == {"a": 1, "b": inspect.Parameter.empty, "c": inspect.Parameter.empty}
+
+
+def test_import_run_expand_kwargs_rows(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: up, uses: {OP}, with: {{payload: x}}}}
+        - {{id: t, run: {{row: {{$: expand}}, $expand: [{{row: {{$x: up}}}}, {{$x: up}}]}}}}
+        """,
+    )
+    value_row, xcom_row = t.op_kwargs_expand_input.value
+    assert type(value_row["row"]) is PlainXComArg
+    assert type(xcom_row) is PlainXComArg  # A stub renders nothing, so nothing to keep literal.
+    assert t.upstream_task_ids == {"up"}
+
+
+@pytest.mark.parametrize(
+    ("run", "message"),
+    [
+        pytest.param("{d: {$expand: [2024-01-01]}}", "must be JSON-serializable", id="element"),
+        pytest.param(
+            "{d: {$: expand, default: 2024-01-01}, $expand: [{d: 1}]}",
+            "must be JSON-serializable",
+            id="placeholder-default",
+        ),
+        pytest.param(
+            "{d: {$: expand}, $expand: [{d: 2024-01-01}]}", "must be JSON-serializable", id="row-value"
+        ),
+    ],
+)
+def test_import_run_mapping_rejects_unbindable_value(mock_bundle, run, message):
+    definition = _def(
+        mock_bundle,
+        "dag.yaml",
+        _doc(f"""
+            - {{id: up, uses: {OP}, with: {{payload: x}}}}
+            - {{id: t, run: {run}}}
+        """),
+    )
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert not result.dags
+    assert any(message in e.message for e in result.errors), result.errors
+
+
+def _make(*args, **kwargs):
+    return SimpleNamespace(args=args, kwargs=kwargs)
+
+
+def _make_factory(**kwargs):
+    return functools.partial(_make, **kwargs)
+
+
+def _delay(base: datetime.timedelta, extra: datetime.timedelta | None = None):
+    return base, extra
+
+
+def _get_iso_date():
+    return "2024-01-01"
+
+
+def _get_template():
+    return "{{ ds }}"
+
+
+def _get_dict():
+    return {"k": "{{ ds }}"}
+
+
+class _Templated:
+    template_fields = ("x",)
+
+
+def _make_operator():
+    return _RecordingOperator(task_id="made")
+
+
+def _make_operator_quietly():
+    _RecordingOperator(task_id="made")
+
+
+def _make_task_group():
+    return TaskGroup("made")
+
+
+def _fail():
+    raise RuntimeError("boom")
+
+
+def _callback(context):
+    pass
+
+
+M = __name__
+
+
+def _import_one(mock_bundle, tasks: str, *, extra: str = ""):
+    definition = _def(mock_bundle, "dag.yaml", _doc(tasks, extra=extra))
+    return YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(f"{{$import: {M}._make}}", _make, id="value"),
+        pytest.param(f"{{$import: {M}._make, args: []}}", _make(), id="empty-args"),
+        pytest.param(f"{{$import: {M}._make, args: }}", _make(), id="null-args"),
+        pytest.param(f"{{$import: {M}._make, kwargs: }}", _make(), id="null-kwargs"),
+        pytest.param(f"{{$import: {M}._make, args: [1], kwargs: {{x: 2}}}}", _make(1, x=2), id="both"),
+        pytest.param(
+            f"{{$import: {{$import: {M}._make_factory, kwargs: {{x: 1}}}}, args: []}}",
+            _make(x=1),
+            id="call-a-call-result",
+        ),
+        pytest.param(
+            f"{{$import: {M}._make, kwargs: {{x: {{$import: {M}._make, args: [1]}}}}}}",
+            _make(x=_make(1)),
+            id="nested-call-argument",
+        ),
+        pytest.param(
+            f"{{$import: {M}._make, args: [{{$const: {{$x: 1}}}}, {{$f: note.txt}}, [{{$import: {M}._make}}]]}}",
+            _make({"$x": 1}, "hello", [_make]),
+            id="markers-in-arguments",
+        ),
+    ],
+)
+def test_import_import_marker(mock_bundle, value, expected):
+    (mock_bundle.path / "note.txt").write_text("hello")
+    result = _import_one(mock_bundle, f"- {{id: t, uses: {OP}, with: {{payload: x, note: {value}}}}}")
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").note == expected  # Any field takes $import, not only templated ones.
+
+
+def test_import_import_coerces_call_arguments(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{note: {{$import: {M}._delay, args: [1h], kwargs: {{extra: PT30M}}}}}}}}",
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").note == (datetime.timedelta(hours=1), datetime.timedelta(minutes=30))
+
+
+def test_import_import_result_is_not_coerced(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP_TEMPORAL}, with: {{cutoff: {{$import: {M}._get_iso_date, args: []}}}}}}",
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").cutoff == "2024-01-01"
+
+
+def test_import_import_does_not_make_field_render(mock_bundle):
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{payload: {{$import: {M}._get_template, args: []}}}}}}"
+    )
+    assert result.success, result.errors
+    t = result.dags[0].get_task("t")
+    assert t.payload == "{{ ds }}"
+    assert "payload" not in t.template_fields
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(f"{{$import: {M}._get_template, args: []}}", "{{ ds }}", id="string"),
+        pytest.param(f"{{$import: {M}._get_dict, args: []}}", {"k": "{{ ds }}"}, id="dict"),
+        pytest.param(f"{{$import: {M}._Templated}}", _Templated, id="templated-class"),
+        pytest.param(f"{{$import: {M}._get_template}}", _get_template, id="not-called"),
+    ],
+)
+def test_import_import_is_literal_in_rendered_field(mock_bundle, value, expected):
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{payload: {{a: {{$t: '{{{{ ds }}}}'}}, b: {value}}}}}}}"
+    )
+    assert result.success, result.errors
+    payload = result.dags[0].get_task("t").payload
+    assert payload["a"] == "{{ ds }}"
+    assert isinstance(payload["b"], LiteralValue)
+    assert payload["b"].value == expected
+
+
+def test_import_import_in_expand_kwargs_row(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{$expand: [{{note: {{$import: {M}._make, args: [1]}}}}]}}}}",
+    )
+    assert t.expand_input.value == [{"note": _make(1)}]
+
+
+@pytest.mark.parametrize("func", ["_make_operator", "_make_operator_quietly", "_make_task_group"])
+def test_import_import_creating_task_errors(mock_bundle, func):
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: {M}.{func}, args: []}}}}}}"
+    )
+    assert not result.dags
+    assert any("the call created a task or task group" in e.message for e in result.errors)
+
+
+def test_import_import_call_failure_names_import(mock_bundle):
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: {M}._fail, args: []}}}}}}"
+    )
+    assert not result.dags
+    assert any(f"$import '{M}._fail': the call raised RuntimeError: boom" in e.message for e in result.errors)
+
+
+def test_import_import_error_inside_module_is_reported_as_is(mock_bundle, monkeypatch):
+    (mock_bundle.path / "yaml_import_broken_module.py").write_text(
+        "import yaml_import_missing_dependency\nf = 1\n"
+    )
+    monkeypatch.syspath_prepend(str(mock_bundle.path))
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: yaml_import_broken_module.f}}}}}}"
+    )
+    assert not result.dags
+    assert any("No module named 'yaml_import_missing_dependency'" in e.message for e in result.errors)
+
+
+def test_import_import_mapping_elsewhere_is_literal(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, executor_config: {{$import: {M}._make}}}}",
+        extra=f"params: {{p: {{$import: {M}._make}}}}\n",
+    )
+    assert result.success, result.errors
+    dag = result.dags[0]
+    assert dag.params["p"] == {"$import": f"{M}._make"}
+    assert dag.get_task("t").executor_config == {"$import": f"{M}._make"}
+
+
+def test_import_callbacks(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"""
+        - id: op
+          uses: {OP}
+          on_success_callback: {{$import: {M}._callback}}
+          on_retry_callback:
+            - {{$import: {M}._callback}}
+            - {{$import: {M}._make_factory, kwargs: {{x: 1}}}}
+        """,
+        extra=f"on_failure_callback: [{{$import: {M}._callback}}]\non_success_callback: {{$import: {M}._callback}}\n",
+    )
+    assert result.success, result.errors
+    dag = result.dags[0]
+    assert dag.on_failure_callback == [_callback]
+    assert dag.on_success_callback is _callback
+    assert dag.has_on_failure_callback
+    assert dag.has_on_success_callback
+    op = dag.get_task("op")
+    assert op.on_success_callback == [_callback]
+    first, second = op.on_retry_callback
+    assert first is _callback
+    assert second() == _make(x=1)
+
+
+_ORDERS = Asset(name="orders", uri="s3://warehouse/orders")
+
+
+def test_import_inlets_outlets(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"""
+        - id: op
+          uses: {OP}
+          inlets: {{$import: {M}._ORDERS}}
+          outlets:
+            - $import: {M}._ORDERS
+            - $import: airflow.sdk.Asset
+              kwargs: {{name: raw, uri: "s3://warehouse/raw"}}
+        """,
+    )
+    assert result.success, result.errors
+    op = result.dags[0].get_task("op")
+    assert op.inlets == [_ORDERS]
+    assert op.outlets == [_ORDERS, Asset(name="raw", uri="s3://warehouse/raw")]
+
+
+def test_import_callback_through_template_per_task(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        """
+        - {id: a, extends: base}
+        - {id: b, extends: base}
+        - {id: c, extends: base, on_failure_callback: null}
+        """,
+        extra=f"templates:\n  base:\n    uses: {OP}\n    on_failure_callback: {{$import: {M}._make_factory, args: []}}\n",
+    )
+    assert result.success, result.errors
+    dag = result.dags[0]
+    (a,), (b,) = dag.get_task("a").on_failure_callback, dag.get_task("b").on_failure_callback
+    assert a() == b() == _make()
+    assert a is not b
+    assert not dag.get_task("c").on_failure_callback
+
+
+@pytest.mark.parametrize(
+    ("tasks", "extra"),
+    [
+        pytest.param(
+            f"- {{id: t, uses: {OP}, on_failure_callback: {{$import: {M}._make, args: []}}}}", "", id="task"
+        ),
+        pytest.param("[]", f"on_success_callback: [{{$import: {M}._make, args: []}}]\n", id="dag"),
+    ],
+)
+def test_import_called_callback_must_return_callable(mock_bundle, tasks, extra):
+    result = _import_one(mock_bundle, tasks, extra=extra)
+    assert not result.dags
+    assert any(
+        f"calling $import '{M}._make' returned a SimpleNamespace, which is not callable; "
+        f"to use '{M}._make' itself, drop 'args' and 'kwargs'" in e.message
+        for e in result.errors
+    )
+
+
+def _import_dag(mock_bundle, tasks: str, *, extra: str = ""):
+    definition = _def(mock_bundle, "dag.yaml", _doc(tasks, extra=extra))
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert result.success, result.errors
+    (dag,) = result.dags
+    return dag
+
+
+def _iter_child_ids(task_group) -> list:
+    """Each group's children in order, nested, since serialized dicts compare without order."""
+    return [
+        (key, _iter_child_ids(child)) if isinstance(child, TaskGroup) else key
+        for key, child in task_group.children.items()
+    ]
+
+
+def _assert_same_structure(dag, expected):
+    assert TaskGroupSerialization.serialize_task_group(dag.task_group) == (
+        TaskGroupSerialization.serialize_task_group(expected.task_group)
+    )
+    assert _iter_child_ids(dag.task_group) == _iter_child_ids(expected.task_group)
+    assert {t.task_id: t.upstream_task_ids for t in dag.tasks} == {
+        t.task_id: t.upstream_task_ids for t in expected.tasks
+    }
+
+
+def test_import_groups_build_as_in_python(mock_bundle):
+    dag = _import_dag(
+        mock_bundle,
+        f"""
+        - id: start
+        - group: extract
+          needs: [start]
+          tooltip: Extract it
+          tasks:
+            - {{id: orders, uses: {OP}, with: {{payload: o}}}}
+            - {{id: customers, uses: {OP}, with: {{payload: c}}}}
+        - group: transform
+          tasks:
+            - {{id: clean, uses: {OP}, with: {{payload: {{$x: extract.orders}}}}}}
+            - group: checks
+              prefix_group_id: false
+              ui_color: red
+              group_display_name: Checks
+              tasks:
+                - {{id: row_count, needs: [..clean]}}
+        - {{id: load, needs: [transform, extract]}}
+        """,
+    )
+
+    with DAG("expected", schedule=None) as expected:
+        start = EmptyOperator(task_id="start")
+        with TaskGroup("extract", tooltip="Extract it") as extract:
+            orders = _RecordingOperator(task_id="orders", payload="o")
+            _RecordingOperator(task_id="customers", payload="c")
+        with TaskGroup("transform") as transform:
+            clean = _RecordingOperator(task_id="clean", payload=orders.output)
+            with TaskGroup("checks", prefix_group_id=False, ui_color="red", group_display_name="Checks"):
+                row_count = EmptyOperator(task_id="row_count")
+        load = EmptyOperator(task_id="load")
+        clean >> row_count
+        start >> extract
+        transform >> load
+        extract >> load
+
+    _assert_same_structure(dag, expected)
+
+
+def test_import_group_needs_apply_from_the_innermost_group_out(mock_bundle):
+    dag = _import_dag(
+        mock_bundle,
+        """
+        - id: start
+        - group: outer
+          needs: [start]
+          tasks:
+            - id: a
+            - group: inner
+              needs: [.a]
+              tasks: [{id: b}]
+        """,
+    )
+    with DAG("expected", schedule=None) as expected:
+        start = EmptyOperator(task_id="start")
+        with TaskGroup("outer") as outer:
+            a = EmptyOperator(task_id="a")
+            with TaskGroup("inner") as inner:
+                EmptyOperator(task_id="b")
+        a >> inner
+        start >> outer
+
+    _assert_same_structure(dag, expected)
+    assert dag.get_task("outer.inner.b").upstream_task_ids == {
+        "outer.a"
+    }  # Not start: outer.a is outer's root.
+
+
+def test_import_group_template_reused_with_arguments(mock_bundle):
+    dag = _import_dag(
+        mock_bundle,
+        f"""
+        - group: eu
+          extends: [regional_load]
+          with: {{region: eu}}
+        - group: us
+          extends: [regional_load]
+          with: {{region: us}}
+        - id: publish
+          needs: [eu, us]
+          uses: {OP}
+          with: {{payload: {{$x: eu.load}}}}
+        """,
+        extra=textwrap.dedent(f"""\
+            templates:
+              regional_load:
+                tooltip: Load one region
+                tasks:
+                  - {{id: extract, uses: {OP}, with: {{payload: {{$arg: region}}}}}}
+                  - {{id: load, uses: {OP}, with: {{payload: {{$x: .extract}}}}}}
+            """),
+    )
+    assert dag.get_task("eu.extract").payload == "eu"
+    assert dag.get_task("us.extract").payload == "us"
+    assert dag.get_task("us.load").payload.operator is dag.get_task("us.extract")
+    assert dag.task_group.children["eu"].tooltip == "Load one region"
+    assert dag.get_task("publish").upstream_task_ids == {"eu.load", "us.load"}
+
+
+def test_import_python_objects_in_group(mock_bundle):
+    dag = _import_dag(
+        mock_bundle,
+        f"""
+        - group: g
+          extends: [with_callback]
+          with:
+            factory: {{$import: {M}._make_factory, kwargs: {{x: 1}}}}
+        """,
+        extra=textwrap.dedent(f"""\
+            templates:
+              with_callback:
+                tasks:
+                  - id: op
+                    uses: {OP}
+                    with: {{note: {{$arg: factory}}}}
+                    on_success_callback: {{$import: {M}._callback}}
+                    outlets: {{$import: {M}._ORDERS}}
+            """),
+    )
+    op = dag.get_task("g.op")
+    assert op.note() == _make(x=1)
+    assert op.on_success_callback == [_callback]
+    assert op.outlets == [_ORDERS]
+
+
+def test_import_group_children_keep_document_order(mock_bundle):
+    dag = _import_dag(
+        mock_bundle,
+        f"""
+        - group: g
+          tasks:
+            - {{id: a, uses: {OP}, with: {{payload: x}}}}
+            - {{id: b, uses: {OP}, with: {{payload: {{$x: c}}}}}}
+        - {{id: c, uses: {OP}, with: {{payload: {{$x: g.a}}}}}}
+        """,
+    )
+    assert _iter_child_ids(dag.task_group) == [("g", ["g.a", "g.b"]), "c"]
+
+
+def test_import_group_doc_md_is_literal(mock_bundle, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    tmp_path.joinpath("notes.md").write_text("from a file")
+    dag = _import_dag(mock_bundle, "- {group: g, doc_md: notes.md, tasks: [{id: a}]}")
+    assert dag.task_group.children["g"].doc_md == "notes.md"
+
+
+def test_import_group_doc_md_reads_file_next_to_document(mock_bundle):
+    mock_bundle.path.joinpath("notes.md").write_text("# Extract\nRead from a file.")
+    dag = _import_dag(mock_bundle, "- {group: g, doc_md: {$f: notes.md}, tasks: [{id: a}]}")
+    assert dag.task_group.children["g"].doc_md == "# Extract\nRead from a file."
+
+
+def test_import_code_and_mapped_tasks_in_group(mock_bundle):
+    dag = _import_dag(
+        mock_bundle,
+        f"""
+        - group: g
+          tasks:
+            - {{id: r, run: {{a: 1}}}}
+            - {{id: m, uses: {OP}, with: {{payload: {{$expand: [1, 2]}}}}}}
+            - {{id: k, uses: {OP}, with: {{$expand: [{{payload: 1}}]}}}}
+        """,
+    )
+    r, m, k = (dag.get_task(f"g.{name}") for name in "rmk")
+    assert r.is_stub
+    assert isinstance(m, MappedOperator)
+    assert isinstance(k, MappedOperator)
+    assert {t.task_group.group_id for t in (r, m, k)} == {"g"}
+
+
+def test_import_join_id_clash_fails_the_build(mock_bundle):
+    definition = _def(mock_bundle, "dag.yaml", _doc("- {group: g, tasks: [{id: upstream_join_id}]}"))
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert not result.dags
+    (error,) = result.errors
+    assert "g.upstream_join_id" in error.message
+
+
+@pytest.mark.parametrize("where", ["with: {task_group: g}", "task_group: g"])
+def test_import_task_group_argument_points_to_group_items(mock_bundle, where):
+    definition = _def(mock_bundle, "dag.yaml", _doc(f"- {{id: a, uses: {OP}, {where}}}"))
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    (error,) = result.errors
+    assert "put the task in the 'tasks:' of a 'group:' item" in error.message

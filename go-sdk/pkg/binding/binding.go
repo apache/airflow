@@ -40,6 +40,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/apache/airflow/go-sdk/internal/fieldname"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
 	"github.com/apache/airflow/go-sdk/pkg/sdkcontext"
 	"github.com/apache/airflow/go-sdk/sdk"
@@ -213,19 +214,31 @@ func (p *Plan) resolveFlatParams(
 			p.fnName, len(args), p.numData,
 		)
 	}
-	raws, err := p.fetchArgValues(ctx, c, args, nil)
+	// A sequence parameter fetches nothing until the handler reads it.
+	needed := make([]bool, len(args))
+	flatIdx := 0
+	for _, plan := range p.params {
+		if plan.kind == paramData {
+			needed[flatIdx] = plan.typ != xcomSequenceType
+			flatIdx++
+		}
+	}
+	raws, err := p.fetchArgValues(ctx, c, args, needed)
 	if err != nil {
 		return nil, err
 	}
-	flatIdx := 0
+	flatIdx = 0
 	for i, plan := range p.params {
 		if plan.kind != paramData {
 			continue
 		}
-		v, err := p.decodeArg(
-			args[flatIdx], raws[flatIdx], plan.typ,
-			fmt.Sprintf("argument %d (parameter %d)", flatIdx, plan.index),
-		)
+		errCtx := fmt.Sprintf("argument %d (parameter %d)", flatIdx, plan.index)
+		var v reflect.Value
+		if plan.typ == xcomSequenceType {
+			v, err = p.bindSequence(ctx, args[flatIdx], errCtx)
+		} else {
+			v, err = p.decodeArg(args[flatIdx], raws[flatIdx], plan.typ, errCtx)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -233,6 +246,29 @@ func (p *Plan) resolveFlatParams(
 		flatIdx++
 	}
 	return out, nil
+}
+
+// bindSequence returns a lazy sequence over every value of the upstream task that arg names, for
+// a parameter of type sdk.XComSequence: each iteration of a loop body task read from outside the
+// loop. It fetches nothing.
+func (p *Plan) bindSequence(ctx context.Context, arg Arg, errCtx string) (reflect.Value, error) {
+	xcomArg, ok := arg.(XComArg)
+	if !ok {
+		return reflect.Value{}, fmt.Errorf(
+			"task function %s: %s: an %s parameter reads the results of a task, "+
+				"and the Dag passes it %T",
+			p.fnName, errCtx, xcomSequenceType, arg,
+		)
+	}
+	newSequence, ok := ctx.Value(sdkcontext.XComSequenceKey).(sdkcontext.XComSequenceFunc)
+	if !ok {
+		return reflect.Value{}, fmt.Errorf(
+			"task function %s: %s: the task runtime cannot read an XCom sequence",
+			p.fnName, errCtx,
+		)
+	}
+	seq := newSequence(ctx, xcomArg.TaskID, sdk.XComReturnValueKey)
+	return reflect.ValueOf(&seq).Elem(), nil
 }
 
 func (p *Plan) resolveLoneStructParam(
@@ -260,7 +296,7 @@ func (p *Plan) resolveLoneStructParam(
 			continue
 		}
 		byName[a.ArgName()] = i
-		key := foldArgName(a.ArgName())
+		key := fieldname.Fold(a.ArgName())
 		if _, dup := byFolded[key]; dup {
 			ambiguous[key] = true
 			continue
@@ -278,7 +314,7 @@ func (p *Plan) resolveLoneStructParam(
 	for _, sf := range plan.fields {
 		idx, ok := byName[sf.argName]
 		if !ok && !sf.tagged {
-			key := foldArgName(sf.argName)
+			key := fieldname.Fold(sf.argName)
 			if !ambiguous[key] {
 				idx, ok = byFolded[key]
 			}
@@ -558,6 +594,9 @@ func classifyParam(fnName string, in reflect.Type, index int) (paramPlan, error)
 			fnName, index, in,
 		)
 	}
+	if in == xcomSequenceType {
+		return paramPlan{kind: paramData, typ: in, index: index}, nil
+	}
 	if in.Kind() == reflect.Interface && in.NumMethod() > 0 {
 		return paramPlan{}, fmt.Errorf(
 			"task function %s: parameter %d: %s cannot receive a task argument (an interface "+
@@ -685,7 +724,7 @@ func collectStructFields(
 			)
 		}
 		claimed[sf.argName] = f.Name
-		key := foldArgName(sf.argName)
+		key := fieldname.Fold(sf.argName)
 		if existing, ok := folded[key]; ok {
 			return fmt.Errorf(
 				"task function %s: parameter %d: struct fields %s and %s bind arg names that "+
@@ -698,10 +737,6 @@ func collectStructFields(
 		*fields = append(*fields, sf)
 	}
 	return nil
-}
-
-func foldArgName(name string) string {
-	return strings.ToLower(strings.ReplaceAll(name, "_", ""))
 }
 
 type schemaShape struct {
@@ -895,7 +930,8 @@ func implementsUnmarshaler(t reflect.Type) bool {
 }
 
 var (
-	slogLoggerType = reflect.TypeFor[*slog.Logger]()
+	slogLoggerType   = reflect.TypeFor[*slog.Logger]()
+	xcomSequenceType = reflect.TypeFor[sdk.XComSequence]()
 
 	jsonUnmarshalerType = reflect.TypeFor[json.Unmarshaler]()
 	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()

@@ -1,4 +1,3 @@
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -55,7 +54,7 @@ can check whether your problem is fixed.
 These are all available flags of ``breeze doctor`` command:
 
 .. image:: ./images/output_doctor.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_doctor.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_doctor.svg
   :width: 100%
   :alt: Breeze doctor
 

@@ -70,6 +70,9 @@ class GridNodeAgg:
     latest_region: tuple[UUID, int] | None = None
     # Only meaningful while the summary holds a single task instance.
     retry_at: datetime | None = None
+    # An unexpanded mapped task still has one row at map_index -1, so ``child_states`` alone
+    # cannot tell it apart from a task that expanded into a single instance.
+    mapped_count: int = 0
 
     def add_ti(
         self,
@@ -83,6 +86,7 @@ class GridNodeAgg:
         is_latest_pass: bool = True,
         region: tuple[UUID, int] | None = None,
         retry_at: datetime | None = None,
+        map_index: int = -1,
     ) -> None:
         """
         Merge one task instance row into the summary.
@@ -95,6 +99,8 @@ class GridNodeAgg:
         does not supply the coordinate: a link has to address the newest row.
         """
         self.child_states[state] += 1
+        if map_index >= 0:
+            self.mapped_count += 1
         self.retry_at = retry_at if self.child_states.total() == 1 else None
         # A looped task has one row per iteration, so a link without a coordinate cannot say
         # which one it means. Carry the newest so the grid can address it.
@@ -116,6 +122,7 @@ class GridNodeAgg:
     def merge(self, other: GridNodeAgg) -> None:
         """Merge another summary into this one."""
         self.child_states.update(other.child_states)
+        self.mapped_count += other.mapped_count
         for loop_id, positions in other.loop_iterations.items():
             self.loop_iterations.setdefault(loop_id, set()).update(positions)
         if other.min_start_date is not None and (
@@ -208,7 +215,10 @@ def _find_aggregates(
 
     if node is None:
         return
-    if isinstance(node, SerializedMappedOperator):
+    # A task inside a mapped task group is not a MappedOperator, but it runs once per map index all the same.
+    if isinstance(node, SerializedMappedOperator) or (
+        isinstance(node, SerializedBaseOperator) and node.get_closest_mapped_task_group() is not None
+    ):
         mapped_summary = summary.with_placeholder_state()
         yield (
             {
@@ -217,6 +227,7 @@ def _find_aggregates(
                 "type": "mapped_task",
                 "parent_id": parent_id,
                 **_get_aggs_for_node(mapped_summary),
+                "mapped_count": mapped_summary.mapped_count,
             },
             mapped_summary,
         )

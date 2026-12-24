@@ -22,8 +22,18 @@ Pydantic AI connection
 
 The `Pydantic AI <https://ai.pydantic.dev/>`__ connection type configures access
 to LLM providers via the pydantic-ai framework. A single connection type works with
-any provider that pydantic-ai supports: OpenAI, Anthropic, Google, Bedrock, Groq,
-Mistral, Ollama, vLLM, and others.
+providers that authenticate with an API key and an optional base URL: OpenAI,
+Anthropic, Groq, Mistral, Ollama, vLLM, LiteLLM, and others. The password and host
+are renamed to what the provider class accepts (a host or a password it cannot take
+is rejected). The only key in ``Extra`` that is passed to the provider class is
+``account`` (Snowflake's); every other key is ignored.
+
+Providers that need their own auth flow have dedicated connection types instead:
+:doc:`pydantic_ai_azure`, :doc:`pydantic_ai_bedrock`, :doc:`pydantic_ai_vertex`,
+and the ``pydanticai_snowflake`` and ``pydanticai_databricks`` types in the Snowflake
+and Databricks providers. Snowflake also works on this generic type with a static
+token (see the Extra section below); use ``pydanticai_snowflake`` when the token
+must be refreshed.
 
 Default Connection IDs
 ----------------------
@@ -40,10 +50,10 @@ Model
 
     Without Default Model Provider (below), the ``provider:`` prefix is required
     here: this generic connection type has no platform of its own (unlike the
-    vendor connection types below), so a bare name (e.g. ``gpt-5`` without
+    vendor connection types below), so a bare name (e.g. ``gpt-6.1-sol`` without
     ``openai:``) raises ``ValueError`` naming this connection.
 
-    Examples: ``openai:gpt-5``, ``anthropic:claude-sonnet-5``,
+    Examples: ``openai:gpt-6.1-sol``, ``anthropic:claude-sonnet-5``,
     ``bedrock:us.anthropic.claude-opus-4-6-v1:0``, ``google:gemini-2.5-flash``
 
     See `Anthropic's models overview <https://platform.claude.com/docs/en/about-claude/models/overview#latest-models-comparison>`__
@@ -60,6 +70,12 @@ API Key (Password field)
     environment-based auth (Bedrock via ``AWS_PROFILE``, Vertex via
     ``GOOGLE_APPLICATION_CREDENTIALS``).
 
+    Sent to the provider class as ``api_key``. For a provider class whose constructor
+    takes ``token`` instead, it is sent under that name. A provider class that accepts
+    neither rejects the connection rather than falling back to environment-variable auth.
+    Keys named ``api_key`` or ``token`` in ``Extra`` are ignored: the password is always
+    the source.
+
 Host (optional)
     Base URL for the provider's API. Only needed for custom endpoints. For ``ollama:``
     models it can instead come from the ``OLLAMA_BASE_URL`` environment variable;
@@ -73,22 +89,72 @@ Host (optional)
       use the dedicated :doc:`pydantic_ai_azure` connection instead.
     - Any OpenAI-compatible API: the base URL of that service
 
+    Sent to the provider class as ``base_url``. If the class does not take that,
+    the first of ``api_base`` (e.g. LiteLLM) or ``api_host`` (e.g. xAI) it does
+    take is used instead. A class with none of them cannot be sent the host, so
+    ``get_conn()`` raises ``ValueError`` rather than building the provider on its
+    default endpoint: clear Host, or use the dedicated connection type for that
+    provider. For a class that takes ``api_host`` (xAI), Host is a host name with an
+    optional port (e.g. ``api.x.ai:443``), not a URL, and a URL starting with
+    ``http://`` or ``https://`` is rejected. Keys named ``base_url``, ``api_base`` or
+    ``api_host`` in ``Extra`` are ignored: the host always comes from this field.
+
+    ``openai-codex:`` and ``openai-chatgpt:`` models are rejected when Host is set.
+    These providers take no credential from the connection: they authenticate with
+    the worker's own Codex CLI or ChatGPT sign-in, which would then be sent to the
+    host. To send it there on purpose, for example through a proxy you run, set
+    ``"allow_ambient_oauth_host": true`` in Extra.
+
 Extra (JSON, optional)
     A JSON object with additional configuration. Programmatic users can set the
     model directly in extra:
 
     .. code-block:: json
 
-        {"model": "openai:gpt-5"}
+        {"model": "openai:gpt-6.1-sol"}
 
     When using the UI, the "Model" field above writes to this same location
     automatically.
+
+    Besides the keys the hook reads itself (``model``, ``model_provider``,
+    ``fallback_conn_ids``, ``allow_ambient_oauth_host``), the only key passed to the
+    provider class is ``account`` (Snowflake's), as a constructor keyword argument.
+    Every other key is ignored, including ``api_key``, ``base_url`` and any provider
+    constructor parameter. ``account`` is passed only when it is a non-empty string;
+    ``null``, an empty string or any other type is ignored. A provider class that
+    does not accept ``account`` makes ``get_conn()`` raise ``ValueError``.
+    For example, a LiteLLM proxy with a key and its endpoint: the password is sent as
+    ``api_key`` and the host is renamed to ``api_base``.
+
+    .. code-block:: json
+
+        {
+            "conn_type": "pydanticai",
+            "host": "https://litellm.example.com",
+            "password": "sk-...",
+            "extra": "{\"model\": \"litellm:my-route\"}"
+        }
+
+    A Snowflake account for a ``snowflake:`` model: the password is sent as ``token``
+    and ``account`` is the only Extra key passed on. The generic connection sends the
+    token in Password unchanged for as long as the hook lives, so it suits a static
+    token such as a programmatic access token. For a token that must be refreshed
+    (OAuth, key-pair JWT), use the ``pydanticai_snowflake`` connection type from the
+    Snowflake provider.
+
+    .. code-block:: json
+
+        {
+            "conn_type": "pydanticai",
+            "password": "<token>",
+            "extra": "{\"model\": \"snowflake:<model>\", \"account\": \"myorg-myaccount\"}"
+        }
 
 Default Model Provider
     The pydantic-ai provider to prefix a bare model name with, e.g.
     ``openai-chat``. Stored in ``extra["model_provider"]``. With it set, ``model_id``
     and the Model field can name a model the way the endpoint does (e.g.
-    ``claude-sonnet-4-5`` instead of ``openai-chat:claude-sonnet-4-5``). A name
+    ``claude-sonnet-5-5`` instead of ``openai-chat:claude-sonnet-5-5``). A name
     that already starts with a provider pydantic-ai recognizes is used as is.
     An unknown provider raises ``ValueError`` when the model is resolved.
     ``@task.llm_batch`` applies it the same way, and sends ``openai-chat`` models
@@ -104,6 +170,43 @@ Fallback Connections
     ``pydanticai`` connection type, so one chain can span vendors. See
     :doc:`/provider_fallback`.
 
+.. _pydantic-ai-request-retries:
+
+Request retries
+---------------
+
+A model request that fails is sent again before the error reaches the task. The OpenAI and
+Anthropic SDKs retry twice by default. The ``google-genai`` SDK does not retry unless asked
+to, so the hook asks it for two retries on ``google:`` and ``google-cloud:`` models, with
+exponential backoff.
+
+To change the number for one task on any of these three, set ``max_retries`` in pydantic-ai's
+model settings; ``0`` sends each request once:
+
+.. code-block:: python
+
+    LLMOperator(
+        task_id="summarize",
+        prompt="Summarize yesterday's incidents.",
+        llm_conn_id="my_gemini_conn",
+        model_settings={"max_retries": 0},
+    )
+
+``AgentOperator`` takes the same setting as
+``agent_params={"model_settings": {"max_retries": 0}}``. pydantic-ai does not apply it to every
+provider: Bedrock and ``google-interactions:`` models keep their own retries.
+
+What counts as retryable is up to each SDK. For Google it is a 408, 429, 500, 502, 503 or
+504 response, a timeout, or a connection that could not be opened; newer ``google-genai``
+releases add 529. Unlike the OpenAI and
+Anthropic SDKs, ``google-genai`` does not retry a 501, or a connection the server closes
+without answering.
+
+Two kinds of Gemini model do not get the default and send each request once, because the hook
+does not build their provider: one reached through Pydantic AI Gateway
+(``gateway/google-cloud:``), and one named in an agent spec file. Set ``max_retries`` to retry
+there.
+
 Examples
 --------
 
@@ -117,7 +220,7 @@ OpenAI
     {
         "conn_type": "pydanticai",
         "password": "sk-...",
-        "extra": "{\"model\": \"openai:gpt-5\"}"
+        "extra": "{\"model\": \"openai:gpt-6.1-sol\"}"
     }
 
 .. _conn-example-anthropic:
@@ -167,7 +270,7 @@ gateway's own model names:
 
 .. code-block:: python
 
-    @task.llm(llm_conn_id="my_gateway", model_id="claude-sonnet-4-5")
+    @task.llm(llm_conn_id="my_gateway", model_id="claude-sonnet-5-5")
     def summarize(text: str) -> str:
         return f"Summarize: {text}"
 

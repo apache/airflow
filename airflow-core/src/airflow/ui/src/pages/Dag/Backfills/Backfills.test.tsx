@@ -50,8 +50,8 @@ vi.mock("openapi/queries", () => ({
   useBackfillServiceCancelBackfill: () => ({ isPending: false, mutate: mocks.cancelMutate }),
   useBackfillServiceGetBackfill: mocks.getBackfill,
   useBackfillServiceListBackfillDagRuns: mocks.listBackfillDagRuns,
-  useBackfillServiceListBackfillsUi: mocks.listBackfills,
-  useBackfillServiceListBackfillsUiKey: "listBackfillsUi",
+  useBackfillServiceListBackfills: mocks.listBackfills,
+  useBackfillServiceListBackfillsKey: "listBackfills",
   useBackfillServicePauseBackfill: () => ({ isPending: false, mutate: mocks.pauseMutate }),
   useBackfillServiceUnpauseBackfill: () => ({ isPending: false, mutate: mocks.unpauseMutate }),
   useTeamsServiceListTeams: mocks.listTeams,
@@ -60,7 +60,6 @@ vi.mock("openapi/queries", () => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string, options?: { id?: number }) =>
       key === "components:backfill.viewSlots"
         ? `View slots for Backfill #${options?.id}`
@@ -77,6 +76,12 @@ vi.mock("react-i18next", () => ({
             "states.success": "Success",
           }[key] ?? key),
   }),
+}));
+
+vi.mock("src/components/BackfillProgressBar", () => ({
+  BackfillProgressBar: ({ backfillId }: { readonly backfillId: number }) => (
+    <span>{`progress-${backfillId}`}</span>
+  ),
 }));
 
 vi.mock("src/components/Time", () => ({
@@ -223,6 +228,34 @@ describe("Backfills filters", () => {
     expect(mocks[mutateKey]).toHaveBeenCalledWith({ backfillId: 7 });
   });
 
+  it("refreshes the list only while a displayed backfill is incomplete", () => {
+    mocks.listBackfills.mockReturnValue({ data: undefined, error: undefined, isLoading: false });
+
+    renderBackfills();
+
+    const [, , options] = mocks.listBackfills.mock.lastCall as [
+      unknown,
+      undefined,
+      {
+        refetchInterval: (query: {
+          state: { data?: { backfills: Array<BackfillResponse> } };
+        }) => number | false;
+      },
+    ];
+
+    expect(options.refetchInterval({ state: { data: { backfills: [makeBackfill()] } } })).toBe(5000);
+    expect(
+      options.refetchInterval({
+        state: { data: { backfills: [makeBackfill({ is_paused: true })] } },
+      }),
+    ).toBe(false);
+    expect(
+      options.refetchInterval({
+        state: { data: { backfills: [makeBackfill({ completed_at: "2026-07-06T00:00:00Z" })] } },
+      }),
+    ).toBe(false);
+  });
+
   it("an in-progress backfill can be cancelled", async () => {
     mocks.listBackfills.mockReturnValue({
       data: { backfills: [makeBackfill()], total_entries: 1 },
@@ -254,6 +287,8 @@ describe("Backfills filters", () => {
     // Exactly one row is still running, so only it gets a progress badge and actions.
     expect(await screen.findByText("components:banner.backfillInProgress")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "components:banner.cancel" })).toHaveLength(1);
+    expect(screen.getByText("progress-7")).toBeInTheDocument();
+    expect(screen.queryByText("progress-8")).not.toBeInTheDocument();
   });
 
   it("opens a backfill's associated slots in a dialog", async () => {
@@ -314,7 +349,7 @@ describe("Backfills filters", () => {
         state: { data: makeBackfill({ completed_at: "2026-08-06T00:00:00Z" }) },
       }),
     ).toBe(false);
-    expect(mocks.listBackfills).toHaveBeenCalledWith({
+    expect(mocks.listBackfills.mock.lastCall?.[0]).toEqual({
       dagId: "example_dag",
       limit: 25,
       offset: 0,

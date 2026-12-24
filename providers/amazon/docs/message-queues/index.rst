@@ -1,4 +1,4 @@
-.. Licensed to the Apache Software Foundation (ASF) under one
+ .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
     regarding copyright ownership.  The ASF licenses this file
@@ -77,7 +77,7 @@ For parameter definitions take a look at :class:`~airflow.providers.amazon.aws.t
 Delivery semantics and considerations:
 
 * **Record payload**: Record data in the trigger event payload (``message_batch``) is base64-encoded and must be decoded by consuming tasks.
-* **Shard iterator type**: When no checkpoint exists, ``LATEST`` only sees records that arrive after the watcher starts polling. If the watcher is down or new shards are discovered, earlier records may be skipped. Use ``TRIM_HORIZON`` to process from the oldest available record.
+* **Shard iterator type**: The configured ``shard_iterator_type`` determines the starting position. ``LATEST`` only sees records that arrive after the watcher starts polling; ``TRIM_HORIZON`` starts from the oldest retained record. On restart, checkpointed shards resume after their saved sequence number. Descendants without a checkpoint of their own start at ``TRIM_HORIZON`` to catch records written during downtime. All other shards use the configured ``shard_iterator_type``.
 * **Checkpointing**: Checkpointing shard progress is supported when a single asset is watched in an Airflow runtime providing an asset state store.
 * **Best-effort delivery**: Delivery is best-effort. In the event of triggerer restarts or transient failures, records may be re-delivered or missed around failure windows. It does not provide exactly-once guarantees.
 

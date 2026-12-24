@@ -28,21 +28,26 @@
 // Names bind by folding on both sides, so nothing has to be declared for a
 // Python `region_code` to reach a handler's `regionCode`.
 
-import type { CoordinatorClient } from "./client.js";
+import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
 import type { LogChannel } from "./log-channel.js";
+import { LazyXComSequence } from "./xcom-sequence.js";
 import type {
   ArgBindings,
   ArgValueSchema,
+  LiteralArgBinding,
   TaskArgBinding,
   XComArgBinding,
 } from "../generated/supervisor.js";
 import type { JsonValue } from "../sdk/client-types.js";
+import type { XComSequence } from "../sdk/xcom-sequence.js";
 
-/** The key an upstream task's return value is stored under, as Python `@task` does. */
-const RETURN_VALUE_KEY = "return_value";
+/** The kinds this SDK binds; the rest of the wire union needs mapped task support. */
+type BindableArg = XComArgBinding | LiteralArgBinding;
 
 /** What Airflow stamps on an argument the Dag declared as a Python `int`. */
 const INT64_FORMAT = "int64";
+
+const PROTOCOL_PROBES = new Set(["then", "toJSON"]);
 
 /**
  * Fold a name to the token both sides are matched on.
@@ -71,6 +76,12 @@ export interface BoundArgs {
   readonly names: readonly string[];
 }
 
+/**
+ * One bound argument: an upstream's value as XCom stores it, which is JSON, or, for an upstream the
+ * task reads every value of, a sequence that fetches those JSON values when read.
+ */
+type BoundValue = JsonValue | XComSequence<JsonValue>;
+
 const EMPTY_ARGS: BoundArgs = { args: Object.freeze({}), names: Object.freeze([]) };
 
 /** What {@link resolveArgs} needs beyond the spec itself. */
@@ -81,6 +92,11 @@ export interface ArgBindingDeps {
   readonly logs: LogChannel;
   /** Renames the handler declared with `withArgNames`, which beat folding. */
   readonly argNames: ReadonlyMap<string, string>;
+  /**
+   * The arguments, by name, that read every iteration of a loop task as an `XComSequence` rather
+   * than one value, as `all()` recorded them in the Dag.
+   */
+  readonly allIterationsArgs?: ReadonlySet<string>;
 }
 
 /**
@@ -97,10 +113,12 @@ export async function resolveArgs(
   if (bindings == null || bindings.length === 0) return EMPTY_ARGS;
 
   // Checked in full before anything is pulled, leaving no half-resolved call behind.
+  const bindable = bindings.map(checkBindable);
+
   const names: string[] = [];
   const byFold = new Map<string, string>();
   let pullsUpstream = false;
-  for (const binding of bindings) {
+  for (const binding of bindable) {
     const name = binding.name;
     const fold = foldArgName(name);
     const clash = byFold.get(fold);
@@ -112,18 +130,20 @@ export async function resolveArgs(
     }
     byFold.set(fold, name);
     names.push(name);
-    checkBindable(binding);
     pullsUpstream ||= binding.kind === "xcom";
   }
 
   // Every upstream pull in flight at once, so a task called with four of them
   // waits for one round-trip rather than four.
-  const resolveAll = (): Promise<[string, JsonValue][]> =>
+  const resolveAll = (): Promise<[string, BoundValue][]> =>
     Promise.all(
-      bindings.map(async (binding): Promise<[string, JsonValue]> => [
+      bindable.map(async (binding): Promise<[string, BoundValue]> => [
         binding.name,
         binding.kind === "xcom"
-          ? await pullXComArg(binding, deps.client)
+          ? deps.allIterationsArgs?.has(binding.name)
+            ? // Nothing is fetched until the handler reads it, as Python's LazyXComSequence does.
+              new LazyXComSequence(deps.client, { key: XCOM_RETURN_KEY, taskId: binding.task_id })
+            : await pullXComArg(binding, deps.client)
           : literalValue(binding.value),
       ]),
     );
@@ -139,30 +159,30 @@ function literalValue(value: unknown): JsonValue {
 }
 
 /** Refuse a binding this SDK cannot honour, before any of them is resolved. */
-function checkBindable(binding: TaskArgBinding): void {
-  const { name } = binding;
-  if (binding.kind === "xcom") return;
+function checkBindable(binding: TaskArgBinding): BindableArg {
+  if (binding.kind === "xcom") return binding;
   if (binding.kind === "literal") {
-    checkExactInteger(name, literalValue(binding.value), binding.value_schema);
-    return;
+    checkExactInteger(binding.name, literalValue(binding.value), binding.value_schema);
+    return binding;
   }
-  // Unreachable for the wire union as generated, so `binding` is `never` here.
-  // A newer Airflow can add a kind, and skipping it would silently leave the
-  // argument unbound, so the kind is read back off the value.
+  // A kind the SDK cannot bind yet, or one a newer Airflow added. Skipping it would
+  // silently leave the argument unbound, so the kind is read back off the value.
   const kind: unknown = (binding as { kind?: unknown }).kind;
+  // A `kwargs` binding carries no name.
+  const subject = "name" in binding ? `Task argument "${binding.name}"` : "A task argument";
   throw new Error(
-    `Task argument "${name}" has binding kind ${JSON.stringify(kind)}, which this version ` +
+    `${subject} has binding kind ${JSON.stringify(kind)}, which this version ` +
       "of @apache-airflow/ts-sdk cannot bind; upgrade it to match this Airflow release",
   );
 }
 
 /** Pull the upstream task's output this argument was called with. */
 async function pullXComArg(binding: XComArgBinding, client: CoordinatorClient): Promise<JsonValue> {
-  const entry = await client.getXComEntry({ key: RETURN_VALUE_KEY, taskId: binding.task_id });
+  const entry = await client.getXComEntry({ key: XCOM_RETURN_KEY, taskId: binding.task_id });
   if (!entry.found) {
     throw new Error(
       `Task argument "${binding.name}" takes the output of upstream task "${binding.task_id}", ` +
-        `which pushed no ${RETURN_VALUE_KEY} XCom; a task that returns nothing pushes none`,
+        `which pushed no ${XCOM_RETURN_KEY} XCom; a task that returns nothing or sets doXcomPush to false pushes none`,
     );
   }
   checkExactInteger(binding.name, entry.value, binding.value_schema);
@@ -230,7 +250,7 @@ function abortError(signal: AbortSignal): Error {
 function makeArgsProxy(
   names: readonly string[],
   byFold: ReadonlyMap<string, string>,
-  values: ReadonlyMap<string, JsonValue>,
+  values: ReadonlyMap<string, BoundValue>,
   deps: ArgBindingDeps,
 ): object {
   const { argNames, logs } = deps;
@@ -252,6 +272,7 @@ function makeArgsProxy(
       if (typeof property !== "string") return undefined;
       const name = resolve(property);
       if (name !== undefined) return values.get(name);
+      if (PROTOCOL_PROBES.has(property)) return undefined;
       // Logged, never thrown: a destructuring default such as
       // `{ runId = "manual" }` is a legitimate miss, and nothing here can tell
       // one from a typo.

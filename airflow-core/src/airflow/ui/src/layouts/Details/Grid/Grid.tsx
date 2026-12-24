@@ -28,6 +28,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 
 import type { DagRunState, DagRunType, GridRunsResponse } from "openapi/requests";
 
+import { TASK_STREAM_SEARCH_PARAMS } from "src/constants/persistentSearchParams";
 import type { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import type { GridCell } from "src/context/gridSelection";
 import { useGroups } from "src/context/groups";
@@ -56,7 +57,8 @@ import { useGridPagination } from "./useGridPagination";
 import { useGridRunsWithVersionFlags } from "./useGridRunsWithVersionFlags";
 import { useGridScrollRestore } from "./useGridScrollRestore";
 import { buildSelectableGroups, getCoveredCellKeys, useGridSelection } from "./useGridSelection";
-import { estimateTaskNameColumnWidthPx, flattenNodes } from "./utils";
+import { useMappedRows } from "./useMappedRows";
+import { estimateTaskNameColumnWidthPx, findUnexpandedMappedTaskIds, flattenNodes } from "./utils";
 
 dayjs.extend(dayjsDuration);
 
@@ -108,10 +110,10 @@ export const Grid = ({
   const { dagId = "", groupId: selectedGroupId, runId: selectedRunId, taskId: selectedTaskId } = useParams();
   const [searchParams] = useSearchParams();
 
-  const filterRoot = searchParams.get("root") ?? undefined;
-  const includeUpstream = searchParams.get("upstream") === "true";
-  const includeDownstream = searchParams.get("downstream") === "true";
-  const depthParam = searchParams.get("depth");
+  const filterRoot = searchParams.get(TASK_STREAM_SEARCH_PARAMS.root) ?? undefined;
+  const includeUpstream = searchParams.get(TASK_STREAM_SEARCH_PARAMS.upstream) === "true";
+  const includeDownstream = searchParams.get(TASK_STREAM_SEARCH_PARAMS.downstream) === "true";
+  const depthParam = searchParams.get(TASK_STREAM_SEARCH_PARAMS.depth);
   const depth = depthParam !== null && depthParam !== "" ? parseInt(depthParam, 10) : undefined;
 
   // Over fetch gridRuns and then truncate to limit, in order to check pagination
@@ -137,13 +139,18 @@ export const Grid = ({
     hasNewerRuns || latestNotVisible ? PINNED_RUN_BUTTONS_WIDTH_PX : SCROLLBAR_SPACER_WIDTH_PX;
   const scrollbarSpacerWidth = `${reservedEndWidth}px`;
 
-  const runIds = gridRuns?.map((dr: GridRunsResponse) => dr.run_id) ?? [];
+  const runIds = gridRuns?.map((dagRun: GridRunsResponse) => dagRun.run_id) ?? [];
 
   const { summariesByRunId } = useGridTiSummariesStream({
     dagId,
     runIds,
-    states: gridRuns?.map((dr: GridRunsResponse) => dr.state),
+    states: gridRuns?.map((dagRun: GridRunsResponse) => dagRun.state),
   });
+
+  const unexpandedMappedTaskIds = useMemo(
+    () => findUnexpandedMappedTaskIds(summariesByRunId.values()),
+    [summariesByRunId],
+  );
 
   const { data: dagStructure } = useGridStructure({
     dagRunState,
@@ -163,7 +170,7 @@ export const Grid = ({
     gridRuns === undefined
       ? []
       : gridRuns
-          .map((dr: GridRunsResponse) => dr.duration)
+          .map((dagRun: GridRunsResponse) => dagRun.duration)
           .filter((duration: number | null): duration is number => duration !== null),
   );
 
@@ -181,7 +188,9 @@ export const Grid = ({
   const { flatNodes } = useMemo(() => flattenNodes(dagStructure, openGroupIds), [dagStructure, openGroupIds]);
   const selectableGroups = useMemo(() => buildSelectableGroups(dagStructure), [dagStructure]);
 
-  const taskNameColumnWidthPx = showGantt ? estimateTaskNameColumnWidthPx(flatNodes) : undefined;
+  const { cells: mappedCells, rows } = useMappedRows({ dagId, flatNodes, runs: gridRuns ?? [] });
+
+  const taskNameColumnWidthPx = showGantt ? estimateTaskNameColumnWidthPx(rows) : undefined;
 
   const taskNameColumnStyles =
     showGantt && taskNameColumnWidthPx !== undefined
@@ -206,7 +215,7 @@ export const Grid = ({
 
   const { clearSelection, deselectCells, handleSelectionClick, selection } = useGridSelection({
     flatNodes,
-    runIds: gridRuns?.map((dr: GridRunsResponse) => dr.run_id) ?? [],
+    runIds: gridRuns?.map((dagRun: GridRunsResponse) => dagRun.run_id) ?? [],
     summariesByRunId,
   });
 
@@ -232,7 +241,7 @@ export const Grid = ({
   const headerPad = usesSharedScroll ? GANTT_ROW_OFFSET_PX : GRID_INNER_SCROLL_PADDING_START_PX;
 
   const rowVirtualizer = useVirtualizer({
-    count: flatNodes.length,
+    count: rows.length,
     estimateSize: () => ROW_HEIGHT,
     // @tanstack/react-virtual: pass element resolver inline; hook tracks scroll container via its own subscriptions.
     getScrollElement: () =>
@@ -243,7 +252,7 @@ export const Grid = ({
 
   useGridScrollRestore({
     dagId,
-    flatNodes,
+    flatNodes: rows,
     headerPad,
     isRtl: i18n.dir() === "rtl",
     reservedEndWidth,
@@ -306,12 +315,12 @@ export const Grid = ({
             />
             <Flex flexDirection="row-reverse" style={{ isolation: "isolate" }}>
               {!showGantt && <ScrollbarSpacer width={scrollbarSpacerWidth} />}
-              {runsWithVersionFlags?.map((dr) => (
+              {runsWithVersionFlags?.map((dagRun) => (
                 <Bar
-                  key={dr.run_id}
+                  key={dagRun.run_id}
                   max={max}
                   onClick={handleColumnClick}
-                  run={dr}
+                  run={dagRun}
                   showVersionIndicatorMode={showVersionIndicatorMode}
                 />
               ))}
@@ -347,23 +356,26 @@ export const Grid = ({
           {...taskNameColumnStyles}
         >
           <TaskNames
-            nodes={flatNodes}
+            defaultRunId={gridRuns?.[0]?.run_id}
+            nodes={rows}
             onRowClick={handleRowClick}
             tiSummaries={selectedRunId === undefined ? undefined : summariesByRunId.get(selectedRunId)}
+            unexpandedMappedTaskIds={unexpandedMappedTaskIds}
             virtualItems={virtualItems}
           />
         </Box>
         <Flex flexDirection="row-reverse" flexShrink={0} style={{ isolation: "isolate" }}>
           {!showGantt && <ScrollbarSpacer width={scrollbarSpacerWidth} />}
-          {gridRuns?.map((dr: GridRunsResponse) => (
+          {gridRuns?.map((dagRun: GridRunsResponse) => (
             <TaskInstancesColumn
-              key={dr.run_id}
-              nodes={flatNodes}
+              key={dagRun.run_id}
+              mappedCells={mappedCells}
+              nodes={rows}
               onCellClick={handleCellClick}
-              run={dr}
+              run={dagRun}
               selectedCellKeys={selectedCellKeys}
               showVersionIndicatorMode={showVersionIndicatorMode}
-              tiSummaries={summariesByRunId.get(dr.run_id)}
+              tiSummaries={summariesByRunId.get(dagRun.run_id)}
               virtualItems={virtualItems}
             />
           ))}

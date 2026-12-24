@@ -45,7 +45,7 @@ export function loadDynamicDags(): Dag[] {
       tags: ["typescript", "typescript_dynamic"],
       queue: "typescript",
     });
-    dag.task("greet", async () => greeting)();
+    dag.task("greet", async () => greeting);
     return dag;
   });
 }

@@ -43,7 +43,7 @@ metadata:
   annotations:
     {{- tpl (toYaml $podAnnotations) . | nindent 4 }}
     {{- if .Values.workers.kubernetes.kerberosSidecar.enabled }}
-    checksum/kerberos-keytab: {{ include (print $.Template.BasePath "/secrets/kerberos-keytab-secret.yaml") . | sha256sum }}
+    checksum/kerberos-keytab: {{ include "airflow.configMapOrSecretContentHash" (dict "ctx" . "name" "/secrets/kerberos-keytab-secret.yaml") }}
     {{- end }}
 spec:
   initContainers:
@@ -108,6 +108,7 @@ spec:
           value:  {{ include "kerberos_ccache_path" . | quote }}
         {{- include "custom_airflow_environment" . | indent 6 }}
         {{- include "standard_airflow_environment" . | indent 6 }}
+        {{- include "kerberos_sidecar_metadata_db_environment" . | indent 6 }}
     {{- end }}
   containers:
     - envFrom: {{- include "custom_airflow_environment_from" . | default "\n  []" | indent 6 }}
@@ -130,7 +131,8 @@ spec:
         - name: KRB5CCNAME
           value:  {{ include "kerberos_ccache_path" . | quote }}
         {{- end }}
-        {{- include "standard_airflow_environment" . | indent 6}}
+        {{- include "standard_airflow_environment" . | indent 6 }}
+        {{- include "no_metadata_db_environment" . | indent 6 }}
         {{- include "custom_airflow_environment" . | indent 6 }}
         {{- include "container_extra_envs" (list . .Values.workers.kubernetes.env) | indent 6 }}
       image: {{ template "pod_template_image" . }}

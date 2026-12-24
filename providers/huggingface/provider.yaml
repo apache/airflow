@@ -20,9 +20,11 @@ package-name: apache-airflow-providers-huggingface
 name: Hugging Face
 description: Load, transform, and publish Hugging Face Datasets.
 state: ready
-source-date-epoch: 0
+source-date-epoch: 1797560604
 lifecycle: incubation
 versions:
+  - 0.2.0
+  - 0.1.1
   - 0.1.0
 integrations:
   - integration-name: Hugging Face Datasets

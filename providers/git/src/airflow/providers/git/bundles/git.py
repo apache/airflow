@@ -20,7 +20,7 @@ import os
 import shutil
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import structlog
@@ -29,7 +29,7 @@ from git.exc import BadName, GitCommandError, InvalidGitRepositoryError, NoSuchP
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from airflow.dag_processing.bundles import base as bundle_base
-from airflow.dag_processing.bundles.base import BaseDagBundle
+from airflow.providers.common.compat.bundles import BaseDagBundle
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS
 from airflow.providers.git.hooks.git import GitHook
@@ -39,8 +39,6 @@ if AIRFLOW_V_3_3_PLUS:
 
 if TYPE_CHECKING:
     from tenacity import RetryCallState
-
-log = structlog.get_logger(__name__)
 
 # GitHub rejects a just-issued App installation token with "Repository not found" for a few seconds,
 # and a fresh GitHook mints one right before the bare clone. Only that auth path gets extra attempts
@@ -119,18 +117,12 @@ class GitDagBundle(BaseDagBundle):
         else:
             self.prune_dotgit_folder = prune_dotgit_folder
 
-        self._log = log.bind(
-            bundle_name=self.name,
-            version=self.version,
-            bare_repo_path=self.bare_repo_path,
-            repo_path=self.repo_path,
-            versions_path=self.versions_dir,
-            git_conn_id=self.git_conn_id,
-            submodules=self.submodules,
-            sparse_dirs=self.sparse_dirs,
+        # A subclass may extend _get_log_context() with attributes it sets after this constructor returns,
+        # so the constructor binds only this class's context and leaves self._log to be built after it.
+        log = structlog.get_logger(__name__).bind(
+            bundle_name=self.name, version=self.version, **GitDagBundle._get_log_context(self)
         )
-
-        self._log.debug("bundle configured")
+        log.debug("bundle configured")
         self.hook: GitHook | None = None
         try:
             self.hook = GitHook(git_conn_id=git_conn_id or "git_default", repo_url=self.repo_url)
@@ -140,7 +132,7 @@ class GitDagBundle(BaseDagBundle):
                 raise
             # if repo_url is provided, connection can be optional for auth, so we log and continue to enable
             # public repos to work without connection
-            self._log.info(
+            log.info(
                 "Connection not found but repo_url provided, continuing without Airflow connection",
                 git_conn_id=git_conn_id,
                 exc_info=str(e),
@@ -148,7 +140,7 @@ class GitDagBundle(BaseDagBundle):
 
         if self.hook and self.hook.repo_url:
             self.repo_url = self.hook.repo_url
-            self._log.debug("repo_url updated from hook")
+            log.debug("repo_url updated from hook")
 
     def _is_pruned_worktree(self) -> bool:
         # True if version path exists and has no .git
@@ -173,6 +165,16 @@ class GitDagBundle(BaseDagBundle):
         finally:
             if repo is not None:
                 repo.close()
+
+    def _get_log_context(self) -> dict[str, Any]:
+        return {
+            "bare_repo_path": self.bare_repo_path,
+            "repo_path": self.repo_path,
+            "versions_path": self.versions_dir,
+            "git_conn_id": self.git_conn_id,
+            "submodules": self.submodules,
+            "sparse_dirs": self.sparse_dirs,
+        }
 
     def _initialize(self):
         with self.lock():
@@ -238,6 +240,7 @@ class GitDagBundle(BaseDagBundle):
                 raise RuntimeError("Error cloning repository") from e
             except InvalidGitRepositoryError as e:
                 raise RuntimeError(f"Invalid git repository at {self.repo_path}") from e
+            # A fresh clone is already on tracking_ref, so this only moves a reused repo_path.
             # If tracking_ref was just repointed to a SHA that predates this working clone's
             # last fetch, this checkout fails until the clone is fetched or storage is cleared;
             # tracked at https://github.com/apache/airflow/issues/71388
@@ -284,17 +287,7 @@ class GitDagBundle(BaseDagBundle):
                 self._log.info(
                     "Cloning repository", repo_path=self.repo_path, bare_repo_path=self.bare_repo_path
                 )
-                Repo.clone_from(
-                    url=self.bare_repo_path,
-                    to_path=self.repo_path,
-                    multi_options=["--sparse", "--no-checkout"] if self.sparse_dirs else None,
-                )
-                if self.sparse_dirs:
-                    self._log.info("Setting up sparse checkout")
-                    repo = Repo(self.repo_path)
-                    repo.git.sparse_checkout("init", "--cone")
-                    repo.git.sparse_checkout("set", *self.sparse_dirs)
-                    repo.git.checkout(self.tracking_ref)
+                self._clone_working_repo()
             else:
                 self._log.debug("repo exists", repo_path=self.repo_path)
             self.repo = Repo(self.repo_path)
@@ -313,6 +306,58 @@ class GitDagBundle(BaseDagBundle):
 
     def _uses_github_app_auth(self) -> bool:
         return self.hook is not None and self.hook.uses_github_app_auth
+
+    @property
+    def _staging_repo_path(self) -> Path:
+        """
+        Where a working clone is assembled before it is moved onto ``repo_path``.
+
+        One path serves the tracking repo and every version. A killed clone skips its own cleanup,
+        so the next clone of any version has to find what it left. Sharing the path is safe because
+        every clone runs under ``lock()``, which is taken per bundle name.
+        """
+        return self.base_dir / ".staging"
+
+    def _clone_working_repo(self) -> None:
+        """
+        Assemble the working clone in a staging directory and move it onto ``repo_path``.
+
+        ``Repo.clone_from`` writes into its target as it goes, so a process killed part way
+        through a clone leaves behind a directory that git can open but that cannot check out
+        the tracking ref, and nothing removes it. Cloning into a sibling directory and renaming
+        it means an interrupted clone never leaves a half-written ``repo_path``, so the next
+        initialization clones again rather than reusing a repository that can never recover.
+        The tracking ref is checked out here too, before the rename, because an interrupted
+        checkout leaves the same unrecoverable state as an interrupted clone.
+        """
+        staging_path = self._staging_repo_path
+        # Left behind by an attempt that did not survive long enough to clean up after itself.
+        if os.path.exists(staging_path):
+            self._log.info("Discarding staging directory from an earlier clone", path=staging_path)
+            shutil.rmtree(staging_path)
+        try:
+            Repo.clone_from(
+                url=self.bare_repo_path,
+                to_path=staging_path,
+                multi_options=["--sparse", "--no-checkout"] if self.sparse_dirs else ["--no-checkout"],
+            )
+            repo = Repo(staging_path)
+            try:
+                if self.sparse_dirs:
+                    self._log.info("Setting up sparse checkout")
+                    repo.git.sparse_checkout("init", "--cone")
+                    repo.git.sparse_checkout("set", *self.sparse_dirs)
+                repo.git.checkout(self.tracking_ref)
+            finally:
+                # The rename below moves this repository's working directory, so let go of
+                # the git processes it is holding open first.
+                repo.close()
+            # git clone used to create this for us when it wrote straight into repo_path.
+            self.repo_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staging_path, self.repo_path)
+        finally:
+            if os.path.exists(staging_path):
+                shutil.rmtree(staging_path, ignore_errors=True)
 
     @retry(
         retry=retry_if_exception_type((InvalidGitRepositoryError, GitCommandError)),
@@ -516,7 +561,7 @@ class GitDagBundle(BaseDagBundle):
             raise ValueError(f"Invalid git SSH URL: {url}")
         parts = url.split(":")
         domain = parts[0].replace("git@", "https://")
-        repo_path = parts[1].replace(".git", "")
+        repo_path = parts[1].removesuffix(".git")
         return f"{domain}/{repo_path}"
 
     def view_url(self, version: str | None = None) -> str | None:

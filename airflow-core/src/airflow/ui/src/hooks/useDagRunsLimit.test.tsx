@@ -73,4 +73,10 @@ describe("useDagRunsLimit", () => {
 
     expect(renderLimit("my_dag", "/dags/my_dag?limit=25").result.current.limit).toBe(25);
   });
+
+  it.each(["abc", "0", "-1", "Infinity"])("ignores an invalid URL limit of %s", (limit) => {
+    localStorage.setItem(dagRunsLimitKey("my_dag"), "25");
+
+    expect(renderLimit("my_dag", `/dags/my_dag?limit=${limit}`).result.current.limit).toBe(25);
+  });
 });

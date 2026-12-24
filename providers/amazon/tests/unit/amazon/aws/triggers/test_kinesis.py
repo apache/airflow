@@ -32,6 +32,7 @@ AWS_CONN_ID = "test-aws-conn"
 REGION_NAME = "us-east-1"
 SHARD_ID = "shardId-000000000000"
 CHILD_SHARD_ID = "shardId-000000000001"
+NEW_SHARD_ID = "shardId-000000000002"
 
 
 class ExpiredIteratorException(Exception):
@@ -309,7 +310,7 @@ async def test_find_shards_follows_pagination(trigger):
         ]
     )
 
-    assert await trigger._find_shard_ids(client) == [SHARD_ID, CHILD_SHARD_ID]
+    assert await trigger._find_shards(client, {}) == ([SHARD_ID, CHILD_SHARD_ID], {})
     paginator.paginate.assert_called_once_with(StreamName=STREAM_NAME)
 
 
@@ -729,3 +730,204 @@ async def test_run_sleeps_after_empty_and_busy_sweeps(mock_sleep, hook_property,
         await anext(generator)
 
     mock_sleep.assert_awaited_once_with(10)
+
+
+@pytest.mark.asyncio
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_restart_follows_checkpointed_ancestor_across_pages(mock_sleep, hook_property, trigger):
+    checkpoint = {SHARD_ID: "100"}
+    client, _ = create_client(
+        [
+            {"Shards": [{"ShardId": NEW_SHARD_ID, "ParentShardId": CHILD_SHARD_ID}]},
+            {
+                "Shards": [
+                    {"ShardId": CHILD_SHARD_ID, "ParentShardId": "other", "AdjacentParentShardId": SHARD_ID}
+                ]
+            },
+        ]
+    )
+    client.get_shard_iterator.return_value = {"ShardIterator": "iterator"}
+    client.get_records.return_value = {"Records": [], "NextShardIterator": "next-iterator"}
+    mock_sleep.side_effect = StopPolling
+    configure_hook(hook_property, client)
+    configure_checkpoint_store(trigger, checkpoint)
+
+    with pytest.raises(StopPolling):
+        await anext(trigger.run())
+
+    client.get_shard_iterator.assert_awaited_once_with(
+        StreamName=STREAM_NAME, ShardId=CHILD_SHARD_ID, ShardIteratorType="TRIM_HORIZON"
+    )
+
+
+@pytest.mark.asyncio
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_restart_drains_each_generation_once_in_order(mock_sleep, hook_property, trigger):
+    client, _ = create_client(
+        [
+            {
+                "Shards": [
+                    {"ShardId": SHARD_ID},
+                    {"ShardId": CHILD_SHARD_ID, "ParentShardId": SHARD_ID},
+                    {"ShardId": NEW_SHARD_ID, "ParentShardId": CHILD_SHARD_ID},
+                ]
+            }
+        ]
+    )
+    client.get_shard_iterator.side_effect = [
+        {"ShardIterator": "parent"},
+        {"ShardIterator": "child"},
+        {"ShardIterator": "grandchild"},
+    ]
+    client.get_records.side_effect = [
+        {"Records": [create_record("101")], "NextShardIterator": "parent-next"},
+        {"Records": [create_record("102")], "ChildShards": [{"ShardId": CHILD_SHARD_ID}]},
+        {"Records": [create_record("103")], "ChildShards": [{"ShardId": NEW_SHARD_ID}]},
+        {"Records": [create_record("104")], "NextShardIterator": "grandchild-next"},
+    ]
+    mock_sleep.side_effect = [None, None, None, StopPolling]
+    configure_hook(hook_property, client)
+    configure_checkpoint_store(trigger, {SHARD_ID: "100"})
+
+    generator = trigger.run()
+    records = [(await anext(generator)).payload["message_batch"][0] for _ in range(4)]
+    with pytest.raises(StopPolling):
+        await anext(generator)
+
+    assert [(record["ShardId"], record["SequenceNumber"]) for record in records] == [
+        (SHARD_ID, "101"),
+        (SHARD_ID, "102"),
+        (CHILD_SHARD_ID, "103"),
+        (NEW_SHARD_ID, "104"),
+    ]
+    assert client.get_shard_iterator.await_args_list == [
+        mock.call(
+            StreamName=STREAM_NAME,
+            ShardId=SHARD_ID,
+            ShardIteratorType="AFTER_SEQUENCE_NUMBER",
+            StartingSequenceNumber="100",
+        ),
+        mock.call(StreamName=STREAM_NAME, ShardId=CHILD_SHARD_ID, ShardIteratorType="TRIM_HORIZON"),
+        mock.call(StreamName=STREAM_NAME, ShardId=NEW_SHARD_ID, ShardIteratorType="TRIM_HORIZON"),
+    ]
+
+
+@pytest.mark.asyncio
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_restart_waits_for_both_merge_parents(mock_sleep, hook_property, trigger):
+    client, _ = create_client(
+        [
+            {
+                "Shards": [
+                    {"ShardId": SHARD_ID},
+                    {"ShardId": CHILD_SHARD_ID},
+                    {
+                        "ShardId": NEW_SHARD_ID,
+                        "ParentShardId": SHARD_ID,
+                        "AdjacentParentShardId": CHILD_SHARD_ID,
+                    },
+                ]
+            }
+        ]
+    )
+    client.get_shard_iterator.return_value = {"ShardIterator": "iterator"}
+    client.get_records.side_effect = [
+        {"ChildShards": [{"ShardId": NEW_SHARD_ID}]},
+        {"NextShardIterator": "still-reading"},
+        {"Records": [create_record("101")], "ChildShards": [{"ShardId": NEW_SHARD_ID}]},
+    ]
+    mock_sleep.side_effect = [None, StopPolling]
+    configure_hook(hook_property, client)
+    configure_checkpoint_store(trigger, {SHARD_ID: "100"})
+
+    generator = trigger.run()
+    await anext(generator)
+
+    assert [call.kwargs["ShardId"] for call in client.get_shard_iterator.await_args_list] == [
+        SHARD_ID,
+        CHILD_SHARD_ID,
+    ]
+    with pytest.raises(StopPolling):
+        await anext(generator)
+    client.get_shard_iterator.assert_awaited_with(
+        StreamName=STREAM_NAME, ShardId=NEW_SHARD_ID, ShardIteratorType="TRIM_HORIZON"
+    )
+
+
+@pytest.mark.asyncio
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_restart_resumes_checkpointed_shard_and_keeps_idle_shard_at_latest(
+    mock_sleep, hook_property, trigger
+):
+    checkpoint = {SHARD_ID: "100"}
+    client, _ = create_client(
+        [
+            {"Shards": [{"ShardId": SHARD_ID}, {"ShardId": NEW_SHARD_ID}]},
+        ]
+    )
+
+    client.get_shard_iterator.side_effect = [
+        {"ShardIterator": "known-shard-iterator"},
+        {"ShardIterator": "idle-shard-iterator"},
+    ]
+    client.get_records.return_value = {"Records": [], "NextShardIterator": "next-iterator"}
+    mock_sleep.side_effect = StopPolling
+    configure_hook(hook_property, client)
+    configure_checkpoint_store(trigger, checkpoint)
+
+    with pytest.raises(StopPolling):
+        await anext(trigger.run())
+
+    assert client.get_shard_iterator.await_args_list[0] == mock.call(
+        StreamName=STREAM_NAME,
+        ShardId=SHARD_ID,
+        ShardIteratorType="AFTER_SEQUENCE_NUMBER",
+        StartingSequenceNumber="100",
+    )
+    client.get_shard_iterator.assert_any_await(
+        StreamName=STREAM_NAME,
+        ShardId=NEW_SHARD_ID,
+        ShardIteratorType="LATEST",
+    )
+
+
+@pytest.mark.asyncio
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_descendant_expired_iterator_keeps_trim_horizon(mock_sleep, hook_property, trigger):
+    """A descendant of a checkpointed shard keeps TRIM_HORIZON after iterator expiry."""
+    checkpoint = {SHARD_ID: "100"}
+    client, _ = create_client([{"Shards": [{"ShardId": NEW_SHARD_ID, "ParentShardId": SHARD_ID}]}])
+    client.get_shard_iterator.side_effect = [
+        {"ShardIterator": "initial-iterator"},
+        {"ShardIterator": "first-recovered-iterator"},
+        {"ShardIterator": "second-recovered-iterator"},
+    ]
+    client.get_records.side_effect = [
+        ExpiredIteratorException,
+        ExpiredIteratorException,
+        {"Records": [create_record("101")], "NextShardIterator": "next-iterator"},
+    ]
+    mock_sleep.side_effect = StopPolling
+    configure_hook(hook_property, client)
+    store = configure_checkpoint_store(trigger, checkpoint)
+
+    generator = trigger.run()
+    event = await anext(generator)
+    assert event.payload["message_batch"][0]["SequenceNumber"] == "101"
+
+    with pytest.raises(StopPolling):
+        await anext(generator)
+
+    store.set.assert_called_once_with(trigger._asset_store_checkpoint_key, {NEW_SHARD_ID: "101"})
+
+    call_args = [call.kwargs for call in client.get_shard_iterator.await_args_list]
+    assert len(call_args) == 3
+    for args in call_args:
+        assert args["StreamName"] == STREAM_NAME
+        assert args["ShardId"] == NEW_SHARD_ID
+        assert args["ShardIteratorType"] == "TRIM_HORIZON"
