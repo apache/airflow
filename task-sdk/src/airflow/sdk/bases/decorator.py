@@ -76,6 +76,8 @@ from airflow.sdk.definitions.mappedoperator import (
 from airflow.sdk.definitions.xcom_arg import XComArg
 
 if TYPE_CHECKING:
+    import jinja2
+
     from airflow.sdk.definitions._internal.expandinput import (
         ExpandInput,
         OperatorExpandArgument,
@@ -847,12 +849,12 @@ class DecoratedMappedOperator(MappedOperator):
     def __hash__(self):
         return id(self)
 
-    def _expand_mapped_kwargs(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def _expand_mapped_kwargs(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
         # We only use op_kwargs_expand_input so this must always be empty.
         if self.expand_input is not EXPAND_INPUT_EMPTY:
             raise AssertionError(f"unexpected expand_input: {self.expand_input}")
-        op_kwargs, resolved_oids = super()._expand_mapped_kwargs(context)
-        return {"op_kwargs": op_kwargs}, resolved_oids
+        op_kwargs, resolved_kwargs = super()._expand_mapped_kwargs(context)
+        return {"op_kwargs": op_kwargs}, resolved_kwargs
 
     def _get_unmap_kwargs(self, mapped_kwargs: Mapping[str, Any], *, strict: bool) -> dict[str, Any]:
         partial_op_kwargs = self.partial_kwargs["op_kwargs"]
@@ -867,6 +869,26 @@ class DecoratedMappedOperator(MappedOperator):
             "op_kwargs": {**partial_op_kwargs, **mapped_op_kwargs},
         }
         return super()._get_unmap_kwargs(kwargs, strict=False)
+
+    def _render_unmapped_template_fields(
+        self,
+        unmapped_task: BaseOperator,
+        *,
+        resolved_kwargs: Mapping[str, Any],
+        context: Context,
+        jinja_env: jinja2.Environment,
+    ) -> None:
+        task = cast("DecoratedOperator", unmapped_task)
+        op_kwargs = task.op_kwargs
+        task.op_kwargs = {k: v for k, v in op_kwargs.items() if k not in resolved_kwargs}
+        super()._render_unmapped_template_fields(
+            unmapped_task,
+            resolved_kwargs={},
+            context=context,
+            jinja_env=jinja_env,
+        )
+        rendered = task.op_kwargs
+        task.op_kwargs = {k: v if k in resolved_kwargs else rendered[k] for k, v in op_kwargs.items()}
 
 
 class Task(Protocol, Generic[FParams, FReturn]):

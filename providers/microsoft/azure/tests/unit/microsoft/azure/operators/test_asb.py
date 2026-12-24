@@ -79,7 +79,7 @@ class TestAzureServiceBusCreateQueueOperator:
         assert asb_create_queue_operator.dead_lettering_on_message_expiration is mock_dl_msg_expiration
         assert asb_create_queue_operator.enable_batched_operations is mock_batched_operation
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn", autospec=True)
     def test_create_queue(self, mock_get_conn):
         """
         Test AzureServiceBusCreateQueueOperator passed with the queue name,
@@ -114,7 +114,7 @@ class TestAzureServiceBusDeleteQueueOperator:
         assert asb_delete_queue_operator.task_id == "asb_delete_queue"
         assert asb_delete_queue_operator.queue_name == QUEUE_NAME
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn", autospec=True)
     def test_delete_queue(self, mock_get_conn):
         """Test AzureServiceBusDeleteQueueOperator by mocking queue name, connection and hook delete_queue"""
         asb_delete_queue_operator = AzureServiceBusDeleteQueueOperator(
@@ -157,7 +157,7 @@ class TestAzureServiceBusSendMessageOperator:
         assert asb_send_message_queue_operator.reply_to == mock_reply_to
         assert asb_send_message_queue_operator.message_headers == mock_headers
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.send_message")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.send_message", autospec=True)
     def test_send_message_queue(self, mock_send_message):
         """
         Test AzureServiceBusSendMessageOperator with queue name, batch boolean flag, mock
@@ -175,10 +175,10 @@ class TestAzureServiceBusSendMessageOperator:
             batch=False,
         )
         asb_send_message_queue_operator.execute(None)
-        expected_calls = [mock.call(QUEUE_NAME, MSG_BODY, False, MSG_ID, REPLY_TO, HDRS)]
+        expected_calls = [mock.call(mock.ANY, QUEUE_NAME, MSG_BODY, False, MSG_ID, REPLY_TO, HDRS)]
         mock_send_message.assert_has_calls(expected_calls, any_order=False)
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.send_message")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.send_message", autospec=True)
     def test_send_message_queue_with_id_hdrs_and_reply_to(self, mock_send_message):
         """
         Test AzureServiceBusSendMessageOperator with queue name, batch boolean flag, mock
@@ -199,7 +199,7 @@ class TestAzureServiceBusSendMessageOperator:
             message_headers=HDRS,
         )
         asb_send_message_queue_operator.execute(None)
-        expected_calls = [mock.call(QUEUE_NAME, MSG_BODY, False, MSG_ID, REPLY_TO, HDRS)]
+        expected_calls = [mock.call(mock.ANY, QUEUE_NAME, MSG_BODY, False, MSG_ID, REPLY_TO, HDRS)]
         mock_send_message.assert_has_calls(expected_calls, any_order=False)
 
 
@@ -217,7 +217,7 @@ class TestAzureServiceBusReceiveMessageOperator:
         assert asb_receive_queue_operator.task_id == "asb_receive_message_queue"
         assert asb_receive_queue_operator.queue_name == QUEUE_NAME
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.get_conn")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.get_conn", autospec=True)
     def test_receive_message_queue(self, mock_get_conn):
         """
         Test AzureServiceBusReceiveMessageOperator by mock connection, values
@@ -228,20 +228,12 @@ class TestAzureServiceBusReceiveMessageOperator:
             queue_name=QUEUE_NAME,
         )
         asb_receive_queue_operator.execute(None)
-        expected_calls = [
-            mock.call()
-            .__enter__()
-            .get_queue_receiver(QUEUE_NAME)
-            .__enter__()
-            .receive_messages(max_message_count=10, max_wait_time=5)
-            .get_queue_receiver(QUEUE_NAME)
-            .__exit__()
-            .mock_call()
-            .__exit__
-        ]
-        mock_get_conn.assert_has_calls(expected_calls)
+        client = mock_get_conn.return_value.__enter__.return_value
+        client.get_queue_receiver.assert_called_once_with(queue_name=QUEUE_NAME)
+        receiver = client.get_queue_receiver.return_value.__enter__.return_value
+        receiver.receive_messages.assert_called_once_with(max_message_count=10, max_wait_time=5)
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.get_conn")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.get_conn", autospec=True)
     def test_receive_message_queue_callback(self, mock_get_conn):
         """
         Test AzureServiceBusReceiveMessageOperator by mock connection, values
@@ -280,8 +272,8 @@ class TestABSTopicCreateOperator:
         assert asb_create_topic.task_id == "asb_create_topic"
         assert asb_create_topic.topic_name == TOPIC_NAME
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn")
-    @mock.patch("azure.servicebus.management.TopicProperties")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn", autospec=True)
+    @mock.patch("azure.servicebus.management.TopicProperties", autospec=True)
     def test_create_topic(self, mock_topic_properties, mock_get_conn):
         """
         Test AzureServiceBusTopicCreateOperator passed with the topic name
@@ -316,7 +308,7 @@ class TestABSTopicCreateOperator:
             max_message_size_in_kilobytes=None,
         )
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook", autospec=True)
     def test_create_topic_exception(self, mock_sb_admin_client):
         """
         Test `AzureServiceBusTopicCreateOperator` functionality to raise AirflowException,
@@ -345,8 +337,8 @@ class TestASBCreateSubscriptionOperator:
         assert asb_create_subscription.subscription_name == SUBSCRIPTION_NAME
         assert asb_create_subscription.topic_name == TOPIC_NAME
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn")
-    @mock.patch("azure.servicebus.management.SubscriptionProperties")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn", autospec=True)
+    @mock.patch("azure.servicebus.management.SubscriptionProperties", autospec=True)
     def test_create_subscription(self, mock_subscription_properties, mock_get_conn):
         """
         Test AzureServiceBusSubscriptionCreateOperator passed with the subscription name, topic name
@@ -363,7 +355,7 @@ class TestASBCreateSubscriptionOperator:
             mock_subscription_properties
         )
 
-        with mock.patch.object(asb_create_subscription.log, "info") as mock_log_info:
+        with mock.patch.object(asb_create_subscription.log, "info", autospec=True) as mock_log_info:
             asb_create_subscription.execute(None)
         mock_log_info.assert_called_with("Created subscription %s", SUBSCRIPTION_NAME)
 
@@ -371,7 +363,7 @@ class TestASBCreateSubscriptionOperator:
         ("mock_subscription_name", "mock_topic_name"),
         [("subscription_1", None), (None, "topic_1")],
     )
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook", autospec=True)
     def test_create_subscription_exception(
         self, mock_sb_admin_client, mock_subscription_name, mock_topic_name
     ):
@@ -403,7 +395,7 @@ class TestASBDeleteSubscriptionOperator:
         assert asb_delete_subscription_operator.topic_name == TOPIC_NAME
         assert asb_delete_subscription_operator.subscription_name == SUBSCRIPTION_NAME
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn", autospec=True)
     def test_delete_subscription(self, mock_get_conn):
         """
         Test AzureServiceBusSubscriptionDeleteOperator by mocking subscription name, topic name and
@@ -437,8 +429,8 @@ class TestAzureServiceBusUpdateSubscriptionOperator:
         assert asb_update_subscription_operator.subscription_name == SUBSCRIPTION_NAME
         assert asb_update_subscription_operator.max_delivery_count == 10
 
-    @mock.patch("azure.servicebus.management.SubscriptionProperties")
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn")
+    @mock.patch("azure.servicebus.management.SubscriptionProperties", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn", autospec=True)
     def test_update_subscription(self, mock_get_conn, mock_subscription_properties):
         """
         Test AzureServiceBusUpdateSubscriptionOperator passed with the subscription name, topic name
@@ -489,7 +481,7 @@ class TestASBSubscriptionReceiveMessageOperator:
         assert asb_subscription_receive_message.subscription_name == SUBSCRIPTION_NAME
         assert asb_subscription_receive_message.max_message_count == 10
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.get_conn")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.get_conn", autospec=True)
     def test_receive_message_queue(self, mock_get_conn):
         """
         Test ASBReceiveSubscriptionMessageOperator by mock connection, values
@@ -502,20 +494,12 @@ class TestASBSubscriptionReceiveMessageOperator:
             max_message_count=10,
         )
         asb_subscription_receive_message.execute(None)
-        expected_calls = [
-            mock.call()
-            .__enter__()
-            .get_subscription_receiver(SUBSCRIPTION_NAME, TOPIC_NAME)
-            .__enter__()
-            .receive_messages(max_message_count=10, max_wait_time=5)
-            .get_subscription_receiver(SUBSCRIPTION_NAME, TOPIC_NAME)
-            .__exit__()
-            .mock_call()
-            .__exit__
-        ]
-        mock_get_conn.assert_has_calls(expected_calls)
+        client = mock_get_conn.return_value.__enter__.return_value
+        client.get_subscription_receiver.assert_called_once_with(TOPIC_NAME, SUBSCRIPTION_NAME)
+        receiver = client.get_subscription_receiver.return_value.__enter__.return_value
+        receiver.receive_messages.assert_called_once_with(max_message_count=10, max_wait_time=5)
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.get_conn")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.MessageHook.get_conn", autospec=True)
     def test_receive_message_queue_callback(self, mock_get_conn):
         """
         Test ASBReceiveSubscriptionMessageOperator by mock connection, values
@@ -545,18 +529,10 @@ class TestASBSubscriptionReceiveMessageOperator:
         )
 
         asb_subscription_receive_message.execute(Context())
-        expected_calls = [
-            mock.call()
-            .__enter__()
-            .get_subscription_receiver(SUBSCRIPTION_NAME, TOPIC_NAME)
-            .__enter__()
-            .receive_messages(max_message_count=10, max_wait_time=5)
-            .get_subscription_receiver(SUBSCRIPTION_NAME, TOPIC_NAME)
-            .__exit__()
-            .mock_call()
-            .__exit__
-        ]
-        mock_get_conn.assert_has_calls(expected_calls)
+        client = mock_get_conn.return_value.__enter__.return_value
+        client.get_subscription_receiver.assert_called_once_with(TOPIC_NAME, SUBSCRIPTION_NAME)
+        receiver = client.get_subscription_receiver.return_value.__enter__.return_value
+        receiver.receive_messages.assert_called_once_with(max_message_count=10, max_wait_time=5)
         assert len(messages_received) == 2
         assert messages_received[0] == mock_sb_message0
         assert messages_received[1] == mock_sb_message1
@@ -575,9 +551,8 @@ class TestASBTopicDeleteOperator:
         assert asb_delete_topic_operator.task_id == "asb_delete_topic"
         assert asb_delete_topic_operator.topic_name == TOPIC_NAME
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn")
-    @mock.patch("azure.servicebus.management.TopicProperties")
-    def test_delete_topic(self, mock_topic_properties, mock_get_conn):
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn", autospec=True)
+    def test_delete_topic(self, mock_get_conn):
         """
         Test AzureServiceBusTopicDeleteOperator by mocking topic name, connection
         """
@@ -585,13 +560,14 @@ class TestASBTopicDeleteOperator:
             task_id="asb_delete_topic",
             topic_name=TOPIC_NAME,
         )
+        mock_topic_properties = mock.MagicMock(spec=["name"])
         mock_topic_properties.name = TOPIC_NAME
         mock_get_conn.return_value.__enter__.return_value.get_topic.return_value = mock_topic_properties
-        with mock.patch.object(asb_delete_topic.log, "info") as mock_log_info:
+        with mock.patch.object(asb_delete_topic.log, "info", autospec=True) as mock_log_info:
             asb_delete_topic.execute(None)
         mock_log_info.assert_called_with("Topic %s deleted.", TOPIC_NAME)
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook.get_conn", autospec=True)
     def test_delete_topic_not_exists(self, mock_get_conn):
         """
         Test AzureServiceBusTopicDeleteOperator by mocking topic name, connection
@@ -601,11 +577,11 @@ class TestASBTopicDeleteOperator:
             topic_name=TOPIC_NAME,
         )
         mock_get_conn.return_value.__enter__.return_value.get_topic.return_value = None
-        with mock.patch.object(asb_delete_topic_not_exists.log, "info") as mock_log_info:
+        with mock.patch.object(asb_delete_topic_not_exists.log, "info", autospec=True) as mock_log_info:
             asb_delete_topic_not_exists.execute(None)
         mock_log_info.assert_called_with("Topic %s does not exist.", TOPIC_NAME)
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.asb.AdminClientHook", autospec=True)
     def test_delete_topic_exception(self, mock_sb_admin_client):
         """
         Test `delete_topic` functionality to raise AirflowException,
