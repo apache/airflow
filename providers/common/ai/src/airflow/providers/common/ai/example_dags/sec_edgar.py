@@ -52,10 +52,14 @@ class EdgarSource(BaseModel, extra="forbid", frozen=True):
     # For an annual report, the metadata key holding the end of the fiscal year it covers, such as
     # "fiscal_period_end": each filing then gets a ``fiscal_year`` from it (see :func:`fiscal_year`).
     fiscal_year_from: str | None = None
+    # For an annual report, the numbers to take from SEC's company facts. Metadata key: the US GAAP
+    # tags a company may report the number under, in the order to try them (see :func:`annual_numbers`).
+    numbers: dict[str, list[str]] = {}
 
 
 # The 10-K examples' source: each company's latest 10-Ks, with the fields the 10-K spec asks for.
-# Every filing also gets its company's CIK, ticker and name, and its fiscal year.
+# Every filing also gets its company's CIK, ticker and name, its fiscal year, and the numbers it
+# reported for that year, in US dollars.
 FORM_10K = EdgarSource(
     forms=["10-K"],
     metadata={
@@ -65,6 +69,17 @@ FORM_10K = EdgarSource(
         "accession_number": "accessionNumber",
     },
     fiscal_year_from="fiscal_period_end",
+    numbers={
+        # Lyft reports both of the first two; Revenues, its total, comes first.
+        "revenue": [
+            "Revenues",
+            "RevenueFromContractWithCustomerExcludingAssessedTax",
+            "SalesRevenueNet",
+        ],
+        "operating_income": ["OperatingIncomeLoss"],
+        # Broadcom reports its net income only as ProfitLoss.
+        "net_income": ["NetIncomeLoss", "ProfitLoss"],
+    },
 )
 
 
@@ -82,6 +97,42 @@ def fiscal_year(period_end: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return end.year - 1 if end.month == 1 and end.day <= 7 else end.year
+
+
+def annual_numbers(
+    company_facts: dict[str, Any], accession_number: str, period_end: str, tags: dict[str, list[str]]
+) -> dict[str, float]:
+    """
+    Pick the numbers one annual report gives for its own fiscal year, from SEC's company facts.
+
+    ``company_facts`` lists every value a company has reported, under each US GAAP tag. A 10-K gives
+    earlier years' numbers too, and sometimes a quarter's, so a value counts only when this filing
+    reported it for the year ending on ``period_end``. For each number the first of its ``tags``
+    with such a value is taken. A number with none is left out.
+    """
+    reported = company_facts.get("facts", {}).get("us-gaap", {})
+    numbers = {}
+    for name, candidates in tags.items():
+        for tag in candidates:
+            values = [
+                row["val"]
+                for row in reported.get(tag, {}).get("units", {}).get("USD", [])
+                if row.get("accn") == accession_number
+                and row["end"] == period_end
+                and _is_a_year(row.get("start"), row["end"])
+            ]
+            if values:
+                numbers[name] = values[0]
+                break
+    return numbers
+
+
+def _is_a_year(start: str | None, end: str) -> bool:
+    """Whether a period is a fiscal year: 52 or 53 weeks, or a calendar year."""
+    if start is None:
+        return False
+    days = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days
+    return 350 <= days <= 380
 
 
 def _edgar_get_json(url: str, user_agent: str) -> Any:
@@ -131,8 +182,8 @@ def _find_filings(cik: int, source: EdgarSource, user_agent: str, count: int) ->
     """
     Find a company's latest ``count`` filings of the forms the source names, newest first.
 
-    Returns each filing's URL, accession number, document name and form, and the metadata the
-    source maps from EDGAR's fields.
+    Returns each filing's URL, accession number, period end, document name and form, and the
+    metadata the source maps from EDGAR's fields.
     """
     padded = f"{cik:010d}"
     filings = []
@@ -151,6 +202,8 @@ def _find_filings(cik: int, source: EdgarSource, user_agent: str, count: int) ->
                 {
                     "url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{primary_doc}",
                     "accession": accession,
+                    "accession_number": listed["accessionNumber"][i],
+                    "period_end": listed["reportDate"][i],
                     "file_name": primary_doc,
                     "form": form,
                     "metadata": metadata,
@@ -178,7 +231,7 @@ def download_filing(ticker: str, folder: str, source: EdgarSource, user_agent: s
     Each filing has a path of its own, ``<cik>/<accession number>/<document>``, so a filing saved by
     an earlier run is not downloaded again. ``user_agent`` is sent with every request to SEC, and
     must give a name and contact email. Returns the loader's arguments for the filing: the file,
-    and the metadata ``source`` maps from EDGAR's fields.
+    and the metadata ``source`` maps from EDGAR's fields, with the numbers it names.
     """
     return download_recent_filings(ticker, folder, source, user_agent, count=1)[0]
 
@@ -197,10 +250,19 @@ def download_recent_filings(
         # A setting to fix, which a retry would read the same way.
         raise AirflowFailException(f"count must be at least 1, got {count}")
     cik, company_name = _resolve_ticker(ticker, user_agent)
-    return [
-        _save_filing(cik, ticker, company_name, filing, folder, user_agent)
-        for filing in _find_filings(cik, source, user_agent, count)
-    ]
+    filings = _find_filings(cik, source, user_agent, count)
+    if source.numbers:
+        # One request for all of a company's filings.
+        company_facts = _edgar_get_json(
+            f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json", user_agent
+        )
+        for filing in filings:
+            filing["metadata"].update(
+                annual_numbers(
+                    company_facts, filing["accession_number"], filing["period_end"], source.numbers
+                )
+            )
+    return [_save_filing(cik, ticker, company_name, filing, folder, user_agent) for filing in filings]
 
 
 def _save_filing(

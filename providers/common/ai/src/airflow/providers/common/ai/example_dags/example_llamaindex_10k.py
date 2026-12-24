@@ -86,7 +86,8 @@ is supported -- configure via the ``tickers`` Dag parameter.
   and one that cannot be parsed is skipped and listed in the loader's
   ``skipped_files`` XCom.
 * Each filing is checked against ``filings_10k.spec.yaml`` before it is
-  embedded. A filing without the required metadata or items is held back,
+  embedded. A filing without the required metadata or items, or without its
+  revenue or net income in SEC's company facts, is held back,
   with the reasons in the task log and in ``check_filings``' ``held_back``
   XCom, and its company keeps the chunks of its last filing that passed,
   instead of having the filing's cover pages indexed.
@@ -365,7 +366,8 @@ def example_llamaindex_10k_index():
         chunk_size=512,
         chunk_overlap=50,
         # The operator's own exclusions, and the keys the spec check adds to say which rules
-        # checked a filing: embedded, a new spec version would change every vector.
+        # checked a filing: embedded, a new spec version would change every vector. The filing's
+        # numbers are the same on all of its chunks, so they say nothing about any one of them.
         excluded_metadata_keys=[
             "content_sha256",
             "file_size",
@@ -375,6 +377,9 @@ def example_llamaindex_10k_index():
             "spec_document_type",
             "spec_version",
             "language",
+            "revenue",
+            "operating_income",
+            "net_income",
         ],
     ).expand_kwargs(check_filings(load_filings.output))
     # [END 10k_index_dtm]

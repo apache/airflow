@@ -79,6 +79,61 @@ SUBMISSIONS: dict[str, Any] = {
     },
 }
 
+# What SEC's company facts list for Apple, in millions of dollars: each 10-K's numbers for its own
+# fiscal year, the latest one's for the year before too, and a 10-Q's for its quarter.
+_REPORTED = [
+    (
+        "0000320193-25-000079",
+        "2024-09-29",
+        "2025-09-27",
+        {"revenue": 416_161, "operating": 133_050, "net": 112_010},
+    ),
+    (
+        "0000320193-25-000079",
+        "2023-10-01",
+        "2024-09-28",
+        {"revenue": 391_035, "operating": 123_216, "net": 93_736},
+    ),
+    (
+        "0000320193-24-000123",
+        "2023-10-01",
+        "2024-09-28",
+        {"revenue": 391_035, "operating": 123_216, "net": 93_736},
+    ),
+    (
+        "0000320193-23-000106",
+        "2022-09-25",
+        "2023-09-30",
+        {"revenue": 383_285, "operating": 114_301, "net": 96_995},
+    ),
+    (
+        "0000320193-26-000006",
+        "2025-09-28",
+        "2025-12-27",
+        {"revenue": 143_756, "operating": 50_852, "net": 42_097},
+    ),
+]
+_CONCEPTS = {
+    "revenue": "RevenueFromContractWithCustomerExcludingAssessedTax",
+    "operating": "OperatingIncomeLoss",
+    "net": "NetIncomeLoss",
+}
+COMPANY_FACTS: dict[str, Any] = {
+    "facts": {
+        "us-gaap": {
+            concept: {
+                "units": {
+                    "USD": [
+                        {"accn": accn, "start": start, "end": end, "val": values[key] * 1_000_000}
+                        for accn, start, end, values in _REPORTED
+                    ]
+                }
+            }
+            for key, concept in _CONCEPTS.items()
+        }
+    }
+}
+
 # The required items as the filing's HTML has them, with EDGAR's entities for spaces and apostrophes.
 # Each text is repeated past the 2,000 characters the spec asks of an item.
 _REPEATS = 45
@@ -118,10 +173,15 @@ def _as_text(item: str) -> str:
 
 @pytest.fixture
 def example():
+    """sec_edgar with EDGAR stood in for: Apple's recent filings, and its company facts."""
     with (
         patch.object(sec_edgar, "_resolve_ticker", autospec=True, return_value=(320193, "Apple Inc.")),
-        patch.object(sec_edgar, "_edgar_get_json", autospec=True, return_value=SUBMISSIONS),
+        patch.object(sec_edgar, "_edgar_get_json", autospec=True, return_value=SUBMISSIONS) as get_json,
     ):
+        get_json.company_facts = COMPANY_FACTS
+        get_json.side_effect = lambda url, user_agent: (
+            get_json.company_facts if "/companyfacts/" in url else get_json.return_value
+        )
         yield sec_edgar
 
 
@@ -187,6 +247,10 @@ def test_a_filing_is_saved_once_under_its_cik_and_accession_number(example, tmp_
                 "accession_number": "0000320193-25-000079",
                 # From the filing's own fiscal period end.
                 "fiscal_year": 2025,
+                # From SEC's company facts, for the filing's own fiscal year.
+                "revenue": 416_161_000_000,
+                "operating_income": 133_050_000_000,
+                "net_income": 112_010_000_000,
             },
         }
     )
@@ -226,6 +290,9 @@ def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(exam
         "filing_date": "2025-10-31",
         "accession_number": "0000320193-25-000079",
         "fiscal_year": 2025,
+        "revenue": 416_161_000_000,
+        "operating_income": 133_050_000_000,
+        "net_income": 112_010_000_000,
         # From the spec.
         "spec_domain": "US Financials",
         "spec_document_type": "10-K",
@@ -291,9 +358,7 @@ def test_a_10kt_is_not_a_10k(example, tmp_path):
     submissions = copy.deepcopy(SUBMISSIONS)
     submissions["filings"]["recent"]["form"][2] = "10-KT"
     example._edgar_get_json.return_value = submissions
-    annual_reports = EdgarSource(
-        forms=["10-KT"], metadata=FORM_10K.metadata, fiscal_year_from=FORM_10K.fiscal_year_from
-    )
+    annual_reports = FORM_10K.model_copy(update={"forms": ["10-KT"]})
 
     latest_10k = SPEC.check(_load(example, tmp_path / "10-K", _filing_html()))
     the_10kt = SPEC.check(_load(example, tmp_path / "10-KT", _filing_html(), annual_reports))
@@ -509,6 +574,74 @@ def test_a_company_with_fewer_filings_gets_the_ones_it_has(example, tmp_path, ca
     assert "Found 2 10-K filings for CIK 0000320193 on EDGAR, fewer than the 3 asked for" in caplog.messages
 
 
+def test_each_filing_gets_its_own_years_numbers_from_one_request(example, tmp_path):
+    example._edgar_get_json.return_value = THREE_10KS
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>"):
+        filings = example.download_recent_filings("AAPL", str(tmp_path), FORM_10K, USER_AGENT, count=3)
+
+    # The latest 10-K gives the year before's numbers too, and a 10-Q gives a quarter's.
+    assert [
+        [filing["metadata_fields"][name] / 1e6 for name in ("revenue", "operating_income", "net_income")]
+        for filing in filings
+    ] == [[416_161, 133_050, 112_010], [391_035, 123_216, 93_736], [383_285, 114_301, 96_995]]
+    requested = [call.args for call in example._edgar_get_json.call_args_list if "facts" in call.args[0]]
+    assert requested == [("https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json", USER_AGENT)]
+
+
+def _row(value, start="2024-10-01", end="2025-09-30", accn="new", unit="USD"):
+    return {unit: [{"accn": accn, "start": start, "end": end, "val": value}]}
+
+
+@pytest.mark.parametrize(
+    ("reported", "expected"),
+    [
+        # As Lyft reports them: Revenues is the total, and the other tag a part of it.
+        pytest.param({"Part": _row(5895), "Revenues": _row(6316)}, {"revenue": 6316}, id="first-tag-wins"),
+        pytest.param({"Part": _row(5895)}, {"revenue": 5895}, id="next-tag"),
+        pytest.param(
+            {"Revenues": _row(1, end="2024-09-30", start="2023-10-01"), "Part": _row(5895)},
+            {"revenue": 5895},
+            id="first-tag-only-for-another-year",
+        ),
+        pytest.param({"Revenues": _row(-3)}, {"revenue": -3}, id="negative"),
+        pytest.param({"Revenues": _row(0)}, {"revenue": 0}, id="zero"),
+        pytest.param({"Revenues": _row(6316, start="2025-07-01")}, {}, id="fourth-quarter"),
+        pytest.param({"Revenues": _row(6316, start=None)}, {}, id="no-start"),
+        pytest.param({"Revenues": _row(6316, accn="other")}, {}, id="another-filing"),
+        pytest.param({"Revenues": _row(6316, unit="CAD")}, {}, id="another-currency"),
+        pytest.param({}, {}, id="nothing-reported"),
+    ],
+)
+def test_annual_numbers_takes_the_first_tag_reported_for_the_filings_own_year(reported, expected):
+    company_facts = {"facts": {"us-gaap": {tag: {"units": units} for tag, units in reported.items()}}}
+
+    numbers = sec_edgar.annual_numbers(company_facts, "new", "2025-09-30", {"revenue": ["Revenues", "Part"]})
+
+    assert numbers == expected
+
+
+@pytest.mark.parametrize("name", EXAMPLES)
+@pytest.mark.parametrize(
+    ("tag", "reasons"),
+    [
+        ("RevenueFromContractWithCustomerExcludingAssessedTax", ["missing revenue"]),
+        ("NetIncomeLoss", ["missing net_income"]),
+        # Not a line every income statement has.
+        ("OperatingIncomeLoss", None),
+    ],
+)
+def test_a_filing_without_its_revenue_or_net_income_is_held_back(tag, reasons, name, example, tmp_path):
+    reported = COMPANY_FACTS["facts"]["us-gaap"]
+    example._edgar_get_json.company_facts = {
+        "facts": {"us-gaap": {key: value for key, value in reported.items() if key != tag}}
+    }
+
+    result, held_back = _check_filings(example, [_load(example, tmp_path, _filing_html(), name=name)], name)
+
+    assert [filing["reasons"] for filing in held_back] == ([reasons] if reasons else [])
+    assert len(result) == (0 if reasons else 1)
+
+
 def test_older_filings_are_read_from_edgars_further_lists_only_as_far_as_needed(example, tmp_path):
     # A bank files so much that EDGAR's recent list holds one 10-K; older ones are in further files.
     def listed(*rows):
@@ -537,8 +670,9 @@ def test_older_filings_are_read_from_edgars_further_lists_only_as_far_as_needed(
         return pages.get(requested[-1]) or {"filings": {"recent": recent, "files": files}}
 
     example._edgar_get_json.side_effect = get_json
+    source = FORM_10K.model_copy(update={"numbers": {}})
     with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>"):
-        filings = example.download_recent_filings("AAPL", str(tmp_path), FORM_10K, USER_AGENT, count=3)
+        filings = example.download_recent_filings("AAPL", str(tmp_path), source, USER_AGENT, count=3)
 
     assert [filing["metadata_fields"]["fiscal_period_end"] for filing in filings] == [
         "2025-09-27",

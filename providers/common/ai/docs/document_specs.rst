@@ -268,8 +268,7 @@ test that loads each spec catches a broken one before a Dag does:
 Not yet
 -------
 
-* The numbers a document must report, such as a filing's revenue, and documents a document
-  relates to, such as a 10-K's 10-Qs, are planned for the spec format.
+* Documents a document relates to, such as a 10-K's 10-Qs, are planned for the spec format.
 * Sections are found in text. When parsers report headings, a section will be matched against
   them first.
 * Sections without numbers, found by their title alone, such as an AIP's Motivation.

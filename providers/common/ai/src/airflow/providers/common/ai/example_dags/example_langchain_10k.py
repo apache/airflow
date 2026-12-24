@@ -75,7 +75,8 @@ detail while Airflow provides the orchestration.
   and one that cannot be parsed is skipped and listed in the loader's
   ``skipped_files`` XCom.
 * Each filing is checked against ``filings_10k.spec.yaml`` before it is
-  embedded. A filing without the required metadata or items is held back,
+  embedded. A filing without the required metadata or items, or without its
+  revenue or net income in SEC's company facts, is held back,
   with the reasons in the task log and in ``check_filings``' ``held_back``
   XCom, and its company keeps its last good index, instead of having the
   filing's cover pages indexed.
