@@ -507,6 +507,7 @@ class FailureTest {
       Duration.ofHours(50).plusMinutes(30) to "2 days, 2:30:00",
       Duration.ofMillis(1500) to "0:00:01.500000",
       Duration.ofSeconds(1).plusNanos(1500) to "0:00:01.000002",
+      Duration.ofSeconds(1).plusNanos(2500) to "0:00:01.000002",
       Duration.ofSeconds(1).plusNanos(999_999_600) to "0:00:02",
       Duration.ofDays(106_751) to "106751 days, 0:00:00",
     ).forEach { (duration, want) -> assertEquals(want, pythonTimedelta(duration), duration.toString()) }

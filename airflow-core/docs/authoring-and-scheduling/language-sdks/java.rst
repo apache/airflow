@@ -786,6 +786,9 @@ A task's own policy replaces the Dag's, and ``RetryPolicies.none()`` opts a task
   retries apply.
 * ``RetryDecision.useDefault()`` leaves the task to its ``retries``.
 
+A task that sets no ``retries`` has none, and one that sets no ``retryDelay`` waits 300 seconds, as Airflow reads such
+a task, whatever ``[core] default_task_retries`` and ``[core] default_task_retry_delay`` say.
+
 The reason of a ``retry()`` or ``fail()`` decision, and of a reschedule past its bound, is stored as the task
 instance's retry reason. A reschedule past its bound names the bound, such as ``Reschedule limit reached
 (max_reschedules=12)``. The reason of any other decision is only logged, and so is the exception itself.
@@ -800,8 +803,8 @@ cause. ``RetryRule.otherwise()`` matches any exception. A rule's decision with n
 reason that names the policy, such as ``RetryRules: bad credentials (after RetryPolicyFunc: no decision)``, as
 Python's ``ChainRetryPolicy`` does.
 
-A policy is asked about an exception that a task's method or ``execute`` throws, that reading its arguments throws,
-of a task that triggers a Dag run, and of the ``@Airflow.Until`` method or ``UntilTask`` of a loop's gate. These
+A policy is asked when a task's method or ``execute`` throws, when reading the task's arguments throws, when a task
+that triggers a Dag run fails, and when the ``@Airflow.Until`` method or ``UntilTask`` of a loop's gate throws. These
 failures do not ask it:
 
 * A task class whose constructor fails, or that has no public no-argument constructor, fails without a retry.
@@ -809,9 +812,9 @@ failures do not ask it:
 * A task that uses the SDK in a way it does not allow, such as calling ``Context.isCancelled()`` outside a
   ``StoppableTask``, fails without a retry.
 * A ``StoppableTask`` that fails after Airflow asked it to stop, such as when a user marked it failed, retries as its
-  ``retries`` allow, as Python fails a task it stopped without asking its policy. The Java SDK has no timer for
-  ``execution_timeout``, so the supervisor stops a task that runs past it too. A stop that comes at or after the
-  task's ``execution_timeout`` counts as the timeout, and a timeout asks the policy, as in Python.
+  ``retries`` allow, without asking its policy. The Java SDK has no timer for ``execution_timeout``, so the
+  supervisor stops a task that runs past it too. A stop that comes at or after the task's ``execution_timeout``
+  counts as the timeout, and a timeout asks the policy, as in Python.
 * A task that is not a ``StoppableTask`` and runs past its ``execution_timeout`` is ended by the supervisor's
   ``SIGTERM`` while it still runs, so its policy is never asked and its ``retries`` apply.
 

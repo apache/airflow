@@ -264,9 +264,8 @@ internal fun endFailedTask(
     e is NonRetryableException -> TaskResult.failure(shouldRetry = false)
     // It fails the task at once even when Airflow had asked it to stop.
     e is AirflowFailException -> failure.fail(e)
-    // Airflow asked the task to stop, so its policy has nothing to judge, as Python fails a task it
-    // stopped without consulting one. A stop at execution_timeout is a timeout, which Python's policy
-    // judges.
+    // A task that Airflow stopped takes the standard logic without asking its policy. A stop at
+    // execution_timeout is a timeout, which Python's policy judges.
     stop != null && !isExecutionTimeout(request, startedAt, stop) -> TaskResult.failure(request.tiContext.shouldRetry)
     else -> failure.fail(e)
   }

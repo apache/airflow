@@ -27,7 +27,7 @@ import org.apache.airflow.e2e.nativedag.CappedLoopDag;
 import org.apache.airflow.e2e.nativedag.DynamicDags;
 import org.apache.airflow.e2e.nativedag.LoopDag;
 import org.apache.airflow.e2e.nativedag.ParamsAnnotationDag;
-import org.apache.airflow.e2e.nativedag.ParamsInterfaceDag
+import org.apache.airflow.e2e.nativedag.ParamsInterfaceDag;
 import org.apache.airflow.e2e.nativedag.RetryPolicyAnnotationDag;
 import org.apache.airflow.e2e.nativedag.RetryPolicyDag;
 import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationDag;

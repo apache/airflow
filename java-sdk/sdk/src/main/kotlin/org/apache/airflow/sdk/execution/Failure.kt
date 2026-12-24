@@ -326,7 +326,10 @@ private fun String.wellFormed(): String {
 internal fun pythonTimedelta(duration: Duration): String {
   // Seconds and microseconds apart, so a long duration cannot overflow a count of nanoseconds.
   var seconds = duration.seconds
-  var micros = (duration.nano + 500L) / 1_000
+  // Half to even, as Python's timedelta rounds a fraction of a microsecond.
+  var micros = duration.nano / 1_000L
+  val rest = duration.nano % 1_000L
+  if (rest > 500L || (rest == 500L && micros % 2L == 1L)) micros += 1
   if (micros == 1_000_000L) {
     seconds += 1
     micros = 0

@@ -1191,7 +1191,7 @@ class AirflowProcessor : AbstractProcessor() {
           isType(params[0], THROWABLE_TYPE) &&
           isType(params[1], RETRY_CONTEXT_TYPE) &&
           isType(method.returnType, RETRY_DECISION_TYPE) -> RetryPolicyForm.POLICY
-        params.isEmpty() && isType(method.returnType, RETRY_POLICY_TYPE) -> RetryPolicyForm.FACTORY
+        params.isEmpty() && isAssignableTo(method.returnType, RETRY_POLICY_TYPE) -> RetryPolicyForm.FACTORY
         else -> null
       }
     }
@@ -1789,6 +1789,11 @@ private fun ProcessingEnvironment.isType(
   t: TypeMirror,
   c: ClassName,
 ): Boolean = typeUtils.isSameType(t, elementUtils.getTypeElement(c.canonicalName()).asType())
+
+private fun ProcessingEnvironment.isAssignableTo(
+  t: TypeMirror,
+  c: ClassName,
+): Boolean = typeUtils.isAssignable(t, elementUtils.getTypeElement(c.canonicalName()).asType())
 
 /**
  * Emits the read for one flat data parameter, bound at its position. A

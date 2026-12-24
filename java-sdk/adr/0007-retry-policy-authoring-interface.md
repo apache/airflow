@@ -81,8 +81,8 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    The build fails when two methods set a policy for the same task or for the Dag, when `task`
    names no task of its class, when the method has another signature or is private, static or
    abstract, and when a factory throws a checked exception, since it runs where the Dag is built.
-7. **A TaskHandler takes no policy.** A stub TaskHandler gets no retry policy for now (core
-   ADR-0021 decision 9). The build fails when `@Airflow.RetryPolicy` is on a class that is neither
+7. **A TaskHandler takes no policy.** A stub TaskHandler gets no retry policy (core ADR-0021
+   decision 9). The build fails when `@Airflow.RetryPolicy` is on a class that is neither
    an `@Airflow.Dag` class nor an `@Airflow.TaskGroup` or `@Airflow.Loop` class of one, such as a
    class that has only `@Airflow.TaskHandler` methods.
 8. **The runtime reports a throwable's type as core ADR-0021 decision 7 says.** `error_types` is the
