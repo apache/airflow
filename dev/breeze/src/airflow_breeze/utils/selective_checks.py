@@ -111,6 +111,8 @@ LATEST_VERSIONS_ONLY_LABEL = "latest versions only"
 NON_COMMITTER_BUILD_LABEL = "non committer build"
 UPGRADE_TO_NEWER_DEPENDENCIES_LABEL = "upgrade to newer dependencies"
 USE_PUBLIC_RUNNERS_LABEL = "use public runners"
+# Events only people with write access can start in apache/airflow.
+RUNS_ON_TRIGGERING_EVENTS = (GithubEvents.PUSH, GithubEvents.SCHEDULE, GithubEvents.WORKFLOW_DISPATCH)
 USE_SELF_HOSTED_RUNNERS_LABEL = "use self-hosted runners"
 ALLOW_PROVIDER_DEPENDENCY_BUMP_LABEL = "allow provider dependency bump"
 SKIP_COMMON_COMPAT_CHECK_LABEL = "skip common compat check"
@@ -2761,7 +2763,8 @@ class SelectiveChecks:
         workflows (backports, ``ci-upgrade-*``) and Dependabot, whose bumps wait out a cooldown, can
         write those branches. A fork PR goes there while it carries the ``use self-hosted runners``
         label, a committer has approved its head commit and no committer's request for changes is
-        outstanding.
+        outstanding. A ``workflow_run`` goes there when the run that triggered it is a push, schedule
+        or dispatch in apache/airflow.
         The repository variable ``USE_PUBLIC_RUNNERS=true`` moves every run back to public runners.
         """
         if self._github_repository != APACHE_AIRFLOW_GITHUB_REPOSITORY:
@@ -2770,8 +2773,16 @@ class SelectiveChecks:
             return False
         if USE_PUBLIC_RUNNERS_LABEL in self._pr_labels:
             return False
-        if self._github_event in [GithubEvents.PUSH, GithubEvents.SCHEDULE, GithubEvents.WORKFLOW_DISPATCH]:
+        if self._github_event in RUNS_ON_TRIGGERING_EVENTS:
             return True
+        if self._github_event == GithubEvents.WORKFLOW_RUN:
+            # Runs main's workflow code, but on the triggering run's artifacts: route it as that run.
+            triggering_run = self._github_context_dict.get("event", {}).get("workflow_run") or {}
+            return (
+                triggering_run.get("event") in {event.value for event in RUNS_ON_TRIGGERING_EVENTS}
+                and (triggering_run.get("head_repository") or {}).get("full_name")
+                == APACHE_AIRFLOW_GITHUB_REPOSITORY
+            )
         if self._github_event != GithubEvents.PULL_REQUEST:
             return False
         if USE_SELF_HOSTED_RUNNERS_LABEL in self._pr_labels and self._is_self_hosted_label_approved():

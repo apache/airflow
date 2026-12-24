@@ -6053,6 +6053,13 @@ def _pull_request_context(
     }
 
 
+def _workflow_run_context(event: str, head_repository: str) -> dict[str, Any]:
+    return {
+        "run_id": 42,
+        "event": {"workflow_run": {"event": event, "head_repository": {"full_name": head_repository}}},
+    }
+
+
 @pytest.mark.parametrize(
     ("github_event", "github_repository", "github_context_dict", "pr_labels", "platform", "expected"),
     [
@@ -6265,6 +6272,51 @@ def _pull_request_context(
             CI_AMD_PLATFORM,
             '["ubuntu-22.04"]',
             id="pull_request_target uses public runners",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("workflow_dispatch", "apache/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            RUNS_ON_AMD,
+            id="workflow_run after a dispatch in apache/airflow uses RunsOn",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("push", "apache/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            RUNS_ON_AMD,
+            id="workflow_run after a push in apache/airflow uses RunsOn",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("pull_request", "apache/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            '["ubuntu-22.04"]',
+            id="workflow_run after a pull request uses public runners",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("workflow_dispatch", "someone/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            '["ubuntu-22.04"]',
+            id="workflow_run after a run from another repository uses public runners",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            {"run_id": 42},
+            (),
+            CI_AMD_PLATFORM,
+            '["ubuntu-22.04"]',
+            id="workflow_run without the triggering run uses public runners",
         ),
     ],
 )
