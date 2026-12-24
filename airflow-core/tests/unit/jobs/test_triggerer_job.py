@@ -4490,6 +4490,25 @@ def test_log_upload_done_logs_unexpected_future_exception(jobless_supervisor, mo
 
 class TestTriggerRunner:
     @pytest.mark.asyncio
+    async def test_arun_stops_shared_streams_on_reader_failure(self, mocker):
+        async def disconnected_reader():
+            raise asyncio.IncompleteReadError(partial=b"", expected=4)
+
+        reader_task = asyncio.create_task(disconnected_reader())
+        await asyncio.wait([reader_task])
+
+        runner = TriggerRunner()
+        runner.comms_decoder = mock.Mock(spec=TriggerCommsDecoder, _reader_task=reader_task)
+        mocker.patch.object(runner, "init_comms", autospec=True)
+        mocker.patch.object(runner, "block_watchdog", autospec=True)
+        stop_all = mocker.patch.object(runner._shared_streams, "stop_all", autospec=True)
+
+        with pytest.raises(asyncio.IncompleteReadError):
+            await runner.arun()
+
+        stop_all.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
     @mock.patch("airflow.jobs.triggerer_job_runner.set_current_team_name", autospec=True)
     @mock.patch("airflow.sdk.execution_time.task_runner.SUPERVISOR_COMMS", create=True)
     @mock.patch("airflow.jobs.triggerer_job_runner.TriggerCommsDecoder", autospec=True)
