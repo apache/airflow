@@ -1658,6 +1658,144 @@ def test_run_trigger_workload_watched_assets_defaults_to_none():
     assert workload.watched_assets is None
 
 
+def test_load_triggers_passes_on_watched_assets_of_own_triggers(supervisor_builder, mocker):
+    proc = supervisor_builder()
+    mocker.patch("airflow.jobs.triggerer_job_runner.Trigger.assign_unassigned", autospec=True)
+    mocker.patch(
+        "airflow.jobs.triggerer_job_runner.Trigger.ids_for_triggerer", autospec=True, return_value=[1]
+    )
+    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers", autospec=True)
+    fetch_watched_assets = mocker.patch(
+        "airflow.jobs.triggerer_job_runner.Trigger.fetch_watched_assets",
+        autospec=True,
+        return_value={1: {"a": "s3://a"}},
+    )
+    update_watched_assets = mocker.patch.object(
+        TriggerRunnerSupervisor, "update_watched_assets", autospec=True
+    )
+
+    proc.load_triggers()
+
+    fetch_watched_assets.assert_called_once_with(proc.job.id)
+    update_watched_assets.assert_called_once_with(proc, {1: {"a": "s3://a"}})
+
+
+@pytest.mark.parametrize(
+    ("current", "added", "removed"),
+    [
+        pytest.param({"a": "s3://a", "b": "s3://b", "c": "s3://c"}, ["c"], [], id="joined"),
+        pytest.param({"a": "s3://a"}, [], ["b"], id="left"),
+        pytest.param({"a": "s3://a", "c": "s3://c"}, ["c"], ["b"], id="joined-and-left"),
+    ],
+)
+def test_update_watched_assets_queues_changed_assets_of_running_trigger(
+    jobless_supervisor, cap_structlog, current, added, removed
+):
+    jobless_supervisor.watched_assets[7] = {"a": "s3://a", "b": "s3://b"}
+
+    jobless_supervisor.update_watched_assets({7: current})
+
+    assert jobless_supervisor.watched_assets[7] == current
+    assert jobless_supervisor.updating_watched_assets == {7: current}
+    assert {
+        "event": "Watched assets of trigger changed",
+        "trigger_id": 7,
+        "added": added,
+        "removed": removed,
+    } in cap_structlog
+
+
+@pytest.mark.parametrize(
+    ("current", "stopping"),
+    [
+        pytest.param({7: {"a": "s3://a"}}, None, id="unchanged"),
+        pytest.param({}, None, id="no-assets-left"),
+        pytest.param({7: {"b": "s3://b"}}, "cancelling_triggers", id="cancelling"),
+        pytest.param({7: {"b": "s3://b"}}, "releasing_triggers", id="releasing"),
+        pytest.param({7: {"b": "s3://b"}}, "pausing_triggers", id="pausing"),
+    ],
+)
+def test_update_watched_assets_leaves_trigger_alone(jobless_supervisor, current, stopping):
+    jobless_supervisor.watched_assets[7] = {"a": "s3://a"}
+    if stopping:
+        getattr(jobless_supervisor, stopping).add(7)
+
+    jobless_supervisor.update_watched_assets(current)
+
+    assert jobless_supervisor.watched_assets[7] == {"a": "s3://a"}
+    assert jobless_supervisor.updating_watched_assets == {}
+
+
+def test_update_watched_assets_updates_workload_not_yet_sent(jobless_supervisor):
+    workload = RunTrigger(id=7, classpath="x.Trigger", encrypted_kwargs="{}", watched_assets={"a": "s3://a"})
+    jobless_supervisor.creating_triggers.append(workload)
+    jobless_supervisor.watched_assets[7] = {"a": "s3://a"}
+
+    jobless_supervisor.update_watched_assets({7: {"a": "s3://a", "b": "s3://b"}})
+
+    assert workload.watched_assets == {"a": "s3://a", "b": "s3://b"}
+    assert jobless_supervisor.updating_watched_assets == {}
+
+
+def test_state_sync_carries_and_drains_watched_asset_updates(jobless_supervisor):
+    jobless_supervisor.updating_watched_assets[7] = {"a": "s3://a"}
+
+    with mock.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True) as mock_send:
+        for req_id in (1, 2):
+            jobless_supervisor._handle_request(
+                messages.TriggerStateChanges(), log=MagicMock(spec=FilteringBoundLogger), req_id=req_id
+            )
+
+    first, second = (call.args[1] for call in mock_send.call_args_list)
+    assert first.to_update_watched_assets == {7: {"a": "s3://a"}}
+    assert second.to_update_watched_assets == {}
+
+
+@pytest.mark.asyncio
+async def test_sync_state_to_supervisor_queues_watched_asset_updates():
+    trigger_runner = TriggerRunner()
+    trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
+    trigger_runner.comms_decoder.asend.return_value = messages.TriggerStateSync(
+        to_create=[], to_cancel=set(), to_update_watched_assets={7: {"a": "s3://a"}}
+    )
+
+    await trigger_runner.sync_state_to_supervisor([])
+
+    assert trigger_runner.to_update_watched_assets == {7: {"a": "s3://a"}}
+
+
+@pytest.mark.asyncio
+@patch("airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath", autospec=True)
+async def test_update_watched_assets_points_state_store_at_current_assets(
+    mock_get_classpath, make_watcher_trigger
+):
+    injected_instances = []
+    mock_get_classpath.return_value = make_watcher_trigger(injected_instances)
+    runner = TriggerRunner()
+    runner.to_create.append(
+        workloads.RunTrigger.model_construct(
+            id=7,
+            ti=None,
+            classpath="fake.WatcherTrigger",
+            encrypted_kwargs="{}",
+            watched_assets={"a": "s3://a", "b": "s3://b"},
+        )
+    )
+    await runner.create_triggers()
+    runner.to_update_watched_assets = {7: {"a": "s3://a", "c": "s3://c"}, 8: {"d": "s3://d"}}
+
+    runner.update_watched_assets()
+
+    state_store = injected_instances[0].asset_state_store
+    assert state_store[Asset(name="c", uri="s3://c")] is not None
+    with pytest.raises(KeyError):
+        state_store[Asset(name="b", uri="s3://b")]
+    assert runner.to_update_watched_assets == {}
+
+    runner.triggers[7]["task"].cancel()
+    await runner.cleanup_finished_triggers()
+
+
 async def _noop_async_callback():
     pass
 

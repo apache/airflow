@@ -166,6 +166,33 @@ def test_fetch_assignments_maps_surviving_rows_to_their_triggerer(session):
     assert Trigger.fetch_assignments(set()) == {}
 
 
+def test_fetch_watched_assets_maps_own_unfinished_watcher_triggers_to_their_assets(session):
+    shared = Trigger(classpath="airflow.triggers.testing.SuccessTrigger1", kwargs={})
+    shared.triggerer_id = 42
+    other_triggerer = Trigger(classpath="airflow.triggers.testing.SuccessTrigger2", kwargs={})
+    other_triggerer.triggerer_id = 43
+    finished = Trigger(classpath="airflow.triggers.testing.SuccessTrigger3", kwargs={})
+    finished.triggerer_id = 42
+    finished.finished_at = timezone.utcnow()
+    no_watcher = Trigger(classpath="airflow.triggers.testing.SuccessTrigger4", kwargs={})
+    no_watcher.triggerer_id = 42
+    session.add_all([shared, other_triggerer, finished, no_watcher])
+    session.flush()
+    asset_a = AssetModel(name="a", uri="s3://bucket/a")
+    asset_a.add_trigger(shared, "watcher")
+    asset_a.add_trigger(other_triggerer, "watcher")
+    asset_b = AssetModel(name="b", uri="s3://bucket/b")
+    asset_b.add_trigger(shared, "watcher")
+    asset_b.add_trigger(finished, "watcher")
+    session.add_all([asset_a, asset_b])
+    session.commit()
+
+    with assert_queries_count(1, session=session):
+        watched_assets = Trigger.fetch_watched_assets(42, session=session)
+
+    assert watched_assets == {shared.id: {"a": "s3://bucket/a", "b": "s3://bucket/b"}}
+
+
 def test_clean_unused(session, dag_maker):
     """
     Tests that unused triggers (those with no task instances referencing them)

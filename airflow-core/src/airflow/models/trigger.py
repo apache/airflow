@@ -46,7 +46,7 @@ from sqlalchemy.sql.functions import coalesce
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
-from airflow.models.asset import AssetWatcherModel
+from airflow.models.asset import AssetModel, AssetWatcherModel
 from airflow.models.base import Base, StringID
 from airflow.models.taskinstance import TaskInstance
 from airflow.serialization.enums import stringify_encoding_keys
@@ -769,6 +769,23 @@ class Trigger(Base):
             select(cls.id, cls.triggerer_id).where(cls.id.in_(ids), cls.finished_at.is_(None))
         )
         return {trigger_id: triggerer_id for trigger_id, triggerer_id in rows}
+
+    @classmethod
+    @provide_session
+    def fetch_watched_assets(
+        cls, triggerer_id: int, *, session: Session = NEW_SESSION
+    ) -> dict[int, dict[str, str]]:
+        """Map each unfinished trigger of ``triggerer_id`` that has asset watchers to its assets' names and URIs."""
+        rows = session.execute(
+            select(AssetWatcherModel.trigger_id, AssetModel.name, AssetModel.uri)
+            .join(AssetModel, AssetModel.id == AssetWatcherModel.asset_id)
+            .join(cls, cls.id == AssetWatcherModel.trigger_id)
+            .where(cls.triggerer_id == triggerer_id, cls.finished_at.is_(None))
+        )
+        watched_assets: dict[int, dict[str, str]] = {}
+        for trigger_id, name, uri in rows:
+            watched_assets.setdefault(trigger_id, {})[name] = uri
+        return watched_assets
 
     @classmethod
     @provide_session
