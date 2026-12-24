@@ -176,6 +176,10 @@ public class Bash implements Operator<String> {
     var builder = new ProcessBuilder("bash", "-c", bashCommand).redirectErrorStream(true);
     builder.environment().putAll(env);
     process = builder.start();
+    if (context.isCancelled()) {
+      process.destroy();
+      throw new IllegalStateException("Bash command cancelled");
+    }
     String last = "";
     try (var out = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
       for (String line; (line = out.readLine()) != null; ) last = line;
@@ -229,15 +233,29 @@ public class SubmitJob implements Operator<String> {
     var submit = HttpRequest.newBuilder(URI.create(baseUrl + "/jobs"))
         .POST(HttpRequest.BodyPublishers.ofString(job))
         .build();
-    jobId = http.send(submit, HttpResponse.BodyHandlers.ofString()).body();
+    var submitted = http.send(submit, HttpResponse.BodyHandlers.ofString());
+    if (submitted.statusCode() >= 400) {
+      throw new IllegalStateException("Job submit failed with status " + submitted.statusCode());
+    }
+    jobId = submitted.body();
+    // onKill may have run before jobId was stored, so cancel here too.
+    if (context.isCancelled()) {
+      cancelJob();
+      throw new IllegalStateException("Job cancelled");
+    }
     var status = HttpRequest.newBuilder(URI.create(baseUrl + "/jobs/" + jobId + "?wait=true")).build();
     return http.send(status, HttpResponse.BodyHandlers.ofString()).body();
   }
 
   @Override
   public void onKill(Context context, Client client) throws Exception {
-    if (jobId == null) return;
-    http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/jobs/" + jobId)).DELETE().build(),
+    cancelJob();
+  }
+
+  private void cancelJob() throws Exception {
+    String id = jobId;
+    if (id == null) return;
+    http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/jobs/" + id)).DELETE().build(),
         HttpResponse.BodyHandlers.discarding());
   }
 }

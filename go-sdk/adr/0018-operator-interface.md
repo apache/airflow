@@ -42,7 +42,8 @@ is a Go function given to `DagRef.Task` or `airflow.TaskHandler`.
    per task run, so `OnKill` sees only that run's state. The call returns a function from arguments to an
    `airflow.OperatorTask`, which `DagRef.Task` adds like a task function.
 4. `actx` is cancelled first, then `OnKill` runs with a fresh context. Its deadline is the shorter of the SDK's grace
-   period and `killed_task_cleanup_time`. The runner waits for `OnKill` before it reports the final state (ADR-0027).
+   period and `killed_task_cleanup_time`, which the coordinator passes as `AIRFLOW__CORE__KILLED_TASK_CLEANUP_TIME`.
+   The runner waits for `OnKill` before it reports the final state (ADR-0027).
 5. Scheduling arguments are the `airflow.TaskSpec` given to `DagRef.Task`.
 
 ## Signature
@@ -125,6 +126,7 @@ import (
     "os/exec"
     "strings"
     "sync/atomic"
+    "time"
 
     "github.com/apache/airflow/go-sdk/airflow"
     "github.com/apache/airflow/go-sdk/provider"
@@ -190,6 +192,9 @@ func (o *SubmitJob) send(ctx context.Context, method, path string, body []byte) 
         return job{}, err
     }
     defer resp.Body.Close()
+    if resp.StatusCode >= http.StatusBadRequest {
+        return job{}, fmt.Errorf("%s %s: %s", method, path, resp.Status)
+    }
     var j job
     return j, json.NewDecoder(resp.Body).Decode(&j)
 }
@@ -201,11 +206,22 @@ func (o *SubmitJob) Execute(actx airflow.Context, args SubmitJobArgs) (string, e
         return "", err
     }
     o.jobID.Store(&submitted.ID)
+    // OnKill may have run before the ID was stored, so cancel here too. actx is done, so use a context of its own.
+    if err := actx.Err(); err != nil {
+        ctx, stop := context.WithTimeout(context.WithoutCancel(actx), 10*time.Second)
+        defer stop()
+        o.cancelJob(ctx)
+        return "", err
+    }
     ended, err := o.send(actx, http.MethodGet, "/jobs/"+submitted.ID+"?wait=true", nil)
     return ended.State, err
 }
 
 func (o *SubmitJob) OnKill(ctx context.Context) {
+    o.cancelJob(ctx)
+}
+
+func (o *SubmitJob) cancelJob(ctx context.Context) {
     id := o.jobID.Load()
     if id == nil {
         return

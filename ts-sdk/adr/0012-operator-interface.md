@@ -40,8 +40,8 @@ task is a function, and `Operator` in `ts-sdk/src/sdk/operator.ts` is the intern
    task functions do.
 3. `getContext().signal` aborts first, then `onKill` runs. `onKill` is for cleanup that the signal cannot reach,
    such as cancelling a remote job. The runner waits for it before it reports the final state (ADR-0027). It has to
-   finish within the shorter of the runtime's grace period and `killed_task_cleanup_time`. For now that is
-   `ABORT_GRACE_PERIOD_MS`, 30 s ([runtime.ts#L89](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/ts-sdk/src/coordinator/runtime.ts#L89)), which ends the process before the default 60 s SIGKILL.
+   finish within the shorter of the runtime's grace period and `killed_task_cleanup_time`, which the coordinator
+   passes as `AIRFLOW__CORE__KILLED_TASK_CLEANUP_TIME`. For now the limit is `ABORT_GRACE_PERIOD_MS`, 30 s ([runtime.ts#L89](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/ts-sdk/src/coordinator/runtime.ts#L89)), which ends the process before the default 60 s SIGKILL.
 4. A provider operator is an `Operator<TArgs, TResult>` value, as `triggerDagRun(spec)` is. Its inputs and the
    scheduling arguments go where a handler's go, in `dag.task(taskId, operator, inputs, options)`, which returns a
    `TaskRef`.
@@ -142,12 +142,22 @@ class SubmitJob extends BaseOperator<SubmitJobArgs, string> {
   async execute({ job }: SubmitJobArgs): Promise<string> {
     const { signal } = getContext();
     const submitted = await fetch(`${this.baseUrl}/jobs`, { method: "POST", body: JSON.stringify({ job }), signal });
+    if (!submitted.ok) throw new Error(`Job submit failed with status ${submitted.status}`);
     this.jobId = ((await submitted.json()) as { id: string }).id;
+    // onKill may have run before jobId was stored, so cancel here too.
+    if (signal.aborted) {
+      await this.cancelJob();
+      signal.throwIfAborted();
+    }
     const ended = await fetch(`${this.baseUrl}/jobs/${this.jobId}?wait=true`, { signal });
     return ((await ended.json()) as { state: string }).state;
   }
 
   async onKill(): Promise<void> {
+    await this.cancelJob();
+  }
+
+  private async cancelJob(): Promise<void> {
     if (this.jobId) await fetch(`${this.baseUrl}/jobs/${this.jobId}`, { method: "DELETE" });
   }
 }

@@ -61,6 +61,11 @@ has only `execute`, and there is no interface for a provider operator.
    An error in `preExecute`, `execute` or `postExecute` fails the task, or retries it, and pushes no XCom.
    `report` pushes `return_value` unless `do_xcom_push` is false or the result is the SDK's "no value": `undefined` in
    TypeScript, nil in Go and null in Java. TypeScript still pushes `null`.
+   The runtime learns `do_xcom_push` from the run context. `TIRunContext` gains a new field,
+   `do_xcom_push: bool = True`, filled from the serialized task inside the `ti.is_stub` gate, in a new Execution API
+   version, as ADR-0024 does for `returns_dag_result`. A handler behind `@task.stub(do_xcom_push=False)` then pushes
+   nothing. Today the TypeScript runtime reads the flag only from its own Dag definition, and always pushes for a
+   Python Dag ([runtime.ts#L511-L517](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/ts-sdk/src/coordinator/runtime.ts#L511-L517)).
    `postExecute` gets the result, as `BaseOperator.post_execute` documents. Python's runner calls an overridden
    `post_execute` without it ([task_runner.py#L3438-L3439](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3438-L3439)), which
    [#73471](https://github.com/apache/airflow/issues/73471) reports as a bug and
@@ -68,32 +73,56 @@ has only `execute`, and there is no interface for a provider operator.
 4. **The supervisor renders template fields in the Python sidecar.** A runtime has no Jinja. After `construct` it sends
    its template fields to the supervisor as `RenderTemplateFields`. Only literals render. A field bound to another
    task's result is already decoded, and Python does not render a resolved `XComArg` either, so the runtime sends it
-   as `resolved` and the Rendered Template tab shows it as is.
+   as `resolved` and the Rendered Template tab shows it as is. The supervisor adds the task instance and the
+   `TIRunContext` it already holds to the sidecar call.
 
    ```
-   runtime                          supervisor                        Python sidecar
+   runtime                          supervisor                             Python sidecar
    construct: decode bindings
    RenderTemplateFields{
-     literals: {name: value},  ---> SidecarCall RenderTemplateFields --> builds the TI template context
-     resolved: {name: value} }      (literals only)                      (ds, ti, dag_run, params,
-                                    <--- RenderedFields{name: value} --- macros, var, conn), renders
-                                    SetRenderedFields(literals+resolved,   strings, walks lists/dicts
-                                      masked as Python does)  -> Rendered Template tab
+     literals: {name: value},
+     resolved: {name: value} } ---> SidecarCall RenderTemplateFields{
+                                      literals, ti, ti_context } --------> builds the template context
+                                    (ti, ti_context: what the              from ti and ti_context (ds, ti,
+                                     supervisor holds already)             dag_run, params, macros, var, conn),
+                                                                           renders strings, walks lists/dicts
+                                    <--- GetConnection, GetVariable, GetXCom
+                                         (conn, var, ti.xcom_pull) while it renders
+                                    ---> ConnectionResult, VariableResult, XComResult
+                                    <--- RenderedFields{name: value} -------
+                                    SetRenderedFields(literals+resolved,
+                                      masked as Python does) -> Rendered Template tab
    <--- RenderedTemplateFields{name: value}
    preExecute ...
    ```
 
-   The sidecar has only the built-in macros. It has no `user_defined_macros` or `user_defined_filters`, no
-   `template_searchpath` and no `render_template_as_native_obj`, so a template renders to a string. A render error
-   fails the try, and retries apply. An operator that Python implements (ADR-0025) renders on the Python worker, as
-   any Python task does.
+   The sidecar builds the template context from the task instance and the run context. A Lang SDK template can use
+   `ds` and the other date keys, `ti`, `dag_run`, `params`, `macros`, `var` and `conn`. `dag`, `task`, `inlets` and
+   `outlets` are not available, because the sidecar has no Dag or task object. The macros are the built-in ones.
+   The sidecar has no `user_defined_macros` or `user_defined_filters`, no `template_searchpath` and no
+   `render_template_as_native_obj`, so a template renders to a string.
+   `ti.xcom_pull` works in a template. Today the sidecar asks the supervisor only for connections and variables
+   ([process.py#L86](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_sidecar/process.py#L86)).
+   `GetXCom` ([comms.py#L1099](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/comms.py#L1099)) joins them, and the supervisor answers it as it does for a task process.
+
+   A sidecar call has no time limit by default
+   ([comms.py#L77](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_sidecar/comms.py#L77)),
+   so the render call gets one: the task's `execution_timeout`, when the task sets it. With none set, the call has no
+   limit, as rendering has none in Python, where `execution_timeout` covers only `execute`
+   ([task_runner.py#L3263-L3275](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3263-L3275)).
+   A template that never finishes, or a slow secrets backend behind `{{ conn }}`, then ends the call and does not
+   block the task. Running out of time is a render error, so it fails the try and retries apply. An operator that
+   Python implements (ADR-0025) renders on the Python worker, as any Python task does.
    `SidecarCall` ([comms.py#L49](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_sidecar/comms.py#L49)) and `SetRenderedFields` ([comms.py#L1290](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/comms.py#L1290)) exist on main.
    `RenderTemplateFields`, `RenderedFields` and `RenderedTemplateFields` are new.
 5. **The runner waits for `onKill` before it reports the final state and exits.** On SIGTERM the SDK fires its cancel
    signal, then calls `onKill`. Java waits for `onKill` today. In TypeScript and Go the signal usually ends `execute`
    first, so without the wait the process could exit while a remote cancel is still running. `onKill` has to finish
-   within the SDK's grace period and `killed_task_cleanup_time`, whichever is shorter. TypeScript's limit today is
-   `ABORT_GRACE_PERIOD_MS`, 30 s ([runtime.ts#L89](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/ts-sdk/src/coordinator/runtime.ts#L89)).
+   within the SDK's grace period and `killed_task_cleanup_time`, whichever is shorter. A runtime cannot read Airflow's
+   config, so the coordinator passes `killed_task_cleanup_time`, in seconds, to the runtime process as
+   `AIRFLOW__CORE__KILLED_TASK_CLEANUP_TIME`, as it does for `[operators] default_deferrable`
+   ([_subprocess.py#L277-L298](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_subprocess.py#L277-L298)).
+   The variable is new. TypeScript's limit today is `ABORT_GRACE_PERIOD_MS`, 30 s ([runtime.ts#L89](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/ts-sdk/src/coordinator/runtime.ts#L89)).
 6. **A normal task runs as a `TaskOperator`.** A task function, the handler behind a `@task.stub` task and a Java `Task` keep their
    authoring shape. `TaskOperator` gives them `execute`, which returns the task's result, and `onKill` where the
    SDK already has one (Java's `StoppableTask`). They get no template fields, `preExecute` or `postExecute`, as
