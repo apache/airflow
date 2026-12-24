@@ -182,18 +182,6 @@ class SwitchRef private constructor(
     return this
   }
 
-  /**
-   * Makes the deciding task's return value part of the Dag run's result, as [TaskDef.result] does.
-   *
-   * @return This switch, for chaining.
-   * @throws IllegalStateException if an `@Airflow.Deps` wiring class is running: mark the task method
-   *    with [Airflow.Result] there.
-   */
-  fun result(): SwitchRef {
-    ref.result()
-    return this
-  }
-
   override fun nodes(): List<TaskDef> = ref.nodes()
 
   override fun before(vararg next: Deps.Flow): SwitchRef {

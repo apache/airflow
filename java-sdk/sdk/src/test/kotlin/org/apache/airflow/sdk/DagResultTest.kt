@@ -42,15 +42,33 @@ internal class DagResultTest {
     val extract = dag.task<Long>("extract", NoopTask::class.java)
     dag.task<Long>("total", NoopTask::class.java).result().after(extract)
     dag.addTask(TaskDef("added", NoopTask::class.java).result())
-    dag.If("has_rows", HasRows::class.java).result()
-    dag.Switch("pick_path", PickPath::class.java).result()
 
     val tasks = serialized(dag)
 
-    listOf("total", "added", "has_rows", "pick_path").forEach {
+    listOf("total", "added").forEach {
       assertEquals(true, tasks.getValue(it)["returns_dag_result"], it)
     }
     assertFalse("returns_dag_result" in tasks.getValue("extract"))
+  }
+
+  @Test
+  @DisplayName("Should refuse result() on the task of a condition or a switch")
+  fun shouldRefuseResultOnDecider() {
+    val dag = DagDef("d")
+    val condition = dag.If("has_rows", HasRows::class.java).nodes().single()
+    val switch = dag.Switch("pick_path", PickPath::class.java).nodes().single()
+
+    val onCondition = assertThrows(IllegalStateException::class.java) { condition.result() }
+    val onSwitch = assertThrows(IllegalStateException::class.java) { switch.result() }
+
+    assertEquals(
+      "Cannot call result() on condition 'has_rows'; only a task, a setup or a teardown can be a Dag result",
+      onCondition.message,
+    )
+    assertEquals(
+      "Cannot call result() on switch 'pick_path'; only a task, a setup or a teardown can be a Dag result",
+      onSwitch.message,
+    )
   }
 
   @Test

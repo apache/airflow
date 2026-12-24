@@ -706,7 +706,9 @@ A result task's return value is the Dag run's result. The
 ``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
 for a Python :ref:`Dag result <dag-result>`.
 
-With annotations, put ``@Airflow.Result`` beside the annotation that declares the task:
+A task, a setup or a teardown can be a result; a condition, a switch or a loop's gate cannot. With annotations,
+put ``@Airflow.Result`` beside the ``@Airflow.Task``, ``@Airflow.Setup`` or ``@Airflow.Teardown`` that declares
+the task:
 
 .. code-block:: java
 
@@ -732,7 +734,8 @@ Each style has one spelling: ``result()`` throws ``IllegalStateException`` when 
 calls it, and ``returns_dag_result`` is not a ``config`` key. Any number of tasks can be a result. Only the return
 value is part of the result, so a value a task writes with ``client.setXCom`` under a key other than
 ``return_value`` is not returned. A task that never writes ``return_value`` adds nothing to it: a ``Task``, or a
-``void`` annotated method, that does not call ``client.setXCom(value)``, and a task from ``TriggerDagRun``.
+``void`` annotated method, that does not call ``client.setXCom(value)``, and a task from ``TriggerDagRun``. A
+method that returns ``null`` is in the result as ``null``, where Python leaves out a task that returns ``None``.
 
 A result task cannot sit inside a task loop, and it cannot set ``do_xcom_push`` to ``false``, because it would
 have nothing to return. The Dag fails to load in both cases.

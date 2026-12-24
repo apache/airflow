@@ -34,11 +34,12 @@ This ADR records the Java spelling.
 ## Decision
 
 1. **`@Airflow.Result` on a task method marks a result task**, as `@result` does on a Python `@task`.
-   It goes beside the annotation that declares the task: `@Airflow.Task`, `@Airflow.Setup`,
-   `@Airflow.Teardown`, `@Airflow.If` or `@Airflow.Switch`. The build fails when it stands alone or on
-   an `@Airflow.TaskHandler` method, whose task a Python Dag marks with `@result`.
-2. **The interface style calls `result()` on the task's handle.** `TaskRef`, `TaskDef`, `ConditionRef` and
-   `SwitchRef` each have it. Only the interface style offers it. In an annotation-style wiring class,
+   It goes beside the annotation that declares the task: `@Airflow.Task`, `@Airflow.Setup` or
+   `@Airflow.Teardown`. The build fails when it stands alone, beside `@Airflow.If`, `@Airflow.Switch` or
+   `@Airflow.Until`, or on an `@Airflow.TaskHandler` method, whose task a Python Dag marks with `@result`.
+2. **The interface style calls `result()` on the task's handle.** `TaskRef` and `TaskDef` have it;
+   `ConditionRef` and `SwitchRef` do not, and `result()` on the `TaskDef` of a condition or a switch throws
+   `IllegalStateException`. Only the interface style offers it. In an annotation-style wiring class,
    `result()` throws `IllegalStateException` naming `@Airflow.Result`, so an annotation-style Dag has one
    spelling.
 3. **`returns_dag_result` stays in `excludedTaskKeys`**, so it is neither an `@Airflow.Task`
@@ -63,7 +64,7 @@ public class TaskRef<T> extends Arg<T> implements Deps.Flow {
   public TaskRef<T> result();
 }
 
-// TaskDef, ConditionRef and SwitchRef have the same method, returning their own type.
+// TaskDef has the same method, returning itself.
 public final class TaskDef {
   public TaskDef result();
 }
