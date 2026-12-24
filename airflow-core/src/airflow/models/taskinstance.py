@@ -351,6 +351,7 @@ def _get_new_task_ids(
     dag_id: str,
     run_id: str,
     session: Session,
+    dag_bag: DBDagBag | None = None,
 ) -> list[str]:
     """
     Get task ids for newly added tasks in the latest DAG version.
@@ -361,6 +362,7 @@ def _get_new_task_ids(
     :param dag_id: The dag_id for the DAG
     :param run_id: The run_id for the DAG run
     :param session: SQLAlchemy session
+    :param dag_bag: Optional DBDagBag used to load the latest DAG version
     :return: List of task IDs for newly added tasks
     """
     from airflow.models.dagrun import DagRun
@@ -369,7 +371,7 @@ def _get_new_task_ids(
     if not dag_run:
         raise ValueError(f"DagRun with run_id '{run_id}' not found")
 
-    scheduler_dagbag = DBDagBag(load_op_links=False)
+    scheduler_dagbag = dag_bag if dag_bag is not None else DBDagBag(load_op_links=False)
     latest_dag = scheduler_dagbag.get_latest_version_of_dag(dag_id, session=session)
 
     if not latest_dag:
@@ -378,7 +380,11 @@ def _get_new_task_ids(
     existing_task_ids = set(
         session.scalars(
             select(TaskInstance.task_id)
-            .where(TaskInstance.dag_id == dag_id, TaskInstance.run_id == run_id)
+            .where(
+                TaskInstance.dag_id == dag_id,
+                TaskInstance.run_id == run_id,
+                or_(TaskInstance.state.is_(None), TaskInstance.state != TaskInstanceState.REMOVED),
+            )
             .distinct()
         )
     )
