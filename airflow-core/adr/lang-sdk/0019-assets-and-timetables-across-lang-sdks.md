@@ -428,9 +428,10 @@ class TIRunContext(BaseModel):  # existing Execution API model, one new field
   resolve a ref through the server and match an alias by name (decision 9). An asset that is both
   declared and in the schedule is in every list it belongs to.
 - **Own definitions.** A task in a Lang SDK Dag finds a concrete asset of its own definition in
-  `task_assets` by name, which is unique among active assets, and takes its normalized URI. An
-  `Asset` that is not in `task_assets`, such as one a `@task.stub` handler defines itself, takes the
-  path in "URIs built at run time".
+  `task_assets` by name, which is unique among active assets, and takes its normalized URI. It
+  does so only when the asset's URI is the one its Dag definition declares for that name. Any other
+  `Asset`, such as one a `@task.stub` handler defines itself or one with a declared name but another
+  URI, takes the path in "URIs built at run time", so the outlet check compares normalized URIs.
 - **Refs.** Before the handler runs, the runtime resolves each inlet ref with the existing
   `GetAssetByName` or `GetAssetByUri`, as Python's `build_lookups` does, so `inletEvents(asset)`
   matches an inlet declared as a ref. A missing inlet ref fails the task before the handler runs.
