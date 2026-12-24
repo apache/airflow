@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import random
-from unittest.mock import MagicMock
 
 import pytest
 from qdrant_client.models import Distance, VectorParams
@@ -37,7 +36,7 @@ class TestQdrantIngestOperator:
 
         self.dag = DAG("test_qdrant_dag_id", default_args=args)
 
-        self.mock_context = MagicMock()
+        self.mock_context = {}
         self.channel = "test"
 
     def test_execute_hello(self):
