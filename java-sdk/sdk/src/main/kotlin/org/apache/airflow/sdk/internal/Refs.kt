@@ -22,9 +22,11 @@ package org.apache.airflow.sdk.internal
 import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.Param
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
+import java.util.SortedMap
 
 /**
  * @suppress
@@ -90,6 +92,60 @@ object Refs {
     }
     return dag
   }
+
+  /**
+   * Declares the params of [dag] that an `@Airflow.Params` method returned, in the order [declarationOrder] gives.
+   *
+   * @throws IllegalArgumentException if the method returned null, a null param, or an empty name.
+   */
+  @JvmStatic
+  fun dagParams(
+    dag: DagDef,
+    params: Map<String, Param?>?,
+  ) {
+    requireNotNull(params) { "The @Airflow.Params method of Dag '${dag.id}' returned null" }
+    declarationOrder(params).forEach { (name, param) ->
+      dag.param(name, requireNotNull(param) { "The @Airflow.Params method of Dag '${dag.id}' has a null param '$name'" })
+    }
+  }
+
+  /**
+   * Declares the params of the task [taskId] that an `@Airflow.Params(task = ...)` method returned, in the order
+   * [declarationOrder] gives.
+   *
+   * @throws IllegalArgumentException if the method returned null, a null param or an empty name, or [dag] has no
+   *    such task.
+   */
+  @JvmStatic
+  fun taskParams(
+    dag: DagDef,
+    taskId: String,
+    params: Map<String, Param?>?,
+  ) {
+    requireNotNull(params) { "The @Airflow.Params method of task '$taskId' returned null" }
+    val task = requireNotNull(dag.tasks[taskId]) { "Dag '${dag.id}' has no task '$taskId'" }
+    declarationOrder(params).forEach { (name, param) ->
+      task.param(name, requireNotNull(param) { "The @Airflow.Params method of task '$taskId' has a null param '$name'" })
+    }
+  }
+
+  /**
+   * [params] in the order the Dag serializes them, which the Dag version's hash depends on.
+   *
+   * A `LinkedHashMap` or a `SortedMap` keeps the order its author chose, and so does a map of fewer than two
+   * entries. Any other map is sorted by name, including a wrapper around a `LinkedHashMap` such as
+   * `Collections.unmodifiableMap(linked)`, because the SDK cannot tell what order the wrapper holds. The iteration
+   * order of a map such as `Map.of`, `HashMap` or `Map.copyOf` can change from one JVM run to the next, which could
+   * give the Dag a new version on every parse.
+   * Sorting rather than rejecting such a map is deliberate: it never fails a Dag that would otherwise work, the
+   * result is stable, and an author who wants another order chooses it with a `LinkedHashMap`.
+   */
+  private fun <V> declarationOrder(params: Map<String, V>): Map<String, V> =
+    if (params is LinkedHashMap<*, *> || params is SortedMap<*, *> || params.size < 2) {
+      params
+    } else {
+      params.toSortedMap()
+    }
 
   /**
    * Records a task that takes no data arguments.

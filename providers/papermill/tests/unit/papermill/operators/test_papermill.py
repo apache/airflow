@@ -21,7 +21,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from airflow.models import Connection
 from airflow.providers.common.compat.sdk import timezone
+from airflow.providers.papermill.hooks.kernel import KernelHook
 from airflow.providers.papermill.operators.papermill import PapermillOperator
 
 DEFAULT_DATE = timezone.datetime(2021, 1, 1)
@@ -71,8 +73,8 @@ class TestPapermillOperator:
             pytest.param(TEST_INPUT_URL, True, id="input-as-notebook-object"),
         ],
     )
-    @patch("airflow.providers.papermill.operators.papermill.pm")
-    @patch("airflow.providers.papermill.operators.papermill.PapermillOperator.hook")
+    @patch("airflow.providers.papermill.operators.papermill.pm", autospec=True)
+    @patch("airflow.providers.papermill.operators.papermill.PapermillOperator.hook", spec=KernelHook)
     def test_notebooks_objects(
         self,
         mock_papermill,
@@ -95,7 +97,7 @@ class TestPapermillOperator:
         assert op.input_nb.url == TEST_INPUT_URL  # type: ignore
         assert op.output_nb.url == TEST_OUTPUT_URL  # type: ignore
 
-    @patch("airflow.providers.papermill.operators.papermill.pm")
+    @patch("airflow.providers.papermill.operators.papermill.pm", autospec=True)
     def test_execute(self, mock_papermill):
         in_nb = "/tmp/does_not_exist"
         out_nb = "/tmp/will_not_exist"
@@ -129,15 +131,15 @@ class TestPapermillOperator:
             engine_name=None,
         )
 
-    @patch("airflow.providers.papermill.hooks.kernel.KernelHook.get_connection")
-    @patch("airflow.providers.papermill.operators.papermill.pm")
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @patch("airflow.providers.papermill.operators.papermill.pm", autospec=True)
     def test_execute_remote_kernel(self, mock_papermill, kernel_hook):
         in_nb = "/tmp/does_not_exist"
         out_nb = "/tmp/will_not_exist"
         kernel_name = "python3"
         language_name = "python"
         parameters = {"msg": "hello_world", "train": 1}
-        conn = MagicMock()
+        conn = MagicMock(spec=Connection)
         conn.host = "127.0.0.1"
         conn.extra_dejson = {"session_key": "notebooks"}
         kernel_hook.return_value = conn
@@ -185,7 +187,7 @@ class TestPapermillOperator:
             kernel_ip="127.0.0.1",
         )
 
-    @patch("airflow.providers.papermill.operators.papermill.pm")
+    @patch("airflow.providers.papermill.operators.papermill.pm", autospec=True)
     def test_execute_with_log_output(self, mock_papermill):
         from airflow.providers.papermill.operators.papermill import PapermillOperator
 

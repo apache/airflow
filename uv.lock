@@ -4843,6 +4843,12 @@ mcp = [
 memory = [
     { name = "pydantic-ai-harness" },
 ]
+memory-git = [
+    { name = "apache-airflow-providers-git" },
+    { name = "gitpython" },
+    { name = "psutil" },
+    { name = "pydantic-ai-harness" },
+]
 modal = [
     { name = "apache-airflow-providers-modal" },
     { name = "modal" },
@@ -4932,6 +4938,7 @@ requires-dist = [
     { name = "apache-airflow-providers-common-sql", marker = "extra == 'common-sql'", editable = "providers/common/sql" },
     { name = "apache-airflow-providers-common-sql", marker = "extra == 'sql'", editable = "providers/common/sql" },
     { name = "apache-airflow-providers-git", marker = "extra == 'git'", editable = "providers/git" },
+    { name = "apache-airflow-providers-git", marker = "extra == 'memory-git'", editable = "providers/git" },
     { name = "apache-airflow-providers-git", marker = "extra == 'skills'", editable = "providers/git" },
     { name = "apache-airflow-providers-http", marker = "extra == 'http'", editable = "providers/http" },
     { name = "apache-airflow-providers-modal", marker = "extra == 'modal'", editable = "providers/modal" },
@@ -4941,6 +4948,7 @@ requires-dist = [
     { name = "dataclasses-json", marker = "extra == 'llamaindex'", specifier = ">=0.6.7" },
     { name = "fastavro", marker = "python_full_version >= '3.14' and extra == 'avro'", specifier = ">=1.12.1" },
     { name = "fastavro", marker = "python_full_version < '3.14' and extra == 'avro'", specifier = ">=1.10.0" },
+    { name = "gitpython", marker = "extra == 'memory-git'", specifier = ">=3.1.44" },
     { name = "google-genai", marker = "extra == 'google'", specifier = ">=2.30.0" },
     { name = "grpcio", marker = "extra == 'openshell'", specifier = ">=1.78.0" },
     { name = "httpx2", specifier = ">=2.7" },
@@ -4956,9 +4964,11 @@ requires-dist = [
     { name = "opensandbox", marker = "extra == 'opensandbox'", specifier = ">=1.1.0" },
     { name = "openshell", marker = "extra == 'openshell'", specifier = ">=0.1.2,<0.2" },
     { name = "protobuf", marker = "extra == 'openshell'", specifier = ">=6.31.1" },
+    { name = "psutil", marker = "extra == 'memory-git'", specifier = ">=5.8.0" },
     { name = "pyarrow", marker = "python_full_version >= '3.14' and extra == 'parquet'", specifier = ">=22.0.0" },
     { name = "pyarrow", marker = "python_full_version < '3.14' and extra == 'parquet'", specifier = ">=18.0.0" },
     { name = "pydantic-ai-harness", marker = "extra == 'memory'", specifier = ">=0.69.0" },
+    { name = "pydantic-ai-harness", marker = "extra == 'memory-git'", specifier = ">=0.69.0" },
     { name = "pydantic-ai-harness", extras = ["codemode"], marker = "extra == 'code-mode'", specifier = ">=0.35.0" },
     { name = "pydantic-ai-harness", extras = ["skills"], marker = "extra == 'skills'", specifier = ">=0.69.0" },
     { name = "pydantic-ai-shields", marker = "extra == 'shields'", specifier = ">=0.3.4" },
@@ -4976,7 +4986,7 @@ requires-dist = [
     { name = "typesafe-sdk", marker = "extra == 'typesafe'", specifier = ">=0.6.0" },
     { name = "uvicorn", marker = "extra == 'openai-codex'", specifier = ">=0.31.1" },
 ]
-provides-extras = ["anthropic", "bedrock", "google", "openai", "typesafe", "mcp", "modal", "opensandbox", "boat", "openshell", "code-mode", "memory", "shields", "skills", "islo", "avro", "parquet", "sql", "common-sql", "langchain", "llamaindex", "pdf", "docx", "git", "http", "claude-agent-sdk", "openai-codex"]
+provides-extras = ["anthropic", "bedrock", "google", "openai", "typesafe", "mcp", "modal", "opensandbox", "boat", "openshell", "code-mode", "memory", "memory-git", "shields", "skills", "islo", "avro", "parquet", "sql", "common-sql", "langchain", "llamaindex", "pdf", "docx", "git", "http", "claude-agent-sdk", "openai-codex"]
 
 [package.metadata.requires-dev]
 dev = [

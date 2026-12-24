@@ -64,8 +64,8 @@ CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS = (
     CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
 )
 # Posted by the monitor over project CI's own `CI passed` check of an approved pull request whose latest
-# green project CI run tested a base branch commit that is too old to merge on: 200 or more commits
-# behind, or older than the newest commit that changed the files in REBASE_FLOOR_PATHS. GitHub requires
+# green project CI run tested a base branch commit that is too old to merge on: 300 or more commits
+# behind, or older than the merge of the newest pull request labelled `must rebase`. GitHub requires
 # both a check run and a status of one required name to pass, so the failing status blocks the merge.
 CI_PASSED_STALE_PREFIX = "Author's turn: rebase onto main and push - "
 CI_PASSED_STALE_DOCS_URL = (
@@ -83,7 +83,9 @@ CI_RUN_STARTED_PROJECT_DESCRIPTION = "Project CI runs in apache/airflow - detail
 # From this many commits behind the base branch commit a fork run tested with, `CI passed` is withheld
 # until the branch is rebased. A run that tested the head commit as it is, not merged with the base
 # branch, also gets none when the base branch has since changed a file the pull request changes.
-MAX_BEHIND_COMMITS = 200
+# 300 commits of main span a median of about nine days, so a green pull request is rarely asked to
+# rebase while it waits a week for review.
+MAX_BEHIND_COMMITS = 300
 # Overlapping files named in the state comment; the marker keeps them all.
 OVERLAP_LISTED = 10
 MARKER_PREFIX = "<!-- fork-ci-gate: "
@@ -130,17 +132,20 @@ class BaseCheck:
         None when GitHub listed too many changed files on either side to tell. Not checked for a
         merged run, which tested the base branch's changes until ``sha`` with the pull request.
     :param merged: whether the run tested the head commit merged with ``sha``, as project CI does.
+    :param stale: why ``sha`` is now too old to merge on, judged again on every run as ``main`` moves;
+        None while it is not. Not kept in the marker.
     """
 
     sha: str
     behind: int
     overlap: tuple[str, ...] | None = ()
     merged: bool = False
+    stale: str | None = None
 
     @property
     def is_current(self) -> bool:
         """Whether the run tested close enough to the merged result for `CI passed`."""
-        return self.behind < MAX_BEHIND_COMMITS and (self.merged or self.overlap == ())
+        return self.stale is None and self.behind < MAX_BEHIND_COMMITS and (self.merged or self.overlap == ())
 
 
 @dataclass(frozen=True)
@@ -281,8 +286,9 @@ _AUDIT = "`breeze ci audit` checks the rest of your local and fork setup."
 # a gated pull request to another base.
 _PROJECT_CI_REASONS = {
     True: "This pull request changes CI files, the files that decide which CI jobs run and where: "
-    "`.github/`, the breeze sources, the breeze installation and `scripts/ci/prek/`. A run in your fork "
-    "would use those changed files, so its result cannot verify them.",
+    "`.github/` (except files such as templates and `CODEOWNERS`), the breeze sources, the breeze "
+    "installation and `scripts/ci/prek/`. A run in your fork would use those changed files, so its "
+    "result cannot verify them.",
     False: "Another pull request to a different base branch has the same head commit, and the commit can "
     "hold only one fork CI result, so fork CI cannot verify either of them.",
 }
@@ -536,6 +542,8 @@ def tested_base_text(base: BaseCheck, *, base_ref: str) -> str:
 
 def _build_rebase_reason(base: BaseCheck) -> str:
     """Why a green run's base is not current; plain text, as it is also a status description."""
+    if base.stale is not None:
+        return base.stale
     if base.behind >= MAX_BEHIND_COMMITS:
         return f"the tested base is {base.behind} commits behind"
     if base.overlap is None:
@@ -561,6 +569,13 @@ def ci_passed_description(base: BaseCheck, *, base_ref: str) -> str:
 
 def rebase_needed_description(base: BaseCheck) -> str:
     return f"{_REBASE_NEEDED_PREFIX}{_build_rebase_reason(base)}"
+
+
+def find_rebase_reason(description: str | None) -> str | None:
+    """The reason in a `CI passed` description that asks a green fork run to rebase, None for others."""
+    if description and description.startswith(_REBASE_NEEDED_PREFIX):
+        return description[len(_REBASE_NEEDED_PREFIX) :]
+    return None
 
 
 def stale_ci_passed_description(reason: str) -> str:
