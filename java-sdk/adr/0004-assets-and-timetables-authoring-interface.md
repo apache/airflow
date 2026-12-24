@@ -61,7 +61,8 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
 8. **Outlet and triggering events are on `Context`; inlet events and the asset state store are on
    `Client`**, the two arguments `Task.execute` already receives. The asset state store mirrors
    `TaskStateStore` without retention, which the asset messages do not carry. Lookups that may find
-   nothing return `null`, as the existing `Client` methods do.
+   nothing return `null`, as the existing `Client` methods do. A call that needs a round trip, such
+   as resolving a ref, blocks.
 9. **Inlet events take a `Consumer<InletEventQueryParams>`**, applied once when `query`, `first` or
    `last` is called. `extra(key, value)` is repeatable, as in Python.
 10. **Durations are `java.time.Duration`; datetimes are `OffsetDateTime` or `Instant`.**
@@ -96,7 +97,7 @@ final class Asset implements AssetLike {
   static AssetExpression any(AssetExpression... items);
 }
 final class AssetOptions {                                  // group(String), default "asset";
-}                                                           // extra(Map<String, Object>)
+}                                                           // extra(Map<String, Object>); description(String)
 final class AssetAccessControl {                            // unset fields take Python's defaults
   AssetAccessControl producerTeams(List<String> teams);     // default empty
   AssetAccessControl consumerTeams(List<String> teams);     // default unset
@@ -125,7 +126,8 @@ TaskRef<T> inlets(AssetLike... assets);
 TaskRef<T> outlets(AssetLike... assets);
 
 // Context
-OutletEventAccessor outletEvents(AssetLike asset);          // IllegalStateException if asset is not an outlet
+OutletEventAccessor outletEvents(AssetLike asset);          // IllegalStateException if asset is not an outlet,
+                                                            //   or only shares its name or URI with one
 List<TriggeringAssetEvent> triggeringAssetEvents(AssetLike asset);
 interface OutletEventAccessor {
   void setExtra(Map<String, Object> extra);
@@ -267,7 +269,8 @@ import org.apache.airflow.sdk.python.Python;
 import org.apache.airflow.sdk.schedule.*;
 
 public class Reports {
-  static final Asset ORDERS = new Asset("orders", "s3://lake/orders", o -> o.group("sales").extra(Map.of("owner", "sales")))
+  static final Asset ORDERS = new Asset("orders", "s3://lake/orders",
+          o -> o.group("sales").extra(Map.of("owner", "sales")).description("Orders from the storefront"))
       .withAccessControl(a -> a.producerTeams(List.of("sales")).consumerTeams(List.of("finance")).allowGlobal(false))
       .withWatchers(new AssetWatcher("orders_queue",
           Python.triggerRef("my_plugin.triggers.OrdersQueueTrigger", Map.of("queue_name", "orders"), "default")));
@@ -439,12 +442,15 @@ public class CronReport { /* ... */ }
   goes away; the `[core] default_timezone` part stays.
 - `@Airflow.Schedule` is generated with the other annotations in `sdk/build.gradle.kts`, and the
   annotation processor adds it to its supported annotation types.
-- `outletEvents` for an asset outside the task's outlets, and `add` on a non-alias accessor,
-  throw. These land after the Python change that makes the same cases raise.
+- `outletEvents` for an asset outside the task's outlets, or one that only shares its name or URI
+  with an outlet, and `add` on a non-alias accessor, throw. They always throw, whatever
+  `[core] outlet_events_check_level` is set to, unlike Python's default `log`. The user-facing docs
+  state this difference. These land after [#77759](https://github.com/apache/airflow/pull/77759).
 - `assetStateStore` throws for an asset outside the task's inlets and outlets, as Python raises
   `KeyError`.
 - `add` with a ref makes a round trip to fetch it, and with an asset whose URI is not declared, a
-  round trip to normalize it.
+  round trip to normalize it. `outletEvents` and `triggeringAssetEvents` make one when they need a
+  ref or an undeclared URI. All of them block.
 - The builders send constructor arguments, so a change to a built-in's `serialize()` needs no SDK
   change. A new constructor parameter fails the parameter coverage test from core ADR-0019 until the
   builder has it. `events` sorts its dates.

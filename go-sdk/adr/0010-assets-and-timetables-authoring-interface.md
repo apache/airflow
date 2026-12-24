@@ -63,11 +63,12 @@ This ADR records the Go spelling of it.
 6. **`airflow.AssetExtra` aliases `map[string]any`** for asset and event `extra`, so a plain map
    literal still fits. It is defined in `sdk` and re-exported by `airflow`.
 7. **Outlet and triggering events are on `airflow.Context`; inlet events and the asset state store
-   are on `sdk.Client`**, through a new `sdk.AssetClient` beside `TaskStateStoreClient`. The asset
-   crosses into `sdk` as `sdk.AssetKey`, which every `airflow.AssetLike` returns. An alias passed
-   to the asset state store returns an error, since its messages address an asset by name or URI.
-   `sdk.AssetStateStore` mirrors `TaskStateStore` without `SetOption`, since the asset messages
-   carry no retention.
+   are on `sdk.Client`**, through a new `sdk.AssetClient` beside `TaskStateStoreClient`.
+   `TriggeringAssetEvents` returns an error, since a ref or an undeclared URI takes a round trip
+   (core ADR-0019 decisions 9 and 11). The asset crosses into `sdk` as `sdk.AssetKey`, which every
+   `airflow.AssetLike` returns. An alias passed to the asset state store returns an error, since
+   its messages address an asset by name or URI. `sdk.AssetStateStore` mirrors `TaskStateStore`
+   without `SetOption`, since the asset messages carry no retention.
 8. **Inlet events take `sdk.InletEventQueryParams`**, which `airflow` re-exports with
    `airflow.Ascending` and `airflow.Descending`. `Order` replaces Python's `ascending` because its
    zero value, `Ascending`, is Python's default. `Limit: 0` means no limit. Durations are
@@ -98,6 +99,7 @@ type Asset struct {
     Name, URI string                                        // one is required; the other defaults to it
     Group         string                                    // "" means "asset"
     Extra         AssetExtra
+    Description   string                                    // "" means unset
     Watchers      []AssetWatcher
     AccessControl *AssetAccessControl                       // nil takes Python's defaults
 }
@@ -120,9 +122,9 @@ type DagSpec struct { Schedule Timetable ; /* ... */ }
 type TaskSpec struct { Inlets, Outlets []AssetLike ; /* ... */ }
 
 func (c Context) OutletEvents(asset AssetLike) *OutletEventAccessor
-func (c Context) TriggeringAssetEvents(asset AssetLike) []sdk.TriggeringAssetEvent
+func (c Context) TriggeringAssetEvents(asset AssetLike) ([]sdk.TriggeringAssetEvent, error)  // error on a missing ref
 type OutletEventAccessor struct{ /* unexported */ }
-// Every method returns an error when the asset is not an outlet.
+// Every method returns an error when the asset is not an outlet, or only shares its name or URI with one.
 func (a *OutletEventAccessor) SetExtra(extra AssetExtra) error
 func (a *OutletEventAccessor) AddPartitions(keys ...string) error            // error on an alias
 func (a *OutletEventAccessor) Add(asset AssetLike, extra AssetExtra) error  // error on a non-alias accessor or an alias argument
@@ -322,10 +324,11 @@ var (
     offset  = -1
 
     orders = airflow.Asset{
-        Name:  "orders",
-        URI:   "s3://lake/orders",
-        Group: "sales",
-        Extra: airflow.AssetExtra{"owner": "sales"},
+        Name:        "orders",
+        URI:         "s3://lake/orders",
+        Group:       "sales",
+        Extra:       airflow.AssetExtra{"owner": "sales"},
+        Description: "Orders from the storefront",
         AccessControl: &airflow.AssetAccessControl{
             ProducerTeams: []string{"sales"},
             ConsumerTeams: []string{"finance"},
@@ -409,7 +412,10 @@ func newDags() []*airflow.DagRef {
 
 func load(actx airflow.Context) error {
     client := actx.Client()
-    why := actx.TriggeringAssetEvents(orders)
+    why, err := actx.TriggeringAssetEvents(orders)
+    if err != nil {
+        return err
+    }
 
     recent, err := client.InletEvents(orders).Query(actx, airflow.InletEventQueryParams{
         After:               time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
@@ -488,11 +494,13 @@ func load(actx airflow.Context) error {
   stay shared.
 - `AssetStateStore` returns an error for an asset outside the task's inlets and outlets, as Python
   raises `KeyError`.
-- The accessor returns an error for an asset outside the task's outlets, and for `Add` on a non-alias
-  accessor. These land after the Python change that makes the same cases
-  raise.
-- `Add` with a ref makes a round trip to fetch it, and with an asset whose URI is not declared, a
-  round trip to normalize it.
+- The accessor returns an error for an asset outside the task's outlets, or one that only shares its
+  name or URI with an outlet, and for `Add` on a non-alias accessor. It always does, whatever
+  `[core] outlet_events_check_level` is set to, unlike Python's default `log`. The user-facing docs
+  state this difference. These land after [#77759](https://github.com/apache/airflow/pull/77759).
+- `Add`, `SetExtra`, `AddPartitions` and `TriggeringAssetEvents` can make a round trip: to fetch a
+  ref, or to normalize the URI of an asset that is not declared. They return an error for a missing
+  ref.
 - The builders send constructor arguments, so a change to a built-in's `serialize()` needs no SDK
   change. A new constructor parameter fails the parameter coverage test from core ADR-0019 until the
   builder has it. `Events` sorts its dates.

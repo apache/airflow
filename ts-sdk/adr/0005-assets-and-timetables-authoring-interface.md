@@ -38,16 +38,18 @@ This ADR records the TypeScript spelling of it.
    `./mappers` and `./python`. `Timetable`, `PartitionMapper`, `Window`, `WaitPolicy` and
    `TriggerRef` are opaque types exported from the package root.
 3. **`DagSpec.schedule` becomes `string | Timetable`.** The generated field is widened in the
-   generator, so it stays `readonly`. A string keeps its current meaning and is sent as the string,
+   generator, so it stays `readonly`. A string follows Python's meaning and is sent as the string,
    which the Dag processor turns into a timetable (core ADR-0019 decision 8). An empty or blank
    string is still rejected at build time, and so is `schedules.none()` as the timetable of
    `assetOrTime` or `assetAndTime`.
 4. **`inlets` and `outlets` are `TaskSpec` fields.** The schema generator stops excluding them, so
    `TaskSpec` accepts them.
 5. **Outlet and triggering events are on `getContext()`; inlet events and the asset state store
-   are on `getClient()`.** Outlet events are set through methods. `assetStateStore(asset)` is a
-   method, unlike the `taskStateStore` property, because it takes the asset. It mirrors
-   `TaskStateStore` without the retention option, which the asset messages do not carry.
+   are on `getClient()`.** Outlet events are set through methods. `setExtra`, `addPartitions`, `add`
+   and `triggeringAssetEvents` return promises, since a ref or an undeclared URI takes a round trip
+   (core ADR-0019 decisions 9 and 11). `assetStateStore(asset)` is a method, unlike the
+   `taskStateStore` property, because it takes the asset. It mirrors `TaskStateStore` without the
+   retention option, which the asset messages do not carry.
 6. **Inlet event methods take an `InletEventQueryParams` object** and return promises.
 7. **`AssetExtra` aliases `JsonObject`** for asset and event `extra`. `JsonObject` is new and
    exported beside `JsonValue`.
@@ -85,6 +87,7 @@ class Asset {
     uri?: string;
     group?: string;                    // default "asset"
     extra?: AssetExtra;
+    description?: string;
     watchers?: AssetWatcher[];
     accessControl?: {                  // omitted fields take Python's defaults
       producerTeams?: string[];        // []
@@ -105,12 +108,12 @@ interface DagSpec { readonly schedule?: string | Timetable; /* ... */ }
 interface TaskSpec { readonly inlets?: AssetLike[]; readonly outlets?: AssetLike[]; /* ... */ }
 
 interface TaskContext {
-  outletEvents(asset: AssetLike): OutletEventAccessor;     // throws if asset is not an outlet
-  triggeringAssetEvents(asset: AssetLike): readonly TriggeringAssetEvent[];
+  outletEvents(asset: AssetLike): OutletEventAccessor;     // its methods reject if asset is not an outlet
+  triggeringAssetEvents(asset: AssetLike): Promise<readonly TriggeringAssetEvent[]>;   // rejects on a missing ref
 }
 interface OutletEventAccessor {
-  setExtra(extra: AssetExtra): void;
-  addPartitions(keys: string | string[]): void;             // throws on an alias
+  setExtra(extra: AssetExtra): Promise<void>;
+  addPartitions(keys: string | string[]): Promise<void>;    // rejects on an alias
   add(asset: Asset | AssetRef, extra?: AssetExtra): Promise<void>;   // rejects on a non-alias
 }
 interface TaskClient {
@@ -236,6 +239,7 @@ const orders = new Asset({
   uri: "s3://lake/orders",
   group: "sales",
   extra: { owner: "sales" },
+  description: "Orders from the storefront",
   accessControl: { producerTeams: ["sales"], consumerTeams: ["finance"], allowGlobal: false },
   watchers: [
     new AssetWatcher({
@@ -298,7 +302,7 @@ dag.task("load", async () => {
   const ctx = getContext();
   const client = getClient();
 
-  const why = ctx.triggeringAssetEvents(orders);
+  const why = await ctx.triggeringAssetEvents(orders);
 
   const recent = await client.inletEvents(orders).query({
     after: new Date("2026-11-01T00:00:00Z"),
@@ -312,8 +316,8 @@ dag.task("load", async () => {
   const oldest = await client.inletEvents(customers).first();
   const latest = await client.inletEvents(exportsAlias).last({ partitionKey: "2026-11-22" });
 
-  ctx.outletEvents(orders).setExtra({ rows: recent.length, sources: why.flatMap((e) => e.sourceAliases) });
-  ctx.outletEvents(orders).addPartitions(["2026-11-22"]);
+  await ctx.outletEvents(orders).setExtra({ rows: recent.length, sources: why.flatMap((e) => e.sourceAliases) });
+  await ctx.outletEvents(orders).addPartitions(["2026-11-22"]);
   await ctx.outletEvents(exportsAlias).add(new Asset({ name: "export_2026_11_22", uri: "s3://lake/exports/2026-11-22" }), { rows: 10 });
 
   const store = client.assetStateStore(orders);
@@ -340,10 +344,14 @@ dag.task("load", async () => {
   have today. The generated key tables change with them.
 - `assetStateStore()` throws for an asset outside the task's inlets and outlets, as Python raises
   `KeyError`.
-- `outletEvents()` for an asset outside the task's outlets throws, and `add()` on a non-alias
-  accessor rejects. These land after the Python change that makes the same cases raise.
-- `add()` returns a promise, since it can make a round trip: to fetch a ref, or to normalize the
-  URI of an asset that is not declared. It rejects on a non-alias accessor or a missing ref.
+- The accessor's methods reject when its asset is not among the task's outlets, or only shares its
+  name or URI with an outlet, and `add()` rejects on a non-alias accessor. They always reject,
+  whatever `[core] outlet_events_check_level` is set to, unlike Python's default `log`. The
+  user-facing docs state this difference. They land after
+  [#77759](https://github.com/apache/airflow/pull/77759).
+- `setExtra()`, `addPartitions()`, `add()` and `triggeringAssetEvents()` return promises, since
+  they can make a round trip: to fetch a ref, or to normalize the URI of an asset that is not
+  declared. They reject on a missing ref.
 - The builders send constructor arguments, so a change to a built-in's `serialize()` needs no SDK
   change. A new constructor parameter fails the parameter coverage test from ADR-0019 until the
   builder has it. `events()` sorts its dates.
