@@ -124,7 +124,7 @@ def stub(
         **kwargs,
     )
 
-    def decorate(fn: Callable) -> TaskDecorator:
+    def decorate(fn: Callable) -> Any:
         if callable(fn):
             _check_empty_body(_get_source(fn))
         return factory(fn)
