@@ -496,8 +496,8 @@ class SharedStreamProducer(ABC):
 
         Used only to log which events a subscriber missed while it was away
         from the stream, so positions in one lane must compare with ``<``
-        (e.g. a Kafka offset). Called synchronously when an event broadcast
-        while such a subscriber was away is resolved, so it must be cheap and
+        (e.g. a Kafka offset). Called synchronously, once the event was
+        advanced, for each event recorded as missed, so it must be cheap and
         must not block. If it raises, or returns positions that do not
         compare, the error is logged once and the positions are left out. The
         default returns ``None``, and the log gives only how many events there
@@ -648,6 +648,8 @@ class _SharedStreamGroup:
         # the pump's advance failure and _poll's finally reach the terminal path.
         self._terminated: bool = False
         self._event_position_failed: bool = False
+        # The entries of the batch the pump is advancing: out of _outstanding, not yet recorded as missed.
+        self._advancing: list[_OutstandingEntry] = []
 
     def start(self) -> None:
         """Start the underlying poll loop. Call exactly once per group."""
@@ -728,11 +730,11 @@ class _SharedStreamGroup:
                     # await, so an advance that raises abandons the whole
                     # batch to broker redelivery.
                     batch: list[AdvanceItem] = []
+                    entries: list[_OutstandingEntry] = []
                     while lane_queue and not self._outstanding[lane_queue[0]].pending:
                         head_id = lane_queue.popleft()
                         entry = self._outstanding.pop(head_id)
-                        if entry.missed_by and entry.may_be_missed():
-                            self._record_missed(producer, entry.broker_payload, lane, entry.missed_by)
+                        entries.append(entry)
                         batch.append(
                             AdvanceItem(
                                 entry.broker_payload,
@@ -746,9 +748,11 @@ class _SharedStreamGroup:
                         del self._lane_queues[lane]
                     if not batch:
                         continue
+                    self._advancing = entries
                     try:
                         await producer.advance(batch)
                     except (Exception, asyncio.CancelledError) as exc:
+                        self._advancing = []
                         failure: Exception
                         if isinstance(exc, asyncio.CancelledError):
                             if (task := asyncio.current_task()) is not None and task.cancelling():
@@ -774,6 +778,11 @@ class _SharedStreamGroup:
                         if self._poll_task is not None and not self._poll_task.done():
                             self._poll_task.cancel()
                         return
+                    self._advancing = []
+                    # Only now: an advance that raises leaves the batch to broker redelivery.
+                    for entry in entries:
+                        if entry.missed_by and entry.may_be_missed():
+                            self._record_missed(producer, entry.broker_payload, lane, entry.missed_by)
                     progress = True
             if self._pump_stopping:
                 return
@@ -915,6 +924,11 @@ class _SharedStreamGroup:
         lane: Hashable,
         records: list[dict[Hashable, _MissedEvents]],
     ) -> None:
+        # A record is no longer kept once its subscriber came back or the cap dropped it.
+        kept = {id(lanes) for lanes in self._missed.values()}
+        records = [lanes for lanes in records if id(lanes) in kept]
+        if not records:
+            return
         # Failing the stream here would fail it again for every new group while the record exists.
         position = None
         if not self._event_position_failed:
@@ -922,7 +936,6 @@ class _SharedStreamGroup:
                 position = producer.get_event_position(broker_payload)
             except Exception as exc:
                 self._stop_event_positions("get_event_position failed", exc)
-        # A record already logged when its subscriber came back is updated with no effect.
         for lanes in records:
             missed = lanes.get(lane)
             if missed is None:
@@ -1234,8 +1247,13 @@ class _SharedStreamGroup:
     def count_unresolved_missed(self, record: dict[Hashable, _MissedEvents]) -> dict[Hashable, int]:
         """Count, per lane, the events not advanced yet that the subscriber of ``record`` may have missed."""
         unresolved: dict[Hashable, int] = {}
-        for entry in self._outstanding.values():
-            if entry.may_be_missed() and any(lanes is record for lanes in entry.missed_by):
+        for entry in [*self._outstanding.values(), *self._advancing]:
+            if not entry.may_be_missed():
+                continue
+            # An event it left with counts while its trigger events may still be discarded.
+            if any(lanes is record for lanes in entry.missed_by) or any(
+                binding.missed_record is record for binding in entry.bindings.values()
+            ):
                 unresolved[entry.lane] = unresolved.get(entry.lane, 0) + 1
         return unresolved
 
@@ -1421,6 +1439,8 @@ class SharedStreamManager:
         self._groups: dict[Hashable, _SharedStreamGroup] = {}
         # key -> what each departed subscriber of that stream missed; kept across the stream's groups.
         self._missed: dict[Hashable, dict[Hashable, dict[Hashable, _MissedEvents]]] = {}
+        # key -> evicted groups whose advance pump still commits resolved events.
+        self._draining: dict[Hashable, list[_SharedStreamGroup]] = {}
         # Allocator for trigger-event persist-confirmation seqs; unique per
         # manager (= per runner process), shared across groups. Gaps are fine.
         self._seq_counter: Iterator[int] = itertools.count()
@@ -1479,7 +1499,10 @@ class SharedStreamManager:
         lanes = self._missed.get(group.key, {}).pop(identity, None)
         if lanes is None:
             return
-        unresolved = group.count_unresolved_missed(lanes)
+        unresolved: dict[Hashable, int] = {}
+        for live in [group, *self._draining.get(group.key, [])]:
+            for lane, count in live.count_unresolved_missed(lanes).items():
+                unresolved[lane] = unresolved.get(lane, 0) + count
         for lane in [*lanes, *(lane for lane in unresolved if lane not in lanes)]:
             missed = lanes.get(lane, _MissedEvents())
             self.log.warning(
@@ -1548,10 +1571,25 @@ class SharedStreamManager:
         group.unsubscribe(trigger_id)
         if group.is_empty():
             del self._groups[key]
+            self._track_draining(group)
             await group.stop()
             self.log.debug("Shared stream group stopped", key=key)
             if not self._missed.get(key) and key not in self._groups:
                 self._missed.pop(key, None)
+
+    def _track_draining(self, group: _SharedStreamGroup) -> None:
+        pump = group._pump_task
+        if pump is None or pump.done():
+            return
+        groups = self._draining.setdefault(group.key, [])
+        groups.append(group)
+
+        def forget(_: asyncio.Task) -> None:
+            groups.remove(group)
+            if not groups and self._draining.get(group.key) is groups:
+                del self._draining[group.key]
+
+        pump.add_done_callback(forget)
 
     async def stop_all(self) -> None:
         """Cancel every active group; used during triggerer shutdown."""
@@ -1572,6 +1610,7 @@ class SharedStreamManager:
         """
         if self._groups.get(group.key) is group:
             del self._groups[group.key]
+            self._track_draining(group)
             # unsubscribe() finds no group after this, so it cannot drop the key's empty record dict.
             if not self._missed.get(group.key):
                 self._missed.pop(group.key, None)

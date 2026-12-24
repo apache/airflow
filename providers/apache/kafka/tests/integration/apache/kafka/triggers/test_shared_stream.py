@@ -345,7 +345,7 @@ class TestKafkaSharedStreamProducerIntegration:
             return KafkaSharedStreamTrigger(topics=[topic], kafka_config_id=self.conn_id, poll_timeout=0.5)
 
         manager = SharedStreamManager(ack_timeout=2)
-        # Never read: it times out on m0 and is failed, so no subscriber is left to take m0.
+        # Takes m0 and never moves past it: it times out and is failed, so no subscriber is left to take m0.
         stuck_stream = manager.subscribe(trigger_id=1, trigger=stuck, key=key)
         manager.subscribe(trigger_id=2, trigger=make_leaving_trigger(), key=key)
         await manager.unsubscribe(2, key)
@@ -353,6 +353,7 @@ class TestKafkaSharedStreamProducerIntegration:
         returned_task: asyncio.Task | None = None
         try:
             _produce(topic, [b"m0"])
+            assert await asyncio.wait_for(anext(stuck_stream), timeout=30) == b"m0"
             with pytest.raises(AckTimeout):
                 await asyncio.wait_for(anext(stuck_stream), timeout=30)
             assert self._get_committed(topic) < 0
