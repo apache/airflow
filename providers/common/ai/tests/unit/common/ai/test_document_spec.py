@@ -37,6 +37,9 @@ APPLE = {
     "ticker": "AAPL",
     "form_type": "10-K",
     "accession_number": "0000320193-25-000079",
+    "revenue": 416_161_000_000,
+    "operating_income": 133_050_000_000,
+    "net_income": 112_010_000_000,
 }
 APPLE_2025 = {**APPLE, "fiscal_period_end": "2025-09-27", "fiscal_year": 2025}
 APPLE_2025_ID = "US Financials/10-K/0000320193/2025-09-27"

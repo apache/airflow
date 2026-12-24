@@ -270,8 +270,7 @@ Everything this provider ships that is not in the table above is experimental.
        ``timeout`` may change with use.
    * - Document specs: :class:`~airflow.providers.common.ai.document_spec.DocumentSpec` and
        its spec file format (:doc:`document_specs`)
-     - New, and the format is still growing: the numbers a document must report and the
-       documents it relates to are planned.
+     - New, and the format is still growing: the documents a document relates to are planned.
    * - :class:`~airflow.providers.common.ai.toolsets.datafusion.DataFusionToolset`
        (:doc:`toolsets/datafusion`)
      - Runs on the DataFusion engine of ``common.sql``, which pins ``datafusion`` below 52

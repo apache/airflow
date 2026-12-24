@@ -42,6 +42,14 @@ fields:
     datatype: String
     count: "1"
     description: Ticker symbol
+  # The filing's own numbers for its fiscal year, in US dollars, which sec_edgar.py takes from
+  # SEC's company facts. The SEC's income statement format for commercial companies (Regulation
+  # S-X, Rule 5-03) has a revenue and a net income line, so a filing without one is held back: SEC
+  # has no value for it under the tags sec_edgar.py tries, and the company may use another.
+  # Operating income isn't a required line. Banks and insurers report revenue differently.
+  revenue: {datatype: Decimal, count: "1"}
+  operating_income: {datatype: Decimal, count: "0-1"}
+  net_income: {datatype: Decimal, count: "1"}
 
 # The fields that identify a filing: the company and the fiscal period. Its document_id is the
 # domain and document type, then these fields' values, such as
