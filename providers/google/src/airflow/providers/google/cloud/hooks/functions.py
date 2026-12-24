@@ -160,17 +160,21 @@ class CloudFunctionsHook(GoogleBaseHook):
 
         upload_url = response.get("uploadUrl")
         with open(zip_path, "rb") as file:
-            upload_response = requests.put(
-                url=upload_url,
-                data=file,
-                timeout=UPLOAD_TIMEOUT_IN_SECONDS,
-                # Those two headers needs to be specified according to:
-                # https://cloud.google.com/functions/docs/reference/rest/v1/projects.locations.functions/generateUploadUrl
-                headers={
-                    "Content-type": "application/zip",
-                    "x-goog-content-length-range": "0,104857600",
-                },
-            )
+            try:
+                upload_response = requests.put(
+                    url=upload_url,
+                    data=file,
+                    timeout=UPLOAD_TIMEOUT_IN_SECONDS,
+                    # Those two headers needs to be specified according to:
+                    # https://cloud.google.com/functions/docs/reference/rest/v1/projects.locations.functions/generateUploadUrl
+                    headers={
+                        "Content-type": "application/zip",
+                        "x-goog-content-length-range": "0,104857600",
+                    },
+                )
+            except requests.RequestException as e:
+                # The exception text can contain the signed upload URL, so keep it out of the traceback.
+                raise RuntimeError(f"Uploading {zip_path} failed: {type(e).__name__}") from None
         if not upload_response.ok:
             # Not raise_for_status(): its message contains the signed upload URL, which would end up in logs.
             raise RuntimeError(

@@ -21,6 +21,7 @@ from unittest import mock
 from unittest.mock import PropertyMock
 
 import pytest
+import requests
 
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.google.cloud.hooks.functions import CloudFunctionsHook
@@ -292,6 +293,24 @@ class TestFunctionHookDefaultProjectId:
                     project_id="new-project", location=GCF_LOCATION, zip_path="/tmp/path.zip"
                 )
             assert "signature" not in str(ctx.value)
+
+    @pytest.mark.parametrize("error", [requests.ConnectionError, requests.ConnectTimeout])
+    @mock.patch("requests.put")
+    @mock.patch("airflow.providers.google.cloud.hooks.functions.CloudFunctionsHook.get_conn")
+    def test_upload_function_zip_connection_error_hides_url(self, get_conn, requests_put, error):
+        mck, open_module = get_open_mock()
+        with mock.patch(f"{open_module}.open", mck):
+            functions = get_conn.return_value.projects.return_value.locations.return_value.functions
+            functions.return_value.generateUploadUrl.return_value.execute.return_value = {
+                "uploadUrl": "http://uploadHere?signature=secret"
+            }
+            requests_put.side_effect = error("Max retries exceeded with url: /f.zip?signature=secret")
+            with pytest.raises(RuntimeError, match=error.__name__) as ctx:
+                self.gcf_function_hook.upload_function_zip(
+                    project_id="new-project", location=GCF_LOCATION, zip_path="/tmp/path.zip"
+                )
+            assert "signature" not in str(ctx.value)
+            assert ctx.value.__suppress_context__
 
     @mock.patch("airflow.providers.google.cloud.hooks.functions.CloudFunctionsHook.get_conn")
     def test_call_function(self, mock_get_conn):
