@@ -37,7 +37,7 @@ class TestRedisPubSubSensor:
 
         self.dag = DAG("test_dag_id", default_args=args)
 
-        self.mock_context = MagicMock()
+        self.mock_context = MagicMock(spec=dict)
 
     def test_poke_true(self):
         sensor = RedisPubSubSensor(

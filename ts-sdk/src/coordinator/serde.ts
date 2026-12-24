@@ -56,6 +56,7 @@ import {
   type TaskRecord,
 } from "../sdk/dag.js";
 import { buildDagGraph, type DagGraph } from "../sdk/dag-graph.js";
+import type { Param, Params } from "../sdk/param.js";
 import { describeType, toPlainJson } from "../sdk/plain-json.js";
 
 /** A serialized Dag: JSON, by the time it reaches the supervisor as msgpack. */
@@ -185,6 +186,7 @@ export function serializeDag(
   relativeFileloc: string,
 ): Record<string, SerializedValue> {
   const graph = buildDagGraph(dag);
+  validateSetupTeardown(dag, graph);
   const inputs = getDagTaskInputs(dag);
   const dagDependencies: SerializedValue[] = [];
   const data: Record<string, SerializedValue> = {
@@ -206,12 +208,13 @@ export function serializeDag(
         graph.downstreamTaskIds.get(taskId),
         inputs.get(taskId),
         dag.spec.queue,
+        dag.spec.params,
       );
     }),
     dag_dependencies: dagDependencies,
     task_group: serializeTaskGroups(dag, graph),
     edge_info: serializeEdgeInfo(dag, graph),
-    params: [],
+    params: serializeParams(dag.spec.params, null),
     // Always written by Python's serializer, so a Dag without either still
     // round-trips to the same object.
     deadline: null,
@@ -244,6 +247,7 @@ function serializeTask(
   downstream: ReadonlySet<string> | undefined,
   inputs: RecordedInputs | undefined,
   dagQueue: string | undefined,
+  dagParams: Params | undefined,
 ): SerializedValue {
   const data: Record<string, SerializedValue> = {
     task_id: taskId,
@@ -276,13 +280,64 @@ function serializeTask(
   }
   const bindings = serializeArgBindings(inputs, label);
   if (bindings) data["_arg_bindings"] = bindings;
+  // setup() and teardown() set these on the record, so they are no task option.
+  if (record.isSetup) data["is_setup"] = true;
+  if (record.isTeardown) {
+    data["is_teardown"] = true;
+    if (record.onFailureFailDagrun) data["on_failure_fail_dagrun"] = true;
+  }
   // Lets `NotPreviouslySkippedDep` re-skip a cleared downstream, as Python's SkipMixin does.
   if (record.canSkipDownstream) data["_can_skip_downstream"] = true;
   applySchemaFields(data, withDagQueue(record.spec, dagQueue), TASK_FIELD_RULES, label);
+  const params = serializeTaskParams(dagParams, record.spec.params);
+  if (params.length > 0) data["params"] = params;
   if (downstream?.size) {
     data["downstream_task_ids"] = [...downstream].sort();
   }
   return { __type: "operator", __var: data };
+}
+
+/**
+ * A Param as `BaseSerialization._serialize_param` writes it. A param with no default is
+ * `{"__type": "arg_not_set", "__var": null}`, which Python writes for its `NOTSET`; the server reads
+ * that back as a param the run's `conf` has to supply.
+ */
+function serializeParam(param: Param, source: "dag" | "task" | null): SerializedValue {
+  return {
+    __class: "airflow.sdk.definitions.param.Param",
+    default: "required" in param && param.required ? ARG_NOT_SET : serializeValue(param.value),
+    description: param.description ?? null,
+    schema: serializeValue(param.schema ?? {}),
+    source,
+  };
+}
+
+const ARG_NOT_SET: SerializedValue = { __type: "arg_not_set", __var: null };
+
+/** The Dag's params as `[name, param]` pairs, the ordered form Python writes. */
+function serializeParams(
+  params: Params | undefined,
+  source: "dag" | "task" | null,
+): SerializedValue[] {
+  return Object.entries(params ?? {}).map(([name, param]) => [name, serializeParam(param, source)]);
+}
+
+/**
+ * A task's params: the Dag's, marked as the Dag's, with the task's own on top, as the Task SDK's
+ * `get_merged_defaults` merges them. A name both declare keeps its place and takes the task's param.
+ */
+function serializeTaskParams(
+  dagParams: Params | undefined,
+  taskParams: Params | undefined,
+): SerializedValue[] {
+  const merged = new Map<string, SerializedValue>();
+  for (const [name, param] of Object.entries(dagParams ?? {})) {
+    merged.set(name, serializeParam(param, "dag"));
+  }
+  for (const [name, param] of Object.entries(taskParams ?? {})) {
+    merged.set(name, serializeParam(param, "task"));
+  }
+  return [...merged];
 }
 
 /**
@@ -375,6 +430,32 @@ function taskGroupObject(
     downstream_task_ids: sorted(own?.downstreamTasks),
     ...(loop && { loop: serializeLoop(loop, graph) }),
   };
+}
+
+/**
+ * Port of Python's `DAG.validate_setup_teardown`: a task that follows a setup has to keep the
+ * `all_success` trigger rule, unless it is a teardown. The edges are read off the resolved graph, so
+ * a group at either end of an edge counts as the tasks it stands for.
+ *
+ * The Dag processor does not make the checks ADR-0023 section 7 gives it, so this is the only check.
+ * `finalizeDag` rejects a setup or teardown in a loop body.
+ */
+function validateSetupTeardown(dag: Dag, graph: DagGraph): void {
+  const records = getDagTaskRecords(dag);
+  for (const [taskId, record] of records) {
+    if (!record.isSetup) continue;
+    for (const downstreamId of graph.downstreamTaskIds.get(taskId) ?? []) {
+      const downstream = records.get(downstreamId);
+      if (downstream === undefined || downstream.isTeardown) continue;
+      const rule = downstream.spec.triggerRule ?? "all_success";
+      if (rule !== "all_success") {
+        throw new Error(
+          `Setup task "${taskId}" of Dag "${dag.dagId}" is followed by task "${downstreamId}" with ` +
+            `trigger rule ${rule}. Setup tasks must be followed with trigger rule "all_success".`,
+        );
+      }
+    }
+  }
 }
 
 /**
@@ -609,7 +690,13 @@ export function serializeValue(value: unknown): SerializedValue {
 function serializeEntries(entries: Iterable<[unknown, unknown]>): Record<string, SerializedValue> {
   const encoded: Record<string, SerializedValue> = {};
   for (const [key, item] of entries) {
-    encoded[String(key)] = serializeValue(item);
+    // defineProperty, not assignment: `encoded["__proto__"] = x` sets the prototype and drops the key.
+    Object.defineProperty(encoded, String(key), {
+      value: serializeValue(item),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return encoded;
 }

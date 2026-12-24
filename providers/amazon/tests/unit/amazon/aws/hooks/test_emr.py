@@ -117,7 +117,7 @@ class TestEmrHook:
 
         mock_conn.get_waiter.assert_called_once_with("step_complete")
 
-    @mock.patch("time.sleep", return_value=True)
+    @mock.patch("time.sleep", return_value=True, autospec=True)
     @mock.patch.object(EmrHook, "conn")
     def test_add_job_flow_steps_raises_exception_on_failure(self, mock_conn, mock_sleep, caplog):
         hook = EmrHook(aws_conn_id="aws_default", emr_conn_id="emr_default", region_name="us-east-1")
@@ -182,7 +182,7 @@ class TestEmrHook:
         # The AmiVersion comes back as {Requested,Running}AmiVersion fields.
         assert cluster["RequestedAmiVersion"] == "3.2"
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_conn", autospec=True)
     def test_empty_emr_conn_id(self, mock_boto3_client):
         """Test empty ``emr_conn_id``."""
         mock_run_job_flow = mock.MagicMock()
@@ -194,7 +194,7 @@ class TestEmrHook:
         mock_run_job_flow.assert_called_once_with(**job_flow_overrides)
 
     @pytest.mark.db_test
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_conn", autospec=True)
     def test_missing_emr_conn_id(self, mock_boto3_client, sdk_connection_not_found):
         """Test not exists ``emr_conn_id``."""
         mock_run_job_flow = mock.MagicMock()
@@ -207,7 +207,7 @@ class TestEmrHook:
             hook.create_job_flow(job_flow_overrides)
         mock_run_job_flow.assert_called_once_with(**job_flow_overrides)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_conn", autospec=True)
     def test_emr_conn_id_wrong_conn_type(self, mock_boto3_client):
         """Test exists ``emr_conn_id`` have unexpected ``conn_type``."""
         mock_run_job_flow = mock.MagicMock()

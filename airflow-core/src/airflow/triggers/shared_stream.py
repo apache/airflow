@@ -194,6 +194,7 @@ from airflow.triggers.base import BaseEventTrigger
 
 if TYPE_CHECKING:
     from structlog.stdlib import BoundLogger
+    from structlog.typing import FilteringBoundLogger
 
 log = structlog.get_logger(__name__)
 
@@ -534,7 +535,7 @@ class _SharedStreamGroup:
         max_subscriber_queue: int,
         ack_timeout: float,
         cohort_grace_period: float = 0.0,
-        log: BoundLogger,
+        log: BoundLogger | FilteringBoundLogger,
         _now: Callable[[], float] = time.monotonic,
     ) -> None:
         self.key = key
@@ -1239,7 +1240,7 @@ class SharedStreamManager:
     def __init__(
         self,
         *,
-        log: BoundLogger | None = None,
+        log: BoundLogger | FilteringBoundLogger | None = None,
         max_subscriber_queue: int = DEFAULT_SUBSCRIBER_QUEUE_MAX,
         ack_timeout: float = DEFAULT_ACK_TIMEOUT,
         cohort_grace_period: float = 0.0,

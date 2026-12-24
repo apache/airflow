@@ -1,5 +1,42 @@
 {
   "$defs": {
+    "ArgRef": {
+      "additionalProperties": false,
+      "description": "An argument of an enclosing group, as its ``with:`` binds it.\n\nThis is replaced by the bound value once the document's structure is\nresolved, so it is never built.",
+      "properties": {
+        "$arg": {
+          "minLength": 1,
+          "title": "Group argument name",
+          "type": "string"
+        },
+        "at": {
+          "oneOf": [
+            {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            {
+              "items": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "title": "Where to read in the argument"
+        }
+      },
+      "required": [
+        "$arg"
+      ],
+      "title": "ArgRef",
+      "type": "object"
+    },
     "ConcatRef": {
       "additionalProperties": false,
       "description": "Python's ``concat()`` of several sources.",
@@ -118,6 +155,129 @@
         }
       },
       "title": "FileRef",
+      "type": "object"
+    },
+    "Group": {
+      "additionalProperties": false,
+      "description": "A task group, holding tasks and groups of its own.",
+      "properties": {
+        "group": {
+          "minLength": 1,
+          "pattern": "^[\\w-]+$",
+          "title": "Group ID",
+          "type": "string"
+        },
+        "tasks": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Task"
+              },
+              {
+                "$ref": "#/$defs/Group"
+              }
+            ]
+          },
+          "title": "Tasks and groups",
+          "type": "array"
+        },
+        "needs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Needs",
+          "type": "array"
+        },
+        "extends": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Template names"
+        },
+        "with": {
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ArgRef"
+              },
+              {
+                "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/FileRef"
+              },
+              {
+                "$ref": "#/$defs/ImportRef"
+              },
+              {
+                "$ref": "#/$defs/TemplateRef"
+              },
+              {
+                "$ref": "#/$defs/XComRef"
+              },
+              {
+                "$ref": "#/$defs/Literal"
+              }
+            ]
+          },
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "title": "Group arguments",
+          "type": "object"
+        },
+        "tooltip": {
+          "default": "",
+          "title": "Tooltip",
+          "type": "string"
+        },
+        "group_display_name": {
+          "default": "",
+          "title": "Group Display Name",
+          "type": "string"
+        },
+        "doc_md": {
+          "default": "",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FileRef"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Doc Md"
+        },
+        "ui_color": {
+          "default": "CornflowerBlue",
+          "title": "Ui Color",
+          "type": "string"
+        },
+        "ui_fgcolor": {
+          "default": "#000",
+          "title": "Ui Fgcolor",
+          "type": "string"
+        },
+        "prefix_group_id": {
+          "default": true,
+          "title": "Prefix Group Id",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "group"
+      ],
+      "title": "Group",
       "type": "object"
     },
     "ImportArgumentLiteral": {
@@ -420,6 +580,7 @@
       "properties": {
         "id": {
           "minLength": 1,
+          "pattern": "^[^.]",
           "title": "Task ID",
           "type": "string"
         },
@@ -448,22 +609,25 @@
           "additionalProperties": {
             "oneOf": [
               {
-                "$ref": "#/$defs/XComRef"
-              },
-              {
-                "$ref": "#/$defs/TemplateRef"
-              },
-              {
-                "$ref": "#/$defs/FileRef"
+                "$ref": "#/$defs/ArgRef"
               },
               {
                 "$ref": "#/$defs/ConstRef"
               },
               {
+                "$ref": "#/$defs/ExpandRef"
+              },
+              {
+                "$ref": "#/$defs/FileRef"
+              },
+              {
                 "$ref": "#/$defs/ImportRef"
               },
               {
-                "$ref": "#/$defs/ExpandRef"
+                "$ref": "#/$defs/TemplateRef"
+              },
+              {
+                "$ref": "#/$defs/XComRef"
               },
               {
                 "$ref": "#/$defs/Literal"
@@ -515,19 +679,22 @@
           "additionalProperties": {
             "oneOf": [
               {
-                "$ref": "#/$defs/XComRef"
-              },
-              {
-                "$ref": "#/$defs/FileRef"
+                "$ref": "#/$defs/ArgRef"
               },
               {
                 "$ref": "#/$defs/ConstRef"
               },
               {
+                "$ref": "#/$defs/ExpandPlaceholder"
+              },
+              {
                 "$ref": "#/$defs/ExpandRef"
               },
               {
-                "$ref": "#/$defs/ExpandPlaceholder"
+                "$ref": "#/$defs/FileRef"
+              },
+              {
+                "$ref": "#/$defs/XComRef"
               },
               {
                 "$ref": "#/$defs/Literal"
@@ -695,7 +862,8 @@
           ],
           "default": null,
           "title": "Outlets"
-        }
+        },
+        "group": false
       },
       "required": [
         "id"
@@ -875,7 +1043,14 @@
     },
     "tasks": {
       "items": {
-        "$ref": "#/$defs/Task"
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Task"
+          },
+          {
+            "$ref": "#/$defs/Group"
+          }
+        ]
       },
       "title": "Tasks",
       "type": "array"
@@ -915,6 +1090,25 @@
       ],
       "default": null,
       "title": "On Failure Callback"
+    },
+    "doc_md": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FileRef"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dag documentation"
     }
   },
   "required": [

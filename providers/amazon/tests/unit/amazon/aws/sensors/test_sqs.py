@@ -527,8 +527,8 @@ class TestSqsSensor:
         with pytest.raises(AirflowException, match=message):
             sensor.execute_complete(context={}, event=event)
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.sqs.SqsSensor.poll_sqs")
-    @mock.patch("airflow.providers.amazon.aws.sensors.sqs.process_response")
+    @mock.patch("airflow.providers.amazon.aws.sensors.sqs.SqsSensor.poll_sqs", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.sensors.sqs.process_response", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn")
     def test_fail_poke(self, mocked_client, process_response, poll_sqs):
         response = {"Successful": [], "Failed": [{"Id": "1", "SenderFault": True, "Code": "Denied"}]}

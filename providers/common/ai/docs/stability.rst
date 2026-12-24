@@ -232,6 +232,14 @@ Everything this provider ships that is not in the table above is experimental.
        (:doc:`operators/llm_batch`)
      - No package outside this provider implements the contract yet, so it has not been
        tested by a second implementation.
+   * - :class:`~airflow.providers.common.ai.workspaces.object_storage.ObjectStorageWorkspaceBackend`
+       (:doc:`memory`)
+     - It is built on pydantic-ai-harness's ``FileMemoryStore`` and pydantic-ai's workspace
+       protocol; the harness is before its 1.0 release.
+   * - :class:`~airflow.providers.common.ai.workspaces.git.GitWorkspaceBackend`
+       (:doc:`memory`)
+     - It is built on pydantic-ai-harness's ``FileMemoryStore`` and pydantic-ai's workspace
+       protocol, and on the Git provider's connection; the harness is before its 1.0 release.
    * - Code mode (:doc:`code_mode`) and the ``shields`` extra (used in
        :doc:`capabilities`)
      - Thin integrations of ``pydantic-ai-harness`` and ``pydantic-ai-shields``, which are

@@ -28,7 +28,7 @@ Airflow can build a Dag from a YAML document. One YAML document describes one
 Dag, and the YAML Dag importer turns it into the same Dag structure that Airflow
 runs like any other source. The tasks can be ordinary Airflow operators, or a
 pointer to a task handler implemented in any language with a Task SDK, including
-Python, Java, and more.
+Python, Java, and more. Tasks can be organized into task groups.
 
 A document is declarative. Everything in it is a value, and the shape of each
 value decides what it means.
@@ -111,8 +111,25 @@ Dag-level keys
     Dag attributes sit at the top level, such as ``dag_id``, ``schedule``,
     ``params``. An unknown key is reported as an error.
 
+    ``doc_md`` is the Dag's documentation in Markdown. A string is used as
+    written, even one that ends in ``.md``; Airflow 3.4 read such a string from
+    a file. You can use ``{$f: path}`` to load the Markdown in its own file (see
+    `Values are literal by default`_). The path is resolved against the
+    directory containing the document, and a path outside it, including an
+    absolute path, is rejected:
+
+    .. code-block:: yaml
+
+        doc_md: {$f: README.md}
+
+    ``$f`` here needs ``$schema`` version 2027-02-28 or later; in a document
+    pinned to an older version, it is an error. No other marker is accepted
+    here.
+
 ``tasks``
-    A list of tasks. Each task has an ``id`` and at most one body.
+    A list of the Dag's tasks and task groups. An item with ``id:`` is a task,
+    which has at most one body. An item with ``group:`` is a task group, which
+    holds a ``tasks:`` list of its own, of the same kind (see `Task groups`_).
 
 Task body: ``uses`` or ``run``
     ``uses:`` names a ready-made operator by its fully-qualified Python import
@@ -125,7 +142,8 @@ Task body: ``uses`` or ``run``
 ``with``
     Operator-specific arguments. These are what you would pass to the operator's
     constructor. Read on to understand the value grammar you can use in these
-    arguments.
+    arguments. On a group, ``with:`` holds the group's arguments instead (see
+    `Group arguments`_).
 
 Task-level keys
     Scheduling and common attributes sit next to the body, distinct from
@@ -136,11 +154,137 @@ Task-level keys
     is neither is an error.
 
 ``needs``
-    A list of upstream tasks (referenced by ``id``) that must run before this
-    one. This describes an explicit dependency edge; XCom references in
+    A list of upstream tasks or task groups that must run before this task or
+    group. This describes an explicit dependency edge; XCom references in
     ``with:`` or ``run:`` are discovered automatically and do not need to be
-    repeated here.
+    repeated here (see `Dependencies`_).
 
+``extends``
+    A list of templates merged into the task or group (see
+    `Templates and extends`_).
+
+Task groups
+-----------
+
+A ``group:`` item is a :ref:`task group <concepts:taskgroups>`. Its ``tasks:``
+takes the same items as the Dag's, so groups nest:
+
+.. code-block:: yaml
+
+    tasks:
+      - id: start
+
+      - group: extract
+        needs: [start] # the group runs after start
+        tooltip: Extract the raw tables
+        tasks:
+          - id: orders # extract.orders
+          - id: customers # extract.customers
+
+      - id: join
+        needs: [extract] # join runs after the whole group
+
+A task or group inside a group gets the group's id as a prefix, so ``orders``
+above is ``extract.orders`` in the Dag. Each level of nesting adds
+its own prefix, and a group with ``prefix_group_id: false`` adds none. Tasks and
+groups share one namespace: no two may have the same id in the Dag. A group's id
+may contain letters, digits, ``_`` and ``-``, and a task id may not start with a
+dot, which marks a relative reference (see `Dependencies`_).
+
+Besides ``group``, ``tasks``, ``needs``, ``extends``, and ``with``, a group
+takes display arguments, e.g. ``tooltip``, ``group_display_name``, ``doc_md``.
+They are taken as written (see `Values are literal by default`_), except that
+``doc_md`` may also be read from a file with ``{$f: path}``. Any other key is an
+error, including ``default_args`` and callbacks; put those on the group's tasks,
+or through a template. A group must hold at least one task or group.
+
+Group arguments
+~~~~~~~~~~~~~~~
+
+A group can take arguments in ``with:``, so the tasks inside can share values
+given in one place. A task reads one with the ``{$arg: name}`` marker:
+
+.. code-block:: yaml
+
+    - id: list_tables
+
+    - group: extract
+      with:
+        source: warehouse
+        tables: {$x: list_tables}
+      tasks:
+        - id: dump
+          run:
+            source: {$arg: source}
+            tables: {$arg: tables} # dump runs after list_tables
+
+A group's argument may be any value a task's argument may be (see
+`Values are literal by default`_), a ``$x`` included. ``$arg`` is replaced by
+that value, so the value must suit the argument that reads it, as if it had been
+written there. ``$arg`` is the whole value of an argument in a task's ``with:``
+or ``run:``, or in a nested group's ``with:``; it cannot sit inside a list or
+mapping. The innermost enclosing group that binds the name is the one read. Only
+a group's ``with:`` binds names; a task's own ``with:`` does not.
+
+To read only part of a list or mapping argument, give ``at`` a key or an index,
+or a list of them to go further in. An index counts from 0, and a negative index
+counts from the end:
+
+.. code-block:: yaml
+
+    - group: extract
+      with:
+        sources: [warehouse, {$x: list_tables}]
+        config: {region: eu, buckets: [raw, clean]}
+      tasks:
+        - id: dump
+          run:
+            source: {$arg: sources, at: 0} # warehouse
+            tables: {$arg: sources, at: 1} # dump runs after list_tables
+            bucket: {$arg: config, at: [buckets, -1]} # clean
+
+A task depends only on the ``$x`` in the part it reads, so a task that reads
+``{$arg: sources, at: 0}`` above does not run after ``list_tables``. A ``$x``
+read this way is a whole value, so a ``run:`` task can take it even though the
+group argument holds it inside a list. ``at`` goes into a literal list or
+mapping only, and not into a marker such as ``$x``, whose value is known only
+when the task runs. A key or index that does not exist is an error.
+
+Dependencies
+------------
+
+A task runs after everything in its ``needs:``, and after every task whose
+output it reads with ``$x`` (see `Values are literal by default`_). Both name a
+task by its id in the Dag, such as ``extract.orders`` for a task in a group.
+This is the id the UI shows, and the one ``ti.xcom_pull`` takes in a ``$t``
+template.
+
+A reference that starts with a dot is relative instead. It starts from the group
+holding the task or group it is written on, so ``.load`` is ``load`` in that
+group, ``..load`` is ``load`` one group up, and each further dot goes up one
+more. Short ids joined by dots reach further in, such as ``.checks.row_count``.
+A relative reference follows the structure of the document, so it does not
+depend on ``prefix_group_id``:
+
+.. code-block:: yaml
+
+    - group: transform
+      tasks:
+        - id: join # transform.join
+        - group: checks # transform.checks
+          prefix_group_id: false
+          tasks:
+            - id: row_count # row_count
+              needs: [..join] # transform.join
+            - id: null_check
+              needs: [transform.join] # the same task, by its id in the Dag
+
+``needs:`` may also name a group, and a group may have ``needs:`` of its own. A
+task that needs group ``g`` runs after every task in ``g`` that has no
+downstream task inside ``g``. A group with ``needs: [x]`` runs ``x`` before
+every task in the group that has no upstream task inside it. ``$x`` names a task
+only, since a group has no output of its own, and a ``$x`` across groups adds an
+edge between the two tasks only.
 
 Templates and extends
 ---------------------
@@ -182,6 +326,44 @@ The assembled task is validated against the real operator, so a field the
 operator does not accept is reported as an error. It is also an error if a
 non-existent template is referenced.
 
+Templates for groups
+~~~~~~~~~~~~~~~~~~~~
+
+A group may ``extends`` a template too, which makes it easy to repeat a group.
+The template is merged into the group, not into its tasks, by the same rules,
+so each group that extends it can give it its own arguments in ``with:``:
+
+.. code-block:: yaml
+
+    templates:
+      regional_load:
+        tooltip: Load one region
+        tasks:
+          - id: extract
+            run: {region: {$arg: region}}
+          - id: load
+            run: {rows: {$x: .extract}}
+
+    tasks:
+      - group: eu # eu.extract, eu.load
+        extends: [regional_load]
+        with: {region: eu}
+
+      - group: us # us.extract, us.load
+        extends: [regional_load]
+        with: {region: us}
+
+      - id: publish
+        needs: [eu, us]
+        run: {eu_rows: {$x: eu.load}}
+
+A group template is self-contained. Every ``needs:`` and ``$x`` in what it
+gives is relative, and refers to one of its own tasks or groups. What it needs
+from outside comes in through the ``needs:`` and ``with:`` written on the group
+that extends it. A group that extends a template that gives ``tasks:`` cannot
+write ``tasks:`` itself. To share defaults between a group's tasks, have each
+task extend a template; a template on the group does not reach its tasks.
+
 
 Values are literal by default
 -----------------------------
@@ -192,7 +374,7 @@ example, ``"echo foo.sh"`` and ``"{{ not rendered }}"`` are
 taken as exactly that string, not a template, even if ``bash_command`` is listed
 on the operator as a template field.
 
-Four markers opt a value into special handling:
+The following markers opt a value into special handling:
 
 ``{$t: "..."}`` is a template string
     A Jinja template, rendered when the task runs. This is the only way a value
@@ -203,10 +385,11 @@ Four markers opt a value into special handling:
 ``{$x: id}`` references an upstream output
     The XCom output of an upstream task. ``{$x: extract}`` references
     ``extract``'s return value, and ``{$x: extract, key: rows}`` a specific
-    key (``key`` defaults to ``return_value``). Binding a value this way also
-    creates the dependency edge implicitly, so a task that consumes another's
-    output does not need to also list it in ``needs:``. The long form is
-    ``{$xcom: ...}``.
+    key (``key`` defaults to ``return_value``). The task is named as in
+    ``needs:``, by its id in the Dag or by a relative reference (see
+    `Dependencies`_). Binding a value this way also creates the dependency edge
+    implicitly, so a task that consumes another's output does not need to also
+    list it in ``needs:``. The long form is ``{$xcom: ...}``.
 
 ``{$f: path}`` reads a file's contents
     The contents of a file are read and used. The path is resolved against the
@@ -221,12 +404,17 @@ Four markers opt a value into special handling:
     meaning. For example, ``{$const: {$x: 1}}`` is the dict ``{"$x": 1}``, not
     an XCom.
 
+``{$arg: name}`` reads a group argument
+    The value an enclosing group binds to ``name`` in its ``with:``, used as if
+    it were written in place (see `Group arguments`_).
+
 ``$import`` gives a Python object, and is described in `Python objects`_.
 
 The ``$t``, ``$x`` and ``$f`` markers may only be used on a field specified by
-the operator as template-able (listed in ``template_fields``). Using them on any
-other field causes an error. ``$const``, ``$import``, and plain values may be
-used anywhere.
+the operator as template-able (listed in ``template_fields``), and ``$f`` also
+as the ``doc_md`` of the Dag (see `The shape of a document`_) or of a group
+(see `Task groups`_). Using them on any other field causes an error.
+``$const``, ``$import``, and plain values may be used anywhere.
 For an operator you write yourself, the operator decides which fields may accept
 markers; see `Using your own operators`_. ``$expand`` is not limited this way;
 see `Mapped tasks`_.
@@ -348,6 +536,22 @@ in ``__init__`` is generally considered bad practice in the first place. Such
 processing should generally be done in ``execute`` instead, which is always
 called after template rendering has been performed.
 
+Including template files
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+A template can pull in another file with Jinja's ``{% include %}``,
+``{% import %}``, or ``{% extends %}``. The file is looked up relative to the
+directory containing the YAML document:
+
+.. code-block:: yaml
+
+    tasks:
+      - id: report
+        uses: airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator
+        with:
+          sql:
+            $t: "{% include 'sql/report.sql' %}"
+
 Accepting a date, datetime, or delta argument
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -399,8 +603,8 @@ Reserved arguments
 A few names are reserved and cannot be set on a task. The task id comes from
 ``id``, not ``task_id``; arguments ``dag``, ``task_group``, and ``default_args``
 are not accepted. Use ``templates:`` and ``extends:`` for shared defaults in
-place of ``default_args``. (Support for task groups is planned for a future
-release.)
+place of ``default_args``, and put a task in a ``group:`` item's ``tasks:`` in
+place of ``task_group`` (see `Task groups`_).
 
 Scheduling
 ----------
@@ -444,7 +648,8 @@ writing task handlers, see `Task handlers <https://airflow.apache.org/docs/task-
 and :doc:`language-sdks/index` for other languages.
 
 Each argument in ``run:`` is either a JSON-serializable literal, or an upstream
-task's output, in the ``{$x: task}`` form, which also wires the dependency.
+task's output, in the ``{$x: task}`` form, which also wires the dependency. A
+``{$arg: name}`` must read a group argument that is one of these.
 ``$f`` and ``$const`` resolve to literals. Due to restrictions imposed by the
 cross-language task handler design, the ``run:`` syntax does not support
 a template (``$t``), a Python object (``$import``), a ``$x`` referencing a
@@ -454,17 +659,16 @@ value.
 Mapped tasks
 ------------
 
-A task can run once per element of a list, as :ref:`dynamic task mapping
-<dynamic-task-mapping>` does with ``.expand()`` in Python. Mark the argument
-that varies with ``$expand``; every other argument is shared by all instances,
-as ``.partial()`` does:
+A task can run once per element of a list, which is called
+:ref:`dynamic task mapping <dynamic-task-mapping>`. Mark the argument that
+varies with ``$expand``; every other argument is shared by all instances:
 
 .. code-block:: yaml
 
     - id: list_commands
       run: {}
 
-    # BashOperator.partial(env=...).expand(bash_command=list_commands)
+    # One instance per command list_commands returns, all with the same env.
     - id: run_commands
       uses: airflow.providers.standard.operators.bash.BashOperator
       with:
@@ -478,18 +682,19 @@ The value of ``$expand`` is the source to expand over:
 * ``{$x: task}`` gives one instance per item of an upstream task's return value.
   If that task is itself mapped, each of its non-null results gives one
   instance. A custom XCom ``key`` is not allowed.
-* ``{$zip: [a, b, ...]}`` pairs the items of several sources, as Python's
-  ``zip()``. It is as long as its shortest source, unless ``default`` is given
-  beside the ``$zip`` key (``{$zip: [...], default: null}``); it is then as long
-  as its longest source, and ``default`` fills in the missing items.
-* ``{$concat: [a, b, ...]}`` chains several sources, as Python's ``concat()``.
+* ``{$zip: [a, b, ...]}`` pairs the items of several sources: the first item of
+  each, then the second of each, and so on. It is as long as its shortest
+  source, unless ``default`` is given beside the ``$zip`` key
+  (``{$zip: [...], default: null}``); it is then as long as its longest source,
+  and ``default`` fills in the missing items.
+* ``{$concat: [a, b, ...]}`` chains several sources, one after another.
 
 The items of ``$zip`` and ``$concat`` are upstream outputs: each is a
 ``{$x: task}``, or another ``$zip`` or ``$concat``. A literal list is not
 allowed there.
 
 Marking more than one argument with ``$expand`` creates one instance for every
-combination of their items, as several ``.expand()`` keywords do.
+combination of their items.
 
 ``$expand`` works on any argument under ``with:``, not only on fields the
 operator templates. An expanded value is never rendered as a template, even when
@@ -500,12 +705,11 @@ Expanding keyword arguments
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 To vary several arguments together, put ``$expand`` as a key of ``with:`` (or
-``run:``) instead, as ``.expand_kwargs()`` does. Each element of the source is
-one instance's arguments:
+``run:``) instead. Each element of the source is one instance's arguments:
 
 .. code-block:: yaml
 
-    # S3CreateObjectOperator.partial(s3_bucket="reports").expand_kwargs([...])
+    # Two instances, each writing its own key and data to the same bucket.
     - id: write_reports
       uses: airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator
       with:
@@ -548,9 +752,9 @@ Using the results of a mapped task
 ``{$x: task}`` outside ``$expand`` gives a downstream task the non-null results
 of every instance of a mapped ``task``, in map-index order.
 
-Mapped tasks in YAML do not support ``map_index_template``, and there is no
-equivalent of ``.map()`` to transform each element yet. Transform the elements
-in an upstream task instead.
+Mapped tasks in YAML do not support ``map_index_template``, and cannot
+transform each element of a source before expanding over it yet. Transform the
+elements in an upstream task instead.
 
 Python objects
 --------------
@@ -769,8 +973,7 @@ implemented in a future release.
 * **Assets.** A task's ``inlets`` and ``outlets`` can only be given as Python
   objects with ``$import``, and not on a ``run:`` task (see `Inlets and
   outlets`_). A Dag cannot be scheduled on an asset (see `Scheduling`_).
-* **Task groups.** Tasks cannot be nested into groups (see `Reserved
-  arguments`_).
+* **Mapped task groups.** A task group cannot be mapped (see `Task groups`_).
 * **Arguments of a mapped code task.** A ``run:`` task can be mapped (see
   `Mapped tasks`_), but its task handler does not receive the arguments yet.
 * **Python objects on other keys.** ``$import`` is recognized only under
@@ -778,6 +981,8 @@ implemented in a future release.
   objects`_). A Python object cannot yet be given for other Dag- and task-level
   keys, such as ``executor_config`` or a ``Param`` in ``params``, or for a
   timetable's arguments.
+* **Template search path.** ``template_searchpath`` is not accepted (see
+  `Including template files`_).
 * **Templates in notifier arguments.** ``$t`` cannot be passed to ``$import``,
   so a notifier's message cannot be marked as a template yet.
 
