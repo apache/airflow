@@ -1522,6 +1522,51 @@ class TestSFTPHookAsync:
         assert not local_file.is_symlink()
         assert local_file.read_bytes() == content
 
+    @pytest.mark.parametrize("prefetch", [True, False])
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param(b"", id="empty"),
+            pytest.param(b"0123456789", id="several-chunks"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_retrieve_file_to_path_when_server_omits_the_open_file_size(
+        self, tmp_path, content, prefetch
+    ):
+        """Assert that the whole file is read when the server sends no size for the open file."""
+        remote_dir = tmp_path / "remote"
+        remote_dir.mkdir()
+        (remote_dir / "file").write_bytes(content)
+        local_file = tmp_path / "file"
+        local_file.write_bytes(b"old")
+
+        class NoAuthSSHServer(asyncssh.SSHServer):
+            def begin_auth(self, username):
+                return False
+
+        class NoSizeSFTPServer(asyncssh.SFTPServer):
+            def __init__(self, chan):
+                super().__init__(chan, chroot=os.fsencode(remote_dir))
+
+            def fstat(self, file_obj):
+                return SFTPAttrs(permissions=stat.S_IFREG | 0o644)
+
+        async with await asyncssh.listen(
+            "127.0.0.1",
+            0,
+            server_factory=NoAuthSSHServer,
+            server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+            sftp_factory=NoSizeSFTPServer,
+        ) as server:
+            ssh_conn = await asyncssh.connect(
+                "127.0.0.1", server.get_port(), username="airflow", known_hosts=None
+            )
+            with patch.object(SFTPHookAsync, "_get_conn", autospec=True, return_value=ssh_conn):
+                await SFTPHookAsync().retrieve_file("/file", str(local_file), chunk_size=4, prefetch=prefetch)
+
+        assert local_file.read_bytes() == content
+
     @pytest.mark.asyncio
     async def test_retrieve_file_to_existing_directory(self, sftp_hook_mocked, tmp_path):
         """Assert that an existing local directory target receives the file under its remote name."""
