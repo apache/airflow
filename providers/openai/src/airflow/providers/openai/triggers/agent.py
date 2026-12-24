@@ -27,40 +27,63 @@ from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 class OpenAIAgentSessionTrigger(BaseTrigger):
     """
-    Wait for the first turn of an exclusively owned Managed Agents session.
+    Wait for an exclusively owned Managed Agents session.
+
+    Without an outcome, this waits for the first turn. With one, it waits for the verdict
+    of the outcome evaluation.
 
     :param conn_id: OpenAI connection ID.
-    :param session_id: Fresh session whose first turn is being awaited.
+    :param session_id: Fresh session being awaited.
     :param poll_interval: Seconds between polls.
     :param end_time: Epoch deadline, preserved across triggerer restarts.
+    :param outcome_id: ID of the session's outcome, if known.
+    :param outcome_max_iterations: ``max_iterations`` of the outcome, or ``None`` without an outcome.
     """
 
-    def __init__(self, conn_id: str, session_id: str, poll_interval: float, end_time: float) -> None:
+    def __init__(
+        self,
+        conn_id: str,
+        session_id: str,
+        poll_interval: float,
+        end_time: float,
+        outcome_id: str | None = None,
+        outcome_max_iterations: int | None = None,
+    ) -> None:
         super().__init__()
         self.conn_id = conn_id
         self.session_id = session_id
         self.poll_interval = poll_interval
         self.end_time = end_time
+        self.outcome_id = outcome_id
+        self.outcome_max_iterations = outcome_max_iterations
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize identifiers and the absolute deadline, without credentials."""
-        return (
-            "airflow.providers.openai.triggers.agent.OpenAIAgentSessionTrigger",
-            {
-                "conn_id": self.conn_id,
-                "session_id": self.session_id,
-                "poll_interval": self.poll_interval,
-                "end_time": self.end_time,
-            },
-        )
+        kwargs: dict[str, Any] = {
+            "conn_id": self.conn_id,
+            "session_id": self.session_id,
+            "poll_interval": self.poll_interval,
+            "end_time": self.end_time,
+        }
+        # Added only with an outcome, so triggerers not yet upgraded can still build other triggers.
+        if self.outcome_max_iterations is not None:
+            kwargs["outcome_id"] = self.outcome_id
+            kwargs["outcome_max_iterations"] = self.outcome_max_iterations
+        return ("airflow.providers.openai.triggers.agent.OpenAIAgentSessionTrigger", kwargs)
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         """Poll off the event loop and emit one terminal result."""
         hook = OpenAIHook(conn_id=self.conn_id)
         consecutive_failures = 0
+        outcome_kwargs: dict[str, Any] = {}
+        if self.outcome_max_iterations is not None:
+            outcome_kwargs = {
+                "outcome_id": self.outcome_id,
+                "outcome_max_iterations": self.outcome_max_iterations,
+            }
         while time.time() < self.end_time:
             try:
-                result = await asyncio.to_thread(hook.poll_agent_session, self.session_id)
+                result = await asyncio.to_thread(hook.poll_agent_session, self.session_id, **outcome_kwargs)
             except Exception as exc:
                 # Tolerate transient polling errors rather than cancelling a live session.
                 consecutive_failures += 1
@@ -83,7 +106,10 @@ class OpenAIAgentSessionTrigger(BaseTrigger):
     async def on_kill(self) -> None:
         """Cancel a killed deferred task's turn on Airflow versions supporting trigger cleanup."""
         hook = OpenAIHook(conn_id=self.conn_id)
+        cancel_kwargs: dict[str, Any] = {}
+        if self.outcome_max_iterations is not None:
+            cancel_kwargs = {"clear_outcome": True}
         try:
-            await asyncio.to_thread(hook.cancel_agent_session, self.session_id)
+            await asyncio.to_thread(hook.cancel_agent_session, self.session_id, **cancel_kwargs)
         except Exception:
             self.log.exception("Could not cancel agent session %s", self.session_id)
