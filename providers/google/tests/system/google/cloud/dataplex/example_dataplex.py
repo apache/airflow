@@ -103,11 +103,31 @@ with DAG(
         destination_object=SPARK_FILE_NAME,
         recursive=True,
     )
+    # The dry runs use the same IDs as the real creates below, which fail if a dry run created anything.
+    validate_lake = DataplexCreateLakeOperator(
+        project_id=PROJECT_ID,
+        region=REGION,
+        body=EXAMPLE_LAKE_BODY,
+        lake_id=LAKE_ID,
+        validate_only=True,
+        task_id="validate_lake",
+    )
+
     # [START howto_dataplex_create_lake_operator]
     create_lake = DataplexCreateLakeOperator(
         project_id=PROJECT_ID, region=REGION, body=EXAMPLE_LAKE_BODY, lake_id=LAKE_ID, task_id="create_lake"
     )
     # [END howto_dataplex_create_lake_operator]
+
+    validate_dataplex_task = DataplexCreateTaskOperator(
+        project_id=PROJECT_ID,
+        region=REGION,
+        lake_id=LAKE_ID,
+        body=EXAMPLE_TASK_BODY,
+        dataplex_task_id=DATAPLEX_TASK_ID,
+        validate_only=True,
+        task_id="validate_dataplex_task",
+    )
 
     # [START howto_dataplex_create_task_operator]
     create_dataplex_task = DataplexCreateTaskOperator(
@@ -198,7 +218,9 @@ with DAG(
         create_bucket,
         sync_bucket,
         # TEST BODY
+        validate_lake,
         create_lake,
+        validate_dataplex_task,
         create_dataplex_task,
         get_dataplex_task,
         list_dataplex_task,
