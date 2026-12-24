@@ -115,6 +115,21 @@ class AddParamsToSupervisorTIRunContext(VersionChange):
     instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("params").didnt_exist,)
 
 
+class AddReturnsDagResultToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``returns_dag_result`` flag a runtime uses to mark the XComs of a Dag result task.
+
+    The supervisor-schema mirror of the execution API's ``AddReturnsDagResultToTIRunContext``,
+    named apart so the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("returns_dag_result").didnt_exist,
+    )
+
+
 class AddExternalClearTargetToSucceedTask(VersionChange):
     """
     Add the ``external_clear_target`` a task reports with its success, for cross-Dag clears.

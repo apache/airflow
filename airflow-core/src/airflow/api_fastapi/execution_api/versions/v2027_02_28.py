@@ -79,6 +79,20 @@ class AddExecutionTimeoutToTIRunContext(VersionChange):
         response.body.pop("execution_timeout", None)
 
 
+class AddReturnsDagResultToTIRunContext(VersionChange):
+    """Add ``returns_dag_result`` so a language SDK runtime flags the XComs of a Dag result task."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("returns_dag_result").didnt_exist,
+    )
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_returns_dag_result_field(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``returns_dag_result`` from the run context for older clients."""
+        response.body.pop("returns_dag_result", None)
+
+
 class AddAssetDescriptionField(VersionChange):
     """Add ``description`` to the asset a task fetches or receives with an asset event."""
 

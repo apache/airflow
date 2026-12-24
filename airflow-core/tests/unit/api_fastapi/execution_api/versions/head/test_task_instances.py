@@ -77,7 +77,7 @@ from airflow.models.taskinstance import TaskInstance, clear_loop_task_instances,
 from airflow.models.xcom import EXTERNAL_CLEAR_TARGET_XCOM_KEY, XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import Asset, Param, TaskGroup, TriggerRule, task, task_group
+from airflow.sdk import Asset, Param, TaskGroup, TriggerRule, result, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.serialization.definitions.param import SerializedParam, SerializedParamsDict
 from airflow.state.metastore import MetastoreBackend
@@ -1733,6 +1733,53 @@ class TestTIRunState:
 
         assert response.status_code == 500
         assert response.json()["detail"]["reason"] == "invalid_params"
+
+    @pytest.mark.parametrize(
+        ("stub", "marked", "expected"),
+        [
+            pytest.param(True, True, True, id="result-stub"),
+            pytest.param(True, False, False, id="plain-stub"),
+            # A Python task never loads the serialized Dag here, so it gets no flag.
+            pytest.param(False, True, False, id="result-python-task"),
+        ],
+    )
+    def test_ti_run_returns_dag_result_flag(self, client, dag_maker, stub, marked, expected):
+        with dag_maker("test_returns_dag_result_dag", serialized=True):
+
+            @(task.stub(queue="x") if stub else task)
+            def total(): ...
+
+            if marked:
+                result(total)
+            total()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        assert response.status_code == 200
+        body = response.json()
+        assert body.get("returns_dag_result", False) is expected
+        assert ("returns_dag_result" in body) == expected
+
+    def test_ti_run_returns_dag_result_flag_for_mapped_stub(self, client, dag_maker):
+        with dag_maker("test_mapped_stub_dag_result", serialized=True):
+
+            @result
+            @task.stub(queue="x")
+            def transform(country: str): ...
+
+            transform.expand(country=["uk", "fr"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        assert response.status_code == 200
+        assert response.json()["returns_dag_result"] is True
 
     def test_arg_bindings_adapter_rejects_unknown_kind(self):
         """The discriminated union refuses serialized specs with an unrecognised kind."""
