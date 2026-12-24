@@ -1781,6 +1781,14 @@ class DagFileProcessorManager(LoggingMixin):
         """Return the bundle-relative locations of the files and of the definitions found in them."""
         return {loc for file in present for loc in (str(file.rel_path), *file.definition_locs)}
 
+    def _has_unparsed_files(self, present: set[DagFileInfo]) -> bool:
+        """Return whether any listed file has not finished a parse yet, such as a file just added or moved."""
+        stats_by_presence_key = self._resolve_stats_by_presence_key()
+        return any(
+            (stat := stats_by_presence_key.get(file.presence_key)) is None or stat.last_finish_time is None
+            for file in present
+        )
+
     def deactivate_deleted_dags(self, bundle_name: str, present: set[DagFileInfo]) -> None:
         """
         Deactivate Dags whose files are no longer present in the bundle.
@@ -1809,7 +1817,12 @@ class DagFileProcessorManager(LoggingMixin):
                     )
                     # Only run cleanup if we actually deactivated any DAGs
                     # This avoids unnecessary DELETE queries in the common case where no DAGs were deleted
-                    if any_deactivated:
+                    #
+                    # While the listing has files that are not parsed yet, the removal waits for a later pass:
+                    # a Dag that only moved to such a file stays stale until it is parsed, and removing its
+                    # references now could get its assets orphaned. A later pass still finds the Dags of
+                    # deleted files, since they stay missing from the listing.
+                    if any_deactivated and not self._has_unparsed_files(present):
                         # Flush first so the removal query sees the Dags just marked stale.
                         session.flush()
                         remove_references_to_deleted_dags(session=session)
