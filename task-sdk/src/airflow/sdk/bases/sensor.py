@@ -41,6 +41,7 @@ from airflow.sdk.exceptions import (
 
 if TYPE_CHECKING:
     from airflow.sdk.definitions.context import Context
+    from airflow.sdk.types import RuntimeTaskInstanceProtocol
 
 
 class PokeReturnValue:
@@ -78,10 +79,11 @@ class BaseSensorOperator(BaseOperator):
         This should not be confused with ``execution_timeout`` of the
         ``BaseOperator`` class. ``timeout`` measures the time elapsed between the
         first poke and the current time (taking into account any
-        reschedule delay between each poke), while ``execution_timeout``
+        reschedule delay between each poke, and any earlier tries: a retry
+        does not reset it, clearing the task does), while ``execution_timeout``
         checks the **running** time of the task (leaving out any reschedule
         delay). In case that the ``mode`` is ``poke`` (see below), both of
-        them are equivalent (as the sensor is never rescheduled), which is not
+        them are equivalent within a try (as the sensor is never rescheduled), which is not
         the case in ``reschedule`` mode.
     :param mode: How the sensor operates.
         Options are: ``{ poke | reschedule }``, default is ``poke``.
@@ -182,11 +184,13 @@ class BaseSensorOperator(BaseOperator):
 
     def execute(self, context: Context) -> Any:
         started_at: datetime.datetime | float
+        # The timeout counts from the first try, so a retry only gets what is left of it.
+        first_try_start_date = self._get_first_try_start_date(context)
 
         if self.reschedule:
-            ti = context["ti"]
-            first_reschedule_date = ti.get_first_reschedule_date(context)
-            started_at = start_date = first_reschedule_date or timezone.utcnow()
+            # A sensor that began before the server kept that date only has its first reschedule to go by.
+            starts = (first_try_start_date, context["ti"].get_first_reschedule_date(context))
+            started_at = start_date = min((start for start in starts if start), default=timezone.utcnow())
 
             def run_duration() -> float:
                 # If we are in reschedule mode, then we have to compute diff
@@ -195,9 +199,12 @@ class BaseSensorOperator(BaseOperator):
 
         else:
             started_at = start_monotonic = time.monotonic()
+            already_waited = (
+                (timezone.utcnow() - first_try_start_date).total_seconds() if first_try_start_date else 0.0
+            )
 
             def run_duration() -> float:
-                return time.monotonic() - start_monotonic
+                return already_waited + time.monotonic() - start_monotonic
 
         poke_count = 1
 
@@ -264,6 +271,22 @@ class BaseSensorOperator(BaseOperator):
             if self.never_fail:
                 raise AirflowSkipException("Skipping due to never_fail is set to True.") from e
             raise
+
+    @staticmethod
+    def _get_first_try_start_date(context: Context) -> datetime.datetime | None:
+        """Return when the first try started, None if unknown: poke mode may run without a real task instance."""
+        started = getattr(context.get("ti") if context else None, "first_try_start_date", None)
+        return started if isinstance(started, datetime.datetime) else None
+
+    def _get_timeout_left_by_earlier_tries(self, ti: RuntimeTaskInstanceProtocol) -> timedelta | None:
+        """Return what is left of the timeout on a retry, None on the first try, which has all of it."""
+        started = ti.first_try_start_date
+        if started is None or started >= ti.start_date:
+            return None
+        # A subclass may set its own timeout after __init__ validated it, e.g. to None for no limit.
+        if not isinstance(self.timeout, (int, float, timedelta)):
+            return None
+        return max(started + self._coerce_timeout(self.timeout) - timezone.utcnow(), timedelta(0))
 
     def _get_next_poke_interval(
         self,

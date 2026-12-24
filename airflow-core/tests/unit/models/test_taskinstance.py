@@ -991,6 +991,7 @@ class TestTaskInstance:
             ti.hostname, ti.unixname, ti.pid = "worker", "airflow", 1234
             ti.queued_dttm = ti.scheduled_dttm = ti.last_heartbeat_at = now - datetime.timedelta(minutes=1)
             ti.queued_by_job_id = 7
+            ti.first_try_start_date = now - datetime.timedelta(hours=2)
             ti.external_executor_id = "worker-id"
             ti.trigger_id = trigger.id
             ti.trigger_timeout = now + datetime.timedelta(hours=1)
@@ -1076,6 +1077,7 @@ class TestTaskInstance:
             return changes
 
         assert get_changes("in_bulk") == get_changes("one_by_one")
+        assert "first_try_start_date" not in get_changes("in_bulk")[1][0]
 
     @time_machine.travel("2026-11-16 12:00:00+00:00", tick=False)
     @mock.patch("airflow.models.taskinstance._RESET_BATCH_SIZE", 2)
@@ -3203,6 +3205,7 @@ class TestTaskInstance:
             "retry_delay_override": 60.0,
             "retry_reason": "Rate limit, backing off",
             "retry_at": None,
+            "first_try_start_date": None,
             "working_set": True,
             "archived_reason": None,
         }
@@ -4024,6 +4027,57 @@ def test_defer_task_with_trigger_timeout(create_task_instance):
     # Check trigger_timeout is set correctly (within a small tolerance)
     expected_timeout = now + timeout
     assert abs((ti.trigger_timeout - expected_timeout).total_seconds()) < 5
+
+
+@pytest.mark.parametrize(
+    ("operator_class", "first_try_started_ago", "expected_left"),
+    [
+        pytest.param(BaseSensorOperator, None, datetime.timedelta(hours=1), id="sensor-first-try"),
+        pytest.param(
+            BaseSensorOperator,
+            datetime.timedelta(minutes=40),
+            datetime.timedelta(minutes=20),
+            id="sensor-retry",
+        ),
+        pytest.param(
+            BaseOperator, datetime.timedelta(minutes=40), datetime.timedelta(hours=1), id="not-a-sensor"
+        ),
+    ],
+)
+@pytest.mark.parametrize("mapped", [False, True])
+def test_defer_task_sensor_timeout_spans_retries(
+    dag_maker, session, time_machine, operator_class, first_try_started_ago, expected_left, mapped
+):
+    """A sensor the scheduler defers only gets what its earlier tries left of the timeout."""
+    from airflow.triggers.base import StartTriggerArgs
+
+    now = timezone.datetime(2026, 1, 1, 12)
+    time_machine.move_to(now, tick=False)
+
+    class StartsInTriggerer(operator_class):
+        start_from_trigger = True
+        start_trigger_args = StartTriggerArgs(
+            trigger_cls="airflow.triggers.testing.SuccessTrigger",
+            next_method="execute_complete",
+            trigger_kwargs={},
+            timeout=datetime.timedelta(hours=1),
+        )
+
+    with dag_maker("test_defer_task_sensor_timeout", serialized=True, session=session):
+        if mapped:
+            StartsInTriggerer.partial(task_id="wait").expand(doc=["a"])
+        else:
+            StartsInTriggerer(task_id="wait")
+    dag_run = dag_maker.create_dagrun(session=session)
+    (ti,) = dag_run.get_task_instances(session=session)
+    ti.task = dag_maker.serialized_dag.get_task("wait")
+    first_try_start_date = now - first_try_started_ago if first_try_started_ago else None
+    ti.first_try_start_date = first_try_start_date
+
+    assert ti.defer_task(session=session)
+
+    assert ti.trigger_timeout == now + expected_left
+    assert ti.first_try_start_date == (first_try_start_date or now)
 
 
 @pytest.mark.parametrize(

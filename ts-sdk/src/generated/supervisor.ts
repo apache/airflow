@@ -265,6 +265,7 @@ export type ResumesFromIndex = number;
 export type ExpandedTiCount = number;
 export type TaskRescheduleCount = number;
 export type FirstTaskRescheduleStartDate = string | null;
+export type FirstTryStartDate = string | null;
 export type MaxTries = number;
 export type Key = string;
 export type Value = string;
@@ -1216,6 +1217,7 @@ export interface TIRunContext {
   expanded_ti_count?: ExpandedTiCount;
   task_reschedule_count?: TaskRescheduleCount;
   first_task_reschedule_start_date?: FirstTaskRescheduleStartDate;
+  first_try_start_date?: FirstTryStartDate;
   max_tries: MaxTries;
   variables?: Variables;
   connections?: Connections;

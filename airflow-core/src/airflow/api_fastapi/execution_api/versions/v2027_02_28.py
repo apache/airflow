@@ -117,6 +117,20 @@ class AddParamsToTIRunContext(VersionChangeWithSideEffects):
         response.body.pop("params", None)
 
 
+class AddFirstTryStartDateToTIRunContext(VersionChange):
+    """Add ``first_try_start_date`` so a sensor's timeout spans its retries."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("first_try_start_date").didnt_exist,
+    )
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_first_try_start_date_field(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``first_try_start_date`` from the run context for older clients."""
+        response.body.pop("first_try_start_date", None)
+
+
 class AddExternalClearTargetField(VersionChange):
     """Add the ``external_clear_target`` field a task reports with its success, for cross-Dag clears."""
 

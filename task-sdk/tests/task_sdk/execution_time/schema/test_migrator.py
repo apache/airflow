@@ -786,6 +786,16 @@ class TestRealBundleArgBindingsDowngrade:
             assert "returns_dag_result" not in context
 
     @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+    def test_first_try_start_date_follows_supervisor_version(self, real_migrator, startup_details, version):
+        first_try_start_date = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+        startup_details.ti_context.first_try_start_date = first_try_start_date
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        assert context.get("first_try_start_date") == (
+            first_try_start_date if version == "2027-02-28" else None
+        )
+
+    @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
     def test_arg_bindings_kept_from_version_that_added_them(self, real_migrator, startup_details, version):
         out = real_migrator.downgrade(startup_details, version)
         assert out.ti_context.arg_bindings is not None

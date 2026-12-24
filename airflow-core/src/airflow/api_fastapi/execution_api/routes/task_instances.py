@@ -201,6 +201,7 @@ def ti_run(
             TI.try_number,
             TI.max_tries,
             TI.start_date,
+            TI.first_try_start_date,
             TI.queue,
             TI.queued_dttm,
             TI.next_method,
@@ -325,6 +326,8 @@ def ti_run(
         # queued_dttm is unset only for runs that skip the scheduler's queueing, e.g. dag.test().
         emit_queued_duration = ti.queued_dttm is not None
 
+    # The row's start_date covers a try that was already deferred when this column was added.
+    first_try_start_date = ti.first_try_start_date or ti.start_date or ti_run_payload.start_date
     # Ensure there is no end date set and clear retry policy overrides from the previous attempt.
     query = query.values(
         end_date=None,
@@ -336,6 +339,7 @@ def ti_run(
         retry_delay_override=None,
         retry_at=None,
         retry_reason=None,
+        first_try_start_date=first_try_start_date,
     )
 
     try:
@@ -400,6 +404,9 @@ def ti_run(
                 context.loop = loop
         if first_task_reschedule_start_date is not None:
             context.first_task_reschedule_start_date = first_task_reschedule_start_date
+        # Compared rather than sent whenever stored, so that a duplicate start request gets the same answer.
+        if first_try_start_date < ti_run_payload.start_date:
+            context.first_try_start_date = first_try_start_date
 
         # Only a lang-SDK (foreign-runtime) task needs its definition here: a Python task parses its
         # Dag file itself. ti.is_stub carries the row's own copy of the serialized flag, so a Python

@@ -1326,6 +1326,22 @@ class TestDagRun:
         flaky_ti.refresh_from_db()
         assert flaky_ti.state is None
 
+    def test_restored_task_instance_starts_a_new_sensor_timeout(self, dag_maker, session):
+        with dag_maker("test_restored_first_try_start_date", session=session):
+            EmptyOperator(task_id="flaky_task")
+        dag_run = dag_maker.create_dagrun(session=session)
+        (ti,) = dag_run.get_task_instances(session=session)
+        ti.state = TaskInstanceState.REMOVED
+        ti.try_number = 1
+        ti.first_try_start_date = DEFAULT_DATE
+        session.flush()
+
+        dag_run.verify_integrity(dag_version_id=ti.dag_version_id, session=session)
+
+        (restored,) = dag_run.get_task_instances(session=session)
+        assert (restored.state, restored.try_number) == (None, 2)
+        assert restored.first_try_start_date is None
+
     def test_already_added_task_instances_can_be_ignored(self, dag_maker, session):
         with dag_maker("triggered_dag", schedule=datetime.timedelta(days=1), start_date=DEFAULT_DATE) as dag:
             ...

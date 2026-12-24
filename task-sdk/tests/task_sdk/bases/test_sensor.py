@@ -19,9 +19,11 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import TYPE_CHECKING
+from unittest import mock
 from unittest.mock import Mock
 
 import pytest
+import structlog
 import time_machine
 
 from airflow.models.trigger import TriggerFailureReason
@@ -39,6 +41,7 @@ from airflow.sdk.exceptions import (
     TaskDeferralError,
 )
 from airflow.sdk.execution_time.comms import RescheduleTask, TaskRescheduleStartDate
+from airflow.sdk.execution_time.task_runner import run
 from airflow.sdk.timezone import datetime
 
 from tests_common.test_utils.config import conf_vars
@@ -593,6 +596,58 @@ class TestBaseSensor:
         state, _, error = _run_task()
         assert isinstance(error, AirflowSensorTimeout)
         assert state == TaskInstanceState.FAILED
+
+    @pytest.mark.parametrize("mode", ["poke", "reschedule"])
+    @pytest.mark.parametrize(
+        ("soft_fail", "expected_state", "expected_error"),
+        [
+            (False, TaskInstanceState.FAILED, AirflowSensorTimeout),
+            (True, TaskInstanceState.SKIPPED, type(None)),
+        ],
+    )
+    @mock.patch("airflow.sdk.bases.sensor.time.sleep", autospec=True, side_effect=AssertionError)
+    def test_timeout_counts_time_spent_in_earlier_tries(
+        self,
+        mock_sleep,
+        soft_fail,
+        expected_state,
+        expected_error,
+        mode,
+        make_sensor,
+        create_runtime_ti,
+        time_machine,
+        mock_supervisor_comms,
+    ):
+        """Test that a retry only gets what is left of the timeout since the first try started."""
+        first_try_start_date = timezone.datetime(2025, 1, 1)
+        time_machine.move_to(first_try_start_date + timedelta(seconds=61), tick=False)
+        sensor = make_sensor(False, poke_interval=5, timeout=60, retries=1, mode=mode, soft_fail=soft_fail)
+        ti = create_runtime_ti(task=sensor, try_number=2)
+        ti._ti_context_from_server.first_try_start_date = first_try_start_date
+
+        state, _, error = run(ti, context=ti.get_template_context(), log=structlog.get_logger())
+
+        assert state == expected_state
+        assert isinstance(error, expected_error)
+        mock_sleep.assert_not_called()
+
+    def test_timeout_counts_reschedules_from_before_the_first_try_start_was_recorded(
+        self, make_sensor, create_runtime_ti, make_ti_context, time_machine, mock_supervisor_comms
+    ):
+        """Test that a sensor rescheduled by an older server keeps counting from its first reschedule."""
+        now = timezone.datetime(2025, 1, 1)
+        time_machine.move_to(now, tick=False)
+        sensor = make_sensor(False, poke_interval=5, timeout=60, mode="reschedule")
+        ti = create_runtime_ti(task=sensor, task_reschedule_count=1)
+        ti._ti_context_from_server = make_ti_context(
+            task_reschedule_count=1, first_task_reschedule_start_date=now - timedelta(seconds=61)
+        )
+        ti._ti_context_from_server.first_try_start_date = now
+
+        state, _, error = run(ti, context=ti.get_template_context(), log=structlog.get_logger())
+
+        assert state == TaskInstanceState.FAILED
+        assert isinstance(error, AirflowSensorTimeout)
 
     def test_sensor_with_xcom(self, make_sensor):
         xcom_value = "TestValue"

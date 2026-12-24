@@ -5870,6 +5870,19 @@
           "default": null,
           "title": "First Task Reschedule Start Date"
         },
+        "first_try_start_date": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "First Try Start Date"
+        },
         "max_tries": {
           "title": "Max Tries",
           "type": "integer"

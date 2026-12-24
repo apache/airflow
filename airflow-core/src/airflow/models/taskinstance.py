@@ -586,6 +586,7 @@ def clear_task_instances(
             ti.retry_reason = None
             ti.retry_delay_override = None
             ti.retry_at = None
+            ti.first_try_start_date = None
             ti.clear_next_method_args()
             # Match DagVersion to latest serialized DAG when running on the latest version.
             if use_latest_version:
@@ -1320,6 +1321,9 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
     # When an UP_FOR_RETRY attempt becomes due; written by the scheduler on its first pass after the
     # attempt is created.
     retry_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    # When the first try started. A retry keeps it and a clear resets it, so a sensor's timeout
+    # spans its retries.
+    first_try_start_date: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
     __table_args__ = (
         # Do not index last_heartbeat_at or updated_at: every heartbeat writes both, and an index on either
@@ -2070,6 +2074,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         else:
             successor.max_tries = max(self.max_tries or 0, self.try_number)
         successor.state = None
+        successor.first_try_start_date = None
         successor.clear_next_method_args()
         session.flush()
         return successor
@@ -2946,9 +2951,15 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             trigger_kwargs = start_trigger_args.trigger_kwargs or {}
             timeout = start_trigger_args.timeout
 
+            self.start_date = timezone.utcnow()
+            if self.first_try_start_date is None:
+                self.first_try_start_date = self.start_date
+
             # Calculate timeout too if it was passed
             if timeout is not None:
-                self.trigger_timeout = timezone.utcnow() + timeout
+                # A sensor's timeout spans its retries, see BaseSensorOperator in the Task SDK.
+                is_sensor = ReadyToRescheduleDep() in self.task.deps
+                self.trigger_timeout = (self.first_try_start_date if is_sensor else self.start_date) + timeout
             else:
                 self.trigger_timeout = None
 
@@ -2984,7 +2995,6 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             self.trigger_id = trigger_row.id
             self.next_method = start_trigger_args.next_method
             self.next_kwargs = stringify_encoding_keys(start_trigger_args.next_kwargs or {})
-            self.start_date = timezone.utcnow()
 
             # If an execution_timeout is set, set the timeout to the minimum of
             # it and the trigger timeout
