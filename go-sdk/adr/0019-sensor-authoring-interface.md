@@ -46,6 +46,10 @@ loop. This ADR records the Go spelling.
    returns from its constructor, with `IsSensor` and its defaults in `SensorDefaults` set in `provider.Meta`. The
    operator spec exports the defaults, so the Dag, or a binding in another language, reads them without calling
    the constructor.
+5. **`BaseSensor` forwards `PreExecute`, `PostExecute` and `OnKill` to the `Poker`.** The runtime finds them with a
+   type assertion on the operator (Go ADR 18), and the operator is the `BaseSensor`, so a method that only the
+   `Poker` has would never run. `BaseSensor` implements all three. Each calls the `Poker` when it implements
+   `PreExecuter`, `PostExecuter` or `Killer`, and does nothing otherwise.
 
 ## Signature
 
@@ -86,7 +90,8 @@ type SensorFunc struct {
 // Sensor makes poke a stub sensor for TaskHandler. poke has the shape that DagRef.Sensor takes.
 func Sensor(poke any, spec SensorSpec) SensorFunc
 
-// Poker is what a provider sensor writes in place of Execute.
+// Poker is what a provider sensor writes in place of Execute. It may also implement PreExecuter[A],
+// PostExecuter[A, V] and Killer (Go ADR 18), which BaseSensor calls.
 type Poker[A, V any] interface {
     Poke(actx Context, args A) (value V, done bool, err error)
 }
@@ -98,6 +103,12 @@ type BaseSensor[A, V any] struct {
 
 // Execute runs the poke loop with the task's effective settings.
 func (s *BaseSensor[A, V]) Execute(actx Context, args A) (V, error)
+
+// PreExecute, PostExecute and OnKill make BaseSensor a PreExecuter, a PostExecuter and a Killer, which is what
+// the runtime looks for. Each calls the Poker when it implements the interface, and does nothing otherwise.
+func (s *BaseSensor[A, V]) PreExecute(actx Context, args A) error
+func (s *BaseSensor[A, V]) PostExecute(actx Context, args A, result V) error
+func (s *BaseSensor[A, V]) OnKill(ctx context.Context)
 ```
 
 ```go

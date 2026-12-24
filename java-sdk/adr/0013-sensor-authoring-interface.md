@@ -33,7 +33,9 @@ loop. This ADR records the Java spelling on both surfaces of [ADR-0002](0002-nat
 1. **`@Airflow.Task.Sensor` is `@task.sensor`.** In a Dag class it takes the place of `@Airflow.Task`, with the
    same task attributes plus the sensor settings. The method body is the poke, and it returns `boolean` or
    `PokeResult<T>`. The processor generates a `BaseSensor` subclass where it would generate a `Task`, so the author
-   never writes `execute`.
+   never writes `execute`. The wiring view ([ADR-0002](0002-native-dag-interface.md)) unwraps the return type, so a
+   `PokeResult<T>` gives a `TaskRef<T>`. A `boolean` poke gives a `TaskRef<Void>`, since it pushes no XCom, as in
+   Python.
 2. **`@Airflow.TaskHandler.Sensor` is a stub sensor.** It takes `dag` and `task`, as `@Airflow.TaskHandler` does,
    plus the sensor settings. It has no task attributes such as `retries`, because a stub task's attributes live on
    the Python stub. The generated sensor registers as a task handler, so the handler lookup does not change.

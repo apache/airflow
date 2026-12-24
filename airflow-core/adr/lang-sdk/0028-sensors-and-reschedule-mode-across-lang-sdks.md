@@ -45,10 +45,21 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
    `timeout`, `mode` (`poke` or `reschedule`), `exponential_backoff`, `max_wait`, `soft_fail`,
    `never_fail` and `silent_fail`. Setting both `soft_fail` and `never_fail` fails when the Dag is
    read. With no `timeout`, the SDK uses `[sensors] default_timeout`, which the coordinator passes
-   as `AIRFLOW__SENSORS__DEFAULT_TIMEOUT`, the way it already passes `default_deferrable`. The two flags
-   differ, as in [Python](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/bases/sensor.py#L206-L243): `soft_fail` skips the task on a timeout, but an ordinary error
-   from `poke` still fails it. `never_fail` skips the task on an ordinary error from `poke`, but a timeout
-   still fails it.
+   as `AIRFLOW__SENSORS__DEFAULT_TIMEOUT`, the way it already passes `default_deferrable`. The flags act on a
+   failure by where it comes from, as in [Python](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/bases/sensor.py#L206-L243):
+   - The sensor's own `timeout`: `soft_fail` skips the task. `never_fail` does not apply, so otherwise the task fails
+     without retry.
+   - An `execution_timeout` that fires during a poke, or the SDK's fail-fast error from `poke` (ADR-0021): `soft_fail`
+     and `never_fail` each skip the task. Without either flag, `execution_timeout` fails the task and retries apply,
+     and the fail-fast error fails it without retry. If `execution_timeout` fires while the sensor waits between
+     pokes, no flag applies and the task fails.
+   - Any other error from `poke`: `silent_fail` is checked first, so the sensor logs the error and pokes again, even
+     when `never_fail` is set. Without `silent_fail`, `never_fail` skips the task. With `soft_fail` or no
+     flag, the task fails and retries apply.
+
+   TypeScript and Go stop a task at `execution_timeout` themselves (ADR-0021), so their poke loops see it during a
+   poke. The Java runtime does not stop a task at `execution_timeout` yet, so a Java sensor skips on it only after
+   that changes.
 4. **In reschedule mode, a poke that is not done ends the run.** The runtime sends `RescheduleTask`
    with the next poke time and exits, and the scheduler runs the task again after that time. Each
    run is a new process, so a sensor keeps nothing in memory between pokes.
@@ -81,4 +92,5 @@ Deferrable sensors are out of scope (ADR-0029).
 Each SDK runtime gets the poke loop, and the coordinator passes one more config value. The
 scheduler and the Execution API do not change. A reschedule-mode sensor starts a new runtime
 process for every poke, which costs more for the JVM than for Go, so short `poke_interval` values
-fit poke mode better.
+fit poke mode better. The TypeScript and Go runtimes change so that a sensor with `soft_fail` or `never_fail` ends
+skipped when `execution_timeout` fires during a poke. Today they fail a timed-out task whatever it returns.
