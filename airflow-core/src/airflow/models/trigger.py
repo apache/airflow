@@ -503,7 +503,8 @@ class Trigger(Base):
             .options(selectinload(cls.asset_watchers).selectinload(AssetWatcherModel.asset))
         ).one_or_none()
         if trigger is None:
-            log.warning("Dropped an event of trigger %s: the trigger was already deleted", trigger_id)
+            # May be a task that already resumed, so this does not call the event lost.
+            log.warning("An event of trigger %s reached nothing: the trigger was already deleted", trigger_id)
             return False
         active_watchers = [watcher for watcher in trigger.asset_watchers if not watcher.is_paused]
         for asset_watcher in active_watchers:

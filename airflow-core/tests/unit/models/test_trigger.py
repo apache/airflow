@@ -2817,6 +2817,6 @@ def test_submit_event_reports_an_event_discarded_without_watchers(session, caplo
 
     assert Trigger.submit_event(trigger_id=trigger_id, event=TriggerEvent(True), session=session) is False
     assert {
-        "event": f"Dropped an event of trigger {trigger_id}: the trigger was already deleted",
+        "event": f"An event of trigger {trigger_id} reached nothing: the trigger was already deleted",
         "log_level": "warning",
     } in caplog
