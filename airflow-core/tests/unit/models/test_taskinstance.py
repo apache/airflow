@@ -149,7 +149,7 @@ from tests_common.test_utils.attempt_ownership import (
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.db import clear_db_runs
-from tests_common.test_utils.mapping import expand_mapped_task_instances
+from tests_common.test_utils.mapping import expand_mapped_task_instances, push_mapped_length
 from tests_common.test_utils.mock_operators import MockOperator
 from tests_common.test_utils.taskinstance import (
     create_task_instance as _create_task_instance,
@@ -5402,6 +5402,42 @@ def test_find_relevant_relatives(dag_maker, session, normal_tasks, mapped_tasks,
         session=session,
     )
     assert result == expected
+
+
+@pytest.mark.parametrize("direction", ["upstream", "downstream"])
+def test_find_relevant_relatives_query_count_does_not_grow_with_map_indexes(dag_maker, session, direction):
+    """Selecting more map indexes must not repeat the mapped-length lookups for each of them."""
+    with dag_maker(session=session, serialized=True):
+        head = MockOperator(task_id="head")
+
+        @task_group(prefix_group_id=False)
+        def g(v):
+            MockOperator(task_id="a", arg1=v) >> MockOperator(task_id="b", arg1=v)
+
+        g.expand(v=head.output)
+
+    dr = dag_maker.create_dagrun(state="success")
+    push_mapped_length(dr.get_task_instance("head"), list(range(20)), session=session)
+    session.flush()
+    selected, relative = ("b", "a") if direction == "upstream" else ("a", "b")
+
+    def find(map_indexes):
+        with count_queries() as queries:
+            result = find_relevant_relatives(
+                normal_tasks=[],
+                mapped_tasks=[(selected, index) for index in map_indexes],
+                direction=direction,
+                dag=dag_maker.serialized_dag,
+                run_id=dr.run_id,
+                session=session,
+            )
+        return result, sum(queries.values())
+
+    _, queries_for_one = find([0])
+    result, queries_for_many = find(range(20))
+
+    assert {(relative, index) for index in range(20)} <= result
+    assert queries_for_many == queries_for_one
 
 
 def test_find_relevant_relatives_with_non_mapped_task_as_tuple(dag_maker, session):

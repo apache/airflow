@@ -3896,7 +3896,7 @@ def _get_relevant_map_indexes(
 
 
 def find_relevant_relatives(
-    normal_tasks: Iterable[str],
+    normal_tasks: Collection[str],
     mapped_tasks: Iterable[tuple[str, int]],
     *,
     direction: Literal["upstream", "downstream"],
@@ -3904,11 +3904,13 @@ def find_relevant_relatives(
     run_id: str,
     session: Session,
 ) -> Collection[str | tuple[str, int]]:
-    from airflow.serialization.definitions.mappedoperator import get_mapped_ti_count
-
     visited: set[str | tuple[str, int]] = set()
+    # Memoized, so the selected map indexes of a task share one count lookup.
+    get_mapped_ti_count = DepContext().get_mapped_ti_count
 
-    def _visit_relevant_relatives_for_normal(task_ids: Iterable[str]) -> None:
+    def _visit_relevant_relatives_for_normal(task_ids: Collection[str]) -> None:
+        if not task_ids:
+            return
         partial_dag = dag.partial_subset(
             task_ids=task_ids,
             include_downstream=direction == "downstream",
@@ -3939,6 +3941,7 @@ def find_relevant_relatives(
                     map_index=map_index,
                     ti_count=ti_count,
                     session=session,
+                    count_mapped_tis=get_mapped_ti_count,
                 )
                 visiting_mapped: set[tuple[str, int]] = set()
                 visiting_normal: set[str] = set()
