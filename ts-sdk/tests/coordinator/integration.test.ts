@@ -3234,6 +3234,23 @@ describe("coordinator runtime integration", () => {
         });
       });
 
+      it("gets a string the until handler threw as it was thrown", async () => {
+        const seen: unknown[] = [];
+        declareDag((error) => {
+          seen.push(error);
+          return RetryDecision.fail("gate policy");
+        });
+        const group = testDag.taskGroup("g");
+        group.task("leaf", async () => 1);
+        group.loop(() => Promise.reject("cannot decide"), {}, { maxIterations: 3 });
+
+        await driveSupervisor(
+          makeStartupDetails("g.__loop_gate", "test_dag", "r1", { ...retryable, loop }),
+        );
+
+        expect(seen).toEqual(["cannot decide"]);
+      });
+
       it("is not asked for a failure that a retry cannot fix", async () => {
         const policy = vi.fn(() => RetryDecision.retry({ reason: "must not run" }));
         declareDag(policy);

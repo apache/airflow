@@ -79,7 +79,7 @@ async function executeLoopGate(
     try {
       args = await op.resolveArgs(getArgNames(until));
     } catch (err) {
-      return op.fail(err, { logEvent: "Cannot bind this task's call arguments" });
+      return op.fail(err, { caught: true, logEvent: "Cannot bind this task's call arguments" });
     }
     let returned: unknown;
     try {
@@ -87,7 +87,7 @@ async function executeLoopGate(
     } catch (err) {
       // A handler that destructured an argument under a name nothing folds to gets no error of its
       // own, so say what it was called with.
-      return op.fail(err, { logFields: { bound_args: Object.keys(args) } });
+      return op.fail(err, { caught: true, logFields: { bound_args: Object.keys(args) } });
     }
     try {
       decision = toLoopDecisionPayload(returned);

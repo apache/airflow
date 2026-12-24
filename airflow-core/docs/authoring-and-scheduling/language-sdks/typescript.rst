@@ -625,13 +625,14 @@ cannot match such an error. Use a function that checks ``error.name`` for one.
 
 A policy is asked about an error of the task's handler, of reading its arguments, of a ``triggerDagRun`` or
 human-in-the-loop task, and of the ``until`` handler of a loop's gate, and about a task that ran past its
-``executionTimeout``. It is not asked when Airflow stops the task, as Python's policy is not, and such a task takes
-its ``retries``. Nor is it asked when the gate of a loop fails on its own, which is never retried. A policy that
-throws, or returns something that is not a decision, counts as ``default``, and a chain asks its next policy.
+``executionTimeout``. It is not asked when Airflow stops the task, and such a task takes its ``retries``. Nor is it
+asked when the gate of a loop fails on its own, which is never retried. A policy that throws, or returns something
+that is not a decision, counts as ``default``, and a chain asks its next policy.
 
 A policy runs once the task's handler has returned or thrown. After an ``executionTimeout``, it runs when the handler
-finishes or Airflow's SIGTERM arrives, and it has only the few seconds the runtime waits before the process exits, so
-keep it quick. A handler that has not finished then is left running beside its policy.
+finishes or Airflow's SIGTERM arrives, and the runtime exits 30 seconds after the SIGTERM, sooner when
+:ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` is shorter, so keep it quick. A handler
+that has not finished then is left running beside its policy.
 
 Throw ``FailTaskError``, or a subclass of it, to fail a task without asking its policy and without using its retries,
 as ``AirflowFailException`` does in Python. A stub TaskHandler of a Python Dag takes no policy: ``@task.stub`` has no

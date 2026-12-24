@@ -63,8 +63,8 @@ comes from core ADR-0019, which this ADR extends.
    policy that throws counts as `default`, as core ADR-0021 decision 4 says. A chain can hold
    functions, rule policies, chains and Python references, and throws when it gets none.
 6. **`FailTaskError` fails the task without consulting the policy.** Any subclass does too.
-7. **A TaskHandler takes no policy.** A stub TaskHandler gets no retry policy for now (core
-   ADR-0021 decision 9). `TaskHandler`'s constructor has no options parameter, and it throws when an
+7. **A TaskHandler takes no policy.** A stub TaskHandler gets no retry policy (core ADR-0021
+   decision 9). `TaskHandler`'s constructor has no options parameter, and it throws when an
    untyped caller passes a fourth argument.
 8. **The runtime reports a thrown value's type as core ADR-0021 decision 7 says.** `error_types` is
    the prototype chain by `constructor.name`, ending at `Error`, skipping a class whose name is

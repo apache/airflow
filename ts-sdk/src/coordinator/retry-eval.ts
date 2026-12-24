@@ -192,9 +192,18 @@ function checked(returned: unknown, name: string, deps: PolicyDeps): RetryDecisi
   if (decision !== undefined) return decision;
   deps.log.error("Retry policy returned something that is not a valid decision", {
     policy: name,
-    returned: String(returned),
+    returned: describeReturned(returned),
   });
   return defaultWith("invalid decision");
+}
+
+// String() throws for an object without a prototype, and the chain must still ask its next policy.
+function describeReturned(returned: unknown): string {
+  try {
+    return String(returned);
+  } catch {
+    return Object.prototype.toString.call(returned);
+  }
 }
 
 /** Internal: Python's `str(timedelta(seconds=seconds))`, which names a reschedule timeout. */
@@ -247,7 +256,7 @@ export function buildFailedState(
     type: "TaskState",
     state: "failed",
     end_date: endDate.toISOString(),
-    ...(reason !== undefined && { retry_reason: reason }),
+    ...(reason !== undefined && reason !== "" && { retry_reason: reason }),
     ...(loopDecision !== undefined && { loop_decision: loopDecision }),
   };
 }
@@ -269,12 +278,13 @@ export function buildStandardFailure(
   endDate: Date = new Date(),
 ): RuntimeRetryTask | RuntimeTaskState {
   const { delay, reason } = options;
-  if (!shouldRetry) return buildFailedState({ ...(reason !== undefined && { reason }) }, endDate);
+  if (!shouldRetry)
+    return buildFailedState({ ...(reason !== undefined && reason !== "" && { reason }) }, endDate);
   return {
     type: "RetryTask",
     end_date: endDate.toISOString(),
     ...(delay !== undefined && { retry_delay_seconds: delay }),
-    ...(reason !== undefined && { retry_reason: reason }),
+    ...(reason !== undefined && reason !== "" && { retry_reason: reason }),
   };
 }
 
@@ -295,13 +305,16 @@ export async function buildOutcome(
   const reason = decision.reason === undefined ? undefined : wellFormed(decision.reason);
   switch (decision.action) {
     case "fail":
-      return buildFailedState({ ...(reason !== undefined && { reason }) }, env.now());
+      return buildFailedState(
+        { ...(reason !== undefined && reason !== "" && { reason }) },
+        env.now(),
+      );
     case "retry":
       return buildStandardFailure(
         env.shouldRetry,
         {
           ...(decision.delay !== undefined && { delay: decision.delay }),
-          ...(reason !== undefined && { reason }),
+          ...(reason !== undefined && reason !== "" && { reason }),
         },
         env.now(),
       );

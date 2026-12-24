@@ -420,8 +420,8 @@ async function handleTask(
   // operator gets this, and the catches below use it for any error reading the Dag or an operator
   // throws.
   const fail: OperatorContext["fail"] = (error, options) => {
-    const { logEvent = "Task failed", logFields, ...ending } = options ?? {};
-    const thrown = typeof error === "string" ? new Error(error) : error;
+    const { logEvent = "Task failed", logFields, caught, ...ending } = options ?? {};
+    const thrown = typeof error === "string" && caught !== true ? new Error(error) : error;
     logs.error(logEvent, {
       ...logFields,
       task_id: ti.task_id,

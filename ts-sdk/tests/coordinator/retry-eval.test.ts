@@ -348,6 +348,19 @@ describe("evaluatePolicy", () => {
       });
     });
 
+    it("asks the next policy when one returns an object without a prototype", async () => {
+      const { deps } = makeDeps();
+      const chain = RetryPolicy.chain(
+        untyped<RetryPolicyFn>(() => Object.create(null)),
+        () => RetryDecision.fail("next"),
+      );
+
+      expect(await evaluatePolicy(chain, new Error("x"), CTX, deps)).toEqual({
+        action: "fail",
+        reason: "RetryPolicyFunc: next (after RetryPolicyFunc: invalid decision)",
+      });
+    });
+
     it("gives default, with what every policy said, when none decides", async () => {
       const { deps } = makeDeps();
       const chain = RetryPolicy.chain(rules, () => RetryDecision.default());
@@ -539,6 +552,15 @@ describe("buildOutcome", () => {
     const outcome = await buildOutcome(RetryDecision.fail("before\u0000after"), makeEnv().env);
 
     expect(outcome).toMatchObject({ retry_reason: "before\uFFFDafter" });
+  });
+
+  it("sends no reason when the decision's reason is empty, as the Go and Java SDKs do", async () => {
+    expect(await buildOutcome(RetryDecision.fail(""), makeEnv().env)).not.toHaveProperty(
+      "retry_reason",
+    );
+    expect(
+      await buildOutcome(RetryDecision.retry({ reason: "" }), makeEnv({ shouldRetry: true }).env),
+    ).not.toHaveProperty("retry_reason");
   });
 
   describe("reschedule", () => {
