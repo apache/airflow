@@ -21,7 +21,7 @@ import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as OpenapiQueries from "openapi/queries";
-import type { TriggerDagRunData, TriggerDagRunResponse } from "openapi/requests/types.gen";
+import type { TriggerDagRunResponse } from "openapi/requests/types.gen";
 
 import type { DagRunTriggerParams } from "src/components/TriggerDag/types";
 
@@ -32,10 +32,10 @@ import { useTrigger } from "./useTrigger";
 vi.mock("openapi/queries", async (importOriginal) => {
   const actual = await importOriginal<typeof OpenapiQueries>();
 
-  return { ...actual, useDagRunServiceTriggerDagRun: vi.fn() };
+  return { ...actual, useTriggerDagRun: vi.fn() };
 });
 
-const { useDagRunServiceTriggerDagRun, UseDagServiceGetDagKeyFn } = await import("openapi/queries");
+const { UseGetDagKeyFn, useTriggerDagRun } = await import("openapi/queries");
 
 const DAG_ID = "paused_dag";
 const mutate = vi.fn();
@@ -54,10 +54,10 @@ const triggerParams: DagRunTriggerParams = {
 describe("useTrigger", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(useDagRunServiceTriggerDagRun).mockReturnValue({
+    vi.mocked(useTriggerDagRun).mockReturnValue({
       isPending: false,
       mutate,
-    } as unknown as ReturnType<typeof useDagRunServiceTriggerDagRun>);
+    } as unknown as ReturnType<typeof useTriggerDagRun>);
   });
 
   it.each([true, false])("sends the drain choice as drain_dag=%s", (drainDag) => {
@@ -68,8 +68,8 @@ describe("useTrigger", () => {
     result.current.triggerDagRun({ ...triggerParams, drainDag });
 
     expect(mutate).toHaveBeenCalledWith({
-      dagId: DAG_ID,
-      requestBody: expect.objectContaining({ drain_dag: drainDag }) as unknown,
+      body: expect.objectContaining({ drain_dag: drainDag }) as unknown,
+      path: { dag_id: DAG_ID },
     });
   });
 
@@ -78,17 +78,20 @@ describe("useTrigger", () => {
 
     renderHook(() => useTrigger({ dagId: DAG_ID, onSuccessConfirm: vi.fn() }), { wrapper: Wrapper });
 
-    const onSuccess = vi.mocked(useDagRunServiceTriggerDagRun).mock.calls.at(-1)?.[0]?.onSuccess as
-      | ((dagRun: TriggerDagRunResponse, variables: TriggerDagRunData) => Promise<void>)
+    const onSuccess = vi.mocked(useTriggerDagRun).mock.calls.at(-1)?.[1]?.onSuccess as
+      | ((
+          response: { data: TriggerDagRunResponse },
+          variables: { body: { drain_dag: boolean; logical_date: null }; path: { dag_id: string } },
+        ) => Promise<void>)
       | undefined;
 
     expect(onSuccess).toBeTypeOf("function");
-    await onSuccess?.({ dag_id: DAG_ID, dag_run_id: "manual__run" } as TriggerDagRunResponse, {
-      dagId: DAG_ID,
-      requestBody: { drain_dag: drainDag, logical_date: null },
-    });
+    await onSuccess?.(
+      { data: { dag_id: DAG_ID, dag_run_id: "manual__run" } as TriggerDagRunResponse },
+      { body: { drain_dag: drainDag, logical_date: null }, path: { dag_id: DAG_ID } },
+    );
 
-    const dagQuery = { queryKey: UseDagServiceGetDagKeyFn({ dagId: DAG_ID }, [{ dagId: DAG_ID }]) };
+    const dagQuery = { queryKey: UseGetDagKeyFn({ path: { dag_id: DAG_ID } }) };
 
     if (drainDag) {
       expect(invalidateSpy).toHaveBeenCalledWith(dagQuery);

@@ -16,11 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useDagBundleServiceGetDagBundleCount } from "openapi/queries";
+import { useGetDagBundleCount } from "openapi/queries";
 
 /** Whether the user can read Dags or import errors in more than one bundle, i.e. whether a bundle name tells anything apart. */
 export const useHasMultipleDagBundles = (): boolean => {
-  const { data } = useDagBundleServiceGetDagBundleCount();
+  const { data } = useGetDagBundleCount();
 
   return (data?.total_entries ?? 0) > 1;
 };

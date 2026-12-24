@@ -18,7 +18,7 @@
  */
 import type { TFunction } from "i18next";
 
-import type { DAGWarningResponse, ImportErrorResponse } from "openapi/requests/types.gen";
+import type { DagWarningResponse, ImportErrorResponse } from "openapi/requests/types.gen";
 
 type DagStatus = {
   /** Stated as one more warning, for a Dag that is no longer in its file. */
@@ -26,7 +26,7 @@ type DagStatus = {
   /** The page's own load failure, which the Dag's problems are listed beside. */
   error?: unknown;
   importError?: ImportErrorResponse;
-  warnings: Array<DAGWarningResponse>;
+  warnings: Array<DagWarningResponse>;
 };
 
 export type DagStatusSummary = {

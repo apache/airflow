@@ -45,8 +45,8 @@ vi.mock("openapi/queries", async () => {
 
   return {
     ...actual,
-    useTaskInstanceServiceGetMappedTaskInstance: () => ({ data: mockTaskInstance() }),
-    useTaskInstanceServiceGetTaskInstanceTryDetails: () => ({ data: mockTryInstance() }),
+    useGetMappedTaskInstance: () => ({ data: mockTaskInstance() }),
+    useGetTaskInstanceTryDetails: () => ({ data: mockTryInstance() }),
   };
 });
 

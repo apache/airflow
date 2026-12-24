@@ -20,12 +20,10 @@ import { MutationCache, QueryClient } from "@tanstack/react-query";
 
 import { toaster } from "src/system-components";
 
-// Imported for its side effect: configures the generated client's base URL and path
-// encoding. Kept in its own module so the configuration is applied before any module
-// that requests something while the app is initializing. See src/basePath.
+// Configure the generated client before i18n requests the version during startup.
 import "src/basePath";
 import i18n from "src/i18n/config";
-import { getErrorStatus } from "src/utils";
+import { getErrorStatus } from "src/utils/errorHandling";
 
 const RETRY_COUNT = 3;
 

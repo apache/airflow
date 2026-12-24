@@ -19,7 +19,7 @@
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useDagRunServiceGetDagRun, useGridServiceGetLoopSummary } from "openapi/queries";
+import { useGetDagRun, useGetLoopSummary } from "openapi/queries";
 
 import { Wrapper } from "src/utils/Wrapper";
 
@@ -29,8 +29,8 @@ import { useLoopSummary } from "./useLoopSummary";
 const refetch = vi.fn();
 
 vi.mock("openapi/queries", () => ({
-  useDagRunServiceGetDagRun: vi.fn(),
-  useGridServiceGetLoopSummary: vi.fn(),
+  useGetDagRun: vi.fn(),
+  useGetLoopSummary: vi.fn(),
 }));
 vi.mock("./useIsLoopGroup", () => ({ useIsLoopGroup: vi.fn() }));
 vi.mock("src/utils", async (importOriginal) => ({
@@ -39,18 +39,16 @@ vi.mock("src/utils", async (importOriginal) => ({
 }));
 
 const mockRunState = (state: string) =>
-  vi
-    .mocked(useDagRunServiceGetDagRun)
-    .mockReturnValue({ data: { state } } as ReturnType<typeof useDagRunServiceGetDagRun>);
+  vi.mocked(useGetDagRun).mockReturnValue({ data: { state } } as ReturnType<typeof useGetDagRun>);
 
 describe("useLoopSummary", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(useIsLoopGroup).mockReturnValue(true);
-    vi.mocked(useGridServiceGetLoopSummary).mockReturnValue({
+    vi.mocked(useGetLoopSummary).mockReturnValue({
       data: { status: "failed" },
       refetch,
-    } as unknown as ReturnType<typeof useGridServiceGetLoopSummary>);
+    } as unknown as ReturnType<typeof useGetLoopSummary>);
   });
 
   it.each([
@@ -59,8 +57,8 @@ describe("useLoopSummary", () => {
   ] as const)("uses DagRun %s liveness even when the loop has a failed body task", (state, interval) => {
     mockRunState(state);
     renderHook(() => useLoopSummary({ dagId: "dag", groupId: "loop", runId: "run" }), { wrapper: Wrapper });
-    expect(useGridServiceGetLoopSummary).toHaveBeenLastCalledWith(
-      expect.objectContaining({ dagId: "dag", groupId: "loop", runId: "run" }),
+    expect(useGetLoopSummary).toHaveBeenLastCalledWith(
+      { path: { dag_id: "dag", group_id: "loop", run_id: "run" }, query: { loop_region_id: undefined } },
       undefined,
       expect.objectContaining({ enabled: true, refetchInterval: interval, retry: false }),
     );
@@ -70,7 +68,7 @@ describe("useLoopSummary", () => {
     vi.mocked(useIsLoopGroup).mockReturnValue(false);
     mockRunState("running");
     renderHook(() => useLoopSummary({ dagId: "dag", groupId: "plain", runId: "run" }), { wrapper: Wrapper });
-    expect(useGridServiceGetLoopSummary).toHaveBeenLastCalledWith(
+    expect(useGetLoopSummary).toHaveBeenLastCalledWith(
       expect.anything(),
       undefined,
       expect.objectContaining({ enabled: false }),

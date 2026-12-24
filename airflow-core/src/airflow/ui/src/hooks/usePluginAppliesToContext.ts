@@ -18,15 +18,9 @@
  */
 import { useParams } from "react-router-dom";
 
-import {
-  useAssetServiceGetAsset,
-  useDagRunServiceGetDagRun,
-  useDagServiceGetDag,
-  useTaskInstanceServiceGetMappedTaskInstance,
-  useTaskServiceGetTask,
-} from "openapi/queries";
+import { useGetAsset, useGetDagRun, useGetDag, useGetMappedTaskInstance, useGetTask } from "openapi/queries";
 
-import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import type { AppliesToContext } from "src/utils/pluginAppliesTo";
 
 /**
@@ -49,18 +43,18 @@ export const usePluginAppliesToContext = (enabled: boolean): AppliesToContext =>
   const coordinates = useTaskInstanceCoordinates();
   const parsedMapIndex = parseInt(mapIndex, 10);
 
-  const { data: asset, isLoading: isAssetLoading } = useAssetServiceGetAsset(
-    { assetId: assetId === undefined ? 0 : parseInt(assetId, 10) },
+  const { data: asset, isLoading: isAssetLoading } = useGetAsset(
+    { path: { asset_id: assetId === undefined ? 0 : parseInt(assetId, 10) } },
     undefined,
     { enabled: enabled && Boolean(assetId) },
   );
 
-  const { data: dag, isLoading: isDagLoading } = useDagServiceGetDag({ dagId }, undefined, {
+  const { data: dag, isLoading: isDagLoading } = useGetDag({ path: { dag_id: dagId } }, undefined, {
     enabled: enabled && Boolean(dagId),
   });
 
-  const { data: dagRun, isLoading: isDagRunLoading } = useDagRunServiceGetDagRun(
-    { dagId, dagRunId: runId },
+  const { data: dagRun, isLoading: isDagRunLoading } = useGetDagRun(
+    { path: { dag_id: dagId, dag_run_id: runId } },
     undefined,
     { enabled: enabled && Boolean(dagId) && Boolean(runId) },
   );
@@ -73,18 +67,27 @@ export const usePluginAppliesToContext = (enabled: boolean): AppliesToContext =>
     groupId === undefined &&
     !isNaN(parsedMapIndex);
 
-  const { data: taskInstance, isLoading: isTaskInstanceLoading } =
-    useTaskInstanceServiceGetMappedTaskInstance(
-      { ...coordinates, dagId, dagRunId: runId, mapIndex: parsedMapIndex, taskId },
-      undefined,
-      { enabled: hasTaskInstance },
-    );
+  const taskInstanceQuery = getRegionQueryParams(coordinates);
+
+  const { data: taskInstance, isLoading: isTaskInstanceLoading } = useGetMappedTaskInstance(
+    {
+      path: { dag_id: dagId, dag_run_id: runId, map_index: parsedMapIndex, task_id: taskId },
+      ...(taskInstanceQuery === undefined ? {} : { query: taskInstanceQuery }),
+    },
+    undefined,
+    { enabled: hasTaskInstance },
+  );
+
+  const taskVersionNumber = taskInstance?.dag_version?.version_number;
 
   // Pinned to the version this instance ran, so `task.*` paths judge it by the definition it
   // used rather than the Dag's current one. Waiting for the instance costs a round trip on task
   // instance routes, but asking before then would fetch the latest task and have to discard it.
-  const { data: task, isLoading: isTaskLoading } = useTaskServiceGetTask(
-    { dagId, taskId, versionNumber: taskInstance?.dag_version?.version_number },
+  const { data: task, isLoading: isTaskLoading } = useGetTask(
+    {
+      path: { dag_id: dagId, task_id: taskId },
+      ...(taskVersionNumber === undefined ? {} : { query: { version_number: taskVersionNumber } }),
+    },
     undefined,
     {
       enabled:

@@ -23,7 +23,7 @@ import { useTranslation } from "react-i18next";
 import { CgRedo } from "react-icons/cg";
 import { useParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRun, useDagServiceGetDagDetails } from "openapi/queries";
+import { useGetDagRun, useGetDagDetails } from "openapi/queries";
 import type { LightGridTaskInstanceSummary, TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { Checkbox, Modal, SegmentedControl } from "src/system-components";
@@ -81,11 +81,9 @@ export const ClearGroupTaskInstanceDialog = ({ onClose, open, taskInstance }: Pr
     onSuccessConfirm: onCloseDialog,
   });
 
-  const { data: dagDetails } = useDagServiceGetDagDetails({
-    dagId,
-  });
+  const { data: dagDetails } = useGetDagDetails({ path: { dag_id: dagId } });
 
-  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
+  const { data: dagRun } = useGetDagRun({ path: { dag_id: dagId, dag_run_id: runId } }, undefined, {
     enabled: open,
   });
 
@@ -146,8 +144,7 @@ export const ClearGroupTaskInstanceDialog = ({ onClose, open, taskInstance }: Pr
           loading={isPending}
           onClick={() => {
             mutate({
-              dagId,
-              requestBody: {
+              body: {
                 dag_run_id: runId,
                 dry_run: false,
                 include_dependent_dags: clearsDependentDags,
@@ -161,6 +158,7 @@ export const ClearGroupTaskInstanceDialog = ({ onClose, open, taskInstance }: Pr
                 run_on_latest_version: runOnLatestVersion,
                 task_group_id: groupId,
               },
+              path: { dag_id: dagId },
             });
           }}
         >

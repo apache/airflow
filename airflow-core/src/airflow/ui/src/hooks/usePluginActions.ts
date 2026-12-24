@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { usePluginServiceGetPlugins } from "openapi/queries";
+import { useGetPlugins } from "openapi/queries";
 
 import type { PluginActionDestination, PluginActionResponse } from "src/components/PluginActions";
 
@@ -38,7 +38,7 @@ export type PluginActionsForDestination = {
  * action for this destination is actually scoped, so the common case issues no requests.
  */
 export const usePluginActions = (destination: PluginActionDestination): PluginActionsForDestination => {
-  const { data } = usePluginServiceGetPlugins();
+  const { data } = useGetPlugins();
 
   const actions = (data?.plugins ?? [])
     .flatMap((plugin) => plugin.ui_actions ?? [])

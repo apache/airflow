@@ -26,7 +26,7 @@ const { mockUseGridServiceGetGridRuns } = vi.hoisted(() => ({
 }));
 
 vi.mock("react-router-dom", () => ({ useParams: () => ({ dagId: "test_dag" }) }));
-vi.mock("openapi/queries", () => ({ useGridServiceGetGridRuns: mockUseGridServiceGetGridRuns }));
+vi.mock("openapi/queries", () => ({ useGetGridRuns: mockUseGridServiceGetGridRuns }));
 vi.mock("src/hooks/useAdvancedSearch", () => ({ useAdvancedSearchArg: () => ({}) }));
 vi.mock("src/utils", () => ({
   isStatePending: (state?: string) => state === "running",

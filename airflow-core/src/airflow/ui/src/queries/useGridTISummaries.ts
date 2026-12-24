@@ -20,21 +20,13 @@ import { useEffect, useRef, useState } from "react";
 
 import { focusManager, useQueryClient } from "@tanstack/react-query";
 
-import {
-  useDagRunServiceGetDagRunsKey,
-  useGridServiceGetGridRunsKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
-} from "openapi/queries";
-import type { GridTISummaries, TaskInstanceState } from "openapi/requests";
+import { useGetDagRunsKey, useGetGridRunsKey, useGetTaskInstancesKey } from "openapi/queries";
+import type { GridTiSummaries, TaskInstanceState } from "openapi/requests";
 
 import { getApiBaseUrl } from "src/basePath";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
-const GRID_MUTATION_WATCHED_KEYS = new Set([
-  useTaskInstanceServiceGetTaskInstancesKey,
-  useGridServiceGetGridRunsKey,
-  useDagRunServiceGetDagRunsKey,
-]);
+const GRID_MUTATION_WATCHED_KEYS = new Set([useGetTaskInstancesKey, useGetGridRunsKey, useGetDagRunsKey]);
 
 /**
  * Streams TI summaries for all grid runs over a single HTTP connection (NDJSON).
@@ -64,7 +56,7 @@ export const useGridTiSummariesStream = ({
   states?: Array<TaskInstanceState | null | undefined>;
 }) => {
   const queryClient = useQueryClient();
-  const [summariesByRunId, setSummariesByRunId] = useState<Map<string, GridTISummaries>>(new Map());
+  const [summariesByRunId, setSummariesByRunId] = useState<Map<string, GridTiSummaries>>(new Map());
   const [refreshTick, setRefreshTick] = useState(0);
 
   const baseRefetchInterval = useAutoRefresh({ dagId });
@@ -130,7 +122,7 @@ export const useGridTiSummariesStream = ({
 
           const newSummaries = lines
             .filter((line) => line.trim())
-            .map((line) => JSON.parse(line) as GridTISummaries);
+            .map((line) => JSON.parse(line) as GridTiSummaries);
 
           if (newSummaries.length > 0) {
             setSummariesByRunId((prev) => {

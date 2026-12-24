@@ -65,8 +65,8 @@ describe("DrainingBadge", () => {
     fireEvent.click(screen.getByTestId(testId));
 
     expect(mocks.mutate).toHaveBeenCalledWith({
-      dagId: "example_dag",
-      requestBody: { scheduling_state: schedulingState },
+      body: { scheduling_state: schedulingState },
+      path: { dag_id: "example_dag" },
     });
   });
 });

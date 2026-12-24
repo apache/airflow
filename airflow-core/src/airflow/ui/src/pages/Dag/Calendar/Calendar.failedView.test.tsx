@@ -44,13 +44,13 @@ const dagRuns: Array<CalendarTimeRangeResponse> = [
 
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof OpenapiQueries>()),
-  useCalendarServiceGetCalendar: vi.fn(() => ({
+  useGetCalendar: vi.fn(() => ({
     data: { dag_runs: dagRuns, total_entries: dagRuns.length },
     error: null,
     isLoading: false,
   })),
-  useCalendarServiceGetCalendarDeadlines: vi.fn(() => ({ data: { deadlines: [] } })),
-  useDagServiceGetDagDetails: vi.fn(() => ({ data: undefined })),
+  useGetCalendarDeadlines: vi.fn(() => ({ data: { deadlines: [] } })),
+  useGetDagDetails: vi.fn(() => ({ data: undefined })),
 }));
 
 const renderCalendar = () =>

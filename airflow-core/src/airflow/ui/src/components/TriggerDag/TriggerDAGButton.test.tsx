@@ -47,7 +47,7 @@ vi.mock("react-router-dom", async () => {
 const useDagRunServiceGetDagRunMock = vi.hoisted(() => vi.fn());
 
 vi.mock("openapi/queries", () => ({
-  useDagRunServiceGetDagRun: useDagRunServiceGetDagRunMock,
+  useGetDagRun: useDagRunServiceGetDagRunMock,
 }));
 
 const triggerDagRunMock = vi.hoisted(() => vi.fn());

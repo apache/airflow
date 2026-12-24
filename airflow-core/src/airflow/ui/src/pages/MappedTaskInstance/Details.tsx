@@ -20,7 +20,7 @@ import { Box, Flex, Table } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useOutletContext, useParams } from "react-router-dom";
 
-import { useTaskServiceGetTask } from "openapi/queries";
+import { useGetTask } from "openapi/queries";
 import type { LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
 
 import { StateBadge } from "src/components/StateBadge";
@@ -37,7 +37,9 @@ export const Details = () => {
   // shared through the router outlet, so this tab does not re-open the TI summaries stream.
   const taskInstance = useOutletContext<LightGridTaskInstanceSummary | undefined>();
 
-  const { data: task } = useTaskServiceGetTask({ dagId, taskId }, undefined, { enabled: Boolean(taskId) });
+  const { data: task } = useGetTask({ path: { dag_id: dagId, task_id: taskId } }, undefined, {
+    enabled: Boolean(taskId),
+  });
 
   const childStates = Object.entries(taskInstance?.child_states ?? {});
 

@@ -19,14 +19,14 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import type { HITLDetail } from "openapi/requests/types.gen.ts";
+import type { HitlDetail } from "openapi/requests/types.gen.ts";
 
 import { useHITLReviewModalSelection } from "./useHITLReviewModalSelection";
 
 const hitl = (id: string) =>
   ({
     task_instance: { id },
-  }) as HITLDetail;
+  }) as HitlDetail;
 
 describe("useHITLReviewModalSelection", () => {
   it("does not select a HITL detail when the list is empty", () => {
@@ -58,7 +58,7 @@ describe("useHITLReviewModalSelection", () => {
     const details = [first, second];
 
     const { rerender, result } = renderHook(
-      ({ hitlDetails }: { readonly hitlDetails: Array<HITLDetail> }) =>
+      ({ hitlDetails }: { readonly hitlDetails: Array<HitlDetail> }) =>
         useHITLReviewModalSelection({ hitlDetails }),
       { initialProps: { hitlDetails: details } },
     );

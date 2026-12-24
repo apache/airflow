@@ -19,7 +19,7 @@
 import type { TFunction } from "i18next";
 import { beforeAll, describe, expect, it } from "vitest";
 
-import type { DAGWarningResponse, ImportErrorResponse } from "openapi/requests/types.gen";
+import type { DagWarningResponse, ImportErrorResponse } from "openapi/requests/types.gen";
 
 import i18n from "src/i18n/config";
 
@@ -28,8 +28,8 @@ import dagLocale from "../../public/i18n/locales/en/dag.json";
 import dashboardLocale from "../../public/i18n/locales/en/dashboard.json";
 import { summarizeDagStatus } from "./dagStatus";
 
-const warning = (message: string): DAGWarningResponse =>
-  ({ message, warning_type: "non-existent pool" }) as DAGWarningResponse;
+const warning = (message: string): DagWarningResponse =>
+  ({ message, warning_type: "non-existent pool" }) as DagWarningResponse;
 
 const importError = { filename: "broken.py" } as ImportErrorResponse;
 

@@ -22,7 +22,7 @@ import { Text } from "@chakra-ui/react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useTranslation } from "react-i18next";
 
-import { useBackfillServiceGetBackfill, useBackfillServiceListBackfillDagRuns } from "openapi/queries";
+import { useGetBackfill, useListBackfillDagRuns } from "openapi/queries";
 import type { BackfillDagRunResponse } from "openapi/requests/types.gen";
 
 import { Modal, RouterLink } from "src/system-components";
@@ -159,18 +159,14 @@ export const BackfillDagRunsModal = ({ backfillId, dagId, onClose, open }: Backf
     data: backfill,
     error: backfillError,
     isLoading: isBackfillLoading,
-  } = useBackfillServiceGetBackfill({ backfillId: backfillId ?? 0 }, undefined, {
+  } = useGetBackfill({ path: { backfill_id: backfillId ?? 0 } }, undefined, {
     enabled: open && backfillId !== undefined,
     refetchInterval: (query) => query.state.data?.completed_at === null && refetchInterval,
   });
   const shouldPoll = backfill?.completed_at === null;
 
-  const { data, error, isLoading } = useBackfillServiceListBackfillDagRuns(
-    {
-      backfillId: backfillId ?? 0,
-      limit: pageSize,
-      offset: pageIndex * pageSize,
-    },
+  const { data, error, isLoading } = useListBackfillDagRuns(
+    { path: { backfill_id: backfillId ?? 0 }, query: { limit: pageSize, offset: pageIndex * pageSize } },
     undefined,
     {
       enabled: open && backfillId !== undefined,

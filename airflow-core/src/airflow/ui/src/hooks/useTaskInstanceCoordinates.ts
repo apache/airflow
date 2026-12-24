@@ -33,3 +33,16 @@ export const useTaskInstanceCoordinates = () => {
     regionIndex: regionIndex === null ? undefined : Number(regionIndex),
   };
 };
+
+// Omit `query` entirely when neither region param is set so TanStack Query keys match callers
+// (such as route prefetchers) that only pass `path`.
+export const getRegionQueryParams = ({
+  regionId,
+  regionIndex,
+}: {
+  regionId?: string;
+  regionIndex?: number;
+}) =>
+  regionId === undefined && regionIndex === undefined
+    ? undefined
+    : { region_id: regionId, region_index: regionIndex };

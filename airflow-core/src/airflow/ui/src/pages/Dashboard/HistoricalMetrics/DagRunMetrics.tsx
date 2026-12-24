@@ -20,18 +20,18 @@ import { Box, Separator, Heading, HStack, Stack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiBarChart } from "react-icons/fi";
 
-import type { DAGRunStates } from "openapi/requests/types.gen";
+import type { DagRunStates } from "openapi/requests/types.gen";
 
 import { MetricSection } from "./MetricSection";
 
 type DagRunMetricsProps = {
   readonly countsAreLowerBounds: boolean;
-  readonly dagRunStates: DAGRunStates;
+  readonly dagRunStates: DagRunStates;
   readonly endDate?: string;
   readonly startDate: string;
 };
 
-const DAGRUN_STATES: Array<keyof DAGRunStates> = ["queued", "running", "success", "failed"];
+const DAGRUN_STATES: Array<keyof DagRunStates> = ["queued", "running", "success", "failed"];
 
 export const DagRunMetrics = ({
   countsAreLowerBounds,

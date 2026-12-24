@@ -21,7 +21,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 
-import type { DAGRecentTaskInstanceStateCountsResponse } from "openapi/requests/types.gen";
+import type { DagRecentTaskInstanceStateCountsResponse } from "openapi/requests/types.gen";
 
 import { BaseWrapper } from "src/utils/Wrapper";
 
@@ -29,7 +29,7 @@ import "../../i18n/config";
 import { RecentTaskStateCounts } from "./RecentTaskStateCounts";
 
 const renderCounts = (
-  entry: DAGRecentTaskInstanceStateCountsResponse | undefined,
+  entry: DagRecentTaskInstanceStateCountsResponse | undefined,
   options: { isLoading?: boolean } = {},
 ) =>
   render(<RecentTaskStateCounts dagId="my_dag" entry={entry} isLoading={options.isLoading ?? false} />, {
@@ -43,7 +43,7 @@ const renderCounts = (
 const makeEntry = (
   stateCounts: Record<string, number>,
   runIds: Array<string> = ["run_1"],
-): DAGRecentTaskInstanceStateCountsResponse => ({
+): DagRecentTaskInstanceStateCountsResponse => ({
   dag_id: "my_dag",
   run_ids: runIds,
   state_counts: stateCounts,

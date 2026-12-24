@@ -19,7 +19,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { useVariableServiceDeleteVariable, useVariableServiceGetVariablesKey } from "openapi/queries";
+import { useDeleteVariable as useDeleteVariableMutation, useGetVariablesKey } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -42,7 +42,7 @@ export const useDeleteVariable = ({ onSuccessConfirm }: { onSuccessConfirm: () =
 
   const onSuccess = async () => {
     await queryClient.invalidateQueries({
-      queryKey: [useVariableServiceGetVariablesKey],
+      queryKey: [useGetVariablesKey],
     });
 
     toaster.create({
@@ -58,7 +58,7 @@ export const useDeleteVariable = ({ onSuccessConfirm }: { onSuccessConfirm: () =
     onSuccessConfirm();
   };
 
-  return useVariableServiceDeleteVariable({
+  return useDeleteVariableMutation(undefined, {
     onError,
     onSuccess,
   });

@@ -19,11 +19,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import {
-  useDagParsingServiceReparseDagFile,
-  UseDagServiceGetDagDetailsKeyFn,
-  UseDagSourceServiceGetDagSourceKeyFn,
-} from "openapi/queries";
+import { useReparseDagFile, UseGetDagDetailsKeyFn, UseGetDagSourceKeyFn } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -39,11 +35,11 @@ export const useDagParsing = ({ dagId }: { readonly dagId: string }) => {
 
   const onSuccess = async () => {
     await queryClient.invalidateQueries({
-      queryKey: UseDagServiceGetDagDetailsKeyFn({ dagId }),
+      queryKey: UseGetDagDetailsKeyFn({ path: { dag_id: dagId } }),
     });
 
     await queryClient.invalidateQueries({
-      queryKey: UseDagSourceServiceGetDagSourceKeyFn({ dagId }),
+      queryKey: UseGetDagSourceKeyFn({ path: { dag_id: dagId } }),
     });
 
     toaster.create({
@@ -53,7 +49,7 @@ export const useDagParsing = ({ dagId }: { readonly dagId: string }) => {
     });
   };
 
-  const { isPending, mutate } = useDagParsingServiceReparseDagFile({
+  const { isPending, mutate } = useReparseDagFile(undefined, {
     onError,
     onSuccess,
   });

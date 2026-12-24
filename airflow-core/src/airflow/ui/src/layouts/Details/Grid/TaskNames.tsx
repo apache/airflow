@@ -24,7 +24,7 @@ import { useTranslation } from "react-i18next";
 import { FiChevronUp } from "react-icons/fi";
 import { Link as RouterLink, useParams, useSearchParams } from "react-router-dom";
 
-import type { GridTISummaries } from "openapi/requests";
+import type { GridTiSummaries } from "openapi/requests";
 
 import { MappedPager } from "src/components/MappedPager";
 import { TaskName } from "src/components/TaskName";
@@ -42,7 +42,7 @@ type Props = {
   readonly depth?: number;
   readonly nodes: Array<GridTask>;
   readonly onRowClick?: () => void;
-  readonly tiSummaries?: GridTISummaries;
+  readonly tiSummaries?: GridTiSummaries;
   readonly unexpandedMappedTaskIds?: ReadonlySet<string>;
   readonly virtualItems?: Array<VirtualItem>;
 };

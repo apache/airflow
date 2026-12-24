@@ -18,8 +18,8 @@
  */
 import type {
   AssetResponse,
-  DAGResponse,
-  DAGRunResponse,
+  DagResponse,
+  DagRunResponse,
   ExternalViewResponse,
   PluginAppliesToResponse,
   ReactAppResponse,
@@ -48,8 +48,8 @@ export type ScopableView = {
  */
 export type AppliesToContext = {
   asset?: AssetResponse;
-  dag?: DAGResponse;
-  dagRun?: DAGRunResponse;
+  dag?: DagResponse;
+  dagRun?: DagRunResponse;
   isLoading: boolean;
   task?: TaskResponse;
   taskInstance?: TaskInstanceResponse;

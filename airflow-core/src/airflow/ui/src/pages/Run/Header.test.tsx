@@ -21,7 +21,7 @@ import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as OpenapiQueries from "openapi/queries";
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import i18n from "src/i18n/config";
 import { Wrapper } from "src/utils/Wrapper";
@@ -42,7 +42,7 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useDeadlinesServiceGetDagDeadlineAlerts: vi.fn(),
+    useGetDagDeadlineAlerts: vi.fn(),
   };
 });
 
@@ -52,7 +52,7 @@ vi.mock("src/queries/useConfig", () => ({
   useConfig: (key: string) => mockConfig[key],
 }));
 
-const { useDeadlinesServiceGetDagDeadlineAlerts } = await import("openapi/queries");
+const { useGetDagDeadlineAlerts } = await import("openapi/queries");
 
 const baseDagRun = {
   bundle_version: null,
@@ -76,14 +76,14 @@ const baseDagRun = {
   state: "success",
   triggered_by: null,
   triggering_user_name: null,
-} satisfies Partial<DAGRunResponse> as unknown as DAGRunResponse;
+} satisfies Partial<DagRunResponse> as unknown as DagRunResponse;
 
 describe("Header", () => {
   beforeEach(() => {
     mockConfig.multi_team = false;
-    vi.mocked(useDeadlinesServiceGetDagDeadlineAlerts).mockReturnValue({
+    vi.mocked(useGetDagDeadlineAlerts).mockReturnValue({
       data: undefined,
-    } as ReturnType<typeof useDeadlinesServiceGetDagDeadlineAlerts>);
+    } as ReturnType<typeof useGetDagDeadlineAlerts>);
   });
 
   it("shows the partition key stat using the dagRun.partitionKey label when partition_key is set", () => {

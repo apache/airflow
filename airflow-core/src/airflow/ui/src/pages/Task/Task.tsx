@@ -22,7 +22,7 @@ import { LuChartColumn } from "react-icons/lu";
 import { MdOutlineEventNote, MdOutlineTask } from "react-icons/md";
 import { useParams } from "react-router-dom";
 
-import { useTaskServiceGetTask } from "openapi/queries";
+import { useGetTask } from "openapi/queries";
 
 import { DetailsPanel } from "src/layouts/Details/DetailsPanel";
 
@@ -59,7 +59,7 @@ export const Task = () => {
     data: task,
     error,
     isLoading,
-  } = useTaskServiceGetTask({ dagId, taskId: groupId ?? taskId }, undefined, {
+  } = useGetTask({ path: { dag_id: dagId, task_id: groupId ?? taskId } }, undefined, {
     enabled: groupId === undefined,
   });
 

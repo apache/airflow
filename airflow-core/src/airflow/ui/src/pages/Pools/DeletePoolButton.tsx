@@ -46,7 +46,7 @@ const DeletePoolButton = ({ poolName }: Props) => {
       <DeleteDialog
         isDeleting={isPending}
         onClose={onClose}
-        onDelete={() => mutate({ poolName })}
+        onDelete={() => mutate({ path: { pool_name: poolName } })}
         open={open}
         resourceName={poolName}
         title={translate("pools.delete.title")}

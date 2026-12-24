@@ -20,7 +20,7 @@ import "@testing-library/jest-dom/vitest";
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { DAGDetailsResponse } from "openapi/requests/types.gen";
+import type { DagDetailsResponse } from "openapi/requests/types.gen";
 
 import i18n from "src/i18n/config";
 import { MOCK_DAG } from "src/mocks/handlers/dag";
@@ -54,7 +54,7 @@ const mockDag = {
   tags: [],
   timetable_partitioned: false,
   timetable_summary: "* * * * *",
-} as unknown as DAGDetailsResponse;
+} as unknown as DagDetailsResponse;
 
 describe("Header", () => {
   afterEach(() => {

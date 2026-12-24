@@ -21,17 +21,12 @@ import { lazy, Suspense, useState } from "react";
 import { Spinner } from "@chakra-ui/react";
 import { useParams } from "react-router-dom";
 
-import {
-  useAssetServiceGetAsset,
-  useDagRunServiceGetDagRun,
-  useDagServiceGetDagDetails,
-  useTaskInstanceServiceGetMappedTaskInstance,
-} from "openapi/queries";
+import { useGetAsset, useGetDagRun, useGetDagDetails, useGetMappedTaskInstance } from "openapi/queries";
 import type { ReactAppResponse } from "openapi/requests/types.gen";
 
 import { PluginBoundary } from "src/components/PluginBoundary";
 
-import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 
 import { loadPlugin, type PluginComponentType, type PluginProps } from "./loadPlugin";
 
@@ -45,30 +40,33 @@ export const ReactPlugin = ({ reactApp }: { readonly reactApp: ReactAppResponse 
   // Context objects are not part of the route, so resolve them from the query cache. Each query
   // is gated on the route params it needs, so it stays disabled where those params are absent
   // (e.g. base/dashboard mounts) and is a cache hit where the parent details page already fetched.
-  const { data: asset } = useAssetServiceGetAsset(
-    { assetId: assetId === undefined ? 0 : parseInt(assetId, 10) },
+  const { data: asset } = useGetAsset(
+    { path: { asset_id: assetId === undefined ? 0 : parseInt(assetId, 10) } },
     undefined,
     { enabled: Boolean(assetId) },
   );
   const assetUri = asset?.uri;
 
-  const { data: dag } = useDagServiceGetDagDetails({ dagId: dagId ?? "" }, undefined, {
+  const { data: dag } = useGetDagDetails({ path: { dag_id: dagId ?? "" } }, undefined, {
     enabled: Boolean(dagId),
   });
 
-  const { data: dagRun } = useDagRunServiceGetDagRun(
-    { dagId: dagId ?? "", dagRunId: runId ?? "" },
+  const { data: dagRun } = useGetDagRun(
+    { path: { dag_id: dagId ?? "", dag_run_id: runId ?? "" } },
     undefined,
     { enabled: Boolean(dagId) && Boolean(runId) },
   );
 
-  const { data: taskInstance } = useTaskInstanceServiceGetMappedTaskInstance(
+  const regionQuery = getRegionQueryParams(coordinates);
+  const { data: taskInstance } = useGetMappedTaskInstance(
     {
-      ...coordinates,
-      dagId: dagId ?? "",
-      dagRunId: runId ?? "",
-      mapIndex: mapIndex === undefined ? -1 : parseInt(mapIndex, 10),
-      taskId: taskId ?? "",
+      path: {
+        dag_id: dagId ?? "",
+        dag_run_id: runId ?? "",
+        map_index: mapIndex === undefined ? -1 : parseInt(mapIndex, 10),
+        task_id: taskId ?? "",
+      },
+      ...(regionQuery === undefined ? {} : { query: regionQuery }),
     },
     undefined,
     { enabled: Boolean(dagId) && Boolean(runId) && Boolean(taskId) },

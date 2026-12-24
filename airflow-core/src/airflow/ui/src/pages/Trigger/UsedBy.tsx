@@ -24,11 +24,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 
-import {
-  useAssetServiceGetAssetEvents,
-  useAssetServiceGetAssets,
-  useTriggerServiceGetTrigger,
-} from "openapi/queries";
+import { useGetAssetEvents, useGetAssets, useGetTrigger } from "openapi/queries";
 import type { AssetResponse } from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
@@ -98,13 +94,13 @@ const WatchedAssets = ({
   const { t: translate } = useTranslation("assets");
   const pageSize = useConfig("fallback_page_limit") as number;
   const [pageIndex, setPageIndex] = useState(0);
-  const { data: assets, isLoading: isLoadingAssets } = useAssetServiceGetAssets(
-    { limit: pageSize, offset: pageIndex * pageSize, triggerId },
+  const { data: assets, isLoading: isLoadingAssets } = useGetAssets(
+    { query: { limit: pageSize, offset: pageIndex * pageSize, trigger_id: triggerId } },
     undefined,
     { enabled: hasWatchers, placeholderData: (prev) => prev },
   );
-  const { data: events, isLoading: isLoadingEvents } = useAssetServiceGetAssetEvents(
-    { limit: RECENT_EVENTS, orderBy: ["-timestamp"], triggerId },
+  const { data: events, isLoading: isLoadingEvents } = useGetAssetEvents(
+    { query: { limit: RECENT_EVENTS, order_by: ["-timestamp"], trigger_id: triggerId } },
     undefined,
     { enabled: hasWatchers },
   );
@@ -129,7 +125,7 @@ const WatchedAssets = ({
 export const UsedBy = () => {
   const { t: translate } = useTranslation(["common", "dag"]);
   const { triggerId = "" } = useParams();
-  const { data: trigger } = useTriggerServiceGetTrigger({ triggerId: Number(triggerId) });
+  const { data: trigger } = useGetTrigger({ path: { trigger_id: Number(triggerId) } });
 
   if (trigger === undefined) {
     return undefined;

@@ -37,46 +37,46 @@ export const useTaskInstanceSearchArgs = ({
   readonly searchParams: URLSearchParams;
 }) => {
   const dagIdPatternArg = useAdvancedSearchArg({
-    patternApiKey: "dagIdPattern",
-    prefixApiKey: "dagIdPrefixPattern",
+    patternApiKey: "dag_id_pattern",
+    prefixApiKey: "dag_id_prefix_pattern",
     storageKey: DAG_ID_PATTERN_PARAM,
     value: searchParams.get(DAG_ID_PATTERN_PARAM),
   });
   const runIdPatternArg = useAdvancedSearchArg({
-    patternApiKey: "runIdPattern",
-    prefixApiKey: "runIdPrefixPattern",
+    patternApiKey: "run_id_pattern",
+    prefixApiKey: "run_id_prefix_pattern",
     storageKey: RUN_ID_PATTERN_PARAM,
     // TaskInstancesFilter only offers a run id filter when no run is in the route. Applying one anyway
     // lets a pattern carried over from the grid empty this table with no filter chip there to clear it.
     value: runId === undefined ? searchParams.get(RUN_ID_PATTERN_PARAM) : null,
   });
   const taskDisplayNameArg = useAdvancedSearchArg({
-    patternApiKey: "taskDisplayNamePattern",
-    prefixApiKey: "taskDisplayNamePrefixPattern",
+    patternApiKey: "task_display_name_pattern",
+    prefixApiKey: "task_display_name_prefix_pattern",
     storageKey: NAME_PATTERN_PARAM,
     value: searchParams.get(NAME_PATTERN_PARAM),
   });
   const operatorNameArg = useAdvancedSearchArg({
-    patternApiKey: "operatorNamePattern",
-    prefixApiKey: "operatorNamePrefixPattern",
+    patternApiKey: "operator_name_pattern",
+    prefixApiKey: "operator_name_prefix_pattern",
     storageKey: OPERATOR_NAME_PATTERN_PARAM,
     value: searchParams.get(OPERATOR_NAME_PATTERN_PARAM),
   });
   const poolNameArg = useAdvancedSearchArg({
-    patternApiKey: "poolNamePattern",
-    prefixApiKey: "poolNamePrefixPattern",
+    patternApiKey: "pool_name_pattern",
+    prefixApiKey: "pool_name_prefix_pattern",
     storageKey: POOL_NAME_PATTERN_PARAM,
     value: searchParams.get(POOL_NAME_PATTERN_PARAM),
   });
   const queueNameArg = useAdvancedSearchArg({
-    patternApiKey: "queueNamePattern",
-    prefixApiKey: "queueNamePrefixPattern",
+    patternApiKey: "queue_name_pattern",
+    prefixApiKey: "queue_name_prefix_pattern",
     storageKey: QUEUE_NAME_PATTERN_PARAM,
     value: searchParams.get(QUEUE_NAME_PATTERN_PARAM),
   });
   const renderedMapIndexArg = useAdvancedSearchArg({
-    patternApiKey: "renderedMapIndexPattern",
-    prefixApiKey: "renderedMapIndexPrefixPattern",
+    patternApiKey: "rendered_map_index_pattern",
+    prefixApiKey: "rendered_map_index_prefix_pattern",
     storageKey: RENDERED_MAP_INDEX_PARAM,
     value: searchParams.get(RENDERED_MAP_INDEX_PARAM),
   });

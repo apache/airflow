@@ -19,7 +19,7 @@
 import { Box, HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import { useBackfillServiceListBackfills, useDagRunServiceGetDagRuns } from "openapi/queries";
+import { useListBackfills, useGetDagRuns } from "openapi/queries";
 import type { DagRunType } from "openapi/requests/types.gen";
 
 import { RadioCardItem, RadioCardLabel, RadioCardRoot } from "src/system-components";
@@ -53,7 +53,7 @@ const PausedDagOptions = ({ dagId, onChange, value }: PausedDagOptionsProps) => 
     isFetchedAfterMount: areBackfillsFetched,
     isFetching: areBackfillsFetching,
     isSuccess: areBackfillsSuccessful,
-  } = useBackfillServiceListBackfills({ active: true, dagId }, undefined, {
+  } = useListBackfills({ query: { active: true, dag_id: dagId } }, undefined, {
     staleTime: 0,
   });
   const areBackfillsReady = areBackfillsFetched && areBackfillsSuccessful && !areBackfillsFetching;
@@ -64,19 +64,21 @@ const PausedDagOptions = ({ dagId, onChange, value }: PausedDagOptionsProps) => 
     isFetchedAfterMount,
     isFetching,
     isSuccess,
-  } = useDagRunServiceGetDagRuns(
+  } = useGetDagRuns(
     {
-      dagId,
-      limit: 1,
-      runType: isBackfillPaused ? NON_BACKFILL_RUN_TYPES : undefined,
-      state: ["queued", "running"],
+      path: { dag_id: dagId },
+      query: {
+        limit: 1,
+        run_type: isBackfillPaused ? NON_BACKFILL_RUN_TYPES : undefined,
+        state: ["queued", "running"],
+      },
     },
     undefined,
     { enabled: areBackfillsReady, staleTime: 0 },
   );
   const unfinishedRunCount =
     areBackfillsReady && isFetchedAfterMount && isSuccess && !isFetching
-      ? (unfinishedRuns.total_entries ?? 0)
+      ? (unfinishedRuns?.total_entries ?? 0)
       : 0;
 
   return (

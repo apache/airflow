@@ -20,7 +20,7 @@ import { Button, createListCollection, HStack, VStack, Heading } from "@chakra-u
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
-import { useTaskInstanceServiceGetMappedTaskInstanceTries } from "openapi/queries";
+import { useGetMappedTaskInstanceTries } from "openapi/queries";
 import type { TaskInstanceHistoryResponse, TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { Select } from "src/system-components";
@@ -51,14 +51,10 @@ export const TaskTrySelect = ({ onSelectTryNumber, selectedTryNumber, taskInstan
     try_number: finalTryNumber,
   } = taskInstance;
   const refetchInterval = useAutoRefresh({ dagId });
-  const { data: tiHistory } = useTaskInstanceServiceGetMappedTaskInstanceTries(
+  const { data: tiHistory } = useGetMappedTaskInstanceTries(
     {
-      dagId,
-      dagRunId,
-      mapIndex,
-      regionId: taskInstance.region_id,
-      regionIndex: taskInstance.region_index,
-      taskId,
+      path: { dag_id: dagId, dag_run_id: dagRunId, map_index: mapIndex, task_id: taskId },
+      query: { region_id: taskInstance.region_id, region_index: taskInstance.region_index },
     },
     undefined,
     {

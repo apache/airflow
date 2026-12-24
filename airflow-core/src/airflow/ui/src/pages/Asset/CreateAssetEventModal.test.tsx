@@ -24,13 +24,12 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as OpenapiQueries from "openapi/queries";
-import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
-import { DagService } from "openapi/requests/services.gen";
+import { getDagDetails } from "openapi/requests/sdk.gen";
 import type {
   AssetEventResponse,
   AssetResponse,
-  DAGDetailsResponse,
-  DAGRunResponse,
+  DagDetailsResponse,
+  DagRunResponse,
 } from "openapi/requests/types.gen";
 
 import type * as SystemComponents from "src/system-components";
@@ -40,6 +39,8 @@ import type { DagRunTriggerParams } from "src/components/TriggerDag/types";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { CreateAssetEventModal } from "./CreateAssetEventModal";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 const materializeSubmitParams = vi.hoisted<DagRunTriggerParams>(() => ({
   conf: "{}",
@@ -113,21 +114,21 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useAssetServiceCreateAssetEvent: vi.fn(),
-    useAssetServiceMaterializeAsset: vi.fn(),
-    useDagServiceGetDagDetails: vi.fn(),
-    useDependenciesServiceGetDependencies: vi.fn(),
+    useCreateAssetEvent: vi.fn(),
+    useGetDagDetails: vi.fn(),
+    useGetDependencies: vi.fn(),
+    useMaterializeAsset: vi.fn(),
   };
 });
 
 const {
-  useAssetServiceCreateAssetEvent,
-  useAssetServiceGetAssetsUiKey,
-  useAssetServiceMaterializeAsset,
-  useDagServiceGetDagDetails,
-  UseDagServiceGetDagDetailsKeyFn,
-  UseDagServiceGetDagKeyFn,
-  useDependenciesServiceGetDependencies,
+  useCreateAssetEvent,
+  useGetAssetsUiKey,
+  useGetDagDetails,
+  UseGetDagDetailsKeyFn,
+  UseGetDagKeyFn,
+  useGetDependencies,
+  useMaterializeAsset,
 } = await import("openapi/queries");
 
 const asset = {
@@ -151,41 +152,41 @@ const resetMaterializeError = vi.fn();
 
 const noUpstreamDependencies = {
   data: { edges: [], nodes: [] },
-} as ReturnType<typeof useDependenciesServiceGetDependencies>;
+} as ReturnType<typeof useGetDependencies>;
 
 const withUpstreamDependencies = {
   data: {
     edges: [{ source_id: "dag:upstream_dag", target_id: `asset:${asset.id}` }],
     nodes: [],
   },
-} as ReturnType<typeof useDependenciesServiceGetDependencies>;
+} as ReturnType<typeof useGetDependencies>;
 
 const upstreamDag = {
   dag_display_name: "Upstream Dag",
   is_paused: false,
   timetable_partitioned: true,
   timetable_summary: null,
-} as unknown as DAGDetailsResponse;
+} as unknown as DagDetailsResponse;
 
 describe("CreateAssetEventModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     materializeSubmitParams.drainDag = undefined;
-    vi.mocked(useAssetServiceCreateAssetEvent).mockReturnValue({
+    vi.mocked(useCreateAssetEvent).mockReturnValue({
       error: undefined,
       isPending: false,
       mutate: createAssetEvent,
-    } as unknown as ReturnType<typeof useAssetServiceCreateAssetEvent>);
-    vi.mocked(useAssetServiceMaterializeAsset).mockReturnValue({
+    } as unknown as ReturnType<typeof useCreateAssetEvent>);
+    vi.mocked(useMaterializeAsset).mockReturnValue({
       error: undefined,
       isPending: false,
       mutate: materializeAsset,
       reset: resetMaterializeError,
-    } as unknown as ReturnType<typeof useAssetServiceMaterializeAsset>);
-    vi.mocked(useDependenciesServiceGetDependencies).mockReturnValue(noUpstreamDependencies);
-    vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+    } as unknown as ReturnType<typeof useMaterializeAsset>);
+    vi.mocked(useGetDependencies).mockReturnValue(noUpstreamDependencies);
+    vi.mocked(useGetDagDetails).mockReturnValue({
       data: undefined,
-    } as ReturnType<typeof useDagServiceGetDagDetails>);
+    } as ReturnType<typeof useGetDagDetails>);
   });
 
   it.each([true, false])(
@@ -193,19 +194,19 @@ describe("CreateAssetEventModal", () => {
     async (cachedPaused) => {
       const actual = await vi.importActual<typeof OpenapiQueries>("openapi/queries");
 
-      vi.mocked(useDagServiceGetDagDetails).mockImplementation(actual.useDagServiceGetDagDetails);
-      vi.mocked(useDependenciesServiceGetDependencies).mockReturnValue(withUpstreamDependencies);
-      let resolveDag: ((value: DAGDetailsResponse) => void) | undefined;
-      const getDag = vi.spyOn(DagService, "getDagDetails").mockReturnValue(
-        new CancelablePromise((resolve) => {
+      vi.mocked(useGetDagDetails).mockImplementation(actual.useGetDagDetails);
+      vi.mocked(useGetDependencies).mockReturnValue(withUpstreamDependencies);
+      let resolveDag: ((value: { data: DagDetailsResponse }) => void) | undefined;
+      const getDag = vi.mocked(getDagDetails).mockReturnValue(
+        new Promise((resolve) => {
           resolveDag = resolve;
-        }),
+        }) as unknown as ReturnType<typeof getDagDetails>,
       );
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity } },
       });
 
-      queryClient.setQueryData(UseDagServiceGetDagDetailsKeyFn({ dagId: "upstream_dag" }), {
+      queryClient.setQueryData(UseGetDagDetailsKeyFn({ path: { dag_id: "upstream_dag" } }), {
         ...upstreamDag,
         is_paused: cachedPaused,
       });
@@ -220,7 +221,7 @@ describe("CreateAssetEventModal", () => {
       fireEvent.click(await screen.findByText("submit materialize"));
       expect(materializeAsset).not.toHaveBeenCalled();
       act(() => {
-        resolveDag?.({ ...upstreamDag, is_paused: !cachedPaused });
+        resolveDag?.({ data: { ...upstreamDag, is_paused: !cachedPaused } });
       });
       await waitFor(() => expect(screen.getByText("submit materialize")).toBeEnabled());
       expect(screen.getByText(`paused=${String(!cachedPaused)}`)).toBeInTheDocument();
@@ -229,28 +230,28 @@ describe("CreateAssetEventModal", () => {
   );
 
   it("blocks materialization after the Dag refresh fails", async () => {
-    vi.mocked(useDependenciesServiceGetDependencies).mockReturnValue(withUpstreamDependencies);
-    vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+    vi.mocked(useGetDependencies).mockReturnValue(withUpstreamDependencies);
+    vi.mocked(useGetDagDetails).mockReturnValue({
       data: upstreamDag,
       isError: true,
       isFetching: false,
-    } as ReturnType<typeof useDagServiceGetDagDetails>);
+    } as ReturnType<typeof useGetDagDetails>);
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
     fireEvent.click(screen.getByText("createEvent.materialize.label"));
     expect(await screen.findByText("submit materialize")).toBeDisabled();
   });
 
   it("resets a materialization error when the paused Dag choice changes", async () => {
-    vi.mocked(useAssetServiceMaterializeAsset).mockReturnValue({
+    vi.mocked(useMaterializeAsset).mockReturnValue({
       error: { status: 403 },
       isPending: false,
       mutate: materializeAsset,
       reset: resetMaterializeError,
-    } as unknown as ReturnType<typeof useAssetServiceMaterializeAsset>);
-    vi.mocked(useDependenciesServiceGetDependencies).mockReturnValue(withUpstreamDependencies);
-    vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+    } as unknown as ReturnType<typeof useMaterializeAsset>);
+    vi.mocked(useGetDependencies).mockReturnValue(withUpstreamDependencies);
+    vi.mocked(useGetDagDetails).mockReturnValue({
       data: { ...upstreamDag, is_paused: true },
-    } as ReturnType<typeof useDagServiceGetDagDetails>);
+    } as ReturnType<typeof useGetDagDetails>);
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
     fireEvent.click(screen.getByText("createEvent.materialize.label"));
     fireEvent.click(await screen.findByText("Keep paused"));
@@ -272,7 +273,7 @@ describe("CreateAssetEventModal", () => {
     fireEvent.click(screen.getByText("createEvent.button"));
 
     expect(createAssetEvent).toHaveBeenCalledWith({
-      requestBody: expect.objectContaining({ partition_key: null }) as unknown,
+      body: expect.objectContaining({ partition_key: null }) as unknown,
     });
   });
 
@@ -281,13 +282,13 @@ describe("CreateAssetEventModal", () => {
 
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
 
-    const onSuccess = vi.mocked(useAssetServiceCreateAssetEvent).mock.calls.at(-1)?.[0]?.onSuccess as
-      | ((data: AssetEventResponse) => Promise<void>)
+    const onSuccess = vi.mocked(useCreateAssetEvent).mock.calls.at(-1)?.[1]?.onSuccess as
+      | ((response: { data: AssetEventResponse }) => Promise<void>)
       | undefined;
 
-    await onSuccess?.({ id: 1 } as unknown as AssetEventResponse);
+    await onSuccess?.({ data: { id: 1 } as unknown as AssetEventResponse });
 
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: [useAssetServiceGetAssetsUiKey] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: [useGetAssetsUiKey] });
   });
 
   it("sends the entered manual partition key as-is", () => {
@@ -299,15 +300,15 @@ describe("CreateAssetEventModal", () => {
     fireEvent.click(screen.getByText("createEvent.button"));
 
     expect(createAssetEvent).toHaveBeenCalledWith({
-      requestBody: expect.objectContaining({ partition_key: "2025-01-01" }) as unknown,
+      body: expect.objectContaining({ partition_key: "2025-01-01" }) as unknown,
     });
   });
 
   it("sends materialize partition_key as null when the trigger form leaves it undefined", async () => {
-    vi.mocked(useDependenciesServiceGetDependencies).mockReturnValue(withUpstreamDependencies);
-    vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+    vi.mocked(useGetDependencies).mockReturnValue(withUpstreamDependencies);
+    vi.mocked(useGetDagDetails).mockReturnValue({
       data: upstreamDag,
-    } as ReturnType<typeof useDagServiceGetDagDetails>);
+    } as ReturnType<typeof useGetDagDetails>);
     materializeSubmitParams.partitionKey = undefined;
 
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
@@ -317,16 +318,16 @@ describe("CreateAssetEventModal", () => {
 
     expect(materializeAsset).toHaveBeenCalledWith(
       expect.objectContaining({
-        requestBody: expect.objectContaining({ partition_key: null }) as unknown,
+        body: expect.objectContaining({ partition_key: null }) as unknown,
       }),
     );
   });
 
   it("forwards the trigger form's drain choice as drain_dag", async () => {
-    vi.mocked(useDependenciesServiceGetDependencies).mockReturnValue(withUpstreamDependencies);
-    vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+    vi.mocked(useGetDependencies).mockReturnValue(withUpstreamDependencies);
+    vi.mocked(useGetDagDetails).mockReturnValue({
       data: upstreamDag,
-    } as ReturnType<typeof useDagServiceGetDagDetails>);
+    } as ReturnType<typeof useGetDagDetails>);
     materializeSubmitParams.drainDag = true;
 
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
@@ -336,18 +337,18 @@ describe("CreateAssetEventModal", () => {
 
     expect(materializeAsset).toHaveBeenCalledWith(
       expect.objectContaining({
-        requestBody: expect.objectContaining({ drain_dag: true }) as unknown,
+        body: expect.objectContaining({ drain_dag: true }) as unknown,
       }),
     );
   });
 
   it("refetches the upstream Dag's paused state instead of trusting the cache", () => {
-    vi.mocked(useDependenciesServiceGetDependencies).mockReturnValue(withUpstreamDependencies);
+    vi.mocked(useGetDependencies).mockReturnValue(withUpstreamDependencies);
 
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
 
-    expect(useDagServiceGetDagDetails).toHaveBeenCalledWith(
-      { dagId: "upstream_dag" },
+    expect(useGetDagDetails).toHaveBeenCalledWith(
+      { path: { dag_id: "upstream_dag" } },
       undefined,
       expect.objectContaining({ staleTime: 0 }),
     );
@@ -358,26 +359,26 @@ describe("CreateAssetEventModal", () => {
 
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
 
-    const onSuccess = vi.mocked(useAssetServiceMaterializeAsset).mock.calls.at(-1)?.[0]?.onSuccess as
-      | ((data: DAGRunResponse) => Promise<void>)
+    const onSuccess = vi.mocked(useMaterializeAsset).mock.calls.at(-1)?.[1]?.onSuccess as
+      | ((response: { data: DagRunResponse }) => Promise<void>)
       | undefined;
 
     expect(onSuccess).toBeTypeOf("function");
-    await onSuccess?.({ dag_id: "upstream_dag", dag_run_id: "materialize__run" } as DAGRunResponse);
+    await onSuccess?.({ data: { dag_id: "upstream_dag", dag_run_id: "materialize__run" } as DagRunResponse });
 
     for (const queryKey of [
-      UseDagServiceGetDagKeyFn({ dagId: "upstream_dag" }, [{ dagId: "upstream_dag" }]),
-      UseDagServiceGetDagDetailsKeyFn({ dagId: "upstream_dag" }, [{ dagId: "upstream_dag" }]),
+      UseGetDagKeyFn({ path: { dag_id: "upstream_dag" } }),
+      UseGetDagDetailsKeyFn({ path: { dag_id: "upstream_dag" } }),
     ]) {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey });
     }
   });
 
   it("sends the materialize partition_key from the trigger form as-is", async () => {
-    vi.mocked(useDependenciesServiceGetDependencies).mockReturnValue(withUpstreamDependencies);
-    vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+    vi.mocked(useGetDependencies).mockReturnValue(withUpstreamDependencies);
+    vi.mocked(useGetDagDetails).mockReturnValue({
       data: upstreamDag,
-    } as ReturnType<typeof useDagServiceGetDagDetails>);
+    } as ReturnType<typeof useGetDagDetails>);
     materializeSubmitParams.partitionKey = "2025-02-02";
 
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
@@ -385,10 +386,8 @@ describe("CreateAssetEventModal", () => {
     fireEvent.click(screen.getByText("createEvent.materialize.label"));
     fireEvent.click(await screen.findByText("submit materialize"));
 
-    expect(materializeAsset).toHaveBeenCalledWith(
-      expect.objectContaining({
-        requestBody: expect.objectContaining({ partition_key: "2025-02-02" }) as unknown,
-      }),
-    );
+    expect(materializeAsset.mock.lastCall?.[0]).toMatchObject({
+      body: { partition_key: "2025-02-02" },
+    });
   });
 });

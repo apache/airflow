@@ -18,12 +18,12 @@
  */
 import { useTranslation } from "react-i18next";
 
-import type { DAGWarningResponse } from "openapi/requests/types.gen";
+import type { DagWarningResponse } from "openapi/requests/types.gen";
 
 import { StatusMessage } from "src/components/StatusMessage";
 
 type Props = {
-  readonly warning?: DAGWarningResponse;
+  readonly warning?: DagWarningResponse;
 };
 
 export const WarningAlert = ({ warning }: Props) => {

@@ -23,8 +23,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DagService } from "openapi/requests/services.gen";
-import type * as ServicesGen from "openapi/requests/services.gen";
+import { getDagTags } from "openapi/requests/sdk.gen";
 
 import { BaseWrapper } from "src/utils/Wrapper";
 
@@ -32,14 +31,7 @@ import { FilterBar } from "../FilterBar";
 import type { FilterConfig } from "../types";
 import { TagsFilter } from "./TagsFilter";
 
-vi.mock("openapi/requests/services.gen", async (importOriginal) => {
-  const mod = await importOriginal<typeof ServicesGen>();
-
-  return {
-    ...mod,
-    DagService: { getDagTags: vi.fn() },
-  };
-});
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 const wrapper = ({ children }: PropsWithChildren) => (
   <BaseWrapper>
@@ -68,7 +60,7 @@ const typeIntoSelect = (value: string) => {
   fireEvent.change(input as Element, { target: { value } });
 };
 
-const getDagTagsMock = vi.mocked(DagService.getDagTags);
+const getDagTagsMock = vi.mocked(getDagTags);
 
 afterEach(() => {
   localStorage.clear();
@@ -78,20 +70,30 @@ afterEach(() => {
 
 describe("TagsFilter advanced search", () => {
   it("searches tags by prefix by default", async () => {
-    getDagTagsMock.mockResolvedValue({ tags: ["alpha"], total_entries: 1 });
+    getDagTagsMock.mockResolvedValue({
+      data: { tags: ["alpha"], total_entries: 1 },
+    } as unknown as Awaited<ReturnType<typeof getDagTags>>);
     render(<FilterBar configs={[tagsConfig]} onFiltersChange={vi.fn()} />, { wrapper });
 
     await openTagsEditor();
     typeIntoSelect("alp");
 
     await waitFor(() =>
-      expect(getDagTagsMock).toHaveBeenCalledWith(expect.objectContaining({ tagNamePrefixPattern: "alp" })),
+      expect(getDagTagsMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: expect.objectContaining({ tag_name_prefix_pattern: "alp" }) as unknown,
+        }),
+      ),
     );
-    expect(getDagTagsMock).not.toHaveBeenCalledWith(expect.objectContaining({ tagNamePattern: "alp" }));
+    expect(getDagTagsMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({ query: expect.objectContaining({ tag_name_pattern: "alp" }) as unknown }),
+    );
   });
 
   it("switches to substring matching when the match-anywhere toggle is enabled", async () => {
-    getDagTagsMock.mockResolvedValue({ tags: ["alpha"], total_entries: 1 });
+    getDagTagsMock.mockResolvedValue({
+      data: { tags: ["alpha"], total_entries: 1 },
+    } as unknown as Awaited<ReturnType<typeof getDagTags>>);
     render(<FilterBar configs={[tagsConfig]} onFiltersChange={vi.fn()} />, { wrapper });
 
     await openTagsEditor();
@@ -107,13 +109,21 @@ describe("TagsFilter advanced search", () => {
     typeIntoSelect("pha");
 
     await waitFor(() =>
-      expect(getDagTagsMock).toHaveBeenCalledWith(expect.objectContaining({ tagNamePattern: "pha" })),
+      expect(getDagTagsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ query: expect.objectContaining({ tag_name_pattern: "pha" }) as unknown }),
+      ),
     );
-    expect(getDagTagsMock).not.toHaveBeenCalledWith(expect.objectContaining({ tagNamePrefixPattern: "pha" }));
+    expect(getDagTagsMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: expect.objectContaining({ tag_name_prefix_pattern: "pha" }) as unknown,
+      }),
+    );
   });
 
   it("shows a regex indicator on the collapsed pill while substring matching is enabled", () => {
-    getDagTagsMock.mockResolvedValue({ tags: ["alpha"], total_entries: 1 });
+    getDagTagsMock.mockResolvedValue({
+      data: { tags: ["alpha"], total_entries: 1 },
+    } as unknown as Awaited<ReturnType<typeof getDagTags>>);
     localStorage.setItem("advanced_search-tags", "true");
     render(
       <FilterBar configs={[tagsConfig]} initialValues={{ tags: ["alpha"] }} onFiltersChange={vi.fn()} />,
@@ -143,9 +153,11 @@ describe("TagsFilter advanced search", () => {
 
   it("renders the multiselect editor with responsive width rather than a fixed pixel width", async () => {
     getDagTagsMock.mockResolvedValue({
-      tags: ["very_long_tag_name_that_exceeds_300px_and_needs_dynamic_width"],
-      total_entries: 1,
-    });
+      data: {
+        tags: ["very_long_tag_name_that_exceeds_300px_and_needs_dynamic_width"],
+        total_entries: 1,
+      },
+    } as unknown as Awaited<ReturnType<typeof getDagTagsMock>>);
     render(<FilterBar configs={[tagsConfig]} onFiltersChange={vi.fn()} />, { wrapper });
 
     await openTagsEditor();

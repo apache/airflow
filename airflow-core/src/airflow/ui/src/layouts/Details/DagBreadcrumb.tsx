@@ -20,18 +20,18 @@ import { useTranslation } from "react-i18next";
 import { useLocation, useParams, useSearchParams } from "react-router-dom";
 
 import {
-  useDagRunServiceGetDagRun,
-  useDagServiceGetDagDetails,
-  useTaskInstanceServiceGetMappedTaskInstance,
-  useTaskInstanceServiceGetTaskInstance,
-  useTaskServiceGetTask,
+  useGetDagRun,
+  useGetDagDetails,
+  useGetMappedTaskInstance,
+  useGetTaskInstance,
+  useGetTask,
 } from "openapi/queries";
 import type { TaskInstanceState } from "openapi/requests/types.gen";
 
 import { BreadcrumbRow, CrumbLink, CrumbStack, CrumbText, type CrumbShape } from "src/components/Breadcrumb";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
-import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { selectActivePass, useLoopFilterOptions, type LoopOption } from "src/queries/useLoopFilterOptions";
 import { isStatePending, useAutoRefresh } from "src/utils";
@@ -155,23 +155,16 @@ export const DagBreadcrumb = () => {
   const refetchInterval = useAutoRefresh({ dagId });
   const parsedMapIndex = parseInt(mapIndex, 10);
 
-  const { data: dag } = useDagServiceGetDagDetails({
-    dagId,
+  const { data: dag } = useGetDagDetails({ path: { dag_id: dagId } });
+
+  const { data: dagRun } = useGetDagRun({ path: { dag_id: dagId, dag_run_id: runId ?? "" } }, undefined, {
+    enabled: Boolean(runId),
+    refetchInterval: (query) => isStatePending(query.state.data?.state) && refetchInterval,
   });
 
-  const { data: dagRun } = useDagRunServiceGetDagRun(
-    {
-      dagId,
-      dagRunId: runId ?? "",
-    },
-    undefined,
-    {
-      enabled: Boolean(runId),
-      refetchInterval: (query) => isStatePending(query.state.data?.state) && refetchInterval,
-    },
-  );
-
-  const { data: task } = useTaskServiceGetTask({ dagId, taskId }, undefined, { enabled: Boolean(taskId) });
+  const { data: task } = useGetTask({ path: { dag_id: dagId, task_id: taskId } }, undefined, {
+    enabled: Boolean(taskId),
+  });
 
   // A group has no instance of its own, so its state is the aggregate the grid already computes.
   const { summariesByRunId } = useGridTiSummariesStream({
@@ -183,8 +176,17 @@ export const DagBreadcrumb = () => {
       ? undefined
       : summariesByRunId.get(runId)?.task_instances.find((summary) => summary.task_id === groupId);
 
-  const { data: mappedTaskInstance } = useTaskInstanceServiceGetMappedTaskInstance(
-    { ...coordinates, dagId, dagRunId: runId ?? "", mapIndex: parsedMapIndex, taskId: taskId ?? "" },
+  const regionQuery = getRegionQueryParams(coordinates);
+  const { data: mappedTaskInstance } = useGetMappedTaskInstance(
+    {
+      path: {
+        dag_id: dagId,
+        dag_run_id: runId ?? "",
+        map_index: parsedMapIndex,
+        task_id: taskId ?? "",
+      },
+      ...(regionQuery === undefined ? {} : { query: regionQuery }),
+    },
     undefined,
     { enabled: Boolean(runId) && Boolean(taskId) && mapIndex !== "-1" && !isNaN(parsedMapIndex) },
   );
@@ -196,8 +198,11 @@ export const DagBreadcrumb = () => {
 
   // Expanded instances are a list rather than one instance, so there is no single state to show —
   // and asking for one without a map index is a guaranteed 404.
-  const { data: taskInstance } = useTaskInstanceServiceGetTaskInstance(
-    { ...coordinates, dagId, dagRunId: runId ?? "", taskId: taskId ?? "" },
+  const { data: taskInstance } = useGetTaskInstance(
+    {
+      path: { dag_id: dagId, dag_run_id: runId ?? "", task_id: taskId ?? "" },
+      query: { region_id: coordinates.regionId, region_index: coordinates.regionIndex },
+    },
     undefined,
     {
       enabled: Boolean(runId) && Boolean(taskId) && !hasExpandedInstances,

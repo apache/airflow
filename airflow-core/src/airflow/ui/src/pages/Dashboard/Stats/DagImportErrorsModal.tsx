@@ -24,7 +24,7 @@ import { AiOutlineFileSync } from "react-icons/ai";
 import { LuFileWarning } from "react-icons/lu";
 import { PiFilePy } from "react-icons/pi";
 
-import { useDagParsingServiceReparseDagFile, useImportErrorServiceGetImportErrors } from "openapi/queries";
+import { useReparseDagFile, useGetImportErrors } from "openapi/queries";
 
 import {
   Accordion,
@@ -60,7 +60,7 @@ const ReparseButton = ({
 }) => {
   const { t: translate } = useTranslation(["components", "dag"]);
 
-  const { isPending, mutate } = useDagParsingServiceReparseDagFile({
+  const { isPending, mutate } = useReparseDagFile(undefined, {
     onError: (error) => createErrorToaster(error, { titleKey: "dag:parse.toaster.error.title" }, translate),
     onSuccess: () => {
       // Reparse is queued for the DAG processor, so the modal cannot know when
@@ -79,7 +79,7 @@ const ReparseButton = ({
       data-testid="reparse-import-error"
       label={translate("components:reparseDag")}
       loading={isPending}
-      onClick={() => mutate({ fileToken })}
+      onClick={() => mutate({ path: { file_token: fileToken } })}
       variant="outline"
     >
       <AiOutlineFileSync />
@@ -94,13 +94,15 @@ export const DagImportErrorsModal = ({ bundleName, folder, onClose, open }: Impo
   const autoRefreshInterval = useConfig("auto_refresh_interval") as number | undefined;
   const hasMultipleBundles = useHasMultipleDagBundles();
 
-  const { data } = useImportErrorServiceGetImportErrors(
+  const { data } = useGetImportErrors(
     {
-      bundleName,
-      filenameFolder: folder,
-      filenamePattern: searchQuery || undefined,
-      limit: PAGE_LIMIT,
-      offset: PAGE_LIMIT * (page - 1),
+      query: {
+        bundle_name: bundleName,
+        filename_folder: folder,
+        filename_pattern: searchQuery || undefined,
+        limit: PAGE_LIMIT,
+        offset: PAGE_LIMIT * (page - 1),
+      },
     },
     undefined,
     {

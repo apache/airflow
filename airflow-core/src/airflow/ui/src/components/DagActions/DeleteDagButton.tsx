@@ -62,7 +62,7 @@ export const DeleteDagButton = ({ dagDisplayName, dagId, ...rest }: DeleteDagBut
       <DeleteDialog
         isDeleting={isPending}
         onClose={onClose}
-        onDelete={() => deleteDag({ dagId })}
+        onDelete={() => deleteDag({ path: { dag_id: dagId } })}
         open={open}
         resourceName={dagDisplayName}
         title={label}

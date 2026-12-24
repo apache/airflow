@@ -25,8 +25,14 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { Link, MemoryRouter, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { UseTaskInstanceServiceGetMappedTaskInstanceKeyFn } from "openapi/queries";
-import { TaskInstanceService, type TaskInstanceResponse } from "openapi/requests";
+import { UseGetMappedTaskInstanceKeyFn } from "openapi/queries";
+import {
+  getHitlDetailTryDetail,
+  getMappedTaskInstance,
+  getTaskInstanceTryDetails,
+  getTaskInstances,
+} from "openapi/requests/sdk.gen";
+import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { NavTabs, type NavTab } from "src/layouts/Details/NavTabs";
 
@@ -34,6 +40,8 @@ import { usePersistentSearchParamKeys } from "src/constants/persistentSearchPara
 
 import { HITLResponse } from "./HITLResponse";
 import { TaskInstance } from "./TaskInstance";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("src/router", () => ({ taskInstanceRoutes: [] }));
 
@@ -102,6 +110,8 @@ const DAG_RUN_ID = "test_run";
 const TASK_A = "task_a";
 const TASK_B = "task_b";
 
+const mockOk = (data: unknown) => ({ data }) as never;
+
 const buildTaskInstance = (
   taskId: string,
   state: TaskInstanceResponse["state"],
@@ -119,11 +129,8 @@ const buildTaskInstance = (
   }) as TaskInstanceResponse;
 
 const buildTaskInstanceKey = (taskId: string) =>
-  UseTaskInstanceServiceGetMappedTaskInstanceKeyFn({
-    dagId: DAG_ID,
-    dagRunId: DAG_RUN_ID,
-    mapIndex: -1,
-    taskId,
+  UseGetMappedTaskInstanceKeyFn({
+    path: { dag_id: DAG_ID, dag_run_id: DAG_RUN_ID, map_index: -1, task_id: taskId },
   });
 
 const createWrapper =
@@ -165,13 +172,15 @@ describe("TaskInstance", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const regionId = "11111111-1111-4111-8111-111111111111";
 
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockRejectedValue({ status: 404 });
-    const history = vi.spyOn(TaskInstanceService, "getTaskInstanceTryDetails").mockResolvedValue({
-      ...buildTaskInstance(TASK_A, "success", 2),
-      id: "retained-id",
-      region_id: regionId,
-      region_index: 3,
-    });
+    vi.mocked(getMappedTaskInstance).mockRejectedValue({ status: 404 });
+    const history = vi.mocked(getTaskInstanceTryDetails).mockResolvedValue(
+      mockOk({
+        ...buildTaskInstance(TASK_A, "success", 2),
+        id: "retained-id",
+        region_id: regionId,
+        region_index: 3,
+      }),
+    );
 
     render(
       <MemoryRouter
@@ -188,9 +197,10 @@ describe("TaskInstance", () => {
       { wrapper: createWrapper(queryClient) },
     );
     expect(await screen.findByText("retained-id")).toBeVisible();
-    expect(history).toHaveBeenCalledWith(
-      expect.objectContaining({ regionId, regionIndex: 3, taskTryNumber: 2 }),
-    );
+    expect(history.mock.lastCall?.[0]).toMatchObject({
+      path: { task_try_number: 2 },
+      query: { region_id: regionId, region_index: 3 },
+    });
     expect(screen.queryByTestId("task-instance-state")).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "tabs.taskStateStore" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "tabs.xcom" })).not.toBeInTheDocument();
@@ -202,7 +212,7 @@ describe("TaskInstance", () => {
   it("says why the task instance could not be loaded instead of calling it missing", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockRejectedValue({ status: 500 });
+    vi.mocked(getMappedTaskInstance).mockRejectedValue({ status: 500 });
 
     renderTaskALogs(queryClient);
 
@@ -212,12 +222,12 @@ describe("TaskInstance", () => {
   it("drops the previous task instance's failure when moving to another task", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockImplementation(({ taskId }) =>
-      taskId === TASK_A
+    vi.mocked(getMappedTaskInstance).mockImplementation(({ path }) =>
+      path.task_id === TASK_A
         ? (Promise.reject(Object.assign(new Error("Server error"), { status: 500 })) as ReturnType<
-            typeof TaskInstanceService.getMappedTaskInstance
+            typeof getMappedTaskInstance
           >)
-        : (new Promise(() => undefined) as ReturnType<typeof TaskInstanceService.getMappedTaskInstance>),
+        : (new Promise(() => undefined) as ReturnType<typeof getMappedTaskInstance>),
     );
 
     renderTaskALogs(
@@ -233,8 +243,8 @@ describe("TaskInstance", () => {
   it("keeps the layout mounted and hides the empty heading while the task instance loads", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockReturnValue(
-      new Promise(() => undefined) as ReturnType<typeof TaskInstanceService.getMappedTaskInstance>,
+    vi.mocked(getMappedTaskInstance).mockReturnValue(
+      new Promise(() => undefined) as ReturnType<typeof getMappedTaskInstance>,
     );
 
     render(
@@ -257,8 +267,8 @@ describe("TaskInstance", () => {
   it("shows the skeleton while a looped pass resolves into a coordinate", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    vi.spyOn(TaskInstanceService, "getTaskInstances").mockReturnValue(
-      new Promise(() => undefined) as ReturnType<typeof TaskInstanceService.getTaskInstances>,
+    vi.mocked(getTaskInstances).mockReturnValue(
+      new Promise(() => undefined) as ReturnType<typeof getTaskInstances>,
     );
 
     render(
@@ -287,16 +297,17 @@ describe("TaskInstance", () => {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const regionId = "11111111-1111-4111-8111-111111111111";
 
-      vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockResolvedValue({
-        ...buildTaskInstance(TASK_A, "running", 3),
-        id: "current-id",
-      });
-      const history = vi.spyOn(TaskInstanceService, "getTaskInstanceTryDetails").mockResolvedValue({
-        ...buildTaskInstance(TASK_A, "success", 2),
-        id: "retained-id",
-        region_id: regionId,
-        region_index: 3,
-      });
+      vi.mocked(getMappedTaskInstance).mockResolvedValue(
+        mockOk({ ...buildTaskInstance(TASK_A, "running", 3), id: "current-id" }),
+      );
+      const history = vi.mocked(getTaskInstanceTryDetails).mockResolvedValue(
+        mockOk({
+          ...buildTaskInstance(TASK_A, "success", 2),
+          id: "retained-id",
+          region_id: regionId,
+          region_index: 3,
+        }),
+      );
 
       render(
         <MemoryRouter
@@ -316,9 +327,10 @@ describe("TaskInstance", () => {
 
       expect(await screen.findByText("retained-id")).toBeVisible();
       expect(screen.getByTestId("location").textContent).toContain(`/tasks/${TASK_A}/logs?`);
-      expect(history).toHaveBeenCalledWith(
-        expect.objectContaining({ regionId, regionIndex: 3, taskTryNumber: 2 }),
-      );
+      expect(history.mock.lastCall?.[0]).toMatchObject({
+        path: { task_try_number: 2 },
+        query: { region_id: regionId, region_index: 3 },
+      });
       expect(screen.queryByTestId("task-instance-state")).not.toBeInTheDocument();
       expect(screen.queryByRole("link", { name: "tabs.taskStateStore" })).not.toBeInTheDocument();
       expect(screen.queryByRole("link", { name: "tabs.xcom" })).not.toBeInTheDocument();
@@ -333,23 +345,25 @@ describe("TaskInstance", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const regionId = "11111111-1111-4111-8111-111111111111";
 
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockResolvedValue({
-      ...buildTaskInstance(TASK_A, "running", 3),
-      id: "current-id",
-      region_id: regionId,
-      region_index: 3,
-    });
-    vi.spyOn(TaskInstanceService, "getTaskInstanceTryDetails").mockResolvedValue({
-      ...buildTaskInstance(TASK_A, "success", 2),
-      id: "retained-id",
-      region_id: regionId,
-      region_index: 3,
-    });
+    vi.mocked(getMappedTaskInstance).mockResolvedValue(
+      mockOk({
+        ...buildTaskInstance(TASK_A, "running", 3),
+        id: "current-id",
+        region_id: regionId,
+        region_index: 3,
+      }),
+    );
+    vi.mocked(getTaskInstanceTryDetails).mockResolvedValue(
+      mockOk({
+        ...buildTaskInstance(TASK_A, "success", 2),
+        id: "retained-id",
+        region_id: regionId,
+        region_index: 3,
+      }),
+    );
     const hitlTry = vi
-      .spyOn(TaskInstanceService, "getHitlDetailTryDetail")
-      .mockResolvedValue({ subject: "Response of try 2" } as Awaited<
-        ReturnType<typeof TaskInstanceService.getHitlDetailTryDetail>
-      >);
+      .mocked(getHitlDetailTryDetail)
+      .mockResolvedValue(mockOk({ subject: "Response of try 2" }));
 
     render(
       <MemoryRouter
@@ -371,7 +385,10 @@ describe("TaskInstance", () => {
     expect(await screen.findByText("Response of try 2")).toBeVisible();
     expect(screen.getByText("retained-id")).toBeVisible();
     expect(screen.getByTestId("location").textContent).toContain(`/tasks/${TASK_A}/required_actions?`);
-    expect(hitlTry).toHaveBeenCalledWith(expect.objectContaining({ regionId, regionIndex: 3, tryNumber: 2 }));
+    expect(hitlTry.mock.lastCall?.[0]).toMatchObject({
+      path: { try_number: 2 },
+      query: { region_id: regionId, region_index: 3 },
+    });
     expect(screen.getByRole("link", { name: "tabs.requiredActions" })).toHaveAttribute(
       "href",
       expect.stringContaining("try_number=2"),
@@ -380,17 +397,15 @@ describe("TaskInstance", () => {
   it("resolves a coordinate and preserves it across task tabs", async () => {
     const regionId = "11111111-1111-4111-8111-111111111111";
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const fetch = vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockResolvedValue({
-      ...buildTaskInstance(TASK_A, "success", 2),
-      region_id: regionId,
-      region_index: 3,
-    });
+    const fetch = vi
+      .mocked(getMappedTaskInstance)
+      .mockResolvedValue(
+        mockOk({ ...buildTaskInstance(TASK_A, "success", 2), region_id: regionId, region_index: 3 }),
+      );
 
-    vi.spyOn(TaskInstanceService, "getTaskInstanceTryDetails").mockResolvedValue({
-      ...buildTaskInstance(TASK_A, "success", 2),
-      region_id: regionId,
-      region_index: 3,
-    });
+    vi.mocked(getTaskInstanceTryDetails).mockResolvedValue(
+      mockOk({ ...buildTaskInstance(TASK_A, "success", 2), region_id: regionId, region_index: 3 }),
+    );
 
     render(
       <MemoryRouter
@@ -408,7 +423,10 @@ describe("TaskInstance", () => {
       { wrapper: createWrapper(queryClient) },
     );
     expect(await screen.findByText(`${TASK_A}:success:2`)).toBeTruthy();
-    expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ mapIndex: -1, regionId, regionIndex: 3 }));
+    expect(fetch.mock.lastCall?.[0]).toMatchObject({
+      path: { map_index: -1 },
+      query: { region_id: regionId, region_index: 3 },
+    });
     expect(screen.getByRole("link", { name: "tabs.auditLog" })).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: "tabs.details" }));
     expect(screen.getByTestId("location").textContent).toContain(`region_id=${regionId}`);
@@ -420,8 +438,8 @@ describe("TaskInstance", () => {
     async (search) => {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-      vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockResolvedValue(
-        buildTaskInstance(TASK_A, "up_for_retry", 2),
+      vi.mocked(getMappedTaskInstance).mockResolvedValue(
+        mockOk(buildTaskInstance(TASK_A, "up_for_retry", 2)),
       );
       const path = `/dags/${DAG_ID}/runs/${DAG_RUN_ID}/tasks/${TASK_A}`;
 
@@ -460,10 +478,9 @@ describe("TaskInstance", () => {
   ])("does not carry try selection into %s", async (label, destination) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockResolvedValue({
-      ...buildTaskInstance(TASK_A, "success", 3),
-      map_index: 1,
-    });
+    vi.mocked(getMappedTaskInstance).mockResolvedValue(
+      mockOk({ ...buildTaskInstance(TASK_A, "success", 3), map_index: 1 }),
+    );
     const path = `/dags/${DAG_ID}/runs/${DAG_RUN_ID}/tasks/${TASK_A}/mapped/1`;
 
     render(
@@ -493,13 +510,15 @@ describe("TaskInstance", () => {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const regionId = "11111111-1111-4111-8111-111111111111";
 
-      vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockResolvedValue({
-        ...buildTaskInstance(TASK_A, "success", 1),
-        in_loop: inLoop,
-        map_index: 1,
-        region_id: regionId,
-        region_index: 1,
-      });
+      vi.mocked(getMappedTaskInstance).mockResolvedValue(
+        mockOk({
+          ...buildTaskInstance(TASK_A, "success", 1),
+          in_loop: inLoop,
+          map_index: 1,
+          region_id: regionId,
+          region_index: 1,
+        }),
+      );
 
       render(
         <MemoryRouter
@@ -523,12 +542,7 @@ describe("TaskInstance", () => {
 
   it("refetches a cached task instance immediately when switching tasks", async () => {
     const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: {
-          retry: false,
-          staleTime: 5 * 60 * 1000,
-        },
-      },
+      defaultOptions: { queries: { retry: false, staleTime: 5 * 60 * 1000 } },
     });
     const cachedTaskA = buildTaskInstance(TASK_A, null, 2);
     const latestTaskA = buildTaskInstance(TASK_A, "success", 3);
@@ -536,10 +550,10 @@ describe("TaskInstance", () => {
 
     queryClient.setQueryData(buildTaskInstanceKey(TASK_A), cachedTaskA);
     queryClient.setQueryData(buildTaskInstanceKey(TASK_B), taskB);
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockImplementation(
-      ({ taskId }) =>
-        Promise.resolve(taskId === TASK_A ? latestTaskA : taskB) as unknown as ReturnType<
-          typeof TaskInstanceService.getMappedTaskInstance
+    vi.mocked(getMappedTaskInstance).mockImplementation(
+      ({ path }) =>
+        Promise.resolve({ data: path.task_id === TASK_A ? latestTaskA : taskB }) as unknown as ReturnType<
+          typeof getMappedTaskInstance
         >,
     );
 
@@ -558,11 +572,8 @@ describe("TaskInstance", () => {
     fireEvent.click(screen.getByRole("link", { name: "Open task A" }));
 
     expect(await screen.findByText(`${TASK_A}:success:3`)).toBeTruthy();
-    expect(TaskInstanceService.getMappedTaskInstance).toHaveBeenCalledWith({
-      dagId: DAG_ID,
-      dagRunId: DAG_RUN_ID,
-      mapIndex: -1,
-      taskId: TASK_A,
+    expect(vi.mocked(getMappedTaskInstance).mock.lastCall?.[0]).toMatchObject({
+      path: { dag_id: DAG_ID, dag_run_id: DAG_RUN_ID, map_index: -1, task_id: TASK_A },
     });
   });
 });

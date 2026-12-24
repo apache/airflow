@@ -20,9 +20,13 @@ import { client } from "openapi/requests/client.gen";
 
 // Airflow can be served under a path prefix (`[api] base_url`), which the server renders
 // into `<base href>`.
-const baseHref = document.querySelector("head > base")?.getAttribute("href") ?? "";
+const baseHref =
+  typeof document === "undefined" ? "" : (document.querySelector("head > base")?.getAttribute("href") ?? "");
 
-export const basePath = new URL(baseHref, globalThis.location.origin).pathname.replace(/\/$/u, "");
+export const basePath =
+  typeof globalThis.location === "undefined"
+    ? ""
+    : new URL(baseHref, globalThis.location.origin).pathname.replace(/\/$/u, "");
 
 // The generated client is configured here, in a module with no app dependencies, rather
 // than next to the query client. Anything that issues a request while the app is still

@@ -19,7 +19,7 @@
 import type { TFunction } from "i18next";
 import { describe, it, expect, vi } from "vitest";
 
-import type { HITLDetail, TaskInstanceState } from "openapi/requests/types.gen";
+import type { HitlDetail, TaskInstanceState } from "openapi/requests/types.gen";
 
 import { getHITLFormData, getHITLParamsDict, getHITLState, isHighlightOption, isHITLPending } from "./hitl";
 
@@ -27,7 +27,7 @@ const mockTranslate = vi.fn((key: string) => key) as unknown as TFunction;
 
 const DEFAULT_OUTPUT = '{"title": "Login broken", "priority": 2}';
 
-const createMockHITLDetail = (overrides?: Partial<HITLDetail>): HITLDetail =>
+const createMockHITLDetail = (overrides?: Partial<HitlDetail>): HitlDetail =>
   ({
     assigned_users: [],
     body: "Test Body",
@@ -48,7 +48,7 @@ const createMockHITLDetail = (overrides?: Partial<HITLDetail>): HITLDetail =>
       task_id: "test_task",
     },
     ...overrides,
-  }) as HITLDetail;
+  }) as HitlDetail;
 
 describe("isHITLPending", () => {
   it.each<TaskInstanceState>(["deferred", "awaiting_input", "running"])(
@@ -112,7 +112,7 @@ describe("getHITLState", () => {
           state,
           task_id: "test_task",
         },
-      } as Partial<HITLDetail>);
+      } as Partial<HitlDetail>);
 
       // Empty params + non-approval options -> choice task; the point is that a task still
       // waiting for its answer is "required", not "noResponseReceived".
@@ -130,7 +130,7 @@ describe("getHITLState", () => {
         state: "success",
         task_id: "test_task",
       },
-    } as Partial<HITLDetail>);
+    } as Partial<HitlDetail>);
 
     expect(getHITLState(mockTranslate, hitlDetail)).toBe("state.noResponseReceived");
   });

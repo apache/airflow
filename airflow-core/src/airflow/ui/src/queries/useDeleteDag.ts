@@ -19,7 +19,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { useDagServiceDeleteDag, useDagServiceGetDagsUiKey, useDagServiceGetDagKey } from "openapi/queries";
+import { useDeleteDag as useDeleteDagMutation, useGetDagsUiKey, useGetDagKey } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -49,8 +49,8 @@ export const useDeleteDag = ({
 
   const onSuccess = async () => {
     const queryKeys = [
-      [useDagServiceGetDagKey, { dagId }],
-      [useDagServiceGetDagsUiKey],
+      [useGetDagKey, { path: { dag_id: dagId } }],
+      [useGetDagsUiKey],
       ...gridQueryKeys(dagId),
     ];
 
@@ -69,7 +69,7 @@ export const useDeleteDag = ({
     onSuccessConfirm();
   };
 
-  return useDagServiceDeleteDag({
+  return useDeleteDagMutation(undefined, {
     onError,
     onSuccess,
   });

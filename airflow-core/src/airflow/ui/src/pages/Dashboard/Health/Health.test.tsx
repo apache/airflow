@@ -26,10 +26,10 @@ import { Wrapper } from "src/utils/Wrapper";
 
 import { Health } from "./Health";
 
-const mocks = vi.hoisted(() => ({ useMonitorServiceGetHealth: vi.fn() }));
+const mocks = vi.hoisted(() => ({ useGetHealth: vi.fn() }));
 
 vi.mock("openapi/queries", () => ({
-  useMonitorServiceGetHealth: mocks.useMonitorServiceGetHealth,
+  useGetHealth: mocks.useGetHealth,
 }));
 
 vi.mock("src/utils", () => ({ useAutoRefresh: () => false }));
@@ -95,7 +95,7 @@ const withDagProcessors = (
   });
 
 const renderHealth = (data: HealthInfoResponse) => {
-  mocks.useMonitorServiceGetHealth.mockReturnValue({ data, error: undefined, isLoading: false });
+  mocks.useGetHealth.mockReturnValue({ data, error: undefined, isLoading: false });
 
   return render(<Health />, { wrapper: Wrapper });
 };
@@ -108,7 +108,7 @@ const openBadge = async (title: string) => {
 
 describe("Health", () => {
   beforeEach(() => {
-    mocks.useMonitorServiceGetHealth.mockReset();
+    mocks.useGetHealth.mockReset();
   });
 
   afterEach(() => {
@@ -347,7 +347,7 @@ describe("Health", () => {
   });
 
   it("renders skeletons while the health request is in flight", () => {
-    mocks.useMonitorServiceGetHealth.mockReturnValue({
+    mocks.useGetHealth.mockReturnValue({
       data: undefined,
       error: undefined,
       isLoading: true,

@@ -22,8 +22,8 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRuns } from "openapi/queries";
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import { useGetDagRuns } from "openapi/queries";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { RouterLink, ActionBar } from "src/system-components";
 
@@ -67,9 +67,9 @@ import RunNoteButton from "./RunNoteButton";
 
 // Matches the identifier the bulk Dag Run endpoint echoes back in its ``success`` /
 // ``errors`` lists, so the bulk response can deselect rows directly.
-const getRowKey = (dagRun: DAGRunResponse) => `${dagRun.dag_id}.${dagRun.dag_run_id}`;
+const getRowKey = (dagRun: DagRunResponse) => `${dagRun.dag_id}.${dagRun.dag_run_id}`;
 
-type DagRunRow = { row: { original: DAGRunResponse } };
+type DagRunRow = { row: { original: DagRunResponse } };
 const {
   BUNDLE_VERSION: BUNDLE_VERSION_PARAM,
   CONF_CONTAINS: CONF_CONTAINS_PARAM,
@@ -107,7 +107,7 @@ const runColumns = ({
   multiTeam,
   open,
   translate,
-}: ColumnProps): Array<ColumnDef<DataTableFeatures, DAGRunResponse>> => [
+}: ColumnProps): Array<ColumnDef<DataTableFeatures, DagRunResponse>> => [
   {
     accessorKey: "select",
     cell: ({ row }) => <SelectionRowCheckbox colorPalette="brand" rowKey={getRowKey(row.original)} />,
@@ -304,60 +304,62 @@ export const DagRuns = () => {
   const refetchInterval = useAutoRefresh({});
 
   const dagIdPatternArg = useAdvancedSearchArg({
-    patternApiKey: "dagIdPattern",
-    prefixApiKey: "dagIdPrefixPattern",
+    patternApiKey: "dag_id_pattern",
+    prefixApiKey: "dag_id_prefix_pattern",
     storageKey: DAG_ID_PATTERN_PARAM,
     value: filteredDagIdPattern,
   });
   const runIdPatternArg = useAdvancedSearchArg({
-    patternApiKey: "runIdPattern",
-    prefixApiKey: "runIdPrefixPattern",
+    patternApiKey: "run_id_pattern",
+    prefixApiKey: "run_id_prefix_pattern",
     storageKey: RUN_ID_PATTERN_PARAM,
     value: filteredRunIdPattern,
   });
   const triggeringUserArg = useAdvancedSearchArg({
-    patternApiKey: "triggeringUserNamePattern",
-    prefixApiKey: "triggeringUserNamePrefixPattern",
+    patternApiKey: "triggering_user_name_pattern",
+    prefixApiKey: "triggering_user_name_prefix_pattern",
     storageKey: TRIGGERING_USER_NAME_PATTERN_PARAM,
     value: filteredTriggeringUserNamePattern,
   });
   const partitionKeyArg = useAdvancedSearchArg({
-    patternApiKey: "partitionKeyPattern",
-    prefixApiKey: "partitionKeyPrefixPattern",
+    patternApiKey: "partition_key_pattern",
+    prefixApiKey: "partition_key_prefix_pattern",
     storageKey: PARTITION_KEY_PATTERN_PARAM,
     value: partitionKeyPattern,
   });
 
-  const { data, error, isLoading } = useDagRunServiceGetDagRuns(
+  const { data, error, isLoading } = useGetDagRuns(
     {
-      bundleVersion: bundleVersion ?? undefined,
-      confContains: confContains !== null && confContains !== "" ? confContains : undefined,
-      consumingAssetPattern: filteredConsumingAsset ?? undefined,
-      cursor: cursor ?? "",
-      dagId: dagId ?? "~",
-      ...dagIdPatternArg,
-      dagVersion:
-        filteredDagVersion !== null && filteredDagVersion !== "" ? [Number(filteredDagVersion)] : undefined,
-      durationGte: durationGte !== null && durationGte !== "" ? Number(durationGte) : undefined,
-      durationLte: durationLte !== null && durationLte !== "" ? Number(durationLte) : undefined,
-      endDateGte: endDateGte ?? undefined,
-      endDateLte: endDateLte ?? undefined,
-      limit: pageSize,
-      logicalDateGte: logicalDateGte ?? undefined,
-      logicalDateLte: logicalDateLte ?? undefined,
-      orderBy,
-      ...partitionKeyArg,
-      runAfterGte: runAfterGte ?? undefined,
-      runAfterLte: runAfterLte ?? undefined,
-      ...runIdPatternArg,
-      runType: filteredType === null ? undefined : [filteredType],
-      startDateGte: startDateGte ?? undefined,
-      startDateLte: startDateLte ?? undefined,
-      state: filteredState === null ? undefined : [filteredState],
-      tags: tags.length > 0 ? tags : undefined,
-      tagsMatchMode: tags.length > 0 ? tagsMatchMode : undefined,
-      teams: teams.length > 0 ? teams : undefined,
-      ...triggeringUserArg,
+      path: { dag_id: dagId ?? "~" },
+      query: {
+        bundle_version: bundleVersion ?? undefined,
+        conf_contains: confContains !== null && confContains !== "" ? confContains : undefined,
+        consuming_asset_pattern: filteredConsumingAsset ?? undefined,
+        cursor: cursor ?? "",
+        ...dagIdPatternArg,
+        dag_version:
+          filteredDagVersion !== null && filteredDagVersion !== "" ? [Number(filteredDagVersion)] : undefined,
+        duration_gte: durationGte !== null && durationGte !== "" ? Number(durationGte) : undefined,
+        duration_lte: durationLte !== null && durationLte !== "" ? Number(durationLte) : undefined,
+        end_date_gte: endDateGte ?? undefined,
+        end_date_lte: endDateLte ?? undefined,
+        limit: pageSize,
+        logical_date_gte: logicalDateGte ?? undefined,
+        logical_date_lte: logicalDateLte ?? undefined,
+        order_by: orderBy,
+        ...partitionKeyArg,
+        run_after_gte: runAfterGte ?? undefined,
+        run_after_lte: runAfterLte ?? undefined,
+        ...runIdPatternArg,
+        run_type: filteredType === null ? undefined : [filteredType],
+        start_date_gte: startDateGte ?? undefined,
+        start_date_lte: startDateLte ?? undefined,
+        state: filteredState === null ? undefined : [filteredState],
+        tags: tags.length > 0 ? tags : undefined,
+        tags_match_mode: tags.length > 0 ? tagsMatchMode : undefined,
+        teams: teams.length > 0 ? teams : undefined,
+        ...triggeringUserArg,
+      },
     },
     undefined,
     {

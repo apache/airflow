@@ -21,9 +21,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
 
-import { useXcomServiceGetXcomEntriesKey } from "openapi/queries";
-import { XcomService } from "openapi/requests/services.gen";
-import type { XComResponse, DeleteXcomEntryData } from "openapi/requests/types.gen";
+import { useGetXcomEntriesKey } from "openapi/queries";
+import { deleteXcomEntry, type Options } from "openapi/requests/sdk.gen";
+import type { DeleteXcomEntryData, XComResponse } from "openapi/requests/types.gen";
 
 import { IconButton, toaster } from "src/system-components";
 
@@ -39,7 +39,8 @@ const DeleteXComButton = ({ xcom }: DeleteXComButtonProps) => {
   const queryClient = useQueryClient();
 
   const { isPending, mutate } = useMutation({
-    mutationFn: (deleteData: DeleteXcomEntryData) => XcomService.deleteXcomEntry(deleteData),
+    mutationFn: (deleteData: Options<DeleteXcomEntryData, true>) =>
+      deleteXcomEntry({ ...deleteData, throwOnError: true }),
     onError: () => {
       toaster.create({
         description: translate("xcom.delete.error"),
@@ -49,7 +50,7 @@ const DeleteXComButton = ({ xcom }: DeleteXComButtonProps) => {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({
-        queryKey: [useXcomServiceGetXcomEntriesKey],
+        queryKey: [useGetXcomEntriesKey],
       });
       onClose();
       toaster.create({
@@ -62,13 +63,8 @@ const DeleteXComButton = ({ xcom }: DeleteXComButtonProps) => {
 
   const handleDelete = () => {
     mutate({
-      dagId: xcom.dag_id,
-      dagRunId: xcom.run_id,
-      mapIndex: xcom.map_index,
-      regionId: xcom.region_id,
-      regionIndex: xcom.region_index,
-      taskId: xcom.task_id,
-      xcomKey: xcom.key,
+      path: { dag_id: xcom.dag_id, dag_run_id: xcom.run_id, task_id: xcom.task_id, xcom_key: xcom.key },
+      query: { map_index: xcom.map_index, region_id: xcom.region_id, region_index: xcom.region_index },
     });
   };
 

@@ -48,9 +48,9 @@ describe("RenderedTemplates", () => {
       runId: "test-run",
       taskId: "test-task",
     });
-    vi.mocked(queries.useTaskInstanceServiceGetMappedTaskInstance).mockReturnValue({
+    vi.mocked(queries.useGetMappedTaskInstance).mockReturnValue({
       data: { rendered_fields: { sql: SQL } },
-    } as unknown as ReturnType<typeof queries.useTaskInstanceServiceGetMappedTaskInstance>);
+    } as unknown as ReturnType<typeof queries.useGetMappedTaskInstance>);
   });
 
   it("lays out highlighted lines as blocks so copied text keeps its tokens on one line", async () => {

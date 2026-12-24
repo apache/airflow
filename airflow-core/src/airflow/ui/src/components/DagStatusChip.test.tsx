@@ -44,9 +44,9 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useDagServiceGetDag: mockUseDagServiceGetDag,
-    useDagWarningServiceListDagWarnings: mockUseDagWarningServiceListDagWarnings,
-    useImportErrorServiceGetImportErrors: mockUseImportErrorServiceGetImportErrors,
+    useGetDag: mockUseDagServiceGetDag,
+    useGetImportErrors: mockUseImportErrorServiceGetImportErrors,
+    useListDagWarnings: mockUseDagWarningServiceListDagWarnings,
   };
 });
 

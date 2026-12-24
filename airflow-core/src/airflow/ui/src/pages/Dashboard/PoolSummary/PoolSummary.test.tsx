@@ -30,16 +30,16 @@ const mocks = vi.hoisted(() => ({
   deferredSlotsNotCountedTooltip:
     "Deferred tasks shown in the bar are counted against pool slots. " +
     "Deferred tasks shown below the bar are from pools that do not count deferred tasks against slots.",
-  useAuthLinksServiceGetAuthMenus: vi.fn(),
-  usePoolServiceGetPools: vi.fn(),
+  useGetAuthMenus: vi.fn(),
+  useGetPools: vi.fn(),
 }));
 
 vi.mock("openapi/queries", () => ({
-  useAuthLinksServiceGetAuthMenus: mocks.useAuthLinksServiceGetAuthMenus,
+  useGetAuthMenus: mocks.useGetAuthMenus,
 }));
 
 vi.mock("openapi/queries/queries", () => ({
-  usePoolServiceGetPools: mocks.usePoolServiceGetPools,
+  useGetPools: mocks.useGetPools,
 }));
 
 vi.mock("src/utils", async (importOriginal) => ({
@@ -79,10 +79,10 @@ const createPool = (pool: Partial<PoolResponse>): PoolResponse => ({
 });
 
 const renderPoolSummary = (pools: Array<PoolResponse>) => {
-  mocks.useAuthLinksServiceGetAuthMenus.mockReturnValue({
+  mocks.useGetAuthMenus.mockReturnValue({
     data: { authorized_menu_items: ["Pools"] },
   });
-  mocks.usePoolServiceGetPools.mockReturnValue({
+  mocks.useGetPools.mockReturnValue({
     data: { pools, total_entries: pools.length },
     error: undefined,
     isLoading: false,
@@ -93,8 +93,8 @@ const renderPoolSummary = (pools: Array<PoolResponse>) => {
 
 describe("PoolSummary", () => {
   beforeEach(() => {
-    mocks.useAuthLinksServiceGetAuthMenus.mockReset();
-    mocks.usePoolServiceGetPools.mockReset();
+    mocks.useGetAuthMenus.mockReset();
+    mocks.useGetPools.mockReset();
   });
 
   it("shows non-consuming deferred slots below the dashboard usage bar", () => {

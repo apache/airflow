@@ -19,7 +19,7 @@
 import { Box } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import { usePluginServiceGetPlugins } from "openapi/queries";
+import { useGetPlugins } from "openapi/queries";
 
 import { DataTable } from "src/components/DataTable";
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
@@ -36,9 +36,8 @@ export const Plugins = () => {
 
   const { setTableURLState, tableURLState } = useTableURLState();
   const { pagination } = tableURLState;
-  const { data, error } = usePluginServiceGetPlugins({
-    limit: pagination.pageSize,
-    offset: pagination.pageIndex * pagination.pageSize,
+  const { data, error } = useGetPlugins({
+    query: { limit: pagination.pageSize, offset: pagination.pageIndex * pagination.pageSize },
   });
 
   const columns = [

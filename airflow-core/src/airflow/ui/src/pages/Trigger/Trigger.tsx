@@ -22,7 +22,7 @@ import { FiLink, FiZap } from "react-icons/fi";
 import { MdDetails, MdReorder } from "react-icons/md";
 import { Outlet, useParams } from "react-router-dom";
 
-import { useTriggerServiceGetTrigger } from "openapi/queries";
+import { useGetTrigger } from "openapi/queries";
 
 import { Alert, ProgressBar, RouterLink } from "src/system-components";
 
@@ -51,7 +51,7 @@ export const Trigger = () => {
     data: trigger,
     error,
     isLoading,
-  } = useTriggerServiceGetTrigger({ triggerId: Number(triggerId) }, undefined, {
+  } = useGetTrigger({ path: { trigger_id: Number(triggerId) } }, undefined, {
     refetchInterval: ({ state }) => state.status !== "error" && refetchInterval,
   });
 

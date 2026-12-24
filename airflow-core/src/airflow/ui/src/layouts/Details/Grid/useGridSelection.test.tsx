@@ -24,7 +24,7 @@ import { describe, expect, it } from "vitest";
 
 import type {
   GridNodeResponse,
-  GridTISummaries,
+  GridTiSummaries,
   LightGridTaskInstanceSummary,
 } from "openapi/requests/types.gen";
 
@@ -65,7 +65,7 @@ const SELECTABLE_GROUPS = new Map([["group", ["a", "b"]]]);
 const LOOPED = { latest_region_id: "11111111-1111-4111-8111-111111111111", latest_region_index: 2 };
 
 // "c" is looped in r2, and "b" has no task instance in r3 so it cannot be selected there.
-const SUMMARIES = new Map<string, GridTISummaries>(
+const SUMMARIES = new Map<string, GridTiSummaries>(
   RUN_IDS.map((runId) => [
     runId,
     {

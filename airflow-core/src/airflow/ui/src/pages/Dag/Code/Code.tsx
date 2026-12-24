@@ -23,12 +23,7 @@ import { useTranslation } from "react-i18next";
 import { MdOutlineDifference, MdOutlineOpenInFull, MdWrapText } from "react-icons/md";
 import { useParams } from "react-router-dom";
 
-import {
-  useDagServiceGetDagDetails,
-  useDagSourceServiceGetDagSource,
-  useDagVersionServiceGetDagVersion,
-  useDagVersionServiceGetDagVersions,
-} from "openapi/queries";
+import { useGetDagDetails, useGetDagSource, useGetDagVersion, useGetDagVersions } from "openapi/queries";
 
 import { IconButton, Modal, ProgressBar, LazyClipboard } from "src/system-components";
 
@@ -55,26 +50,15 @@ export const Code = () => {
 
   const selectedVersion = useSelectedVersion();
 
-  const {
-    data: dag,
-    error,
-    isLoading,
-  } = useDagServiceGetDagDetails({
-    dagId: dagId ?? "",
-  });
+  const { data: dag, error, isLoading } = useGetDagDetails({ path: { dag_id: dagId ?? "" } });
 
-  const { data: dagVersion } = useDagVersionServiceGetDagVersion(
-    {
-      dagId: dagId ?? "",
-      versionNumber: selectedVersion ?? 1,
-    },
+  const { data: dagVersion } = useGetDagVersion(
+    { path: { dag_id: dagId ?? "", version_number: selectedVersion ?? 1 } },
     undefined,
     { enabled: dag !== undefined && selectedVersion !== undefined },
   );
 
-  const { data: dagVersions } = useDagVersionServiceGetDagVersions({
-    dagId: dagId ?? "",
-  });
+  const { data: dagVersions } = useGetDagVersions({ path: { dag_id: dagId ?? "" } });
 
   const defaultWrap = Boolean(useConfig("default_wrap"));
 
@@ -89,20 +73,14 @@ export const Code = () => {
     data: code,
     error: codeError,
     isLoading: isCodeLoading,
-  } = useDagSourceServiceGetDagSource({
-    dagId: dagId ?? "",
-    versionNumber: selectedVersion,
-  });
+  } = useGetDagSource({ path: { dag_id: dagId ?? "" }, query: { version_number: selectedVersion } });
 
   const {
     data: compareCode,
     error: compareCodeError,
     isLoading: isCompareCodeLoading,
-  } = useDagSourceServiceGetDagSource(
-    {
-      dagId: dagId ?? "",
-      versionNumber: compareVersionNumber,
-    },
+  } = useGetDagSource(
+    { path: { dag_id: dagId ?? "" }, query: { version_number: compareVersionNumber } },
     undefined,
     { enabled: isDiffMode },
   );

@@ -18,7 +18,7 @@
  */
 import { useTranslation } from "react-i18next";
 
-import { useConnectionServiceHookMetaData } from "openapi/queries";
+import { useHookMetaData } from "openapi/queries";
 import type {
   ConnectionHookFieldBehavior,
   ConnectionHookMetaData,
@@ -99,7 +99,7 @@ const convertStandardFields = (
 
 export const useConnectionTypeMeta = () => {
   const { t: translate } = useTranslation("admin");
-  const { data, error, isPending } = useConnectionServiceHookMetaData();
+  const { data, error, isPending } = useHookMetaData();
 
   if (error) {
     const errorDescription = JSON.stringify(error, undefined, 2);

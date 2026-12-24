@@ -21,9 +21,9 @@ import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
 
 import {
-  useAssetStateStoreServiceClearAssetStateStore,
-  useAssetStateStoreServiceGetAssetStateStoreKey,
-  useAssetStateStoreServiceListAssetStateStoreKey,
+  useClearAssetStateStore,
+  useGetAssetStateStoreKey,
+  useListAssetStateStoreKey,
 } from "openapi/queries";
 
 import DeleteDialog from "src/components/DeleteDialog";
@@ -38,12 +38,10 @@ export const ClearAllAssetStateStoreButton = ({ assetId }: ClearAllAssetStateSto
   const { t: translate } = useTranslation("assets");
   const { onClose, onOpen, open } = useDisclosure();
 
-  const { isPending, mutate } = useAssetStateStoreServiceClearAssetStateStore(
+  const { isPending, mutate } = useClearAssetStateStore(
+    undefined,
     useStoreMutation({
-      invalidationKeys: [
-        useAssetStateStoreServiceListAssetStateStoreKey,
-        useAssetStateStoreServiceGetAssetStateStoreKey,
-      ],
+      invalidationKeys: [useListAssetStateStoreKey, useGetAssetStateStoreKey],
       onSuccessConfirm: onClose,
       operation: "delete",
       resourceName: translate("assetStateStore.clearAll.resource"),
@@ -60,7 +58,7 @@ export const ClearAllAssetStateStoreButton = ({ assetId }: ClearAllAssetStateSto
         deleteButtonText={translate("assetStateStore.clearAll.title")}
         isDeleting={isPending}
         onClose={onClose}
-        onDelete={() => mutate({ assetId })}
+        onDelete={() => mutate({ path: { asset_id: assetId } })}
         open={open}
         resourceName={translate("assetStateStore.clearAll.resource")}
         title={translate("assetStateStore.clearAll.title")}

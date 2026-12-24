@@ -18,7 +18,7 @@
  */
 import { useParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRun, useDagRunServiceGetUpstreamAssetEvents } from "openapi/queries";
+import { useGetDagRun, useGetUpstreamAssetEvents } from "openapi/queries";
 
 import { AssetEvents as AssetEventsTable } from "src/components/Assets/AssetEvents";
 
@@ -29,19 +29,18 @@ export const AssetEvents = () => {
 
   const refetchInterval = useAutoRefresh({ dagId });
 
-  const { data: dagRun } = useDagRunServiceGetDagRun(
-    {
-      dagId,
-      dagRunId: runId,
-    },
-    undefined,
-    { refetchInterval: (query) => isStatePending(query.state.data?.state) && refetchInterval },
-  );
-
-  const { data, isLoading } = useDagRunServiceGetUpstreamAssetEvents({ dagId, dagRunId: runId }, undefined, {
-    enabled: dagRun?.run_type === "asset_triggered",
-    refetchInterval: () => isStatePending(dagRun?.state) && refetchInterval,
+  const { data: dagRun } = useGetDagRun({ path: { dag_id: dagId, dag_run_id: runId } }, undefined, {
+    refetchInterval: (query) => isStatePending(query.state.data?.state) && refetchInterval,
   });
+
+  const { data, isLoading } = useGetUpstreamAssetEvents(
+    { path: { dag_id: dagId, dag_run_id: runId } },
+    undefined,
+    {
+      enabled: dagRun?.run_type === "asset_triggered",
+      refetchInterval: () => isStatePending(dagRun?.state) && refetchInterval,
+    },
+  );
 
   return <AssetEventsTable data={data} isLoading={isLoading} titleKey="common:sourceAssetEvent" />;
 };

@@ -21,7 +21,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { useConnectionServiceGetConnectionsKey, useConnectionServicePostConnection } from "openapi/queries";
+import { useGetConnectionsKey, usePostConnection } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -34,7 +34,7 @@ export const useAddConnection = ({ onSuccessConfirm }: { onSuccessConfirm: () =>
 
   const onSuccess = async () => {
     await queryClient.invalidateQueries({
-      queryKey: [useConnectionServiceGetConnectionsKey],
+      queryKey: [useGetConnectionsKey],
     });
 
     toaster.create({
@@ -56,7 +56,7 @@ export const useAddConnection = ({ onSuccessConfirm }: { onSuccessConfirm: () =>
     setError(_error);
   };
 
-  const { isPending, mutate } = useConnectionServicePostConnection({
+  const { isPending, mutate } = usePostConnection(undefined, {
     onError,
     onSuccess,
   });
@@ -72,7 +72,7 @@ export const useAddConnection = ({ onSuccessConfirm }: { onSuccessConfirm: () =>
     const teamName = requestBody.team_name === "" ? undefined : requestBody.team_name;
 
     mutate({
-      requestBody: {
+      body: {
         conn_type: requestBody.conn_type,
         connection_id: requestBody.connection_id,
         description,

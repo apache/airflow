@@ -19,7 +19,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { useConnectionServiceDeleteConnection, useConnectionServiceGetConnectionsKey } from "openapi/queries";
+import { useDeleteConnection as useDeleteConnectionMutation, useGetConnectionsKey } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -42,7 +42,7 @@ export const useDeleteConnection = ({ onSuccessConfirm }: { onSuccessConfirm: ()
 
   const onSuccess = async () => {
     await queryClient.invalidateQueries({
-      queryKey: [useConnectionServiceGetConnectionsKey],
+      queryKey: [useGetConnectionsKey],
     });
 
     toaster.create({
@@ -58,7 +58,7 @@ export const useDeleteConnection = ({ onSuccessConfirm }: { onSuccessConfirm: ()
     onSuccessConfirm();
   };
 
-  return useConnectionServiceDeleteConnection({
+  return useDeleteConnectionMutation(undefined, {
     onError,
     onSuccess,
   });

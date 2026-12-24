@@ -28,15 +28,15 @@ import {
 } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import { useDagRunServiceGetDagRuns } from "openapi/queries";
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import { useGetDagRuns } from "openapi/queries";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { Select } from "src/system-components";
 
 import Time from "../Time";
 
 type RecentConfigOption = {
-  run: DAGRunResponse;
+  run: DagRunResponse;
   value: string;
 };
 
@@ -49,9 +49,13 @@ type RecentConfigSelectProps = {
 const RecentConfigSelect = ({ dagId, onSelectConf, open }: RecentConfigSelectProps) => {
   const { t: translate } = useTranslation("components");
   const [selectedValue, setSelectedValue] = useState<Array<string>>([]);
-  const { data } = useDagRunServiceGetDagRuns({ dagId, limit: 25, orderBy: ["-run_after"] }, undefined, {
-    enabled: open,
-  });
+  const { data } = useGetDagRuns(
+    { path: { dag_id: dagId }, query: { limit: 25, order_by: ["-run_after"] } },
+    undefined,
+    {
+      enabled: open,
+    },
+  );
 
   const options = useMemo(() => {
     const seenConfs = new Set<string>();

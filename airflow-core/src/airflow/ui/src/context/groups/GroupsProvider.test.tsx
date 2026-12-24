@@ -32,7 +32,7 @@ import { useGroups } from "./useGroups";
 const structure = vi.hoisted(() => ({ nodes: undefined as Array<NodeResponse> | undefined }));
 
 vi.mock("openapi/queries", () => ({
-  useStructureServiceStructureData: () => ({
+  useStructureData: () => ({
     data: structure.nodes === undefined ? undefined : { edges: [], nodes: structure.nodes },
   }),
 }));

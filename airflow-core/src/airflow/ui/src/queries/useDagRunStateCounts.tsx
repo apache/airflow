@@ -16,8 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useDagServiceGetDagRunStateCountsUi } from "openapi/queries";
-import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import { useGetDagRunStateCountsUi } from "openapi/queries";
+import type { DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { isStatePending, useAutoRefresh } from "src/utils";
 
@@ -28,7 +28,7 @@ export const useDagRunStateCounts = ({
   readonly dagIds: ReadonlyArray<string>;
   // Refresh predicate is derived from useDags' data so the counts query doesn't
   // need to be loaded before it knows whether to poll — avoids a chicken-and-egg.
-  readonly dags: ReadonlyArray<DAGWithLatestDagRunsResponse> | undefined;
+  readonly dags: ReadonlyArray<DagWithLatestDagRunsResponse> | undefined;
 }) => {
   const refetchInterval = useAutoRefresh({});
   const hasPendingRun =
@@ -38,7 +38,7 @@ export const useDagRunStateCounts = ({
   // Stable key: sort the dag_ids so pagination/sort order changes don't churn the cache.
   const sortedDagIds = [...dagIds].sort();
 
-  return useDagServiceGetDagRunStateCountsUi({ dagIds: sortedDagIds }, undefined, {
+  return useGetDagRunStateCountsUi({ query: { dag_ids: sortedDagIds } }, undefined, {
     enabled: sortedDagIds.length > 0,
     placeholderData: (prev) => prev,
     refetchInterval: refetchInterval !== false && (hasPendingRun ? refetchInterval : refetchInterval * 10),

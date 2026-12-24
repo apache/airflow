@@ -55,9 +55,9 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("openapi/queries", () => ({
-  useBackfillServiceListBackfills: vi.fn(() => ({ data: undefined })),
-  useDagRunServiceGetDagRuns: vi.fn(() => ({ data: undefined })),
-  useDagServiceGetDagDetails: vi.fn(() => ({ data: undefined })),
+  useGetDagDetails: vi.fn(() => ({ data: undefined })),
+  useGetDagRuns: vi.fn(() => ({ data: undefined })),
+  useListBackfills: vi.fn(() => ({ data: undefined })),
 }));
 
 vi.mock("src/queries/useCreateBackfillDryRun", () => ({
@@ -120,7 +120,7 @@ const baseDag = {
   timetable_partitioned: false,
 };
 
-const { useDagServiceGetDagDetails } = await import("openapi/queries");
+const { useGetDagDetails } = await import("openapi/queries");
 const { useCreateBackfillDryRun } = await import("src/queries/useCreateBackfillDryRun");
 const { useCreateBackfill } = await import("src/queries/useCreateBackfill");
 
@@ -140,9 +140,9 @@ describe("RunBackfillForm", () => {
     async ({ action, drainDag, unpauses }) => {
       const pausedDag = { ...baseDag, is_paused: true };
 
-      vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+      vi.mocked(useGetDagDetails).mockReturnValue({
         data: pausedDag,
-      } as ReturnType<typeof useDagServiceGetDagDetails>);
+      } as ReturnType<typeof useGetDagDetails>);
       vi.mocked(useCreateBackfillDryRun).mockReturnValue({
         data: {
           backfills: [{ logical_date: "2024-01-01T00:00:00Z", partition_date: null, partition_key: null }],
@@ -162,13 +162,13 @@ describe("RunBackfillForm", () => {
 
       await waitFor(() =>
         expect(createBackfillMock).toHaveBeenCalledWith({
-          requestBody: expect.objectContaining({ drain_dag: drainDag }) as unknown,
+          body: expect.objectContaining({ drain_dag: drainDag }) as unknown,
         }),
       );
       if (unpauses) {
         expect(togglePauseMock).toHaveBeenCalledWith({
-          dagId: "test_dag",
-          requestBody: { is_paused: false },
+          body: { is_paused: false },
+          path: { dag_id: "test_dag" },
         });
       } else {
         expect(togglePauseMock).not.toHaveBeenCalled();
@@ -180,7 +180,7 @@ describe("RunBackfillForm", () => {
     vi.mocked(useCreateBackfill).mockReturnValue({
       createBackfill: createBackfillMock,
       dateValidationError: undefined,
-      error: { status: 403 },
+      error: { status: 403 } as ReturnType<typeof useCreateBackfill>["error"],
       isPending: false,
       resetError: resetErrorMock,
     });
@@ -206,9 +206,9 @@ describe("RunBackfillForm", () => {
   });
 
   it("shows 'Date Range' label for non-partitioned Dags", () => {
-    vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+    vi.mocked(useGetDagDetails).mockReturnValue({
       data: { ...baseDag, timetable_partitioned: false },
-    } as ReturnType<typeof useDagServiceGetDagDetails>);
+    } as ReturnType<typeof useGetDagDetails>);
 
     render(<RunBackfillForm dag={baseDag as never} onClose={vi.fn()} />, { wrapper: Wrapper });
 
@@ -217,9 +217,9 @@ describe("RunBackfillForm", () => {
   });
 
   it("shows 'Partition Range' label for partitioned Dags", () => {
-    vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+    vi.mocked(useGetDagDetails).mockReturnValue({
       data: { ...baseDag, timetable_partitioned: true },
-    } as ReturnType<typeof useDagServiceGetDagDetails>);
+    } as ReturnType<typeof useGetDagDetails>);
 
     render(<RunBackfillForm dag={{ ...baseDag, timetable_partitioned: true } as never} onClose={vi.fn()} />, {
       wrapper: Wrapper,
@@ -230,9 +230,9 @@ describe("RunBackfillForm", () => {
   });
 
   it("disables Run button when dry-run returns 0 entries", () => {
-    vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+    vi.mocked(useGetDagDetails).mockReturnValue({
       data: { ...baseDag, timetable_partitioned: true },
-    } as ReturnType<typeof useDagServiceGetDagDetails>);
+    } as ReturnType<typeof useGetDagDetails>);
 
     vi.mocked(useCreateBackfillDryRun).mockReturnValue({
       data: { backfills: [], total_entries: 0 },
@@ -248,9 +248,9 @@ describe("RunBackfillForm", () => {
   });
 
   it("does not disable Run button when dry-run returns entries and dates are filled", () => {
-    vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+    vi.mocked(useGetDagDetails).mockReturnValue({
       data: { ...baseDag, timetable_partitioned: false },
-    } as ReturnType<typeof useDagServiceGetDagDetails>);
+    } as ReturnType<typeof useGetDagDetails>);
 
     vi.mocked(useCreateBackfillDryRun).mockReturnValue({
       data: {
@@ -267,9 +267,9 @@ describe("RunBackfillForm", () => {
   });
 
   it("renders partition key list when dates are filled and dry-run returns partitioned data", () => {
-    vi.mocked(useDagServiceGetDagDetails).mockReturnValue({
+    vi.mocked(useGetDagDetails).mockReturnValue({
       data: { ...baseDag, timetable_partitioned: true },
-    } as ReturnType<typeof useDagServiceGetDagDetails>);
+    } as ReturnType<typeof useGetDagDetails>);
 
     vi.mocked(useCreateBackfillDryRun).mockReturnValue({
       data: {

@@ -19,7 +19,7 @@
 import { Box, Table, Heading } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import { useTaskInstanceServiceGetTaskInstanceDependencies } from "openapi/queries";
+import { useGetTaskInstanceDependencies } from "openapi/queries";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 type BlockingDepsProps = {
@@ -29,14 +29,18 @@ type BlockingDepsProps = {
 
 export const BlockingDeps = ({ refetchInterval, taskInstance }: BlockingDepsProps) => {
   const { t: translate } = useTranslation("dag");
-  const { data } = useTaskInstanceServiceGetTaskInstanceDependencies(
+  const { data } = useGetTaskInstanceDependencies(
     {
-      dagId: taskInstance.dag_id,
-      dagRunId: taskInstance.dag_run_id,
-      mapIndex: taskInstance.map_index,
-      regionId: taskInstance.region_id,
-      regionIndex: taskInstance.region_index,
-      taskId: taskInstance.task_id,
+      path: {
+        dag_id: taskInstance.dag_id,
+        dag_run_id: taskInstance.dag_run_id,
+        task_id: taskInstance.task_id,
+      },
+      query: {
+        map_index: taskInstance.map_index,
+        region_id: taskInstance.region_id,
+        region_index: taskInstance.region_index,
+      },
     },
     undefined,
     {

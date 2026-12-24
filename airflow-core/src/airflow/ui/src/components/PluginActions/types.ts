@@ -21,9 +21,9 @@ import type { RefObject } from "react";
 import type { IconButtonProps } from "@chakra-ui/react";
 
 import type {
-  DAGDetailsResponse,
-  DAGResponse,
-  DAGRunResponse,
+  DagDetailsResponse,
+  DagResponse,
+  DagRunResponse,
   PluginLinkActionResponse,
   PluginReactActionResponse,
   TaskInstanceResponse,
@@ -51,16 +51,16 @@ export type PluginActionDestination = PluginActionResponse["destination"];
  */
 export type PluginActionEntity =
   | {
-      dag: DAGResponse;
+      dag: DagResponse;
       /**
        * The full Dag record, which only the Dag detail page has. A Dags-list row carries 15
        * fewer fields and so cannot stand in for one; actions there get `dagId` and fetch the
        * rest themselves if they need it.
        */
-      dagDetails?: DAGDetailsResponse;
+      dagDetails?: DagDetailsResponse;
       destination: "dag";
     }
-  | { dagRun: DAGRunResponse; destination: "dag_run" }
+  | { dagRun: DagRunResponse; destination: "dag_run" }
   | { destination: "task_instance"; taskInstance: TaskInstanceResponse };
 
 /**

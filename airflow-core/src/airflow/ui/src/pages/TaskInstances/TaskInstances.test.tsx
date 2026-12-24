@@ -75,7 +75,7 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useTaskInstanceServiceGetTaskInstances: vi.fn(),
+    useGetTaskInstances: vi.fn(),
   };
 });
 
@@ -139,7 +139,7 @@ vi.mock("src/components/DataTable", () => ({
   },
 }));
 
-const { useTaskInstanceServiceGetTaskInstances } = await import("openapi/queries");
+const { useGetTaskInstances } = await import("openapi/queries");
 
 const getTaskInstancesResponse = (taskInstances: Array<TaskInstanceResponse>) =>
   ({
@@ -148,7 +148,7 @@ const getTaskInstancesResponse = (taskInstances: Array<TaskInstanceResponse>) =>
     },
     error: null,
     isLoading: false,
-  }) as ReturnType<typeof useTaskInstanceServiceGetTaskInstances>;
+  }) as ReturnType<typeof useGetTaskInstances>;
 
 const mappedTaskInstance = {
   dag_display_name: "example_dag",
@@ -184,12 +184,12 @@ describe("TaskInstances", () => {
     const firstTask = { ...mappedTaskInstance, id: "first-id", task_id: "first_task" };
     const secondTask = { ...mappedTaskInstance, id: "second-id", task_id: "second_task" };
 
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(getTaskInstancesResponse([firstTask]));
+    vi.mocked(useGetTaskInstances).mockReturnValue(getTaskInstancesResponse([firstTask]));
     const { rerender } = render(<TaskInstances />, { wrapper: Wrapper });
 
     fireEvent.click(within(screen.getByRole("row", { name: "first_task" })).getByRole("checkbox"));
     await screen.findByText("1 selected");
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(getTaskInstancesResponse([secondTask]));
+    vi.mocked(useGetTaskInstances).mockReturnValue(getTaskInstancesResponse([secondTask]));
     mockSearchParams = new URLSearchParams("cursor=second-page");
     rerender(<TaskInstances />);
     fireEvent.click(within(screen.getByRole("row", { name: "second_task" })).getByRole("checkbox"));
@@ -217,9 +217,7 @@ describe("TaskInstances", () => {
     },
   ])("links mapped task instances from the map index column $description", ({ params }) => {
     mockParams = params;
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(
-      getTaskInstancesResponse([mappedTaskInstance]),
-    );
+    vi.mocked(useGetTaskInstances).mockReturnValue(getTaskInstancesResponse([mappedTaskInstance]));
 
     render(<TaskInstances />, { wrapper: Wrapper });
 
@@ -239,9 +237,7 @@ describe("TaskInstances", () => {
   ])("$description, but never the list's paging", ({ expected, params }) => {
     mockParams = params;
     mockSearchParams = new URLSearchParams("log_source=task&state=failed&offset=50");
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(
-      getTaskInstancesResponse([mappedTaskInstance]),
-    );
+    vi.mocked(useGetTaskInstances).mockReturnValue(getTaskInstancesResponse([mappedTaskInstance]));
 
     render(<TaskInstances />, { wrapper: Wrapper });
 
@@ -253,7 +249,7 @@ describe("TaskInstances", () => {
   });
 
   it("does not link non-mapped task instances from the map index column", () => {
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(
+    vi.mocked(useGetTaskInstances).mockReturnValue(
       getTaskInstancesResponse([{ ...mappedTaskInstance, map_index: -1, rendered_map_index: null }]),
     );
 
@@ -264,9 +260,7 @@ describe("TaskInstances", () => {
 
   it("links task instances to their Dag run from the Dag run ID column", () => {
     mockParams = {};
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(
-      getTaskInstancesResponse([mappedTaskInstance]),
-    );
+    vi.mocked(useGetTaskInstances).mockReturnValue(getTaskInstancesResponse([mappedTaskInstance]));
 
     render(<TaskInstances />, { wrapper: Wrapper });
 
@@ -277,7 +271,7 @@ describe("TaskInstances", () => {
   });
 
   it("shows the loop iteration number separately from mapped slots", () => {
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(
+    vi.mocked(useGetTaskInstances).mockReturnValue(
       getTaskInstancesResponse([
         {
           ...mappedTaskInstance,
@@ -296,7 +290,7 @@ describe("TaskInstances", () => {
     { loopIteration: null, shown: false },
     { loopIteration: undefined, shown: false },
   ])("shows the iteration column only when a task instance has one: $shown", ({ loopIteration, shown }) => {
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(
+    vi.mocked(useGetTaskInstances).mockReturnValue(
       getTaskInstancesResponse([
         { ...mappedTaskInstance, loop_iteration: undefined },
         { ...mappedTaskInstance, loop_iteration: loopIteration, map_index: 2 },
@@ -307,7 +301,7 @@ describe("TaskInstances", () => {
   });
 
   it("shows the stored rendered map index label of an unmapped task instance", () => {
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(
+    vi.mocked(useGetTaskInstances).mockReturnValue(
       getTaskInstancesResponse([{ ...mappedTaskInstance, map_index: -1, rendered_map_index: "eu-west" }]),
     );
     render(<TaskInstances />, { wrapper: Wrapper });
@@ -316,36 +310,34 @@ describe("TaskInstances", () => {
 
   it("drops a stale iteration that no loop in the URL counts", () => {
     mockSearchParams = new URLSearchParams("iteration=3");
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(getTaskInstancesResponse([]));
+    vi.mocked(useGetTaskInstances).mockReturnValue(getTaskInstancesResponse([]));
     render(<TaskInstances />, { wrapper: Wrapper });
-    expect(useTaskInstanceServiceGetTaskInstances).toHaveBeenLastCalledWith(
-      expect.objectContaining({ iteration: undefined, loopId: undefined }),
-      undefined,
-      expect.any(Object),
-    );
+    expect(vi.mocked(useGetTaskInstances).mock.lastCall?.[0]).toMatchObject({
+      query: { iteration: undefined, loop_id: undefined },
+    });
   });
 
   it("sends the pair once a loop names the pass", () => {
     // Dotted ids mean a task inside the loop is named for it, which is what puts it in scope.
     mockParams.taskId = "batch.member";
     mockSearchParams = new URLSearchParams("loop_id=batch&iteration=3");
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(getTaskInstancesResponse([]));
+    vi.mocked(useGetTaskInstances).mockReturnValue(getTaskInstancesResponse([]));
     render(<TaskInstances />, { wrapper: Wrapper });
-    expect(useTaskInstanceServiceGetTaskInstances).toHaveBeenLastCalledWith(
-      expect.objectContaining({ iteration: 3, loopId: "batch" }),
-      undefined,
-      expect.any(Object),
-    );
+    expect(vi.mocked(useGetTaskInstances).mock.lastCall?.[0]).toMatchObject({
+      query: { iteration: 3, loop_id: "batch" },
+    });
   });
 
   it("ignores a loop carried in from a page outside it", () => {
     // The filter now survives navigation, so an unrelated task must not inherit the scope.
     mockParams.taskId = "unrelated_task";
     mockSearchParams = new URLSearchParams("loop_id=batch&iteration=3");
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(getTaskInstancesResponse([]));
+    vi.mocked(useGetTaskInstances).mockReturnValue(getTaskInstancesResponse([]));
     render(<TaskInstances />, { wrapper: Wrapper });
-    expect(useTaskInstanceServiceGetTaskInstances).toHaveBeenLastCalledWith(
-      expect.objectContaining({ iteration: undefined, loopId: undefined }),
+    expect(useGetTaskInstances).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        query: expect.objectContaining({ iteration: undefined, loop_id: undefined }) as unknown,
+      }),
       undefined,
       expect.any(Object),
     );
@@ -354,12 +346,12 @@ describe("TaskInstances", () => {
 
 // The pattern reaches the api as a prefix match unless advanced search is on, so check both names.
 const runIdFilter = () =>
-  vi.mocked(useTaskInstanceServiceGetTaskInstances).mock.lastCall?.[0]?.runIdPattern ??
-  vi.mocked(useTaskInstanceServiceGetTaskInstances).mock.lastCall?.[0]?.runIdPrefixPattern;
+  vi.mocked(useGetTaskInstances).mock.lastCall?.[0]?.query?.run_id_pattern ??
+  vi.mocked(useGetTaskInstances).mock.lastCall?.[0]?.query?.run_id_prefix_pattern;
 
 describe("TaskInstances run id filter", () => {
   beforeEach(() => {
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(getTaskInstancesResponse([]));
+    vi.mocked(useGetTaskInstances).mockReturnValue(getTaskInstancesResponse([]));
     mockSearchParams = new URLSearchParams("run_id_pattern=nomatch");
   });
 
@@ -379,7 +371,7 @@ describe("TaskInstances run id filter", () => {
 describe("TaskInstances date filters", () => {
   beforeEach(() => {
     mockParams = { dagId: "example_dag", runId: "manual__2026-06-07T00:00:00+00:00" };
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue(getTaskInstancesResponse([]));
+    vi.mocked(useGetTaskInstances).mockReturnValue(getTaskInstancesResponse([]));
   });
 
   it("sends the run_after range from the URL", () => {
@@ -389,14 +381,12 @@ describe("TaskInstances date filters", () => {
 
     render(<TaskInstances />, { wrapper: Wrapper });
 
-    expect(useTaskInstanceServiceGetTaskInstances).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runAfterGte: "2026-06-01T00:00:00Z",
-        runAfterLte: "2026-06-30T00:00:00Z",
-      }),
-      undefined,
-      expect.anything(),
-    );
+    expect(vi.mocked(useGetTaskInstances).mock.lastCall?.[0]).toMatchObject({
+      query: {
+        run_after_gte: "2026-06-01T00:00:00Z",
+        run_after_lte: "2026-06-30T00:00:00Z",
+      },
+    });
   });
 
   it("still honours logical_date links even though the pill is gone", () => {
@@ -404,11 +394,9 @@ describe("TaskInstances date filters", () => {
 
     render(<TaskInstances />, { wrapper: Wrapper });
 
-    expect(useTaskInstanceServiceGetTaskInstances).toHaveBeenCalledWith(
-      expect.objectContaining({ logicalDateGte: "2026-06-01T00:00:00Z" }),
-      undefined,
-      expect.anything(),
-    );
+    expect(vi.mocked(useGetTaskInstances).mock.lastCall?.[0]).toMatchObject({
+      query: { logical_date_gte: "2026-06-01T00:00:00Z" },
+    });
   });
 });
 
@@ -434,11 +422,11 @@ describe("TaskInstances not-found error", () => {
   ])("reports a 404 on $description: $isShown", ({ isShown, params }) => {
     mockParams = params;
     mockSearchParams = new URLSearchParams();
-    vi.mocked(useTaskInstanceServiceGetTaskInstances).mockReturnValue({
+    vi.mocked(useGetTaskInstances).mockReturnValue({
       data: undefined,
       error: { status: 404 },
       isLoading: false,
-    } as unknown as ReturnType<typeof useTaskInstanceServiceGetTaskInstances>);
+    } as unknown as ReturnType<typeof useGetTaskInstances>);
 
     render(<TaskInstances />, { wrapper: Wrapper });
 

@@ -19,9 +19,9 @@
 import { describe, expect, it } from "vitest";
 
 import type {
-  DAGDetailsResponse,
-  DAGRunResponse,
-  DAGWithLatestDagRunsResponse,
+  DagDetailsResponse,
+  DagRunResponse,
+  DagWithLatestDagRunsResponse,
   TaskInstanceResponse,
 } from "openapi/requests/types.gen";
 
@@ -30,7 +30,7 @@ import { pluginActionContext } from "./pluginActionContext";
 const dagRun = {
   dag_id: "etl_sales",
   dag_run_id: "manual__2026-01-01",
-} as unknown as DAGRunResponse;
+} as unknown as DagRunResponse;
 
 const taskInstance = {
   dag_id: "etl_sales",
@@ -45,7 +45,7 @@ describe("pluginActionContext", () => {
     const row = {
       dag_id: "etl_sales",
       tags: [{ dag_display_name: "etl_sales", dag_id: "etl_sales", name: "prod" }],
-    } as unknown as DAGWithLatestDagRunsResponse;
+    } as unknown as DagWithLatestDagRunsResponse;
 
     const { appliesTo, pluginProps, tokens } = pluginActionContext({ dag: row, destination: "dag" });
 
@@ -57,7 +57,7 @@ describe("pluginActionContext", () => {
   });
 
   it("passes the full Dag record through when the surface has one", () => {
-    const details = { dag_id: "etl_sales", tags: [] } as unknown as DAGDetailsResponse;
+    const details = { dag_id: "etl_sales", tags: [] } as unknown as DagDetailsResponse;
 
     const { pluginProps } = pluginActionContext({
       dag: details,

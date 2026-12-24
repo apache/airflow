@@ -18,14 +18,14 @@
  */
 import { useQuery, type UseQueryOptions } from "@tanstack/react-query";
 
-import { DagRunService } from "openapi/requests/services.gen";
-import type { DAGRunClearBody, TaskInstanceCollectionResponse } from "openapi/requests/types.gen";
+import { clearDagRun } from "openapi/requests/sdk.gen";
+import type { DagRunClearBody, TaskInstanceCollectionResponse } from "openapi/requests/types.gen";
 
 type Props<TData, TError> = {
   dagId: string;
   dagRunId: string;
   options?: Omit<UseQueryOptions<TData, TError>, "queryFn" | "queryKey">;
-  requestBody: DAGRunClearBody;
+  requestBody: DagRunClearBody;
 };
 
 export const useClearDagRunDryRunKey = "clearRunDryRun";
@@ -38,15 +38,16 @@ export const useClearDagRunDryRun = <TData = TaskInstanceCollectionResponse, TEr
 }: Props<TData, TError>) =>
   useQuery<TData, TError>({
     ...options,
-    queryFn: () =>
-      DagRunService.clearDagRun({
-        dagId,
-        dagRunId,
-        requestBody: {
+    queryFn: ({ signal }) =>
+      clearDagRun({
+        body: {
           dry_run: true,
           ...requestBody,
         },
-      }) as TData,
+        path: { dag_id: dagId, dag_run_id: dagRunId },
+        signal,
+        throwOnError: true,
+      }).then((res) => res.data as TData),
     queryKey: [
       useClearDagRunDryRunKey,
       dagId,

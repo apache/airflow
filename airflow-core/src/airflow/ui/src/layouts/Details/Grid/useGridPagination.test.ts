@@ -29,7 +29,7 @@ const { mockUseDagServiceGetLatestRunInfo } = vi.hoisted(() => ({
 
 vi.mock("react-router-dom", () => ({ useParams: () => ({ dagId: "my_dag" }) }));
 vi.mock("openapi/queries", () => ({
-  useDagServiceGetLatestRunInfo: mockUseDagServiceGetLatestRunInfo,
+  useGetLatestRunInfo: mockUseDagServiceGetLatestRunInfo,
 }));
 
 afterEach(() => mockUseDagServiceGetLatestRunInfo.mockReset());
@@ -185,9 +185,11 @@ describe("useGridPagination", () => {
       }),
     );
 
-    expect(mockUseDagServiceGetLatestRunInfo).toHaveBeenCalledWith({ dagId: "my_dag" }, undefined, {
-      enabled: true,
-    });
+    expect(mockUseDagServiceGetLatestRunInfo).toHaveBeenCalledWith(
+      { path: { dag_id: "my_dag" } },
+      undefined,
+      { enabled: true },
+    );
     expect(result.current.latestNotVisible).toBe(true);
   });
 });

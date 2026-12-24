@@ -21,7 +21,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Box, Button } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { UIAlert } from "openapi/requests/types.gen";
+import type { UiAlert } from "openapi/requests/types.gen";
 
 import { Alert } from "src/system-components";
 
@@ -36,7 +36,7 @@ import ReactMarkdown from "src/components/ReactMarkdown";
 const MAX_VISIBLE_HEIGHT = 120;
 const FADE_MASK = "linear-gradient(to bottom, black calc(100% - 1.5rem), transparent)";
 
-export const AlertContent = ({ alert }: { readonly alert: UIAlert }) => {
+export const AlertContent = ({ alert }: { readonly alert: UiAlert }) => {
   const { t: translate } = useTranslation("dashboard");
   const [isExpanded, setIsExpanded] = useState(false);
   const [isOverflowing, setIsOverflowing] = useState(false);

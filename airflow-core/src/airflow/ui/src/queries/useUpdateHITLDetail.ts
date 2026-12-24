@@ -22,15 +22,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  UseDagRunServiceGetDagRunKeyFn,
-  useDagServiceGetDagsUiKey,
-  useDagRunServiceGetDagRunsKey,
-  useTaskInstanceServiceGetHitlDetailsKey,
-  useTaskInstanceServiceGetHitlDetailKey,
-  useTaskInstanceServiceGetHitlDetailTryDetailKey,
-  useTaskInstanceServiceUpdateHitlDetail,
-  useTaskInstanceServiceGetTaskInstanceKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
+  UseGetDagRunKeyFn,
+  useGetDagsUiKey,
+  useGetDagRunsKey,
+  useGetHitlDetailsKey,
+  useGetHitlDetailKey,
+  useGetHitlDetailTryDetailKey,
+  useUpdateHitlDetail,
+  useGetTaskInstancesKey,
 } from "openapi/queries";
 
 import { toaster } from "src/system-components";
@@ -38,7 +37,12 @@ import { toaster } from "src/system-components";
 import { createErrorToaster, getApiErrorDetail, getErrorStatus } from "src/utils";
 import type { HITLResponseParams } from "src/utils/hitl";
 
-import { ganttQueryKey, gridQueryKeys, tiPerAttemptQueryKeys } from "./gridViewQueryKeys";
+import {
+  ganttQueryKey,
+  gridQueryKeys,
+  taskInstanceQueryKeys,
+  tiPerAttemptQueryKeys,
+} from "./gridViewQueryKeys";
 
 export const useUpdateHITLDetail = ({
   dagId,
@@ -62,14 +66,14 @@ export const useUpdateHITLDetail = ({
   const { t: translate } = useTranslation("hitl");
   const handleSuccess = async () => {
     const queryKeys = [
-      UseDagRunServiceGetDagRunKeyFn({ dagId, dagRunId }),
-      [useDagRunServiceGetDagRunsKey],
-      [useTaskInstanceServiceGetTaskInstancesKey, { dagId, dagRunId }],
-      [useTaskInstanceServiceGetTaskInstanceKey, { dagId, dagRunId, mapIndex, taskId }],
-      [useDagServiceGetDagsUiKey],
-      [useTaskInstanceServiceGetHitlDetailsKey],
-      [useTaskInstanceServiceGetHitlDetailKey, { dagId, dagRunId }],
-      [useTaskInstanceServiceGetHitlDetailTryDetailKey, { dagId, dagRunId }],
+      UseGetDagRunKeyFn({ path: { dag_id: dagId, dag_run_id: dagRunId } }),
+      [useGetDagRunsKey],
+      [useGetTaskInstancesKey, { path: { dag_id: dagId, dag_run_id: dagRunId } }],
+      ...taskInstanceQueryKeys({ dag_id: dagId, dag_run_id: dagRunId, task_id: taskId }, mapIndex),
+      [useGetDagsUiKey],
+      [useGetHitlDetailsKey],
+      [useGetHitlDetailKey, { path: { dag_id: dagId, dag_run_id: dagRunId } }],
+      [useGetHitlDetailTryDetailKey, { path: { dag_id: dagId, dag_run_id: dagRunId } }],
       ganttQueryKey(dagId, dagRunId),
       ...tiPerAttemptQueryKeys,
     ];
@@ -104,14 +108,14 @@ export const useUpdateHITLDetail = ({
     // screen; reload it so the next answer goes to what is waiting now.
     await Promise.all(
       [
-        [useTaskInstanceServiceGetHitlDetailsKey],
-        [useTaskInstanceServiceGetHitlDetailKey, { dagId, dagRunId }],
-        [useTaskInstanceServiceGetHitlDetailTryDetailKey, { dagId, dagRunId }],
+        [useGetHitlDetailsKey],
+        [useGetHitlDetailKey, { path: { dag_id: dagId, dag_run_id: dagRunId } }],
+        [useGetHitlDetailTryDetailKey, { path: { dag_id: dagId, dag_run_id: dagRunId } }],
       ].map((key) => queryClient.invalidateQueries({ queryKey: key })),
     );
   };
 
-  const { isPending, mutate } = useTaskInstanceServiceUpdateHitlDetail({
+  const { isPending, mutate } = useUpdateHitlDetail(undefined, {
     onError,
     onSuccess: handleSuccess,
   });
@@ -127,13 +131,9 @@ export const useUpdateHITLDetail = ({
 
     try {
       mutate({
-        dagId,
-        dagRunId,
-        mapIndex: mapIndexValue,
-        regionId,
-        regionIndex,
-        requestBody,
-        taskId,
+        body: requestBody,
+        path: { dag_id: dagId, dag_run_id: dagRunId, map_index: mapIndexValue, task_id: taskId },
+        query: { region_id: regionId, region_index: regionIndex },
       });
     } catch (parseError) {
       setError(parseError);

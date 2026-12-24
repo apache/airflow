@@ -18,7 +18,7 @@
  */
 import type { ColumnDef } from "@tanstack/react-table";
 
-import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import type { DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import type { DataTableFeatures } from "src/components/DataTable/features";
 
@@ -48,7 +48,7 @@ type GetColumnsParams = {
 export const createColumns = (
   translate: (key: string) => string,
   { multiTeam, showRecentTasks }: GetColumnsParams,
-): Array<ColumnDef<DataTableFeatures, DAGWithLatestDagRunsResponse>> => [
+): Array<ColumnDef<DataTableFeatures, DagWithLatestDagRunsResponse>> => [
   {
     accessorKey: "select",
     cell: SelectCell,

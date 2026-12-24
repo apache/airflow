@@ -22,7 +22,7 @@ import { HStack, Table, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 
-import { useTriggerServiceGetTrigger } from "openapi/queries";
+import { useGetTrigger } from "openapi/queries";
 
 import { ClipboardIconButton, ClipboardRoot } from "src/system-components";
 
@@ -46,7 +46,7 @@ const Row = ({ children, label }: PropsWithChildren<{ readonly label: string }>)
 export const Details = () => {
   const { t: translate } = useTranslation(["browse", "common"]);
   const { triggerId = "" } = useParams();
-  const { data: trigger } = useTriggerServiceGetTrigger({ triggerId: Number(triggerId) });
+  const { data: trigger } = useGetTrigger({ path: { trigger_id: Number(triggerId) } });
   const showTeam = useShowTeam(trigger?.team_name);
 
   if (trigger === undefined) {

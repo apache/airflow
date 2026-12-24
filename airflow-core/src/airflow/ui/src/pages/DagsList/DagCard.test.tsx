@@ -24,7 +24,7 @@ import i18n from "i18next";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, it, vi, expect, beforeAll } from "vitest";
 
-import type { DagTagResponse, DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import type { DagTagResponse, DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { TimezoneProvider } from "src/context/timezone";
 import { BaseWrapper } from "src/utils/Wrapper";
@@ -91,7 +91,7 @@ type CardContentMode = "fallback" | "hydrated" | "pending";
 // 4 extra "state-badge" testids and break getByTestId assertions in tests
 // that target the latest-run badge.
 const renderCard = (
-  dag: DAGWithLatestDagRunsResponse,
+  dag: DagWithLatestDagRunsResponse,
   contentMode: CardContentMode = "hydrated",
   showRecentTaskStateCounts = true,
 ) => {
@@ -204,7 +204,7 @@ const mockDag = {
   timetable_partitioned: false,
   timetable_periodic: true,
   timetable_summary: "* * * * *",
-} satisfies DAGWithLatestDagRunsResponse;
+} satisfies DagWithLatestDagRunsResponse;
 
 beforeAll(async () => {
   await i18n.init({
@@ -305,7 +305,7 @@ describe("DagCard", () => {
     const expandedMockDag = {
       ...mockDag,
       tags,
-    } satisfies DAGWithLatestDagRunsResponse;
+    } satisfies DagWithLatestDagRunsResponse;
 
     renderCard(expandedMockDag);
     expect(screen.getByTestId("dag-id")).toBeInTheDocument();
@@ -327,7 +327,7 @@ describe("DagCard", () => {
     const expandedMockDag = {
       ...mockDag,
       tags,
-    } satisfies DAGWithLatestDagRunsResponse;
+    } satisfies DagWithLatestDagRunsResponse;
 
     renderCard(expandedMockDag);
     expect(screen.getByTestId("dag-id")).toBeInTheDocument();
@@ -433,7 +433,7 @@ describe("DagCard", () => {
           state: "failed" as const,
         },
       ],
-    } satisfies DAGWithLatestDagRunsResponse;
+    } satisfies DagWithLatestDagRunsResponse;
 
     renderCard(mockDagWithFailedRun);
     const stateBadge = screen.getByTestId("state-badge");

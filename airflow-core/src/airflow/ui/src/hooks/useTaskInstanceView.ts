@@ -18,13 +18,10 @@
  */
 import { useParams, useSearchParams } from "react-router-dom";
 
-import {
-  useTaskInstanceServiceGetMappedTaskInstance,
-  useTaskInstanceServiceGetTaskInstanceTryDetails,
-} from "openapi/queries";
+import { useGetMappedTaskInstance, useGetTaskInstanceTryDetails } from "openapi/queries";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
-import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 export const isExactTryView = (searchParams: URLSearchParams) =>
@@ -39,15 +36,31 @@ export const useTaskInstanceView = () => {
   const tryParameter = searchParams.get(SearchParamsKeys.TRY_NUMBER);
   const exactTry = isExactTryView(searchParams);
   const refetchInterval = useAutoRefresh({ dagId });
-  const params = { ...coordinates, dagId, dagRunId: runId, mapIndex: Number(mapIndex), taskId };
-  const live = useTaskInstanceServiceGetMappedTaskInstance(params, undefined, {
-    enabled: !Number.isNaN(params.mapIndex),
-    refetchInterval: (query) => isStatePending(query.state.data?.state) && refetchInterval,
-    ...(exactTry ? { retry: false } : {}),
-    staleTime: 0,
-  });
-  const history = useTaskInstanceServiceGetTaskInstanceTryDetails(
-    { ...params, taskTryNumber: Number(tryParameter) },
+  const parsedMapIndex = Number(mapIndex);
+  const query = getRegionQueryParams(coordinates);
+  const live = useGetMappedTaskInstance(
+    {
+      path: { dag_id: dagId, dag_run_id: runId, map_index: parsedMapIndex, task_id: taskId },
+      ...(query === undefined ? {} : { query }),
+    },
+    undefined,
+    {
+      enabled: !Number.isNaN(parsedMapIndex),
+      refetchInterval: (queryState) => isStatePending(queryState.state.data?.state) && refetchInterval,
+      ...(exactTry ? { retry: false } : {}),
+      staleTime: 0,
+    },
+  );
+  const history = useGetTaskInstanceTryDetails(
+    {
+      path: {
+        dag_id: dagId,
+        dag_run_id: runId,
+        task_id: taskId,
+        task_try_number: Number(tryParameter),
+      },
+      query: { map_index: parsedMapIndex, ...query },
+    },
     undefined,
     { enabled: exactTry },
   );

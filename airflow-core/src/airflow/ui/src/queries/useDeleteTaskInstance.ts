@@ -20,20 +20,23 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useTaskInstanceServiceDeleteTaskInstance,
-  useTaskInstanceServiceGetTaskInstanceKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
-  useDagRunServiceGetDagRunsKey,
-  UseDagRunServiceGetDagRunKeyFn,
-  useTaskInstanceServiceGetHitlDetailsKey,
-  useTaskInstanceServiceGetMappedTaskInstanceKey,
+  useDeleteTaskInstance as useDeleteTaskInstanceMutation,
+  useGetTaskInstancesKey,
+  useGetDagRunsKey,
+  UseGetDagRunKeyFn,
+  useGetHitlDetailsKey,
 } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
 import { createErrorToaster } from "src/utils";
 
-import { ganttQueryKey, gridQueryKeys, tiPerAttemptQueryKeys } from "./gridViewQueryKeys";
+import {
+  ganttQueryKey,
+  gridQueryKeys,
+  taskInstanceQueryKeys,
+  tiPerAttemptQueryKeys,
+} from "./gridViewQueryKeys";
 
 type DeleteTaskInstanceParams = {
   dagId: string;
@@ -66,13 +69,12 @@ export const useDeleteTaskInstance = ({
 
   const onSuccess = async () => {
     const queryKeys = [
-      UseDagRunServiceGetDagRunKeyFn({ dagId, dagRunId }),
-      [useDagRunServiceGetDagRunsKey],
-      [useTaskInstanceServiceGetTaskInstancesKey],
-      [useTaskInstanceServiceGetTaskInstanceKey, { dagId, dagRunId, mapIndex, taskId }],
-      [useTaskInstanceServiceGetHitlDetailsKey],
+      UseGetDagRunKeyFn({ path: { dag_id: dagId, dag_run_id: dagRunId } }),
+      [useGetDagRunsKey],
+      [useGetTaskInstancesKey],
+      ...taskInstanceQueryKeys({ dag_id: dagId, dag_run_id: dagRunId, task_id: taskId }, mapIndex),
+      [useGetHitlDetailsKey],
       ganttQueryKey(dagId, dagRunId),
-      [useTaskInstanceServiceGetMappedTaskInstanceKey],
       ...tiPerAttemptQueryKeys,
     ];
 
@@ -94,7 +96,7 @@ export const useDeleteTaskInstance = ({
     onSuccessConfirm();
   };
 
-  return useTaskInstanceServiceDeleteTaskInstance({
+  return useDeleteTaskInstanceMutation(undefined, {
     onError,
     onSuccess,
   });

@@ -19,19 +19,19 @@
 import { describe, expect, it } from "vitest";
 
 import type {
-  DAGRunResponse,
-  DAGWithLatestDagRunsResponse,
+  DagRunResponse,
+  DagWithLatestDagRunsResponse,
   TaskInstanceResponse,
 } from "openapi/requests/types.gen";
 
 import { buildDagOption, buildDagRunOption, buildMapIndexOptions } from "./searchOptions";
 
-const dagRun = { dag_run_id: "run_1", state: "success" } as DAGRunResponse;
+const dagRun = { dag_run_id: "run_1", state: "success" } as DagRunResponse;
 const dag = {
   dag_display_name: "My Dag",
   dag_id: "my_dag",
   latest_dag_runs: [],
-} as unknown as DAGWithLatestDagRunsResponse;
+} as unknown as DagWithLatestDagRunsResponse;
 
 const pass = (regionId: string, mapIndex: number, state: string) =>
   ({ map_index: mapIndex, region_id: regionId, region_index: mapIndex, state }) as TaskInstanceResponse;
@@ -79,7 +79,7 @@ describe("searchOptions", () => {
   });
 
   it("builds a fresh option for a row that changed", () => {
-    const changed = { ...dagRun, state: "failed" } as DAGRunResponse;
+    const changed = { ...dagRun, state: "failed" } as DagRunResponse;
 
     expect(buildDagRunOption(changed)).not.toBe(buildDagRunOption(dagRun));
     expect(buildDagRunOption(changed).state).toBe("failed");

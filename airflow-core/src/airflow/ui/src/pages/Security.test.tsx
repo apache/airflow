@@ -33,7 +33,7 @@ vi.mock("react-router-dom", async (importOriginal) => ({
 }));
 
 vi.mock("openapi/queries", () => ({
-  useAuthLinksServiceGetAuthMenus: () => ({
+  useGetAuthMenus: () => ({
     data: { authorized_menu_items: [], extra_menu_items: [{ href: "/auth/users/list/", text: "Users" }] },
     isLoading: false,
   }),

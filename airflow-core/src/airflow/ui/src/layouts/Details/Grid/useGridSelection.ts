@@ -24,7 +24,7 @@ import { useParams } from "react-router-dom";
 
 import type {
   GridNodeResponse,
-  GridTISummaries,
+  GridTiSummaries,
   LightGridTaskInstanceSummary,
 } from "openapi/requests/types.gen";
 
@@ -79,7 +79,7 @@ export const isSelectableCell = (taskInstance: LightGridTaskInstanceSummary | un
 type GridData = {
   readonly flatNodes: Array<GridTask>;
   readonly runIds: Array<string>;
-  readonly summariesByRunId: ReadonlyMap<string, GridTISummaries>;
+  readonly summariesByRunId: ReadonlyMap<string, GridTiSummaries>;
 };
 
 const findTaskInstance = (data: GridData, runId: string, taskId: string) =>

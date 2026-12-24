@@ -24,7 +24,7 @@ import "@xyflow/react/dist/style.css";
 import { useParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
-import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "openapi/queries";
+import { useGetDagRun, useStructureData } from "openapi/queries";
 
 import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
 import { findGroupAncestorIds } from "src/layouts/Details/Grid/utils";
@@ -83,14 +83,16 @@ export const Graph = () => {
   const [direction] = useLocalStorage<Direction>(directionKey(dagId), defaultDirection);
 
   const selectedColor = colorMode === "dark" ? selectedDarkColor : selectedLightColor;
-  const { data: graphData = { edges: [], nodes: [] } } = useStructureServiceStructureData(
+  const { data: graphData = { edges: [], nodes: [] } } = useStructureData(
     {
-      dagId,
-      depth,
-      includeDownstream,
-      includeUpstream,
-      root: hasActiveFilter && filterRoot !== undefined ? filterRoot : undefined,
-      versionNumber: selectedVersion,
+      query: {
+        dag_id: dagId,
+        depth,
+        include_downstream: includeDownstream,
+        include_upstream: includeUpstream,
+        root: hasActiveFilter && filterRoot !== undefined ? filterRoot : undefined,
+        version_number: selectedVersion,
+      },
     },
     undefined,
     { enabled: selectedVersion !== undefined },
@@ -120,7 +122,7 @@ export const Graph = () => {
     : graphData.nodes;
   const layoutOpenGroupIds = [...openGroupIds, ...(showAllDependencies ? [`dag:${dagId}`] : [])];
 
-  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
+  const { data: dagRun } = useGetDagRun({ path: { dag_id: dagId, dag_run_id: runId } }, undefined, {
     enabled: Boolean(runId),
   });
 

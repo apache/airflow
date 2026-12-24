@@ -23,7 +23,7 @@ import { useTranslation } from "react-i18next";
 import { FiChevronDown, FiPlay } from "react-icons/fi";
 import { useParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRun } from "openapi/queries";
+import { useGetDagRun } from "openapi/queries";
 import type { DagRunType } from "openapi/requests/types.gen";
 
 import { IconButton, Menu, Tooltip } from "src/system-components";
@@ -63,11 +63,8 @@ export const TriggerDAGButton = ({
   >(undefined);
 
   // Check if there's a selected DAG Run
-  const { data: selectedDagRun } = useDagRunServiceGetDagRun(
-    {
-      dagId,
-      dagRunId: runId ?? "",
-    },
+  const { data: selectedDagRun } = useGetDagRun(
+    { path: { dag_id: dagId, dag_run_id: runId ?? "" } },
     undefined,
     { enabled: Boolean(dagId) && Boolean(runId) },
   );

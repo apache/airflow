@@ -24,25 +24,21 @@ import { useTranslation } from "react-i18next";
 import { FiPlay } from "react-icons/fi";
 
 import {
-  useAssetServiceCreateAssetEvent,
-  UseAssetServiceGetAssetEventsKeyFn,
-  useAssetServiceGetAssetsUiKey,
-  useAssetServiceMaterializeAsset,
-  UseDagRunServiceGetDagRunsKeyFn,
-  useDagServiceGetDagDetails,
-  UseDagServiceGetDagDetailsKeyFn,
-  UseDagServiceGetDagKeyFn,
-  useDagServiceGetDagsUiKey,
-  useDependenciesServiceGetDependencies,
-  UseTaskInstanceServiceGetTaskInstancesKeyFn,
+  type CreateAssetEventMutationResult,
+  type MaterializeAssetMutationResult,
+  useCreateAssetEvent,
+  UseGetAssetEventsKeyFn,
+  useGetAssetsUiKey,
+  useMaterializeAsset,
+  UseGetDagRunsKeyFn,
+  useGetDagDetails,
+  UseGetDagDetailsKeyFn,
+  UseGetDagKeyFn,
+  useGetDagsUiKey,
+  useGetDependencies,
+  UseGetTaskInstancesKeyFn,
 } from "openapi/queries";
-import type {
-  AssetEventResponse,
-  AssetResponse,
-  DAGRunResponse,
-  EdgeResponse,
-  MaterializeAssetBody,
-} from "openapi/requests/types.gen";
+import type { AssetResponse, EdgeResponse, MaterializeAssetBody } from "openapi/requests/types.gen";
 
 import { Modal, toaster, RadioCardItem, RadioCardRoot } from "src/system-components";
 
@@ -69,7 +65,7 @@ export const CreateAssetEventModal = ({ asset, onClose, open }: Props) => {
   const [partitionKey, setPartitionKey] = useState<string | undefined>(undefined);
   const queryClient = useQueryClient();
 
-  const { data } = useDependenciesServiceGetDependencies({ nodeId: `asset:${asset.id}` }, undefined, {
+  const { data } = useGetDependencies({ query: { node_id: `asset:${asset.id}` } }, undefined, {
     enabled: Boolean(asset) && Boolean(asset.id),
   });
 
@@ -80,29 +76,33 @@ export const CreateAssetEventModal = ({ asset, onClose, open }: Props) => {
   const [upstreamDag] = upstreamDags;
   const upstreamDagId = hasUpstreamDag ? upstreamDag?.source_id.replace("dag:", "") : undefined;
 
-  const onSuccess = async (response: AssetEventResponse | DAGRunResponse) => {
+  const onSuccess = async (
+    mutationResponse: CreateAssetEventMutationResult | MaterializeAssetMutationResult,
+  ) => {
+    const response = mutationResponse.data;
+
     setExtra("{}");
     setExtraError(undefined);
     setPartitionKey(undefined);
     onClose();
 
     let queryKeys = [
-      UseAssetServiceGetAssetEventsKeyFn({ assetId: asset.id }, [{ assetId: asset.id }]),
+      UseGetAssetEventsKeyFn({ query: { asset_id: asset.id } }),
       // The Assets list defaults to sorting by last asset event, so a new event changes both the
       // displayed timestamp and the row's position; refresh it for manual events and materializes.
-      [useAssetServiceGetAssetsUiKey],
+      [useGetAssetsUiKey],
     ];
 
-    if ("dag_run_id" in response) {
+    if (response !== undefined && "dag_run_id" in response) {
       const dagId = response.dag_id;
 
       queryKeys = [
         ...queryKeys,
-        [useDagServiceGetDagsUiKey],
-        UseDagServiceGetDagKeyFn({ dagId }, [{ dagId }]),
-        UseDagServiceGetDagDetailsKeyFn({ dagId }, [{ dagId }]),
-        UseDagRunServiceGetDagRunsKeyFn({ dagId }, [{ dagId }]),
-        UseTaskInstanceServiceGetTaskInstancesKeyFn({ dagId, dagRunId: "~" }, [{ dagId, dagRunId: "~" }]),
+        [useGetDagsUiKey],
+        UseGetDagKeyFn({ path: { dag_id: dagId } }),
+        UseGetDagDetailsKeyFn({ path: { dag_id: dagId } }),
+        UseGetDagRunsKeyFn({ path: { dag_id: dagId } }),
+        UseGetTaskInstancesKeyFn({ path: { dag_id: dagId, dag_run_id: "~" } }),
       ];
 
       toaster.create({
@@ -126,7 +126,7 @@ export const CreateAssetEventModal = ({ asset, onClose, open }: Props) => {
     error: dagError,
     isError: isDagError,
     isFetching: isDagFetching,
-  } = useDagServiceGetDagDetails({ dagId: upstreamDagId ?? "" }, undefined, {
+  } = useGetDagDetails({ path: { dag_id: upstreamDagId ?? "" } }, undefined, {
     enabled: Boolean(upstreamDagId),
     // The paused state decides whether a drain is requested, so it must not come from a stale cache.
     staleTime: 0,
@@ -136,13 +136,13 @@ export const CreateAssetEventModal = ({ asset, onClose, open }: Props) => {
     error: manualError,
     isPending: isManualPending,
     mutate: createAssetEvent,
-  } = useAssetServiceCreateAssetEvent({ onSuccess });
+  } = useCreateAssetEvent(undefined, { onSuccess });
   const {
     error: materializeError,
     isPending: isMaterializePending,
     mutate: materializeAsset,
     reset: resetMaterializeError,
-  } = useAssetServiceMaterializeAsset({
+  } = useMaterializeAsset(undefined, {
     onSuccess,
   });
 
@@ -167,15 +167,12 @@ export const CreateAssetEventModal = ({ asset, onClose, open }: Props) => {
       partition_key: toNullablePartitionKey(dagRunRequestBody.partitionKey),
     };
 
-    materializeAsset({
-      assetId: asset.id,
-      requestBody,
-    });
+    materializeAsset({ body: requestBody, path: { asset_id: asset.id } });
   };
 
   const handleManualSubmit = () =>
     createAssetEvent({
-      requestBody: {
+      body: {
         asset_id: asset.id,
         extra: JSON.parse(extra) as Record<string, unknown>,
         partition_key: toNullablePartitionKey(partitionKey),

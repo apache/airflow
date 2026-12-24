@@ -21,8 +21,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
-  DAGRunResponse,
-  DAGWithLatestDagRunsResponse,
+  DagRunResponse,
+  DagWithLatestDagRunsResponse,
   TaskInstanceResponse,
 } from "openapi/requests/types.gen";
 
@@ -85,13 +85,13 @@ vi.mock("src/context/colorMode", () => ({
 const dagRow = {
   dag_id: "etl_sales",
   tags: [{ dag_display_name: "etl_sales", dag_id: "etl_sales", name: "prod" }],
-} as unknown as DAGWithLatestDagRunsResponse;
+} as unknown as DagWithLatestDagRunsResponse;
 
 const dagRun = {
   dag_id: "etl_sales",
   dag_run_id: "manual__2026-01-01",
   state: "success",
-} as unknown as DAGRunResponse;
+} as unknown as DagRunResponse;
 
 const taskInstance = {
   dag_id: "etl_sales",

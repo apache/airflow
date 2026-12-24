@@ -21,8 +21,8 @@ import { useTranslation } from "react-i18next";
 import { FiBarChart } from "react-icons/fi";
 import { useNavigate } from "react-router-dom";
 
-import { useDeadlinesServiceGetDagDeadlineAlerts } from "openapi/queries";
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import { useGetDagDeadlineAlerts } from "openapi/queries";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
 
@@ -60,7 +60,7 @@ export const HeaderError = ({ error, runId }: { readonly error?: unknown; readon
   <HeaderCard error={error} icon={<FiBarChart />} stats={[]} title={runId} type="dagRun" />
 );
 
-export const Header = ({ dagRun, error }: { readonly dagRun: DAGRunResponse; readonly error?: unknown }) => {
+export const Header = ({ dagRun, error }: { readonly dagRun: DagRunResponse; readonly error?: unknown }) => {
   // The grid's bulk actions replace these while task instances are selected there.
   const hasGridSelection = useHasGridSelection();
   const { t: translate } = useTranslation();
@@ -73,7 +73,7 @@ export const Header = ({ dagRun, error }: { readonly dagRun: DAGRunResponse; rea
   const dagId = dagRun.dag_id;
   const dagRunId = dagRun.dag_run_id;
 
-  const { data: alertData } = useDeadlinesServiceGetDagDeadlineAlerts({ dagId });
+  const { data: alertData } = useGetDagDeadlineAlerts({ path: { dag_id: dagId } });
   const hasDeadlineAlerts = (alertData?.total_entries ?? 0) > 0;
 
   return (

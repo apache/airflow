@@ -21,7 +21,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { useConnectionServiceGetConnectionsKey, useConnectionServicePatchConnection } from "openapi/queries";
+import { useGetConnectionsKey, usePatchConnection } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -40,7 +40,7 @@ export const useEditConnection = (
   const { t: translate } = useTranslation(["common", "admin"]);
   const onSuccess = async () => {
     await queryClient.invalidateQueries({
-      queryKey: [useConnectionServiceGetConnectionsKey],
+      queryKey: [useGetConnectionsKey],
     });
 
     toaster.create({
@@ -60,7 +60,7 @@ export const useEditConnection = (
     setError(_error);
   };
 
-  const { isPending, mutate } = useConnectionServicePatchConnection({
+  const { isPending, mutate } = usePatchConnection(undefined, {
     onError,
     onSuccess,
   });
@@ -99,8 +99,7 @@ export const useEditConnection = (
     const teamName = requestBody.team_name === "" ? undefined : requestBody.team_name;
 
     mutate({
-      connectionId: initialConnection.connection_id,
-      requestBody: {
+      body: {
         ...requestBody,
         conn_type: requestBody.conn_type,
         connection_id: initialConnection.connection_id,
@@ -108,7 +107,8 @@ export const useEditConnection = (
         port: requestBody.port === "" ? null : Number(requestBody.port),
         team_name: teamName,
       },
-      updateMask,
+      path: { connection_id: initialConnection.connection_id },
+      query: { update_mask: updateMask },
     });
   };
 

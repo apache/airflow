@@ -55,8 +55,8 @@ describe("TogglePause", () => {
     fireEvent.click(await screen.findByTestId("drain-dag"));
 
     expect(mocks.mutate).toHaveBeenCalledWith({
-      dagId: "example",
-      requestBody: { scheduling_state: "draining" },
+      body: { scheduling_state: "draining" },
+      path: { dag_id: "example" },
     });
   });
 
@@ -76,8 +76,8 @@ describe("TogglePause", () => {
     fireEvent.click(await screen.findByTestId("pause-dag-now"));
 
     expect(mocks.mutate).toHaveBeenCalledWith({
-      dagId: "example",
-      requestBody: { scheduling_state: "paused" },
+      body: { scheduling_state: "paused" },
+      path: { dag_id: "example" },
     });
   });
 
@@ -98,8 +98,8 @@ describe("TogglePause", () => {
     expect(screen.queryByTestId("drain-dag")).not.toBeInTheDocument();
     await waitFor(() =>
       expect(mocks.mutate).toHaveBeenCalledWith({
-        dagId: "example",
-        requestBody: { scheduling_state: "paused" },
+        body: { scheduling_state: "paused" },
+        path: { dag_id: "example" },
       }),
     );
   });
@@ -119,8 +119,8 @@ describe("TogglePause", () => {
 
     await waitFor(() =>
       expect(mocks.mutate).toHaveBeenCalledWith({
-        dagId: "example",
-        requestBody: { scheduling_state: "active" },
+        body: { scheduling_state: "active" },
+        path: { dag_id: "example" },
       }),
     );
   });

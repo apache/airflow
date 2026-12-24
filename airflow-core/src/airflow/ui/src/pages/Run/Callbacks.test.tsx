@@ -35,15 +35,14 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useDeadlinesServiceGetCallbackLogs: vi.fn(),
-    useDeadlinesServiceGetDeadlines: vi.fn(),
+    useGetCallbackLogs: vi.fn(),
+    useGetDeadlines: vi.fn(),
   };
 });
 
 vi.mock("src/queries/useConfig", () => ({ useConfig: () => undefined }));
 
-const { useDeadlinesServiceGetCallbackLogs, useDeadlinesServiceGetDeadlines } =
-  await import("openapi/queries");
+const { useGetCallbackLogs, useGetDeadlines } = await import("openapi/queries");
 
 beforeAll(() => {
   Object.defineProperty(HTMLElement.prototype, "clientHeight", { value: 20 });
@@ -82,7 +81,7 @@ const deadlines: Array<DeadlineResponse> = [
 
 describe("Callbacks", () => {
   it("lists the run's callbacks and expands a callback's logs in place", async () => {
-    vi.mocked(useDeadlinesServiceGetCallbackLogs).mockReturnValue({
+    vi.mocked(useGetCallbackLogs).mockReturnValue({
       data: {
         content: [
           { event: "Deadline miss callback started", level: "info", timestamp: "2026-10-01T00:00:06Z" },
@@ -90,13 +89,13 @@ describe("Callbacks", () => {
       },
       error: null,
       isLoading: false,
-    } as unknown as ReturnType<typeof useDeadlinesServiceGetCallbackLogs>);
-    vi.mocked(useDeadlinesServiceGetDeadlines).mockReturnValue({
+    } as unknown as ReturnType<typeof useGetCallbackLogs>);
+    vi.mocked(useGetDeadlines).mockReturnValue({
       data: { deadlines, total_entries: deadlines.length },
       error: null,
       isFetching: false,
       isLoading: false,
-    } as unknown as ReturnType<typeof useDeadlinesServiceGetDeadlines>);
+    } as unknown as ReturnType<typeof useGetDeadlines>);
 
     render(
       <BaseWrapper>
@@ -110,9 +109,11 @@ describe("Callbacks", () => {
       </BaseWrapper>,
     );
 
-    expect(vi.mocked(useDeadlinesServiceGetDeadlines).mock.lastCall?.[0]).toMatchObject({
-      dagId: "my_dag",
-      dagRunId: "run_1",
+    expect(vi.mocked(useGetDeadlines).mock.lastCall?.[0]).toMatchObject({
+      path: {
+        dag_id: "my_dag",
+        dag_run_id: "run_1",
+      },
     });
     expect(screen.getByText("dags.notify.on_miss")).toBeInTheDocument();
     expect(screen.getByText("sla_alert")).toBeInTheDocument();
@@ -128,8 +129,10 @@ describe("Callbacks", () => {
 
     expect(firstLogsButton).toHaveAttribute("aria-expanded", "true");
     expect(screen.getAllByTestId("table-sub-row")).toHaveLength(1);
-    expect(vi.mocked(useDeadlinesServiceGetCallbackLogs).mock.lastCall?.[0]).toMatchObject({
-      callbackId: deadlines[0]?.callback_id,
+    expect(vi.mocked(useGetCallbackLogs).mock.lastCall?.[0]).toMatchObject({
+      path: {
+        callback_id: deadlines[0]?.callback_id,
+      },
     });
     await waitFor(() => expect(screen.getByText(/Deadline miss callback started/u)).toBeInTheDocument());
 
@@ -144,12 +147,12 @@ describe("Callbacks", () => {
   it("links a running async callback to its trigger", () => {
     const [syncCallback, asyncCallback] = deadlines as [DeadlineResponse, DeadlineResponse];
 
-    vi.mocked(useDeadlinesServiceGetDeadlines).mockReturnValue({
+    vi.mocked(useGetDeadlines).mockReturnValue({
       data: { deadlines: [syncCallback, { ...asyncCallback, callback_trigger_id: 12 }], total_entries: 2 },
       error: null,
       isFetching: false,
       isLoading: false,
-    } as unknown as ReturnType<typeof useDeadlinesServiceGetDeadlines>);
+    } as unknown as ReturnType<typeof useGetDeadlines>);
 
     render(
       <BaseWrapper>

@@ -18,7 +18,7 @@
  */
 import { useEffect } from "react";
 
-import { useDagVersionServiceGetDagVersionDiff } from "openapi/queries";
+import { useGetDagVersionDiff } from "openapi/queries";
 
 import { ProgressBar } from "src/system-components";
 
@@ -43,12 +43,14 @@ export const SelectedVersionsDiff = ({
   onTruncatedChange,
   targetVersionNumber,
 }: SelectedVersionsDiffProps) => {
-  const { data, error, isLoading } = useDagVersionServiceGetDagVersionDiff(
+  const { data, error, isLoading } = useGetDagVersionDiff(
     {
-      baseVersionNumber,
-      dagId,
-      maxChanges,
-      targetVersionNumber,
+      path: { dag_id: dagId },
+      query: {
+        base_version_number: baseVersionNumber,
+        max_changes: maxChanges,
+        target_version_number: targetVersionNumber,
+      },
     },
     undefined,
     // Changing the bound is a new query key; without this the table would blank out while it loads.

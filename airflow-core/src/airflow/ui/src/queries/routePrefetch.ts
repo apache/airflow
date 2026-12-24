@@ -19,23 +19,23 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { LoaderFunctionArgs, ShouldRevalidateFunctionArgs } from "react-router-dom";
 
-import { ensureUseTaskInstanceServiceGetMappedTaskInstanceData } from "openapi/queries/ensureQueryData";
+import { ensureUseGetMappedTaskInstanceData } from "openapi/queries/ensureQueryData";
 import {
-  prefetchUseAssetServiceGetAssetEvents,
-  prefetchUseDagRunServiceGetDagRun,
-  prefetchUseDagServiceGetDag,
-  prefetchUseDagServiceGetDagDetails,
-  prefetchUseDagServiceGetDagsUi,
-  prefetchUseDagServiceGetLatestRunInfo,
-  prefetchUseDashboardServiceDagStats,
-  prefetchUseDashboardServiceHistoricalMetrics,
-  prefetchUseGridServiceGetGridRuns,
-  prefetchUseImportErrorServiceGetImportErrors,
-  prefetchUseMonitorServiceGetHealth,
-  prefetchUsePluginServiceGetPlugins,
-  prefetchUsePluginServiceImportErrors,
-  prefetchUsePoolServiceGetPools,
-  prefetchUseTaskInstanceServiceGetLog,
+  prefetchUseGetAssetEvents,
+  prefetchUseGetDagRun,
+  prefetchUseGetDag,
+  prefetchUseGetDagDetails,
+  prefetchUseGetDagsUi,
+  prefetchUseGetLatestRunInfo,
+  prefetchUseDagStats,
+  prefetchUseHistoricalMetrics,
+  prefetchUseGetGridRuns,
+  prefetchUseGetImportErrors,
+  prefetchUseGetHealth,
+  prefetchUseGetPlugins,
+  prefetchUseImportErrors,
+  prefetchUseGetPools,
+  prefetchUseGetLog,
 } from "openapi/queries/prefetch";
 
 import type { DagView } from "src/constants/dagView";
@@ -126,10 +126,7 @@ const prefetchGridFirstPage = (
   const limit =
     readLimitParam(searchParams) ?? Number(readStoredValue(dagRunsLimitKey(dagId), DEFAULT_DAG_RUNS_LIMIT));
 
-  void prefetchUseGridServiceGetGridRuns(
-    queryClient,
-    getGridRunsParams({ dagId, limit: limit + 1, offset: 0 }),
-  );
+  void prefetchUseGetGridRuns(queryClient, getGridRunsParams({ dagId, limit: limit + 1, offset: 0 }));
 };
 
 export const createDagLoader =
@@ -137,9 +134,9 @@ export const createDagLoader =
   ({ params, request }: LoaderFunctionArgs) => {
     const { dagId = "" } = params;
 
-    void prefetchUseDagServiceGetDag(queryClient, { dagId });
-    void prefetchUseDagServiceGetDagDetails(queryClient, { dagId });
-    void prefetchUseDagServiceGetLatestRunInfo(queryClient, { dagId });
+    void prefetchUseGetDag(queryClient, { path: { dag_id: dagId } });
+    void prefetchUseGetDagDetails(queryClient, { path: { dag_id: dagId } });
+    void prefetchUseGetLatestRunInfo(queryClient, { path: { dag_id: dagId } });
     // This loader is on the Dag route, so it also runs for the run and task pages below it, and it alone
     // prefetches the Grid for all of them.
     prefetchGridFirstPage(queryClient, { dagId, onRunPage: params.runId !== undefined, request });
@@ -152,7 +149,7 @@ export const createRunLoader =
   ({ params }: LoaderFunctionArgs) => {
     const { dagId = "", runId = "" } = params;
 
-    void prefetchUseDagRunServiceGetDagRun(queryClient, { dagId, dagRunId: runId });
+    void prefetchUseGetDagRun(queryClient, { path: { dag_id: dagId, dag_run_id: runId } });
 
     return null;
   };
@@ -184,26 +181,30 @@ export const createTaskLogsLoader =
       return null;
     }
 
-    void ensureUseTaskInstanceServiceGetMappedTaskInstanceData(queryClient, {
-      dagId,
-      dagRunId: runId,
-      mapIndex: parsedMapIndex,
-      taskId,
+    void ensureUseGetMappedTaskInstanceData(queryClient, {
+      path: { dag_id: dagId, dag_run_id: runId, map_index: parsedMapIndex, task_id: taskId },
     })
       .then((taskInstance) =>
         // Like the Logs tab: no log request for a try that has not started yet.
-        taskInstance.try_number < 1 || taskInstance.state === null || taskInstance.state === "up_for_retry"
+        taskInstance === undefined ||
+        taskInstance.try_number < 1 ||
+        taskInstance.state === null ||
+        taskInstance.state === "up_for_retry"
           ? undefined
-          : prefetchUseTaskInstanceServiceGetLog(queryClient, {
-              accept: "application/x-ndjson",
-              dagId,
-              dagRunId: taskInstance.dag_run_id,
-              mapIndex: taskInstance.map_index,
-              // Passed as the Logs tab passes them, so the query keys match.
-              regionId: taskInstance.region_id,
-              regionIndex: taskInstance.region_index,
-              taskId: taskInstance.task_id,
-              tryNumber: taskInstance.try_number,
+          : prefetchUseGetLog(queryClient, {
+              headers: { accept: "application/x-ndjson" },
+              path: {
+                dag_id: dagId,
+                dag_run_id: taskInstance.dag_run_id,
+                task_id: taskInstance.task_id,
+                try_number: taskInstance.try_number,
+              },
+              query: {
+                map_index: taskInstance.map_index,
+                // Passed as the Logs tab passes them, so the query keys match.
+                region_id: taskInstance.region_id,
+                region_index: taskInstance.region_index,
+              },
             }),
       )
       .catch(() => undefined);
@@ -221,18 +222,15 @@ export const createDashboardLoader =
     }
     const { endDate, startDate } = getDashboardRange();
 
-    void prefetchUseDashboardServiceHistoricalMetrics(queryClient, { startDate });
-    void prefetchUseAssetServiceGetAssetEvents(
-      queryClient,
-      getDashboardAssetEventsParams({ endDate, startDate }),
-    );
-    void prefetchUseDashboardServiceDagStats(queryClient);
-    void prefetchUseMonitorServiceGetHealth(queryClient);
-    void prefetchUseDagServiceGetDagsUi(queryClient, FAVORITE_DAGS_PARAMS);
-    void prefetchUseImportErrorServiceGetImportErrors(queryClient, getDagImportErrorsSummaryParams());
-    void prefetchUsePluginServiceImportErrors(queryClient);
-    void prefetchUsePoolServiceGetPools(queryClient);
-    void prefetchUsePluginServiceGetPlugins(queryClient);
+    void prefetchUseHistoricalMetrics(queryClient, { query: { start_date: startDate } });
+    void prefetchUseGetAssetEvents(queryClient, getDashboardAssetEventsParams({ endDate, startDate }));
+    void prefetchUseDagStats(queryClient);
+    void prefetchUseGetHealth(queryClient);
+    void prefetchUseGetDagsUi(queryClient, FAVORITE_DAGS_PARAMS);
+    void prefetchUseGetImportErrors(queryClient, getDagImportErrorsSummaryParams());
+    void prefetchUseImportErrors(queryClient);
+    void prefetchUseGetPools(queryClient);
+    void prefetchUseGetPlugins(queryClient);
 
     return null;
   };

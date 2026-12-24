@@ -47,11 +47,11 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useDeadlinesServiceGetDagDeadlineAlerts: vi.fn(),
+    useGetDagDeadlineAlerts: vi.fn(),
   };
 });
 
-const { useDeadlinesServiceGetDagDeadlineAlerts } = await import("openapi/queries");
+const { useGetDagDeadlineAlerts } = await import("openapi/queries");
 
 // Defaults to a VariableInterval alert, whose interval only the scheduler resolves at evaluation
 // time. Without a rule of its own, a null interval would be named as some concrete length and the
@@ -75,9 +75,9 @@ describe("DeadlineAlertsBadge", () => {
   ])(
     "states the completion rule for an alert with interval $interval",
     async ({ absent, expected, interval }) => {
-      vi.mocked(useDeadlinesServiceGetDagDeadlineAlerts).mockReturnValue({
+      vi.mocked(useGetDagDeadlineAlerts).mockReturnValue({
         data: { deadline_alerts: [{ ...baseAlert, interval }], total_entries: 1 },
-      } as ReturnType<typeof useDeadlinesServiceGetDagDeadlineAlerts>);
+      } as ReturnType<typeof useGetDagDeadlineAlerts>);
 
       render(<DeadlineAlertsBadge dagId="test_dag" />, { wrapper: Wrapper });
 

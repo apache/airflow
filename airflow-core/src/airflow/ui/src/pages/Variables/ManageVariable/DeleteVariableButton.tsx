@@ -53,9 +53,7 @@ const DeleteVariableButton = ({ deleteKey: variableKey, disabled }: Props) => {
             colorPalette="danger"
             loading={isPending}
             onClick={() => {
-              mutate({
-                variableKey,
-              });
+              mutate({ path: { variable_key: variableKey } });
             }}
           >
             <FiTrash2 /> <Text fontWeight="bold">{translate("deleteActions.modal.confirmButton")}</Text>

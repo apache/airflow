@@ -27,9 +27,9 @@ import { Wrapper } from "src/utils/Wrapper";
 import { Overview } from "./Overview";
 
 vi.mock("openapi/queries", () => ({
-  useAssetServiceGetAssetEvents: () => ({ data: undefined, isLoading: false }),
-  useDagRunServiceGetDagRuns: () => ({ data: { dag_runs: [], total_entries: 0 }, isLoading: false }),
-  usePluginServiceGetPlugins: () => ({
+  useGetAssetEvents: () => ({ data: undefined, isLoading: false }),
+  useGetDagRuns: () => ({ data: { dag_runs: [], total_entries: 0 }, isLoading: false }),
+  useGetPlugins: () => ({
     data: {
       plugins: [
         {
@@ -47,7 +47,7 @@ vi.mock("openapi/queries", () => ({
       ],
     },
   }),
-  useTaskInstanceServiceGetTaskInstances: () => ({
+  useGetTaskInstances: () => ({
     data: { task_instances: [], total_entries: 0 },
     isLoading: false,
   }),

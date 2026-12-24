@@ -21,7 +21,7 @@ import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 
-import { useTaskInstanceServiceGetMappedTaskInstances } from "openapi/queries";
+import { useGetMappedTaskInstances } from "openapi/queries";
 
 import { CrumbSwitcher, type CrumbShape } from "src/components/Breadcrumb";
 
@@ -57,8 +57,11 @@ export const MapIndexSwitcherButton = ({ children, dagId, shape }: Props) => {
   const { regionId } = useTaskInstanceCoordinates();
   const [open, setOpen] = useState(false);
   const refetchInterval = useAutoRefresh({ dagId });
-  const { data, refetch } = useTaskInstanceServiceGetMappedTaskInstances(
-    { dagId, dagRunId: runId, limit: SEARCH_LIMIT, orderBy: BY_MAP_INDEX, taskId },
+  const { data, refetch } = useGetMappedTaskInstances(
+    {
+      path: { dag_id: dagId, dag_run_id: runId, task_id: taskId },
+      query: { limit: SEARCH_LIMIT, order_by: BY_MAP_INDEX },
+    },
     undefined,
     { refetchInterval: open && refetchInterval },
   );

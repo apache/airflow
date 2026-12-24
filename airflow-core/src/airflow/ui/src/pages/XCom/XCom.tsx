@@ -21,7 +21,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useXcomServiceGetXcomEntries } from "openapi/queries";
+import { useGetXcomEntries } from "openapi/queries";
 import type { XComResponse } from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
@@ -213,57 +213,62 @@ export const XCom = () => {
   const runAfterLte = searchParams.get(RUN_AFTER_LTE);
 
   const dagDisplayNameArg = useAdvancedSearchArg({
-    patternApiKey: "dagDisplayNamePattern",
-    prefixApiKey: "dagDisplayNamePrefixPattern",
+    patternApiKey: "dag_display_name_pattern",
+    prefixApiKey: "dag_display_name_prefix_pattern",
     storageKey: DAG_DISPLAY_NAME_PATTERN_PARAM,
     value: filteredDagDisplayName,
   });
   const runIdArg = useAdvancedSearchArg({
-    patternApiKey: "runIdPattern",
-    prefixApiKey: "runIdPrefixPattern",
+    patternApiKey: "run_id_pattern",
+    prefixApiKey: "run_id_prefix_pattern",
     storageKey: RUN_ID_PATTERN_PARAM,
     value: filteredRunId,
   });
   const taskIdArg = useAdvancedSearchArg({
-    patternApiKey: "taskIdPattern",
-    prefixApiKey: "taskIdPrefixPattern",
+    patternApiKey: "task_id_pattern",
+    prefixApiKey: "task_id_prefix_pattern",
     storageKey: TASK_ID_PATTERN_PARAM,
     value: filteredTaskId,
   });
   const xcomKeyArg = useAdvancedSearchArg({
-    patternApiKey: "xcomKeyPattern",
-    prefixApiKey: "xcomKeyPrefixPattern",
+    patternApiKey: "xcom_key_pattern",
+    prefixApiKey: "xcom_key_prefix_pattern",
     storageKey: KEY_PATTERN_PARAM,
     value: filteredKey,
   });
 
   const apiParams = {
-    ...coordinates,
-    ...dagDisplayNameArg,
-    dagId,
-    dagRunId: runId,
-    excludeInternalKeys: true,
-    limit: pagination.pageSize,
-    logicalDateGte: logicalDateGte ?? undefined,
-    logicalDateLte: logicalDateLte ?? undefined,
-    mapIndex:
-      filteredMapIndex !== null && filteredMapIndex !== ""
-        ? parseInt(filteredMapIndex, 10)
-        : mapIndex === "-1"
-          ? undefined
-          : parseInt(mapIndex, 10),
-    offset: pagination.pageIndex * pagination.pageSize,
-    orderBy,
-    runAfterGte: runAfterGte ?? undefined,
-    runAfterLte: runAfterLte ?? undefined,
-    ...runIdArg,
-    taskId,
-    ...taskIdArg,
-    teams: teams.length > 0 ? teams : undefined,
-    ...xcomKeyArg,
+    path: {
+      dag_id: dagId,
+      dag_run_id: runId,
+      task_id: taskId,
+    },
+    query: {
+      ...dagDisplayNameArg,
+      exclude_internal_keys: true,
+      limit: pagination.pageSize,
+      logical_date_gte: logicalDateGte ?? undefined,
+      logical_date_lte: logicalDateLte ?? undefined,
+      map_index:
+        filteredMapIndex !== null && filteredMapIndex !== ""
+          ? parseInt(filteredMapIndex, 10)
+          : mapIndex === "-1"
+            ? undefined
+            : parseInt(mapIndex, 10),
+      offset: pagination.pageIndex * pagination.pageSize,
+      order_by: orderBy,
+      region_id: coordinates.regionId,
+      region_index: coordinates.regionIndex,
+      run_after_gte: runAfterGte ?? undefined,
+      run_after_lte: runAfterLte ?? undefined,
+      ...runIdArg,
+      ...taskIdArg,
+      teams: teams.length > 0 ? teams : undefined,
+      ...xcomKeyArg,
+    },
   };
 
-  const { data, error, isLoading } = useXcomServiceGetXcomEntries(apiParams, undefined);
+  const { data, error, isLoading } = useGetXcomEntries(apiParams, undefined);
 
   const xcomEntries = data?.xcom_entries ?? [];
   const isTaskInstancePage = dagId !== "~" && runId !== "~" && taskId !== "~";

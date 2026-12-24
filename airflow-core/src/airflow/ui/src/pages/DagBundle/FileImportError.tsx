@@ -22,7 +22,7 @@ import { Heading, HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuFileWarning } from "react-icons/lu";
 
-import { useImportErrorServiceGetImportErrors } from "openapi/queries";
+import { useGetImportErrors } from "openapi/queries";
 
 import { Modal } from "src/system-components";
 
@@ -57,8 +57,8 @@ export const FileImportError = ({
   const { t: translate } = useTranslation("browse");
   const [recheckedFileloc, setRecheckedFileloc] = useState<string | undefined>(undefined);
 
-  const { data, error, isLoading, refetch } = useImportErrorServiceGetImportErrors(
-    { bundleName, filename: relativeFileloc ?? "" },
+  const { data, error, isLoading, refetch } = useGetImportErrors(
+    { query: { bundle_name: bundleName, filename: relativeFileloc ?? "" } },
     undefined,
     { enabled: relativeFileloc !== undefined },
   );

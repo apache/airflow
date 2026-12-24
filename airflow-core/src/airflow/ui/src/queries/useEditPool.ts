@@ -21,7 +21,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { usePoolServiceGetPoolsKey, usePoolServicePatchPool } from "openapi/queries";
+import { useGetPoolsKey, usePatchPool } from "openapi/queries";
 import type { PoolBody } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
@@ -40,7 +40,7 @@ export const useEditPool = (
 
   const onSuccess = async () => {
     await queryClient.invalidateQueries({
-      queryKey: [usePoolServiceGetPoolsKey],
+      queryKey: [useGetPoolsKey],
     });
 
     toaster.create({
@@ -60,7 +60,7 @@ export const useEditPool = (
     setError(_error);
   };
 
-  const { isPending, mutate } = usePoolServicePatchPool({
+  const { isPending, mutate } = usePatchPool(undefined, {
     onError,
     onSuccess,
   });
@@ -86,15 +86,15 @@ export const useEditPool = (
     const teamName = editPoolRequestBody.team_name === "" ? undefined : editPoolRequestBody.team_name;
 
     mutate({
-      poolName: initialPool.name,
-      requestBody: {
+      body: {
         description: parsedDescription,
         include_deferred: editPoolRequestBody.include_deferred,
         pool: editPoolRequestBody.name,
         slots: editPoolRequestBody.slots,
         team_name: teamName,
       },
-      updateMask,
+      path: { pool_name: initialPool.name },
+      query: { update_mask: updateMask },
     });
   };
 

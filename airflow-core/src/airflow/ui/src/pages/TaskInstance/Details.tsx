@@ -22,7 +22,7 @@ import { Box, Flex, Heading, HStack, Table } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useTaskInstanceServiceGetTaskInstanceTryDetails } from "openapi/queries";
+import { useGetTaskInstanceTryDetails } from "openapi/queries";
 
 import { ClipboardRoot, ClipboardIconButton } from "src/system-components";
 
@@ -74,14 +74,19 @@ export const Details = () => {
 
   const refetchInterval = useAutoRefresh({ dagId });
 
-  const { data: liveTry } = useTaskInstanceServiceGetTaskInstanceTryDetails(
+  const { data: liveTry } = useGetTaskInstanceTryDetails(
     {
-      ...coordinates,
-      dagId,
-      dagRunId: runId,
-      mapIndex: parseInt(mapIndex, 10),
-      taskId,
-      taskTryNumber: tryNumber ?? 1,
+      path: {
+        dag_id: dagId,
+        dag_run_id: runId,
+        task_id: taskId,
+        task_try_number: tryNumber ?? 1,
+      },
+      query: {
+        map_index: parseInt(mapIndex, 10),
+        region_id: coordinates.regionId,
+        region_index: coordinates.regionIndex,
+      },
     },
     undefined,
     {

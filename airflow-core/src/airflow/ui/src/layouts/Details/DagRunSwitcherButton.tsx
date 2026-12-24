@@ -20,7 +20,7 @@ import { type ReactNode, useState } from "react";
 
 import { useTranslation } from "react-i18next";
 
-import { useDagRunServiceGetDagRuns } from "openapi/queries";
+import { useGetDagRuns } from "openapi/queries";
 
 import { CrumbSwitcher, type CrumbShape } from "src/components/Breadcrumb";
 
@@ -57,8 +57,8 @@ export const DagRunSwitcherButton = ({ children, dagId, isMapped, shape, to }: P
   const { t: translate } = useTranslation();
   const [open, setOpen] = useState(false);
   const refetchInterval = useAutoRefresh({ dagId });
-  const { data, refetch } = useDagRunServiceGetDagRuns(
-    { dagId, limit: SEARCH_LIMIT, orderBy: NEWEST_FIRST },
+  const { data, refetch } = useGetDagRuns(
+    { path: { dag_id: dagId }, query: { limit: SEARCH_LIMIT, order_by: NEWEST_FIRST } },
     undefined,
     { refetchInterval: open && refetchInterval },
   );

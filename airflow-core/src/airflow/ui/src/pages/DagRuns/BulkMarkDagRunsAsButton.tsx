@@ -23,7 +23,7 @@ import { useTranslation } from "react-i18next";
 import { FiX } from "react-icons/fi";
 import { LuCheck } from "react-icons/lu";
 
-import type { DagRunMutableStates, DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunMutableStates, DagRunResponse } from "openapi/requests/types.gen";
 
 import { Modal, Menu } from "src/system-components";
 
@@ -37,7 +37,7 @@ import { formatNumber } from "src/utils";
 
 type Props = {
   readonly deselectKeys: (keys: Array<string>) => void;
-  readonly selectedDagRuns: Array<DAGRunResponse>;
+  readonly selectedDagRuns: Array<DagRunResponse>;
 };
 
 const BulkMarkDagRunsAsButton = ({ deselectKeys, selectedDagRuns }: Props) => {

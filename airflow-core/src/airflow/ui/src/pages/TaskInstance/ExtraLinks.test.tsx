@@ -58,27 +58,29 @@ describe("ExtraLinks Component", () => {
       new URLSearchParams("region_id=11111111-1111-4111-8111-111111111111&region_index=3&try_number=2"),
       vi.fn(),
     ]);
-    vi.mocked(queries.useTaskInstanceServiceGetExtraLinks).mockReturnValue({
+    vi.mocked(queries.useGetExtraLinks).mockReturnValue({
       data: { extra_links: {} },
-    } as ReturnType<typeof queries.useTaskInstanceServiceGetExtraLinks>);
+    } as ReturnType<typeof queries.useGetExtraLinks>);
     render(<ExtraLinks refetchInterval={false} />, { wrapper: Wrapper });
-    expect(vi.mocked(queries.useTaskInstanceServiceGetExtraLinks).mock.lastCall?.[0]).toMatchObject({
-      mapIndex: -1,
-      regionId: "11111111-1111-4111-8111-111111111111",
-      regionIndex: 3,
-      tryNumber: 2,
+    expect(vi.mocked(queries.useGetExtraLinks).mock.lastCall?.[0]).toMatchObject({
+      query: {
+        map_index: -1,
+        region_id: "11111111-1111-4111-8111-111111111111",
+        region_index: 3,
+        try_number: 2,
+      },
     });
   });
 
   it("renders internal links with target='_self'", () => {
-    vi.mocked(queries.useTaskInstanceServiceGetExtraLinks).mockReturnValue({
+    vi.mocked(queries.useGetExtraLinks).mockReturnValue({
       data: {
         extra_links: {
           "Internal Link": "/dags/test/runs/run1",
           "Same Origin": "http://localhost:3000/some-path",
         },
       },
-    } as unknown as ReturnType<typeof queries.useTaskInstanceServiceGetExtraLinks>);
+    } as unknown as ReturnType<typeof queries.useGetExtraLinks>);
 
     // Mock window.location.origin
     vi.stubGlobal("location", { origin: "http://localhost:3000" });
@@ -99,13 +101,13 @@ describe("ExtraLinks Component", () => {
   });
 
   it("renders external links with target='_blank'", () => {
-    vi.mocked(queries.useTaskInstanceServiceGetExtraLinks).mockReturnValue({
+    vi.mocked(queries.useGetExtraLinks).mockReturnValue({
       data: {
         extra_links: {
           "External Link": "https://www.google.com",
         },
       },
-    } as unknown as ReturnType<typeof queries.useTaskInstanceServiceGetExtraLinks>);
+    } as unknown as ReturnType<typeof queries.useGetExtraLinks>);
 
     // Mock window.location.origin
     vi.stubGlobal("location", { origin: "http://localhost:3000" });
@@ -122,14 +124,14 @@ describe("ExtraLinks Component", () => {
   });
 
   it("filters out null urls", () => {
-    vi.mocked(queries.useTaskInstanceServiceGetExtraLinks).mockReturnValue({
+    vi.mocked(queries.useGetExtraLinks).mockReturnValue({
       data: {
         extra_links: {
           Invalid: null,
           Valid: "http://localhost:3000/valid",
         },
       },
-    } as unknown as ReturnType<typeof queries.useTaskInstanceServiceGetExtraLinks>);
+    } as unknown as ReturnType<typeof queries.useGetExtraLinks>);
 
     render(
       <Wrapper>

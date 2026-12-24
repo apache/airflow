@@ -20,7 +20,7 @@ import { Button } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 
-import { useTaskInstanceServiceGetExternalLogUrl } from "openapi/queries";
+import { useGetExternalLogUrl } from "openapi/queries";
 import type { TaskInstanceResponse, TaskInstanceHistoryResponse } from "openapi/requests/types.gen";
 
 type Props = {
@@ -37,15 +37,14 @@ export const ExternalLogLink = ({ externalLogName, taskInstance, tryNumber }: Pr
     data: externalLogData,
     error,
     isLoading,
-  } = useTaskInstanceServiceGetExternalLogUrl(
+  } = useGetExternalLogUrl(
     {
-      dagId,
-      dagRunId: runId,
-      mapIndex: parseInt(mapIndex, 10),
-      regionId: taskInstance.region_id,
-      regionIndex: taskInstance.region_index,
-      taskId,
-      tryNumber,
+      path: { dag_id: dagId, dag_run_id: runId, task_id: taskId, try_number: tryNumber },
+      query: {
+        map_index: parseInt(mapIndex, 10),
+        region_id: taskInstance.region_id,
+        region_index: taskInstance.region_index,
+      },
     },
     undefined,
     {

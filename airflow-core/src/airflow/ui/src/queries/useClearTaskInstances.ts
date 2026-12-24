@@ -20,14 +20,15 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useDagRunServiceGetExecutionKey,
-  useTaskInstanceServiceGetMappedTaskInstanceKey,
-  UseDagRunServiceGetDagRunKeyFn,
-  useDagRunServiceGetDagRunsKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
-  useTaskInstanceServicePostClearTaskInstances,
+  useGetExecutionKey,
+  useGetMappedTaskInstanceKey,
+  UseGetDagRunKeyFn,
+  useGetDagRunsKey,
+  useGetTaskInstancesKey,
+  usePostClearTaskInstances,
 } from "openapi/queries";
-import type { ClearTaskInstancesBody, TaskInstanceCollectionResponse } from "openapi/requests/types.gen";
+import type { Options } from "openapi/requests/sdk.gen";
+import type { PostClearTaskInstancesData } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -78,19 +79,16 @@ export const useClearTaskInstances = ({
     });
   };
 
-  const onSuccess = async (
-    _: TaskInstanceCollectionResponse,
-    variables: { dagId: string; requestBody: ClearTaskInstancesBody },
-  ) => {
-    const { dagId } = variables;
-    const runId = variables.requestBody.dag_run_id ?? dagRunId;
+  const onSuccess = async (_: unknown, variables: Options<PostClearTaskInstancesData, true>) => {
+    const dagId = variables.path.dag_id;
+    const runId = variables.body.dag_run_id ?? dagRunId;
 
     const queryKeys = [
-      [useDagRunServiceGetExecutionKey, { dagId, dagRunId: runId }],
-      [useTaskInstanceServiceGetMappedTaskInstanceKey, { dagId, dagRunId: runId }],
-      UseDagRunServiceGetDagRunKeyFn({ dagId, dagRunId: runId }),
-      [useDagRunServiceGetDagRunsKey],
-      [useTaskInstanceServiceGetTaskInstancesKey],
+      [useGetExecutionKey, { path: { dag_id: dagId, dag_run_id: runId } }],
+      [useGetMappedTaskInstanceKey, { path: { dag_id: dagId, dag_run_id: runId } }],
+      UseGetDagRunKeyFn({ path: { dag_id: dagId, dag_run_id: runId } }),
+      [useGetDagRunsKey],
+      [useGetTaskInstancesKey],
       [useClearTaskInstancesDryRunKey, dagId],
       [usePatchTaskInstanceDryRunKey, dagId, runId],
       ganttQueryKey(dagId, runId),
@@ -106,7 +104,7 @@ export const useClearTaskInstances = ({
     onSuccessConfirm();
   };
 
-  return useTaskInstanceServicePostClearTaskInstances({
+  return usePostClearTaskInstances(undefined, {
     onError,
     onSuccess,
     // This function uses the mutation function of React

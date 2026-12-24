@@ -21,7 +21,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { useTranslation } from "react-i18next";
 import { Link as RouterLink, useParams } from "react-router-dom";
 
-import { useAssetStateStoreServiceListAssetStateStore } from "openapi/queries";
+import { useListAssetStateStore } from "openapi/queries";
 import type { AssetStateStoreLastUpdatedBy, AssetStateStoreResponse } from "openapi/requests";
 
 import { DataTable } from "src/components/DataTable";
@@ -150,10 +150,9 @@ export const AssetStateStore = () => {
   const { setTableURLState, tableURLState } = useTableURLState();
   const { pagination } = tableURLState;
 
-  const { data, error, isLoading } = useAssetStateStoreServiceListAssetStateStore({
-    assetId,
-    limit: pagination.pageSize,
-    offset: pagination.pageIndex * pagination.pageSize,
+  const { data, error, isLoading } = useListAssetStateStore({
+    path: { asset_id: assetId },
+    query: { limit: pagination.pageSize, offset: pagination.pageIndex * pagination.pageSize },
   });
 
   const columns = getColumns({ assetId, translate });

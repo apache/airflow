@@ -18,7 +18,7 @@
  */
 import { useQueries, useQuery, type UseQueryOptions } from "@tanstack/react-query";
 
-import { TaskInstanceService } from "openapi/requests/services.gen";
+import { postClearTaskInstances } from "openapi/requests/sdk.gen";
 import type {
   ClearTaskInstancesBody,
   PostClearTaskInstancesResponse,
@@ -41,14 +41,16 @@ export const useClearTaskInstancesDryRun = <TData = PostClearTaskInstancesRespon
 }: Props<TData, TError>) =>
   useQuery<TData, TError>({
     ...options,
-    queryFn: () =>
-      TaskInstanceService.postClearTaskInstances({
-        dagId,
-        requestBody: {
+    queryFn: ({ signal }) =>
+      postClearTaskInstances({
+        body: {
           dry_run: true,
           ...requestBody,
         },
-      }) as TData,
+        path: { dag_id: dagId },
+        signal,
+        throwOnError: true,
+      }).then((res) => res.data as TData),
     queryKey: [useClearTaskInstancesDryRunKey, dagId, requestBody],
   });
 
@@ -88,14 +90,16 @@ export const useClearTaskInstancesDryRuns = ({
     },
     queries: requests.map(({ dagId, requestBody }) => ({
       ...options,
-      queryFn: () =>
-        TaskInstanceService.postClearTaskInstances({
-          dagId,
-          requestBody: {
+      queryFn: ({ signal }) =>
+        postClearTaskInstances({
+          body: {
             dry_run: true,
             ...requestBody,
           },
-        }),
+          path: { dag_id: dagId },
+          signal,
+          throwOnError: true,
+        }).then((res) => res.data),
       queryKey: [useClearTaskInstancesDryRunKey, dagId, requestBody],
     })),
   });

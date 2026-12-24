@@ -21,10 +21,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 
-import {
-  useTaskInstanceServiceGetMappedTaskInstance,
-  useTaskStateStoreServiceListTaskStateStore,
-} from "openapi/queries";
+import { useGetMappedTaskInstance, useListTaskStateStore } from "openapi/queries";
 import type { TaskStateStoreResponse } from "openapi/requests";
 
 import { DataTable } from "src/components/DataTable";
@@ -34,7 +31,7 @@ import { ErrorAlert } from "src/components/ErrorAlert";
 import { StoreValueCell } from "src/components/StoreValueCell";
 import Time from "src/components/Time";
 
-import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 import { AddTaskStateStoreButton } from "./AddTaskStateStoreButton";
@@ -122,27 +119,35 @@ export const TaskStateStore = () => {
   const coordinates = useTaskInstanceCoordinates();
   const refetchInterval = useAutoRefresh({ dagId });
 
-  const { data: taskInstance } = useTaskInstanceServiceGetMappedTaskInstance({
-    ...coordinates,
-    dagId,
-    dagRunId: runId,
-    mapIndex,
-    taskId,
+  const regionQuery = getRegionQueryParams(coordinates);
+  const { data: taskInstance } = useGetMappedTaskInstance({
+    path: {
+      dag_id: dagId,
+      dag_run_id: runId,
+      map_index: mapIndex,
+      task_id: taskId,
+    },
+    ...(regionQuery === undefined ? {} : { query: regionQuery }),
   });
 
   const { t: translate } = useTranslation(["dag", "common"]);
   const { setTableURLState, tableURLState } = useTableURLState();
   const { pagination } = tableURLState;
 
-  const { data, error, isLoading } = useTaskStateStoreServiceListTaskStateStore(
+  const { data, error, isLoading } = useListTaskStateStore(
     {
-      ...coordinates,
-      dagId,
-      dagRunId: runId,
-      limit: pagination.pageSize,
-      mapIndex,
-      offset: pagination.pageIndex * pagination.pageSize,
-      taskId,
+      path: {
+        dag_id: dagId,
+        dag_run_id: runId,
+        task_id: taskId,
+      },
+      query: {
+        limit: pagination.pageSize,
+        map_index: mapIndex,
+        offset: pagination.pageIndex * pagination.pageSize,
+        region_id: coordinates.regionId,
+        region_index: coordinates.regionIndex,
+      },
     },
     undefined,
     { refetchInterval: isStatePending(taskInstance?.state) && refetchInterval },

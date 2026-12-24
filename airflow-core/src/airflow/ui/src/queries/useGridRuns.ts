@@ -18,7 +18,7 @@
  */
 import { useParams } from "react-router-dom";
 
-import { useGridServiceGetGridRuns } from "openapi/queries";
+import { useGetGridRuns } from "openapi/queries";
 import type { DagRunState, DagRunType } from "openapi/requests/types.gen";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
@@ -58,33 +58,33 @@ export const useGridRuns = (
 
   const refetchInterval = useAutoRefresh({ dagId });
 
-  // Advanced-search toggle picks between the substring ``runIdPattern`` and the
-  // index-friendly ``runIdPrefixPattern`` variants of the Run ID filter.
+  // Advanced-search toggle picks between the substring ``run_id_pattern`` and the
+  // index-friendly ``run_id_prefix_pattern`` variants of the Run ID filter.
   const runIdPatternArg = useAdvancedSearchArg({
-    patternApiKey: "runIdPattern",
-    prefixApiKey: "runIdPrefixPattern",
+    patternApiKey: "run_id_pattern",
+    prefixApiKey: "run_id_prefix_pattern",
     storageKey: SearchParamsKeys.RUN_ID_PATTERN,
     value: runIdPattern,
   });
 
-  // Advanced-search toggle picks between the substring ``triggeringUser`` and the
-  // index-friendly ``triggeringUserPrefix`` variants of the Triggering User filter.
+  // Advanced-search toggle picks between the substring ``triggering_user`` and the
+  // index-friendly ``triggering_user_prefix`` variants of the Triggering User filter.
   const triggeringUserArg = useAdvancedSearchArg({
-    patternApiKey: "triggeringUser",
-    prefixApiKey: "triggeringUserPrefix",
+    patternApiKey: "triggering_user",
+    prefixApiKey: "triggering_user_prefix",
     storageKey: SearchParamsKeys.TRIGGERING_USER_NAME_PATTERN,
     value: triggeringUser,
   });
 
-  const { data: GridRuns, ...rest } = useGridServiceGetGridRuns(
+  const { data: GridRuns, ...rest } = useGetGridRuns(
     getGridRunsParams({
       dagId,
       limit,
       offset: offset ?? undefined,
-      runAfterGte: runAfterGte ?? undefined,
-      runAfterLte: runAfterLte ?? undefined,
+      run_after_gte: runAfterGte ?? undefined,
+      run_after_lte: runAfterLte ?? undefined,
       ...runIdPatternArg,
-      runType: runType ? [runType] : undefined,
+      run_type: runType ? [runType] : undefined,
       state: dagRunState ? [dagRunState] : undefined,
       ...triggeringUserArg,
     }),

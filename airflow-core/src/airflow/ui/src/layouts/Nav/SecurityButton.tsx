@@ -20,7 +20,7 @@ import { useTranslation } from "react-i18next";
 import { FiLock } from "react-icons/fi";
 import { Link } from "react-router-dom";
 
-import { useAuthLinksServiceGetAuthMenus } from "openapi/queries";
+import { useGetAuthMenus } from "openapi/queries";
 
 import { Menu } from "src/system-components";
 
@@ -28,7 +28,7 @@ import { NavButton } from "./NavButton";
 import { NavMenu } from "./NavMenu";
 
 export const SecurityButton = () => {
-  const { data: authLinks } = useAuthLinksServiceGetAuthMenus();
+  const { data: authLinks } = useGetAuthMenus();
   const { t: translate } = useTranslation();
 
   if (authLinks?.extra_menu_items === undefined || authLinks.extra_menu_items.length < 1) {

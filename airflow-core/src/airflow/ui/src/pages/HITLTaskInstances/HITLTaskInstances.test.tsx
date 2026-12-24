@@ -69,7 +69,7 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useTaskInstanceServiceGetHitlDetails: vi.fn(),
+    useGetHitlDetails: vi.fn(),
   };
 });
 
@@ -103,7 +103,7 @@ vi.mock("src/queries/useConfig", () => ({
   useConfig: (key: string) => mockConfig[key],
 }));
 
-const { useTaskInstanceServiceGetHitlDetails } = await import("openapi/queries");
+const { useGetHitlDetails } = await import("openapi/queries");
 
 const emptyHitlResponse = {
   data: { hitl_details: [], total_entries: 0 },
@@ -112,7 +112,7 @@ const emptyHitlResponse = {
 };
 
 const lastListingCall = () => {
-  const { calls } = vi.mocked(useTaskInstanceServiceGetHitlDetails).mock;
+  const { calls } = vi.mocked(useGetHitlDetails).mock;
 
   return calls.at(-1);
 };
@@ -120,9 +120,7 @@ const lastListingCall = () => {
 beforeEach(() => {
   mockConfig.multi_team = false;
   renderedColumns = [];
-  vi.mocked(useTaskInstanceServiceGetHitlDetails).mockReturnValue(
-    emptyHitlResponse as ReturnType<typeof useTaskInstanceServiceGetHitlDetails>,
-  );
+  vi.mocked(useGetHitlDetails).mockReturnValue(emptyHitlResponse as ReturnType<typeof useGetHitlDetails>);
 });
 
 // ---------------------------------------------------------------------------
@@ -137,9 +135,9 @@ describe("HITLTaskInstances – mapIndex URL param handling (#66428)", () => {
 
     render(<HITLTaskInstances />, { wrapper: Wrapper });
 
-    const args = lastListingCall()?.[0] as { mapIndex?: number } | undefined;
+    const args = lastListingCall()?.[0] as { query?: { map_index?: number } } | undefined;
 
-    expect(args?.mapIndex).toBeUndefined();
+    expect(args?.query?.map_index).toBeUndefined();
   });
 
   it("sends mapIndex=2 when map_index=2 is set in the URL", () => {
@@ -147,9 +145,9 @@ describe("HITLTaskInstances – mapIndex URL param handling (#66428)", () => {
 
     render(<HITLTaskInstances />, { wrapper: Wrapper });
 
-    const args = lastListingCall()?.[0] as { mapIndex?: number } | undefined;
+    const args = lastListingCall()?.[0] as { query?: { map_index?: number } } | undefined;
 
-    expect(args?.mapIndex).toBe(2);
+    expect(args?.query?.map_index).toBe(2);
   });
 
   it("sends mapIndex=-1 when the user explicitly filters on non-mapped tasks", () => {
@@ -157,9 +155,9 @@ describe("HITLTaskInstances – mapIndex URL param handling (#66428)", () => {
 
     render(<HITLTaskInstances />, { wrapper: Wrapper });
 
-    const args = lastListingCall()?.[0] as { mapIndex?: number } | undefined;
+    const args = lastListingCall()?.[0] as { query?: { map_index?: number } } | undefined;
 
-    expect(args?.mapIndex).toBe(-1);
+    expect(args?.query?.map_index).toBe(-1);
   });
 });
 
@@ -175,9 +173,9 @@ describe("HITLTaskInstances – pending state filter", () => {
 
     render(<HITLTaskInstances />, { wrapper: Wrapper });
 
-    const args = lastListingCall()?.[0] as { state?: Array<string> } | undefined;
+    const args = lastListingCall()?.[0] as { query?: { state?: Array<string> } } | undefined;
 
-    expect(args?.state).toEqual(["deferred", "awaiting_input", "running"]);
+    expect(args?.query?.state).toEqual(["deferred", "awaiting_input", "running"]);
   });
 
   it("does not send a state filter when not filtering for unreceived responses", () => {
@@ -185,9 +183,9 @@ describe("HITLTaskInstances – pending state filter", () => {
 
     render(<HITLTaskInstances />, { wrapper: Wrapper });
 
-    const args = lastListingCall()?.[0] as { state?: Array<string> } | undefined;
+    const args = lastListingCall()?.[0] as { query?: { state?: Array<string> } } | undefined;
 
-    expect(args?.state).toBeUndefined();
+    expect(args?.query?.state).toBeUndefined();
   });
 });
 
@@ -316,9 +314,9 @@ describe("HITLTaskInstances – team filter", () => {
 
     render(<HITLTaskInstances />, { wrapper: Wrapper });
 
-    const args = lastListingCall()?.[0] as { teams?: Array<string> } | undefined;
+    const args = lastListingCall()?.[0] as { query?: { teams?: Array<string> } } | undefined;
 
-    expect(args?.teams).toEqual(["team-a", "team-b"]);
+    expect(args?.query?.teams).toEqual(["team-a", "team-b"]);
   });
 
   it("does not send a teams filter when the teams URL param is absent", () => {
@@ -326,8 +324,8 @@ describe("HITLTaskInstances – team filter", () => {
 
     render(<HITLTaskInstances />, { wrapper: Wrapper });
 
-    const args = lastListingCall()?.[0] as { teams?: Array<string> } | undefined;
+    const args = lastListingCall()?.[0] as { query?: { teams?: Array<string> } } | undefined;
 
-    expect(args?.teams).toBeUndefined();
+    expect(args?.query?.teams).toBeUndefined();
   });
 });

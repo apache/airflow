@@ -19,7 +19,7 @@
 import { Box } from "@chakra-ui/react";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useAssetServiceGetAssetEvents } from "openapi/queries";
+import { useGetAssetEvents } from "openapi/queries";
 
 import { AssetEvents as AssetEventsTable } from "src/components/Assets/AssetEvents";
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
@@ -40,19 +40,22 @@ export const AssetEvents = () => {
   const [searchParams] = useSearchParams();
   const sourceMapIndex = searchParams.get(SOURCE_MAP_INDEX);
 
-  const { data, isLoading } = useAssetServiceGetAssetEvents(
+  const { data, isLoading } = useGetAssetEvents(
     {
-      assetId,
-      limit: pagination.pageSize,
-      offset: pagination.pageIndex * pagination.pageSize,
-      orderBy,
-      partitionKey: searchParams.get(PARTITION_KEY) ?? undefined,
-      sourceDagId: searchParams.get(DAG_ID) ?? undefined,
-      sourceMapIndex: sourceMapIndex === null || sourceMapIndex === "" ? undefined : Number(sourceMapIndex),
-      sourceRunId: searchParams.get(SOURCE_RUN_ID) ?? undefined,
-      sourceTaskId: searchParams.get(TASK_ID) ?? undefined,
-      timestampGte: searchParams.get(START_DATE) ?? undefined,
-      timestampLte: searchParams.get(END_DATE) ?? undefined,
+      query: {
+        asset_id: assetId,
+        limit: pagination.pageSize,
+        offset: pagination.pageIndex * pagination.pageSize,
+        order_by: orderBy,
+        partition_key: searchParams.get(PARTITION_KEY) ?? undefined,
+        source_dag_id: searchParams.get(DAG_ID) ?? undefined,
+        source_map_index:
+          sourceMapIndex === null || sourceMapIndex === "" ? undefined : Number(sourceMapIndex),
+        source_run_id: searchParams.get(SOURCE_RUN_ID) ?? undefined,
+        source_task_id: searchParams.get(TASK_ID) ?? undefined,
+        timestamp_gte: searchParams.get(START_DATE) ?? undefined,
+        timestamp_lte: searchParams.get(END_DATE) ?? undefined,
+      },
     },
     undefined,
     { enabled: Boolean(assetId) },

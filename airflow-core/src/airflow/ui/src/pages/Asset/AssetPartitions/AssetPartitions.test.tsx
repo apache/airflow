@@ -22,13 +22,15 @@ import type * as ReactI18Next from "react-i18next";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AssetService } from "openapi/requests";
+import { getAssetPartitions } from "openapi/requests/sdk.gen";
 import type { AssetPartitionResponse, AssetPartitionStatusCounts } from "openapi/requests/types.gen";
 
 import { TimezoneProvider } from "src/context/timezone";
 import { BaseWrapper } from "src/utils/Wrapper";
 
 import { AssetPartitions } from "./AssetPartitions";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("src/queries/useConfig", () => ({ useConfig: () => 25 }));
 
@@ -65,11 +67,13 @@ const renderPartitions = (
   statusCounts: AssetPartitionStatusCounts = { failed: 1, in_progress: 0, materialized: 2 },
   initialEntry = "/assets/1/partitions",
 ) => {
-  const getAssetPartitions = vi.spyOn(AssetService, "getAssetPartitions").mockResolvedValue({
-    partitions,
-    status_counts: statusCounts,
-    total_entries: partitions.length,
-  });
+  const getAssetPartitionsMock = vi.mocked(getAssetPartitions).mockResolvedValue({
+    data: {
+      partitions,
+      status_counts: statusCounts,
+      total_entries: partitions.length,
+    },
+  } as unknown as Awaited<ReturnType<typeof getAssetPartitions>>);
 
   render(
     <BaseWrapper>
@@ -83,7 +87,7 @@ const renderPartitions = (
     </BaseWrapper>,
   );
 
-  return getAssetPartitions;
+  return getAssetPartitionsMock;
 };
 
 describe("AssetPartitions", () => {
@@ -129,57 +133,57 @@ describe("AssetPartitions", () => {
   });
 
   it("filters by the statuses in the URL and does not filter from the counts", async () => {
-    const getAssetPartitions = renderPartitions(
+    const getAssetPartitionsMock = renderPartitions(
       [partition("2026-01-01", "failed")],
       undefined,
       "/assets/1/partitions?partition_status=failed&partition_status=in_progress",
     );
 
     await waitFor(() =>
-      expect(getAssetPartitions).toHaveBeenLastCalledWith(
-        expect.objectContaining({ status: ["failed", "in_progress"] }),
-      ),
+      expect(getAssetPartitionsMock.mock.lastCall?.[0]).toMatchObject({
+        query: { status: ["failed", "in_progress"] },
+      }),
     );
     // Once as the count label, once in the filter pill.
     expect(screen.getAllByText("assets:partitions.status.in_progress")).toHaveLength(2);
 
-    const requests = getAssetPartitions.mock.calls.length;
+    const requests = getAssetPartitionsMock.mock.calls.length;
 
     fireEvent.click(screen.getByTestId("partition-status-materialized"));
-    expect(getAssetPartitions).toHaveBeenCalledTimes(requests);
+    expect(getAssetPartitionsMock).toHaveBeenCalledTimes(requests);
   });
 
   it("sorts by the clicked column", async () => {
-    const getAssetPartitions = renderPartitions([partition("2026-01-01", "materialized")]);
+    const getAssetPartitionsMock = renderPartitions([partition("2026-01-01", "materialized")]);
 
     expect(await screen.findByText("2026-01-01")).toBeInTheDocument();
-    expect(getAssetPartitions).toHaveBeenLastCalledWith(
-      expect.objectContaining({ orderBy: "-partition_key" }),
-    );
+    expect(getAssetPartitionsMock.mock.lastCall?.[0]).toMatchObject({
+      query: { order_by: "-partition_key" },
+    });
 
     fireEvent.click(screen.getByText("assets:lastAssetEvent"));
     await waitFor(() =>
-      expect(getAssetPartitions).toHaveBeenLastCalledWith(
-        expect.objectContaining({ orderBy: "last_event_timestamp" }),
-      ),
+      expect(getAssetPartitionsMock.mock.lastCall?.[0]).toMatchObject({
+        query: { order_by: "last_event_timestamp" },
+      }),
     );
   });
 
   it("refreshes only while a partition is in progress", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const getAssetPartitions = renderPartitions([], { failed: 0, in_progress: 1, materialized: 0 });
+    const getAssetPartitionsMock = renderPartitions([], { failed: 0, in_progress: 1, materialized: 0 });
 
-    await waitFor(() => expect(getAssetPartitions).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getAssetPartitionsMock).toHaveBeenCalledTimes(1));
     await vi.advanceTimersByTimeAsync(26_000);
-    await waitFor(() => expect(getAssetPartitions.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() => expect(getAssetPartitionsMock.mock.calls.length).toBeGreaterThan(1));
   });
 
   it("does not refresh when no partition is in progress", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const getAssetPartitions = renderPartitions([], { failed: 1, in_progress: 0, materialized: 0 });
+    const getAssetPartitionsMock = renderPartitions([], { failed: 1, in_progress: 0, materialized: 0 });
 
-    await waitFor(() => expect(getAssetPartitions).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getAssetPartitionsMock).toHaveBeenCalledTimes(1));
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(getAssetPartitions).toHaveBeenCalledTimes(1);
+    expect(getAssetPartitionsMock).toHaveBeenCalledTimes(1);
   });
 });

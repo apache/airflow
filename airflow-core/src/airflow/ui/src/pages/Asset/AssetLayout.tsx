@@ -25,7 +25,7 @@ import { MdOutlineStorage, MdOutlineViewModule, MdTimeline } from "react-icons/m
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { Outlet, useParams } from "react-router-dom";
 
-import { useAssetServiceGetAsset } from "openapi/queries";
+import { useGetAsset } from "openapi/queries";
 
 import { ProgressBar } from "src/system-components";
 
@@ -48,8 +48,8 @@ export const AssetLayout = () => {
   const direction = i18n.dir();
   const [dependencyType, setDependencyType] = useState<"data" | "scheduling">("scheduling");
 
-  const { data: asset, isLoading } = useAssetServiceGetAsset(
-    { assetId: assetId === undefined ? 0 : parseInt(assetId, 10) },
+  const { data: asset, isLoading } = useGetAsset(
+    { path: { asset_id: assetId === undefined ? 0 : parseInt(assetId, 10) } },
     undefined,
     {
       enabled: Boolean(assetId),

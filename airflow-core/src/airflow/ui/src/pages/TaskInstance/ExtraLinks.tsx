@@ -20,7 +20,7 @@ import { Box, Button, Heading, HStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useTaskInstanceServiceGetExtraLinks } from "openapi/queries";
+import { useGetExtraLinks } from "openapi/queries";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
@@ -38,14 +38,19 @@ export const ExtraLinks = ({ refetchInterval }: ExtraLinksProps) => {
   const tryNumberParam = searchParams.get(SearchParamsKeys.TRY_NUMBER);
   const tryNumber = tryNumberParam === null ? undefined : parseInt(tryNumberParam, 10);
 
-  const { data } = useTaskInstanceServiceGetExtraLinks(
+  const { data } = useGetExtraLinks(
     {
-      ...coordinates,
-      dagId,
-      dagRunId: runId,
-      mapIndex: parseInt(mapIndex, 10),
-      taskId,
-      tryNumber,
+      path: {
+        dag_id: dagId,
+        dag_run_id: runId,
+        task_id: taskId,
+      },
+      query: {
+        map_index: parseInt(mapIndex, 10),
+        region_id: coordinates.regionId,
+        region_index: coordinates.regionIndex,
+        try_number: tryNumber,
+      },
     },
     undefined,
     {

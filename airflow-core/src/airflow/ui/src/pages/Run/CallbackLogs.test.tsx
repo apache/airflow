@@ -31,12 +31,12 @@ import { CallbackLogs } from "./CallbackLogs";
 vi.mock("openapi/queries", async (importOriginal) => {
   const actual = await importOriginal<typeof OpenapiQueries>();
 
-  return { ...actual, useDeadlinesServiceGetCallbackLogs: vi.fn() };
+  return { ...actual, useGetCallbackLogs: vi.fn() };
 });
 
 vi.mock("src/queries/useConfig", () => ({ useConfig: () => undefined }));
 
-const { useDeadlinesServiceGetCallbackLogs } = await import("openapi/queries");
+const { useGetCallbackLogs } = await import("openapi/queries");
 
 const CALLBACK_ID = "0199a8e0-0000-7000-8000-000000000001";
 
@@ -48,7 +48,7 @@ beforeAll(() => {
 
 describe("CallbackLogs", () => {
   it("renders the callback's logs with the task log viewer", async () => {
-    vi.mocked(useDeadlinesServiceGetCallbackLogs).mockReturnValue({
+    vi.mocked(useGetCallbackLogs).mockReturnValue({
       data: {
         content: [
           { event: "Deadline miss callback started", level: "info", timestamp: "2026-10-01T00:00:06Z" },
@@ -57,7 +57,7 @@ describe("CallbackLogs", () => {
       },
       error: null,
       isLoading: false,
-    } as unknown as ReturnType<typeof useDeadlinesServiceGetCallbackLogs>);
+    } as unknown as ReturnType<typeof useGetCallbackLogs>);
 
     render(
       <BaseWrapper>
@@ -74,11 +74,13 @@ describe("CallbackLogs", () => {
       </BaseWrapper>,
     );
 
-    expect(vi.mocked(useDeadlinesServiceGetCallbackLogs).mock.lastCall?.[0]).toEqual({
-      accept: "application/x-ndjson",
-      callbackId: CALLBACK_ID,
-      dagId: "my_dag",
-      dagRunId: "run_1",
+    expect(vi.mocked(useGetCallbackLogs).mock.lastCall?.[0]).toEqual({
+      headers: { accept: "application/x-ndjson" },
+      path: {
+        callback_id: CALLBACK_ID,
+        dag_id: "my_dag",
+        dag_run_id: "run_1",
+      },
     });
     await waitFor(() => expect(screen.getByText(/Deadline miss callback started/u)).toBeInTheDocument());
     expect(screen.getByText(/Deadline miss callback finished/u)).toBeInTheDocument();

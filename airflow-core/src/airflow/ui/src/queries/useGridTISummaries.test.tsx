@@ -22,11 +22,7 @@ import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
-import {
-  useDagRunServiceGetDagRunsKey,
-  useGridServiceGetGridRunsKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
-} from "openapi/queries";
+import { useGetDagRunsKey, UseGetGridRunsKeyFn, useGetTaskInstancesKey } from "openapi/queries";
 import type { TaskInstanceState } from "openapi/requests";
 
 import { useAutoRefresh } from "src/utils";
@@ -231,9 +227,11 @@ describe("useGridTiSummariesStream", () => {
     const wrapper = createWrapper(queryClient);
 
     // Prepopulate cache so invalidations have matching queries to act on
-    queryClient.setQueryData([useTaskInstanceServiceGetTaskInstancesKey], {});
-    queryClient.setQueryData([useGridServiceGetGridRunsKey], {});
-    queryClient.setQueryData([useDagRunServiceGetDagRunsKey], {});
+    const gridPath = { dag_id: "dag_1" };
+
+    queryClient.setQueryData([useGetTaskInstancesKey], {});
+    queryClient.setQueryData(UseGetGridRunsKeyFn({ path: gridPath, query: { limit: 10 } }), {});
+    queryClient.setQueryData([useGetDagRunsKey], {});
 
     mockFetch.mockImplementation(() => Promise.resolve(createMockResponse([])));
 
@@ -248,9 +246,9 @@ describe("useGridTiSummariesStream", () => {
 
     // Trigger multiple invalidations synchronously
     act(() => {
-      void queryClient.invalidateQueries({ queryKey: [useTaskInstanceServiceGetTaskInstancesKey] });
-      void queryClient.invalidateQueries({ queryKey: [useGridServiceGetGridRunsKey] });
-      void queryClient.invalidateQueries({ queryKey: [useDagRunServiceGetDagRunsKey] });
+      void queryClient.invalidateQueries({ queryKey: [useGetTaskInstancesKey] });
+      void queryClient.invalidateQueries({ queryKey: UseGetGridRunsKeyFn({ path: gridPath }) });
+      void queryClient.invalidateQueries({ queryKey: [useGetDagRunsKey] });
     });
 
     await act(async () => {
@@ -273,7 +271,7 @@ describe("useGridTiSummariesStream", () => {
     const wrapper = createWrapper(queryClient);
 
     // Prepopulate cache so invalidation has a matching query to act on
-    queryClient.setQueryData([useTaskInstanceServiceGetTaskInstancesKey], {});
+    queryClient.setQueryData([useGetTaskInstancesKey], {});
 
     let resolveReaderPromise: (value: ReadableStreamReadResult<Uint8Array>) => void;
     const readerPromise = new Promise<ReadableStreamReadResult<Uint8Array>>((resolve) => {
@@ -309,7 +307,7 @@ describe("useGridTiSummariesStream", () => {
     // Trigger invalidation to force re-fetch
     mockFetch.mockImplementationOnce(() => Promise.resolve(createMockResponse([])));
     act(() => {
-      void queryClient.invalidateQueries({ queryKey: [useTaskInstanceServiceGetTaskInstancesKey] });
+      void queryClient.invalidateQueries({ queryKey: [useGetTaskInstancesKey] });
     });
 
     await act(async () => {

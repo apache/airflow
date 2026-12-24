@@ -37,13 +37,13 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useBackfillServiceCreateBackfill: vi.fn(),
-    useDagRunServiceBulkDagRuns: vi.fn(),
-    useDagRunServiceClearDagRun: vi.fn(),
-    useDagRunServiceClearDagRuns: vi.fn(),
-    useDagRunServicePatchDagRun: vi.fn(),
-    useDagRunServiceTriggerDagRun: vi.fn(),
-    useTaskInstanceServicePostClearTaskInstances: vi.fn(),
+    useBulkDagRuns: vi.fn(),
+    useClearDagRun: vi.fn(),
+    useClearDagRuns: vi.fn(),
+    useCreateBackfill: vi.fn(),
+    usePatchDagRun: vi.fn(),
+    usePostClearTaskInstances: vi.fn(),
+    useTriggerDagRun: vi.fn(),
   };
 });
 
@@ -52,53 +52,55 @@ const queries = await import("openapi/queries");
 type OnSuccess = (...args: Array<unknown>) => Promise<void>;
 
 const getOnSuccess = (generatedHook: unknown) =>
-  vi.mocked(generatedHook as (options: { onSuccess: OnSuccess }) => unknown).mock.calls.at(-1)?.[0].onSuccess;
+  vi
+    .mocked(generatedHook as (_clientOptions: unknown, options: { onSuccess: OnSuccess }) => unknown)
+    .mock.calls.at(-1)?.[1].onSuccess;
 
 const dagRun = { dag_id: "dag", dag_run_id: "run" };
 
 describe.each([
   {
-    args: [dagRun, { dagId: "dag", requestBody: { logical_date: null } }],
-    generatedHook: queries.useDagRunServiceTriggerDagRun,
+    args: [{ data: dagRun }, { body: { logical_date: null }, path: { dag_id: "dag" } }],
+    generatedHook: queries.useTriggerDagRun,
     operation: "triggering a Dag",
     useMutation: () => useTrigger({ dagId: "dag", onSuccessConfirm: vi.fn() }),
   },
   {
-    args: [{ dag_id: "dag" }, { requestBody: { drain_dag: false } }],
-    generatedHook: queries.useBackfillServiceCreateBackfill,
+    args: [{ data: { dag_id: "dag" } }, { body: { drain_dag: false } }],
+    generatedHook: queries.useCreateBackfill,
     operation: "creating a backfill",
     useMutation: () => useCreateBackfill({ onSuccessConfirm: vi.fn() }),
   },
   {
     args: [],
-    generatedHook: queries.useDagRunServicePatchDagRun,
+    generatedHook: queries.usePatchDagRun,
     operation: "marking a run",
     useMutation: () => usePatchDagRun({ dagId: "dag", dagRunId: "run" }),
   },
   {
-    args: [{ update: { errors: [], success: ["dag.run"] } }],
-    generatedHook: queries.useDagRunServiceBulkDagRuns,
+    args: [{ data: { update: { errors: [], success: ["dag.run"] } } }],
+    generatedHook: queries.useBulkDagRuns,
     operation: "marking runs in bulk",
     useMutation: () => useBulkPatchDagRun({ deselectKeys: vi.fn(), onSuccessConfirm: vi.fn() }),
   },
   {
     args: [],
-    generatedHook: queries.useDagRunServiceClearDagRun,
+    generatedHook: queries.useClearDagRun,
     operation: "clearing a run",
     useMutation: () => useClearDagRun({ dagId: "dag", dagRunId: "run", onSuccessConfirm: vi.fn() }),
   },
   {
-    args: [{ dag_runs: [dagRun], total_entries: 1 }],
-    generatedHook: queries.useDagRunServiceClearDagRuns,
+    args: [{ data: { dag_runs: [dagRun], total_entries: 1 } }],
+    generatedHook: queries.useClearDagRuns,
     operation: "clearing runs in bulk",
     useMutation: () => useBulkClearDagRuns({ deselectKeys: vi.fn(), onSuccessConfirm: vi.fn() }),
   },
   {
     args: [
-      { task_instances: [], total_entries: 0 },
-      { dagId: "dag", requestBody: { dag_run_id: "run" } },
+      { data: { task_instances: [], total_entries: 0 } },
+      { body: { dag_run_id: "run" }, path: { dag_id: "dag" } },
     ],
-    generatedHook: queries.useTaskInstanceServicePostClearTaskInstances,
+    generatedHook: queries.usePostClearTaskInstances,
     operation: "clearing task instances",
     useMutation: () => useClearTaskInstances({ dagRunId: "run", onSuccessConfirm: vi.fn() }),
   },
@@ -123,12 +125,12 @@ describe.each([
     );
     await getOnSuccess(generatedHook)?.(...args);
 
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: [queries.useDagServiceGetDagsUiKey] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: [queries.useGetDagsUiKey] });
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: [queries.useDagServiceGetDagRunStateCountsUiKey],
+      queryKey: [queries.useGetDagRunStateCountsUiKey],
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: [queries.useDagServiceGetRecentTaskInstanceStateCountsUiKey],
+      queryKey: [queries.useGetRecentTaskInstanceStateCountsUiKey],
     });
   });
 });

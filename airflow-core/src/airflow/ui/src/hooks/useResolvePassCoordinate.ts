@@ -20,7 +20,7 @@ import { useEffect } from "react";
 
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useTaskInstanceServiceGetTaskInstances } from "openapi/queries";
+import { useGetTaskInstances } from "openapi/queries";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
 
@@ -54,15 +54,16 @@ export const useResolvePassCoordinate = (): boolean => {
     runId !== undefined &&
     taskId !== undefined;
 
-  const { data, isFetching } = useTaskInstanceServiceGetTaskInstances(
+  const { data, isFetching } = useGetTaskInstances(
     {
-      dagId: dagId ?? "",
-      dagRunId: runId ?? "",
-      iteration: needsLookup ? Number(iteration) : undefined,
-      limit: 1,
-      loopId: loopId ?? undefined,
-      mapIndex: Number.isInteger(parsedMapIndex) ? [parsedMapIndex] : undefined,
-      taskId: taskId ?? "",
+      path: { dag_id: dagId ?? "", dag_run_id: runId ?? "" },
+      query: {
+        iteration: needsLookup ? Number(iteration) : undefined,
+        limit: 1,
+        loop_id: loopId ?? undefined,
+        map_index: Number.isInteger(parsedMapIndex) ? [parsedMapIndex] : undefined,
+        task_id: taskId ?? "",
+      },
     },
     undefined,
     { enabled: needsLookup },

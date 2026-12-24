@@ -28,7 +28,7 @@ import { BaseWrapper } from "src/utils/Wrapper";
 import { Stats } from "./Stats";
 
 vi.mock("openapi/queries", () => ({
-  useDashboardServiceDagStats: () => ({
+  useDagStats: () => ({
     data: {
       active_dag_count: 1,
       failed_dag_count: 2,

@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useDagServiceGetDagsUi } from "openapi/queries";
+import { useGetDagsUi } from "openapi/queries";
 import type { DagRunState, DagSchedulingState } from "openapi/requests/types.gen";
 
 import { isStatePending, useAutoRefresh } from "src/utils";
@@ -74,32 +74,37 @@ export const useDags = ({
 }) => {
   const refetchInterval = useAutoRefresh({});
 
-  const { data, error, isLoading } = useDagServiceGetDagsUi(
+  const { data, error, isLoading } = useGetDagsUi(
     {
-      ...(advancedSearch
-        ? { dagDisplayNamePattern, dagIdPattern }
-        : { dagDisplayNamePrefixPattern: dagDisplayNamePattern, dagIdPrefixPattern: dagIdPattern }),
-      bundleName,
-      dagRunsLimit,
-      dagRunState,
-      dagRunStateWithinHours,
-      excludeStale,
-      hasAssetSchedule,
-      hasImportErrors,
-      hasPendingActions: pendingHitl,
-      isFavorite,
-      lastDagRunState,
-      limit,
-      offset,
-      orderBy,
-      owners,
-      paused,
-      relativeFilelocPrefix,
-      schedulingState,
-      tags,
-      tagsMatchMode,
-      teams,
-      timetableType,
+      query: {
+        ...(advancedSearch
+          ? { dag_display_name_pattern: dagDisplayNamePattern, dag_id_pattern: dagIdPattern }
+          : {
+              dag_display_name_prefix_pattern: dagDisplayNamePattern,
+              dag_id_prefix_pattern: dagIdPattern,
+            }),
+        bundle_name: bundleName,
+        dag_run_state: dagRunState,
+        dag_run_state_within_hours: dagRunStateWithinHours,
+        dag_runs_limit: dagRunsLimit,
+        exclude_stale: excludeStale,
+        has_asset_schedule: hasAssetSchedule,
+        has_import_errors: hasImportErrors,
+        has_pending_actions: pendingHitl,
+        is_favorite: isFavorite,
+        last_dag_run_state: lastDagRunState,
+        limit,
+        offset,
+        order_by: orderBy,
+        owners,
+        paused,
+        relative_fileloc_prefix: relativeFilelocPrefix,
+        scheduling_state: schedulingState,
+        tags,
+        tags_match_mode: tagsMatchMode,
+        teams,
+        timetable_type: timetableType,
+      },
     },
     undefined,
     {

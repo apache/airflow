@@ -60,7 +60,7 @@ const DeleteConnectionsButton = ({ clearSelections, deleteKeys: connectionIds }:
             colorPalette="red"
             loading={isPending}
             onClick={() => {
-              mutate({ requestBody: { actions: [{ action: "delete", entities: connectionIds }] } });
+              mutate({ body: { actions: [{ action: "delete", entities: connectionIds }] } });
             }}
           >
             <FiTrash2 /> <Text as="span">{translate("deleteActions.modal.confirmButton")}</Text>

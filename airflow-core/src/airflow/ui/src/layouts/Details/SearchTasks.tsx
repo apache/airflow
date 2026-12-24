@@ -23,7 +23,7 @@ import type { SingleValue } from "chakra-react-select";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
-import { useGridServiceGetDagStructure } from "openapi/queries";
+import { useGetDagStructure } from "openapi/queries";
 import type { GridNodeResponse, LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
 
 import { AdvancedSearchToggle } from "src/components/AdvancedSearchToggle";
@@ -117,7 +117,7 @@ export const SearchTasks = ({
   const [searchParams] = useSearchParams();
   // Loaded when the panel opens rather than with the page, so a page whose switcher is never opened
   // pays for neither, and every opening shows states as they are now.
-  const { data: structure } = useGridServiceGetDagStructure({ dagId });
+  const { data: structure } = useGetDagStructure({ path: { dag_id: dagId } });
   const { summariesByRunId } = useGridTiSummariesStream({
     dagId,
     runIds: runId === undefined ? [] : [runId],

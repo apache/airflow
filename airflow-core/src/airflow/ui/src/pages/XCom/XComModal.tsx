@@ -23,11 +23,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useXcomServiceCreateXcomEntry,
-  useXcomServiceGetXcomEntriesKey,
-  useXcomServiceGetXcomEntry,
-  useXcomServiceGetXcomEntryKey,
-  useXcomServiceUpdateXcomEntry,
+  useCreateXcomEntry,
+  useGetXcomEntriesKey,
+  useGetXcomEntry,
+  useGetXcomEntryKey,
+  useUpdateXcomEntry,
 } from "openapi/queries";
 import type { XComResponseNative } from "openapi/requests/types.gen";
 
@@ -68,18 +68,16 @@ const XComModal = ({
   const isEditMode = mode === "edit";
 
   // Fetch existing XCom data when in edit mode
-  const { data, isLoading } = useXcomServiceGetXcomEntry<XComResponseNative>(
+  const { data, isLoading } = useGetXcomEntry<XComResponseNative>(
     {
-      dagId,
-      dagRunId: runId,
-      // Editing needs the stored type; display deserialization can parse JSON-looking strings.
-      deserialize: false,
-      mapIndex,
-      regionId,
-      regionIndex,
-      stringify: false,
-      taskId,
-      xcomKey: xcomKey ?? "",
+      path: { dag_id: dagId, dag_run_id: runId, task_id: taskId, xcom_key: xcomKey ?? "" },
+      query: {
+        deserialize: false,
+        map_index: mapIndex,
+        region_id: regionId,
+        region_index: regionIndex,
+        stringify: false,
+      },
     },
     undefined,
     { enabled: isOpen && isEditMode && Boolean(xcomKey) },
@@ -103,7 +101,7 @@ const XComModal = ({
   }, [isOpen]);
 
   // Create mutation
-  const { isPending: isCreating, mutate: createXCom } = useXcomServiceCreateXcomEntry({
+  const { isPending: isCreating, mutate: createXCom } = useCreateXcomEntry(undefined, {
     onError: () => {
       toaster.create({
         description: translate("browse:xcom.add.error"),
@@ -113,7 +111,7 @@ const XComModal = ({
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({
-        queryKey: [useXcomServiceGetXcomEntriesKey],
+        queryKey: [useGetXcomEntriesKey],
       });
       onClose();
       toaster.create({
@@ -125,7 +123,7 @@ const XComModal = ({
   });
 
   // Update mutation
-  const { isPending: isUpdating, mutate: updateXCom } = useXcomServiceUpdateXcomEntry({
+  const { isPending: isUpdating, mutate: updateXCom } = useUpdateXcomEntry(undefined, {
     onError: () => {
       toaster.create({
         description: translate("browse:xcom.edit.error"),
@@ -135,10 +133,10 @@ const XComModal = ({
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({
-        queryKey: [useXcomServiceGetXcomEntriesKey],
+        queryKey: [useGetXcomEntriesKey],
       });
       await queryClient.invalidateQueries({
-        queryKey: [useXcomServiceGetXcomEntryKey],
+        queryKey: [useGetXcomEntryKey],
       });
       onClose();
       toaster.create({
@@ -160,29 +158,24 @@ const XComModal = ({
 
     if (isEditMode && xcomKey !== undefined) {
       updateXCom({
-        dagId,
-        dagRunId: runId,
-        requestBody: {
+        body: {
           map_index: mapIndex,
           region_id: regionId,
           region_index: regionIndex,
           value: parsedValue,
         },
-        taskId,
-        xcomKey,
+        path: { dag_id: dagId, dag_run_id: runId, task_id: taskId, xcom_key: xcomKey },
       });
     } else {
       createXCom({
-        dagId,
-        dagRunId: runId,
-        requestBody: {
+        body: {
           key,
           map_index: mapIndex,
           region_id: regionId,
           region_index: regionIndex,
           value: parsedValue,
         },
-        taskId,
+        path: { dag_id: dagId, dag_run_id: runId, task_id: taskId },
       });
     }
   };

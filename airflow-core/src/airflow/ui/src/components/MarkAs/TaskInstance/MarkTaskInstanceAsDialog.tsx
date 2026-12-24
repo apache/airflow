@@ -111,10 +111,7 @@ const MarkTaskInstanceAsDialog = ({ onClose, open, state, taskInstance }: Props)
           loading={isPending || isPendingDryRun}
           onClick={() => {
             mutate({
-              dagId,
-              dagRunId,
-              mapIndex,
-              requestBody: {
+              body: {
                 ...(regional
                   ? { region_id: taskInstance.region_id, region_index: taskInstance.region_index }
                   : {}),
@@ -125,7 +122,8 @@ const MarkTaskInstanceAsDialog = ({ onClose, open, state, taskInstance }: Props)
                 new_state: state,
                 note,
               },
-              taskId,
+              path: { dag_id: dagId, dag_run_id: dagRunId, task_id: taskId },
+              query: { map_index: mapIndex },
             });
           }}
         >

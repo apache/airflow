@@ -20,14 +20,14 @@ import { Box, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
-import type { DAGRunLightResponse } from "openapi/requests/types.gen";
+import type { DagRunLightResponse } from "openapi/requests/types.gen";
 
 import { RecentRuns } from "src/pages/DagsList/RecentRuns";
 
 type FavoriteDagProps = {
   readonly dagId: string;
   readonly dagName: string;
-  readonly latestRuns: Array<DAGRunLightResponse>;
+  readonly latestRuns: Array<DagRunLightResponse>;
 };
 
 export const FavoriteDagCard = ({ dagId, dagName, latestRuns }: FavoriteDagProps) => {

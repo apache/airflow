@@ -22,7 +22,7 @@ import { useTranslation } from "react-i18next";
 import { FiDatabase } from "react-icons/fi";
 import { useParams, Link as RouterLink } from "react-router-dom";
 
-import { useAssetServiceGetAssetEvents, useDagRunServiceGetUpstreamAssetEvents } from "openapi/queries";
+import { useGetAssetEvents, useGetUpstreamAssetEvents } from "openapi/queries";
 
 import Time from "../Time";
 import { NodeWrapper } from "./NodeWrapper";
@@ -33,14 +33,14 @@ export const AssetNode = ({
 }: NodeProps<NodeType<CustomNodeProps, "asset">>) => {
   const { t: translate } = useTranslation("components");
   const { dagId = "", runId = "" } = useParams();
-  const { data: upstreamEventsData } = useDagRunServiceGetUpstreamAssetEvents(
-    { dagId, dagRunId: runId },
+  const { data: upstreamEventsData } = useGetUpstreamAssetEvents(
+    { path: { dag_id: dagId, dag_run_id: runId } },
     undefined,
     { enabled: Boolean(dagId) && Boolean(runId) },
   );
 
-  const { data: downstreamEventsData } = useAssetServiceGetAssetEvents(
-    { sourceDagId: dagId, sourceRunId: runId },
+  const { data: downstreamEventsData } = useGetAssetEvents(
+    { query: { source_dag_id: dagId, source_run_id: runId } },
     undefined,
     { enabled: Boolean(dagId) && Boolean(runId) },
   );

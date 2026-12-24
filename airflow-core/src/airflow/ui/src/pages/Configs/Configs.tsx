@@ -21,7 +21,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
-import { useConfigServiceGetConfig } from "openapi/queries";
+import { useGetConfig } from "openapi/queries";
 import type { ConfigOption } from "openapi/requests/types.gen";
 
 import { DataTable } from "src/components/DataTable";
@@ -57,7 +57,7 @@ export const Configs = () => {
 
   useDocumentTitle(translate("common:admin.Config"));
 
-  const { data, error } = useConfigServiceGetConfig();
+  const { data, error } = useGetConfig();
 
   const columns = createColumns(translate);
 

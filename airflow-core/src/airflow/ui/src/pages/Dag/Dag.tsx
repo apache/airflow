@@ -25,7 +25,7 @@ import { MdDetails, MdOutlineEventNote } from "react-icons/md";
 import { RiArrowGoBackFill } from "react-icons/ri";
 import { useParams } from "react-router-dom";
 
-import { useDagServiceGetDagDetails, useDagServiceGetLatestRunInfo } from "openapi/queries";
+import { useGetDagDetails, useGetLatestRunInfo } from "openapi/queries";
 
 import { DetailsPanel } from "src/layouts/Details/DetailsPanel";
 
@@ -64,20 +64,14 @@ export const Dag = () => {
     previousLatestRunIdRef.current = "";
   }, [dagId]);
 
-  const { data: dag } = useDagServiceGetDagDetails(
-    {
-      dagId,
-    },
-    undefined,
-    {
-      refetchInterval: (query) =>
-        // Auto-refresh when there are active runs or pending runs
-        query.state.data?.scheduling_state === "draining" ||
-        (hasPendingRuns ?? (query.state.data && (query.state.data.active_runs_count ?? 0) > 0))
-          ? refetchInterval
-          : false,
-    },
-  );
+  const { data: dag } = useGetDagDetails({ path: { dag_id: dagId } }, undefined, {
+    refetchInterval: (query) =>
+      // Auto-refresh when there are active runs or pending runs
+      query.state.data?.scheduling_state === "draining" ||
+      (hasPendingRuns ?? (query.state.data && (query.state.data.active_runs_count ?? 0) > 0))
+        ? refetchInterval
+        : false,
+  });
 
   useDocumentTitle(dag?.dag_display_name ?? dagId);
 
@@ -89,32 +83,26 @@ export const Dag = () => {
     dag?.is_paused === true || dag?.scheduling_state === "draining",
   );
 
-  const { data: latestRun, error: runsError } = useDagServiceGetLatestRunInfo(
-    {
-      dagId,
-    },
-    undefined,
-    {
-      enabled: Boolean(dagId),
-      refetchInterval: ({ state: { data } }) => {
-        if (data) {
-          const { run_id: runId, state } = data;
-          const runIdChanged =
-            previousLatestRunIdRef.current !== "" && previousLatestRunIdRef.current !== runId;
+  const { data: latestRun, error: runsError } = useGetLatestRunInfo({ path: { dag_id: dagId } }, undefined, {
+    enabled: Boolean(dagId),
+    refetchInterval: ({ state: { data } }) => {
+      if (data) {
+        const { run_id: runId, state } = data;
+        const runIdChanged =
+          previousLatestRunIdRef.current !== "" && previousLatestRunIdRef.current !== runId;
 
-          if (runIdChanged || isStatePending(state)) {
-            setHasPendingRuns(true);
-          }
-
-          previousLatestRunIdRef.current = runId;
-        } else {
-          previousLatestRunIdRef.current = "";
+        if (runIdChanged || isStatePending(state)) {
+          setHasPendingRuns(true);
         }
 
-        return hasPendingRuns ? refetchInterval : false;
-      },
+        previousLatestRunIdRef.current = runId;
+      } else {
+        previousLatestRunIdRef.current = "";
+      }
+
+      return hasPendingRuns ? refetchInterval : false;
     },
-  );
+  });
 
   // Read through useStickyError: the latest-run info polls, and a refetch of a lookup that never
   // succeeded clears its error, so the raw error would flip the card's alert on every poll.

@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import type { DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { DeleteDagButton } from "src/components/DagActions/DeleteDagButton";
 import { FavoriteDagButton } from "src/components/DagActions/FavoriteDagButton";
@@ -25,7 +25,7 @@ import { PluginActions } from "src/components/PluginActions";
 import { TogglePause } from "src/components/TogglePause";
 import { TriggerDAGButton } from "src/components/TriggerDag/TriggerDAGButton";
 
-export const DagCardActions = ({ dag }: { readonly dag: DAGWithLatestDagRunsResponse }) => (
+export const DagCardActions = ({ dag }: { readonly dag: DagWithLatestDagRunsResponse }) => (
   <>
     <NeedsReviewBadge pendingActions={dag.pending_actions} />
     <TogglePause

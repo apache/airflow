@@ -19,17 +19,14 @@
 import { Box } from "@chakra-ui/react";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import {
-  useTaskInstanceServiceGetHitlDetailTryDetail,
-  useTaskInstanceServiceGetMappedTaskInstance,
-} from "openapi/queries";
+import { useGetHitlDetailTryDetail, useGetMappedTaskInstance } from "openapi/queries";
 
 import { ProgressBar } from "src/system-components";
 
 import { TaskTrySelect } from "src/components/TaskTrySelect";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
-import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 import { HITLResponseForm } from "../HITLTaskInstances/HITLResponseForm";
@@ -44,13 +41,16 @@ export const HITLResponse = () => {
 
   const parsedMapIndex = Number(mapIndex ?? -1);
 
-  const { data: taskInstance } = useTaskInstanceServiceGetMappedTaskInstance(
+  const regionQuery = getRegionQueryParams(coordinates);
+  const { data: taskInstance } = useGetMappedTaskInstance(
     {
-      ...coordinates,
-      dagId: dagId ?? "",
-      dagRunId: runId ?? "",
-      mapIndex: parsedMapIndex,
-      taskId: taskId ?? "",
+      path: {
+        dag_id: dagId ?? "",
+        dag_run_id: runId ?? "",
+        map_index: parsedMapIndex,
+        task_id: taskId ?? "",
+      },
+      ...(regionQuery === undefined ? {} : { query: regionQuery }),
     },
     undefined,
     {
@@ -70,14 +70,19 @@ export const HITLResponse = () => {
 
   const tryNumber = tryNumberParam === null ? taskInstance?.try_number : parseInt(tryNumberParam, 10);
 
-  const { data: hitlDetail } = useTaskInstanceServiceGetHitlDetailTryDetail(
+  const { data: hitlDetail } = useGetHitlDetailTryDetail(
     {
-      ...coordinates,
-      dagId: dagId ?? "",
-      dagRunId: runId ?? "",
-      mapIndex: parsedMapIndex,
-      taskId: taskId ?? "",
-      tryNumber: tryNumber ?? 1,
+      path: {
+        dag_id: dagId ?? "",
+        dag_run_id: runId ?? "",
+        map_index: parsedMapIndex,
+        task_id: taskId ?? "",
+        try_number: tryNumber ?? 1,
+      },
+      query: {
+        region_id: coordinates.regionId,
+        region_index: coordinates.regionIndex,
+      },
     },
     undefined,
   );

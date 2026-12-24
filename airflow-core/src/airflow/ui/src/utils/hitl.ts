@@ -18,7 +18,7 @@
  */
 import type { TFunction } from "i18next";
 
-import type { HITLDetail, HITLDetailHistory, TaskInstanceState } from "openapi/requests/types.gen";
+import type { HitlDetail, HitlDetailHistory, TaskInstanceState } from "openapi/requests/types.gen";
 
 import type { ParamSchema, ParamSpec, ParamsSpec, ParamValue } from "src/queries/useDagParams";
 
@@ -42,20 +42,20 @@ export const isHITLPending = (state?: TaskInstanceState | null): boolean =>
 // Defaults apply on timeout, so they are not highlighted. Options preloaded through the URL are, until answered.
 export const isHighlightOption = (
   option: string,
-  hitlDetail: Pick<HITLDetailHistory, "response_received">,
+  hitlDetail: Pick<HitlDetailHistory, "response_received">,
   preloadedHITLOptions: Array<string>,
 ): boolean =>
   !hitlDetail.response_received &&
   (preloadedHITLOptions.length === 0 || preloadedHITLOptions.includes(option));
 
-const getChosenOptionsValue = (hitlDetail: HITLDetailHistory) => {
+const getChosenOptionsValue = (hitlDetail: HitlDetailHistory) => {
   // if response_received is true, display the chosen_options, otherwise display the defaults
   const sourceValues = hitlDetail.response_received ? hitlDetail.chosen_options : hitlDetail.defaults;
 
   return hitlDetail.multiple ? sourceValues : sourceValues?.[0];
 };
 
-export const getPreloadHITLFormData = (searchParams: URLSearchParams, hitlDetail: HITLDetailHistory) => {
+export const getPreloadHITLFormData = (searchParams: URLSearchParams, hitlDetail: HitlDetailHistory) => {
   const preloadedHITLParams: Record<string, number | string> = Object.fromEntries(
     [...searchParams.entries()]
       .filter(([key]) => key !== "_options")
@@ -87,7 +87,7 @@ export const getPreloadHITLFormData = (searchParams: URLSearchParams, hitlDetail
 };
 
 export const getHITLParamsDict = (
-  hitlDetail: HITLDetailHistory,
+  hitlDetail: HitlDetailHistory,
   translate: TFunction,
   searchParams: URLSearchParams,
 ): ParamsSpec => {
@@ -219,7 +219,7 @@ export const getHITLFormData = (paramsDict: ParamsSpec, option?: string): HITLRe
   };
 };
 
-export const getHITLState = (translate: TFunction, hitlDetail: HITLDetail) => {
+export const getHITLState = (translate: TFunction, hitlDetail: HitlDetail) => {
   const {
     chosen_options: chosenOptions,
     options,

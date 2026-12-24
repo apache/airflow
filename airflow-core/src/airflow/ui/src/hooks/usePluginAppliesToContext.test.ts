@@ -25,10 +25,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as OpenapiQueries from "openapi/queries";
 import {
-  UseDagRunServiceGetDagRunKeyFn,
-  UseDagServiceGetDagKeyFn,
-  UseTaskInstanceServiceGetMappedTaskInstanceKeyFn,
-  UseTaskServiceGetTaskKeyFn,
+  UseGetDagRunKeyFn,
+  UseGetDagKeyFn,
+  UseGetMappedTaskInstanceKeyFn,
+  UseGetTaskKeyFn,
 } from "openapi/queries";
 
 import { usePluginAppliesToContext } from "./usePluginAppliesToContext";
@@ -61,11 +61,11 @@ const { calls, data, record } = vi.hoisted(() => {
 
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof OpenapiQueries>()),
-  useAssetServiceGetAsset: record("asset"),
-  useDagRunServiceGetDagRun: record("dagRun"),
-  useDagServiceGetDag: record("dag"),
-  useTaskInstanceServiceGetMappedTaskInstance: record("taskInstance"),
-  useTaskServiceGetTask: record("task"),
+  useGetAsset: record("asset"),
+  useGetDag: record("dag"),
+  useGetDagRun: record("dagRun"),
+  useGetMappedTaskInstance: record("taskInstance"),
+  useGetTask: record("task"),
 }));
 
 const renderContext = (enabled: boolean, search = "") =>
@@ -101,7 +101,10 @@ describe("usePluginAppliesToContext", () => {
     renderContext(true);
 
     expect(calls.task?.options?.enabled).toBe(true);
-    expect(calls.task?.params).toStrictEqual({ dagId, taskId, versionNumber: 3 });
+    expect(calls.task?.params).toStrictEqual({
+      path: { dag_id: dagId, task_id: taskId },
+      query: { version_number: 3 },
+    });
   });
 
   it("asks for the latest task where there is no instance to pin it to", () => {
@@ -110,7 +113,7 @@ describe("usePluginAppliesToContext", () => {
     renderContext(true);
 
     expect(calls.task?.options?.enabled).toBe(true);
-    expect(calls.task?.params).toStrictEqual({ dagId, taskId, versionNumber: undefined });
+    expect(calls.task?.params).toStrictEqual({ path: { dag_id: dagId, task_id: taskId } });
   });
 
   it("enables every query a full task instance route can resolve", () => {
@@ -136,30 +139,22 @@ describe("usePluginAppliesToContext", () => {
     expect(calls.task?.key).toBeUndefined();
     expect(calls.taskInstance?.key).toBeUndefined();
 
-    expect(UseDagServiceGetDagKeyFn(calls.dag?.params as { dagId: string })).toStrictEqual(
-      UseDagServiceGetDagKeyFn({ dagId }),
+    expect(UseGetDagKeyFn(calls.dag?.params as Parameters<typeof UseGetDagKeyFn>[0])).toStrictEqual(
+      UseGetDagKeyFn({ path: { dag_id: dagId } }),
+    );
+    expect(UseGetDagRunKeyFn(calls.dagRun?.params as Parameters<typeof UseGetDagRunKeyFn>[0])).toStrictEqual(
+      UseGetDagRunKeyFn({ path: { dag_id: dagId, dag_run_id: runId } }),
+    );
+    expect(UseGetTaskKeyFn(calls.task?.params as Parameters<typeof UseGetTaskKeyFn>[0])).toStrictEqual(
+      UseGetTaskKeyFn({ path: { dag_id: dagId, task_id: taskId } }),
     );
     expect(
-      UseDagRunServiceGetDagRunKeyFn(calls.dagRun?.params as { dagId: string; dagRunId: string }),
-    ).toStrictEqual(UseDagRunServiceGetDagRunKeyFn({ dagId, dagRunId: runId }));
-    expect(
-      UseTaskServiceGetTaskKeyFn(calls.task?.params as { dagId: string; taskId: unknown }),
-    ).toStrictEqual(UseTaskServiceGetTaskKeyFn({ dagId, taskId }));
-    expect(
-      UseTaskInstanceServiceGetMappedTaskInstanceKeyFn(
-        calls.taskInstance?.params as {
-          dagId: string;
-          dagRunId: string;
-          mapIndex: number;
-          taskId: string;
-        },
+      UseGetMappedTaskInstanceKeyFn(
+        calls.taskInstance?.params as Parameters<typeof UseGetMappedTaskInstanceKeyFn>[0],
       ),
     ).toStrictEqual(
-      UseTaskInstanceServiceGetMappedTaskInstanceKeyFn({
-        dagId,
-        dagRunId: runId,
-        mapIndex: -1,
-        taskId,
+      UseGetMappedTaskInstanceKeyFn({
+        path: { dag_id: dagId, dag_run_id: runId, map_index: -1, task_id: taskId },
       }),
     );
   });
@@ -168,8 +163,10 @@ describe("usePluginAppliesToContext", () => {
     renderContext(true, "?region_id=22222222-2222-4222-8222-222222222222&region_index=2");
 
     expect(calls.taskInstance?.params).toMatchObject({
-      regionId: "22222222-2222-4222-8222-222222222222",
-      regionIndex: 2,
+      query: {
+        region_id: "22222222-2222-4222-8222-222222222222",
+        region_index: 2,
+      },
     });
   });
 
@@ -199,7 +196,7 @@ describe("usePluginAppliesToContext", () => {
     renderContext(true);
 
     expect(calls.asset?.options?.enabled).toBe(true);
-    expect(calls.asset?.params).toStrictEqual({ assetId: 7 });
+    expect(calls.asset?.params).toStrictEqual({ path: { asset_id: 7 } });
     expect(calls.dag?.options?.enabled).toBe(false);
     expect(calls.dagRun?.options?.enabled).toBe(false);
   });

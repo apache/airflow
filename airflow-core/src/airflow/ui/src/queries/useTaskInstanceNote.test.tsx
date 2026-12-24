@@ -19,12 +19,14 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { TaskInstanceService } from "openapi/requests";
+import { patchTaskInstance } from "openapi/requests/sdk.gen";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { Wrapper } from "src/utils/Wrapper";
 
 import { useTaskInstanceNote } from "./useTaskInstanceNote";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -39,16 +41,17 @@ it("saves a note against the selected region without addressing another loop pas
     region_index: 3,
     task_id: "body.work",
   } as TaskInstanceResponse;
-  const patch = vi
-    .spyOn(TaskInstanceService, "patchTaskInstance")
-    .mockResolvedValue({ task_instances: [taskInstance], total_entries: 1 });
+  const patch = vi.mocked(patchTaskInstance).mockResolvedValue({
+    data: { task_instances: [taskInstance], total_entries: 1 },
+  } as unknown as Awaited<ReturnType<typeof patchTaskInstance>>);
   const { result } = renderHook(() => useTaskInstanceNote(taskInstance), { wrapper: Wrapper });
 
   act(() => result.current.setNote("Retain this explanation"));
   act(() => result.current.onSave());
   await waitFor(() => expect(patch).toHaveBeenCalled());
   expect(patch.mock.lastCall?.[0]).toMatchObject({
-    mapIndex: -1,
-    requestBody: { note: "Retain this explanation", region_id: taskInstance.region_id, region_index: 3 },
+    body: { note: "Retain this explanation", region_id: taskInstance.region_id, region_index: 3 },
+    path: { dag_id: "dag", dag_run_id: "run", task_id: "body.work" },
+    query: { map_index: -1 },
   });
 });

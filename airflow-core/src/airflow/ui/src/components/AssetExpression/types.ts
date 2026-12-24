@@ -16,6 +16,6 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { DAGDetailsResponse } from "openapi/requests/types.gen";
+import type { DagDetailsResponse } from "openapi/requests/types.gen";
 
-export type ExpressionType = NonNullable<DAGDetailsResponse["asset_expression"]>;
+export type ExpressionType = NonNullable<DagDetailsResponse["asset_expression"]>;

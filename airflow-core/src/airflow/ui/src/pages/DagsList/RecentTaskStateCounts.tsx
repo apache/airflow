@@ -19,7 +19,7 @@
 import { HStack, Portal, Skeleton, Tooltip } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { DAGRecentTaskInstanceStateCountsResponse, TaskInstanceState } from "openapi/requests/types.gen";
+import type { DagRecentTaskInstanceStateCountsResponse, TaskInstanceState } from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
 
@@ -31,7 +31,7 @@ import { sortStateEntries } from "src/utils";
 type Props = {
   readonly compact?: boolean;
   readonly dagId: string;
-  readonly entry: DAGRecentTaskInstanceStateCountsResponse | undefined;
+  readonly entry: DagRecentTaskInstanceStateCountsResponse | undefined;
   readonly isLoading: boolean;
 };
 

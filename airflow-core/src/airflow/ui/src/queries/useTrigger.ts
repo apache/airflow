@@ -20,8 +20,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
-import { UseDagServiceGetDagKeyFn, useDagRunServiceTriggerDagRun } from "openapi/queries";
-import type { TriggerDagRunData, TriggerDagRunResponse } from "openapi/requests/types.gen";
+import { type TriggerDagRunMutationResult, UseGetDagKeyFn, useTriggerDagRun } from "openapi/queries";
+import type { Options } from "openapi/requests/sdk.gen";
+import type { TriggerDagRunData } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -38,10 +39,12 @@ export const useTrigger = ({ dagId, onSuccessConfirm }: { dagId: string; onSucce
   const location = useLocation();
   const { dagId: selectedDagId } = useParams();
 
-  const onSuccess = async (dagRun: TriggerDagRunResponse, variables: TriggerDagRunData) => {
-    const drainKeys = variables.requestBody.drain_dag
-      ? [UseDagServiceGetDagKeyFn({ dagId }, [{ dagId }])]
-      : [];
+  const onSuccess = async (
+    response: TriggerDagRunMutationResult,
+    variables: Options<TriggerDagRunData, true>,
+  ) => {
+    const dagRun = response.data;
+    const drainKeys = variables.body.drain_dag ? [UseGetDagKeyFn({ path: { dag_id: dagId } })] : [];
 
     await Promise.all(
       [...dagListQueryKeys, ...gridQueryKeys(dagId), ...drainKeys].map((key) =>
@@ -60,7 +63,7 @@ export const useTrigger = ({ dagId, onSuccessConfirm }: { dagId: string; onSucce
     // Preserve search params so layout state (Grid limit, filters) survives the navigation,
     // but drop the Grid date window — carrying an older ceiling forward would hide the
     // newly triggered run, which sits at the current time.
-    if (selectedDagId === dagRun.dag_id) {
+    if (dagRun !== undefined && selectedDagId === dagRun.dag_id) {
       const params = new URLSearchParams(location.search);
 
       params.delete(SearchParamsKeys.RUN_AFTER_LTE);
@@ -85,7 +88,7 @@ export const useTrigger = ({ dagId, onSuccessConfirm }: { dagId: string; onSucce
     isPending,
     mutate,
     reset: resetError,
-  } = useDagRunServiceTriggerDagRun({
+  } = useTriggerDagRun(undefined, {
     onError,
     onSuccess,
   });
@@ -110,8 +113,7 @@ export const useTrigger = ({ dagId, onSuccessConfirm }: { dagId: string; onSucce
     const checkNote = dagRunRequestBody.note === "" ? undefined : dagRunRequestBody.note;
 
     mutate({
-      dagId,
-      requestBody: {
+      body: {
         conf: parsedConfig,
         dag_run_id: checkDagRunId,
         data_interval_end: formattedDataIntervalEnd,
@@ -121,6 +123,7 @@ export const useTrigger = ({ dagId, onSuccessConfirm }: { dagId: string; onSucce
         note: checkNote,
         partition_key: toNullablePartitionKey(dagRunRequestBody.partitionKey),
       },
+      path: { dag_id: dagId },
     });
   };
 

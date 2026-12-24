@@ -20,7 +20,7 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import type { HITLDetail } from "openapi/requests/types.gen.ts";
+import type { HitlDetail } from "openapi/requests/types.gen.ts";
 
 import { Wrapper } from "src/utils/Wrapper";
 
@@ -52,7 +52,7 @@ const mockHitl = {
     task_id: "task-pending",
     try_number: 1,
   },
-} as HITLDetail;
+} as HitlDetail;
 
 const completedHitl = {
   ...mockHitl,

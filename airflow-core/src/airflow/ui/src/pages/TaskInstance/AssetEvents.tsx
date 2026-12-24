@@ -22,7 +22,7 @@ import { Box } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useAssetServiceGetAssetEvents, useTaskInstanceServiceGetMappedTaskInstance } from "openapi/queries";
+import { useGetAssetEvents, useGetMappedTaskInstance } from "openapi/queries";
 
 import { AssetEvents as AssetEventsTable } from "src/components/Assets/AssetEvents";
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
@@ -30,7 +30,7 @@ import { SearchBar } from "src/components/SearchBar";
 
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
 import { useAdvancedSearch } from "src/hooks/useAdvancedSearch";
-import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 export const AssetEvents = () => {
@@ -46,13 +46,16 @@ export const AssetEvents = () => {
 
   const parsedMapIndex = parseInt(mapIndex, 10);
 
-  const { data: taskInstance } = useTaskInstanceServiceGetMappedTaskInstance(
+  const regionQuery = getRegionQueryParams(coordinates);
+  const { data: taskInstance } = useGetMappedTaskInstance(
     {
-      ...coordinates,
-      dagId,
-      dagRunId: runId,
-      mapIndex: parsedMapIndex,
-      taskId,
+      path: {
+        dag_id: dagId,
+        dag_run_id: runId,
+        map_index: parsedMapIndex,
+        task_id: taskId,
+      },
+      ...(regionQuery === undefined ? {} : { query: regionQuery }),
     },
     undefined,
     {
@@ -91,19 +94,21 @@ export const AssetEvents = () => {
   const orderBy =
     sorting.length > 0 && sorting[0] ? [`${sorting[0].desc ? "-" : ""}${sorting[0].id}`] : ["-timestamp"];
 
-  const { data: assetEventsData, isLoading } = useAssetServiceGetAssetEvents(
+  const { data: assetEventsData, isLoading } = useGetAssetEvents(
     {
-      limit: pagination.pageSize,
-      ...(advancedSearch.enabled
-        ? { namePattern: assetNameSearch || undefined }
-        : { namePrefixPattern: assetNameSearch || undefined }),
-      offset: pagination.pageIndex * pagination.pageSize,
-      orderBy,
-      sourceDagId: dagId,
-      sourceMapIndex: regional ? undefined : parseInt(mapIndex, 10),
-      sourceRunId: runId,
-      sourceTaskId: taskId,
-      sourceTaskInstanceId: regional ? taskInstance?.id : undefined,
+      query: {
+        limit: pagination.pageSize,
+        ...(advancedSearch.enabled
+          ? { name_pattern: assetNameSearch || undefined }
+          : { name_prefix_pattern: assetNameSearch || undefined }),
+        offset: pagination.pageIndex * pagination.pageSize,
+        order_by: orderBy,
+        source_dag_id: dagId,
+        source_map_index: regional ? undefined : parseInt(mapIndex, 10),
+        source_run_id: runId,
+        source_task_id: taskId,
+        source_task_instance_id: regional ? taskInstance?.id : undefined,
+      },
     },
     undefined,
     {

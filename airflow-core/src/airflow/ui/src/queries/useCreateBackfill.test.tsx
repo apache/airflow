@@ -21,6 +21,8 @@ import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as OpenapiQueries from "openapi/queries";
+import type { CreateBackfillMutationResult } from "openapi/queries";
+import type { Options } from "openapi/requests/sdk.gen";
 import type { BackfillResponse, CreateBackfillData } from "openapi/requests/types.gen";
 
 import { Wrapper } from "src/utils/Wrapper";
@@ -30,17 +32,20 @@ import { useCreateBackfill } from "./useCreateBackfill";
 vi.mock("openapi/queries", async (importOriginal) => {
   const actual = await importOriginal<typeof OpenapiQueries>();
 
-  return { ...actual, useBackfillServiceCreateBackfill: vi.fn() };
+  return { ...actual, useCreateBackfill: vi.fn() };
 });
 
-const { useBackfillServiceCreateBackfill, UseDagServiceGetDagDetailsKeyFn, UseDagServiceGetDagKeyFn } =
-  await import("openapi/queries");
+const {
+  useCreateBackfill: useCreateBackfillMutation,
+  UseGetDagDetailsKeyFn,
+  UseGetDagKeyFn,
+} = await import("openapi/queries");
 
 const DAG_ID = "paused_dag";
 const mutate = vi.fn();
 
-const buildRequest = (drainDag: boolean): CreateBackfillData => ({
-  requestBody: {
+const buildRequest = (drainDag: boolean): Options<CreateBackfillData, true> => ({
+  body: {
     dag_id: DAG_ID,
     drain_dag: drainDag,
     from_date: "2024-01-01T00:00:00Z",
@@ -51,10 +56,10 @@ const buildRequest = (drainDag: boolean): CreateBackfillData => ({
 describe("useCreateBackfill", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(useBackfillServiceCreateBackfill).mockReturnValue({
+    vi.mocked(useCreateBackfillMutation).mockReturnValue({
       isPending: false,
       mutate,
-    } as unknown as ReturnType<typeof useBackfillServiceCreateBackfill>);
+    } as unknown as ReturnType<typeof useCreateBackfillMutation>);
   });
 
   it.each([true, false])("sends the drain choice as drain_dag=%s", (drainDag) => {
@@ -65,7 +70,7 @@ describe("useCreateBackfill", () => {
     result.current.createBackfill(buildRequest(drainDag));
 
     expect(mutate).toHaveBeenCalledWith({
-      requestBody: expect.objectContaining({ drain_dag: drainDag }) as unknown,
+      body: expect.objectContaining({ drain_dag: drainDag }) as unknown,
     });
   });
 
@@ -74,16 +79,22 @@ describe("useCreateBackfill", () => {
 
     renderHook(() => useCreateBackfill({ onSuccessConfirm: vi.fn() }), { wrapper: Wrapper });
 
-    const onSuccess = vi.mocked(useBackfillServiceCreateBackfill).mock.calls.at(-1)?.[0]?.onSuccess as
-      | ((backfill: BackfillResponse, variables: CreateBackfillData) => Promise<void>)
+    const onSuccess = vi.mocked(useCreateBackfillMutation).mock.calls.at(-1)?.[1]?.onSuccess as
+      | ((
+          response: CreateBackfillMutationResult,
+          variables: Options<CreateBackfillData, true>,
+        ) => Promise<void>)
       | undefined;
 
     expect(onSuccess).toBeTypeOf("function");
-    await onSuccess?.({ dag_id: DAG_ID } as BackfillResponse, buildRequest(drainDag));
+    await onSuccess?.(
+      { data: { dag_id: DAG_ID } as BackfillResponse } as CreateBackfillMutationResult,
+      buildRequest(drainDag),
+    );
 
     for (const queryKey of [
-      UseDagServiceGetDagKeyFn({ dagId: DAG_ID }, [{ dagId: DAG_ID }]),
-      UseDagServiceGetDagDetailsKeyFn({ dagId: DAG_ID }, [{ dagId: DAG_ID }]),
+      UseGetDagKeyFn({ path: { dag_id: DAG_ID } }),
+      UseGetDagDetailsKeyFn({ path: { dag_id: DAG_ID } }),
     ]) {
       if (drainDag) {
         expect(invalidateSpy).toHaveBeenCalledWith({ queryKey });

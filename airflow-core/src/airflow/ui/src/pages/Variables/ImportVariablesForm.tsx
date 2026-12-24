@@ -24,7 +24,7 @@ import { useTranslation } from "react-i18next";
 import { FiUploadCloud } from "react-icons/fi";
 import { LuFileUp } from "react-icons/lu";
 
-import type { BulkActionOnExistence, BulkBody_VariableBody_ } from "openapi/requests/types.gen";
+import type { BulkActionOnExistence, BulkBodyVariableBody } from "openapi/requests/types.gen";
 
 import { RadioCardItem, RadioCardLabel, RadioCardRoot } from "src/system-components";
 
@@ -106,7 +106,7 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
   const onSubmit = () => {
     setError(undefined);
     if (fileContent) {
-      const formattedPayload: BulkBody_VariableBody_ = {
+      const formattedPayload: BulkBodyVariableBody = {
         actions: [
           {
             action: "create" as const,
@@ -119,7 +119,7 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
         ],
       };
 
-      mutate({ requestBody: formattedPayload });
+      mutate({ body: formattedPayload });
     }
   };
 

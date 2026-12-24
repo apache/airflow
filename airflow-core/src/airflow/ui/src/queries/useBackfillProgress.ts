@@ -16,14 +16,14 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useBackfillServiceGetBackfillProgress } from "openapi/queries";
+import { useGetBackfillProgress } from "openapi/queries";
 
 import { useAutoRefresh } from "src/utils";
 
 export const useBackfillProgress = (backfillId: number) => {
   const refetchInterval = useAutoRefresh({});
 
-  const { data } = useBackfillServiceGetBackfillProgress({ backfillId }, undefined, {
+  const { data } = useGetBackfillProgress({ path: { backfill_id: backfillId } }, undefined, {
     refetchInterval,
   });
 

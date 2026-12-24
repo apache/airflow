@@ -24,7 +24,7 @@ import { Controller, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { FiPlay } from "react-icons/fi";
 
-import { useDagServiceGetDagDetails } from "openapi/queries";
+import { useGetDagDetails } from "openapi/queries";
 
 import { RadioCardItem, RadioCardRoot } from "src/system-components";
 
@@ -88,7 +88,7 @@ const TriggerDAGForm = ({
   const [errors, setErrors] = useState<{ conf?: string; date?: unknown }>({});
   const [formError, setFormError] = useState(false);
   const initialParamsDict = useDagParams(dagId, open);
-  const { data: dagDetails } = useDagServiceGetDagDetails({ dagId }, undefined, { enabled: open });
+  const { data: dagDetails } = useGetDagDetails({ path: { dag_id: dagId } }, undefined, { enabled: open });
   const { selectedTimezone } = useTimezone();
   const { conf, initialParamDict, paramsDict, setConf, setInitialParamDict } = useParamStore();
   const [objectDrafts, setObjectDrafts] = useState<ReadonlyMap<string, ObjectDraft>>(new Map());
@@ -231,7 +231,7 @@ const TriggerDAGForm = ({
       return;
     }
     if (pausedDagAction === "unpause" && isPaused) {
-      togglePause({ dagId, requestBody: { is_paused: false } });
+      togglePause({ body: { is_paused: false }, path: { dag_id: dagId } });
     }
     onSubmitTrigger?.({ ...data, drainDag: isPaused && pausedDagAction === "drain" });
   };

@@ -26,8 +26,8 @@ import { useTranslation } from "react-i18next";
 import { LuPanelRightOpen } from "react-icons/lu";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useTaskInstanceServiceGetHitlDetails } from "openapi/queries";
-import type { HITLDetail } from "openapi/requests/types.gen";
+import { useGetHitlDetails } from "openapi/queries";
+import type { HitlDetail } from "openapi/requests/types.gen";
 
 import { IconButton, RouterLink } from "src/system-components";
 
@@ -50,7 +50,7 @@ import { getTaskInstanceLink } from "src/utils/links";
 
 import { HITLFilters } from "./HITLFilters";
 
-type HITLRow = { row: { original: HITLDetail } };
+type HITLRow = { row: { original: HitlDetail } };
 
 const {
   BODY_SEARCH,
@@ -70,8 +70,8 @@ const HITLReviewDrawerButton = ({
   detail,
   onOpen,
 }: {
-  readonly detail: HITLDetail;
-  readonly onOpen: (detail: HITLDetail) => void;
+  readonly detail: HitlDetail;
+  readonly onOpen: (detail: HitlDetail) => void;
 }) => {
   const { t: translate } = useTranslation("hitl");
 
@@ -83,9 +83,9 @@ const HITLReviewDrawerButton = ({
 };
 
 const useHITLReviewDrawer = () => {
-  const [selectedDetail, setSelectedDetail] = useState<HITLDetail | undefined>(undefined);
+  const [selectedDetail, setSelectedDetail] = useState<HitlDetail | undefined>(undefined);
 
-  const openHITLReviewDrawer = (detail: HITLDetail) => {
+  const openHITLReviewDrawer = (detail: HitlDetail) => {
     setSelectedDetail(detail);
   };
 
@@ -111,11 +111,11 @@ const taskInstanceColumns = ({
 }: {
   dagId?: string;
   multiTeam: boolean;
-  renderHITLReviewDrawerButton?: (detail: HITLDetail) => ReactNode;
+  renderHITLReviewDrawerButton?: (detail: HitlDetail) => ReactNode;
   runId?: string;
   taskId?: string;
   translate: TFunction;
-}): Array<ColumnDef<DataTableFeatures, HITLDetail>> => [
+}): Array<ColumnDef<DataTableFeatures, HitlDetail>> => [
   {
     accessorKey: "task_instance_state",
     cell: ({ row: { original } }: HITLRow) => (
@@ -274,40 +274,44 @@ export const HITLTaskInstances = ({
   const effectiveResponseReceived = filterResponseReceived ?? responseReceived;
 
   const dagIdArg = useAdvancedSearchArg({
-    patternApiKey: "dagIdPattern",
-    prefixApiKey: "dagIdPrefixPattern",
+    patternApiKey: "dag_id_pattern",
+    prefixApiKey: "dag_id_prefix_pattern",
     storageKey: DAG_DISPLAY_NAME_PATTERN,
     value: dagIdPattern,
   });
   const taskIdArg = useAdvancedSearchArg({
-    patternApiKey: "taskIdPattern",
-    prefixApiKey: "taskIdPrefixPattern",
+    patternApiKey: "task_id_pattern",
+    prefixApiKey: "task_id_prefix_pattern",
     storageKey: TASK_ID_PATTERN,
     value: taskIdPattern,
   });
 
-  const { data, error, isLoading } = useTaskInstanceServiceGetHitlDetails(
+  const { data, error, isLoading } = useGetHitlDetails(
     {
-      bodySearch,
-      createdAtGte,
-      createdAtLte,
-      dagId: dagId ?? "~",
-      ...dagIdArg,
-      dagRunId: runId ?? "~",
-      limit: pagination.pageSize,
-      mapIndex: mapIndexParam === null ? undefined : parseInt(mapIndexParam, 10),
-      offset: pagination.pageIndex * pagination.pageSize,
-      orderBy: sort ? [`${sort.desc ? "-" : ""}${sort.id}`] : [],
-      respondedByUserName: respondedByUserName === undefined ? undefined : [respondedByUserName],
-      responseReceived:
-        Boolean(effectiveResponseReceived) && effectiveResponseReceived !== "all"
-          ? effectiveResponseReceived === "true"
-          : undefined,
-      state: effectiveResponseReceived === "false" ? HITL_PENDING_STATES : undefined,
-      subjectSearch,
-      taskId,
-      ...taskIdArg,
-      teams: teams.length > 0 ? teams : undefined,
+      path: {
+        dag_id: dagId ?? "~",
+        dag_run_id: runId ?? "~",
+      },
+      query: {
+        body_search: bodySearch,
+        created_at_gte: createdAtGte,
+        created_at_lte: createdAtLte,
+        ...dagIdArg,
+        limit: pagination.pageSize,
+        map_index: mapIndexParam === null ? undefined : parseInt(mapIndexParam, 10),
+        offset: pagination.pageIndex * pagination.pageSize,
+        order_by: sort ? [`${sort.desc ? "-" : ""}${sort.id}`] : [],
+        responded_by_user_name: respondedByUserName === undefined ? undefined : [respondedByUserName],
+        response_received:
+          Boolean(effectiveResponseReceived) && effectiveResponseReceived !== "all"
+            ? effectiveResponseReceived === "true"
+            : undefined,
+        state: effectiveResponseReceived === "false" ? HITL_PENDING_STATES : undefined,
+        subject_search: subjectSearch,
+        task_id: taskId,
+        ...taskIdArg,
+        teams: teams.length > 0 ? teams : undefined,
+      },
     },
     undefined,
     {
@@ -316,7 +320,7 @@ export const HITLTaskInstances = ({
       refetchInterval: (query) => {
         const hasPendingWithoutResponse = Boolean(
           query.state.data?.hitl_details.some(
-            (detail: HITLDetail) => detail.responded_at === null && isHITLPending(detail.task_instance.state),
+            (detail: HitlDetail) => detail.responded_at === null && isHITLPending(detail.task_instance.state),
           ),
         );
 

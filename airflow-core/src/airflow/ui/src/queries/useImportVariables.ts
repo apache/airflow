@@ -21,7 +21,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { useVariableServiceBulkVariables, useVariableServiceGetVariablesKey } from "openapi/queries";
+import { type BulkVariablesMutationResult, useBulkVariables, useGetVariablesKey } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -30,12 +30,14 @@ export const useImportVariables = ({ onSuccessConfirm }: { onSuccessConfirm: () 
   const [error, setError] = useState<unknown>(undefined);
   const { t: translate } = useTranslation(["common", "admin"]);
 
-  const onSuccess = async (responseData: { create?: { errors: Array<unknown>; success: Array<string> } }) => {
+  const onSuccess = async (response: BulkVariablesMutationResult) => {
+    const responseData = response.data;
+
     await queryClient.invalidateQueries({
-      queryKey: [useVariableServiceGetVariablesKey],
+      queryKey: [useGetVariablesKey],
     });
 
-    if (responseData.create) {
+    if (responseData?.create) {
       const { errors, success } = responseData.create;
 
       if (Array.isArray(errors) && errors.length > 0) {
@@ -65,7 +67,7 @@ export const useImportVariables = ({ onSuccessConfirm }: { onSuccessConfirm: () 
     setError(_error);
   };
 
-  const { isPending, mutate } = useVariableServiceBulkVariables({
+  const { isPending, mutate } = useBulkVariables(undefined, {
     onError,
     onSuccess,
   });

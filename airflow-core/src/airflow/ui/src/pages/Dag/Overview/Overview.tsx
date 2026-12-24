@@ -24,12 +24,7 @@ import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
-import {
-  useAssetServiceGetAssetEvents,
-  useDagRunServiceGetDagRuns,
-  usePluginServiceGetPlugins,
-  useTaskInstanceServiceGetTaskInstances,
-} from "openapi/queries";
+import { useGetAssetEvents, useGetDagRuns, useGetPlugins, useGetTaskInstances } from "openapi/queries";
 
 import { ReactPlugin } from "src/pages/ReactPlugin";
 
@@ -60,53 +55,48 @@ export const Overview = () => {
   const [endDate, setEndDate] = useState(now.toISOString());
   const [assetSortBy, setAssetSortBy] = useState("-timestamp");
 
-  const { data: failedTasks, isLoading } = useTaskInstanceServiceGetTaskInstances({
-    dagId: dagId ?? "",
-    dagRunId: "~",
-    orderBy: ["-run_after"],
-    runAfterGte: startDate,
-    runAfterLte: endDate,
-    state: ["failed"],
+  const { data: failedTasks, isLoading } = useGetTaskInstances({
+    path: { dag_id: dagId ?? "", dag_run_id: "~" },
+    query: { order_by: ["-run_after"], run_after_gte: startDate, run_after_lte: endDate, state: ["failed"] },
   });
 
   const failedTaskCount = failedTasks?.total_entries ?? 0;
 
-  const { data: slowestTaskInstancesData, isLoading: isLoadingSlowestTaskInstances } =
-    useTaskInstanceServiceGetTaskInstances(
-      {
-        dagId: dagId ?? "",
-        dagRunId: "~",
+  const { data: slowestTaskInstancesData, isLoading: isLoadingSlowestTaskInstances } = useGetTaskInstances(
+    {
+      path: { dag_id: dagId ?? "", dag_run_id: "~" },
+      query: {
         limit: 10,
-        orderBy: ["-duration"],
-        runAfterGte: startDate,
-        runAfterLte: endDate,
+        order_by: ["-duration"],
+        run_after_gte: startDate,
+        run_after_lte: endDate,
         state: ["success", "failed"],
       },
-      undefined,
-      { enabled: Boolean(dagId) },
-    );
+    },
+    undefined,
+    { enabled: Boolean(dagId) },
+  );
 
   const [limit] = useLocalStorage<number>(dagRunsLimitKey(dagId ?? ""), 10);
 
-  const { data: failedRuns, isLoading: isLoadingFailedRuns } = useDagRunServiceGetDagRuns({
-    dagId: dagId ?? "",
-    limit,
-    runAfterGte: startDate,
-    runAfterLte: endDate,
-    state: ["failed"],
+  const { data: failedRuns, isLoading: isLoadingFailedRuns } = useGetDagRuns({
+    path: { dag_id: dagId ?? "" },
+    query: { limit, run_after_gte: startDate, run_after_lte: endDate, state: ["failed"] },
   });
   const { data: gridRuns, isLoading: isLoadingRuns } = useGridRuns({ limit });
   const refetchInterval = useAutoRefresh({ dagId });
   const isAutoRefreshing =
     Boolean(refetchInterval) && (gridRuns ?? []).some((run) => isStatePending(run.state));
-  const { data: assetEventsData, isLoading: isLoadingAssetEvents } = useAssetServiceGetAssetEvents({
-    limit,
-    orderBy: [assetSortBy],
-    sourceDagId: dagId,
-    timestampGte: startDate,
-    timestampLte: endDate,
+  const { data: assetEventsData, isLoading: isLoadingAssetEvents } = useGetAssetEvents({
+    query: {
+      limit,
+      order_by: [assetSortBy],
+      source_dag_id: dagId,
+      timestamp_gte: startDate,
+      timestamp_lte: endDate,
+    },
   });
-  const { data: pluginData } = usePluginServiceGetPlugins();
+  const { data: pluginData } = useGetPlugins();
   const reactApps = pluginData?.plugins.flatMap((plugin) => plugin.react_apps) ?? [];
   const dagOverviewReactPlugins = useScopedPluginViews(reactApps, "dag_overview");
 

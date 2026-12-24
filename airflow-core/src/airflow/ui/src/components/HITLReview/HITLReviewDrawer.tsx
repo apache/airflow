@@ -19,12 +19,12 @@
 import { CloseButton, Drawer, Portal } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { HITLDetail } from "openapi/requests/types.gen.ts";
+import type { HitlDetail } from "openapi/requests/types.gen.ts";
 
 import { HITLReviewDetail } from "./HITLReviewDetail.tsx";
 
 type HITLReviewDrawerProps = {
-  readonly detail?: HITLDetail;
+  readonly detail?: HitlDetail;
   readonly onClose: () => void;
   readonly open: boolean;
 };

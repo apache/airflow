@@ -18,7 +18,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { $DagRunType } from "openapi/requests/schemas.gen";
+import { DagRunTypeSchema } from "openapi/requests/schemas.gen";
 
 import { dagRunTypeOptions } from "./stateOptions";
 
@@ -28,7 +28,7 @@ describe("dagRunTypeOptions", () => {
     // DagRunType. A run type missing here is one nobody can filter for, even though the list it
     // filters shows those runs. `Array<...>` is not exhaustive on its own, so tsc cannot see this.
     const offered = dagRunTypeOptions.items.map((option) => option.value);
-    const missing = $DagRunType.enum.filter((runType) => !offered.includes(runType));
+    const missing = DagRunTypeSchema.enum.filter((runType) => !offered.includes(runType));
 
     expect(missing).toEqual([]);
   });

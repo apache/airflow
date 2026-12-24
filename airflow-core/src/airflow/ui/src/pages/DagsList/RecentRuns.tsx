@@ -22,7 +22,7 @@ import duration from "dayjs/plugin/duration";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
-import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import type { DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { StateIcon } from "src/components/StateIcon";
 import Time from "src/components/Time";
@@ -35,7 +35,7 @@ dayjs.extend(duration);
 
 const BAR_HEIGHT = 65;
 
-type LatestRun = DAGWithLatestDagRunsResponse["latest_dag_runs"][number];
+type LatestRun = DagWithLatestDagRunsResponse["latest_dag_runs"][number];
 
 const RecentRunTooltipContent = ({ run }: { readonly run: LatestRun }) => {
   const { t: translate } = useTranslation();
@@ -69,7 +69,7 @@ const RecentRunTooltipContent = ({ run }: { readonly run: LatestRun }) => {
 export const RecentRuns = ({
   latestRuns,
 }: {
-  readonly latestRuns: DAGWithLatestDagRunsResponse["latest_dag_runs"];
+  readonly latestRuns: DagWithLatestDagRunsResponse["latest_dag_runs"];
 }) => {
   if (!latestRuns.length) {
     return undefined;

@@ -18,7 +18,7 @@
  */
 import dayjs from "dayjs";
 
-import { useDeadlinesServiceGetDeadlines } from "openapi/queries";
+import { useGetDeadlines } from "openapi/queries";
 
 export const DASHBOARD_DEADLINE_LIMIT = 5;
 
@@ -35,14 +35,15 @@ type DashboardMissedDeadlinesQueryOptions = {
 export const useDashboardPendingDeadlines = ({ refetchInterval }: DashboardPendingDeadlinesQueryOptions) => {
   const now = dayjs().startOf("minute").toISOString();
 
-  return useDeadlinesServiceGetDeadlines(
+  return useGetDeadlines(
     {
-      dagId: "~",
-      dagRunId: "~",
-      deadlineTimeGt: now,
-      limit: DASHBOARD_DEADLINE_LIMIT,
-      missed: false,
-      orderBy: ["deadline_time"],
+      path: { dag_id: "~", dag_run_id: "~" },
+      query: {
+        deadline_time_gt: now,
+        limit: DASHBOARD_DEADLINE_LIMIT,
+        missed: false,
+        order_by: ["deadline_time"],
+      },
     },
     undefined,
     { refetchInterval },
@@ -54,15 +55,16 @@ export const useDashboardMissedDeadlines = ({
   refetchInterval,
   startDate,
 }: DashboardMissedDeadlinesQueryOptions) =>
-  useDeadlinesServiceGetDeadlines(
+  useGetDeadlines(
     {
-      dagId: "~",
-      dagRunId: "~",
-      deadlineTimeGte: startDate,
-      deadlineTimeLt: endDate,
-      limit: DASHBOARD_DEADLINE_LIMIT,
-      missed: true,
-      orderBy: ["-deadline_time"],
+      path: { dag_id: "~", dag_run_id: "~" },
+      query: {
+        deadline_time_gte: startDate,
+        deadline_time_lt: endDate,
+        limit: DASHBOARD_DEADLINE_LIMIT,
+        missed: true,
+        order_by: ["-deadline_time"],
+      },
     },
     undefined,
     { refetchInterval },

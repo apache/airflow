@@ -24,7 +24,7 @@ import { useTranslation } from "react-i18next";
 import { FiX } from "react-icons/fi";
 import { LuCheck } from "react-icons/lu";
 
-import type { DagRunMutableStates, DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunMutableStates, DagRunResponse } from "openapi/requests/types.gen";
 
 import { IconButton, Menu, Tooltip } from "src/system-components";
 
@@ -37,7 +37,7 @@ import { allowedStates } from "../utils";
 import MarkRunAsDialog from "./MarkRunAsDialog";
 
 type Props = {
-  readonly dagRun: DAGRunResponse;
+  readonly dagRun: DagRunResponse;
   readonly isHotkeyEnabled?: boolean;
 } & ButtonProps;
 

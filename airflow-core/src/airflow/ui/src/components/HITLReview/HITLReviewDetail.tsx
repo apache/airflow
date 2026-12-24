@@ -19,7 +19,7 @@
 import { Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { HITLDetail } from "openapi/requests/types.gen.ts";
+import type { HitlDetail } from "openapi/requests/types.gen.ts";
 
 import { HITLResponseForm } from "src/pages/HITLTaskInstances/HITLResponseForm.tsx";
 
@@ -30,7 +30,7 @@ export const HITLReviewDetail = ({
   onOpenTask,
   onResponded,
 }: {
-  readonly detail?: HITLDetail;
+  readonly detail?: HitlDetail;
   readonly onOpenTask: () => void;
   readonly onResponded: () => void;
 }) => {

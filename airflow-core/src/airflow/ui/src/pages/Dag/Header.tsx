@@ -21,7 +21,7 @@ import { useTranslation } from "react-i18next";
 import { FiBookOpen } from "react-icons/fi";
 import { useParams } from "react-router-dom";
 
-import type { DAGDetailsResponse, DagRunState } from "openapi/requests/types.gen";
+import type { DagDetailsResponse, DagRunState } from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
 
@@ -64,7 +64,7 @@ export const Header = ({
   error,
   latestRunInfo,
 }: {
-  readonly dag?: DAGDetailsResponse;
+  readonly dag?: DagDetailsResponse;
   readonly error?: unknown;
   readonly latestRunInfo?: LatestRunInfo;
 }) => {

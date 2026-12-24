@@ -20,10 +20,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useDagRunServiceClearDagRun,
-  UseDagRunServiceGetDagRunKeyFn,
-  useDagRunServiceGetDagRunsKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
+  useClearDagRun as useClearDagRunMutation,
+  UseGetDagRunKeyFn,
+  useGetDagRunsKey,
+  useGetTaskInstancesKey,
 } from "openapi/queries";
 
 import { createErrorToaster } from "src/utils";
@@ -56,9 +56,9 @@ export const useClearDagRun = ({
 
   const onSuccess = async () => {
     const queryKeys = [
-      [useTaskInstanceServiceGetTaskInstancesKey],
-      UseDagRunServiceGetDagRunKeyFn({ dagId, dagRunId }),
-      [useDagRunServiceGetDagRunsKey],
+      [useGetTaskInstancesKey],
+      UseGetDagRunKeyFn({ path: { dag_id: dagId, dag_run_id: dagRunId } }),
+      [useGetDagRunsKey],
       [useClearDagRunDryRunKey, dagId],
       ganttQueryKey(dagId, dagRunId),
       ...tiPerAttemptQueryKeys,
@@ -73,7 +73,7 @@ export const useClearDagRun = ({
     onSuccessConfirm();
   };
 
-  return useDagRunServiceClearDagRun({
+  return useClearDagRunMutation(undefined, {
     onError,
     onSuccess,
   });

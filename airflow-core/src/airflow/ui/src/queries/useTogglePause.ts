@@ -20,42 +20,43 @@ import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  UseDagRunServiceGetDagRunsKeyFn,
-  UseDagServiceGetDagDetailsKeyFn,
-  UseDagServiceGetDagKeyFn,
-  useDagServicePatchDag,
-  useDagServiceGetDagsUiKey,
-  UseTaskInstanceServiceGetTaskInstancesKeyFn,
+  UseGetDagRunsKeyFn,
+  UseGetDagDetailsKeyFn,
+  UseGetDagKeyFn,
+  usePatchDag,
+  useGetDagsUiKey,
+  UseGetTaskInstancesKeyFn,
 } from "openapi/queries";
+import type { Options } from "openapi/requests/sdk.gen";
 import type {
-  DAGDetailsResponse,
-  DAGPatchBody,
-  DAGResponse,
-  DAGWithLatestDagRunsCollectionResponse,
+  DagDetailsResponse,
+  DagResponse,
   DagSchedulingState,
+  DagWithLatestDagRunsCollectionResponse,
+  PatchDagData,
 } from "openapi/requests/types.gen";
 
 import { createErrorToaster } from "src/utils";
 
-type TogglePauseVariables = { dagId: string; requestBody: DAGPatchBody };
+type TogglePauseVariables = Options<PatchDagData, true>;
 
 type TogglePauseContext = {
-  previousDag: DAGResponse | undefined;
-  previousDagDetails: DAGDetailsResponse | undefined;
-  previousDagsLists: Array<[QueryKey, DAGWithLatestDagRunsCollectionResponse | undefined]>;
+  previousDag: DagResponse | undefined;
+  previousDagDetails: DagDetailsResponse | undefined;
+  previousDagsLists: Array<[QueryKey, DagWithLatestDagRunsCollectionResponse | undefined]>;
 };
 
 export const useTogglePause = ({ dagId }: { dagId: string }) => {
   const queryClient = useQueryClient();
   const { t: translate } = useTranslation();
 
-  const dagKey = UseDagServiceGetDagKeyFn({ dagId }, [{ dagId }]);
-  const dagDetailsKey = UseDagServiceGetDagDetailsKeyFn({ dagId }, [{ dagId }]);
-  const dagsListPrefix: QueryKey = [useDagServiceGetDagsUiKey];
+  const dagKey = UseGetDagKeyFn({ path: { dag_id: dagId } });
+  const dagDetailsKey = UseGetDagDetailsKeyFn({ path: { dag_id: dagId } });
+  const dagsListPrefix: QueryKey = [useGetDagsUiKey];
 
-  const onMutate = async ({ requestBody }: TogglePauseVariables): Promise<TogglePauseContext> => {
+  const onMutate = async ({ body }: TogglePauseVariables): Promise<TogglePauseContext> => {
     const nextSchedulingState: DagSchedulingState =
-      requestBody.scheduling_state ?? (requestBody.is_paused === true ? "paused" : "active");
+      body.scheduling_state ?? (body.is_paused === true ? "paused" : "active");
     const nextIsPaused = nextSchedulingState === "paused";
 
     // Cancel in-flight refetches so they cannot overwrite the optimistic update.
@@ -65,28 +66,28 @@ export const useTogglePause = ({ dagId }: { dagId: string }) => {
       queryClient.cancelQueries({ queryKey: dagsListPrefix }),
     ]);
 
-    const previousDag = queryClient.getQueryData<DAGResponse>(dagKey);
-    const previousDagDetails = queryClient.getQueryData<DAGDetailsResponse>(dagDetailsKey);
-    const previousDagsLists = queryClient.getQueriesData<DAGWithLatestDagRunsCollectionResponse>({
+    const previousDag = queryClient.getQueryData<DagResponse>(dagKey);
+    const previousDagDetails = queryClient.getQueryData<DagDetailsResponse>(dagDetailsKey);
+    const previousDagsLists = queryClient.getQueriesData<DagWithLatestDagRunsCollectionResponse>({
       queryKey: dagsListPrefix,
     });
 
     // Reflect the scheduling state immediately instead of waiting for the server round-trip.
     if (previousDag !== undefined) {
-      queryClient.setQueryData<DAGResponse>(dagKey, {
+      queryClient.setQueryData<DagResponse>(dagKey, {
         ...previousDag,
         is_paused: nextIsPaused,
         scheduling_state: nextSchedulingState,
       });
     }
     if (previousDagDetails !== undefined) {
-      queryClient.setQueryData<DAGDetailsResponse>(dagDetailsKey, {
+      queryClient.setQueryData<DagDetailsResponse>(dagDetailsKey, {
         ...previousDagDetails,
         is_paused: nextIsPaused,
         scheduling_state: nextSchedulingState,
       });
     }
-    queryClient.setQueriesData<DAGWithLatestDagRunsCollectionResponse>(
+    queryClient.setQueriesData<DagWithLatestDagRunsCollectionResponse>(
       { queryKey: dagsListPrefix },
       (current) =>
         current === undefined
@@ -133,14 +134,14 @@ export const useTogglePause = ({ dagId }: { dagId: string }) => {
       dagsListPrefix,
       dagKey,
       dagDetailsKey,
-      UseDagRunServiceGetDagRunsKeyFn({ dagId }, [{ dagId }]),
-      UseTaskInstanceServiceGetTaskInstancesKeyFn({ dagId, dagRunId: "~" }, [{ dagId, dagRunId: "~" }]),
+      UseGetDagRunsKeyFn({ path: { dag_id: dagId } }),
+      UseGetTaskInstancesKeyFn({ path: { dag_id: dagId, dag_run_id: "~" } }),
     ];
 
     await Promise.all(queryKeys.map((key) => queryClient.invalidateQueries({ queryKey: key })));
   };
 
-  return useDagServicePatchDag({
+  return usePatchDag(undefined, {
     onError,
     onMutate,
     onSettled,

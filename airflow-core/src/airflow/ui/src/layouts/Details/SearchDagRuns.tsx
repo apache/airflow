@@ -25,9 +25,9 @@ import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 
-import { UseDagRunServiceGetDagRunsKeyFn } from "openapi/queries";
-import { DagRunService } from "openapi/requests/services.gen";
-import type { DAGRunCollectionResponse } from "openapi/requests/types.gen";
+import { UseGetDagRunsKeyFn } from "openapi/queries";
+import { getDagRuns } from "openapi/requests/sdk.gen";
+import type { DagRunCollectionResponse } from "openapi/requests/types.gen";
 
 import { SearchSelect } from "src/components/SearchSelect";
 import { StateBadge } from "src/components/StateBadge";
@@ -90,24 +90,19 @@ export const SearchDagRuns = ({
   };
 
   const search = useDebouncedCallback((value: string) => {
+    const params = {
+      path: { dag_id: dagId },
+      query: { limit: SEARCH_LIMIT, order_by: NEWEST_FIRST, run_id_pattern: value },
+    };
+
     void queryClient
       .query({
-        queryFn: () =>
-          DagRunService.getDagRuns({
-            dagId,
-            limit: SEARCH_LIMIT,
-            orderBy: NEWEST_FIRST,
-            runIdPattern: value,
-          }),
-        queryKey: UseDagRunServiceGetDagRunsKeyFn({
-          dagId,
-          limit: SEARCH_LIMIT,
-          orderBy: NEWEST_FIRST,
-          runIdPattern: value,
-        }),
+        queryFn: ({ signal }) =>
+          getDagRuns({ ...params, signal, throwOnError: true }).then((res) => res.data),
+        queryKey: UseGetDagRunsKeyFn(params),
         staleTime: 0,
       })
-      .then((matched: DAGRunCollectionResponse) => setFound(matched.dag_runs.map(buildDagRunOption)));
+      .then((matched: DagRunCollectionResponse) => setFound(matched.dag_runs.map(buildDagRunOption)));
   }, 300);
 
   const onInputChange = (value: string) => {

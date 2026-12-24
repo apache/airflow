@@ -21,7 +21,7 @@ import { useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { CgRedo } from "react-icons/cg";
 
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { IconButton } from "src/system-components";
 
@@ -31,7 +31,7 @@ import { useShortcut } from "src/hooks/useShortcut";
 import ClearRunDialog from "./ClearRunDialog";
 
 type Props = {
-  readonly dagRun: DAGRunResponse;
+  readonly dagRun: DagRunResponse;
   readonly isHotkeyEnabled?: boolean;
 } & ButtonProps;
 

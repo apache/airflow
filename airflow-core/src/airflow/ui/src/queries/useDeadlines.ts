@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useDeadlinesServiceGetDeadlines } from "openapi/queries";
+import { useGetDeadlines } from "openapi/queries";
 
 import { useAutoRefresh } from "src/utils";
 
@@ -30,14 +30,8 @@ type UseDeadlinesParams = {
 export const useDeadlines = ({ dagId, enabled, limit, offset = 0 }: UseDeadlinesParams) => {
   const refetchInterval = useAutoRefresh({ checkPendingRuns: true, dagId });
 
-  return useDeadlinesServiceGetDeadlines(
-    {
-      dagId,
-      dagRunId: "~",
-      limit,
-      offset,
-      orderBy: ["deadline_time"],
-    },
+  return useGetDeadlines(
+    { path: { dag_id: dagId, dag_run_id: "~" }, query: { limit, offset, order_by: ["deadline_time"] } },
     undefined,
     {
       enabled,

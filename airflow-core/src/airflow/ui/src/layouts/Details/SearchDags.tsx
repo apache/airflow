@@ -25,9 +25,9 @@ import { useTranslation } from "react-i18next";
 import { useMatches, useNavigate } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 
-import { UseDagServiceGetDagsUiKeyFn } from "openapi/queries";
-import { DagService } from "openapi/requests/services.gen";
-import type { DAGWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
+import { UseGetDagsUiKeyFn } from "openapi/queries";
+import { getDagsUi } from "openapi/requests/sdk.gen";
+import type { DagWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
 
 import { AdvancedSearchToggle } from "src/components/AdvancedSearchToggle";
 import { SearchSelect } from "src/components/SearchSelect";
@@ -44,7 +44,7 @@ const ADVANCED_SEARCH_KEY = "breadcrumb-dags";
 
 /** Match anywhere in the name, or only at the start — the same choice the Dags list offers. */
 const buildNameArg = (value: string, matchAnywhere: boolean) =>
-  matchAnywhere ? { dagDisplayNamePattern: value } : { dagDisplayNamePrefixPattern: value };
+  matchAnywhere ? { dag_display_name_pattern: value } : { dag_display_name_prefix_pattern: value };
 
 const formatOptionLabel = (option: DagSearchOption) => (
   <Flex alignItems="center" gap={2} minW={0}>
@@ -86,19 +86,25 @@ export const SearchDags = ({
   const search = useDebouncedCallback((value: string, anywhere: boolean) => {
     void queryClient
       .query({
-        queryFn: () =>
-          DagService.getDagsUi({
+        queryFn: ({ signal }) =>
+          getDagsUi({
+            query: {
+              ...buildNameArg(value, anywhere),
+              dag_runs_limit: 1,
+              limit: SEARCH_LIMIT,
+            },
+            signal,
+            throwOnError: true,
+          }).then((res) => res.data),
+        queryKey: UseGetDagsUiKeyFn({
+          query: {
             ...buildNameArg(value, anywhere),
-            dagRunsLimit: 1,
-            limit: SEARCH_LIMIT,
-          }),
-        queryKey: UseDagServiceGetDagsUiKeyFn({
-          ...buildNameArg(value, anywhere),
-          dagRunsLimit: 1,
+            dag_runs_limit: 1,
+          },
         }),
         staleTime: 0,
       })
-      .then((matched: DAGWithLatestDagRunsCollectionResponse) => setFound(matched.dags.map(buildDagOption)));
+      .then((matched: DagWithLatestDagRunsCollectionResponse) => setFound(matched.dags.map(buildDagOption)));
   }, 300);
 
   const onInputChange = (value: string) => {

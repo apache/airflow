@@ -18,7 +18,7 @@
  */
 import { Box } from "@chakra-ui/react";
 
-import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import type { DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
 
@@ -45,7 +45,7 @@ import { getRowKey } from "./dagsListRowKey";
  * `flexRender` renders them as component types, so a new function identity each render would
  * remount the cell instead of updating it — see `DagsListCountsProvider`.
  */
-type CellProps = { readonly row: { readonly original: DAGWithLatestDagRunsResponse } };
+type CellProps = { readonly row: { readonly original: DagWithLatestDagRunsResponse } };
 
 export const SelectHeader = () => <SelectionHeaderCheckbox colorPalette="brand" />;
 
@@ -166,7 +166,7 @@ export const DeleteCell = ({ row: { original } }: CellProps) => (
 export const RecentTaskStateCountsCell = ({
   row: { original },
 }: {
-  readonly row: { readonly original: DAGWithLatestDagRunsResponse };
+  readonly row: { readonly original: DagWithLatestDagRunsResponse };
 }) => {
   const { recentTasks } = useDagsListCounts();
 

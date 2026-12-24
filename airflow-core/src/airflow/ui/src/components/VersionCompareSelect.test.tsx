@@ -34,7 +34,7 @@ vi.mock("react-router-dom", async () => {
   return { ...actual, useParams: () => ({ dagId: "test_dag" }) };
 });
 
-vi.mock("openapi/queries", () => ({ useDagVersionServiceGetDagVersions: mockGetDagVersions }));
+vi.mock("openapi/queries", () => ({ useGetDagVersions: mockGetDagVersions }));
 
 const versions: Array<DagVersionResponse> = [3, 2, 1].map((versionNumber) => ({
   bundle_name: "dags-folder",
@@ -53,7 +53,10 @@ describe("VersionCompareSelect", () => {
 
     render(<VersionCompareSelect label="Compare from" onVersionChange={vi.fn()} />, { wrapper: Wrapper });
 
-    expect(mockGetDagVersions).toHaveBeenCalledWith({ dagId: "test_dag", orderBy: ["-version_number"] });
+    expect(mockGetDagVersions).toHaveBeenCalledWith({
+      path: { dag_id: "test_dag" },
+      query: { order_by: ["-version_number"] },
+    });
   });
 
   it("prompts with a translated placeholder when the caller supplies none", () => {

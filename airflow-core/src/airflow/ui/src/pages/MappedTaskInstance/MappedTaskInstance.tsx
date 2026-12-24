@@ -20,7 +20,7 @@ import { useTranslation } from "react-i18next";
 import { MdDetails, MdOutlineTask } from "react-icons/md";
 import { useParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRun } from "openapi/queries";
+import { useGetDagRun } from "openapi/queries";
 
 import { DetailsPanel } from "src/layouts/Details/DetailsPanel";
 
@@ -37,7 +37,7 @@ export const MappedTaskInstance = () => {
 
   // Pass the run state so the summaries stream keeps auto-refreshing while the run is running;
   // without it the Header and Details tab would freeze on the first fetch.
-  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
+  const { data: dagRun } = useGetDagRun({ path: { dag_id: dagId, dag_run_id: runId } }, undefined, {
     enabled: Boolean(runId),
   });
   const { summariesByRunId } = useGridTiSummariesStream({

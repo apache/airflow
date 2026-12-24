@@ -22,8 +22,7 @@ import { Box, Button, Flex, HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle } from "react-icons/fi";
 
-import { useAuthLinksServiceGenerateToken } from "openapi/queries";
-import type { GenerateTokenResponse } from "openapi/requests/types.gen";
+import { type GenerateTokenMutationResult, useGenerateToken } from "openapi/queries";
 
 import { Modal, toaster, ClipboardIconButton, ClipboardInput, ClipboardRoot } from "src/system-components";
 
@@ -53,7 +52,7 @@ const TokenGenerationModal = ({ isOpen, onClose }: TokenGenerationModalProps) =>
   const [generatedToken, setGeneratedToken] = useState<string>();
   const [expiresIn, setExpiresIn] = useState<number>();
 
-  const { isPending, mutate: generateToken } = useAuthLinksServiceGenerateToken({
+  const { isPending, mutate: generateToken } = useGenerateToken(undefined, {
     onError: (error: unknown) => {
       toaster.create({
         description: error instanceof Error ? error.message : translate("tokenGeneration.errorDescription"),
@@ -61,9 +60,11 @@ const TokenGenerationModal = ({ isOpen, onClose }: TokenGenerationModalProps) =>
         type: "error",
       });
     },
-    onSuccess: (data: GenerateTokenResponse) => {
-      setGeneratedToken(data.access_token);
-      setExpiresIn(data.expires_in_seconds);
+    onSuccess: (response: GenerateTokenMutationResult) => {
+      if (response.data) {
+        setGeneratedToken(response.data.access_token);
+        setExpiresIn(response.data.expires_in_seconds);
+      }
     },
   });
 
@@ -75,7 +76,7 @@ const TokenGenerationModal = ({ isOpen, onClose }: TokenGenerationModalProps) =>
   }, [onClose]);
 
   const handleGenerate = useCallback(() => {
-    generateToken({ requestBody: { token_type: tokenType } });
+    generateToken({ body: { token_type: tokenType } });
   }, [generateToken, tokenType]);
 
   return (

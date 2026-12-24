@@ -22,7 +22,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
-import { useJobServiceGetJobs } from "openapi/queries";
+import { useGetJobs } from "openapi/queries";
 import type { JobResponse, TaskInstanceState } from "openapi/requests/types.gen";
 
 import { DataTable } from "src/components/DataTable";
@@ -146,19 +146,21 @@ export const Jobs = () => {
   const filteredEndDateLte = searchParams.get(SearchParamsKeys.END_DATE_LTE);
   const teams = searchParams.getAll(SearchParamsKeys.TEAMS);
 
-  const { data, error, isLoading } = useJobServiceGetJobs({
-    endDateGte: filteredEndDateGte ?? undefined,
-    endDateLte: filteredEndDateLte ?? undefined,
-    executorClass: filteredExecutorClass ?? undefined,
-    hostname: filteredHostname ?? undefined,
-    jobState: filteredJobState ?? undefined,
-    jobType: filteredJobType ?? undefined,
-    limit: pagination.pageSize,
-    offset: pagination.pageIndex * pagination.pageSize,
-    orderBy,
-    startDateGte: filteredStartDateGte ?? undefined,
-    startDateLte: filteredStartDateLte ?? undefined,
-    teams: teams.length > 0 ? teams : undefined,
+  const { data, error, isLoading } = useGetJobs({
+    query: {
+      end_date_gte: filteredEndDateGte ?? undefined,
+      end_date_lte: filteredEndDateLte ?? undefined,
+      executor_class: filteredExecutorClass ?? undefined,
+      hostname: filteredHostname ?? undefined,
+      job_state: filteredJobState ?? undefined,
+      job_type: filteredJobType ?? undefined,
+      limit: pagination.pageSize,
+      offset: pagination.pageIndex * pagination.pageSize,
+      order_by: orderBy,
+      start_date_gte: filteredStartDateGte ?? undefined,
+      start_date_lte: filteredStartDateLte ?? undefined,
+      teams: teams.length > 0 ? teams : undefined,
+    },
   });
 
   return (

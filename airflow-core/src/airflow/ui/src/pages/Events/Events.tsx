@@ -22,7 +22,7 @@ import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useEventLogServiceGetEventLogs } from "openapi/queries";
+import { useGetEventLogs } from "openapi/queries";
 import type { EventLogResponse } from "openapi/requests/types.gen";
 
 import { DataTable } from "src/components/DataTable";
@@ -219,59 +219,61 @@ export const Events = () => {
   const beforeDate = beforeFilter !== null && dayjs(beforeFilter).isValid() ? beforeFilter : undefined;
 
   const dagIdArg = useAdvancedSearchArg({
-    patternApiKey: "dagIdPattern",
-    prefixApiKey: "dagIdPrefixPattern",
+    patternApiKey: "dag_id_pattern",
+    prefixApiKey: "dag_id_prefix_pattern",
     storageKey: DAG_ID_PARAM,
     value: dagIdFilter,
   });
   const eventArg = useAdvancedSearchArg({
-    patternApiKey: "eventPattern",
-    prefixApiKey: "eventPrefixPattern",
+    patternApiKey: "event_pattern",
+    prefixApiKey: "event_prefix_pattern",
     storageKey: EVENT_TYPE_PARAM,
     value: eventTypeFilter,
   });
   const ownerArg = useAdvancedSearchArg({
-    patternApiKey: "ownerDisplayNamePattern",
-    prefixApiKey: "ownerDisplayNamePrefixPattern",
+    patternApiKey: "owner_display_name_pattern",
+    prefixApiKey: "owner_display_name_prefix_pattern",
     storageKey: USER_PARAM,
     value: userFilter,
   });
   const runIdArg = useAdvancedSearchArg({
-    patternApiKey: "runIdPattern",
-    prefixApiKey: "runIdPrefixPattern",
+    patternApiKey: "run_id_pattern",
+    prefixApiKey: "run_id_prefix_pattern",
     storageKey: RUN_ID_PARAM,
     value: runIdFilter,
   });
   const taskIdArg = useAdvancedSearchArg({
-    patternApiKey: "taskIdPattern",
-    prefixApiKey: "taskIdPrefixPattern",
+    patternApiKey: "task_id_pattern",
+    prefixApiKey: "task_id_prefix_pattern",
     storageKey: TASK_ID_PARAM,
     value: taskIdFilter,
   });
 
-  const { data, error, isLoading } = useEventLogServiceGetEventLogs(
+  const { data, error, isLoading } = useGetEventLogs(
     {
-      after: afterDate,
-      before: beforeDate,
-      cursor: cursor ?? "",
-      // Use exact match for URL params (dag/run/task context)
-      dagId: dagId ?? undefined,
-      // Use pattern search for filter inputs (partial matching)
-      ...dagIdArg,
-      ...eventArg,
-      limit: pagination.pageSize,
-      // A loop pass shares its public map index with every other pass, so its coordinates select it.
-      mapIndex: regional ? undefined : mapIndexNumber,
-      orderBy,
-      ...ownerArg,
-      regionId: regional ? coordinates.regionId : undefined,
-      regionIndex: regional ? coordinates.regionIndex : undefined,
-      runId: runId ?? undefined,
-      ...runIdArg,
-      taskId: taskId ?? undefined,
-      ...taskIdArg,
-      teams: teams.length > 0 ? teams : undefined,
-      tryNumber: tryNumberNumber,
+      query: {
+        after: afterDate,
+        before: beforeDate,
+        cursor: cursor ?? "",
+        // Use exact match for URL params (dag/run/task context)
+        dag_id: dagId ?? undefined,
+        // Use pattern search for filter inputs (partial matching)
+        ...dagIdArg,
+        ...eventArg,
+        limit: pagination.pageSize,
+        // A loop pass shares its public map index with every other pass, so its coordinates select it.
+        map_index: regional ? undefined : mapIndexNumber,
+        order_by: orderBy,
+        ...ownerArg,
+        region_id: regional ? coordinates.regionId : undefined,
+        region_index: regional ? coordinates.regionIndex : undefined,
+        run_id: runId ?? undefined,
+        ...runIdArg,
+        task_id: taskId ?? undefined,
+        ...taskIdArg,
+        teams: teams.length > 0 ? teams : undefined,
+        try_number: tryNumberNumber,
+      },
     },
     undefined,
     { placeholderData: (prev) => prev },

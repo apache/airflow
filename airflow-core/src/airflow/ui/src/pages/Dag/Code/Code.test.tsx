@@ -47,15 +47,15 @@ vi.mock("react-router-dom", async () => {
 
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof OpenapiQueries>()),
-  useDagRunServiceGetDagRun: vi.fn(() => ({ data: undefined })),
-  useDagServiceGetDagDetails: vi.fn(() => ({ data: undefined, error: null, isLoading: false })),
-  useDagSourceServiceGetDagSource: vi.fn(() => ({
+  useGetDagDetails: vi.fn(() => ({ data: undefined, error: null, isLoading: false })),
+  useGetDagRun: vi.fn(() => ({ data: undefined })),
+  useGetDagSource: vi.fn(() => ({
     data: { content: source, dag_id: "example", language: "python", version_number: 1 },
     error: null,
     isLoading: false,
   })),
-  useDagVersionServiceGetDagVersion: vi.fn(() => ({ data: undefined })),
-  useDagVersionServiceGetDagVersions: vi.fn(() => ({ data: { dag_versions: [], total_entries: 0 } })),
+  useGetDagVersion: vi.fn(() => ({ data: undefined })),
+  useGetDagVersions: vi.fn(() => ({ data: { dag_versions: [], total_entries: 0 } })),
 }));
 
 vi.mock("src/hooks/useSelectedVersion", () => ({ default: vi.fn(() => undefined) }));

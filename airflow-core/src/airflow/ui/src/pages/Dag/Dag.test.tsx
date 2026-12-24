@@ -34,8 +34,8 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useDagServiceGetDagDetails: vi.fn(() => ({ data: undefined, error: null })),
-    useDagServiceGetLatestRunInfo: vi.fn(),
+    useGetDagDetails: vi.fn(() => ({ data: undefined, error: null })),
+    useGetLatestRunInfo: vi.fn(),
   };
 });
 vi.mock("src/hooks/usePluginTabs", () => ({ usePluginTabs: vi.fn(() => []) }));
@@ -53,16 +53,16 @@ vi.mock("src/utils", async () => {
   return { ...actual, useAutoRefresh: vi.fn(() => false), useDocumentTitle: vi.fn() };
 });
 
-const { useDagServiceGetLatestRunInfo } = await import("openapi/queries");
+const { useGetLatestRunInfo } = await import("openapi/queries");
 
 describe("Dag", () => {
   // The latest-run lookup is about a run, not the Dag, so its failure belongs on the card and the
   // Dag chip stays quiet.
   it("reports a failed latest-run lookup on the card", () => {
-    vi.mocked(useDagServiceGetLatestRunInfo).mockReturnValue({
+    vi.mocked(useGetLatestRunInfo).mockReturnValue({
       data: undefined,
       error: new Error("request failed"),
-    } as unknown as ReturnType<typeof useDagServiceGetLatestRunInfo>);
+    } as unknown as ReturnType<typeof useGetLatestRunInfo>);
 
     render(
       <BaseWrapper>

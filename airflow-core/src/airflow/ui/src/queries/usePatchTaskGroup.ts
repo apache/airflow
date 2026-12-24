@@ -19,10 +19,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import {
-  useTaskInstanceServiceGetTaskInstancesKey,
-  useTaskInstanceServicePatchTaskGroupInstances,
-} from "openapi/queries";
+import { useGetTaskInstancesKey, usePatchTaskGroupInstances } from "openapi/queries";
 
 import { createErrorToaster } from "src/utils";
 
@@ -57,7 +54,7 @@ export const usePatchTaskGroup = ({
 
   const onSuccessFn = async () => {
     const queryKeys = [
-      [useTaskInstanceServiceGetTaskInstancesKey],
+      [useGetTaskInstancesKey],
       [usePatchTaskGroupDryRunKey, dagId, dagRunId, groupId],
       [useClearTaskInstancesDryRunKey, dagId],
       ...tiPerAttemptQueryKeys,
@@ -73,7 +70,7 @@ export const usePatchTaskGroup = ({
     }
   };
 
-  return useTaskInstanceServicePatchTaskGroupInstances({
+  return usePatchTaskGroupInstances(undefined, {
     onError,
     onSuccess: onSuccessFn,
   });

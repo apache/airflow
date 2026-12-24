@@ -24,7 +24,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
-import { useConnectionServiceGetConnections } from "openapi/queries";
+import { useGetConnections } from "openapi/queries";
 import type { ConnectionResponse } from "openapi/requests/types.gen";
 
 import { Tooltip, ActionBar } from "src/system-components";
@@ -157,13 +157,15 @@ export const Connections = () => {
   const { pagination, sorting } = tableURLState;
   const [sort] = sorting;
   const orderBy = sort ? [`${sort.desc ? "-" : ""}${sort.id}`] : ["connection_id"];
-  const { data, error, isLoading } = useConnectionServiceGetConnections({
-    ...(advancedSearch.enabled
-      ? { connectionIdPattern: connectionIdPattern ?? undefined }
-      : { connectionIdPrefixPattern: connectionIdPattern ?? undefined }),
-    limit: pagination.pageSize,
-    offset: pagination.pageIndex * pagination.pageSize,
-    orderBy,
+  const { data, error, isLoading } = useGetConnections({
+    query: {
+      ...(advancedSearch.enabled
+        ? { connection_id_pattern: connectionIdPattern ?? undefined }
+        : { connection_id_prefix_pattern: connectionIdPattern ?? undefined }),
+      limit: pagination.pageSize,
+      offset: pagination.pageIndex * pagination.pageSize,
+      order_by: orderBy,
+    },
   });
 
   const { allRowsSelected, clearSelections, handleRowSelect, handleSelectAll, selectedRows } =

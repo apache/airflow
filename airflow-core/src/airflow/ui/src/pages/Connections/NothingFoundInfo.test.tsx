@@ -30,7 +30,7 @@ const mockVersion = vi.hoisted(() => ({ version: "99.0.0" }));
 
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof OpenApiQueries>()),
-  useVersionServiceGetVersion: () => ({ data: mockVersion }),
+  useGetVersion: () => ({ data: mockVersion }),
 }));
 
 describe("NothingFoundInfo", () => {

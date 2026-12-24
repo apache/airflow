@@ -24,15 +24,17 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { UseTaskInstanceServiceGetMappedTaskInstanceTriesKeyFn } from "openapi/queries";
-import {
-  TaskInstanceService,
-  type TaskInstanceHistoryCollectionResponse,
-  type TaskInstanceHistoryResponse,
-  type TaskInstanceResponse,
-} from "openapi/requests";
+import { UseGetMappedTaskInstanceTriesKeyFn } from "openapi/queries";
+import { getMappedTaskInstanceTries } from "openapi/requests/sdk.gen";
+import type {
+  TaskInstanceHistoryCollectionResponse,
+  TaskInstanceHistoryResponse,
+  TaskInstanceResponse,
+} from "openapi/requests/types.gen";
 
 import { TaskTrySelect } from "./TaskTrySelect";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("src/components/StateBadge", () => ({
   StateBadge: ({ children, state }: { readonly children?: ReactNode; readonly state?: string | null }) => (
@@ -140,32 +142,39 @@ describe("TaskTrySelect", () => {
     const queryClient = createQueryClient();
     const regionId = "11111111-1111-4111-8111-111111111111";
     const taskInstance = { ...buildTaskInstance(TASK_A, 2), region_id: regionId, region_index: 3 };
-    const fetch = vi
-      .spyOn(TaskInstanceService, "getMappedTaskInstanceTries")
-      .mockResolvedValue(buildTaskTries([taskInstance]));
+    const fetch = vi.mocked(getMappedTaskInstanceTries).mockResolvedValue({
+      data: buildTaskTries([taskInstance]),
+    } as unknown as Awaited<ReturnType<typeof getMappedTaskInstanceTries>>);
 
     render(<TaskTrySelect taskInstance={taskInstance} />, { wrapper: createWrapper(queryClient) });
     await waitFor(() =>
-      expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ mapIndex: -1, regionId, regionIndex: 3 })),
+      expect(fetch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: expect.objectContaining({ map_index: -1 }) as unknown,
+          query: expect.objectContaining({ region_id: regionId, region_index: 3 }) as unknown,
+        }),
+      ),
     );
   });
 
   it("refetches cached tries immediately when switching tasks", async () => {
     const queryClient = createQueryClient();
     const params = {
-      dagId: DAG_ID,
-      dagRunId: DAG_RUN_ID,
-      mapIndex: -1,
-      taskId: TASK_A,
+      path: {
+        dag_id: DAG_ID,
+        dag_run_id: DAG_RUN_ID,
+        map_index: -1,
+        task_id: TASK_A,
+      },
     };
 
     queryClient.setQueryData(
-      UseTaskInstanceServiceGetMappedTaskInstanceTriesKeyFn(params),
+      UseGetMappedTaskInstanceTriesKeyFn(params),
       buildTaskTries([1, 2].map((tryNumber) => buildTaskTry(TASK_A, tryNumber))),
     );
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstanceTries").mockResolvedValue(
-      buildTaskTries([1, 2, 3].map((tryNumber) => buildTaskTry(TASK_A, tryNumber))),
-    );
+    vi.mocked(getMappedTaskInstanceTries).mockResolvedValue({
+      data: buildTaskTries([1, 2, 3].map((tryNumber) => buildTaskTry(TASK_A, tryNumber))),
+    } as unknown as Awaited<ReturnType<typeof getMappedTaskInstanceTries>>);
 
     const { rerender } = render(
       <TaskTrySelect selectedTryNumber={1} taskInstance={buildTaskInstance(TASK_B, 1)} />,
@@ -175,7 +184,7 @@ describe("TaskTrySelect", () => {
     rerender(<TaskTrySelect selectedTryNumber={3} taskInstance={buildTaskInstance(TASK_A, 3)} />);
 
     await expectTries([1, 2, 3]);
-    expect(TaskInstanceService.getMappedTaskInstanceTries).toHaveBeenCalledWith(params);
+    expect(getMappedTaskInstanceTries).toHaveBeenCalledWith(expect.objectContaining(params));
   });
 
   it("keeps positive tries unique while switching between task instances", async () => {
@@ -190,9 +199,9 @@ describe("TaskTrySelect", () => {
       task_2: buildTaskTries([buildTaskTry("task_2", 1), buildTaskTry("task_2", 2)]),
     };
 
-    const getTries = vi
-      .spyOn(TaskInstanceService, "getMappedTaskInstanceTries")
-      .mockResolvedValue(histories.start);
+    const getTries = vi.mocked(getMappedTaskInstanceTries).mockResolvedValue({
+      data: histories.start,
+    } as unknown as Awaited<ReturnType<typeof getMappedTaskInstanceTries>>);
 
     const { rerender } = render(<TaskTrySelect taskInstance={buildTaskInstance("start", 4)} />, {
       wrapper: createWrapper(queryClient),
@@ -200,19 +209,27 @@ describe("TaskTrySelect", () => {
 
     await expectTries([1, 2, 3, 4]);
 
-    getTries.mockResolvedValue(histories.task_1);
+    getTries.mockResolvedValue({ data: histories.task_1 } as unknown as Awaited<
+      ReturnType<typeof getMappedTaskInstanceTries>
+    >);
     rerender(<TaskTrySelect taskInstance={buildTaskInstance("task_1", 2)} />);
     await expectTries([1, 2]);
 
-    getTries.mockResolvedValue(histories.task_2);
+    getTries.mockResolvedValue({ data: histories.task_2 } as unknown as Awaited<
+      ReturnType<typeof getMappedTaskInstanceTries>
+    >);
     rerender(<TaskTrySelect taskInstance={buildTaskInstance("task_2", 2)} />);
     await expectTries([1, 2]);
 
-    getTries.mockResolvedValue(histories.task_1);
+    getTries.mockResolvedValue({ data: histories.task_1 } as unknown as Awaited<
+      ReturnType<typeof getMappedTaskInstanceTries>
+    >);
     rerender(<TaskTrySelect taskInstance={buildTaskInstance("task_1", 2)} />);
     await expectTries([1, 2]);
 
-    getTries.mockResolvedValue(histories.start);
+    getTries.mockResolvedValue({ data: histories.start } as unknown as Awaited<
+      ReturnType<typeof getMappedTaskInstanceTries>
+    >);
     rerender(<TaskTrySelect taskInstance={buildTaskInstance("start", 4)} />);
     await expectTries([1, 2, 3, 4]);
   });
@@ -220,10 +237,12 @@ describe("TaskTrySelect", () => {
   it("uses the current try state including pending retries and cleared tries", async () => {
     const queryClient = createQueryClient();
     const params = {
-      dagId: DAG_ID,
-      dagRunId: DAG_RUN_ID,
-      mapIndex: 1,
-      taskId: "mapped_task",
+      path: {
+        dag_id: DAG_ID,
+        dag_run_id: DAG_RUN_ID,
+        map_index: 1,
+        task_id: "mapped_task",
+      },
     };
     const history = buildTaskTries([
       buildTaskTry("mapped_task", 1, { mapIndex: 1 }),
@@ -231,8 +250,10 @@ describe("TaskTrySelect", () => {
     ]);
     const onSelectTryNumber = vi.fn();
 
-    queryClient.setQueryData(UseTaskInstanceServiceGetMappedTaskInstanceTriesKeyFn(params), history);
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstanceTries").mockResolvedValue(history);
+    queryClient.setQueryData(UseGetMappedTaskInstanceTriesKeyFn(params), history);
+    vi.mocked(getMappedTaskInstanceTries).mockResolvedValue({
+      data: history,
+    } as unknown as Awaited<ReturnType<typeof getMappedTaskInstanceTries>>);
 
     const { rerender } = render(
       <TaskTrySelect
@@ -267,7 +288,7 @@ describe("TaskTrySelect", () => {
     fireEvent.click(screen.getByTestId("log-attempt-select-button-1"));
     expect(onSelectTryNumber).toHaveBeenCalledOnce();
     expect(onSelectTryNumber).toHaveBeenCalledWith(1);
-    expect(TaskInstanceService.getMappedTaskInstanceTries).toHaveBeenCalledWith(params);
+    expect(getMappedTaskInstanceTries).toHaveBeenCalledWith(expect.objectContaining(params));
 
     rerender(<TaskTrySelect taskInstance={buildTaskInstance("mapped_task", 0, { mapIndex: 1 })} />);
     expect(screen.queryByTestId(/^log-attempt-select-button-/u)).toBeNull();

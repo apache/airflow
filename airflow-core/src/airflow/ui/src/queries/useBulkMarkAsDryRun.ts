@@ -20,7 +20,7 @@ import { useMemo } from "react";
 
 import { useQueries } from "@tanstack/react-query";
 
-import { TaskInstanceService } from "openapi/requests/services.gen";
+import { patchTaskInstanceDryRun } from "openapi/requests/sdk.gen";
 import type {
   TaskInstanceCollectionResponse,
   TaskInstanceResponse,
@@ -58,12 +58,9 @@ export const useBulkMarkAsDryRun = (
   const results = useQueries({
     queries: affectedInstances.map((taskInstance) => ({
       enabled,
-      queryFn: () =>
-        TaskInstanceService.patchTaskInstanceDryRun({
-          dagId: taskInstance.dag_id,
-          dagRunId: taskInstance.dag_run_id,
-          mapIndex: taskInstance.map_index,
-          requestBody: {
+      queryFn: ({ signal }) =>
+        patchTaskInstanceDryRun({
+          body: {
             ...(taskInstance.region_id === undefined
               ? {}
               : { region_id: taskInstance.region_id, region_index: taskInstance.region_index }),
@@ -73,8 +70,15 @@ export const useBulkMarkAsDryRun = (
             include_upstream: options.includeUpstream,
             new_state: targetState,
           },
-          taskId: taskInstance.task_id,
-        }),
+          path: {
+            dag_id: taskInstance.dag_id,
+            dag_run_id: taskInstance.dag_run_id,
+            task_id: taskInstance.task_id,
+          },
+          query: { map_index: taskInstance.map_index },
+          signal,
+          throwOnError: true,
+        }).then((res) => res.data),
       queryKey: [
         useBulkMarkAsDryRunKey,
         taskInstance.dag_id,

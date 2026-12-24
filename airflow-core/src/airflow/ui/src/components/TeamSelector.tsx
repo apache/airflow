@@ -23,14 +23,14 @@ import { Select } from "chakra-react-select";
 import { type Control, Controller, type FieldValues, type Path } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 
-import { useTeamsServiceListTeams } from "openapi/queries";
+import { useListTeams } from "openapi/queries";
 
 type Props<T extends FieldValues = FieldValues> = {
   readonly control: Control<T>;
 };
 
 export const TeamSelector = <T extends FieldValues = FieldValues>({ control }: Props<T>) => {
-  const { data, isLoading } = useTeamsServiceListTeams({ orderBy: ["name"] });
+  const { data, isLoading } = useListTeams({ query: { order_by: ["name"] } });
   const options = useMemo(
     () =>
       (data?.teams ?? []).map((team: { name: string }) => ({

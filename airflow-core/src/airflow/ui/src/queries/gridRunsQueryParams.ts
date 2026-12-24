@@ -16,7 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import type { Options } from "openapi/requests/sdk.gen";
 import type { GetGridRunsData } from "openapi/requests/types.gen";
+
+type GridRunsQuery = NonNullable<GetGridRunsData["query"]>;
 
 /**
  * The Grid's runs query arguments, shared by `useGridRuns` and the Dag route loader so the prefetched first
@@ -27,10 +30,12 @@ export const getGridRunsParams = ({
   limit,
   offset,
   ...filters
-}: Omit<GetGridRunsData, "orderBy">): GetGridRunsData => ({
-  dagId,
-  limit,
-  offset,
-  orderBy: ["-run_after"],
-  ...filters,
+}: { dagId: string } & Omit<GridRunsQuery, "order_by">): Options<GetGridRunsData, true> => ({
+  path: { dag_id: dagId },
+  query: {
+    limit,
+    offset,
+    order_by: ["-run_after"],
+    ...filters,
+  },
 });

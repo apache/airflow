@@ -59,7 +59,7 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useDagRunServiceGetDagRuns: vi.fn(() => ({
+    useGetDagRuns: vi.fn(() => ({
       data: {
         dag_runs: [
           {

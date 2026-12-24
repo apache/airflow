@@ -20,7 +20,7 @@ import { type ReactNode, useState } from "react";
 
 import { useTranslation } from "react-i18next";
 
-import { useDagServiceGetDagsUi } from "openapi/queries";
+import { useGetDagsUi } from "openapi/queries";
 
 import { CrumbSwitcher, type CrumbShape } from "src/components/Breadcrumb";
 
@@ -48,7 +48,7 @@ type Props = {
 export const DagSwitcherButton = ({ children, dagId, shape }: Props) => {
   const { t: translate } = useTranslation();
   const [open, setOpen] = useState(false);
-  const { data } = useDagServiceGetDagsUi({ dagRunsLimit: 1, limit: SEARCH_LIMIT });
+  const { data } = useGetDagsUi({ query: { dag_runs_limit: 1, limit: SEARCH_LIMIT } });
   const dags = data === undefined ? NO_DAGS : data.dags.map(buildDagOption);
 
   useShortcut({

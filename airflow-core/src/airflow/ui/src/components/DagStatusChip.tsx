@@ -20,11 +20,7 @@ import { useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuFileWarning } from "react-icons/lu";
 
-import {
-  useDagServiceGetDag,
-  useDagWarningServiceListDagWarnings,
-  useImportErrorServiceGetImportErrors,
-} from "openapi/queries";
+import { useGetDag, useListDagWarnings, useGetImportErrors } from "openapi/queries";
 
 import { DAGWarningsModal } from "src/components/DAGWarningsModal";
 import { StatusChip } from "src/components/StatusChip";
@@ -41,16 +37,16 @@ export const DagStatusChip = ({ dagId, error }: { readonly dagId: string; readon
   const { t: translate } = useTranslation(["common", "dag", "dashboard", "components"]);
   const { onClose, onOpen, open } = useDisclosure();
 
-  const { data: dag } = useDagServiceGetDag({ dagId }, undefined, { enabled: dagId !== "" });
+  const { data: dag } = useGetDag({ path: { dag_id: dagId } }, undefined, { enabled: dagId !== "" });
   const relativeFileloc = dag?.relative_fileloc ?? "";
   const isStale = dag?.is_stale ?? false;
 
-  const { data: importErrorData } = useImportErrorServiceGetImportErrors(
-    { bundleName: dag?.bundle_name ?? undefined, filename: relativeFileloc },
+  const { data: importErrorData } = useGetImportErrors(
+    { query: { bundle_name: dag?.bundle_name ?? undefined, filename: relativeFileloc } },
     undefined,
     { enabled: isStale && relativeFileloc.length > 0 },
   );
-  const { data: warningData } = useDagWarningServiceListDagWarnings({ dagId }, undefined, {
+  const { data: warningData } = useListDagWarnings({ query: { dag_id: dagId } }, undefined, {
     enabled: dagId !== "",
   });
 

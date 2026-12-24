@@ -21,10 +21,10 @@ import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
 
 import {
-  useDurableExecutionServiceGetDurableExecutionKey,
-  useTaskStateStoreServiceClearTaskStateStore,
-  useTaskStateStoreServiceGetTaskStateStoreKey,
-  useTaskStateStoreServiceListTaskStateStoreKey,
+  useGetDurableExecutionKey,
+  useClearTaskStateStore,
+  useGetTaskStateStoreKey,
+  useListTaskStateStoreKey,
 } from "openapi/queries";
 
 import DeleteDialog from "src/components/DeleteDialog";
@@ -44,13 +44,10 @@ export const ClearAllTaskStateStoreButton = ({ dagId, mapIndex, runId, taskId }:
   const { t: translate } = useTranslation("dag");
   const { onClose, onOpen, open } = useDisclosure();
 
-  const { isPending, mutate } = useTaskStateStoreServiceClearTaskStateStore(
+  const { isPending, mutate } = useClearTaskStateStore(
+    undefined,
     useStoreMutation({
-      invalidationKeys: [
-        useTaskStateStoreServiceListTaskStateStoreKey,
-        useTaskStateStoreServiceGetTaskStateStoreKey,
-        useDurableExecutionServiceGetDurableExecutionKey,
-      ],
+      invalidationKeys: [useListTaskStateStoreKey, useGetTaskStateStoreKey, useGetDurableExecutionKey],
       onSuccessConfirm: onClose,
       operation: "delete",
       resourceName: translate("taskStateStore.clearAll.resource"),
@@ -67,7 +64,16 @@ export const ClearAllTaskStateStoreButton = ({ dagId, mapIndex, runId, taskId }:
         deleteButtonText={translate("taskStateStore.clearAll.title")}
         isDeleting={isPending}
         onClose={onClose}
-        onDelete={() => mutate({ ...coordinates, dagId, dagRunId: runId, mapIndex, taskId })}
+        onDelete={() =>
+          mutate({
+            path: { dag_id: dagId, dag_run_id: runId, task_id: taskId },
+            query: {
+              map_index: mapIndex,
+              region_id: coordinates.regionId,
+              region_index: coordinates.regionIndex,
+            },
+          })
+        }
         open={open}
         resourceName={translate("taskStateStore.clearAll.resource")}
         title={translate("taskStateStore.clearAll.title")}

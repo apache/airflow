@@ -18,8 +18,8 @@
  */
 import { useQuery } from "@tanstack/react-query";
 
-import { useTaskInstanceServiceGetTaskInstancesKey } from "openapi/queries";
-import { TaskInstanceService } from "openapi/requests/services.gen";
+import { useGetTaskInstancesKey } from "openapi/queries";
+import { getTaskInstancesBatch } from "openapi/requests/sdk.gen";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import type { GridSelection } from "src/context/gridSelection";
@@ -46,7 +46,7 @@ export const useGridSelectedTaskInstances = (
 
   return useQuery({
     enabled: selection.size > 0,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const taskInstances: Array<TaskInstanceResponse> = [];
       let done = false;
 
@@ -54,10 +54,8 @@ export const useGridSelectedTaskInstances = (
       // returns cells that were not picked and they are dropped below.
       while (!done) {
         // eslint-disable-next-line no-await-in-loop
-        const page = await TaskInstanceService.getTaskInstancesBatch({
-          dagId: "~",
-          dagRunId: "~",
-          requestBody: {
+        const { data: page } = await getTaskInstancesBatch({
+          body: {
             dag_ids: [dagId],
             dag_run_ids: runIds,
             order_by: "id",
@@ -65,6 +63,9 @@ export const useGridSelectedTaskInstances = (
             page_offset: taskInstances.length,
             task_ids: taskIds,
           },
+          path: { dag_id: "~", dag_run_id: "~" },
+          signal,
+          throwOnError: true,
         });
 
         taskInstances.push(...page.task_instances);
@@ -76,6 +77,6 @@ export const useGridSelectedTaskInstances = (
       );
     },
     // Under the task instances key so the bulk actions' invalidation refreshes the selection too.
-    queryKey: [useTaskInstanceServiceGetTaskInstancesKey, "gridSelection", dagId, [...selectedKeys].sort()],
+    queryKey: [useGetTaskInstancesKey, "gridSelection", dagId, [...selectedKeys].sort()],
   });
 };

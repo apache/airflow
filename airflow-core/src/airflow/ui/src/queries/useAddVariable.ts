@@ -21,7 +21,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { useVariableServiceGetVariablesKey, useVariableServicePostVariable } from "openapi/queries";
+import { useGetVariablesKey, usePostVariable } from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -33,7 +33,7 @@ export const useAddVariable = ({ onSuccessConfirm }: { onSuccessConfirm: () => v
   const { t: translate } = useTranslation(["common", "admin"]);
   const onSuccess = async () => {
     await queryClient.invalidateQueries({
-      queryKey: [useVariableServiceGetVariablesKey],
+      queryKey: [useGetVariablesKey],
     });
 
     toaster.create({
@@ -53,7 +53,7 @@ export const useAddVariable = ({ onSuccessConfirm }: { onSuccessConfirm: () => v
     setError(_error);
   };
 
-  const { isPending, mutate } = useVariableServicePostVariable({
+  const { isPending, mutate } = usePostVariable(undefined, {
     onError,
     onSuccess,
   });
@@ -64,7 +64,7 @@ export const useAddVariable = ({ onSuccessConfirm }: { onSuccessConfirm: () => v
     const teamName = variableRequestBody.team_name === "" ? undefined : variableRequestBody.team_name;
 
     mutate({
-      requestBody: {
+      body: {
         description: parsedDescription,
         key: variableRequestBody.key,
         team_name: teamName,

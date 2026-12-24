@@ -34,7 +34,7 @@ vi.mock("openapi/queries/queries", async (importOriginal) => {
 
   return {
     ...(actual as object),
-    useImportErrorServiceGetImportErrors: mockUseImportErrorServiceGetImportErrors,
+    useGetImportErrors: mockUseImportErrorServiceGetImportErrors,
   };
 });
 

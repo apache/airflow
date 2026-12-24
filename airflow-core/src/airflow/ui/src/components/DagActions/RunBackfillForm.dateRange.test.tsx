@@ -49,9 +49,9 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof OpenapiQueries>()),
-  useBackfillServiceListBackfills: vi.fn(() => ({ data: undefined })),
-  useDagRunServiceGetDagRuns: vi.fn(() => ({ data: undefined })),
-  useDagServiceGetDagDetails: vi.fn(() => ({ data: baseDag })),
+  useGetDagDetails: vi.fn(() => ({ data: baseDag })),
+  useGetDagRuns: vi.fn(() => ({ data: undefined })),
+  useListBackfills: vi.fn(() => ({ data: undefined })),
 }));
 
 vi.mock("src/queries/useCreateBackfillDryRun", () => ({

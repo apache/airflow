@@ -18,9 +18,9 @@
  */
 import { type InfiniteData, useInfiniteQuery, type UseInfiniteQueryOptions } from "@tanstack/react-query";
 
-import { UseDagServiceGetDagTagsKeyFn } from "openapi/queries";
-import { DagService } from "openapi/requests/services.gen";
-import type { DAGTagCollectionResponse } from "openapi/requests/types.gen";
+import { UseGetDagTagsKeyFn } from "openapi/queries";
+import { getDagTags } from "openapi/requests/sdk.gen";
+import type { DagTagCollectionResponse } from "openapi/requests/types.gen";
 
 export const useDagTagsInfinite = <TError = unknown>(
   {
@@ -37,9 +37,9 @@ export const useDagTagsInfinite = <TError = unknown>(
   queryKey?: Array<unknown>,
   options?: Omit<
     UseInfiniteQueryOptions<
-      DAGTagCollectionResponse,
+      DagTagCollectionResponse,
       TError,
-      InfiniteData<DAGTagCollectionResponse>,
+      InfiniteData<DagTagCollectionResponse>,
       Array<unknown>,
       number
     >,
@@ -48,28 +48,38 @@ export const useDagTagsInfinite = <TError = unknown>(
 ) =>
   useInfiniteQuery({
     getNextPageParam: (
-      lastPage: DAGTagCollectionResponse,
-      _allPages: Array<DAGTagCollectionResponse>,
+      lastPage: DagTagCollectionResponse,
+      _allPages: Array<DagTagCollectionResponse>,
       lastPageParam: number,
     ) => (lastPageParam < lastPage.total_entries ? lastPage.tags.length + lastPageParam : undefined),
     getPreviousPageParam: (
-      firstPage: DAGTagCollectionResponse,
-      _allPages: Array<DAGTagCollectionResponse>,
+      firstPage: DagTagCollectionResponse,
+      _allPages: Array<DagTagCollectionResponse>,
       firstPageParam: number,
     ) => (firstPageParam > 0 ? -firstPage.tags.length + firstPageParam : undefined),
     initialPageParam: 0,
-    queryFn: ({ pageParam }: { pageParam: number }) =>
-      DagService.getDagTags({
-        limit,
-        offset: pageParam,
-        orderBy,
-        ...(advancedSearch ? { tagNamePattern } : { tagNamePrefixPattern: tagNamePattern }),
-      }),
-    queryKey: UseDagServiceGetDagTagsKeyFn(
+    queryFn: ({ pageParam, signal }: { pageParam: number; signal: AbortSignal }) =>
+      getDagTags({
+        query: {
+          limit,
+          offset: pageParam,
+          order_by: orderBy,
+          ...(advancedSearch
+            ? { tag_name_pattern: tagNamePattern }
+            : { tag_name_prefix_pattern: tagNamePattern }),
+        },
+        signal,
+        throwOnError: true,
+      }).then((res) => res.data),
+    queryKey: UseGetDagTagsKeyFn(
       {
-        limit,
-        orderBy,
-        ...(advancedSearch ? { tagNamePattern } : { tagNamePrefixPattern: tagNamePattern }),
+        query: {
+          limit,
+          order_by: orderBy,
+          ...(advancedSearch
+            ? { tag_name_pattern: tagNamePattern }
+            : { tag_name_prefix_pattern: tagNamePattern }),
+        },
       },
       queryKey,
     ),

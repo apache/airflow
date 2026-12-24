@@ -18,7 +18,7 @@
  */
 import type { ColumnDef } from "@tanstack/react-table";
 
-import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import type { DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import type { DataTableFeatures } from "src/components/DataTable/features";
 
@@ -28,7 +28,7 @@ import { RecentTaskStateCountsHeader } from "./RecentTaskStateCountsHeader";
 /** The Dags table's "Recent tasks" column, or no column when the user turned it off. */
 export const buildRecentTaskStateCountsColumns = (
   show: boolean,
-): Array<ColumnDef<DataTableFeatures, DAGWithLatestDagRunsResponse>> =>
+): Array<ColumnDef<DataTableFeatures, DagWithLatestDagRunsResponse>> =>
   show
     ? [
         {

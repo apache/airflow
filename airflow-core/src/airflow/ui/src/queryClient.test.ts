@@ -16,8 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import axios from "axios";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { server } from "src/mocks/server";
 
 // Airflow can be served under a path prefix (`[api] base_url`), which the
 // server renders into `<base href>`. Every API request must be resolved
@@ -37,19 +39,9 @@ describe("API client base path", () => {
   });
 
   it("prefixes requests issued while the app is initializing", async () => {
-    const requested: Array<string> = [];
+    const getVersion = vi.fn(() => HttpResponse.json({ git_version: null, version: "3.3.1" }));
 
-    vi.spyOn(axios, "request").mockImplementation((config) => {
-      requested.push(String(config.url));
-
-      return Promise.resolve({
-        config,
-        data: { git_version: null, version: "3.3.1" },
-        headers: {},
-        status: 200,
-        statusText: "OK",
-      });
-    });
+    server.use(http.get(`${BASE_HREF}api/v2/version`, getVersion));
 
     // Importing the query client pulls in the app's initialization chain. That
     // chain includes i18n, which requests the version at module scope to build
@@ -57,9 +49,7 @@ describe("API client base path", () => {
     await import("src/queryClient");
 
     await vi.waitFor(() => {
-      expect(requested.length).toBeGreaterThan(0);
+      expect(getVersion).toHaveBeenCalledOnce();
     });
-
-    expect(requested.filter((url) => !url.startsWith(BASE_HREF))).toEqual([]);
   });
 });

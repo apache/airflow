@@ -20,7 +20,7 @@ import { Heading, HStack, Spacer, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuFileWarning } from "react-icons/lu";
 
-import type { DAGWarningResponse, ImportErrorResponse } from "openapi/requests/types.gen";
+import type { DagWarningResponse, ImportErrorResponse } from "openapi/requests/types.gen";
 
 import { Modal } from "src/system-components";
 
@@ -39,7 +39,7 @@ type Props = {
   readonly importError?: ImportErrorResponse;
   readonly onClose: () => void;
   readonly open: boolean;
-  readonly warnings?: Array<DAGWarningResponse>;
+  readonly warnings?: Array<DagWarningResponse>;
 };
 
 export const DAGWarningsModal = ({

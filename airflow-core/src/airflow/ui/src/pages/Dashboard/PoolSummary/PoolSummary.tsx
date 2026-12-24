@@ -20,8 +20,8 @@ import { Box, Flex, Heading, HStack, Skeleton, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { BiTargetLock } from "react-icons/bi";
 
-import { useAuthLinksServiceGetAuthMenus } from "openapi/queries";
-import { usePoolServiceGetPools } from "openapi/queries/queries";
+import { useGetAuthMenus } from "openapi/queries";
+import { useGetPools } from "openapi/queries/queries";
 
 import { RouterLink, Tooltip } from "src/system-components";
 
@@ -35,10 +35,10 @@ export const PoolSummary = () => {
   const { t: translate } = useTranslation("dashboard");
   const refetchInterval = useAutoRefresh({ checkPendingRuns: true });
 
-  const { data: authLinks } = useAuthLinksServiceGetAuthMenus();
+  const { data: authLinks } = useGetAuthMenus();
   const hasPoolsAccess = authLinks?.authorized_menu_items.includes("Pools");
 
-  const { data, error, isLoading } = usePoolServiceGetPools(undefined, undefined, {
+  const { data, error, isLoading } = useGetPools(undefined, undefined, {
     refetchInterval: (query) => getErrorStatus(query.state.error) !== 403 && refetchInterval,
   });
 

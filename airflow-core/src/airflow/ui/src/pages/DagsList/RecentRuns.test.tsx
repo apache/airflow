@@ -19,13 +19,13 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import type { DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { Wrapper } from "src/utils/Wrapper";
 
 import { RecentRuns } from "./RecentRuns";
 
-type LatestRun = DAGWithLatestDagRunsResponse["latest_dag_runs"][number];
+type LatestRun = DagWithLatestDagRunsResponse["latest_dag_runs"][number];
 
 const run = (duration: number | null, runId: string): LatestRun =>
   ({

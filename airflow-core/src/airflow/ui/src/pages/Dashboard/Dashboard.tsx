@@ -23,8 +23,8 @@ import { useTranslation } from "react-i18next";
 import { LuChevronDown } from "react-icons/lu";
 import { useLocalStorage } from "usehooks-ts";
 
-import { usePluginServiceGetPlugins } from "openapi/queries";
-import type { ReactAppResponse, UIAlert } from "openapi/requests/types.gen";
+import { useGetPlugins } from "openapi/queries";
+import type { ReactAppResponse, UiAlert } from "openapi/requests/types.gen";
 
 import { IconButton } from "src/system-components";
 
@@ -47,7 +47,7 @@ import { Stats } from "./Stats";
 const defaultHour = String(DASHBOARD_DEFAULT_HOURS);
 
 export const Dashboard = () => {
-  const alerts = useConfig("dashboard_alert") as Array<UIAlert>;
+  const alerts = useConfig("dashboard_alert") as Array<UiAlert>;
   const { t: translate } = useTranslation("dashboard");
 
   useDocumentTitle(translate("common:nav.home"));
@@ -62,7 +62,7 @@ export const Dashboard = () => {
   const [firstAlert, ...restAlerts] = alerts;
   const hasMultipleAlerts = restAlerts.length > 0;
 
-  const { data: pluginData } = usePluginServiceGetPlugins();
+  const { data: pluginData } = useGetPlugins();
 
   const dashboardReactPlugins =
     pluginData?.plugins
@@ -81,7 +81,7 @@ export const Dashboard = () => {
             </Box>
             {isCollapsed
               ? undefined
-              : restAlerts.map((alert: UIAlert) => (
+              : restAlerts.map((alert: UiAlert) => (
                   <Box key={alert.text} mb={2}>
                     <AlertContent alert={alert} />
                   </Box>

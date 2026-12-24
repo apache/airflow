@@ -18,9 +18,9 @@
  */
 import { useQuery } from "@tanstack/react-query";
 
-import { DagRunService } from "openapi/requests/services.gen";
+import { clearDagRuns } from "openapi/requests/sdk.gen";
 import type {
-  DAGRunResponse,
+  DagRunResponse,
   TaskInstanceCollectionResponse,
   TaskInstanceResponse,
 } from "openapi/requests/types.gen";
@@ -36,15 +36,14 @@ export const useBulkClearDagRunsDryRunKey = "bulkClearDagRunsDryRun";
 
 export const useBulkClearDagRunsDryRun = (
   enabled: boolean,
-  selectedDagRuns: Array<DAGRunResponse>,
+  selectedDagRuns: Array<DagRunResponse>,
   options: Options,
 ) => {
   const { data: response, isFetching } = useQuery({
     enabled: enabled && selectedDagRuns.length > 0,
-    queryFn: () =>
-      DagRunService.clearDagRuns({
-        dagId: "~",
-        requestBody: {
+    queryFn: ({ signal }) =>
+      clearDagRuns({
+        body: {
           dag_runs: selectedDagRuns.map((dagRun) => ({
             dag_id: dagRun.dag_id,
             dag_run_id: dagRun.dag_run_id,
@@ -53,7 +52,10 @@ export const useBulkClearDagRunsDryRun = (
           only_failed: options.onlyFailed,
           only_new: options.onlyNew,
         },
-      }),
+        path: { dag_id: "~" },
+        signal,
+        throwOnError: true,
+      }).then((res) => res.data),
     queryKey: [
       useBulkClearDagRunsDryRunKey,
       selectedDagRuns.map((dagRun) => `${dagRun.dag_id}.${dagRun.dag_run_id}`).sort(),

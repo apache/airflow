@@ -22,25 +22,26 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { UseTaskInstanceServiceGetTaskInstanceKeyFn } from "openapi/queries";
-import { TaskInstanceService } from "openapi/requests";
+import { UseGetTaskInstanceKeyFn } from "openapi/queries";
+import { patchTaskInstance } from "openapi/requests/sdk.gen";
 
 import { usePatchTaskInstance } from "./usePatchTaskInstance";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 afterEach(() => vi.restoreAllMocks());
 
 it("invalidates the cached task instance of a region-addressed execution", async () => {
-  vi.spyOn(TaskInstanceService, "patchTaskInstance").mockResolvedValue({
-    task_instances: [],
-    total_entries: 0,
-  });
+  vi.mocked(patchTaskInstance).mockResolvedValue({
+    data: {
+      task_instances: [],
+      total_entries: 0,
+    },
+  } as unknown as Awaited<ReturnType<typeof patchTaskInstance>>);
   const queryClient = new QueryClient();
-  const cached = UseTaskInstanceServiceGetTaskInstanceKeyFn({
-    dagId: "dag",
-    dagRunId: "run",
-    regionId: "11111111-1111-4111-8111-111111111111",
-    regionIndex: 3,
-    taskId: "body.work",
+  const cached = UseGetTaskInstanceKeyFn({
+    path: { dag_id: "dag", dag_run_id: "run", task_id: "body.work" },
+    query: { region_id: "11111111-1111-4111-8111-111111111111", region_index: 3 },
   });
 
   queryClient.setQueryData(cached, {});
@@ -53,7 +54,9 @@ it("invalidates the cached task instance of a region-addressed execution", async
     { wrapper },
   );
 
-  act(() => result.current.mutate({ dagId: "dag", dagRunId: "run", requestBody: {}, taskId: "body.work" }));
+  act(() =>
+    result.current.mutate({ body: {}, path: { dag_id: "dag", dag_run_id: "run", task_id: "body.work" } }),
+  );
   await waitFor(() => expect(onSuccess).toHaveBeenCalled());
 
   expect(queryClient.getQueryState(cached)?.isInvalidated).toBe(true);

@@ -19,8 +19,7 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { TaskInstanceService } from "openapi/requests";
-import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
+import { getTaskInstancesBatch } from "openapi/requests/sdk.gen";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import type { GridCell } from "src/context/gridSelection";
@@ -28,6 +27,8 @@ import { Wrapper } from "src/utils/Wrapper";
 
 import { useGridSelectedTaskInstances } from "./useGridSelectedTaskInstances";
 import { getCellKey } from "./useGridSelection";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -51,15 +52,13 @@ it("loads every page and keeps only the selected cells, with all map indexes of 
     taskInstance("r2", "mapped", 0),
     taskInstance("r2", "plain"),
   ];
-  const batch = vi
-    .spyOn(TaskInstanceService, "getTaskInstancesBatch")
-    .mockImplementation(({ requestBody }) => {
-      const offset = requestBody.page_offset ?? 0;
+  const batch = vi.mocked(getTaskInstancesBatch).mockImplementation(({ body }) => {
+    const offset = body.page_offset ?? 0;
 
-      return new CancelablePromise((resolve) =>
-        resolve({ task_instances: rows.slice(offset, offset + 100), total_entries: rows.length }),
-      );
-    });
+    return Promise.resolve({
+      data: { task_instances: rows.slice(offset, offset + 100), total_entries: rows.length },
+    }) as unknown as ReturnType<typeof getTaskInstancesBatch>;
+  });
 
   const { result } = renderHook(
     () =>
@@ -76,13 +75,13 @@ it("loads every page and keeps only the selected cells, with all map indexes of 
 
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
   expect(batch).toHaveBeenCalledTimes(2);
-  expect(batch.mock.calls[0]?.[0].requestBody).toMatchObject({
+  expect(batch.mock.calls[0]?.[0].body).toMatchObject({
     dag_ids: ["dag"],
     dag_run_ids: ["r1", "r2"],
     page_offset: 0,
     task_ids: ["mapped", "plain"],
   });
-  expect(batch.mock.calls[1]?.[0].requestBody.page_offset).toBe(100);
+  expect(batch.mock.calls[1]?.[0].body.page_offset).toBe(100);
   expect(result.current.data?.map((instance) => instance.id)).toEqual([
     ...Array.from({ length: 100 }, (_, mapIndex) => `r1-mapped-${mapIndex}`),
     "r2-plain--1",
@@ -90,10 +89,10 @@ it("loads every page and keeps only the selected cells, with all map indexes of 
 });
 
 it("expands a group cell to the task instances inside it in that run, once each", async () => {
-  const batch = vi.spyOn(TaskInstanceService, "getTaskInstancesBatch").mockImplementation(
+  const batch = vi.mocked(getTaskInstancesBatch).mockImplementation(
     () =>
-      new CancelablePromise((resolve) =>
-        resolve({
+      Promise.resolve({
+        data: {
           task_instances: [
             taskInstance("r1", "group.a"),
             taskInstance("r1", "group.b"),
@@ -101,8 +100,8 @@ it("expands a group cell to the task instances inside it in that run, once each"
             taskInstance("r2", "group.b"),
           ],
           total_entries: 4,
-        }),
-      ),
+        },
+      }) as unknown as ReturnType<typeof getTaskInstancesBatch>,
   );
 
   const { result } = renderHook(
@@ -120,7 +119,7 @@ it("expands a group cell to the task instances inside it in that run, once each"
   );
 
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
-  expect(batch.mock.calls[0]?.[0].requestBody.task_ids).toEqual(["group", "group.a", "group.b"]);
+  expect(batch.mock.calls[0]?.[0].body.task_ids).toEqual(["group", "group.a", "group.b"]);
   expect(result.current.data?.map((instance) => instance.id)).toEqual([
     "r1-group.a--1",
     "r1-group.b--1",
@@ -129,7 +128,7 @@ it("expands a group cell to the task instances inside it in that run, once each"
 });
 
 it("does not load anything without a selection", () => {
-  const batch = vi.spyOn(TaskInstanceService, "getTaskInstancesBatch");
+  const batch = vi.mocked(getTaskInstancesBatch);
 
   renderHook(() => useGridSelectedTaskInstances("dag", new Map(), new Map()), {
     wrapper: Wrapper,

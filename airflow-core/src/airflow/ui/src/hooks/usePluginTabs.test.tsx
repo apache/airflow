@@ -19,7 +19,7 @@
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { usePluginServiceGetPlugins } from "openapi/queries";
+import { useGetPlugins } from "openapi/queries";
 import type { ExternalViewResponse, PluginAppliesToResponse } from "openapi/requests/types.gen";
 
 import { usePluginAppliesToContext } from "src/hooks/usePluginAppliesToContext";
@@ -27,7 +27,7 @@ import { usePluginAppliesToContext } from "src/hooks/usePluginAppliesToContext";
 import { usePluginTabs } from "./usePluginTabs";
 
 vi.mock("openapi/queries", () => ({
-  usePluginServiceGetPlugins: vi.fn(),
+  useGetPlugins: vi.fn(),
 }));
 
 const { colorModeState } = vi.hoisted(() => ({ colorModeState: { value: "light" } }));
@@ -40,7 +40,7 @@ vi.mock("src/hooks/usePluginAppliesToContext", () => ({
   usePluginAppliesToContext: vi.fn(),
 }));
 
-const mockUsePlugins = usePluginServiceGetPlugins as unknown as ReturnType<typeof vi.fn>;
+const mockUsePlugins = useGetPlugins as unknown as ReturnType<typeof vi.fn>;
 const mockUseContext = usePluginAppliesToContext as unknown as ReturnType<typeof vi.fn>;
 
 const makeView = (overrides: Partial<ExternalViewResponse>): ExternalViewResponse => ({

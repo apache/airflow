@@ -21,11 +21,7 @@ import { useTranslation } from "react-i18next";
 import { FiDatabase, FiClock, FiLayout } from "react-icons/fi";
 import { Link } from "react-router-dom";
 
-import {
-  useAuthLinksServiceGetAuthMenus,
-  useVersionServiceGetVersion,
-  usePluginServiceGetPlugins,
-} from "openapi/queries";
+import { useGetAuthMenus, useGetVersion, useGetPlugins } from "openapi/queries";
 import type { ExternalViewResponse } from "openapi/requests/types.gen";
 
 import { Tooltip } from "src/system-components";
@@ -96,9 +92,9 @@ const categorizeNavItems = (
 };
 
 export const Nav = () => {
-  const { data } = useVersionServiceGetVersion();
-  const { data: authLinks } = useAuthLinksServiceGetAuthMenus();
-  const { data: pluginData } = usePluginServiceGetPlugins();
+  const { data } = useGetVersion();
+  const { data: authLinks } = useGetAuthMenus();
+  const { data: pluginData } = useGetPlugins();
   const { t: translate } = useTranslation();
   const { onClose: onCloseTimezone, onOpen: onOpenTimezone, open: isOpenTimezone } = useDisclosure();
   const { selectedTimezone } = useTimezone();

@@ -19,7 +19,7 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "openapi/queries";
+import { useGetDagRun, useStructureData } from "openapi/queries";
 
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
@@ -47,8 +47,8 @@ vi.mock("react-router-dom", async () => {
 });
 
 vi.mock("openapi/queries", () => ({
-  useDagRunServiceGetDagRun: vi.fn(() => ({ data: undefined, isLoading: false })),
-  useStructureServiceStructureData: vi.fn(() => ({ data: { edges: [], nodes: [] } })),
+  useGetDagRun: vi.fn(() => ({ data: undefined, isLoading: false })),
+  useStructureData: vi.fn(() => ({ data: { edges: [], nodes: [] } })),
 }));
 
 vi.mock("src/queries/useDependencyGraph", () => ({
@@ -119,10 +119,10 @@ const mockDagRun = {
 describe("Graph", () => {
   it("passes states to useGridTiSummariesStream when a runId is present", () => {
     mockParams = { dagId: "test_dag", runId: "run_1" };
-    vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
+    vi.mocked(useGetDagRun).mockReturnValue({
       data: mockDagRun,
       isLoading: false,
-    } as ReturnType<typeof useDagRunServiceGetDagRun>);
+    } as ReturnType<typeof useGetDagRun>);
 
     render(<Graph />, { wrapper: Wrapper });
 
@@ -136,10 +136,10 @@ describe("Graph", () => {
 
   it("passes undefined states while dag run is still loading", () => {
     mockParams = { dagId: "test_dag", runId: "run_1" };
-    vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
+    vi.mocked(useGetDagRun).mockReturnValue({
       data: undefined,
       isLoading: true,
-    } as ReturnType<typeof useDagRunServiceGetDagRun>);
+    } as ReturnType<typeof useGetDagRun>);
 
     render(<Graph />, { wrapper: Wrapper });
 
@@ -153,10 +153,10 @@ describe("Graph", () => {
 
   it("passes undefined states to useGridTiSummariesStream when there is no runId", () => {
     mockParams = { dagId: "test_dag" };
-    vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
+    vi.mocked(useGetDagRun).mockReturnValue({
       data: undefined,
       isLoading: false,
-    } as ReturnType<typeof useDagRunServiceGetDagRun>);
+    } as ReturnType<typeof useGetDagRun>);
 
     render(<Graph />, { wrapper: Wrapper });
 
@@ -201,7 +201,7 @@ describe("Graph", () => {
   });
   it("lists no map indexes for a mapped task inside a collapsed group", () => {
     mockParams = { dagId: "test_dag", runId: "run_1" };
-    vi.mocked(useStructureServiceStructureData).mockReturnValue({
+    vi.mocked(useStructureData).mockReturnValue({
       data: {
         edges: [],
         nodes: [
@@ -212,7 +212,7 @@ describe("Graph", () => {
           },
         ],
       },
-    } as unknown as ReturnType<typeof useStructureServiceStructureData>);
+    } as unknown as ReturnType<typeof useStructureData>);
     vi.mocked(useGroups).mockReturnValue({
       ...collapsedGroups,
       mappedTaskIds: ["ingest.load"],
@@ -222,9 +222,9 @@ describe("Graph", () => {
     render(<Graph />, { wrapper: Wrapper });
 
     expect(vi.mocked(useMappedTaskInstances)).toHaveBeenCalledWith({ dagId: "test_dag", requests: [] });
-    vi.mocked(useStructureServiceStructureData).mockReturnValue({
+    vi.mocked(useStructureData).mockReturnValue({
       data: { edges: [], nodes: [] },
-    } as unknown as ReturnType<typeof useStructureServiceStructureData>);
+    } as unknown as ReturnType<typeof useStructureData>);
     vi.mocked(useGroups).mockReturnValue(collapsedGroups as unknown as ReturnType<typeof useGroups>);
   });
 

@@ -20,7 +20,7 @@ import "@testing-library/jest-dom/vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type * as Services from "openapi/requests/services.gen";
+import type * as Sdk from "openapi/requests/sdk.gen";
 
 import i18n from "src/i18n/config";
 import type * as Utils from "src/utils";
@@ -32,14 +32,14 @@ const { getBackfillProgress, mockProgress } = vi.hoisted(() => {
   const progress = { current: { failed: 0, success: 0, total: 0 } };
 
   return {
-    getBackfillProgress: vi.fn(() => Promise.resolve(progress.current)),
+    getBackfillProgress: vi.fn(() => Promise.resolve({ data: progress.current })),
     mockProgress: progress,
   };
 });
 
-vi.mock("openapi/requests/services.gen", async (importOriginal) => ({
-  ...(await importOriginal<typeof Services>()),
-  BackfillService: { getBackfillProgress },
+vi.mock("openapi/requests/sdk.gen", async (importOriginal) => ({
+  ...(await importOriginal<typeof Sdk>()),
+  getBackfillProgress,
 }));
 
 vi.mock("src/utils", async (importOriginal) => ({
@@ -64,7 +64,7 @@ describe("BackfillProgressBar", () => {
         i18n.t("backfill.progressSummary", { failed: 1, ns: "components", remaining: 3, success: 3 }),
       ),
     ).toBeInTheDocument();
-    expect(getBackfillProgress).toHaveBeenCalledWith({ backfillId: 1 });
+    expect(getBackfillProgress).toHaveBeenCalledWith(expect.objectContaining({ path: { backfill_id: 1 } }));
   });
 
   it("renders nothing when the backfill has created no runs", async () => {

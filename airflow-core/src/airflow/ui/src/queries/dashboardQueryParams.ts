@@ -48,21 +48,25 @@ export const getDashboardAssetEventsParams = ({
   orderBy?: string;
   startDate: string;
 }) => ({
-  limit: 6,
-  orderBy: [orderBy],
-  timestampGte: startDate,
-  timestampLte: endDate,
+  query: {
+    limit: 6,
+    order_by: [orderBy],
+    timestamp_gte: startDate,
+    timestamp_lte: endDate,
+  },
 });
 
 export const FAVORITE_DAGS_LIMIT = 10;
 
-export const FAVORITE_DAGS_PARAMS = { isFavorite: true, limit: FAVORITE_DAGS_LIMIT };
+export const FAVORITE_DAGS_PARAMS = { query: { is_favorite: true, limit: FAVORITE_DAGS_LIMIT } };
 
 export const getDagImportErrorsSummaryParams = ({
   bundleName,
   folder,
 }: { bundleName?: string; folder?: string } = {}) => ({
-  bundleName,
-  filenameFolder: folder,
-  limit: 1,
+  query: {
+    bundle_name: bundleName,
+    filename_folder: folder,
+    limit: 1,
+  },
 });

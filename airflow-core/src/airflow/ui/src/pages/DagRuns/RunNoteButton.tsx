@@ -18,13 +18,13 @@
  */
 import { useTranslation } from "react-i18next";
 
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import EditableMarkdownButton from "src/components/EditableMarkdownButton";
 
 import { useDagRunNote } from "src/queries/useDagRunNote";
 
-const RunNoteButton = ({ dagRun }: { readonly dagRun: DAGRunResponse }) => {
+const RunNoteButton = ({ dagRun }: { readonly dagRun: DagRunResponse }) => {
   const { t: translate } = useTranslation();
   const { isPending, note, onOpen, onSave, setNote } = useDagRunNote(dagRun);
 

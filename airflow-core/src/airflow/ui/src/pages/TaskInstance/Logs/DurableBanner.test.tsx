@@ -20,7 +20,7 @@ import "@testing-library/jest-dom/vitest";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { useDurableExecutionServiceGetDurableExecution } from "openapi/queries";
+import { useGetDurableExecution } from "openapi/queries";
 import type { TaskInstanceResponse } from "openapi/requests";
 
 import { Wrapper } from "src/utils/Wrapper";
@@ -34,7 +34,7 @@ vi.mock("src/utils", async () => ({
 
 vi.mock("openapi/queries", async () => ({
   ...(await vi.importActual("openapi/queries")),
-  useDurableExecutionServiceGetDurableExecution: vi.fn(),
+  useGetDurableExecution: vi.fn(),
 }));
 
 const TRIES = [
@@ -104,9 +104,9 @@ const TRIES = [
 ];
 
 const renderFor = (tryNumber: number, taskInstance: Partial<TaskInstanceResponse> = {}) => {
-  vi.mocked(useDurableExecutionServiceGetDurableExecution).mockReturnValue({
+  vi.mocked(useGetDurableExecution).mockReturnValue({
     data: { tries: TRIES },
-  } as unknown as ReturnType<typeof useDurableExecutionServiceGetDurableExecution>);
+  } as unknown as ReturnType<typeof useGetDurableExecution>);
 
   return render(
     <Wrapper>
@@ -190,7 +190,7 @@ describe("DurableBanner", () => {
   ] as const)("refetch interval when $name", ({ endDate, expected, fetchedAt, state }) => {
     renderFor(4, { end_date: endDate, state });
 
-    const options = vi.mocked(useDurableExecutionServiceGetDurableExecution).mock.lastCall?.[2];
+    const options = vi.mocked(useGetDurableExecution).mock.lastCall?.[2];
     const refetchInterval = options?.refetchInterval as (query: {
       state: { dataUpdatedAt: number };
     }) => number | false;
@@ -201,7 +201,7 @@ describe("DurableBanner", () => {
   it("does not fetch the record on a first try", () => {
     renderFor(1);
 
-    expect(vi.mocked(useDurableExecutionServiceGetDurableExecution)).toHaveBeenLastCalledWith(
+    expect(vi.mocked(useGetDurableExecution)).toHaveBeenLastCalledWith(
       expect.anything(),
       undefined,
       expect.objectContaining({ enabled: false }),

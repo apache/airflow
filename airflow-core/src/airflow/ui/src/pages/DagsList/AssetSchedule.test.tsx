@@ -40,13 +40,12 @@ vi.mock("openapi/queries", async (importOriginal) => {
 
   return {
     ...actual,
-    useAssetServiceGetDagAssetQueuedEvents: vi.fn(),
-    useAssetServiceNextRunAssets: vi.fn(),
+    useGetDagAssetQueuedEvents: vi.fn(),
+    useNextRunAssets: vi.fn(),
   };
 });
 
-const { useAssetServiceGetDagAssetQueuedEvents, useAssetServiceNextRunAssets } =
-  await import("openapi/queries");
+const { useGetDagAssetQueuedEvents, useNextRunAssets } = await import("openapi/queries");
 
 const makeEvent = (id: number, name: string): NextRunAssetEventResponse => ({
   asset_inactive: false,
@@ -64,7 +63,7 @@ const makeEvent = (id: number, name: string): NextRunAssetEventResponse => ({
 
 const nextRunResponse = (nextRun: NextRunAssetsResponse) =>
   ({ data: nextRun, error: null, isFetching: false, isLoading: false }) as ReturnType<
-    typeof useAssetServiceNextRunAssets
+    typeof useNextRunAssets
   >;
 
 const queuedEventsResponse = () =>
@@ -73,11 +72,11 @@ const queuedEventsResponse = () =>
     error: null,
     isFetching: false,
     isLoading: false,
-  }) as ReturnType<typeof useAssetServiceGetDagAssetQueuedEvents>;
+  }) as ReturnType<typeof useGetDagAssetQueuedEvents>;
 
 const renderSchedule = (nextRun: NextRunAssetsResponse) => {
-  vi.mocked(useAssetServiceNextRunAssets).mockReturnValue(nextRunResponse(nextRun));
-  vi.mocked(useAssetServiceGetDagAssetQueuedEvents).mockReturnValue(queuedEventsResponse());
+  vi.mocked(useNextRunAssets).mockReturnValue(nextRunResponse(nextRun));
+  vi.mocked(useGetDagAssetQueuedEvents).mockReturnValue(queuedEventsResponse());
 
   render(
     <AssetSchedule dagId="dag_id" timetablePartitioned={false} timetableSummary="Every day at midnight" />,

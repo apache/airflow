@@ -18,15 +18,10 @@
  */
 import { useParams, useSearchParams } from "react-router-dom";
 
-import {
-  useDagRunServiceGetDagRun,
-  useDagServiceGetDagDetails,
-  useStructureServiceStructureData,
-  useTaskInstanceServiceGetMappedTaskInstance,
-} from "openapi/queries";
+import { useGetDagRun, useGetDagDetails, useStructureData, useGetMappedTaskInstance } from "openapi/queries";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
-import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 
 const useSelectedVersion = (): number | undefined => {
   const [searchParams] = useSearchParams();
@@ -37,31 +32,19 @@ const useSelectedVersion = (): number | undefined => {
   const { dagId = "", mapIndex = "-1", runId = "", taskId = "" } = useParams();
   const coordinates = useTaskInstanceCoordinates();
 
-  const { data: dagData } = useDagServiceGetDagDetails(
-    {
-      dagId,
-    },
-    undefined,
-    { enabled: Boolean(dagId) },
-  );
+  const { data: dagData } = useGetDagDetails({ path: { dag_id: dagId } }, undefined, {
+    enabled: Boolean(dagId),
+  });
 
-  const { data: runData } = useDagRunServiceGetDagRun(
-    {
-      dagId,
-      dagRunId: runId,
-    },
-    undefined,
-    { enabled: Boolean(dagId) && Boolean(runId) },
-  );
+  const { data: runData } = useGetDagRun({ path: { dag_id: dagId, dag_run_id: runId } }, undefined, {
+    enabled: Boolean(dagId) && Boolean(runId),
+  });
 
   // Use the structure data to know if a task is mapped or not.
   // Also handling the case for tasks inside mapped task group. Only the structure endpoint
   // propagate down and mark as "mapped" child tasks of a mapped task group.
-  const { data: structureData } = useStructureServiceStructureData(
-    {
-      dagId,
-      versionNumber: selectedVersionUrl,
-    },
+  const { data: structureData } = useStructureData(
+    { query: { dag_id: dagId, version_number: selectedVersionUrl } },
     undefined,
     { enabled: runData !== undefined },
   );
@@ -70,13 +53,16 @@ const useSelectedVersion = (): number | undefined => {
   const isMapped = taskNode?.is_mapped;
   const parsedMapIndex = parseInt(mapIndex, 10);
 
-  const { data: mappedTaskInstanceData } = useTaskInstanceServiceGetMappedTaskInstance(
+  const regionQuery = getRegionQueryParams(coordinates);
+  const { data: mappedTaskInstanceData } = useGetMappedTaskInstance(
     {
-      ...coordinates,
-      dagId,
-      dagRunId: runId,
-      mapIndex: parsedMapIndex,
-      taskId,
+      path: {
+        dag_id: dagId,
+        dag_run_id: runId,
+        map_index: parsedMapIndex,
+        task_id: taskId,
+      },
+      ...(regionQuery === undefined ? {} : { query: regionQuery }),
     },
     undefined,
     // Do not enable on a task instance summary. (mapped task but no mapIndex defined)

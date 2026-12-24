@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { useNoteEditor } from "./useNoteEditor";
 import { usePatchDagRun } from "./usePatchDagRun";
@@ -26,7 +26,7 @@ import { usePatchDagRun } from "./usePatchDagRun";
  * Used by both the detail-page NotePreview and the list-page RunNoteButton
  * so mutation + cache invalidation stays in one place.
  */
-export const useDagRunNote = (dagRun: DAGRunResponse) => {
+export const useDagRunNote = (dagRun: DagRunResponse) => {
   const { isPending, mutate } = usePatchDagRun({
     dagId: dagRun.dag_id,
     dagRunId: dagRun.dag_run_id,
@@ -35,7 +35,7 @@ export const useDagRunNote = (dagRun: DAGRunResponse) => {
   return useNoteEditor({
     isPending,
     mutateNote: (note, options) =>
-      mutate({ dagId: dagRun.dag_id, dagRunId: dagRun.dag_run_id, requestBody: { note } }, options),
+      mutate({ body: { note }, path: { dag_id: dagRun.dag_id, dag_run_id: dagRun.dag_run_id } }, options),
     savedNote: dagRun.note,
   });
 };

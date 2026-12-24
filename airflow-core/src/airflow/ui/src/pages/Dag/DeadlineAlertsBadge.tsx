@@ -20,7 +20,7 @@ import { Box, Button, Separator, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiClock } from "react-icons/fi";
 
-import { useDeadlinesServiceGetDagDeadlineAlerts } from "openapi/queries";
+import { useGetDagDeadlineAlerts } from "openapi/queries";
 import type { DeadlineAlertResponse } from "openapi/requests/types.gen";
 
 import { Popover } from "src/system-components";
@@ -50,7 +50,7 @@ const AlertRow = ({ alert }: { readonly alert: DeadlineAlertResponse }) => {
 export const DeadlineAlertsBadge = ({ dagId }: { readonly dagId: string }) => {
   const { t: translate } = useTranslation("dag");
 
-  const { data } = useDeadlinesServiceGetDagDeadlineAlerts({ dagId });
+  const { data } = useGetDagDeadlineAlerts({ path: { dag_id: dagId } });
 
   const alerts = data?.deadline_alerts ?? [];
 

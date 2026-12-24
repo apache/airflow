@@ -22,7 +22,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Link as RouterLink, useSearchParams } from "react-router-dom";
 
-import { useDeadlinesServiceGetDeadlines } from "openapi/queries";
+import { useGetDeadlines } from "openapi/queries";
 import type { DeadlineResponse } from "openapi/requests/types.gen";
 
 import { DataTable } from "src/components/DataTable";
@@ -144,16 +144,17 @@ export const Deadlines = () => {
   const missedFilter =
     filteredMissed === "true" || filteredMissed === "false" ? filteredMissed === "true" : undefined;
 
-  const { data, error, isLoading } = useDeadlinesServiceGetDeadlines({
-    dagId: filteredDagId !== null && filteredDagId !== "" ? filteredDagId : "~",
-    dagRunId: "~",
-    deadlineTimeGte: deadlineTimeGte ?? undefined,
-    deadlineTimeLte: deadlineTimeLte ?? undefined,
-    limit: pagination.pageSize,
-    missed: missedFilter,
-    offset: pagination.pageIndex * pagination.pageSize,
-    orderBy,
-    teams: teams.length > 0 ? teams : undefined,
+  const { data, error, isLoading } = useGetDeadlines({
+    path: { dag_id: filteredDagId !== null && filteredDagId !== "" ? filteredDagId : "~", dag_run_id: "~" },
+    query: {
+      deadline_time_gte: deadlineTimeGte ?? undefined,
+      deadline_time_lte: deadlineTimeLte ?? undefined,
+      limit: pagination.pageSize,
+      missed: missedFilter,
+      offset: pagination.pageIndex * pagination.pageSize,
+      order_by: orderBy,
+      teams: teams.length > 0 ? teams : undefined,
+    },
   });
 
   return (

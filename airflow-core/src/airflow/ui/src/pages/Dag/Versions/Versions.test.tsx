@@ -43,8 +43,8 @@ vi.mock("react-router-dom", async () => {
 });
 
 vi.mock("openapi/queries", () => ({
-  useDagVersionServiceGetDagVersionDiff: mockGetDagVersionDiff,
-  useDagVersionServiceGetDagVersions: mockGetDagVersions,
+  useGetDagVersionDiff: mockGetDagVersionDiff,
+  useGetDagVersions: mockGetDagVersions,
 }));
 
 const diff: DagVersionDiffResponse = {
@@ -116,10 +116,12 @@ describe("Versions", () => {
     renderVersions("?base_version_number=1&target_version_number=3");
 
     expect(lastDiffRequest()).toEqual({
-      baseVersionNumber: 1,
-      dagId: "test_dag",
-      maxChanges: undefined,
-      targetVersionNumber: 3,
+      path: { dag_id: "test_dag" },
+      query: {
+        base_version_number: 1,
+        max_changes: undefined,
+        target_version_number: 3,
+      },
     });
     // Without it the table blanks out whenever the bound changes the query key.
     expect(typeof lastDiffOptions()?.placeholderData).toBe("function");
@@ -155,14 +157,14 @@ describe("Versions", () => {
   it("forwards max changes from the URL", () => {
     renderVersions("?base_version_number=1&target_version_number=3&max_changes=42");
 
-    expect(lastDiffRequest()).toMatchObject({ maxChanges: 42 });
+    expect(lastDiffRequest()).toMatchObject({ query: { max_changes: 42 } });
     expect(screen.getByLabelText("versions.maxChanges")).toHaveValue("42");
   });
 
   it("clamps a max changes the endpoint would reject", () => {
     renderVersions("?base_version_number=1&target_version_number=3&max_changes=99999");
 
-    expect(lastDiffRequest()).toMatchObject({ maxChanges: 5000 });
+    expect(lastDiffRequest()).toMatchObject({ query: { max_changes: 5000 } });
     expect(screen.getByLabelText("versions.maxChanges")).toHaveValue("5000");
   });
 

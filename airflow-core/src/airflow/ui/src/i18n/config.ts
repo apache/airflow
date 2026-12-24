@@ -21,7 +21,7 @@ import LanguageDetector from "i18next-browser-languagedetector";
 import Backend from "i18next-http-backend";
 import { initReactI18next } from "react-i18next";
 
-import { VersionService } from "openapi/requests/services.gen";
+import { getVersion } from "openapi/requests/sdk.gen";
 
 // Also configures the generated client, which must happen before the version
 // request below. See src/basePath.
@@ -177,8 +177,8 @@ const initI18n = (version: string, extraLanguages: Array<string>) => {
 // missing any keys added since. A timestamp isn't the true version, but it
 // still busts the cache on every retry.
 export const resolveI18nVersion = (): Promise<string> =>
-  VersionService.getVersion()
-    .then((data) => data.version)
+  getVersion({ throwOnError: true })
+    .then(({ data }) => data.version)
     .catch(() => Date.now().toString());
 
 void Promise.all([resolveI18nVersion(), resolveExtraLanguages()]).then(([version, extraLanguages]) =>

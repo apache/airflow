@@ -21,7 +21,7 @@ import { useTranslation } from "react-i18next";
 import { LuUserRoundPen } from "react-icons/lu";
 import { Link } from "react-router-dom";
 
-import { useTaskInstanceServiceGetHitlDetails } from "openapi/queries";
+import { useGetHitlDetails } from "openapi/queries";
 
 import { HITLReviewModal } from "src/components/HITLReview/HITLReviewModal.tsx";
 import { useHITLReviewModalRouteSync } from "src/components/HITLReview/useHITLReviewModalRouteSync.ts";
@@ -47,14 +47,15 @@ const usePendingHitl = ({
     data: pendingHitlData,
     isError,
     isLoading,
-  } = useTaskInstanceServiceGetHitlDetails(
+  } = useGetHitlDetails(
     {
-      dagId: dagId ?? "~",
-      dagRunId: runId ?? "~",
-      orderBy: ["dag_id", "run_after", "created_at", "task_display_name"],
-      responseReceived: false,
-      state: HITL_PENDING_STATES,
-      taskId,
+      path: { dag_id: dagId ?? "~", dag_run_id: runId ?? "~" },
+      query: {
+        order_by: ["dag_id", "run_after", "created_at", "task_display_name"],
+        response_received: false,
+        state: HITL_PENDING_STATES,
+        task_id: taskId,
+      },
     },
     undefined,
     {
@@ -82,12 +83,13 @@ const useCompletedHitl = ({
     data: completedHitlData,
     isError,
     isLoading,
-  } = useTaskInstanceServiceGetHitlDetails(
+  } = useGetHitlDetails(
     {
-      dagId: dagId ?? "~",
-      dagRunId: runId ?? "~",
-      orderBy: ["dag_id", "run_after", "created_at", "task_display_name"],
-      responseReceived: true,
+      path: { dag_id: dagId ?? "~", dag_run_id: runId ?? "~" },
+      query: {
+        order_by: ["dag_id", "run_after", "created_at", "task_display_name"],
+        response_received: true,
+      },
     },
     undefined,
     {

@@ -22,7 +22,7 @@ import { LuFolderInput, LuFolderOutput } from "react-icons/lu";
 import { useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
-import type { DagRunState, DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
+import type { DagRunState, DagWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { ActionBar, IconButton, Tooltip } from "src/system-components";
 
@@ -88,7 +88,7 @@ const {
 // Both the component and the CardDef holding it are module-level constants: `flexRender` renders
 // `card` as a component type, so rebuilding either per render would remount every card on each
 // auto-refresh tick. The counts it needs come from context instead — see `DagsListCountsContext`.
-const DagCardCell = ({ row }: { readonly row: DAGWithLatestDagRunsResponse }) => {
+const DagCardCell = ({ row }: { readonly row: DagWithLatestDagRunsResponse }) => {
   const { recentTasks, runStateCounts } = useDagsListCounts();
 
   return (
@@ -102,7 +102,7 @@ const DagCardCell = ({ row }: { readonly row: DAGWithLatestDagRunsResponse }) =>
   );
 };
 
-const CARD_DEF: CardDef<DAGWithLatestDagRunsResponse> = {
+const CARD_DEF: CardDef<DagWithLatestDagRunsResponse> = {
   card: DagCardCell,
   meta: {
     customSkeleton: <Skeleton height="140px" width="100%" />,
@@ -122,7 +122,7 @@ const BulkActionBar = ({
   readonly deselectKeys: (keys: Array<string>) => void;
   readonly open: boolean;
   readonly selectedCount: number;
-  readonly selectedDags: Array<DAGWithLatestDagRunsResponse>;
+  readonly selectedDags: Array<DagWithLatestDagRunsResponse>;
 }) => {
   // Default namespace: `selected` lives in `common`, not `dags`.
   const { i18n, t: translate } = useTranslation();

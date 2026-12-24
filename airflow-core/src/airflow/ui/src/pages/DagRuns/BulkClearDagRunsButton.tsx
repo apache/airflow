@@ -22,7 +22,7 @@ import { Button, Flex, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { CgRedo } from "react-icons/cg";
 
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 import { Checkbox, Modal, SegmentedControl } from "src/system-components";
 
@@ -35,7 +35,7 @@ import { useBulkClearDagRunsDryRun } from "src/queries/useBulkClearDagRunsDryRun
 
 type Props = {
   readonly deselectKeys: (keys: Array<string>) => void;
-  readonly selectedDagRuns: Array<DAGRunResponse>;
+  readonly selectedDagRuns: Array<DagRunResponse>;
 };
 
 const BulkClearDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {

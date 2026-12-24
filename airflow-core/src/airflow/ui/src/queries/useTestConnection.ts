@@ -20,8 +20,10 @@ import type { Dispatch, SetStateAction } from "react";
 
 import { useTranslation } from "react-i18next";
 
-import { useConnectionServiceTestConnection } from "openapi/queries";
-import type { ConnectionTestResponse } from "openapi/requests/types.gen";
+import {
+  type TestConnectionMutationResult,
+  useTestConnection as useTestConnectionMutation,
+} from "openapi/queries";
 
 import { toaster } from "src/system-components";
 
@@ -30,7 +32,13 @@ import { createErrorToaster } from "src/utils";
 export const useTestConnection = (setConnected: Dispatch<SetStateAction<boolean | undefined>>) => {
   const { t: translate } = useTranslation("admin");
 
-  const onSuccess = (res: ConnectionTestResponse) => {
+  const onSuccess = (response: TestConnectionMutationResult) => {
+    const res = response.data;
+
+    if (!res) {
+      return;
+    }
+
     setConnected(res.status);
     if (res.status) {
       toaster.create({
@@ -52,7 +60,7 @@ export const useTestConnection = (setConnected: Dispatch<SetStateAction<boolean 
     createErrorToaster(error, { titleKey: "connections.testError.title" }, translate);
   };
 
-  return useConnectionServiceTestConnection({
+  return useTestConnectionMutation(undefined, {
     onError,
     onSuccess,
   });

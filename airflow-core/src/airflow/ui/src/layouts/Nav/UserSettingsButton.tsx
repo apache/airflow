@@ -32,7 +32,7 @@ import {
   FiMonitor,
 } from "react-icons/fi";
 
-import { useAuthLinksServiceGetCurrentUserInfo } from "openapi/queries";
+import { useGetCurrentUserInfo } from "openapi/queries";
 
 import { Menu, Tooltip, RouterLink } from "src/system-components";
 
@@ -58,7 +58,7 @@ const COLOR_MODES = {
 export const UserSettingsButton = ({ externalViews }: { readonly externalViews: Array<NavItemResponse> }) => {
   const { i18n, t: translate } = useTranslation();
   const { selectedTheme, setColorMode } = useColorMode();
-  const { data: currentUser } = useAuthLinksServiceGetCurrentUserInfo();
+  const { data: currentUser } = useGetCurrentUserInfo();
 
   const colorModeOptions = [
     {

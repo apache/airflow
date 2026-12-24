@@ -16,11 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { DAGRunResponse } from "openapi/requests/types.gen";
+import type { DagRunResponse } from "openapi/requests/types.gen";
 
 // Every run type the API can return needs a row here, otherwise the grid shows an icon the
 // legend does not explain. RunTypeLegend.test.tsx holds this list to the generated enum.
-export const RUN_TYPE_LEGEND_ORDER: Array<DAGRunResponse["run_type"]> = [
+export const RUN_TYPE_LEGEND_ORDER: Array<DagRunResponse["run_type"]> = [
   "scheduled",
   "manual",
   "operator_triggered",

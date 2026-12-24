@@ -23,14 +23,16 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation, useMatches, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DagService } from "openapi/requests/services.gen";
-import type { DAGWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
+import { getDagsUi } from "openapi/requests/sdk.gen";
+import type { DagWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
 
 import { TabEntity, TabName } from "src/constants/tab";
 import { BaseWrapper } from "src/utils/Wrapper";
 import type { DagSearchOption } from "src/utils/option";
 
 import { SearchDags } from "./SearchDags";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("react-router-dom", async (importOriginal) => {
   const original = await importOriginal();
@@ -135,22 +137,28 @@ describe("SearchDags", () => {
   });
 
   it("matches the start of the name by default", async () => {
-    const getDagsUi = vi.spyOn(DagService, "getDagsUi").mockResolvedValue({ dags: [], total_entries: 0 });
+    const getDagsUiMock = vi.mocked(getDagsUi).mockResolvedValue({
+      data: { dags: [], total_entries: 0 },
+    } as unknown as Awaited<ReturnType<typeof getDagsUi>>);
 
     renderSearch({ initialEntry: "/dags/old_dag" });
 
     typeSearch("cons");
 
     await waitFor(() =>
-      expect(getDagsUi).toHaveBeenCalledWith(
-        expect.objectContaining({ dagDisplayNamePrefixPattern: "cons" }),
+      expect(getDagsUiMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: expect.objectContaining({ dag_display_name_prefix_pattern: "cons" }) as unknown,
+        }),
       ),
     );
-    expect(getDagsUi.mock.calls[0]?.[0]).not.toHaveProperty("dagDisplayNamePattern");
+    expect(getDagsUiMock.mock.calls[0]?.[0]?.query).not.toHaveProperty("dag_display_name_pattern");
   });
 
   it("matches anywhere in the name once the option is on", async () => {
-    const getDagsUi = vi.spyOn(DagService, "getDagsUi").mockResolvedValue({ dags: [], total_entries: 0 });
+    const getDagsUiMock = vi.mocked(getDagsUi).mockResolvedValue({
+      data: { dags: [], total_entries: 0 },
+    } as unknown as Awaited<ReturnType<typeof getDagsUi>>);
 
     // The toggle mirrors its choice into the URL, which is also how a shared link carries it.
     renderSearch({ initialEntry: "/dags/old_dag?advanced_search=breadcrumb-dags" });
@@ -158,20 +166,28 @@ describe("SearchDags", () => {
     typeSearch("cons");
 
     await waitFor(() =>
-      expect(getDagsUi).toHaveBeenCalledWith(expect.objectContaining({ dagDisplayNamePattern: "cons" })),
+      expect(getDagsUiMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: expect.objectContaining({ dag_display_name_pattern: "cons" }) as unknown,
+        }),
+      ),
     );
-    expect(getDagsUi.mock.calls[0]?.[0]).not.toHaveProperty("dagDisplayNamePrefixPattern");
+    expect(getDagsUiMock.mock.calls[0]?.[0]?.query).not.toHaveProperty("dag_display_name_prefix_pattern");
   });
 
   it("re-runs the search it is showing when match-anywhere is turned on", async () => {
-    const getDagsUi = vi.spyOn(DagService, "getDagsUi").mockResolvedValue({ dags: [], total_entries: 0 });
+    const getDagsUiMock = vi.mocked(getDagsUi).mockResolvedValue({
+      data: { dags: [], total_entries: 0 },
+    } as unknown as Awaited<ReturnType<typeof getDagsUi>>);
 
     renderSearch({ initialEntry: "/dags/old_dag" });
 
     typeSearch("cons");
     await waitFor(() =>
-      expect(getDagsUi).toHaveBeenCalledWith(
-        expect.objectContaining({ dagDisplayNamePrefixPattern: "cons" }),
+      expect(getDagsUiMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: expect.objectContaining({ dag_display_name_prefix_pattern: "cons" }) as unknown,
+        }),
       ),
     );
 
@@ -179,7 +195,11 @@ describe("SearchDags", () => {
 
     // The text did not change, so only the toggle can have asked for this one.
     await waitFor(() =>
-      expect(getDagsUi).toHaveBeenCalledWith(expect.objectContaining({ dagDisplayNamePattern: "cons" })),
+      expect(getDagsUiMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: expect.objectContaining({ dag_display_name_pattern: "cons" }) as unknown,
+        }),
+      ),
     );
   });
 
@@ -229,7 +249,7 @@ describe("SearchDags", () => {
   });
 
   it("maps API backfill support into the option used to preserve the backfills tab", async () => {
-    const response: DAGWithLatestDagRunsCollectionResponse = {
+    const response: DagWithLatestDagRunsCollectionResponse = {
       dags: [
         {
           allowed_run_types: null,
@@ -272,7 +292,9 @@ describe("SearchDags", () => {
       total_entries: 1,
     };
 
-    vi.spyOn(DagService, "getDagsUi").mockResolvedValue(response);
+    vi.mocked(getDagsUi).mockResolvedValue({ data: response } as unknown as Awaited<
+      ReturnType<typeof getDagsUi>
+    >);
     vi.mocked(useMatches).mockReturnValue([
       {
         data: undefined,

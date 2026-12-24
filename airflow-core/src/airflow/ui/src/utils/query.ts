@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useDagRunServiceGetDagRuns, useDagServiceGetDagDetails } from "openapi/queries";
+import { useGetDagRuns, useGetDagDetails } from "openapi/queries";
 import type { TaskInstanceState } from "openapi/requests/types.gen";
 
 import { useConfig } from "src/queries/useConfig";
@@ -41,21 +41,12 @@ export const useAutoRefresh = ({
   dagId?: string;
 }) => {
   const autoRefreshInterval = useConfig("auto_refresh_interval") as number | undefined;
-  const { data: dag } = useDagServiceGetDagDetails(
-    {
-      dagId: dagId ?? "",
-    },
-    undefined,
-    { enabled: dagId !== undefined },
-  );
+  const { data: dag } = useGetDagDetails({ path: { dag_id: dagId ?? "" } }, undefined, {
+    enabled: dagId !== undefined,
+  });
 
-  const { data: dagRunData } = useDagRunServiceGetDagRuns(
-    {
-      dagId: dagId ?? "~",
-      // Only the count is needed. Fetching a row can make Postgres scan dag_run from its oldest run.
-      limit: 0,
-      state: ["running", "queued"],
-    },
+  const { data: dagRunData } = useGetDagRuns(
+    { path: { dag_id: dagId ?? "~" }, query: { limit: 0, state: ["running", "queued"] } },
     undefined,
     // Scale back refetching to 10x longer if there are no pending runs (eg: every 3 secs for active runs, otherwise 30 secs)
     {

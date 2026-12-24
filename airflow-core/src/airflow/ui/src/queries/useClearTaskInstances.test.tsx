@@ -22,25 +22,25 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import {
-  useDagRunServiceGetExecutionKey,
-  UseGanttServiceGetGanttDataKeyFn,
-  UseTaskInstanceServiceGetMappedTaskInstancesKeyFn,
-} from "openapi/queries";
-import { TaskInstanceService } from "openapi/requests";
+import { useGetExecutionKey, UseGetGanttDataKeyFn, UseGetMappedTaskInstancesKeyFn } from "openapi/queries";
+import { postClearTaskInstances } from "openapi/requests/sdk.gen";
 
 import { useClearTaskInstances } from "./useClearTaskInstances";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 afterEach(() => vi.restoreAllMocks());
 
 it("invalidates the run named in the request rather than the run the hook was opened on", async () => {
-  vi.spyOn(TaskInstanceService, "postClearTaskInstances").mockResolvedValue({
-    task_instances: [],
-    total_entries: 0,
-  });
+  vi.mocked(postClearTaskInstances).mockResolvedValue({
+    data: {
+      task_instances: [],
+      total_entries: 0,
+    },
+  } as unknown as Awaited<ReturnType<typeof postClearTaskInstances>>);
   const queryClient = new QueryClient();
-  const openedRun = [useDagRunServiceGetExecutionKey, { dagId: "dag", dagRunId: "opened" }];
-  const clearedRun = [useDagRunServiceGetExecutionKey, { dagId: "dag", dagRunId: "cleared" }];
+  const openedRun = [useGetExecutionKey, { path: { dag_id: "dag", dag_run_id: "opened" } }];
+  const clearedRun = [useGetExecutionKey, { path: { dag_id: "dag", dag_run_id: "cleared" } }];
 
   queryClient.setQueryData(openedRun, {});
   queryClient.setQueryData(clearedRun, {});
@@ -52,7 +52,7 @@ it("invalidates the run named in the request rather than the run the hook was op
     wrapper,
   });
 
-  act(() => result.current.mutate({ dagId: "dag", requestBody: { dag_run_id: "cleared" } }));
+  act(() => result.current.mutate({ body: { dag_run_id: "cleared" }, path: { dag_id: "dag" } }));
   await waitFor(() => expect(onSuccessConfirm).toHaveBeenCalled());
 
   expect(queryClient.getQueryState(clearedRun)?.isInvalidated).toBe(true);
@@ -60,13 +60,15 @@ it("invalidates the run named in the request rather than the run the hook was op
 });
 
 it("invalidates the Dag named in each request when one clear spans several Dags", async () => {
-  vi.spyOn(TaskInstanceService, "postClearTaskInstances").mockResolvedValue({
-    task_instances: [],
-    total_entries: 0,
-  });
+  vi.mocked(postClearTaskInstances).mockResolvedValue({
+    data: {
+      task_instances: [],
+      total_entries: 0,
+    },
+  } as unknown as Awaited<ReturnType<typeof postClearTaskInstances>>);
   const queryClient = new QueryClient();
-  const firstDagRun = [useDagRunServiceGetExecutionKey, { dagId: "first", dagRunId: "run" }];
-  const secondDagRun = [useDagRunServiceGetExecutionKey, { dagId: "second", dagRunId: "run" }];
+  const firstDagRun = [useGetExecutionKey, { path: { dag_id: "first", dag_run_id: "run" } }];
+  const secondDagRun = [useGetExecutionKey, { path: { dag_id: "second", dag_run_id: "run" } }];
 
   queryClient.setQueryData(firstDagRun, {});
   queryClient.setQueryData(secondDagRun, {});
@@ -78,7 +80,7 @@ it("invalidates the Dag named in each request when one clear spans several Dags"
     wrapper,
   });
 
-  act(() => result.current.mutate({ dagId: "second", requestBody: { dag_run_id: "run" } }));
+  act(() => result.current.mutate({ body: { dag_run_id: "run" }, path: { dag_id: "second" } }));
   await waitFor(() => expect(onSuccessConfirm).toHaveBeenCalled());
 
   expect(queryClient.getQueryState(secondDagRun)?.isInvalidated).toBe(true);
@@ -86,25 +88,20 @@ it("invalidates the Dag named in each request when one clear spans several Dags"
 });
 
 it("invalidates the run's Gantt and map index pages while a mapped task is expanded", async () => {
-  vi.spyOn(TaskInstanceService, "postClearTaskInstances").mockResolvedValue({
-    task_instances: [],
-    total_entries: 0,
-  });
+  vi.mocked(postClearTaskInstances).mockResolvedValue({
+    data: {
+      task_instances: [],
+      total_entries: 0,
+    },
+  } as unknown as Awaited<ReturnType<typeof postClearTaskInstances>>);
   const queryClient = new QueryClient();
-  const gantt = UseGanttServiceGetGanttDataKeyFn({
-    dagId: "dag",
-    mapIndexGte: 0,
-    mapIndexLte: 24,
-    mappedTaskIds: ["mapped"],
-    runId: "run",
+  const gantt = UseGetGanttDataKeyFn({
+    path: { dag_id: "dag", run_id: "run" },
+    query: { map_index_gte: 0, map_index_lte: 24, mapped_task_ids: ["mapped"] },
   });
-  const mappedPage = UseTaskInstanceServiceGetMappedTaskInstancesKeyFn({
-    dagId: "dag",
-    dagRunId: "run",
-    limit: 25,
-    offset: 0,
-    orderBy: ["map_index"],
-    taskId: "mapped",
+  const mappedPage = UseGetMappedTaskInstancesKeyFn({
+    path: { dag_id: "dag", dag_run_id: "run", task_id: "mapped" },
+    query: { limit: 25, offset: 0, order_by: ["map_index"] },
   });
 
   queryClient.setQueryData(gantt, {});
@@ -117,7 +114,7 @@ it("invalidates the run's Gantt and map index pages while a mapped task is expan
     wrapper,
   });
 
-  act(() => result.current.mutate({ dagId: "dag", requestBody: { dag_run_id: "run" } }));
+  act(() => result.current.mutate({ body: { dag_run_id: "run" }, path: { dag_id: "dag" } }));
   await waitFor(() => expect(onSuccessConfirm).toHaveBeenCalled());
 
   expect(queryClient.getQueryState(gantt)?.isInvalidated).toBe(true);

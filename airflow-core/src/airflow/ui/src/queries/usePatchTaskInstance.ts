@@ -20,11 +20,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import {
-  useDagRunServiceGetExecutionKey,
-  useTaskInstanceServiceGetMappedTaskInstanceKey,
-  useTaskInstanceServiceGetTaskInstanceKey,
-  useTaskInstanceServiceGetTaskInstancesKey,
-  useTaskInstanceServicePatchTaskInstance,
+  useGetExecutionKey,
+  useGetMappedTaskInstanceKey,
+  useGetTaskInstanceKey,
+  useGetTaskInstancesKey,
+  usePatchTaskInstance as usePatchTaskInstanceMutation,
 } from "openapi/queries";
 
 import { createErrorToaster } from "src/utils";
@@ -62,12 +62,12 @@ export const usePatchTaskInstance = ({
 
   const onSuccessFn = async () => {
     const queryKeys = [
-      [useDagRunServiceGetExecutionKey, { dagId, dagRunId }],
-      [useTaskInstanceServiceGetTaskInstanceKey, { dagId, dagRunId, taskId }],
-      [useTaskInstanceServiceGetTaskInstancesKey],
+      [useGetExecutionKey, { path: { dag_id: dagId, dag_run_id: dagRunId } }],
+      [useGetTaskInstanceKey, { path: { dag_id: dagId, dag_run_id: dagRunId, task_id: taskId } }],
+      [useGetTaskInstancesKey],
       [usePatchTaskInstanceDryRunKey, dagId, dagRunId, { mapIndex, taskId }],
       [useClearTaskInstancesDryRunKey, dagId],
-      [useTaskInstanceServiceGetMappedTaskInstanceKey, { dagId, dagRunId, taskId }],
+      [useGetMappedTaskInstanceKey, { path: { dag_id: dagId, dag_run_id: dagRunId, task_id: taskId } }],
       ...tiPerAttemptQueryKeys,
     ];
 
@@ -81,7 +81,7 @@ export const usePatchTaskInstance = ({
     }
   };
 
-  return useTaskInstanceServicePatchTaskInstance({
+  return usePatchTaskInstanceMutation(undefined, {
     onError,
     onSuccess: onSuccessFn,
   });

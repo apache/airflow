@@ -29,8 +29,14 @@ import {
 } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
-import { DagRunService, DagService, TaskInstanceService } from "openapi/requests/services.gen";
+import {
+  getDag,
+  getDagDetails,
+  getDagRun,
+  getLatestRunInfo,
+  getLog,
+  getMappedTaskInstance,
+} from "openapi/requests/sdk.gen";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { TabEntity, TaskInstanceTab } from "src/constants/tab";
@@ -39,6 +45,8 @@ import { getTabPath } from "src/utils/tab";
 
 import { client } from "./queryClient";
 import { routerConfig, taskInstanceRoutes } from "./router";
+
+vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 vi.mock("src/pages/DagsList", () => ({ DagsList: () => null }));
 
@@ -118,24 +126,34 @@ describe("nested route prefetch", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     client.clear();
-    vi.spyOn(DagService, "getDag").mockResolvedValue({ dag_id: "example" } as never);
-    vi.spyOn(DagService, "getDagDetails").mockResolvedValue({ dag_id: "example" } as never);
-    vi.spyOn(DagService, "getLatestRunInfo").mockResolvedValue(null);
-    vi.spyOn(DagRunService, "getDagRun").mockResolvedValue({ dag_run_id: "run_1" } as never);
-    vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockImplementation(
-      ({ dagId, dagRunId, mapIndex, taskId }) =>
-        new CancelablePromise((resolve) => {
-          resolve({
-            dag_id: dagId,
-            dag_run_id: dagRunId,
-            map_index: mapIndex,
+    vi.mocked(getDag).mockResolvedValue({ data: { dag_id: "example" } as never } as unknown as Awaited<
+      ReturnType<typeof getDag>
+    >);
+    vi.mocked(getDagDetails).mockResolvedValue({ data: { dag_id: "example" } as never } as unknown as Awaited<
+      ReturnType<typeof getDagDetails>
+    >);
+    vi.mocked(getLatestRunInfo).mockResolvedValue({ data: null } as unknown as Awaited<
+      ReturnType<typeof getLatestRunInfo>
+    >);
+    vi.mocked(getDagRun).mockResolvedValue({ data: { dag_run_id: "run_1" } as never } as unknown as Awaited<
+      ReturnType<typeof getDagRun>
+    >);
+    vi.mocked(getMappedTaskInstance).mockImplementation(
+      ({ path }) =>
+        Promise.resolve({
+          data: {
+            dag_id: path.dag_id,
+            dag_run_id: path.dag_run_id,
+            map_index: path.map_index,
             state: "success",
-            task_id: taskId,
+            task_id: path.task_id,
             try_number: 1,
-          } as TaskInstanceResponse);
-        }),
+          } as TaskInstanceResponse,
+        }) as unknown as ReturnType<typeof getMappedTaskInstance>,
     );
-    vi.spyOn(TaskInstanceService, "getLog").mockResolvedValue({ content: [] } as never);
+    vi.mocked(getLog).mockResolvedValue({ data: { content: [] } as never } as unknown as Awaited<
+      ReturnType<typeof getLog>
+    >);
   });
 
   afterEach(() => {
@@ -174,10 +192,10 @@ describe("nested route prefetch", () => {
     );
 
     await vi.waitFor(() => {
-      expect(DagService.getDag).toHaveBeenCalledWith(expect.objectContaining({ dagId: "example" }));
-      expect(DagService.getDagDetails).toHaveBeenCalledWith(expect.objectContaining({ dagId: "example" }));
-      expect(DagService.getLatestRunInfo).toHaveBeenCalledTimes(1);
-      expect(DagRunService.getDagRun).toHaveBeenCalledTimes(hasRunLoader ? 1 : 0);
+      expect(getDag).toHaveBeenCalledWith(expect.objectContaining({ path: { dag_id: "example" } }));
+      expect(getDagDetails).toHaveBeenCalledWith(expect.objectContaining({ path: { dag_id: "example" } }));
+      expect(getLatestRunInfo).toHaveBeenCalledTimes(1);
+      expect(getDagRun).toHaveBeenCalledTimes(hasRunLoader ? 1 : 0);
     });
   });
 
@@ -190,18 +208,11 @@ describe("nested route prefetch", () => {
     ["/dags/example/runs/run_1/tasks/task_1/mapped/0/logs", "?log_level=error&log_source=task"],
   ])("does not refetch stale page data when only filters change on %s", async (pathname, search) => {
     const pageRouter = await loadPage(pathname);
-    const requests = [
-      DagService.getDag,
-      DagService.getDagDetails,
-      DagService.getLatestRunInfo,
-      DagRunService.getDagRun,
-      TaskInstanceService.getMappedTaskInstance,
-      TaskInstanceService.getLog,
-    ];
+    const requests = [getDag, getDagDetails, getLatestRunInfo, getDagRun, getMappedTaskInstance, getLog];
     const initialCounts = requests.map((request) => vi.mocked(request).mock.calls.length);
 
-    expect(DagService.getDag).toHaveBeenCalledTimes(1);
-    expect(TaskInstanceService.getLog).toHaveBeenCalledTimes(pathname.includes("/tasks/") ? 1 : 0);
+    expect(getDag).toHaveBeenCalledTimes(1);
+    expect(getLog).toHaveBeenCalledTimes(pathname.includes("/tasks/") ? 1 : 0);
     vi.setSystemTime(new Date("2026-01-01T00:06:00Z"));
 
     await pageRouter.navigate(`${pathname}${search}`);
@@ -210,34 +221,50 @@ describe("nested route prefetch", () => {
   });
 
   it.each([
-    ["/dags/example/runs", "/dags/another/runs", { dagId: "another" }],
-    ["/dags/example/runs/run_1", "/dags/example/runs/run_2", { dagId: "example", dagRunId: "run_2" }],
-    [
-      "/dags/example/runs/run_1/tasks/task_1",
-      "/dags/example/runs/run_1/tasks/task_2",
-      { dagId: "example", dagRunId: "run_1", mapIndex: -1, taskId: "task_2" },
-    ],
-    [
-      "/dags/example/runs/run_1/tasks/task_1/mapped/0",
-      "/dags/example/runs/run_1/tasks/task_1/mapped/1",
-      { dagId: "example", dagRunId: "run_1", mapIndex: 1, taskId: "task_1" },
-    ],
-  ])("prefetches new page data when navigating from %s to %s", async (from, destination, expected) => {
-    const pageRouter = await loadPage(from);
+    {
+      destination: "/dags/another/runs",
+      expected: { path: { dag_id: "another" } },
+      from: "/dags/example/runs",
+      target: "dag",
+    },
+    {
+      destination: "/dags/example/runs/run_2",
+      expected: { path: { dag_id: "example", dag_run_id: "run_2" } },
+      from: "/dags/example/runs/run_1",
+      target: "run",
+    },
+    {
+      destination: "/dags/example/runs/run_1/tasks/task_2",
+      expected: {
+        path: { dag_id: "example", dag_run_id: "run_1", task_id: "task_2" },
+        query: { map_index: -1 },
+      },
+      from: "/dags/example/runs/run_1/tasks/task_1",
+      target: "log",
+    },
+    {
+      destination: "/dags/example/runs/run_1/tasks/task_1/mapped/1",
+      expected: {
+        path: { dag_id: "example", dag_run_id: "run_1", task_id: "task_1" },
+        query: { map_index: 1 },
+      },
+      from: "/dags/example/runs/run_1/tasks/task_1/mapped/0",
+      target: "log",
+    },
+  ])(
+    "prefetches new page data when navigating from $from to $destination",
+    async ({ destination, expected, from, target }) => {
+      const pageRouter = await loadPage(from);
 
-    vi.clearAllMocks();
-    await pageRouter.navigate(destination);
-    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+      vi.clearAllMocks();
+      await pageRouter.navigate(destination);
+      await vi.waitFor(() => expect(client.isFetching()).toBe(0));
 
-    const request =
-      "taskId" in expected
-        ? TaskInstanceService.getLog
-        : "dagRunId" in expected
-          ? DagRunService.getDagRun
-          : DagService.getDag;
+      const request = target === "log" ? getLog : target === "run" ? getDagRun : getDag;
 
-    expect(request).toHaveBeenCalledWith(expect.objectContaining(expected));
-  });
+      expect(vi.mocked(request).mock.lastCall?.[0]).toMatchObject(expected);
+    },
+  );
 });
 
 describe("lazy routes", () => {
