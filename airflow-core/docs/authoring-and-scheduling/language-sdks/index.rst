@@ -652,7 +652,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.0.0
    * - ``retry-policy`` (MAY)
      - ✗
-     - ✓ 1.1.0
+     - ✗
      - ✗
    * - ``task-state-store`` (MAY)
      - ✓ 1.0.0
@@ -704,7 +704,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.0.0
    * - ``up_for_reschedule`` (MAY)
      - ✗
-     - ✓ 1.1.0
+     - ✗
      - ✗
    * - ``awaiting_input`` (MAY)
      - ✗
