@@ -3531,14 +3531,19 @@ class _BrokenSandbox(AbstractCapability[Any]):
 
 
 def _box_tools(boxes: dict[str, list[str]]) -> FunctionToolset:
-    async def save(ctx: RunContext, name: str) -> str:
+    async def get_files(ctx: RunContext) -> list[str]:
         await ctx.workspace.working_dir()
-        boxes[ctx.workspace.ref.id].append(name)
+        ref = ctx.workspace.ref
+        assert ref is not None
+        return boxes[ref.id]
+
+    async def save(ctx: RunContext, name: str) -> str:
+        files = await get_files(ctx)
+        files.append(name)
         return "saved"
 
     async def list_files(ctx: RunContext) -> list[str]:
-        await ctx.workspace.working_dir()
-        return boxes[ctx.workspace.ref.id]
+        return await get_files(ctx)
 
     return FunctionToolset(tools=[save, list_files], id="box")
 
