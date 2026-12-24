@@ -25,10 +25,10 @@ from uuid import uuid4
 import pytest
 
 from airflow.models import Connection
+from airflow.providers.apache.hbase.client import HBaseThrift2Client
 from airflow.providers.apache.hbase.get_provider_info import get_provider_info
-from airflow.providers.apache.hbase.hbase_thrift2_generated import THBaseService
+from airflow.providers.apache.hbase.hbase_thrift2_generated import THBaseService, ttypes
 from airflow.providers.apache.hbase.hooks.hbase import HBaseThriftHook
-from airflow.providers.apache.hbase.hooks.hbase_strategy import Thrift2Strategy
 from airflow.providers.apache.hbase.thrift2_pool import Thrift2ConnectionPool, _pool_lock, _thrift2_pools
 
 
@@ -68,8 +68,8 @@ class TestHBaseThriftHook:
 
     @patch("airflow.providers.apache.hbase.client.thrift2_client.HBaseThrift2Client.open", autospec=True)
     @patch.object(HBaseThriftHook, "get_connection")
-    def test_strategy_creation_single(self, mock_get_connection, mock_open):
-        """Test strategy creation for single connection."""
+    def test_connection_creation_single(self, mock_get_connection, mock_open):
+        """Test single connection creation."""
         mock_conn = Connection(
             conn_id="hbase_default",
             conn_type="hbase",
@@ -79,12 +79,9 @@ class TestHBaseThriftHook:
         mock_get_connection.return_value = mock_conn
 
         hook = HBaseThriftHook()
-        strategy = hook._get_strategy()
-
-        assert strategy is not None
-        assert isinstance(strategy, Thrift2Strategy)
-        assert strategy.client is not None
-        assert strategy.pool is None
+        hook._initialize_connection()
+        assert hook._client is not None
+        assert hook._pool is None
         mock_open.assert_called_once()
 
     @patch("airflow.providers.apache.hbase.hooks.hbase.get_or_create_thrift2_pool", autospec=True)
@@ -96,8 +93,8 @@ class TestHBaseThriftHook:
             ('{"connection_pool": {"enabled": true, "size": 5, "timeout": 12}}', 12.0),
         ],
     )
-    def test_strategy_creation_pooled(self, mock_get_connection, mock_pool, extra, expected_timeout):
-        """Test strategy creation for pooled connection."""
+    def test_connection_creation_pooled(self, mock_get_connection, mock_pool, extra, expected_timeout):
+        """Test pooled connection creation."""
         mock_conn = Connection(
             conn_id="hbase_pooled",
             conn_type="hbase",
@@ -109,12 +106,9 @@ class TestHBaseThriftHook:
         mock_pool.return_value = create_autospec(Thrift2ConnectionPool, instance=True)
 
         hook = HBaseThriftHook()
-        strategy = hook._get_strategy()
-
-        assert strategy is not None
-        assert isinstance(strategy, Thrift2Strategy)
-        assert strategy.client is None
-        assert strategy.pool is mock_pool.return_value
+        hook._initialize_connection()
+        assert hook._client is None
+        assert hook._pool is mock_pool.return_value
         mock_pool.assert_called_once()
         assert mock_pool.call_args.kwargs["borrow_timeout"] == expected_timeout
 
@@ -136,22 +130,16 @@ class TestHBaseThriftHook:
 
         try:
             assert first.table_exists("test_table") is True
-            first_strategy = first._get_strategy()
-            assert isinstance(first_strategy, Thrift2Strategy)
-            first_pool = first_strategy.pool
+            first_pool = first._pool
             first.close()
-            assert first._strategy is None
+            assert first._pool is None
             mock_client_class.return_value.close.assert_not_called()
 
             second = HBaseThriftHook(hbase_conn_id=conn_id)
             assert second.table_exists("test_table") is True
-            second_strategy = second._get_strategy()
-            assert isinstance(second_strategy, Thrift2Strategy)
-            assert second_strategy.pool is first_pool
+            assert second._pool is first_pool
             assert first.table_exists("test_table") is True
-            reopened_strategy = first._get_strategy()
-            assert isinstance(reopened_strategy, Thrift2Strategy)
-            assert reopened_strategy.pool is first_pool
+            assert first._pool is first_pool
             mock_client_class.assert_called_once()
             mock_client_class.return_value.close.assert_not_called()
         finally:
@@ -180,25 +168,19 @@ class TestHBaseThriftHook:
         try:
             assert first.table_exists("test_table") is True
             assert second.table_exists("test_table") is True
-            first_strategy = first._get_strategy()
-            second_strategy = second._get_strategy()
-            assert isinstance(first_strategy, Thrift2Strategy)
-            assert isinstance(second_strategy, Thrift2Strategy)
-            assert second_strategy.pool is first_strategy.pool
+            shared_pool = first._pool
+            assert shared_pool is not None
+            assert second._pool is shared_pool
 
             first.close()
             assert second.table_exists("test_table") is True
             assert third.table_exists("test_table") is True
-            third_strategy = third._get_strategy()
-            assert isinstance(third_strategy, Thrift2Strategy)
-            assert third_strategy.pool is second_strategy.pool
+            assert third._pool is shared_pool
 
             second.close()
             assert third.table_exists("test_table") is True
             assert fourth.table_exists("test_table") is True
-            fourth_strategy = fourth._get_strategy()
-            assert isinstance(fourth_strategy, Thrift2Strategy)
-            assert fourth_strategy.pool is third_strategy.pool
+            assert fourth._pool is shared_pool
             mock_client_class.assert_called_once()
             mock_client_class.return_value.close.assert_not_called()
         finally:
@@ -223,15 +205,14 @@ class TestHBaseThriftHook:
         second = HBaseThriftHook(hbase_conn_id=pooled_conn_id)
 
         try:
-            strategy = first._get_strategy()
-            assert isinstance(strategy, Thrift2Strategy)
-            assert strategy.pool is not None
-            with strategy.pool.connection():
+            first._initialize_connection()
+            pool = first._pool
+            assert pool is not None
+            with pool.connection():
                 first.close()
                 mock_client_class.return_value.close.assert_not_called()
-                second_strategy = second._get_strategy()
-                assert isinstance(second_strategy, Thrift2Strategy)
-                assert second_strategy.pool is strategy.pool
+                second._initialize_connection()
+                assert second._pool is pool
 
             assert second.table_exists("test_table") is True
             mock_client_class.assert_called_once()
@@ -254,10 +235,8 @@ class TestHBaseThriftHook:
 
         hook = HBaseThriftHook()
 
-        # Mock the strategy's table_exists method
-        with patch.object(
-            hook._get_strategy(), "table_exists", autospec=True, return_value=True
-        ) as mock_table_exists:
+        hook._initialize_connection()
+        with patch.object(hook._client, "table_exists", autospec=True, return_value=True) as mock_table_exists:
             result = hook.table_exists("test_table")
             assert result is True
             mock_table_exists.assert_called_once_with("test_table")
@@ -266,17 +245,15 @@ class TestHBaseThriftHook:
 class TestTestConnection:
     """Test the `airflow connections test` hook contract."""
 
-    @patch.object(HBaseThriftHook, "_get_strategy", autospec=True)
-    def test_connection_success(self, mock_get_strategy):
-        mock_get_strategy.return_value = create_autospec(Thrift2Strategy, instance=True)
-        mock_get_strategy.return_value.table_exists.return_value = False
+    @patch.object(HBaseThriftHook, "table_exists", autospec=True, return_value=False)
+    def test_connection_success(self, mock_table_exists):
 
         hook = HBaseThriftHook()
         success, message = hook.test_connection()
 
         assert success is True
         assert message == "HBase Thrift2 connection test succeeded."
-        mock_get_strategy.return_value.table_exists.assert_called_once_with("airflow_connection_test")
+        mock_table_exists.assert_called_once_with(hook, "airflow_connection_test")
 
     @pytest.mark.parametrize(
         "error",
@@ -286,10 +263,9 @@ class TestTestConnection:
             RuntimeError("Client not connected"),
         ],
     )
-    @patch.object(HBaseThriftHook, "_get_strategy", autospec=True)
-    def test_connection_failure(self, mock_get_strategy, error):
-        mock_get_strategy.return_value = create_autospec(Thrift2Strategy, instance=True)
-        mock_get_strategy.return_value.table_exists.side_effect = error
+    @patch.object(HBaseThriftHook, "table_exists", autospec=True)
+    def test_connection_failure(self, mock_table_exists, error):
+        mock_table_exists.side_effect = error
 
         hook = HBaseThriftHook()
         success, message = hook.test_connection()
@@ -352,7 +328,8 @@ class TestHBaseThriftHookMethods:
 
         hook = HBaseThriftHook()
 
-        with patch.object(hook._get_strategy(), "create_table", autospec=True) as mock_create:
+        hook._initialize_connection()
+        with patch.object(hook._client, "create_table", autospec=True) as mock_create:
             hook.create_table("test_table", {"cf1": {}})
             mock_create.assert_called_once_with("test_table", {"cf1": {}})
 
@@ -370,7 +347,8 @@ class TestHBaseThriftHookMethods:
 
         hook = HBaseThriftHook()
 
-        with patch.object(hook._get_strategy(), "delete_table", autospec=True) as mock_delete:
+        hook._initialize_connection()
+        with patch.object(hook._client, "delete_table", autospec=True) as mock_delete:
             hook.delete_table("test_table")
             mock_delete.assert_called_once_with("test_table")
 
@@ -388,7 +366,8 @@ class TestHBaseThriftHookMethods:
 
         hook = HBaseThriftHook()
 
-        with patch.object(hook._get_strategy(), "put_row", autospec=True) as mock_put:
+        hook._initialize_connection()
+        with patch.object(hook._client, "put", autospec=True) as mock_put:
             hook.put_row("test_table", "row1", {"cf1:col1": "value1"})
             mock_put.assert_called_once_with("test_table", "row1", {"cf1:col1": "value1"})
 
@@ -406,11 +385,12 @@ class TestHBaseThriftHookMethods:
 
         hook = HBaseThriftHook()
 
+        hook._initialize_connection()
         with patch.object(
-            hook._get_strategy(), "get_row", autospec=True, return_value={"cf1:col1": "value1"}
+            hook._client, "get", autospec=True, return_value={"columns": {"cf1:col1": {"value": b"value1"}}}
         ) as mock_get:
             result = hook.get_row("test_table", "row1")
-            assert result == {"cf1:col1": "value1"}
+            assert result == {"cf1:col1": b"value1"}
             mock_get.assert_called_once_with("test_table", "row1", None)
 
     @patch("airflow.providers.apache.hbase.client.thrift2_client.HBaseThrift2Client.open", autospec=True)
@@ -427,13 +407,45 @@ class TestHBaseThriftHookMethods:
 
         hook = HBaseThriftHook()
 
-        expected = [("row1", {"cf1:col1": "value1"})]
+        hook._initialize_connection()
+        expected = [("row1", {"cf1:col1": b"value1"})]
         with patch.object(
-            hook._get_strategy(), "scan_table", autospec=True, return_value=expected
+            hook._client,
+            "scan",
+            autospec=True,
+            return_value=[{"row": "row1", "columns": {"cf1:col1": {"value": b"value1"}}}],
         ) as mock_scan:
             result = hook.scan_table("test_table", row_start="row1", limit=10)
             assert result == expected
             mock_scan.assert_called_once_with("test_table", "row1", None, None, 10)
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected_count", "expected_limit"),
+        [({}, 100, 100), ({"limit": 5}, 5, 5), ({"limit": None}, 105, None)],
+        ids=["default", "explicit", "unlimited"],
+    )
+    def test_scan_table_limit(self, kwargs, expected_count, expected_limit):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = create_autospec(THBaseService.Client, instance=True)
+        client._client.openScanner.return_value = 42
+        rows = [
+            ttypes.TResult(
+                row=f"row{i:03}".encode(),
+                columnValues=[ttypes.TColumnValue(family=b"cf", qualifier=b"v", value=b"value")],
+            )
+            for i in range(105)
+        ]
+        client._client.getScannerRows.side_effect = [rows, []]
+        hook = HBaseThriftHook()
+        hook._client = client
+
+        results = hook.scan_table("table", **kwargs)
+
+        assert [row for row, _ in results] == [f"row{i:03}" for i in range(expected_count)]
+        assert client._client.openScanner.call_args.args[1].limit == expected_limit
+        assert client._client.getScannerRows.call_count == (2 if expected_limit is None else 1)
+        client._client.getScannerRows.assert_any_call(42, expected_limit or 100)
+        client._client.closeScanner.assert_called_once_with(42)
 
     @patch("airflow.providers.apache.hbase.client.thrift2_client.HBaseThrift2Client.open", autospec=True)
     @patch.object(HBaseThriftHook, "get_connection")
@@ -449,34 +461,34 @@ class TestHBaseThriftHookMethods:
 
         hook = HBaseThriftHook()
 
-        # Test batch_put_rows
-        with patch.object(hook._get_strategy(), "batch_put_rows", autospec=True) as mock_batch_put:
+        hook._initialize_connection()
+        with patch.object(hook._client, "put_multiple", autospec=True) as mock_batch_put:
             rows = [{"row_key": "row1", "cf1:col1": "value1"}]
             hook.batch_put_rows(
                 "test_table",
                 rows,
                 batch_size=100,
                 max_workers=2,
-                batch_delay=0.25,
+                batch_delay=0,
                 chunk_size_warning_threshold=50,
             )
-            mock_batch_put.assert_called_once_with("test_table", rows, 100, 2, 0.25, 50)
+            mock_batch_put.assert_called_once_with("test_table", [("row1", {"cf1:col1": "value1"})])
 
         # Test batch_get_rows
         with patch.object(
-            hook._get_strategy(),
-            "batch_get_rows",
+            hook._client,
+            "get_multiple",
             autospec=True,
-            return_value=[("row1", {"cf1:col1": b"value1"}), ("row2", None)],
+            return_value=[("row1", {"columns": {"cf1:col1": {"value": b"value1"}}}), ("row2", None)],
         ) as mock_batch_get:
             result = hook.batch_get_rows("test_table", ["row1", "row2"])
             assert result == [("row1", {"cf1:col1": b"value1"}), ("row2", None)]
             mock_batch_get.assert_called_once_with("test_table", ["row1", "row2"], None)
 
         # Test batch_delete_rows
-        with patch.object(hook._get_strategy(), "batch_delete_rows", autospec=True) as mock_batch_delete:
+        with patch.object(hook._client, "delete_multiple", autospec=True) as mock_batch_delete:
             hook.batch_delete_rows("test_table", ["row1", "row2"], batch_size=100, batch_delay=0)
-            mock_batch_delete.assert_called_once_with("test_table", ["row1", "row2"], 100, batch_delay=0)
+            mock_batch_delete.assert_called_once_with("test_table", [("row1", None), ("row2", None)])
 
     @patch("airflow.providers.apache.hbase.client.thrift2_client.HBaseThrift2Client.open", autospec=True)
     @patch.object(HBaseThriftHook, "get_connection")
@@ -491,13 +503,34 @@ class TestHBaseThriftHookMethods:
         mock_get_connection.return_value = mock_conn
 
         hook = HBaseThriftHook()
-        strategy = hook._get_strategy()
+        hook._initialize_connection()
 
         # Mock client close
-        assert strategy.client is not None
-        with patch.object(strategy.client, "close", autospec=True) as mock_close:
+        assert hook._client is not None
+        with patch.object(hook._client, "close", autospec=True) as mock_close:
             hook.close()
             mock_close.assert_called_once()
+
+    @patch("airflow.providers.apache.hbase.hooks.hbase.HBaseThrift2Client", autospec=True)
+    @patch.object(HBaseThriftHook, "get_connection")
+    def test_single_connection_reused_by_batch_and_recreated_after_close(self, mock_get_connection, client_class):
+        mock_get_connection.return_value = Connection(
+            conn_id="hbase_default", conn_type="hbase", host="localhost", port=9090
+        )
+        hook = HBaseThriftHook()
+        client = client_class.return_value
+
+        hook.put_row("table", "first", {"cf:col": "value"})
+        hook.batch_put_rows("table", [("second", {"cf:col": "value"})], max_workers=1, batch_delay=0)
+        client_class.assert_called_once()
+        client.put.assert_called_once_with("table", "first", {"cf:col": "value"})
+        client.put_multiple.assert_called_once_with("table", [("second", {"cf:col": "value"})])
+
+        hook.close()
+        client.close.assert_called_once()
+        hook.table_exists("table")
+        assert client_class.call_count == 2
+        hook.close()
 
 
 class TestSSLConfiguration:
@@ -517,12 +550,12 @@ class TestSSLConfiguration:
         mock_get_connection.return_value = mock_conn
 
         hook = HBaseThriftHook()
-        strategy = hook._get_strategy()
+        hook._initialize_connection()
 
         # Verify client was created with SSL options
-        assert strategy.client is not None
-        assert strategy.client.config.ssl_options is not None
-        assert strategy.client.config.ssl_options["ca_certs"] == "/path/to/ca.crt"
+        assert hook._client is not None
+        assert hook._client.config.ssl_options is not None
+        assert hook._client.config.ssl_options["ca_certs"] == "/path/to/ca.crt"
 
     @patch("airflow.providers.apache.hbase.client.thrift2_client.HBaseThrift2Client.open", autospec=True)
     @patch.object(HBaseThriftHook, "get_connection")
@@ -538,14 +571,14 @@ class TestSSLConfiguration:
         mock_get_connection.return_value = mock_conn
 
         hook = HBaseThriftHook()
-        strategy = hook._get_strategy()
+        hook._initialize_connection()
 
-        assert strategy.client is not None
-        assert strategy.client.config.ssl_options is not None
-        assert strategy.client.config.ssl_options["ca_certs"] == "/path/to/ca.crt"
-        assert strategy.client.config.ssl_options["cert_file"] == "/path/to/client.crt"
-        assert strategy.client.config.ssl_options["key_file"] == "/path/to/client.key"
-        assert strategy.client.config.ssl_options["validate"] is True
+        assert hook._client is not None
+        assert hook._client.config.ssl_options is not None
+        assert hook._client.config.ssl_options["ca_certs"] == "/path/to/ca.crt"
+        assert hook._client.config.ssl_options["cert_file"] == "/path/to/client.crt"
+        assert hook._client.config.ssl_options["key_file"] == "/path/to/client.key"
+        assert hook._client.config.ssl_options["validate"] is True
 
     @patch("airflow.providers.apache.hbase.client.thrift2_client.HBaseThrift2Client.open", autospec=True)
     @patch.object(HBaseThriftHook, "get_connection")
@@ -560,11 +593,11 @@ class TestSSLConfiguration:
         mock_get_connection.return_value = mock_conn
 
         hook = HBaseThriftHook()
-        strategy = hook._get_strategy()
+        hook._initialize_connection()
 
         # Verify client was created without SSL
-        assert strategy.client is not None
-        assert strategy.client.config.ssl_options is None
+        assert hook._client is not None
+        assert hook._client.config.ssl_options is None
 
 
 class TestPoolConfiguration:

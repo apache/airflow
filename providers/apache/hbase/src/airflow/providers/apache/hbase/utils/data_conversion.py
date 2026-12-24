@@ -27,6 +27,13 @@ from typing import Any
 CellValueProcessor = Callable[[str, bytes], Any]
 
 
+def extract_column_values(result: dict | None) -> dict[str, Any]:
+    """Extract cell values from a parsed Thrift result."""
+    if not result or "columns" not in result:
+        return {}
+    return {col: data["value"] for col, data in result["columns"].items()}
+
+
 def encode_cell_value(column: str, value: bytes) -> str:
     """Encode a cell value as a base64 string"""
     return base64.b64encode(value).decode("ascii")

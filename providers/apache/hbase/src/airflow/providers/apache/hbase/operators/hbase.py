@@ -23,12 +23,12 @@ from collections.abc import Sequence
 from enum import Enum
 from typing import Any
 
-from airflow.providers.apache.hbase.hooks.hbase import HBaseThriftHook
-from airflow.providers.apache.hbase.hooks.hbase_cli import HBaseCLIHook
-from airflow.providers.apache.hbase.hooks.hbase_strategy import (
+from airflow.providers.apache.hbase.hooks.hbase import (
     DEFAULT_BATCH_DELAY,
     DEFAULT_CHUNK_SIZE_WARNING_THRESHOLD,
+    HBaseThriftHook,
 )
+from airflow.providers.apache.hbase.hooks.hbase_cli import HBaseCLIHook
 from airflow.providers.apache.hbase.utils.data_conversion import (
     CellValueProcessor,
     convert_batch_results_to_serializable,

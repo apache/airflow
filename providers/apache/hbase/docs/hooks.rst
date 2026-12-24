@@ -43,6 +43,10 @@ Uses the Apache Thrift2 binary protocol to communicate with a running
 The Thrift client decodes row keys, column families and qualifiers as UTF-8.
 Reading rows with non-UTF-8 keys or column names raises ``UnicodeDecodeError``.
 
+``scan_table`` returns at most 100 rows by default. Pass a different positive
+``limit`` to change the maximum, or ``None`` to read without a row limit. An
+unlimited scan collects all matching rows in memory.
+
 ``create_table`` accepts a configuration dictionary for each column family.
 Supported keys are ``max_versions`` (positive integer), ``min_versions``
 (non-negative integer), ``time_to_live`` (positive integer in seconds) and

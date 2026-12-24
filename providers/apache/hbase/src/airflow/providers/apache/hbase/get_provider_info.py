@@ -54,7 +54,6 @@ def get_provider_info():
                 "python-modules": [
                     "airflow.providers.apache.hbase.hooks.hbase",
                     "airflow.providers.apache.hbase.hooks.hbase_cli",
-                    "airflow.providers.apache.hbase.hooks.hbase_strategy",
                 ],
             }
         ],
