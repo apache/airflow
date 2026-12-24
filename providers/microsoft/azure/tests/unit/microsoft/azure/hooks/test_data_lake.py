@@ -212,57 +212,57 @@ class TestAzureDataLakeStorageV2Hook:
         self.directory_name = "test_directory"
         self.file_name = "test_file_name"
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn")
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", autospec=True)
     def test_create_file_system(self, mock_conn):
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
         hook.create_file_system("test_file_system")
         expected_calls = [mock.call().create_file_system(file_system=self.file_system_name)]
         mock_conn.assert_has_calls(expected_calls)
 
-    @mock.patch(f"{MODULE}.FileSystemClient")
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn")
+    @mock.patch(f"{MODULE}.FileSystemClient", autospec=True)
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", autospec=True)
     def test_get_file_system(self, mock_conn, mock_file_system):
         mock_conn.return_value.get_file_system_client.return_value = mock_file_system
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
         result = hook.get_file_system(self.file_system_name)
         assert result == mock_file_system
 
-    @mock.patch(f"{MODULE}.DataLakeDirectoryClient")
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system")
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn")
+    @mock.patch(f"{MODULE}.DataLakeDirectoryClient", autospec=True)
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", autospec=True)
     def test_create_directory(self, mock_conn, mock_get_file_system, mock_directory_client):
         mock_get_file_system.return_value.create_directory.return_value = mock_directory_client
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
         result = hook.create_directory(self.file_system_name, self.directory_name)
         assert result == mock_directory_client
 
-    @mock.patch(f"{MODULE}.DataLakeDirectoryClient")
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system")
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn")
+    @mock.patch(f"{MODULE}.DataLakeDirectoryClient", autospec=True)
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", autospec=True)
     def test_get_directory(self, mock_conn, mock_get_file_system, mock_directory_client):
         mock_get_file_system.return_value.get_directory_client.return_value = mock_directory_client
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
         result = hook.get_directory_client(self.file_system_name, self.directory_name)
         assert result == mock_directory_client
 
-    @mock.patch(f"{MODULE}.DataLakeFileClient")
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system")
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn")
+    @mock.patch(f"{MODULE}.DataLakeFileClient", autospec=True)
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", autospec=True)
     def test_create_file(self, mock_conn, mock_get_file_system, mock_file_client):
         mock_get_file_system.return_value.create_file.return_value = mock_file_client
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
         result = hook.create_file(self.file_system_name, self.file_name)
         assert result == mock_file_client
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn")
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", autospec=True)
     def test_delete_file_system(self, mock_conn):
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
         hook.delete_file_system(self.file_system_name)
         expected_calls = [mock.call().delete_file_system(self.file_system_name)]
         mock_conn.assert_has_calls(expected_calls)
 
-    @mock.patch(f"{MODULE}.DataLakeDirectoryClient")
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn")
+    @mock.patch(f"{MODULE}.DataLakeDirectoryClient", autospec=True)
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", autospec=True)
     def test_delete_directory(self, mock_conn, mock_directory_client):
         mock_conn.return_value.get_directory_client.return_value = mock_directory_client
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
@@ -275,7 +275,7 @@ class TestAzureDataLakeStorageV2Hook:
         ]
         mock_conn.assert_has_calls(expected_calls)
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn")
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", autospec=True)
     def test_list_file_system(self, mock_conn):
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
         hook.list_file_system(prefix="prefix")
@@ -283,8 +283,8 @@ class TestAzureDataLakeStorageV2Hook:
             name_starts_with="prefix", include_metadata=False
         )
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system")
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn")
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", autospec=True)
     def test_list_files_directory(self, mock_conn, mock_get_file_system):
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
         hook.list_files_directory(self.file_system_name, self.directory_name)
@@ -294,7 +294,7 @@ class TestAzureDataLakeStorageV2Hook:
         argnames="list_file_systems_result",
         argvalues=[iter([FileSystemProperties]), iter([])],
     )
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn")
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", autospec=True)
     def test_connection_success(self, mock_conn, list_file_systems_result):
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
         hook.get_conn().list_file_systems.return_value = list_file_systems_result
@@ -303,7 +303,7 @@ class TestAzureDataLakeStorageV2Hook:
         assert status is True
         assert msg == "Successfully connected to ADLS Gen2 Storage."
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn")
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", autospec=True)
     def test_connection_failure(self, mock_conn):
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
         hook.get_conn().list_file_systems = PropertyMock(side_effect=Exception("Authentication failed."))
@@ -312,7 +312,7 @@ class TestAzureDataLakeStorageV2Hook:
         assert status is False
         assert msg == "Authentication failed."
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_proxies_passed_to_credentials(self, mock_conn):
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
         mock_conn.return_value = Connection(
