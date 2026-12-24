@@ -247,8 +247,8 @@ Breaking changes
 
 * ``Turn on durable execution by default for 'AgentOperator' and '@task.agent' tasks that can retry (#76917)``
 * ``Read experimental human review XComs through the configured XCom backend and store review outputs and feedback as text wrapped with the Dag id (#77198)``
-* ``Run experimental '@task.llm_batch' OpenAI batches through pydantic-ai on the Responses API and raise the openai extra to 'openai>=3.31.0' and 'pydantic-ai-slim[openai]>=2.66.0' (#76975)``
-* ``Run experimental '@task.llm_batch' Anthropic batches through pydantic-ai, add Gemini batch support, and raise pydantic-ai-slim to 2.66.0 and anthropic to 1.15.0 (#76974)``
+* ``Run '@task.llm_batch' OpenAI batches through pydantic-ai on the Responses API and raise the openai extra to 'openai>=3.31.0' and 'pydantic-ai-slim[openai]>=2.66.0' (#76975)``
+* ``Run '@task.llm_batch' Anthropic batches through pydantic-ai, add Gemini batch support, and raise pydantic-ai-slim to 2.66.0 and anthropic to 1.15.0 (#76974)``
 
 Features
 ~~~~~~~~
