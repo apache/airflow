@@ -107,11 +107,13 @@ Variable                                    Type                  Description
 =========================================== ===================== ===================================================================
 
 The following are only available when the Dag run has a ``logical_date``. Asset-triggered Dag runs
-never have one, and a manually triggered Dag run has none when it is triggered without a logical
-date, for example by ``airflow dags trigger`` without ``--logical-date`` or by a REST API request
-with ``"logical_date": null``. Such a run has no data interval either, and these keys are missing
-from its context. ``{{ dag_run.run_after }}`` is always set and can be used when such a run needs
-a timestamp.
+and Dag runs scheduled by :class:`~airflow.sdk.CronPartitionTimetable` never have one, and a
+manually triggered Dag run has none when it is triggered without a logical date, for example by
+``airflow dags trigger`` without ``--logical-date`` or by a REST API request with
+``"logical_date": null``. Such a run has no data interval either, and these keys are missing from
+its context. ``{{ dag_run.run_after }}`` is always set and can be used when such a run needs a
+timestamp. Runs scheduled by ``CronPartitionTimetable`` also have ``{{ partition_key }}`` and
+``{{ partition_date }}``.
 
 =========================================== ===================== ===================================================================
 Variable                                    Type                  Description

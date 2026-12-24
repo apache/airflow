@@ -459,10 +459,11 @@ Dag runs without a logical date
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 In Airflow 2, every Dag run had a logical date. In Airflow 3, a Dag run can
-have none: asset-triggered runs never have one, and a manually triggered run
-has none when it is triggered without a logical date, for example by
-``airflow dags trigger`` without ``--logical-date`` or by a REST API request
-with ``"logical_date": null``.
+have none: asset-triggered runs and runs scheduled by
+:class:`~airflow.sdk.CronPartitionTimetable` never have one, and a manually
+triggered run has none when it is triggered without a logical date, for
+example by ``airflow dags trigger`` without ``--logical-date`` or by a REST
+API request with ``"logical_date": null``.
 
 A run without a logical date has no data interval either. Its ``dag_run`` has
 ``logical_date``, ``data_interval_start`` and ``data_interval_end`` set to
@@ -485,5 +486,9 @@ a logical date, fall back to it:
        dag_run = get_current_context()["dag_run"]
        processing_date = dag_run.logical_date or dag_run.run_after
        return f"Processing data for {processing_date}"
+
+Runs scheduled by ``CronPartitionTimetable`` also have ``partition_key`` and
+``partition_date`` in the task context, which identify the partition the run
+is for.
 
 See :ref:`templates:variables` for the variables that need a logical date.
