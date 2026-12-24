@@ -42,6 +42,7 @@ import org.apache.airflow.sdk.Deps
 import org.apache.airflow.sdk.Label
 import org.apache.airflow.sdk.LoopDecision
 import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.Param
 import org.apache.airflow.sdk.SwitchRef
 import org.apache.airflow.sdk.SwitchTask
 import org.apache.airflow.sdk.Task
@@ -195,7 +196,13 @@ fun main(args: Array<String>) {
 
 private fun buildDag(case: JsonNode): DagDef {
   val dag = DagDef(case.path("dag_id").asText())
-  case.path("spec").fields().forEach { (key, value) -> dag.config(key, toValue(SchemaFields.DAG, key, value)) }
+  case.path("spec").fields().forEach { (key, value) ->
+    if (key == "params") {
+      params(value).forEach { (name, param) -> dag.param(name, param) }
+    } else {
+      dag.config(key, toValue(SchemaFields.DAG, key, value))
+    }
+  }
 
   // A group ID is fully qualified, so its parent is whatever comes before the last dot.
   // A loop is a group with a bound, so the group of each entry of `loops` is made as a loop.
@@ -267,7 +274,11 @@ private fun buildDag(case: JsonNode): DagDef {
     }
     // on_failure_fail_dagrun is a setting of a teardown alone, so the generated task table leaves it out.
     task.path("spec").fields().forEach { (key, value) ->
-      ref.config(key, if (key == "on_failure_fail_dagrun") strictBoolean(key, value) else toValue(SchemaFields.TASK, key, value))
+      when (key) {
+        "params" -> params(value).forEach { (name, param) -> ref.param(name, param) }
+        "on_failure_fail_dagrun" -> ref.config(key, strictBoolean(key, value))
+        else -> ref.config(key, toValue(SchemaFields.TASK, key, value))
+      }
     }
     // A task's `upstream` handles and its `literals` are its call arguments, in that order, so the
     // Dag carries the binding spec a stub call would. Names are positional, as the Go SDK names
@@ -314,6 +325,18 @@ private fun buildDag(case: JsonNode): DagDef {
   }
   return dag
 }
+
+/**
+ * Reads the `params` of a spec: a list of `{name, default, required, description, schema}`. A param
+ * with no `default` key and no `required` has a null default, as Python's `Param(default=None)`.
+ */
+private fun params(node: JsonNode): List<Pair<String, Param>> =
+  node.map { entry ->
+    var param = if (entry.path("required").asBoolean()) Param.required() else Param.of(entry.get("default")?.let { toJsonValue(it) })
+    entry.path("description").takeIf { it.isTextual }?.let { param = param.description(it.asText()) }
+    entry.path("schema").takeIf { it.isObject }?.let { param = param.schema(toJsonValue(it) as Map<String, Any?>) }
+    entry.path("name").asText() to param
+  }
 
 /** Reads a yaml boolean as it is, rather than as JsonNode.asBoolean, which also takes "true" or 1. */
 private fun strictBoolean(
