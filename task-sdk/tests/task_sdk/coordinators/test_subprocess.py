@@ -2279,6 +2279,15 @@ class TestPopenActivitySubprocessXComBackend:
         assert api.requests == requests
         assert _RefXCom.purged == purged
 
+    def test_prepared_context_keeps_returns_dag_result(self, make_proc, make_ti_context):
+        proc = make_proc(BaseXCom, _FakeApi())
+        ti_context = make_ti_context().model_copy(update={"returns_dag_result": True})
+
+        prepared = proc._prepare_ti_context(proc.ti, ti_context)
+
+        assert prepared is not None
+        assert prepared.model_dump()["returns_dag_result"] is True
+
     def test_clearing_purges_the_xcoms_from_the_backend(self, make_proc, make_ti_context):
         api = _FakeApi(_STORED_SUMMARY)
         proc = make_proc(_RefXCom, api)
