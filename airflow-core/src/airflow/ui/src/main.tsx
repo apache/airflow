@@ -24,7 +24,8 @@ import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { RouterProvider } from "react-router-dom";
 
-import type { HTTPExceptionResponse } from "openapi/requests/types.gen";
+import { client as apiClient } from "openapi/requests/client.gen";
+import type { HttpExceptionResponse } from "openapi/requests/types.gen";
 
 import { pruneLegacyDependencyKeys, pruneLegacyTagFilterKeys } from "src/constants/localStorage";
 import { ChakraCustomProvider } from "src/context/ChakraCustomProvider";
@@ -58,7 +59,7 @@ const installAuthInterceptors = (axiosInstance: AxiosInstance) => {
   // redirect to login page if the API responds with unauthorized or forbidden errors
   axiosInstance.interceptors.response.use(
     (response) => response,
-    (error: AxiosError<HTTPExceptionResponse>) => {
+    (error: AxiosError<HttpExceptionResponse>) => {
       if (
         error.response?.status === 401 ||
         (error.response?.status === 403 && error.response.data.detail === "Invalid JWT token")
@@ -86,6 +87,7 @@ const installAuthInterceptors = (axiosInstance: AxiosInstance) => {
   );
 };
 
+installAuthInterceptors(apiClient.instance);
 installAuthInterceptors(axios);
 
 pruneLegacyDependencyKeys();

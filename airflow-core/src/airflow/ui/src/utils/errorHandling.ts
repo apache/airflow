@@ -18,7 +18,7 @@
  */
 import type { TFunction } from "i18next";
 
-import type { HTTPExceptionResponse, HTTPValidationError } from "openapi/requests/types.gen";
+import type { HttpExceptionResponse, HttpValidationError } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -56,7 +56,7 @@ export const getErrorStatus = (error: unknown): number | undefined => {
 export const shouldListReportError = (error: unknown, isScopedToDagLevel: boolean): boolean =>
   !(isScopedToDagLevel && getErrorStatus(error) === 404);
 
-type ErrorDetailPayload = HTTPExceptionResponse | HTTPValidationError;
+type ErrorDetailPayload = HttpExceptionResponse | HttpValidationError;
 
 type ErrorWithBody = {
   body?: ErrorDetailPayload;
