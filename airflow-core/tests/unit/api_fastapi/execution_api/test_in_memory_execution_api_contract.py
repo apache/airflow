@@ -21,6 +21,10 @@ Each scenario runs the same task instance twice in a forked task process under t
 answers its requests from the in-memory API in one run and from the real API and database in the other. The
 in-memory API starts with what the database holds just before the task starts, so the two runs differ only in
 the API that answers.
+
+If a server change breaks a comparison, update ``airflow.sdk.api._in_memory`` in the same PR. Add a
+``@scenario`` for new behaviour. If a request needs the database, declare it in ``REFUSED_ROUTES``
+or in the route's ``refused_query`` instead.
 """
 
 from __future__ import annotations
@@ -31,10 +35,12 @@ import re
 import signal
 from collections import defaultdict
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import UnionType
 from typing import TYPE_CHECKING, Annotated, Any, Union, get_args, get_origin
+from unittest import mock
 
 import attrs
 import httpx2
@@ -42,7 +48,6 @@ import pytest
 import structlog
 import time_machine
 from fastapi.openapi.utils import get_openapi
-from fastapi.routing import APIRoute, iter_route_contexts
 from pydantic import BaseModel
 from sqlalchemy import delete, select
 from structlog.testing import CapturingLogger
@@ -62,7 +67,7 @@ from airflow.models.taskinstance import TaskInstance
 from airflow.models.taskreschedule import TaskReschedule
 from airflow.models.trigger import Trigger
 from airflow.models.variable import Variable
-from airflow.models.xcom import XCOM_RETURN_KEY, XComModelV2
+from airflow.models.xcom import XCOM_RETURN_KEY, XComModel, XComModelV2
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
@@ -88,19 +93,23 @@ from airflow.sdk.api.datamodels._generated import (
     TIDeferredStatePayload,
     TIRescheduleStatePayload,
     TIRunContext,
+    VariableResponse,
 )
 from airflow.sdk.exceptions import AirflowRuntimeError, AirflowSkipException, DownstreamTasksSkipped
-from airflow.sdk.execution_time.supervisor import ActivitySubprocess
+from airflow.sdk.execution_time.supervisor import ActivitySubprocess, run_task_in_process
 from airflow.sdk.execution_time.task_runner import main
 from airflow.sdk.execution_time.xcom import XCom
 from airflow.sdk.serde import deserialize
 from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunType
 
+from tests_common.test_utils.api_fastapi import iter_api_routes
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_assets, clear_db_connections, clear_db_variables
 
 if TYPE_CHECKING:
+    from uuid import UUID
+
     from airflow.sdk.api.client import Client
     from airflow.serialization.serialized_objects import SerializedOperator
 
@@ -115,18 +124,12 @@ STORE_ROUTE = "/store/ti/{task_instance_id}"
 
 @attrs.frozen
 class Scenario:
-    """
-    A task to run against both APIs.
-
-    :param build: Adds the task and those around it to the current Dag, and returns the task to run.
-    :param routes: The answered routes this scenario is the evidence for.
-    :param task_state: What the task state store holds when the task starts.
-    :param config: The Airflow configuration of both runs.
-    """
+    """A task and the initial state shared by both runs."""
 
     build: Callable[[], Any]
     routes: tuple[str, ...] = ()
     map_index: int = -1
+    removed_map_index: int | None = None
     try_number: int = 1
     task_state: dict[str, TaskStateStorePutBody] = attrs.field(factory=dict)
     config: dict[tuple[str, str], str] = attrs.field(factory=dict)
@@ -136,9 +139,44 @@ class Scenario:
 SCENARIOS: list[Scenario] = []
 
 
-def scenario(*routes: str, **setup: Any) -> Callable[[Callable], Callable]:
+def scenario(
+    *routes: str,
+    map_index: int = -1,
+    removed_map_index: int | None = None,
+    try_number: int = 1,
+    task_state: dict[str, TaskStateStorePutBody] | None = None,
+    config: dict[tuple[str, str], str] | None = None,
+    state: TaskInstanceState = TaskInstanceState.SUCCESS,
+) -> Callable[[Callable], Callable]:
+    """
+    Register a task for ``test_in_memory_matches_server``.
+
+    The decorated function builds the Dag's tasks and returns the task to run. It must be importable
+    by name in the task process. Its upstream tasks run first against the server. Each scenario starts
+    with an earlier successful run, Variables ``table`` and ``previous``, and Connection ``warehouse``.
+
+    :param routes: Requests this task must send. Name each answered route in at least one scenario.
+    :param map_index: Which instance of a mapped task to run.
+    :param removed_map_index: A previous instance of this task outside its current expansion.
+    :param try_number: The attempt to run.
+    :param task_state: Initial entries in the task state store.
+    :param config: Configuration overrides for both runs.
+    :param state: Expected final state in both runs.
+    """
+
     def register(build: Callable) -> Callable:
-        SCENARIOS.append(Scenario(build, routes, **setup))
+        SCENARIOS.append(
+            Scenario(
+                build,
+                routes,
+                map_index=map_index,
+                removed_map_index=removed_map_index,
+                try_number=try_number,
+                task_state=task_state or {},
+                config=config or {},
+                state=state,
+            )
+        )
         return build
 
     return register
@@ -340,7 +378,12 @@ def reschedule():
 
 @scenario()
 def mark_external_task():
-    return ExternalTaskMarker(task_id="mark", external_dag_id="child", external_task_id="child_task")
+    return ExternalTaskMarker(
+        task_id="mark",
+        external_dag_id="child",
+        external_task_id="child_task",
+        logical_date="2026-03-05T08:00:00+08:00",
+    )
 
 
 @scenario("GET /dag-runs/count", "POST /dag-runs/{dag_id}/{run_id}")
@@ -366,7 +409,29 @@ def trigger_own_run():
     )
 
 
-@scenario(map_index=1, config={("core", "multi_team"): "True"})
+@scenario(state=TaskInstanceState.FAILED)
+def trigger_with_reserved_conf_key():
+    return TriggerDagRunOperator(
+        task_id="trigger",
+        trigger_dag_id="contract",
+        trigger_run_id="invalid",
+        conf={"nested": [{"__version__": 1}]},
+        openlineage_inject_parent_info=False,
+    )
+
+
+@scenario(state=TaskInstanceState.FAILED)
+def trigger_same_logical_date():
+    return TriggerDagRunOperator(
+        task_id="trigger",
+        trigger_dag_id="contract",
+        trigger_run_id="again",
+        logical_date="{{ logical_date }}",
+        openlineage_inject_parent_info=False,
+    )
+
+
+@scenario(map_index=1, removed_map_index=2, config={("core", "multi_team"): "True"})
 def read_own_mapping():
     @task(retries=2)
     def read(x, ti):
@@ -408,8 +473,9 @@ def build_extract(values):
 def read_mapped_upstream():
     @task
     def read(values, ti):
-        with pytest.raises(IndexError):
-            values[-len(values) - 1]
+        offset = -len(values) - 1
+        with pytest.raises(IndexError, match=f"^{offset}$"):
+            values[offset]
         return [
             len(values),
             list(values),
@@ -424,6 +490,19 @@ def read_mapped_upstream():
         ]
 
     return read(build_extract([10, None, 30]))
+
+
+@scenario()
+def read_null_xcom_by_position():
+    @task(multiple_outputs=True)
+    def extract(path):
+        return {"path": path}
+
+    @task
+    def read(paths):
+        return [paths[0], paths[1]]
+
+    return read(extract.expand(path=["orders.csv", None])["path"])
 
 
 @scenario()
@@ -453,7 +532,7 @@ def read_unmapped_upstream():
     @task
     def push(ti):
         ti.xcom_push(key="report", value={"pages": 2})
-        return "done"
+        return ti.run_id
 
     @task
     def push_nothing():
@@ -466,7 +545,6 @@ def read_unmapped_upstream():
             nothing,
             ti.xcom_pull(task_ids="push", key="report"),
             ti.xcom_pull(task_ids="push_nothing", default="no xcom"),
-            ti.xcom_pull(task_ids="push", map_indexes=-1, include_prior_dates=True),
         ]
 
     return read(push(), push_nothing())
@@ -684,20 +762,25 @@ def build_read_of_prior_dates(**pull):
     def push(ti):
         if ti.run_id == "earlier":
             ti.xcom_push(key="watermark", value=5)
+        return ti.run_id
 
     @task
     def read(ti):
-        return ti.xcom_pull(task_ids="push", key="watermark", include_prior_dates=True, **pull)
+        return ti.xcom_pull(task_ids="push", include_prior_dates=True, **pull)
 
     push() >> (op := read())
     return op
 
 
 def read_prior_dates():
-    return build_read_of_prior_dates()
+    return build_read_of_prior_dates(key="watermark")
 
 
 def read_prior_dates_of_one_map_index():
+    return build_read_of_prior_dates(key="watermark", map_indexes=-1)
+
+
+def read_prior_dates_with_a_current_value():
     return build_read_of_prior_dates(map_indexes=-1)
 
 
@@ -751,7 +834,8 @@ def run_in_task_process(ti: TaskInstance, dag_file: Path, client: Client) -> tup
         try:
             exit_code = process.wait()
         except BaseException:
-            os.killpg(process.pid, signal.SIGKILL)
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
             raise
     assert exit_code == 0
     for call in task_log.calls:
@@ -770,6 +854,7 @@ def create_server_run(
     operator = getattr(op, "operator", op)
     earlier = dag_maker.create_dagrun(
         run_id="earlier",
+        run_type=DagRunType.OPERATOR_TRIGGERED,
         logical_date=LOGICAL_DATE - timedelta(days=1),
         state=DagRunState.SUCCESS,
         start_date=LOGICAL_DATE - timedelta(hours=23),
@@ -789,14 +874,26 @@ def create_server_run(
                     session.commit()
                     assert run_in_task_process(ti, dag_file, client) is None
     ti = dag_run.get_task_instance(operator.task_id, map_index=scenario.map_index, session=session)
-    ti.state, ti.try_number = TaskInstanceState.QUEUED, scenario.try_number
+    if scenario.removed_map_index is not None:
+        removed = dag_run.get_task_instance(
+            operator.task_id, map_index=scenario.removed_map_index, session=session
+        )
+        removed.state = TaskInstanceState.REMOVED
+    ti.state, ti.try_number = TaskInstanceState.QUEUED, 1
+    for _ in range(1, scenario.try_number):
+        XComModel.set_for_attempt(
+            task_instance_id=ti.id, key="previous_try", value=ti.try_number, session=session
+        )
+        ti = ti.prepare_db_for_next_try(session=session)
     session.commit()
     for key, entry in scenario.task_state.items():
         client.task_state_store.set(ti.id, key, entry.value, expires_at=entry.expires_at)
     return dag_run, ti
 
 
-def get_xcoms(session) -> dict[tuple[str, str, str, str, int], Any]:
+def get_xcoms(
+    dag_run: DagRun, *, attempt_id: UUID | None = None, session
+) -> dict[tuple[str, str, str, str, int], Any]:
     rows = session.execute(
         select(
             TaskInstance.dag_id,
@@ -807,8 +904,9 @@ def get_xcoms(session) -> dict[tuple[str, str, str, str, int], Any]:
             XComModelV2.value,
         )
         .join(TaskInstance, TaskInstance.id == XComModelV2.task_instance_id)
-        .where(TaskInstance.run_id == "this")
-        # A retry archives the attempt that ran.
+        .where(TaskInstance.dag_id == dag_run.dag_id, TaskInstance.run_id == dag_run.run_id)
+        # A retry archives the attempt that ran. Include just that attempt alongside the working set.
+        .where(TaskInstance.working_set.is_(True) | (TaskInstance.id == attempt_id))
         .execution_options(include_all_attempts=True)
     )
     return {tuple(key): value for *key, value in rows}
@@ -860,25 +958,33 @@ def build_api(
 ) -> InMemoryExecutionAPI:
     """Build the in-memory API from what the server holds before the task instance starts."""
     assert dag_run.dag is not None
-    task_instances = defaultdict(list)
+    map_indexes = defaultdict(list)
+    removed = 0
     for other in dag_run.get_task_instances(session=session):
-        task_instances[other.task_id].append(other.map_index)
+        map_indexes[other.task_id].append(other.map_index)
+        if other.task_id == ti.task_id and other.state == TaskInstanceState.REMOVED:
+            removed += 1
+    if removed:
+        run_context["expanded_ti_count"] = len(map_indexes[ti.task_id]) - removed
     api = InMemoryExecutionAPI(
         TIRunContext(
             dag_run=client.dag_runs.get_detail(dag_run.dag_id, dag_run.run_id),
             max_tries=ti.max_tries,
             should_retry=ti.try_number <= ti.max_tries,
+            variables=[
+                VariableResponse(key=key, value=value) for key, value in get_variables(session).items()
+            ],
+            connections=[client.connections.get("warehouse")],
             **get_stub_fields(dag_run.dag.get_task(ti.task_id)),
             **run_context,
         ),
-        task_coordinates=(ti.task_id, ti.map_index),
-        task_instances=task_instances,
+        task_id=ti.task_id,
+        map_index=ti.map_index,
+        map_indexes=map_indexes,
         record_dag_run_triggers=record_dag_run_triggers,
     )
-    api.xcoms.update(get_xcoms(session))
-    api.variables.update(get_variables(session))
+    api.xcoms.update(get_xcoms(dag_run, session=session))
     api.task_state.update(get_task_state(ti, session))
-    api.connections["warehouse"] = client.connections.get("warehouse")
     api.previous_success = client.task_instances.get_previous_successful_dagrun(ti.id)
     return api
 
@@ -890,7 +996,7 @@ def get_in_memory_result(api: InMemoryExecutionAPI) -> dict[str, Any]:
         "xcoms": api.xcoms,
         "skipped": sorted(
             (task_id, map_index)
-            for task_id, map_indexes in api.task_instances.items()
+            for task_id, map_indexes in api.map_indexes.items()
             for map_index in map_indexes or ()
             if not {task_id, (task_id, map_index)}.isdisjoint(api.skipped_downstream)
         ),
@@ -914,7 +1020,9 @@ def get_in_memory_result(api: InMemoryExecutionAPI) -> dict[str, Any]:
     }
 
 
-def get_server_result(dag_run: DagRun, ti: TaskInstance, attempt_id, session) -> dict[str, Any]:
+def get_server_result(
+    dag_run: DagRun, ti: TaskInstance, attempt_id, previous_run_ids: set[int], session
+) -> dict[str, Any]:
     session.expire_all()
     tis = dag_run.get_task_instances(session=session)
     [ran] = [t for t in tis if (t.task_id, t.map_index) == (ti.task_id, ti.map_index)]
@@ -924,7 +1032,7 @@ def get_server_result(dag_run: DagRun, ti: TaskInstance, attempt_id, session) ->
     trigger = session.get(Trigger, ran.trigger_id) if ran.trigger_id else None
     return {
         "state": ran.state,
-        "xcoms": get_xcoms(session),
+        "xcoms": get_xcoms(dag_run, attempt_id=attempt_id, session=session),
         "skipped": sorted(
             (t.task_id, t.map_index)
             for t in tis
@@ -952,12 +1060,17 @@ def get_server_result(dag_run: DagRun, ti: TaskInstance, attempt_id, session) ->
             for run in session.scalars(
                 select(DagRun).where(DagRun.run_type == DagRunType.OPERATOR_TRIGGERED).order_by(DagRun.id)
             )
+            if run.id not in previous_run_ids
         ],
     }
 
 
 @pytest.fixture(autouse=True)
-def _clean_db(session):
+def _isolate_scenarios(session, monkeypatch):
+    # Environment secrets would satisfy the task's lookups before they reach the API.
+    for key in ("AIRFLOW_VAR_TABLE", "AIRFLOW_VAR_NOPE", "AIRFLOW_CONN_WAREHOUSE", "AIRFLOW_CONN_NOPE"):
+        monkeypatch.delenv(key, raising=False)
+
     def clean():
         clear_db_assets()
         clear_db_variables()
@@ -979,6 +1092,7 @@ def test_in_memory_matches_server(scenario, dag_maker, session, tmp_path, task_s
         api = build_api(dag_run, ti, session, task_sdk_client)
         in_memory_client = api.build_client()
         in_memory_client.event_hooks["request"].append(requests.append)
+        previous_run_ids = set(session.scalars(select(DagRun.id)))
         # A retry gives the task instance a new id.
         attempt_id = ti.id
         session.commit()
@@ -986,9 +1100,15 @@ def test_in_memory_matches_server(scenario, dag_maker, session, tmp_path, task_s
         server_error = run_in_task_process(ti, dag_file, task_sdk_client)
 
     api.raise_if_unhandled()
-    assert in_memory_error == server_error
-    server_result = get_server_result(dag_run, ti, attempt_id, session)
-    assert get_in_memory_result(api) == server_result
+    hint = "If the server changed, update task-sdk/src/airflow/sdk/api/_in_memory.py to match."
+    assert in_memory_error == server_error, hint
+    server_result = get_server_result(dag_run, ti, attempt_id, previous_run_ids, session)
+    in_memory_result = get_in_memory_result(api)
+    assert in_memory_result.keys() == server_result.keys()
+    for field, expected in server_result.items():
+        assert in_memory_result[field] == expected, (
+            f"Mismatch for {field} between the in-memory API and the server. {hint}"
+        )
     assert server_result["state"] == scenario.state
     assert set(scenario.routes) <= {api._match_route(request)[0] for request in requests}
 
@@ -1044,6 +1164,31 @@ def test_start_response_matches_server(
     assert server_start.keys() & STUB_FIELDS == stub_fields
 
 
+@mock.patch.dict(os.environ)
+def test_external_clear_target_in_process(dag_maker, session, tmp_path, task_sdk_client):
+    dag_file = write_dag_file(tmp_path, mark_external_task)
+    dag_run, ti = create_server_run(
+        Scenario(mark_external_task), dag_maker, session, dag_file, task_sdk_client
+    )
+    api = build_api(dag_run, ti, session, task_sdk_client)
+    task_sdk_client.headers["X-Airflow-In-Process-Attempt-Id"] = str(ti.id)
+    # In-process runs install the task's signal handler and context in the pytest process.
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with api.build_client() as local:
+            for client in (local, task_sdk_client):
+                what = TIModel.model_validate(ExecuteTask.make(ti).ti.model_dump())
+                result = run_task_in_process(
+                    what, build_dag(mark_external_task).get_task("mark"), client=client
+                )
+                assert result.state == TaskInstanceState.SUCCESS
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    api.raise_if_unhandled()
+    key = (ti.dag_id, ti.run_id, ti.task_id, "_airflow_external_clear_target", ti.map_index)
+    assert api.xcoms[key] == get_xcoms(dag_run, session=session)[key]
+
+
 @pytest.mark.parametrize(
     ("build", "message"),
     [
@@ -1054,18 +1199,22 @@ def test_start_response_matches_server(
         ),
         pytest.param(
             read_prior_dates,
-            f"a task that reads an XCom of another Dag run (request: GET {XCOM_ROUTE}/slice)",
+            f"a task that includes earlier Dag runs in an XCom lookup (request: GET {XCOM_ROUTE}/slice)",
             id="read_prior_dates",
         ),
         pytest.param(
             read_prior_dates_of_one_map_index,
-            f"a task that reads an XCom of another Dag run (request: GET {XCOM_ROUTE})",
+            f"a task that includes earlier Dag runs in an XCom lookup (request: GET {XCOM_ROUTE})",
             id="read_prior_dates_of_one_map_index",
         ),
         pytest.param(
+            read_prior_dates_with_a_current_value,
+            f"a task that includes earlier Dag runs in an XCom lookup (request: GET {XCOM_ROUTE})",
+            id="read_prior_dates_with_a_current_value",
+        ),
+        pytest.param(
             trigger_dag_run,
-            "a task that counts runs of a Dag, as TriggerDagRunOperator does before it triggers one"
-            " (request: GET /dag-runs/count)",
+            "a task that counts runs of a Dag (request: GET /dag-runs/count)",
             id="trigger_dag_run",
         ),
         pytest.param(
@@ -1104,11 +1253,7 @@ def get_body_shape(annotation: Any) -> Any:
 
 def get_task_routes() -> dict[str, tuple[set[str], Any]]:
     """Return the query parameters and the body of each real route that the token of a task may call."""
-    contexts = [
-        context
-        for context in iter_route_contexts(list(execution_api_router.routes))
-        if isinstance(context.original_route, APIRoute)
-    ]
+    contexts = list(iter_api_routes(execution_api_router.routes))
     paths = get_openapi(title="", version="", routes=contexts)["paths"]
     routes = {}
     for context in contexts:
@@ -1134,16 +1279,18 @@ def test_every_declared_route_matches_the_real_server():
     task_routes = get_task_routes()
 
     assert ROUTES.keys().isdisjoint(REFUSED_ROUTES)
-    assert (ROUTES.keys() | REFUSED_ROUTES.keys()) - task_routes.keys() == set()
-    assert {
-        route: ({*spec.query, *spec.refused_query} - task_routes[route][0], get_body_shape(spec.body))
-        for route, spec in ROUTES.items()
-    } == {route: (set(), task_routes[route][1]) for route in ROUTES}
+    assert (ROUTES.keys() | REFUSED_ROUTES.keys()) - task_routes.keys() == set(), (
+        "Update the routes in airflow.sdk.api._in_memory that the server no longer exposes to tasks."
+    )
+    for route, spec in ROUTES.items():
+        query, body = task_routes[route]
+        assert {*spec.query, *spec.refused_query} - query == set(), f"Unknown query parameters for {route}"
+        assert get_body_shape(spec.body) == body, f"Update the request body for {route} in ROUTES"
 
 
 def test_every_undeclared_route_is_refused():
     api = InMemoryExecutionAPI(
-        TIRunContext.model_construct(), task_coordinates=("task", -1), task_instances={"task": [-1]}
+        TIRunContext.model_construct(), task_id="task", map_index=-1, map_indexes={"task": [-1]}
     )
     swallowed = {}
     for route in get_task_routes().keys() - ROUTES.keys() - REFUSED_ROUTES.keys():
@@ -1160,4 +1307,6 @@ def test_every_undeclared_route_is_refused():
 
 
 def test_every_answered_route_has_a_scenario():
-    assert {route for scenario in SCENARIOS for route in scenario.routes} == ROUTES.keys()
+    assert {route for scenario in SCENARIOS for route in scenario.routes} == ROUTES.keys(), (
+        "Name each answered route in the @scenario of a task that sends the request."
+    )
