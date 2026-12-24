@@ -46,7 +46,6 @@ from airflow.providers.keycloak.auth_manager.cli.commands import (
     _ensure_resource_server_decision_strategy,
     _ensure_role_policy,
     _get_default_permission_configs,
-    _get_extended_resource_methods,
     _get_resource_methods,
     _get_resource_names_to_create,
     _get_scopes_to_create,
@@ -1431,7 +1430,7 @@ class TestCommands:
                 "type": "scope",
                 "logic": "POSITIVE",
                 "decisionStrategy": "UNANIMOUS",
-                "scopes": ["1", "2", "3", "4", "5", "6"],
+                "scopes": ["1", "3", "4", "5", "6"],
                 "resources": ["r1", "r2", "r3", "r4", "r15"],
             },
         )
@@ -1546,7 +1545,7 @@ class TestCommands:
                 "type": "scope",
                 "logic": "POSITIVE",
                 "decisionStrategy": "AFFIRMATIVE",
-                "scopes": ["scope-get", "scope-list", "scope-menu"],
+                "scopes": ["scope-get", "scope-list"],
                 "resources": ["dag-global", "variable-global", "asset-global"],
                 "policies": ["viewer-policy", "admin-policy"],
             },
@@ -1563,6 +1562,7 @@ class TestCommands:
             {"id": "scope-get", "name": "GET"},
             {"id": "scope-list", "name": "LIST"},
             {"id": "scope-put", "name": "PUT"},
+            {"id": "scope-menu", "name": "MENU"},
         ]
         client.get_client_authz_resources.return_value = [
             {"_id": "dag-global", "name": "Dag"},
@@ -1577,6 +1577,7 @@ class TestCommands:
 
         client.update_client_authz_scope_permission.assert_called_once()
         payload = client.update_client_authz_scope_permission.call_args.kwargs["payload"]
+        assert payload["scopes"] == ["scope-get", "scope-list", "scope-put"]
         assert payload["policies"] == ["superadmin-policy"]
         assert payload["resources"] == ["dag-global", "dag-team-a", "dag-team-b", "asset-global"]
 
@@ -1850,7 +1851,7 @@ class TestCommands:
             "test-id",
             permission_name="Admin-team-a",
             policy_name="Allow-Admin-team-a",
-            scope_names=_get_extended_resource_methods() + ["LIST"],
+            scope_names=_get_resource_methods() + ["LIST"],
             resource_names=[
                 "Connection:team-a",
                 "Dag:team-a",
@@ -1911,7 +1912,7 @@ class TestCommands:
             "test-id",
             permission_name="Admin",
             policy_name="Allow-SuperAdmin",
-            scope_names=_get_extended_resource_methods() + ["LIST"],
+            scope_names=_get_resource_methods() + ["LIST"],
             resource_names=[
                 "Connection:team-a",
                 "Dag:team-a",
