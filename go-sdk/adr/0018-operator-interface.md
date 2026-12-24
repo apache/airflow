@@ -201,7 +201,10 @@ func (o *SubmitJob) send(ctx context.Context, method, path string, body []byte) 
 
 func (o *SubmitJob) Execute(actx airflow.Context, args SubmitJobArgs) (string, error) {
     body, _ := json.Marshal(map[string]string{"job": args.Job.Value()})
-    submitted, err := o.send(actx, http.MethodPost, "/jobs", body)
+    // Submit without actx's cancellation: a kill during the request would drop the reply and lose the job ID.
+    sctx, sstop := context.WithTimeout(context.WithoutCancel(actx), 30*time.Second)
+    defer sstop()
+    submitted, err := o.send(sctx, http.MethodPost, "/jobs", body)
     if err != nil {
         return "", err
     }

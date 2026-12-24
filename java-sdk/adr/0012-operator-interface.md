@@ -244,7 +244,11 @@ public class SubmitJob implements Operator<String> {
       throw new IllegalStateException("Job cancelled");
     }
     var status = HttpRequest.newBuilder(URI.create(baseUrl + "/jobs/" + jobId + "?wait=true")).build();
-    return http.send(status, HttpResponse.BodyHandlers.ofString()).body();
+    var ended = http.send(status, HttpResponse.BodyHandlers.ofString());
+    if (ended.statusCode() >= 400) {
+      throw new IllegalStateException("Job wait failed with status " + ended.statusCode());
+    }
+    return ended.body();
   }
 
   @Override

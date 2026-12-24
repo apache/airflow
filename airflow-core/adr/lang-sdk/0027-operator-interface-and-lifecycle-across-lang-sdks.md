@@ -62,8 +62,9 @@ has only `execute`, and there is no interface for a provider operator.
    `report` pushes `return_value` unless `do_xcom_push` is false or the result is the SDK's "no value": `undefined` in
    TypeScript, nil in Go and null in Java. TypeScript still pushes `null`.
    The runtime learns `do_xcom_push` from the run context. `TIRunContext` gains a new field,
-   `do_xcom_push: bool = True`, filled from the serialized task inside the `ti.is_stub` gate, in a new Execution API
-   version, as ADR-0024 does for `returns_dag_result`. A handler behind `@task.stub(do_xcom_push=False)` then pushes
+   `do_xcom_push: bool = True`, read from the deserialized task inside the `ti.is_stub` gate, in a new Execution API
+   version, as ADR-0024 does for `returns_dag_result`. A mapped stub keeps it in `partial_kwargs`, which the
+   deserialized task reads too. A handler behind `@task.stub(do_xcom_push=False)` then pushes
    nothing. Today the TypeScript runtime reads the flag only from its own Dag definition, and always pushes for a
    Python Dag ([runtime.ts#L511-L517](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/ts-sdk/src/coordinator/runtime.ts#L511-L517)).
    `postExecute` gets the result, as `BaseOperator.post_execute` documents. Python's runner calls an overridden
@@ -86,9 +87,11 @@ has only `execute`, and there is no interface for a provider operator.
                                     (ti, ti_context: what the              from ti and ti_context (ds, ti,
                                      supervisor holds already)             dag_run, params, macros, var, conn),
                                                                            renders strings, walks lists/dicts
-                                    <--- GetConnection, GetVariable, GetXCom
+                                    <--- GetConnection, GetVariable, GetXCom,
+                                         GetXComSequenceSlice
                                          (conn, var, ti.xcom_pull) while it renders
-                                    ---> ConnectionResult, VariableResult, XComResult
+                                    ---> ConnectionResult, VariableResult, XComResult,
+                                         XComSequenceSliceResult
                                     <--- RenderedFields{name: value} -------
                                     SetRenderedFields(literals+resolved,
                                       masked as Python does) -> Rendered Template tab
@@ -103,16 +106,27 @@ has only `execute`, and there is no interface for a provider operator.
    `render_template_as_native_obj`, so a template renders to a string.
    `ti.xcom_pull` works in a template. Today the sidecar asks the supervisor only for connections and variables
    ([process.py#L86](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_sidecar/process.py#L86)).
-   `GetXCom` ([comms.py#L1099](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/comms.py#L1099)) joins them, and the supervisor answers it as it does for a task process.
+   `GetXCom` ([comms.py#L1099](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/comms.py#L1099)) and
+   `GetXComSequenceSlice` ([comms.py#L1145](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/comms.py#L1145)) join them,
+   and the supervisor answers them as it does for a task process. The usual `ti.xcom_pull(task_ids="extract")`
+   sends the second one, because it reads every map index
+   ([task_runner.py#L635](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L635)).
+   `xcom_pull` also asks the Dag whether the task is mapped or in a loop
+   ([task_runner.py#L536-L560](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L536-L560)).
+   The sidecar's `ti` has no Dag, so `xcom_pull` treats the task as unmapped and outside a loop, as it already does
+   for a task of another run, and the server decides from what is stored.
 
    A sidecar call has no time limit by default
    ([comms.py#L77](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_sidecar/comms.py#L77)),
-   so the render call gets one: the task's `execution_timeout`, when the task sets it. With none set, the call has no
-   limit, as rendering has none in Python, where `execution_timeout` covers only `execute`
+   so the render call gets one: the task's `execution_timeout`, when the task sets it. A template that never finishes,
+   or a slow secrets backend behind `{{ conn }}`, then ends the call and does not block the task. Running out of time
+   is a render error, so it fails the try and retries apply. With none set, the call has no limit, as rendering has
+   none in Python, where `execution_timeout` covers only `execute`
    ([task_runner.py#L3263-L3275](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L3263-L3275)).
-   A template that never finishes, or a slow secrets backend behind `{{ conn }}`, then ends the call and does not
-   block the task. Running out of time is a render error, so it fails the try and retries apply. An operator that
-   Python implements (ADR-0025) renders on the Python worker, as any Python task does.
+   A stub stores `None` as 0, and the sidecar client takes only a positive timeout
+   ([client.py#L76](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_sidecar/client.py#L76)), so a timeout of 0 gives
+   the call no limit too. An operator that Python implements (ADR-0025) renders on the Python worker, as any Python
+   task does.
    `SidecarCall` ([comms.py#L49](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/coordinators/_sidecar/comms.py#L49)) and `SetRenderedFields` ([comms.py#L1290](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/execution_time/comms.py#L1290)) exist on main.
    `RenderTemplateFields`, `RenderedFields` and `RenderedTemplateFields` are new.
 5. **The runner waits for `onKill` before it reports the final state and exits.** On SIGTERM the SDK fires its cancel

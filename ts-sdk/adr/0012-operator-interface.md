@@ -141,7 +141,8 @@ class SubmitJob extends BaseOperator<SubmitJobArgs, string> {
 
   async execute({ job }: SubmitJobArgs): Promise<string> {
     const { signal } = getContext();
-    const submitted = await fetch(`${this.baseUrl}/jobs`, { method: "POST", body: JSON.stringify({ job }), signal });
+    // Submit without the signal: a kill during the request would drop the reply and lose the job ID.
+    const submitted = await fetch(`${this.baseUrl}/jobs`, { method: "POST", body: JSON.stringify({ job }) });
     if (!submitted.ok) throw new Error(`Job submit failed with status ${submitted.status}`);
     this.jobId = ((await submitted.json()) as { id: string }).id;
     // onKill may have run before jobId was stored, so cancel here too.
@@ -150,6 +151,7 @@ class SubmitJob extends BaseOperator<SubmitJobArgs, string> {
       signal.throwIfAborted();
     }
     const ended = await fetch(`${this.baseUrl}/jobs/${this.jobId}?wait=true`, { signal });
+    if (!ended.ok) throw new Error(`Job wait failed with status ${ended.status}`);
     return ((await ended.json()) as { state: string }).state;
   }
 
