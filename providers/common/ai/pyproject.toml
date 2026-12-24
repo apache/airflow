@@ -77,9 +77,10 @@ dependencies = [
     # 2.46.0 is the first release whose CombinedToolset passes a tool call the tool definition it
     # was handed, so tool metadata a wrapper sets (SetToolMetadata's replay opt-out) reaches it.
     # 2.69.0 is the release that pydantic-ai-harness 0.69.0, the lower bound of the memory and skills
-    # extras, pins, so a lowest-dependency run tests the floor declared here. It is also new enough for
-    # @task.llm_batch's pydantic-ai backend: the Model.batch_* methods it drives shipped in 2.62.0, and
-    # their encoders drop max_retries from the settings, rather than raise on it, from 2.64.0.
+    # extras, pins. A lowest-dependency run installs every extra, so it gets the anthropic extra's higher
+    # floor, not this one. 2.69.0 is also new enough for @task.llm_batch's pydantic-ai backend: the
+    # Model.batch_* methods it drives shipped in 2.62.0, and their encoders drop max_retries from the
+    # settings, rather than raise on it, from 2.64.0.
     "pydantic-ai-slim>=2.69.0",
     # Airflow 3 brings structlog in through the Task SDK; Airflow 2 does not. 24.2.0 is the first
     # release whose render_to_log_kwargs hands ``stacklevel`` to stdlib logging under that name.
@@ -92,9 +93,9 @@ dependencies = [
 # @task.llm_batch drives the OpenAI, Anthropic and Gemini batch APIs through pydantic-ai's
 # Model.batch_* methods, so the anthropic and openai floors (1.15.0 and 3.31.0) are the ones
 # pydantic-ai-slim[anthropic] and pydantic-ai-slim[openai] 2.69 ask for.
-# anthropic is capped below 2 because pydantic-ai's Anthropic model (up to 2.59.0) calls
-# BetaMessageParam(...), which anthropic 2 turned into a Union that cannot be instantiated.
-"anthropic" = ["pydantic-ai-slim[anthropic]>=2.69.0", "anthropic>=1.15.0,<2"]
+# This extra needs pydantic-ai-slim 2.84.0 because earlier releases drop `type` beside `enum` and
+# `const` from strict schemas on anthropic 2. The anthropic bounds are the ones 2.84.0 declares.
+"anthropic" = ["pydantic-ai-slim[anthropic]>=2.84.0", "anthropic>=1.15.0,<3"]
 "bedrock" = ["pydantic-ai-slim[bedrock]>=2.46.0"]
 # google-genai 2.30.0 is the floor pydantic-ai-slim[google] 2.69 asks for; Gemini batch mode needs it.
 "google" = ["pydantic-ai-slim[google]>=2.69.0", "google-genai>=2.30.0"]
@@ -232,7 +233,7 @@ dev = [
     # @task.llm_batch's adapters build real pydantic-ai models on these SDKs.
     # The dev group needs them so those tests run instead of skipping.
     "openai>=3.31.0",
-    "anthropic>=1.15.0,<2",
+    "anthropic>=1.15.0,<3",
     "google-genai>=2.30.0",
     # The memory tests import FileMemoryStore, a name added in 0.69.0.
     "pydantic-ai-harness[codemode,skills]>=0.69.0",

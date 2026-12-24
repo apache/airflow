@@ -229,7 +229,7 @@ Install them when installing from PyPI. For example:
 ====================  =======================================================================================================================================
 Extra                 Dependencies
 ====================  =======================================================================================================================================
-``anthropic``         ``pydantic-ai-slim[anthropic]>=2.69.0``, ``anthropic>=1.15.0,<2``
+``anthropic``         ``pydantic-ai-slim[anthropic]>=2.84.0``, ``anthropic>=1.15.0,<3``
 ``bedrock``           ``pydantic-ai-slim[bedrock]>=2.46.0``
 ``google``            ``pydantic-ai-slim[google]>=2.69.0``, ``google-genai>=2.30.0``
 ``openai``            ``pydantic-ai-slim[openai]>=2.69.0``, ``openai>=3.31.0``
