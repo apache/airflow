@@ -240,7 +240,13 @@ class DAGRunResponse(BaseModel):
                 "DAGRunResponse needs the run's Dag to redact password-format conf values; "
                 "set dag_run.dag before building the response."
             )
-        response._password_keys = password_conf_keys(dag)
+        keys = password_conf_keys(dag)
+        created_dag = (
+            data.get("_created_dag") if isinstance(data, dict) else getattr(data, "_created_dag", None)
+        )
+        if created_dag is not None and created_dag is not dag:
+            keys |= password_conf_keys(created_dag)
+        response._password_keys = keys
         return response
 
     @field_serializer("conf")
