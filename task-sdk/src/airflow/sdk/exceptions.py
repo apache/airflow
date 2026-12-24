@@ -414,6 +414,10 @@ class TaskAlreadyRunningError(AirflowException):
     """Raised when a task is already running on another worker."""
 
 
+class ConnectionTestAlreadyStartedError(Exception):
+    """Raised when a connection test was already started by another worker, or is already over."""
+
+
 class FailFastDagInvalidTriggerRule(AirflowException):
     """Raise when a dag has 'fail_fast' enabled yet has a non-default trigger rule."""
 

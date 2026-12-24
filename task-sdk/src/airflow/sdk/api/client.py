@@ -98,7 +98,7 @@ from airflow.sdk.api.datamodels._generated import (
     XComSequenceSliceResponse,
 )
 from airflow.sdk.configuration import conf
-from airflow.sdk.exceptions import ErrorType, TaskAlreadyRunningError
+from airflow.sdk.exceptions import ConnectionTestAlreadyStartedError, ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time.comms import (
     AssetsByAliasResult,
     CreateHITLDetailPayload,
@@ -1293,8 +1293,28 @@ class ConnectionTestOperations:
         self.client = client
 
     def get_connection(self, connection_test_id: uuid.UUID) -> ConnectionTestConnectionResponse:
-        """Fetch connection data for a test request from the API server."""
-        resp = self.client.get(f"{_path('connection-tests', connection_test_id)}/connection")
+        """
+        Fetch the connection of a test request from the API server.
+
+        The server hands the connection out once and answers 409 after that. When no earlier attempt of
+        this fetch can have reached the server, a 409 means another worker has the test, because the
+        executor delivered the workload twice, or the test is over. After such an attempt, the 409 can
+        also mean that the answer to it was lost, so it is raised as it is.
+        """
+        retrying = _SingleUseRequestRetrying(stop=stop_after_attempt(API_RETRIES))
+        try:
+            resp = retrying(
+                self.client.request,
+                "GET",
+                f"{_path('connection-tests', connection_test_id)}/connection",
+                retry=False,
+            )
+        except ServerResponseError as e:
+            if e.response.status_code == HTTPStatus.CONFLICT and not retrying.reached_server:
+                raise ConnectionTestAlreadyStartedError(
+                    f"Connection test {connection_test_id} was already started"
+                ) from e
+            raise
         return ConnectionTestConnectionResponse.model_validate_json(resp.read())
 
     def update_state(
@@ -1323,22 +1343,7 @@ class CallbackOperations:
         The server uses up the token on the first request it handles, and a retry after that gets a 409.
         So give a slow server longer to answer, and keep retrying for longer while it is down.
         """
-        reached_server = False
-
-        def before_sleep(retry_state) -> None:
-            # Only an attempt that may have reached the server can have used the token.
-            nonlocal reached_server
-            if not isinstance(retry_state.outcome.exception(), (httpx2.ConnectError, httpx2.ConnectTimeout)):
-                reached_server = True
-            _log_and_trace_retry(retry_state)
-
-        retrying = Retrying(
-            retry=retry_if_exception(_should_retry_api_request),
-            stop=_callback_run_stop(),
-            wait=wait_random_exponential(min=API_RETRY_WAIT_MIN, max=API_RETRY_WAIT_MAX),
-            before_sleep=before_sleep,
-            reraise=True,
-        )
+        retrying = _SingleUseRequestRetrying(stop=_callback_run_stop())
         try:
             retrying(
                 self.client.request,
@@ -1348,7 +1353,7 @@ class CallbackOperations:
                 timeout=httpx2.Timeout(API_TIMEOUT, read=API_CALLBACK_RUN_READ_TIMEOUT),
             )
         except httpx2.HTTPStatusError as e:
-            if e.response.status_code == HTTPStatus.CONFLICT and reached_server:
+            if e.response.status_code == HTTPStatus.CONFLICT and retrying.reached_server:
                 log.error(
                     "Callback token already used, possibly by an earlier attempt of this exchange",
                     callback_id=callback_id,
@@ -1424,6 +1429,30 @@ def _should_retry_api_request(exception: BaseException) -> bool:
         return exception.response.status_code >= 500
 
     return isinstance(exception, httpx2.RequestError)
+
+
+class _SingleUseRequestRetrying(Retrying):
+    """
+    Retry a request that the server accepts only once.
+
+    ``reached_server`` tells whether an earlier attempt may have reached the server. Only then can a
+    conflict on a later attempt come from that earlier attempt.
+    """
+
+    def __init__(self, *, stop: stop_base):
+        super().__init__(
+            retry=retry_if_exception(_should_retry_api_request),
+            stop=stop,
+            wait=wait_random_exponential(min=API_RETRY_WAIT_MIN, max=API_RETRY_WAIT_MAX),
+            before_sleep=self._note_attempt,
+            reraise=True,
+        )
+        self.reached_server = False
+
+    def _note_attempt(self, retry_state) -> None:
+        if not isinstance(retry_state.outcome.exception(), (httpx2.ConnectError, httpx2.ConnectTimeout)):
+            self.reached_server = True
+        _log_and_trace_retry(retry_state)
 
 
 class Client(httpx2.Client):
