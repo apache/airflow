@@ -90,6 +90,17 @@ class TestCheckNotifierTemplates:
 
 
 class TestRenderNotifiers:
+    def test_a_literal_field_is_unwrapped_in_the_context_of_another_field(self):
+        """A notifier built from YAML holds its non-template values as ``LiteralValue``."""
+        literal_value = pytest.importorskip("airflow.sdk.definitions._internal.templater").LiteralValue
+        notifier = RecordingNotifier(subject=literal_value("alerts"), message="to {{ subject }}")
+        probe: Any = {}
+        notifier._update_context(probe)
+        if isinstance(probe["subject"], literal_value):
+            pytest.skip("BaseNotifier._update_context does not unwrap LiteralValue in this Airflow version")
+        [rendered] = _render([notifier])
+        assert rendered.notifier.message == "to alerts"
+
     def test_renders_a_copy_and_leaves_the_dags_notifier_as_written(self):
         notifier = RecordingNotifier(message="{{ task.body }}")
 
