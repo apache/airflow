@@ -153,12 +153,26 @@ only where the calling interface cannot carry a session, such as a secrets-backe
 keyword-only `session`, pass it whenever the caller has one, and add the fallback in the PR that
 introduces its first caller.
 
-Variable/Connection value resolution is a separate integration from key listing. Trace the backend
-chain and inspect current async capabilities before choosing a conversion. The SDK already has async
-connection dispatch and `ExecutionAPISecretsBackend.aget_connection/aget_variable`; that does not
-make the core model resolvers or every provider async. Preserve backend precedence, legacy method
-overrides, team propagation, cache semantics, and terminal access denials. A synchronous custom
-backend must not run directly on the event loop.
+### Variables and Connections
+
+For server-side value reads, follow [#73414](https://github.com/apache/airflow/pull/73414).
+Await `resolve_variable` or `resolve_connection` from `airflow.secrets.resolver` with
+`team_name=team_name, session=session`. Only the native metastore lookup borrows the session.
+The resolver preserves backend order, honors a more specific synchronous override of an inherited
+async method, and stops on access denial. A cached Variable miss is authoritative. Connection
+misses are not cached.
+
+For a write conflict check, inspect `Variable.check_for_write_conflict` before reusing read
+logic. It bypasses the cache and metastore, warns on the first non-null external value (including
+an empty string), and continues past backend exceptions. Preserve the order of SQL, cache
+invalidation and commit. A stored value can be shadowed, so never populate the cache from a PUT.
+
+Check hidden I/O even on cache hits. Backend construction can import providers, an initialized
+`SecretCache` uses manager IPC, and a cold Fernet key can run a command or query a backend.
+Failed key loads stay cold. Exercise repeated failures and check the thread used for each retry,
+including ORM reconstruction and URI formatting. See `airflow.secrets.metastore` for how to
+select raw columns and move key-dependent work to a worker without passing it a session, and
+`airflow-core/tests/unit/always/test_secrets_resolver.py` for deterministic checks.
 
 ## Prove the conversion
 
