@@ -83,6 +83,7 @@ DEFAULT_SENSITIVE_FIELD_NAMES = frozenset(
         "certificate",
         "certificate_data",
         "credential",
+        "extra_credential",
         "keytab",
         "kube_config",
         "oauth",
