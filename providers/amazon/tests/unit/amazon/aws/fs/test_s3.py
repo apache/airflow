@@ -16,12 +16,14 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, cast
 from unittest.mock import patch
 
 import pytest
 import responses
 from botocore.awsrequest import AWSRequest
+from responses import matchers
 
 if TYPE_CHECKING:
     import s3fs
@@ -29,6 +31,7 @@ if TYPE_CHECKING:
 pytest.importorskip("s3fs")
 
 TEST_CONN = "aws_test_conn"
+TEST_SIGNER_CONN = "aws_signer_conn"
 TEST_SIGNER_URL = "https://nowhere.to.be.found"
 TEST_SIGNER_TOKEN = "TOKEN1234"
 TEST_SIGNER_RESP_URL = "https://where.are.you"
@@ -73,6 +76,44 @@ class TestFilesystem:
         get_fs(conn_id=None, storage_options=None)
 
         assert s3fs.call_args.kwargs["anon"] is True
+
+    @responses.activate
+    @patch("s3fs.S3FileSystem", autospec=True)
+    def test_get_s3fs_signer_sends_signer_token(self, s3fs, monkeypatch):
+        from airflow.providers.amazon.aws.fs.s3 import get_fs
+
+        monkeypatch.setenv(
+            f"AIRFLOW_CONN_{TEST_SIGNER_CONN}".upper(),
+            json.dumps(
+                {
+                    "conn_type": "aws",
+                    "extra": {
+                        "service_config": {
+                            "s3": {
+                                "signer": "S3V4RestSigner",
+                                "signer_uri": TEST_SIGNER_URL,
+                                "signer_token": TEST_SIGNER_TOKEN,
+                            }
+                        }
+                    },
+                }
+            ),
+        )
+        responses.add(
+            responses.POST,
+            f"{TEST_SIGNER_URL}/v1/aws/s3/sign",
+            json={"uri": TEST_SIGNER_RESP_URL, "headers": {}},
+            match=[matchers.header_matcher({"Authorization": f"Bearer {TEST_SIGNER_TOKEN}"})],
+        )
+
+        get_fs(conn_id=TEST_SIGNER_CONN, storage_options=None)
+
+        event_name, registered_signer = s3fs.return_value.s3.meta.events.register_last.call_args.args
+        assert event_name == "before-sign.s3"
+        req = AWSRequest(method="GET", url=TEST_REQ_URI)
+        req.context = {"client_region": "antarctica"}
+        registered_signer(req)
+        assert req.url == TEST_SIGNER_RESP_URL
 
     @responses.activate
     def test_signer(self):

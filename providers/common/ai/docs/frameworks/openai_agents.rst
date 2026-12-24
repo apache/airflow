@@ -269,7 +269,8 @@ it:
 
 :ref:`hook-toolset-restricted` shows a hook that passes these checks: ``S3Hook`` with
 ``list_keys`` and ``read_key`` and the bucket pinned. The same toolset works in
-``AirflowTools(...)``.
+``AirflowTools(...)``. For an HTTP endpoint, use :doc:`../toolsets/http`, which fixes the
+method, the endpoint and every request option, instead of ``HttpHook.run``.
 
 To offer the model only some of a toolset's tools, wrap the toolset with ``.filtered()``
 before you pass it in. These tools are every ``SQLToolset`` tool except ``query``:
@@ -694,7 +695,7 @@ or add the standard provider's ``ApprovalOperator`` as the next task.
 
 When the model asks to call ``issue_refund``, the task stops in the ``awaiting_input``
 state without holding a worker slot, and Required Actions shows a request titled
-``support wants to call issue_refund``. Its body names the agent and the tool, with the
+``support wants to call issue_refund (request 1)``. Its body names the agent and the tool, with the
 tool's description, and lists the call's arguments after Airflow's secret masker has
 masked them. The reviewer chooses **Approve** or **Reject**, and can fill in a reason.
 
@@ -727,6 +728,34 @@ therefore wait up to three times ``tool_approval_timeout``. In the example above
         on_tool_approval_timeout="deny",
         tool_approval_assigned_users=[{"id": "finance-lead", "name": "Finance lead"}],
     )
+
+Airflow sends no notification when the task pauses. Pass ``tool_approval_notifiers`` a
+notifier, or a list of them, to tell the reviewer. Each one is called once for every request,
+and resuming with an answer sends nothing:
+
+.. code-block:: python
+
+    from airflow.providers.slack.notifications.slack import SlackNotifier
+
+    result = await run_durably(
+        agent,
+        ticket,
+        run_config=RunConfig(tracing_disabled=True),
+        tool_approval_notifiers=SlackNotifier(
+            slack_conn_id="slack_default",
+            channel="#approvals",
+            text="{{ task.subject }}\nDecide at {{ ti.log_url }}",
+        ),
+    )
+
+``{{ task.subject }}`` is the request's title, such as
+``support wants to call issue_refund (request 1)``, and ``{{ task.body }}`` is its body, with the
+arguments masked. The number counts the requests this try of the task has asked, so two messages
+from one try about the same agent and tool can be told apart. As on ``AgentOperator``, a template
+that cannot render fails the task before the request is written, a notifier that fails or hangs is
+only logged, and a notifier must implement ``notify()``; see :ref:`howto/tool_approval_notify`.
+Templates are compiled when ``run_durably`` is called, so task code before it has already run. A
+retry that asks about a call again, such as one that was rejected, notifies again.
 
 Things to know:
 

@@ -36,6 +36,7 @@ from uuid import UUID
 
 import jinja2.nativetypes
 import pytest
+from jinja2 import TemplateError
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 from pydantic_ai import Agent, DeferredToolRequests, RunContext, Tool, ToolOutput
 from pydantic_ai.capabilities import (
@@ -109,6 +110,7 @@ from airflow.providers.common.ai.sandbox.base import (
 )
 from airflow.providers.common.ai.skills import AgentSkills
 from airflow.providers.common.ai.toolsets.hook import HookToolset
+from airflow.providers.common.ai.toolsets.http import HttpToolset
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
@@ -149,6 +151,7 @@ from unit.common.ai.durable.capabilities import (
 from unit.common.ai.durable.memory_storage import MemoryStorage
 from unit.common.ai.durable.skill_scripts import load_run_then_answer, write_counting_skill
 from unit.common.ai.durable.test_capability import Calls
+from unit.common.ai.notifiers import RecordingNotifier
 from unit.common.ai.sandbox.fake_network import refuse_open_network
 from unit.common.ai.sandbox.fake_tags import TaggedBackend
 from unit.common.ai.skills_xcom_parts import GET_CONTEXT, FakeTaskInstance
@@ -885,8 +888,11 @@ class TestAgentOperatorToolsetTemplating:
         assert SQLToolset.agent_template_fields == ("_db_conn_id", "_hook_params")
         assert MCPToolset.agent_template_fields == ("_mcp_conn_id",)
         assert HookToolset.agent_template_fields == ("conn_id",)
+        assert HttpToolset.agent_template_fields == ("_http_conn_id",)
 
-    @pytest.mark.parametrize("toolset_cls", [SQLToolset, MCPToolset, HookToolset, SandboxToolset])
+    @pytest.mark.parametrize(
+        "toolset_cls", [SQLToolset, MCPToolset, HookToolset, HttpToolset, SandboxToolset]
+    )
     def test_toolsets_do_not_opt_in_through_template_fields(self, toolset_cls):
         """Airflow's templater renders any object with ``template_fields`` in place wherever it is
         nested in a template field, which would leak one task instance's connection to the next."""
@@ -905,6 +911,25 @@ class TestAgentOperatorToolsetTemplating:
         assert first.agent_params["toolsets"][0].id == "sql-tenant_acme"
         assert second.agent_params["toolsets"][0].id == "sql-tenant_globex"
         assert shared._db_conn_id == "tenant_{{ params.customer }}"
+
+    def test_http_toolset_connection_id_renders_on_a_copy_per_task(self):
+        shared = HttpToolset(
+            http_conn_id="tenant_{{ params.customer }}",
+            endpoint="api/v1/status",
+            name="get_status",
+            description="Get a status.",
+        )
+        first = AgentOperator(task_id="a", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [shared]})
+        second = AgentOperator(
+            task_id="b", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [shared]}
+        )
+
+        first.render_template_fields({"params": {"customer": "acme"}})
+        second.render_template_fields({"params": {"customer": "globex"}})
+
+        assert first.agent_params["toolsets"][0].id == "http-tenant_acme-get_status"
+        assert second.agent_params["toolsets"][0].id == "http-tenant_globex-get_status"
+        assert shared._http_conn_id == "tenant_{{ params.customer }}"
 
     def test_wrapped_toolset_inside_a_capability_is_rendered(self):
         capability = Toolset(SQLToolset(db_conn_id="tenant_{{ params.customer }}").prefixed("crm"))
@@ -5810,3 +5835,45 @@ class TestAgentOperatorMasksToolOutput:
         op._build_agent()
 
         assert hook.create_agent.call_args.kwargs["toolsets"] == [sql]
+
+
+class TestNotifierChecks:
+    def test_a_notifier_template_may_use_a_filter_the_dag_defines(self):
+        with DAG("d", user_defined_filters={"shout": str.upper}):
+            op = AgentOperator(
+                task_id="t",
+                prompt="p",
+                llm_conn_id="llm",
+                tool_approval_notifiers=RecordingNotifier(message="{{ task.subject | shout }}"),
+            )
+
+        with patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True) as hook:
+            hook.get_hook.side_effect = RuntimeError("got as far as building the agent")
+            with pytest.raises(RuntimeError, match="got as far as building the agent"):
+                op.execute({"task_instance": _make_ti()})
+
+    @pytest.mark.parametrize(
+        "notifiers",
+        [
+            pytest.param("tool_approval_notifiers", id="tool-approval"),
+            pytest.param(
+                "hitl_notifiers",
+                id="review",
+                marks=pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="Review needs Airflow 3.1+."),
+            ),
+        ],
+    )
+    def test_a_notifier_template_that_cannot_compile_fails_before_the_agent_runs(self, notifiers):
+        op = AgentOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="llm",
+            enable_hitl_review=notifiers == "hitl_notifiers",
+            **{notifiers: RecordingNotifier(message="{{ task.subject | no_such_filter }}")},
+        )
+
+        with patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True) as hook:
+            with pytest.raises(TemplateError):
+                op.execute({})
+
+        hook.get_hook.assert_not_called()

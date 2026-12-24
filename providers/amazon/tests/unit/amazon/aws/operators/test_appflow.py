@@ -95,7 +95,9 @@ def appflow_conn():
 
 @pytest.fixture
 def waiter_mock():
-    with mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.BaseBotoWaiter.waiter") as waiter:
+    with mock.patch(
+        "airflow.providers.amazon.aws.waiters.base_waiter.BaseBotoWaiter.waiter", autospec=True
+    ) as waiter:
         yield waiter
 
 
@@ -233,7 +235,7 @@ def test_run_daily_with_templated_validation_fields(appflow_conn, ctx, waiter_mo
 
 @pytest.mark.db_test
 def test_short_circuit(appflow_conn, ctx):
-    with mock.patch("airflow.models.TaskInstance.xcom_pull") as mock_xcom_pull:
+    with mock.patch("airflow.models.TaskInstance.xcom_pull", autospec=True) as mock_xcom_pull:
         with mock.patch("airflow.models.TaskInstance.xcom_push") as mock_xcom_push:
             mock_xcom_pull.return_value = EXECUTION_ID
             operator = AppflowRecordsShortCircuitOperator(

@@ -152,7 +152,7 @@ class TestRdsHook:
     def test_wait_for_db_instance_state_boto_waiters(self, rds_hook: RdsHook, db_instance_id: str):
         """Checks that the DB instance waiter uses AWS boto waiters where possible"""
         for state in ("available", "deleted", "stopped"):
-            with patch.object(rds_hook.conn, "get_waiter") as mock:
+            with patch.object(rds_hook.conn, "get_waiter", autospec=True) as mock:
                 rds_hook.wait_for_db_instance_state(db_instance_id, target_state=state, **self.waiter_args)
                 mock.assert_called_once_with(f"db_instance_{state}")
                 mock.return_value.wait.assert_called_once_with(
@@ -171,7 +171,7 @@ class TestRdsHook:
     def test_wait_for_db_cluster_state_boto_waiters(self, rds_hook: RdsHook, db_cluster_id: str):
         """Checks that the DB cluster waiter uses AWS boto waiters where possible"""
         for state in ("available", "deleted", "stopped"):
-            with patch.object(rds_hook.conn, "get_waiter") as mock:
+            with patch.object(rds_hook.conn, "get_waiter", autospec=True) as mock:
                 rds_hook.wait_for_db_cluster_state(db_cluster_id, target_state=state, **self.waiter_args)
                 mock.assert_called_once_with(f"db_cluster_{state}")
                 mock.return_value.wait.assert_called_once_with(
@@ -195,7 +195,7 @@ class TestRdsHook:
     def test_wait_for_db_snapshot_state_boto_waiters(self, rds_hook: RdsHook, db_snapshot_id: str):
         """Checks that the DB snapshot waiter uses AWS boto waiters where possible"""
         for state in ("available", "deleted", "completed"):
-            with patch.object(rds_hook.conn, "get_waiter") as mock:
+            with patch.object(rds_hook.conn, "get_waiter", autospec=True) as mock:
                 rds_hook.wait_for_db_snapshot_state(db_snapshot_id, target_state=state, **self.waiter_args)
                 mock.assert_called_once_with(f"db_snapshot_{state}")
                 mock.return_value.wait.assert_called_once_with(
@@ -208,11 +208,11 @@ class TestRdsHook:
 
     def test_wait_for_db_snapshot_state_custom_waiter(self, rds_hook: RdsHook, db_snapshot_id: str):
         """Checks that the DB snapshot waiter uses custom wait logic when AWS boto waiters aren't available"""
-        with patch.object(rds_hook, "_wait_for_state") as mock:
+        with patch.object(rds_hook, "_wait_for_state", autospec=True) as mock:
             rds_hook.wait_for_db_snapshot_state(db_snapshot_id, target_state="canceled", **self.waiter_args)
             mock.assert_called_once()
 
-        with patch.object(rds_hook, "get_db_snapshot_state", return_value="canceled") as mock:
+        with patch.object(rds_hook, "get_db_snapshot_state", return_value="canceled", autospec=True) as mock:
             rds_hook.wait_for_db_snapshot_state(db_snapshot_id, target_state="canceled", **self.waiter_args)
             mock.assert_called_once_with(db_snapshot_id)
 
@@ -233,7 +233,7 @@ class TestRdsHook:
     ):
         """Checks that the DB cluster snapshot waiter uses AWS boto waiters where possible"""
         for state in ("available", "deleted"):
-            with patch.object(rds_hook.conn, "get_waiter") as mock:
+            with patch.object(rds_hook.conn, "get_waiter", autospec=True) as mock:
                 rds_hook.wait_for_db_cluster_snapshot_state(
                     db_cluster_snapshot_id, target_state=state, **self.waiter_args
                 )
@@ -253,13 +253,15 @@ class TestRdsHook:
         Checks that the DB cluster snapshot waiter uses custom wait logic when AWS boto waiters
         aren't available
         """
-        with patch.object(rds_hook, "_wait_for_state") as mock:
+        with patch.object(rds_hook, "_wait_for_state", autospec=True) as mock:
             rds_hook.wait_for_db_cluster_snapshot_state(
                 db_cluster_snapshot_id, target_state="canceled", **self.waiter_args
             )
             mock.assert_called_once()
 
-        with patch.object(rds_hook, "get_db_cluster_snapshot_state", return_value="canceled") as mock:
+        with patch.object(
+            rds_hook, "get_db_cluster_snapshot_state", return_value="canceled", autospec=True
+        ) as mock:
             rds_hook.wait_for_db_cluster_snapshot_state(
                 db_cluster_snapshot_id, target_state="canceled", **self.waiter_args
             )
@@ -279,11 +281,11 @@ class TestRdsHook:
         """
         Checks that the export task waiter uses custom wait logic (no boto waiters exist for this resource)
         """
-        with patch.object(rds_hook, "_wait_for_state") as mock:
+        with patch.object(rds_hook, "_wait_for_state", autospec=True) as mock:
             rds_hook.wait_for_export_task_state(export_task_id, target_state="complete", **self.waiter_args)
             mock.assert_called_once()
 
-        with patch.object(rds_hook, "get_export_task_state", return_value="complete") as mock:
+        with patch.object(rds_hook, "get_export_task_state", return_value="complete", autospec=True) as mock:
             rds_hook.wait_for_export_task_state(export_task_id, target_state="complete", **self.waiter_args)
             mock.assert_called_once_with(export_task_id)
 
@@ -302,13 +304,15 @@ class TestRdsHook:
         Checks that the event subscription waiter uses custom wait logic (no boto waiters
         exist for this resource)
         """
-        with patch.object(rds_hook, "_wait_for_state") as mock:
+        with patch.object(rds_hook, "_wait_for_state", autospec=True) as mock:
             rds_hook.wait_for_event_subscription_state(
                 event_subscription_name, target_state="active", **self.waiter_args
             )
             mock.assert_called_once()
 
-        with patch.object(rds_hook, "get_event_subscription_state", return_value="active") as mock:
+        with patch.object(
+            rds_hook, "get_event_subscription_state", return_value="active", autospec=True
+        ) as mock:
             rds_hook.wait_for_event_subscription_state(
                 event_subscription_name, target_state="active", **self.waiter_args
             )
@@ -319,7 +323,7 @@ class TestRdsHook:
             return "foo"
 
         with pytest.raises(AirflowException, match="Max attempts exceeded"):
-            with patch("airflow.providers.amazon.aws.hooks.rds.time.sleep") as mock:
+            with patch("airflow.providers.amazon.aws.hooks.rds.time.sleep", autospec=True) as mock:
                 rds_hook._wait_for_state(poke, target_state="bar", check_interval=0, max_attempts=2)
         # This next line should exist outside of the pytest.raises() context manager or else it won't
         # get executed

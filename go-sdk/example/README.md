@@ -97,6 +97,7 @@ These Dags are declared entirely in Go:
 | `go_native_report`                             | `native/report.go`         | A Dag declared in its own file, which the Code view shows                              |
 | `go_native_loop`                               | `native/loop.go`           | A task loop that an until function stops, a fixed-count loop, and an `XComSequence`    |
 | `go_native_loop_capped`                        | `native/loop.go`           | A loop that reaches its bound without its gate saying stop, which fails the run        |
+| `go_native_params`                             | `native/params.go`         | Dag and task params, with a default, a schema and a required param                     |
 | `go_dynamic_a`, `go_dynamic_b`, `go_dynamic_c` | `dynamic/` and `dags.yaml` | One Dag per entry of `dags.yaml`, which changes the Dags with no rebuild               |
 
 `go_native_pipeline` reads two Variables. Set `go_native_cadence` to `weekly` to take the other branch of
@@ -108,6 +109,7 @@ airflow variables set go_native_cadence daily
 
 airflow dags trigger go_native_pipeline
 airflow dags trigger go_native_trigger
+airflow dags trigger go_native_params --conf '{"owner": "data-team"}'
 ```
 
 ## Python Dag with stub TaskHandler
