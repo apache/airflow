@@ -544,9 +544,11 @@ for a Python :ref:`Dag result <dag-result>`:
 
     {"state": "success", "results": {"total": 16}}
 
-Any number of tasks can be a result. Only the return value is part of the result, so a value a task writes with
-``getClient().setXCom`` under another key is not returned, and a handler that returns ``undefined`` adds nothing
-to it.
+Any number of tasks can be a result. A task, a setup or a teardown can set ``returnsDagResult``; a condition from
+``if``, a switch from ``switch`` and the gate of a ``loop`` cannot, and declaring one with it throws. Only the
+return value is part of the result, so a value a task writes with ``getClient().setXCom`` under another key is not
+returned, and a handler that returns ``undefined`` adds nothing to it. One that returns ``null`` is in the result
+as ``null``, where Python leaves out a task that returns ``None``.
 
 A result task cannot sit inside a task loop, and it cannot set ``doXcomPush`` to ``false``, because it would
 have nothing to return. The Dag fails to load in both cases.
