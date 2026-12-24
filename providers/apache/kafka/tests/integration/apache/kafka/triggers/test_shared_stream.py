@@ -451,11 +451,9 @@ class TestKafkaSharedStreamProducerIntegration:
     @pytest.mark.asyncio
     async def test_watcher_coming_back_is_told_per_partition(self, caplog):
         topic = f"shared-stream-it-partitions-{uuid.uuid4().hex[:8]}"
-        (created,) = (
-            AdminClient({"bootstrap.servers": BROKER})
-            .create_topics([NewTopic(topic, num_partitions=2, replication_factor=1)])
-            .values()
-        )
+        # The client must outlive the future, or librdkafka destroys the handle before the topic exists.
+        admin = AdminClient({"bootstrap.servers": BROKER})
+        (created,) = admin.create_topics([NewTopic(topic, num_partitions=2, replication_factor=1)]).values()
         created.result(timeout=30)
         _produce(topic, [b"a0"], partition=0)
         staying = KafkaSharedStreamTrigger(topics=[topic], kafka_config_id=self.conn_id, poll_timeout=1)
