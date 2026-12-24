@@ -482,6 +482,12 @@ def build_mapped_arg_bindings(op: DecoratedMappedOperator) -> list[NamedArgBindi
     op_signature = _get_stub_signature(op)
     if not op_signature.parameters:
         return None
+    # The sidecar builds the unmapped stub to resolve its arguments, and the stub rejects a retry_policy.
+    if op.retry_policy is not None:
+        raise ValueError(
+            f"{_label(op)}: @task.stub does not support `retry_policy`: stub tasks run on a Lang SDK "
+            "runtime and never evaluate the policy. Use `retries` instead."
+        )
 
     strict = True
     expand: ExpandValue
