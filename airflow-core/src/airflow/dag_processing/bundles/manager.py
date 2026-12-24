@@ -202,8 +202,12 @@ class _BaseBundleLifecycle:
         """Remove stale local versions of the bundles this processor may clean up."""
         manager = BundleUsageTrackingManager()
         for bundle in self.processor._dag_bundles:
-            if bundle.supports_versioning:
+            if not bundle.supports_versioning:
+                continue
+            try:
                 manager.remove_stale_bundle_versions_for_bundle(bundle.name)
+            except Exception:
+                log.exception("Error removing stale bundle versions. bundle_name=%s", bundle.name)
 
 
 class _StaticBundleLifecycle(_BaseBundleLifecycle):
