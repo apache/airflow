@@ -103,23 +103,35 @@ def stub(
     environment via the Task Execution Interface.
 
     """
-
     # A mapped stub never runs the operator's constructor while the Dag is parsed, so check
     # the body here to make a non-empty one an import error for mapped stubs too.
-    def decorate(fn: Callable) -> TaskDecorator:
-        if callable(fn):
-            source_lines = [
-                line for line in inspect.getsource(fn).splitlines() if not line.strip().startswith("#")
-            ]
-            _check_empty_body(textwrap.dedent("\n".join(source_lines)))
+    if python_callable is not None:
+        if callable(python_callable):
+            _check_empty_body(_get_source(python_callable))
         return task_decorator_factory(
             decorated_operator_class=_StubOperator,
-            python_callable=fn,
+            python_callable=python_callable,
             queue=queue,
             executor=executor,
             **kwargs,
         )
 
-    if python_callable is not None:
-        return decorate(python_callable)
+    # One factory for every function, so a reused decorator names its tasks as ``@task`` does.
+    factory = task_decorator_factory(
+        decorated_operator_class=_StubOperator,
+        queue=queue,
+        executor=executor,
+        **kwargs,
+    )
+
+    def decorate(fn: Callable) -> TaskDecorator:
+        if callable(fn):
+            _check_empty_body(_get_source(fn))
+        return factory(fn)
+
     return cast("TaskDecorator", decorate)
+
+
+def _get_source(fn: Callable) -> str:
+    lines = [line for line in inspect.getsource(fn).splitlines() if not line.strip().startswith("#")]
+    return textwrap.dedent("\n".join(lines))

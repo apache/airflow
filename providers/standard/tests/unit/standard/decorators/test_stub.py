@@ -99,6 +99,26 @@ def test_a_mapped_stub_defined_with_the_decorator_parses():
         nested.expand(x=[1, 2])
 
 
+def test_a_reused_stub_decorator_names_its_tasks_as_task_does():
+    from airflow.providers.common.compat.sdk import task
+
+    def task_ids(make_decorator):
+        with DAG("test_reused_decorator") as dag:
+            decorate = make_decorator()
+
+            @decorate
+            def first(): ...
+
+            @decorate
+            def second(): ...
+
+            first()
+            second()
+        return dag.task_ids
+
+    assert task_ids(lambda: stub(queue="q")) == task_ids(lambda: task(queue="q"))
+
+
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="retry_policy added in Airflow 3.3")
 def test_stub_rejects_retry_policy():
     from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy
