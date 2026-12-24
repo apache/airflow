@@ -170,6 +170,44 @@ describe("deleteVariable", () => {
   });
 });
 
+describe("getTaskRescheduleStartDate", () => {
+  it("asks for the try it is given, and reads an ISO date", async () => {
+    const { client: c, sent } = recordingClient({
+      type: "TaskRescheduleStartDate",
+      start_date: "2026-12-16T09:00:00Z",
+    });
+
+    await expect(c.getTaskRescheduleStartDate(3)).resolves.toEqual(
+      new Date("2026-12-16T09:00:00Z"),
+    );
+
+    expect(sent).toEqual([
+      { type: "GetTaskRescheduleStartDate", ti_id: FAKE_TI_ID, try_number: 3 },
+    ]);
+  });
+
+  it("reads a msgpack timestamp, which arrives as a Date", async () => {
+    const date = new Date("2026-12-16T09:00:00Z");
+    const { client: c } = recordingClient({ type: "TaskRescheduleStartDate", start_date: date });
+
+    await expect(c.getTaskRescheduleStartDate(1)).resolves.toEqual(date);
+  });
+
+  it("is null for a try that was never rescheduled", async () => {
+    const { client: c } = recordingClient({ type: "TaskRescheduleStartDate", start_date: null });
+
+    await expect(c.getTaskRescheduleStartDate(1)).resolves.toBeNull();
+  });
+
+  it("throws for a date it cannot read", async () => {
+    const { client: c } = recordingClient({ type: "TaskRescheduleStartDate", start_date: "soon" });
+
+    await expect(c.getTaskRescheduleStartDate(1)).rejects.toThrow(
+      'the reschedule start date is not a date-time: "soon"',
+    );
+  });
+});
+
 describe("skipDownstreamTasks", () => {
   it("sends SkipDownstreamTasks with the task ids", async () => {
     const { client: c, sent } = recordingClient({ type: "OKResponse", ok: true });

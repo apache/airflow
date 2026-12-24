@@ -46,6 +46,7 @@ import type {
   TriggerDagRun,
   GetDagRunState,
   GetDag,
+  GetTaskRescheduleStartDate,
   ClearTaskStateStore,
   DeleteTaskStateStore,
   GetTaskStateStore,
@@ -62,6 +63,17 @@ import type {
  * a wrapped API server 404 also counts (see `isAbsent`).
  */
 type AbsentRowPolicy = "throw" | { codes: readonly string[]; apiServer404: boolean };
+
+/** A date-time on the wire is an ISO string, or a `Date` when it came as a msgpack timestamp. */
+function fromWireDateTime(value: unknown, what: string): Date | null {
+  if (value === null || value === undefined) return null;
+  const date =
+    value instanceof Date ? value : typeof value === "string" ? new Date(value) : undefined;
+  if (date === undefined || Number.isNaN(date.getTime())) {
+    throw new Error(`${what} is not a date-time: ${JSON.stringify(value)}`);
+  }
+  return date;
+}
 
 /** The key a task's return value is stored under, as Python `@task` does. */
 export const XCOM_RETURN_KEY = "return_value";
@@ -171,6 +183,12 @@ export interface CoordinatorClient extends TaskClient {
   getDagRunState(dagId: string, runId: string): Promise<string>;
   /** Whether a Dag is paused. */
   isDagPaused(dagId: string): Promise<boolean>;
+
+  /**
+   * When try `tryNumber` of the task instance was first rescheduled, or `null` when it never was.
+   * Airflow also sends it with the run context, so this is the read for a server that does not.
+   */
+  getTaskRescheduleStartDate(tryNumber: number): Promise<Date | null>;
 
   /**
    * Write the Human-in-the-loop request of a task instance. Writing it again replaces the
@@ -565,6 +583,21 @@ export function createCoordinatorClient(
         "throw",
       );
       return paused!;
+    },
+
+    async getTaskRescheduleStartDate(tryNumber: number): Promise<Date | null> {
+      const msg: GetTaskRescheduleStartDate = {
+        type: "GetTaskRescheduleStartDate",
+        ti_id: tiId,
+        try_number: tryNumber,
+      };
+      return rpc(
+        "GetTaskRescheduleStartDate",
+        "TaskRescheduleStartDate",
+        msg,
+        (body) => fromWireDateTime(body?.start_date, "the reschedule start date"),
+        "throw",
+      );
     },
 
     // ---- Task state store ----

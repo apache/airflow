@@ -72,7 +72,19 @@ export class TaskHandler<TArgs = void, TReturn = unknown> {
     functionOf = (handler) => handler.#handler as TaskFunction;
   }
 
-  constructor(dagId: string, taskId: string, handler: TaskFunction<TArgs, TReturn>) {
+  constructor(
+    dagId: string,
+    taskId: string,
+    handler: TaskFunction<TArgs, TReturn>,
+    ...unexpected: never[]
+  ) {
+    // The Python Dag owns the task, and `@task.stub` cannot declare a retry policy.
+    if (unexpected.length > 0) {
+      throw new Error(
+        `TaskHandler for Dag "${dagId}" task "${taskId}" takes no retry policy or other options; ` +
+          "the Python Dag owns the task",
+      );
+    }
     this.dagId = requireId("dagId", dagId);
     this.taskId = requireId("taskId", taskId);
     if (typeof handler !== "function") {

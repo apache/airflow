@@ -22,7 +22,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CoordinatorClient } from "../../src/coordinator/client.js";
 import type { LogChannel } from "../../src/coordinator/log-channel.js";
 import { buildOperatorContext, runOperator } from "../../src/coordinator/operator-runner.js";
-import type { StartupDetails } from "../../src/coordinator/protocol.js";
+import type { RuntimeTaskState, StartupDetails } from "../../src/coordinator/protocol.js";
 import type { TIRunContext } from "../../src/generated/supervisor.js";
 import { Dag } from "../../src/sdk/dag.js";
 import type { Operator, OperatorContext, OperatorOutcome } from "../../src/sdk/operator.js";
@@ -47,10 +47,9 @@ function makeContext(tiContext: DeepPartial<TIRunContext> = {}) {
   const setXCom = vi.fn(async () => undefined);
   const skipDownstreamTasks = vi.fn(async () => undefined);
   const error = vi.fn();
-  const fail = vi.fn<OperatorContext["fail"]>((message) => ({
+  const fail = vi.fn<OperatorContext["fail"]>(async (): Promise<RuntimeTaskState> => ({
     type: "TaskState",
     state: "failed",
-    message,
   }));
   const ctx = fakeOf<TaskContext>({ taskId: "t", signal: new AbortController().signal });
   const client = fakeOf<CoordinatorClient>({ setXCom, skipDownstreamTasks });

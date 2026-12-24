@@ -38,6 +38,12 @@ import type { XComSequence } from "./xcom-sequence.js";
 import { getCurrentModuleSource } from "./module-source.js";
 import { isOperator, isOwnOperator, type Operator } from "./operator.js";
 import { checkParams, type Param, type Params } from "./param.js";
+import {
+  checkRetryPolicy,
+  retryPolicyKind,
+  type NoRetryPolicy,
+  type RetryPolicy,
+} from "./retry.js";
 import { isPlainRecord } from "./plain-record.js";
 import { getClient, type TaskFunction } from "./task.js";
 
@@ -61,6 +67,8 @@ function deepFreeze(value: unknown, describe: () => string, seen: WeakSet<object
   // place, so the recorded spec takes a copy. Freezing would not help:
   // Object.freeze does not stop setFullYear.
   if (value instanceof Date) return new Date(value.getTime());
+  // A retry policy is code the runtime calls, and an opaque one cannot change, so it is kept as it is.
+  if (retryPolicyKind(value) !== undefined) return value;
   if (seen.has(value)) {
     throw new Error(`${describe()} refers back to itself, so it cannot be recorded`);
   }
@@ -107,6 +115,7 @@ const DAG_SPEC_KEYS: ReadonlySet<string> = new Set([
   ...Object.keys(DAG_SCHEMA_FIELDS),
   "queue",
   "params",
+  "retryPolicy",
 ]);
 // `taskId` is hand-written rather than generated: the schema's task_id is
 // serializer-owned, and this is the authoring surface's own way to set it.
@@ -114,6 +123,7 @@ const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([
   ...Object.keys(TASK_SCHEMA_FIELDS),
   "taskId",
   "params",
+  "retryPolicy",
 ]);
 
 /**
@@ -127,6 +137,7 @@ const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([
  * `queue` is the one hand-written field: Airflow's schema has no Dag-level
  * queue, but every task of a native Dag runs on the same coordinator, so the
  * queue that routes them there belongs on the Dag rather than on each task.
+ * `params` and `retryPolicy` are hand-written too, since the schema has no authoring form for them.
  */
 export interface DagSpec extends GeneratedDagFields {
   /**
@@ -156,6 +167,17 @@ export interface DagSpec extends GeneratedDagFields {
    * array index, such as `"10"`, first.
    */
   readonly params?: Readonly<Record<string, Param>>;
+  /**
+   * The retry policy of every task that sets none of its own. A task's own policy replaces this
+   * one, and the two never merge.
+   *
+   * ```ts
+   * new Dag("orders", {
+   *   retryPolicy: RetryPolicy.rules(RetryRule.on(AuthError, RetryDecision.fail("bad credentials"))),
+   * });
+   * ```
+   */
+  readonly retryPolicy?: RetryPolicy;
 }
 
 /**
@@ -183,6 +205,22 @@ export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "wei
    * replaces the Dag's for that task. Names follow the same rules as in `DagSpec.params`.
    */
   readonly params?: Readonly<Record<string, Param>>;
+  /**
+   * The retry policy of this task: a function, `RetryPolicy.rules(...)` or `RetryPolicy.chain(...)`.
+   * It replaces the Dag's policy for this task. `RetryPolicy.none()` opts the task out of the Dag's
+   * policy, so only its `retries` apply. Throw a `FailTaskError` to fail without asking the policy.
+   *
+   * ```ts
+   * dag.task("fetch", fetch, {
+   *   retries: 3,
+   *   retryPolicy: (error) =>
+   *     error instanceof RateLimitError
+   *       ? RetryDecision.retry({ delay: error.retryAfter })
+   *       : RetryDecision.default(),
+   * });
+   * ```
+   */
+  readonly retryPolicy?: RetryPolicy | NoRetryPolicy;
 }
 
 // Carries a reference's return type without carrying a value. Not exported, so
@@ -1597,6 +1635,7 @@ export class Dag {
     if (spec["params"] !== undefined) {
       spec["params"] = checkParams(spec["params"], `Dag "${this.dagId}" task "${taskId}"`);
     }
+    checkRetryPolicy(`Dag "${this.dagId}" task "${taskId}"`, spec["retryPolicy"], true);
     rejectUnknownRules(spec, `Dag "${this.dagId}" task "${taskId}"`);
     return spec as TaskSpec;
   }
@@ -2421,6 +2460,7 @@ function validateDagSpec(dagId: string, spec: DagSpec): Params {
   }
   rejectBlankQueue(value["queue"], `Dag "${dagId}"`);
   const params = checkParams(value["params"], `Dag "${dagId}"`);
+  checkRetryPolicy(`Dag "${dagId}"`, value["retryPolicy"], false);
   rejectRequiredParamsOnSchedule(dagId, value["schedule"], params);
   return params;
 }
@@ -2507,6 +2547,20 @@ function rejectUnknownRules(spec: Record<string, unknown>, owner: string): void 
  */
 export function getDagTaskRecords(dag: Dag): ReadonlyMap<string, TaskRecord> {
   return taskRecordsOf(dag);
+}
+
+/**
+ * Internal: the retry policy of a task: its own, or else the Dag's, never both. `undefined` for a
+ * task with none, and for one that opted out with `RetryPolicy.none()`.
+ */
+export function getEffectiveRetryPolicy(dag: Dag, taskId: string): RetryPolicy | undefined {
+  const record = taskRecordsOf(dag).get(taskId);
+  if (record === undefined) return undefined;
+  const own = record.spec.retryPolicy;
+  const policy = own === undefined ? dag.spec.retryPolicy : own;
+  return policy !== undefined && retryPolicyKind(policy) !== "none"
+    ? (policy as RetryPolicy)
+    : undefined;
 }
 
 /** Internal: every loop of a Dag, keyed by the full ID of its group. */

@@ -19,4 +19,9 @@
 
 /** @module Exceptions */
 
-export { ConnectionNotFoundError, TaskTimeoutError, VariableNotFoundError } from "../src/index.js";
+export {
+  ConnectionNotFoundError,
+  FailTaskError,
+  TaskTimeoutError,
+  VariableNotFoundError,
+} from "../src/index.js";

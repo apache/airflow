@@ -43,6 +43,11 @@ comes from core ADR-0019, which this ADR extends.
 2. **A policy is a function, a rule policy, a chain, or a `PythonRetryPolicyRef`.** The function
    takes the thrown value and a `RetryContext`, and may be async. It receives `unknown`, since
    JavaScript can throw any value.
+
+   The SDK builds the TypeScript policies only. `retryPolicyRef` needs the `python` entry point of
+   core ADR-0019 and the Python sidecar's evaluation of a reference, and neither exists, so a
+   TypeScript Dag's policy is TypeScript code. The SDK has no ADR-0018 `ti`, so `RetryContext.ti` is
+   the task's `TaskContext`, as `getContext()` returns it.
 3. **Decisions are built by `RetryDecision`.** `RetryDecision.retry`, `fail`, `reschedule` and
    `default` return plain objects tagged by `action`. Delays and the reschedule timeout are seconds,
    as elsewhere in the SDK. `reschedule` throws when it has neither `maxReschedules` nor
