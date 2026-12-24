@@ -48,13 +48,14 @@ Trimming `template_fields`, as the importer does for operators, does not work fo
 
 ## Decision
 
-1. **A templated object constructed with `$import` follows the same rule as an operator.** Values are literal by default, only a value marked with `$t` renders, and a `$t` must reach one of the object's `template_fields`. This ADR specifies how the importer enforces that for an `$import` result. It covers notifiers (`BaseNotifier`) and triggers (`BaseTrigger`), the kinds of templated object that can be a value. An `$import` result is a templated object that renders itself if it is a `Templater`, the base class of both. An operator cannot be: ADR-0002 Decision 7 rejects an `$import` that returns one.
+1. **A templated object constructed with `$import` follows the same rule as an operator.** Values are literal by default, only a value marked with `$t` renders, and a `$t` must reach one of the object's `template_fields`. This ADR specifies how the importer enforces that for an `$import` result. It covers notifiers (`BaseNotifier`). An `$import` result is a templated object that renders itself if it is a `Templater`, the base class of notifiers and triggers. A trigger is not covered yet: `BaseTrigger` sets `template_fields` to `()` when it is built and fills them in later from its task, so the importer finds none and `$t` in its arguments is an error. An operator cannot be: ADR-0002 Decision 7 rejects an `$import` that returns one.
    - An object that has `template_fields` but does not render itself is rendered only by an enclosing templated operator field, which never renders into an `$import` result (ADR-0002, Decision 7). It is not covered here, and `$t` in its arguments is an error.
+   - An object nested in a template field is walked and rendered whether or not it is a `Templater`, as Airflow does for any object that has `template_fields`. A `$t` in the arguments of the `$import` that builds it is an error, since only a `Templater` result is covered.
 
 2. **`$t` is allowed in the arguments of a called `$import` that returns a templated object.** Under any other call, `$t` is an error (ADR-0002, Decision 8). The object renders itself, so this holds wherever the `$import` appears: on a callback key, or under an operator field whether or not the operator templates it.
 
 3. **The importer post-processes the result after the call.** It walks each of the object's `template_fields` along the path Airflow's rendering takes: strings, lists, tuples, dicts, sets, and nested objects with `template_fields`. For each string it finds:
-   - a string that is the same object as one the document passed to the call, other than a `$t` source, is marked literal, so it does not render. That is a plain YAML value, the text of a `$f` file, a `$const` value, or the string a nested `$import` returned;
+   - a string that is the same object as one the document passed to the call or to an earlier call in the same file, other than a `$t` source, is marked literal, so it does not render. That is a plain YAML value, the text of a `$f` file, a `$const` value, or the string a nested `$import` returned;
    - a string that is the same object as a `$t` source passed to the call renders;
    - any other string was produced by Python code, such as a template written in a factory, and renders as it would in Python.
 
@@ -100,8 +101,9 @@ A notifier passed to an operator renders when it is called, not when the task st
 ## Consequences
 
 - **Literal by default holds for values passed through unchanged.** If a callee derives a new string from a plain YAML value, such as `f"[{team}] {text}"`, the result renders, and the YAML text in it renders too. The importer cannot follow a value once it has been transformed.
+- **A nested object's own arguments count as the document's.** An outer call does not see the arguments of a call nested in it, so the importer remembers the strings the document passed to every `$import` in the file. A string found in the outer object that matches one of them is literal.
 - **Matching is by object identity.** CPython shares the empty string and one-character strings, so a constant in the callee could match a YAML value. Neither can contain a template, so this changes nothing.
-- **A YAML anchor used both as a plain value and as a `$t` operand is one object.** `$t` takes precedence, so it renders.
+- **A YAML anchor used both as a plain value and as a `$t` operand stays literal as the plain value.** `$t` wraps its operand in a new string, so only the `$t` use renders.
 - **A file named by a template extension is read as in Python.** An object reads a file for a field string that ends in one of its `template_ext`, when it is constructed. That happens before the importer marks values literal, so a literal value ending in a template extension is read as a file, and a `$t` one is read when it renders. The importer does not change `template_ext`, as it does for operators.
 - **A literal value holds a wrapper until the object renders.** Code that reads a templated field before the object renders, such as before calling a notifier, sees a literal marker instead of the string. The object unwraps it when it renders. A notifier unwraps the values it adds to the render context.
 - **A templated object nested in a templated operator field differs from Python.** In Python, the operator also renders the nested object when the task starts. Here it renders only when it renders itself, as a notifier does when called.

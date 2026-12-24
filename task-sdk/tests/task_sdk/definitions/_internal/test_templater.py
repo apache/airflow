@@ -26,6 +26,7 @@ import pytest
 
 from airflow.sdk import DAG, ObjectStoragePath
 from airflow.sdk.definitions._internal.templater import (
+    HasTemplateFields,
     LiteralValue,
     SandboxedEnvironment,
     Templater,
@@ -357,3 +358,26 @@ def test_map_template_leaves_rebuilds_collections():
 def test_iter_template_leaves_walks_collections():
     value = {"k": ["a", ("b", _Pair("c", "d"))], "s": {"e"}, "n": 1}
     assert sorted(iter_template_leaves(value), key=str) == [1, "a", "b", "c", "d", "e"]
+
+
+class _PlainWithFields:
+    template_fields = ("a",)
+
+
+class TestHasTemplateFields:
+    @pytest.mark.parametrize(
+        ("obj", "expected"),
+        [
+            pytest.param(_PlainWithFields(), True, id="plain-class"),
+            pytest.param(_PlainWithFields, True, id="class-itself"),
+            pytest.param(object(), False, id="no-attribute"),
+            pytest.param("text", False, id="string"),
+        ],
+    )
+    def test_matches_by_attribute(self, obj, expected):
+        assert isinstance(obj, HasTemplateFields) is expected
+
+    def test_templater_instance_matches(self):
+        templater = Templater()
+        templater.template_fields = ("a",)
+        assert isinstance(templater, HasTemplateFields)
