@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, TypeGuard
 from pydantic import ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelRetry, ToolFailed
+from pydantic_ai.messages import ToolReturn
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets.approval_required import ApprovalRequiredToolset
 from pydantic_ai.toolsets.filtered import FilteredToolset
@@ -429,6 +430,16 @@ def _as_airflow_tool(
             return ToolResult(content=e.message, is_error=True)
         budget.succeeded(scope.turn)
         scope.counted = budget.take()
+        if isinstance(result, ToolReturn):
+            # Its metadata is for the application, never the model. Its content is dropped too: a
+            # pydantic-ai run sends that as a separate user message, which a tool result cannot carry.
+            if result.content:
+                log.warning(
+                    "Tool %s: ToolReturn.content is not sent to this framework's model; "
+                    "put it in return_value",
+                    name,
+                )
+            result = result.return_value
         return ToolResult(content=result)
 
     async def function(arguments: dict[str, Any]) -> ToolResult:
