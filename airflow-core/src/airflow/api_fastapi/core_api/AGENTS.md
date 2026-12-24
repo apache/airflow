@@ -3,6 +3,13 @@
 
 # Core API — Agent Instructions
 
+## Route errors
+
+Translate expected domain errors to `HTTPException` at the FastAPI route boundary.
+Return 404 for a missing resource and 400 for invalid domain input. Check the domain
+contract before mapping a generic `ValueError`. Preserve FastAPI's request validation
+responses and let unrelated failures surface.
+
 ## Runtime verification
 
 When you verify a change against a running Airflow, start it with the

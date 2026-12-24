@@ -58,6 +58,22 @@ the installed plugin reads them at run time, so they apply to every
 contributor without anyone editing the framework. Framework changes go via
 PR to [`apache/magpie`](https://github.com/apache/magpie).
 
+## Local setup
+
+Follow the [contributor quick start](03_contributors_quick_start.rst). Install prek with
+`uv tool install prek` and enable the hooks with `prek install`. Run `scripts/tools/setup_breeze`
+once per machine to install the [worktree-aware Breeze shim](../dev/breeze/doc/adr/0017-use-uvx-to-run-breeze-from-local-sources.md).
+
+In Claude Code, check `claude --version`. Versions before 2.1.281 do not reliably read
+`AGENTS.md` and this repository has no `CLAUDE.md`. Tell users of older versions to upgrade.
+
+## Reviewing pull requests
+
+With Magpie installed, use `magpie-pr-management:pr-management-code-review`.
+Present each inline comment for individual acceptance or dismissal before submission.
+A body-only review requires an explicit `inline:off`. Put Airflow-specific workflow changes
+in [the overrides directory](../.apache-magpie-overrides/). Never edit the installed plugin.
+
 ## Adding a skill to this repository
 
 Airflow's own skills live in `.agents/skills/<name>/`. Agents that look in

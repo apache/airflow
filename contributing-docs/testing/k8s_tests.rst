@@ -41,6 +41,23 @@ Python virtualenv that is needed to run the tests. All those tools and env are s
 it is best if you use ``breeze k8s shell`` with the right parameters specifying which cluster
 to use.
 
+Local clusters for agents
+-------------------------
+
+Use ``breeze k8s`` to create, deploy to and delete local clusters, even when testing Kubernetes
+without Airflow. Never run ``kind create cluster`` or install this repository's chart with
+``helm install``. Follow the `Typical testing pattern for Kubernetes tests`_.
+
+Use the Python and Kubernetes versions requested for the task. Check ``breeze k8s <command> --help``
+and report unsupported versions instead of substituting others. Include the ``v`` prefix for Kubernetes.
+
+Run ``kubectl`` only through ``breeze k8s shell`` for the selected cluster, with ``-c`` to run the
+command non-interactively. This keeps the command away from the host's Kubernetes configuration. For example:
+
+.. code-block:: bash
+
+    breeze k8s shell --python 3.12 --kubernetes-version v1.35.8 -c 'kubectl get pods -A'
+
 Multiple cluster support
 ------------------------
 

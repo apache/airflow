@@ -23,6 +23,7 @@ Each provider is an independent package with its own `pyproject.toml`, tests, an
 
   Modifying `common.compat` alongside any other provider makes the marker **mandatory** on that provider's common-compat line — a second selective check (`common_compat_changed_without_next_version`) enforces it. See [`contributing-docs/13_airflow_dependencies_and_extras.rst`](../contributing-docs/13_airflow_dependencies_and_extras.rst).
 - Tests live alongside the provider — mirror source paths in test directories.
+- Follow the [provider test guide](../.agents/skills/airflow-provider-tests/SKILL.md). To test against a released Airflow version, [mount local providers and tests](../contributing-docs/testing/unit_tests.rst#running-the-compatibility-tests-locally).
 - Full guide: [`contributing-docs/12_provider_distributions.rst`](../contributing-docs/12_provider_distributions.rst)
 
 ## Changelog — never use newsfragments
