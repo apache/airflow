@@ -465,16 +465,26 @@ def _read_remote_logs_at_path(
     metadata: LogMetadata | None = None,
 ) -> LogResponse | StreamingLogResponse:
     """Read remote logs for a relative path, optionally scoped to a TaskInstance."""
-    from airflow.logging_config import get_remote_task_log
+    remote_io = None
+    try:
+        from airflow.logging_config import get_remote_task_log
 
-    remote_io = get_remote_task_log()
+        remote_io = get_remote_task_log()
+    except Exception:
+        pass
+
     if remote_io is None:
+        # Import not found, or explicitly set to None
         raise NotImplementedError
 
+    # This living here is not really a good plan, but it just about works for now.
+    # Ideally we move all the read+combine logic in to TaskLogReader and out of the task handler.
     if stream_method := getattr(remote_io, "stream", None):
+        # Use .stream interface if provider's RemoteIO supports it
         sources, logs = stream_method(relative_path, ti)
         return sources, logs or []
 
+    # Fallback to .read interface
     sources, logs = remote_io.read(relative_path, ti)
     return sources, logs or []
 
@@ -486,6 +496,10 @@ def _read_local_logs_at_path(
     """Read local log files matching ``worker_log_path`` inside ``base_log_folder`` safely."""
     sources: LogSourceInfo = []
     log_streams: list[RawLogStream] = []
+    # The glob below can match symlinks as well as regular files, so
+    # resolve each hit and only open the ones that stay inside the base
+    # log folder. Canonicalising ``base_log_folder`` once up front makes
+    # the containment check compare two already-resolved paths.
     resolved_base = os.path.realpath(base_log_folder)
     paths = sorted(worker_log_path.parent.glob(worker_log_path.name + "*"))
     if not paths:
@@ -497,8 +511,15 @@ def _read_local_logs_at_path(
             if os.path.commonpath([resolved_base, resolved_path]) != resolved_base:
                 continue
         except ValueError:
+            # ``os.path.commonpath`` raises ``ValueError`` when the two
+            # paths have nothing in common (e.g. different drives on
+            # Windows); treat that as "not contained" and skip the file.
             continue
 
+        # Open the resolved path so the file we read is the same one we
+        # just validated above. Append to ``sources`` only after a
+        # successful ``open`` so ``sources`` and ``log_streams`` stay
+        # aligned.
         try:
             log_stream = _stream_lines_by_chunk(open(resolved_path, encoding="utf-8"))
         except OSError:

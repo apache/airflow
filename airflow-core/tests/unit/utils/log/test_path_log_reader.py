@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 import pytest
 
-from airflow.utils.log.path_log_reader import read_logs_at_path, validate_log_path_component
+from airflow.utils.log.path_log_reader import read_local_logs, read_logs_at_path, validate_log_path_component
 
 from tests_common.test_utils.config import conf_vars
 
@@ -47,12 +47,36 @@ class TestReadLogsAtPath:
     def test_no_logs_found_yields_message(self):
         assert [m.event for m in read_logs_at_path(PATH)] == ["No logs found."]
 
+    def test_read_local_logs_directly(self, log_folder):
+        log_dir = log_folder / "executor_callbacks" / "dag1" / "run1"
+        log_dir.mkdir(parents=True)
+        log_file = log_dir / "cb1"
+        log_file.write_text("direct local line\n")
+
+        sources, streams = read_local_logs(PATH)
+
+        assert sources == [str(log_file)]
+        assert ["".join(s) for s in streams] == ["direct local line"]
+
     def test_reads_local_logs(self, log_folder):
         log_dir = log_folder / "executor_callbacks" / "dag1" / "run1"
         log_dir.mkdir(parents=True)
         (log_dir / "cb1").write_text("local line\n")
 
         assert "local line" in [m.event for m in read_logs_at_path(PATH)]
+
+    def test_falls_back_to_local_when_remote_config_raises(self, log_folder):
+        log_dir = log_folder / "executor_callbacks" / "dag1" / "run1"
+        log_dir.mkdir(parents=True)
+        (log_dir / "cb1").write_text("fallback local line\n")
+
+        with patch(
+            "airflow.logging_config.get_remote_task_log",
+            side_effect=RuntimeError("broken remote config"),
+        ):
+            msgs = list(read_logs_at_path(PATH))
+
+        assert any(m.event == "fallback local line" for m in msgs)
 
     def test_symlink_escaping_log_folder_is_skipped(self, log_folder, tmp_path):
         secret = tmp_path / "secret"

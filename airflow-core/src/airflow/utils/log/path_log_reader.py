@@ -22,6 +22,7 @@ import os
 import re
 from collections.abc import Generator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from airflow.configuration import conf
 from airflow.utils.log.file_task_handler import (
@@ -31,6 +32,9 @@ from airflow.utils.log.file_task_handler import (
     _read_remote_logs_at_path,
     _read_storage_logs,
 )
+
+if TYPE_CHECKING:
+    from airflow._shared.logging.remote import StreamingLogResponse
 
 _SAFE_PATH_COMPONENT = re.compile(r"[A-Za-z0-9._:+\-~@]+")
 
@@ -42,17 +46,22 @@ def validate_log_path_component(component: str) -> str:
     return component
 
 
+def read_local_logs(relative_path: str) -> StreamingLogResponse:
+    """Read with the task handler's symlink-safe local reader."""
+    base_log_folder = os.path.realpath(conf.get("logging", "base_log_folder"))
+    return _read_local_logs_at_path(base_log_folder, Path(base_log_folder, relative_path))
+
+
 def read_logs_at_path(relative_path: str) -> Generator[StructuredLogMessage, None, None]:
     """
-    Stream logs not tied to a TaskInstance, trying remote storage first and then the local filesystem.
+    Yield structured log messages for one log path, remote first, local as fallback.
 
     The path is relative to the log folder. Callers build it and must validate any user-supplied
     parts with ``validate_log_path_component``. Deadline callbacks are the current user.
     """
-    base_log_folder = os.path.realpath(conf.get("logging", "base_log_folder"))
     sources, remote_logs, local_logs = _read_storage_logs(
         read_remote=lambda: _read_remote_logs_at_path(relative_path),
-        read_local=lambda: _read_local_logs_at_path(base_log_folder, Path(base_log_folder, relative_path)),
+        read_local=lambda: read_local_logs(relative_path),
         check_local_when_remote_exists=False,
         suppress_remote_errors=(Exception,),
     )
