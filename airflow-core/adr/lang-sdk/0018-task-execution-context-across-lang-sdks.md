@@ -94,8 +94,8 @@ Lang SDK runtime
   ti.params holds the resolved values
 ```
 
-Lang SDK runtimes therefore have no merge or validation code of their own. A Python Dag with a stub
-TaskHandler gets its params the same way.
+Lang SDK runtimes therefore have no merge or validation code of their own. A Python Dag with a
+`@task.stub` task gets its params the same way.
 
 ### Other Python context keys
 
@@ -103,13 +103,12 @@ TaskHandler gets its params the same way.
 |---|---|
 | `ti`, `task_instance`, `run_id`, `try_number`, `map_index`, `dag_run`, `logical_date`, `data_interval_start`, `data_interval_end`, `params`, `partition_key`, `partition_date` | Fields above |
 | `prev_data_interval_start_success`, `prev_data_interval_end_success`, `prev_start_date_success`, `prev_end_date_success` | Client method returning the previous successful Dag run |
-| `var`, `conn` | Existing client methods for variables and connections |
+| `var`, `conn`, `task_state_store` | Existing client methods for variables, connections and the task state store |
 | `expanded_ti_count` | [ADR-0016](0016-mapped-tasks-across-lang-sdks.md) |
 | `loop` | [ADR-0017](0017-task-loops-across-lang-sdks.md) |
 | `inlets`, `outlets`, `inlet_events`, `outlet_events`, `triggering_asset_events`, `asset_state_store` | ADR-0019 (assets) |
 | `exception`, `reason`, `callback`, `deadline` | ADR-0020 (callbacks) |
 | `task_reschedule_count` | ADR-0028 (sensors) |
-| `task_state_store` | Not supported yet, left to a later ADR |
 | `ds`, `ds_nodash`, `ts`, `ts_nodash`, `ts_nodash_with_tz`, `task_instance_key_str`, `macros` | Not supported. They are Jinja helpers; format `logicalDate` with the language's own tools |
 | `dag`, `task`, `templates_dict`, `map_index_template`, `test_mode` | Not supported. They are Python objects or belong to Python operators |
 
