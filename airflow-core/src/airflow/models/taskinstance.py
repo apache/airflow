@@ -52,6 +52,7 @@ from sqlalchemy import (
     cast,
     delete,
     event as sqlalchemy_event,
+    exists,
     extract,
     false,
     func,
@@ -97,7 +98,13 @@ from airflow.configuration import conf
 from airflow.exceptions import RemovedInAirflow4Warning
 from airflow.executors.workloads import BaseWorkload
 from airflow.listeners.listener import get_listener_manager
-from airflow.models.asset import AssetActive, AssetModel
+from airflow.models.asset import (
+    AssetActive,
+    AssetModel,
+    DagScheduleAssetReference,
+    TaskInletAssetReference,
+    TaskOutletAssetReference,
+)
 from airflow.models.base import Base, StringID
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
@@ -208,10 +215,15 @@ def _find_active_asset_conflicts(
     """
     Find assets whose name or URI belongs to a different active asset that a Dag references.
 
+    Only references from a Dag that is not stale count. Paused Dags count.
+
     ``Asset.ref`` does not count: it follows whichever asset is active under that name or URI.
 
     :return: The reason for each conflicting key.
     """
+    from airflow.models.dag import DagModel
+
+    is_dag_counted = ~DagModel.is_stale
     rows = session.execute(
         select(AssetActive.name, AssetActive.uri)
         .join(AssetModel, and_(AssetModel.name == AssetActive.name, AssetModel.uri == AssetActive.uri))
@@ -223,9 +235,11 @@ def _find_active_asset_conflicts(
             # An asset known only through an alias stays active forever, so counting it would block
             # every later asset that reuses its name with a new URI.
             or_(
-                AssetModel.scheduled_dags.any(),
-                AssetModel.producing_tasks.any(),
-                AssetModel.consuming_tasks.any(),
+                AssetModel.scheduled_dags.any(DagScheduleAssetReference.dag.has(is_dag_counted)),
+                AssetModel.producing_tasks.any(TaskOutletAssetReference.dag.has(is_dag_counted)),
+                AssetModel.consuming_tasks.any(
+                    exists().where(DagModel.dag_id == TaskInletAssetReference.dag_id, is_dag_counted)
+                ),
             ),
         )
     ).all()

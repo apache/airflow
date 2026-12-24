@@ -467,7 +467,7 @@ Only one asset event is emitted for an added asset, even if it is added to the a
 Conflicts with assets that Dags reference
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Active assets must have a unique name and a unique URI. Airflow skips an asset added through an alias if it has the same name as another active asset but a different URI, or the same URI but a different name, and a Dag references that other asset in its schedule or in a task's inlets or outlets. An asset that is known only through aliases or ``Asset.ref`` does not cause a conflict, so a task can add an asset with the same name and a new URI on every run.
+Active assets must have a unique name and a unique URI. Airflow skips an asset added through an alias if it has the same name as another active asset but a different URI, or the same URI but a different name, and a Dag references that other asset in its schedule or in a task's inlets or outlets. An asset that only removed Dags reference does not cause a conflict, but one that a paused Dag references still does. An asset that is known only through aliases or ``Asset.ref`` does not cause a conflict, so a task can add an asset with the same name and a new URI on every run.
 
 When an asset is skipped, the task still succeeds, but Airflow does not create the asset or record an event for it, so it does not trigger Dags scheduled on the alias. The reason is not in the task log. To see it, open the task instance in the UI and select the **Audit Log** tab, or check the API server log.
 

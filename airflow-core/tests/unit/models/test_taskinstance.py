@@ -64,6 +64,7 @@ from airflow.models.asset import (
     AssetEvent,
     AssetModel,
     AssetPartitionDagRun,
+    DagScheduleAssetReference,
     PartitionedAssetKeyLog,
 )
 from airflow.models.callback import Callback
@@ -5529,10 +5530,20 @@ def _get_emitted_assets(session, **filters) -> list[tuple[str, str]]:
 
 
 @pytest.mark.parametrize("reference", ["schedule", "inlets", "outlets"])
+@pytest.mark.parametrize(
+    ("dag_state", "is_skipped"),
+    [
+        pytest.param({"is_stale": False}, True, id="active"),
+        pytest.param({"is_paused": True}, True, id="paused"),
+        pytest.param({"is_stale": True}, False, id="stale"),
+        # Import errors are no exception: they stay set on a Dag that is removed while broken.
+        pytest.param({"is_stale": True, "has_import_errors": True}, False, id="stale-with-import-error"),
+    ],
+)
 def test_register_asset_changes_in_db_alias_skips_asset_conflicting_with_referenced_asset(
-    dag_maker, session, caplog, reference
+    dag_maker, session, caplog, reference, dag_state, is_skipped
 ):
-    """An alias-emitted asset is skipped if a Dag references the active asset holding its name."""
+    """An alias-emitted asset is skipped only if a non-stale Dag references the active asset holding its name."""
     referenced = ("taken_name", "s3://bucket/taken_uri")
     with dag_maker(dag_id="alias_conflict", schedule=None, session=session):
         EmptyOperator(task_id="hi", outlets=[AssetAlias("conflict_alias")])
@@ -5540,11 +5551,17 @@ def test_register_asset_changes_in_db_alias_skips_asset_conflicting_with_referen
     assets = {reference: [Asset(*referenced)]}
     with dag_maker(dag_id="references_asset", schedule=assets.get("schedule"), session=session):
         EmptyOperator(task_id="hi", inlets=assets.get("inlets", []), outlets=assets.get("outlets", []))
+    session.execute(update(DagModel).where(DagModel.dag_id == "references_asset").values(**dag_state))
     session.commit()
 
     skipped = ("taken_name", "s3://bucket/other_uri")
     _emit_assets_through_alias(ti, "conflict_alias", [skipped, skipped, referenced], session=session)
 
+    if not is_skipped:
+        assert _get_emitted_assets(session) == [skipped, skipped, referenced]
+        assert [e["event"] for e in caplog if e["log_level"] == "error"] == []
+        assert session.scalars(select(Log).where(Log.event == "alias asset event skipped")).all() == []
+        return
     assert _get_emitted_assets(session) == [referenced]
     message = (
         'Skipping event for asset "Asset(name=taken_name, uri=s3://bucket/other_uri)" '
@@ -5617,6 +5634,43 @@ def test_register_asset_changes_in_db_alias_skips_conflicting_name_or_uri(
     assert not any(asset.aliases for asset in assets.values())
     audit_message = session.scalar(select(Log.extra).where(Log.event == "alias asset event skipped"))
     assert audit_message.endswith(f"from asset aliases conflict_alias: {expected_reason}")
+
+
+def test_register_asset_changes_in_db_alias_ignores_referenced_inactive_asset(dag_maker, session):
+    """A referenced asset that is not active does not hold its name, even if an alias-only asset does."""
+    alias_only = ("taken_name", "s3://bucket/alias_only_uri")
+    with dag_maker(dag_id="alias_producer", schedule=None, session=session):
+        EmptyOperator(task_id="hi", outlets=[AssetAlias("conflict_alias")])
+    [ti] = dag_maker.create_dagrun(session=session).get_task_instances(session=session)
+    session.commit()
+    _emit_assets_through_alias(ti, "conflict_alias", [alias_only], session=session)
+    SchedulerJobRunner(job=Job())._update_asset_orphanage(session=session)
+    session.commit()
+
+    # ``activate_assets`` in ``dag_maker`` would try to activate a second asset with this name and hit the
+    # unique index.
+    with dag_maker(
+        dag_id="references_asset",
+        schedule=[Asset("taken_name", "s3://bucket/inactive_uri")],
+        activate_assets=False,
+        session=session,
+    ):
+        EmptyOperator(task_id="hi")
+    session.commit()
+    active_uris = session.scalars(select(AssetActive.uri).where(AssetActive.name == "taken_name")).all()
+    assert active_uris == ["s3://bucket/alias_only_uri"]
+    referenced_uris = session.scalars(
+        select(AssetModel.uri)
+        .join(DagScheduleAssetReference, DagScheduleAssetReference.asset_id == AssetModel.id)
+        .where(DagScheduleAssetReference.dag_id == "references_asset")
+    ).all()
+    assert referenced_uris == ["s3://bucket/inactive_uri"]
+
+    emitted = ("taken_name", "s3://bucket/new_uri")
+    _emit_assets_through_alias(ti, "conflict_alias", [emitted], session=session)
+
+    assert _get_emitted_assets(session) == [alias_only, emitted]
+    assert session.scalars(select(Log).where(Log.event == "alias asset event skipped")).all() == []
 
 
 @pytest.mark.parametrize(
