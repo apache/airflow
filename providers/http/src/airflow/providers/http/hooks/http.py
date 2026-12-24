@@ -195,22 +195,30 @@ def _parse_retry_after(value: str | None) -> float | None:
     return max((retry_at - datetime.now(UTC)).total_seconds(), 0.0)
 
 
-# Errors raised when a connection to a host cannot be opened. For SRV lookups, these fail over to the
-# next target instead of being retried on the same one.
-_SRV_FAILOVER_ERRORS = (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError)
+# Errors raised when a connection to a host cannot be opened, so the request was never sent. For SRV
+# lookups, these fail over to the next target instead of being retried on the same one.
+_CONNECT_ERRORS = (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError)
+
+# Methods that RFC 9110 defines as idempotent: sending one twice has the same effect as sending it once.
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"})
 
 
-def _retryable_error_async(exception: BaseException) -> bool:
+def _retryable_error_async(exception: BaseException, *, method: str) -> bool:
     """
     Determine whether an exception may succeed on a subsequent attempt.
 
     It considers the following to be retryable:
-    - connection errors (``aiohttp.ClientConnectionError``, e.g. connection refused or server disconnected)
-    - timeouts (``TimeoutError``)
+    - errors raised while opening the connection (e.g. connection refused), except certificate errors
+    - other connection errors and timeouts (e.g. server disconnected), for idempotent methods only:
+      the server may already have received the request, so retrying a POST could send it twice
     - responses with a status code >= 500
     """
-    if isinstance(exception, (aiohttp.ClientConnectionError, TimeoutError)):
+    if isinstance(exception, aiohttp.ClientConnectorCertificateError):
+        return False
+    if isinstance(exception, _CONNECT_ERRORS):
         return True
+    if isinstance(exception, (aiohttp.ClientConnectionError, TimeoutError)):
+        return method.upper() in _IDEMPOTENT_METHODS
     if not isinstance(exception, ClientResponseError):
         return False
     if exception.status == 429:
@@ -702,7 +710,7 @@ class AsyncHttpSession(LoggingMixin):
                     connection_header_names=connection_header_names,
                     can_fail_over=target_number < len(base_urls),
                 )
-            except _SRV_FAILOVER_ERRORS:
+            except _CONNECT_ERRORS:
                 if target_number == len(base_urls):
                     raise
                 self.log.warning("Could not connect to %s, failing over to the next SRV target", url)
@@ -729,9 +737,9 @@ class AsyncHttpSession(LoggingMixin):
         from tenacity import AsyncRetrying, stop_after_attempt, wait_fixed
 
         def should_retry(exception: BaseException) -> bool:
-            if can_fail_over and isinstance(exception, _SRV_FAILOVER_ERRORS):
+            if can_fail_over and isinstance(exception, _CONNECT_ERRORS):
                 return False
-            return _retryable_error_async(exception)
+            return _retryable_error_async(exception, method=self.method)
 
         check_response = extra_options.pop("check_response", True)
         unsupported_options = _AIOHTTP_UNSUPPORTED_EXTRA_OPTIONS & extra_options.keys()
@@ -773,6 +781,15 @@ class AsyncHttpSession(LoggingMixin):
                         url,
                     )
                     raise e
+                except (aiohttp.ClientConnectionError, TimeoutError) as e:
+                    self.log.warning(
+                        "[Try %d of %d] Request to %s failed: %r",
+                        attempt.retry_state.attempt_number,
+                        self.retry_limit,
+                        url,
+                        e,
+                    )
+                    raise
 
         raise NotImplementedError  # should not reach this, but makes mypy happy
 
@@ -818,7 +835,10 @@ class HttpAsyncHook(BaseHook):
         API url i.e https://www.google.com/ and optional authentication credentials. Default
         headers can also be specified in the Extra field in json format.
     :param auth_type: The auth type for the service
-    :param retry_limit: Maximum number of times to retry this job if it fails  (default is 3)
+    :param retry_limit: Maximum number of times to retry this job if it fails  (default is 3).
+        Connection errors and timeouts that can happen after the request was sent, such as a server
+        disconnect, are retried only for idempotent methods (``GET``, ``HEAD``, ``OPTIONS``, ``TRACE``,
+        ``PUT``, ``DELETE``), so a ``POST`` is not sent twice.
     :param retry_delay: Delay between retry attempts (default is 1.0)
 
     Extra also supports resolving ``host`` via a DNS SRV record:
