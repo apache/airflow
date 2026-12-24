@@ -53,13 +53,14 @@ The package supports the following python versions: 3.11,3.12,3.13,3.14,3.15
 Requirements
 ------------
 
-==========================================  ==================
+==========================================  =====================================
 PIP package                                 Version required
-==========================================  ==================
+==========================================  =====================================
 ``apache-airflow``                          ``>=3.0.0``
 ``apache-airflow-providers-common-compat``  ``>=1.23.0``
 ``modal``                                   ``>=1.5.5``
-==========================================  ==================
+``modal``                                   ``>=1.6.2; python_version == "3.15"``
+==========================================  =====================================
 
 The changelog for the provider package can be found in the
 `changelog <https://airflow.apache.org/docs/apache-airflow-providers-modal/0.2.0/changelog.html>`_.
