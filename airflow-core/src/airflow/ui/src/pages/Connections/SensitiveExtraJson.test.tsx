@@ -30,16 +30,18 @@ import { Wrapper } from "src/utils/Wrapper";
 
 import { SensitiveExtraJson } from "./SensitiveExtraJson";
 
-// The editor is Monaco. Pushing a new `value` prop into its model fires a content change, which
-// JsonEditor reports through onChange — the swap is not a user edit, and that distinction is what
-// the corruption test below pins.
+// The editor is Monaco. JsonEditor does not report the documents it pushes through the value prop
+// back through onChange — that guarantee is pinned in its own tests — and it reports blur so the
+// component can re-mask a document once editing stops.
 vi.mock("src/components/JsonEditor", () => ({
   JsonEditor: ({
     editable,
+    onBlur,
     onChange,
     value,
   }: {
     readonly editable?: boolean;
+    readonly onBlur?: () => void;
     readonly onChange?: (value: string) => void;
     readonly value?: string;
   }) => {
@@ -50,14 +52,13 @@ vi.mock("src/components/JsonEditor", () => ({
       if (value !== lastPushed.current) {
         lastPushed.current = value;
         setInternal(value);
-
-        onChange?.(value ?? "");
       }
-    }, [value, onChange]);
+    }, [value]);
 
     return (
       <textarea
         data-testid="json"
+        onBlur={onBlur}
         onChange={(event) => {
           setInternal(event.target.value);
 
@@ -72,16 +73,32 @@ vi.mock("src/components/JsonEditor", () => ({
 
 const EXTRA = JSON.stringify({ api_token: "s3cret", host: "db.example.com" }, undefined, 2);
 
-const renderEditor = (value: string, onChange: (value: string) => void = () => undefined) =>
-  render(
-    <SensitiveFieldsProvider>
-      {/* The editor is used inside a Field.Root by ConnectionForm; its helper text needs one. */}
-      <Field.Root>
-        <SensitiveExtraJson onBlur={() => undefined} onChange={onChange} value={value} />
-      </Field.Root>
-    </SensitiveFieldsProvider>,
-    { wrapper: Wrapper },
-  );
+// The form holds the document and feeds every change back into the value prop, like a real
+// controlled form would; the harness mirrors that instead of freezing the initial document.
+const renderEditor = (initial: string, onChange: (value: string) => void = () => undefined) => {
+  const Harness = () => {
+    const [value, setValue] = useState(initial);
+
+    return (
+      <SensitiveFieldsProvider>
+        {/* The editor is used inside a Field.Root by ConnectionForm; its helper text needs one. */}
+        <Field.Root>
+          <SensitiveExtraJson
+            onBlur={() => undefined}
+            onChange={(next) => {
+              setValue(next);
+
+              onChange(next);
+            }}
+            value={value}
+          />
+        </Field.Root>
+      </SensitiveFieldsProvider>
+    );
+  };
+
+  return render(<Harness />, { wrapper: Wrapper });
+};
 
 const editor = () => screen.getByTestId<HTMLTextAreaElement>("json");
 
@@ -104,20 +121,51 @@ describe("SensitiveExtraJson", () => {
     expect(editor().readOnly).toBe(true);
   });
 
-  it("does not write the swapped document back into the form", async () => {
+  it("does not interrupt typing while verdicts for new keys are pending", async () => {
     const received: Array<string> = [];
 
-    renderEditor(EXTRA, (value) => received.push(value));
+    renderEditor('{"host": "db.example.com"}', (value) => received.push(value));
 
-    await waitFor(() => expect(editor().value).toContain("***"));
+    await waitFor(() => expect(editor().readOnly).toBe(false));
 
-    // The empty placeholder while unresolved and the masked preview are this component's own
-    // document swaps. Reported as edits, they would overwrite the real value with the mask.
-    expect(received).toEqual([]);
+    // Renaming a key makes every intermediate name an unknown key; the editor must neither blank
+    // out nor go read-only while the backend verdicts are pending.
+    fireEvent.change(editor(), { target: { value: '{"hosr": "db.example.com"}' } });
 
-    fireEvent.click(screen.getByRole("button", { name: /reveal/iu }));
+    expect(received).toEqual(['{"hosr": "db.example.com"}']);
+    expect(editor()).toHaveValue('{"hosr": "db.example.com"}');
+    expect(editor().readOnly).toBe(false);
+  });
 
-    await waitFor(() => expect(editor()).toHaveValue(EXTRA));
+  it("masks a newly typed secret once editing stops", async () => {
+    const received: Array<string> = [];
+
+    renderEditor("{}", (value) => received.push(value));
+
+    await waitFor(() => expect(editor().readOnly).toBe(false));
+
+    // While the value is being typed the editor shows exactly what was typed...
+    fireEvent.change(editor(), { target: { value: '{\n  "api_token": "s3cret"\n}' } });
+
+    expect(editor()).toHaveValue('{\n  "api_token": "s3cret"\n}');
+    expect(editor().readOnly).toBe(false);
+
+    // ...and the mask takes over when the field is left, so the value does not linger on screen.
+    fireEvent.blur(editor());
+
+    await waitFor(() => expect(editor().value).not.toContain("s3cret"));
+    expect(editor().readOnly).toBe(true);
+    // The form still holds the real document, not the mask.
+    expect(received.at(-1)).toBe('{\n  "api_token": "s3cret"\n}');
+  });
+
+  it("does not lock the editor for an empty sensitive value", async () => {
+    renderEditor('{\n  "api_token": ""\n}');
+
+    // An empty value has nothing to hide, so typing can continue without a reveal.
+    await waitFor(() => expect(editor().readOnly).toBe(false));
+    expect(editor()).toHaveValue('{\n  "api_token": ""\n}');
+    expect(screen.queryByRole("button", { name: /reveal/iu })).not.toBeInTheDocument();
   });
 
   it("hides the values of sensitive keys and keeps the others readable", async () => {

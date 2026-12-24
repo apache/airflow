@@ -47,12 +47,17 @@ export const JsonEditor = ({
   const { beforeMount, theme } = useMonacoTheme();
   const onBlurRef = useRef(onBlur);
   const onChangeRef = useRef(onChange);
+  const lastPushed = useRef(value);
 
   onBlurRef.current = onBlur;
   // The editor reports model content changes through a listener registered when it mounted,
   // so a handler captured then can outlive the render that pushed the current document.
   // Dispatching through the ref keeps those reports going to the latest onChange.
   onChangeRef.current = onChange;
+  // The library syncs a read-only editor with a plain setValue, which its own change listener
+  // reports back as an edit. Reading the latest pushed document through the ref (instead of the
+  // value captured by that listener) lets those echoes of our own pushes be dropped.
+  lastPushed.current = value;
 
   const options: EditorProps["options"] = {
     automaticLayout: true,
@@ -66,6 +71,10 @@ export const JsonEditor = ({
   };
 
   const handleChange = (val: string | undefined = "") => {
+    if (val === lastPushed.current) {
+      return;
+    }
+
     if (!prettify) {
       onChangeRef.current?.(val);
 

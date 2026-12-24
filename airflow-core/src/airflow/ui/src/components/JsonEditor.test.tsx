@@ -100,13 +100,30 @@ describe("JsonEditor", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("dispatches a document pushed through the value prop to the latest onChange", () => {
+  it("does not report its own document pushes back through onChange", () => {
     const first = vi.fn();
     const second = vi.fn();
 
     const { rerender } = render(<JsonEditor editable={false} onChange={first} value="{}" />);
 
+    // The library syncs a read-only editor with a plain setValue, whose change listener fires
+    // back; forwarding that echo of our own push would write e.g. a masked preview into the form
+    // as if the person had typed it.
     rerender(<JsonEditor editable={false} onChange={second} value='{"key":1}' />);
+
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it("dispatches user edits through the latest onChange", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+
+    const { rerender } = render(<JsonEditor onChange={first} value="{}" />);
+
+    rerender(<JsonEditor onChange={second} value="{}" />);
+
+    fireEvent.change(screen.getByLabelText("JSON editor"), { target: { value: '{"key":1}' } });
 
     expect(second).toHaveBeenCalledWith('{"key":1}');
     expect(first).not.toHaveBeenCalled();

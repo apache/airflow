@@ -47,14 +47,18 @@ const maskValues = (value: string | undefined, names: ReadonlySet<string>): stri
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       return value ?? "";
     }
+    // An empty value has nothing to hide, and non-string entries are not secrets.
+    const isMaskable = (key: string, entry: unknown) =>
+      names.has(key) && typeof entry === "string" && entry !== "";
+    const entries = Object.entries(parsed as Record<string, unknown>);
     const masked = Object.fromEntries(
-      Object.entries(parsed as Record<string, unknown>).map(([key, entry]) => [
-        key,
-        names.has(key) ? REDACTED_VALUE : entry,
-      ]),
+      entries.map(([key, entry]) => [key, isMaskable(key, entry) ? REDACTED_VALUE : entry]),
     );
 
-    return JSON.stringify(masked, undefined, 2);
+    // Keep the original document when nothing is masked, so the editor does not reformat it.
+    return entries.some(([key, entry]) => isMaskable(key, entry))
+      ? JSON.stringify(masked, undefined, 2)
+      : (value ?? "");
   } catch {
     return value ?? "";
   }
@@ -69,15 +73,19 @@ type SensitiveExtraJsonProps = {
 /**
  * `JsonEditor` for a Connection's `extra`, with the values of sensitive keys hidden.
  *
- * The form fields are masked while they are typed, but the raw JSON view renders the same secrets as
- * plain text. A masked document is not editable without destroying the values it hides, so while
- * anything is hidden the editor is a read-only preview; editing goes through an explicit reveal,
- * which the person opening the panel has to ask for. As with the form fields, the backend decides
- * which names are secret.
+ * The form fields mask secrets as they are typed, but the raw JSON view would render the same
+ * values as plain text. Swapping the editor's document under the person typing it breaks their
+ * cursor, so masking only applies while the document is at rest: while they are typing the editor
+ * shows exactly what they typed, and the masked preview takes over when they leave the field. A
+ * masked document is not editable without destroying the values it hides, so editing goes through
+ * an explicit reveal, which the person opening the panel has to ask for. As with the form fields,
+ * the backend decides which names are secret, so a document at rest stays blank until the verdict
+ * is in.
  */
 export const SensitiveExtraJson = ({ onBlur, onChange, value }: SensitiveExtraJsonProps) => {
   const { t: translate } = useTranslation(["admin", "common"]);
   const sensitiveFields = useSensitiveFields();
+  const [isEditing, setIsEditing] = useState(false);
   const [isRevealed, setIsRevealed] = useState(false);
 
   const keys = objectKeys(value);
@@ -90,16 +98,13 @@ export const SensitiveExtraJson = ({ onBlur, onChange, value }: SensitiveExtraJs
   const awaitingVerdict = keys.some((key) => !(sensitiveFields?.isKnown(key) ?? false));
   const preview = maskValues(value, sensitiveKeys);
 
-  const isMasked = sensitiveKeys.size > 0 && !isRevealed;
+  // An empty value has nothing to hide, so the document only counts as masked when the mask
+  // would actually change it.
+  const isMasked = !isEditing && !isRevealed && preview !== value;
 
-  // Swapping the editor's document (the empty placeholder while the verdict is pending, the
-  // masked preview while hidden) reaches Monaco as a content change, which JsonEditor reports
-  // through this handler. Those swaps are not edits: forwarded, they would write the mask
-  // itself into the form and destroy the value it hides.
   const handleChange = (next: string) => {
-    if (isMasked || awaitingVerdict) {
-      return;
-    }
+    // Only user edits reach this handler; JsonEditor drops echoes of the documents it pushes.
+    setIsEditing(true);
 
     onChange(next);
   };
@@ -107,15 +112,19 @@ export const SensitiveExtraJson = ({ onBlur, onChange, value }: SensitiveExtraJs
   return (
     <>
       <JsonEditor
-        editable={!awaitingVerdict && !isMasked}
-        onBlur={onBlur}
+        editable={isEditing || (!awaitingVerdict && !isMasked)}
+        onBlur={() => {
+          setIsEditing(false);
+
+          onBlur();
+        }}
         onChange={handleChange}
-        value={awaitingVerdict ? "" : isMasked ? preview : value}
+        value={isEditing ? value : awaitingVerdict ? "" : isMasked ? preview : value}
       />
-      {awaitingVerdict ? (
+      {!isEditing && awaitingVerdict ? (
         <Field.HelperText>{translate("connections.form.sensitiveJsonChecking")}</Field.HelperText>
       ) : undefined}
-      {sensitiveKeys.size > 0 ? (
+      {!isEditing && !awaitingVerdict && preview !== value ? (
         <HStack>
           <Field.HelperText>
             {isMasked
