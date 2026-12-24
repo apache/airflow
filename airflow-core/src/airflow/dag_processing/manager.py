@@ -463,6 +463,11 @@ class DagFileProcessorManager(LoggingMixin):
         # from here would carry that credential, be refused, and the callbacks would be delivered again.
         sys.exit(os.EX_OK)
 
+    def _exit_if_requested(self) -> None:
+        """Finish an exit whose ``SystemExit`` an exception handler swallowed, before more work is started."""
+        if self._exit_requested:
+            sys.exit(os.EX_OK)
+
     def _create_database_work_source(self) -> RequestedWorkSource:
         if self.api_client is not None:
             raise ValueError("A manager with an api_client needs a work_source that claims work through it")
@@ -782,7 +787,8 @@ class DagFileProcessorManager(LoggingMixin):
 
         known_files: dict[str, set[DagFileInfo]] = {}
 
-        while not self._exit_requested:
+        while True:
+            self._exit_if_requested()
             loop_start_time = time.monotonic()
 
             self.heartbeat()
@@ -797,6 +803,7 @@ class DagFileProcessorManager(LoggingMixin):
 
             self._refill_file_queue(known_files)
 
+            self._exit_if_requested()
             self._start_new_processes()
 
             self._service_processor_sockets(timeout=poll_time)
@@ -805,6 +812,7 @@ class DagFileProcessorManager(LoggingMixin):
 
             self._publish_pending_results()
             self.work_source.flush()
+            self._exit_if_requested()
             self._add_callbacks_to_queue(self.fetch_callbacks())
             self._scan_stale_dags()
             self._cleanup_stale_bundle_versions()

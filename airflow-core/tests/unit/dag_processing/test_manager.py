@@ -5944,14 +5944,13 @@ class TestDagFileProcessorManager:
             assert exc_info.value.code == os.EX_OK
             after_run_mock.assert_called_once_with()
 
-    @mock.patch.object(DagFileProcessorManager, "max_runs_reached", autospec=True, side_effect=[False, True])
     @mock.patch.object(DagFileProcessorManager, "fetch_callbacks", autospec=True, return_value=[])
-    @mock.patch.object(DagFileProcessorManager, "print_stats", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "_cleanup_stale_bundle_versions", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "_scan_stale_dags", autospec=True)
+    @mock.patch.object(DagFileProcessorManager, "_start_new_processes", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_queue_requested_files_for_parsing", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_refresh_dag_bundles", autospec=True)
-    def test_exit_signal_caught_inside_the_loop_still_stops_it(self, *_):
+    def test_exit_signal_caught_inside_the_loop_starts_no_new_work(
+        self, _refresh, _queue, start_new_processes_mock, fetch_callbacks_mock
+    ):
         client = mock.create_autospec(DagProcessorAPIClient, instance=True)
         with selectors.DefaultSelector() as selector:
             manager = create_manager(max_runs=2, api_client=client, selector=selector)
@@ -5961,8 +5960,12 @@ class TestDagFileProcessorManager:
                     _serialize_while_exiting(manager)
 
             manager.heartbeat = heartbeat_that_swallows_the_exit
-            manager._run_parsing_loop()
-        assert manager._num_run == 1
+            with pytest.raises(SystemExit) as exc_info:
+                manager._run_parsing_loop()
+        assert exc_info.value.code == os.EX_OK
+        start_new_processes_mock.assert_not_called()
+        fetch_callbacks_mock.assert_not_called()
+        assert manager._num_run == 0
 
     def test_prepare_server_process_context_can_be_skipped(self, tmp_path, configure_testing_dag_bundle):
         """API-backed subclasses can skip server-context setup without losing selector/stats init."""
