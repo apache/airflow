@@ -6250,7 +6250,7 @@ class TestTriggererJobRunner:
 
         runner._exit_gracefully(signal.SIGTERM, None)
 
-        assert runner.trigger_runner.stop is True
+        runner.trigger_runner.request_stop.assert_called_once_with()
         runner.trigger_runner.kill.assert_not_called()
 
     def test_second_exit_signal_uses_sys_exit_when_kill_succeeds(self):
