@@ -113,7 +113,7 @@ from airflow.serialization.encoders import (
 )
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import TimetableNotRegistered, serialize_template_field
-from airflow.serialization.json_schema import load_dag_schema
+from airflow.serialization.json_schema import load_arg_bindings_schema, load_dag_schema
 from airflow.settings import DAGS_FOLDER, json
 from airflow.task.priority_strategy import (
     PriorityWeightStrategy,
@@ -805,19 +805,16 @@ class BaseSerialization:
         attrs = ("default", "description", "schema", "source")
         kwargs = {}
 
-        def is_serialized(val):
+        def decode(val):
             if isinstance(val, dict):
-                return Encoding.TYPE in val
+                return cls.deserialize(val) if Encoding.TYPE in val else val
             if isinstance(val, list):
-                return all(isinstance(item, dict) and Encoding.TYPE in item for item in val)
-            return False
+                return [decode(item) for item in val]
+            return val
 
         for attr in attrs:
             if attr in param_dict:
-                val = param_dict[attr]
-                if is_serialized(val):
-                    val = cls.deserialize(val)
-                kwargs[attr] = val
+                kwargs[attr] = decode(param_dict[attr])
 
         return SerializedParam(
             default=kwargs.get("default"),
@@ -1039,12 +1036,38 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             )
             del serialized_op["partial_kwargs"]["python_callable"]
 
+        # The loop above drops None, which a stub stores as 0 (see _get_stub_execution_timeout_to_store).
+        if op.is_stub and "execution_timeout" in op.partial_kwargs and op.execution_timeout is None:
+            serialized_op["partial_kwargs"]["execution_timeout"] = cls.serialize(datetime.timedelta(0))
+
+        if op.is_stub:
+            from airflow.sdk.bases.decorator import DecoratedMappedOperator
+            from airflow.serialization.stub_arg_bindings import build_mapped_arg_bindings
+
+            if isinstance(op, DecoratedMappedOperator) and (arg_bindings := build_mapped_arg_bindings(op)):
+                serialized_op["_arg_bindings"] = arg_bindings
+
         serialized_op["_is_mapped"] = True
         return serialized_op
 
     @classmethod
     def serialize_operator(cls, op: SdkOperator) -> dict[str, Any]:
         return cls._serialize_node(op)
+
+    @staticmethod
+    def _get_stub_execution_timeout_to_store(op: SdkOperator) -> datetime.timedelta | None:
+        """
+        Return the ``execution_timeout`` to store for an unmapped stub, or ``None`` if it sets none.
+
+        The coordinator fills in the worker's default only when none is stored, so a ``None`` the Dag
+        sets is stored as 0, meaning no timeout. The identity check keeps a value set after init, as a
+        cluster policy does. It cannot see a ``None`` set that way when the Dag processor has no
+        default, so a policy should set ``timedelta(0)`` to turn the timeout off.
+        """
+        passed = "execution_timeout" in getattr(op, "_BaseOperator__init_kwargs", {})
+        if not passed and op.execution_timeout is OPERATOR_DEFAULTS["execution_timeout"]:
+            return None
+        return op.execution_timeout or datetime.timedelta(0)
 
     @classmethod
     def _serialize_node(cls, op: SdkOperator) -> dict[str, Any]:
@@ -1087,12 +1110,12 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             from airflow.serialization.stub_arg_bindings import build_arg_bindings
 
             serialize_op["is_stub"] = True
-            if (
-                not op.is_mapped
-                and isinstance(op, DecoratedOperator)
-                and (arg_bindings := build_arg_bindings(op))
-            ):
-                serialize_op["_arg_bindings"] = arg_bindings
+            if not op.is_mapped:
+                if isinstance(op, DecoratedOperator) and (arg_bindings := build_arg_bindings(op)):
+                    serialize_op["_arg_bindings"] = arg_bindings
+                serialize_op.pop("execution_timeout", None)
+                if (execution_timeout := cls._get_stub_execution_timeout_to_store(op)) is not None:
+                    serialize_op["execution_timeout"] = execution_timeout.total_seconds()
 
         if op.start_trigger_args:
             serialize_op["start_trigger_args"] = _encode_start_trigger_args(op.start_trigger_args)
@@ -1615,6 +1638,9 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         for k, v in OPERATOR_DEFAULTS.items():
             if k not in SerializedBaseOperator.get_serialized_fields():
                 continue
+            # The worker enforces it, so the worker fills in its own default.
+            if k == "execution_timeout":
+                continue
 
             # Exclude values that are None or empty collections
             if v is None or v in [[], (), set(), {}]:
@@ -1764,6 +1790,7 @@ class DagSerialization(BaseSerialization):
     del __get_constructor_defaults
 
     _json_schema: ClassVar[Validator] = lazy_object_proxy.Proxy(load_dag_schema)
+    _arg_bindings_schema: ClassVar[Validator] = lazy_object_proxy.Proxy(load_arg_bindings_schema)
 
     @classmethod
     def serialize_dag(cls, dag: DAG) -> dict:
@@ -2204,6 +2231,16 @@ class DagSerialization(BaseSerialization):
             raise DeserializationError(
                 dag_id, f"Dag {dag_id!r} does not match the schema at {_build_json_path(e)}: {e.message}"
             ) from e
+        for index, task in enumerate(serialized_obj["dag"]["tasks"]):
+            if (bindings := task[Encoding.VAR].get("_arg_bindings")) is None:
+                continue
+            try:
+                cls._arg_bindings_schema.validate(bindings)
+            except ValidationError as e:
+                path = f"$.dag.tasks[{index}].__var._arg_bindings{_build_json_path(e)[1:]}"
+                raise DeserializationError(
+                    dag_id, f"Dag {dag_id!r} does not match the schema at {path}: {e.message}"
+                ) from e
         task_ids = collections.Counter(
             task[Encoding.VAR]["task_id"] for task in serialized_obj["dag"]["tasks"]
         )
@@ -2351,12 +2388,13 @@ class TaskGroupSerialization(BaseSerialization):
 
 
 _has_kubernetes_lock = threading.Lock()
-_has_kubernetes_cache: dict[bool, bool] = {}
+_has_kubernetes_cache: bool | None = None
 
 
 def _has_kubernetes_cache_clear() -> None:
+    global _has_kubernetes_cache
     with _has_kubernetes_lock:
-        _has_kubernetes_cache.clear()
+        _has_kubernetes_cache = None
 
 
 def _has_kubernetes(attempt_import: bool = False) -> bool:
@@ -2367,7 +2405,8 @@ def _has_kubernetes(attempt_import: bool = False) -> bool:
         False, only check if already in sys.modules (avoids expensive import).
     :return: True if kubernetes libraries are available, False otherwise.
     """
-    cached = _has_kubernetes_cache.get(attempt_import)
+    global _has_kubernetes_cache
+    cached = _has_kubernetes_cache
     if cached is not None:
         return cached
 
@@ -2376,31 +2415,33 @@ def _has_kubernetes(attempt_import: bool = False) -> bool:
         return False
 
     with _has_kubernetes_lock:
-        if _has_kubernetes_cache.get(True) is True:
-            _has_kubernetes_cache[attempt_import] = True
-            return True
+        if _has_kubernetes_cache is not None:
+            return _has_kubernetes_cache
 
-        # Loading kube modules is expensive, so delay it until the last moment
-        try:
-            from kubernetes.client import models as k8s
-            from kubernetes.client.api_client import ApiClient
-
-            globals()["k8s"] = k8s
-            globals()["ApiClient"] = ApiClient
-            _has_kubernetes_cache[True] = True
-            _has_kubernetes_cache[False] = True
-            return True
-        except ModuleNotFoundError:
-            _has_kubernetes_cache[True] = False
-            _has_kubernetes_cache[False] = False
-            return False
-        except ImportError:
-            # Do not permanently cache transient import failures (e.g. concurrent import deadlock).
-            log.warning(
-                "Failed to import kubernetes libraries; will retry on subsequent calls",
-                exc_info=True,
-            )
-            return False
+        for attempt in range(2):
+            try:
+                from kubernetes.client import models as k8s
+                from kubernetes.client.api_client import ApiClient
+            except ModuleNotFoundError:
+                _has_kubernetes_cache = False
+                return False
+            except ImportError:
+                log.warning(
+                    "Failed to import kubernetes libraries; will retry on subsequent calls", exc_info=True
+                )
+                return False
+            except RuntimeError as exc:
+                # Other importers do not share our lock. Retry only importlib's lock deadlock once.
+                if attempt or not isinstance(
+                    exc, getattr(sys.modules.get("_frozen_importlib"), "_DeadlockError", ())
+                ):
+                    raise
+            else:
+                globals()["k8s"] = k8s
+                globals()["ApiClient"] = ApiClient
+                _has_kubernetes_cache = True
+                return True
+        return False
 
 
 _has_kubernetes.cache_clear = _has_kubernetes_cache_clear  # type: ignore[attr-defined]

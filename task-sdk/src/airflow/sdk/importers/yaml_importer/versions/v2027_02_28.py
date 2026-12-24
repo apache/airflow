@@ -24,6 +24,7 @@ from cadwyn_core import RequestInfo, VersionChange, convert_request_to_next_vers
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from airflow.sdk.importers.yaml_importer.models import (
+    ARG_KEY,
     CONST_KEY,
     DAG_CALLBACK_KEYS,
     EXPAND_KEY,
@@ -35,6 +36,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     DagDocument,
     Task,
     XComRef,
+    is_marker_key,
 )
 
 
@@ -103,6 +105,51 @@ class FlattenKeyedXComReference(VersionChange):
             body["tasks"] = [_flatten_task_values(task) for task in tasks]
         if isinstance(templates := body.get("templates"), dict):
             body["templates"] = {name: _flatten_task_values(spec) for name, spec in templates.items()}
+
+
+def _has_arg_marker(value: Any) -> bool:
+    """Whether raw *value* uses ``$arg`` at any depth."""
+    if isinstance(value, list):
+        return any(_has_arg_marker(item) for item in value)
+    if not isinstance(value, dict) or CONST_KEY in value:
+        return False
+    return ARG_KEY in value or any(_has_arg_marker(item) for item in value.values())
+
+
+def _has_group_item(items: Any) -> bool:
+    """Whether raw *items*, a ``tasks:`` list, holds a ``group:`` item."""
+    return isinstance(items, list) and any(
+        isinstance(item, dict) and "group" in item and "id" not in item for item in items
+    )
+
+
+@model_validator(mode="before")
+def _reject_task_groups(cls: type[DagDocument], data: Any) -> Any:
+    """Reject ``group:`` items and ``$arg``, which this version does not have."""
+    if not isinstance(data, dict):
+        return data
+    templates = data.get("templates")
+    specs = templates.values() if isinstance(templates, dict) else ()
+    item_lists = [data.get("tasks"), *(spec.get("tasks") for spec in specs if isinstance(spec, dict))]
+    if any(_has_group_item(items) for items in item_lists):
+        raise ValueError("task groups need $schema version 2027-02-28 or later")
+    if _has_arg_marker(data.get("tasks")) or _has_arg_marker(templates):
+        raise ValueError("$arg needs $schema version 2027-02-28 or later")
+    return data
+
+
+class AddTaskGroups(VersionChange):
+    """
+    Group tasks with ``group:`` items, and read a group's arguments with ``$arg``.
+
+    A document of an older version that uses either is rejected, instead of
+    failing with an error that describes a syntax its version never had.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(DagDocument).validator(_reject_task_groups).existed,
+    )
 
 
 def _is_mapping_value(value: Any) -> bool:
@@ -182,4 +229,28 @@ class AddImportMarker(VersionChange):
     description = __doc__
     instructions_to_migrate_to_previous_version = (
         schema(DagDocument).validator(_reject_import_marker).existed,
+    )
+
+
+@model_validator(mode="before")
+def _reject_dag_doc_md_marker(cls: type[DagDocument], data: Any) -> Any:
+    """Reject a marker as the Dag's ``doc_md`` with the error this version gave for one."""
+    if isinstance(data, dict) and isinstance(doc_md := data.get("doc_md"), dict):
+        if marker := next((k for k in doc_md if is_marker_key(k)), None):
+            raise ValueError(f"marker key {marker!r} may only be used in 'with:' or 'run:'")
+    return data
+
+
+class AddDagDocMdFile(VersionChange):
+    """
+    Read the Dag's ``doc_md`` from a file with ``$f``.
+
+    The Dag's ``doc_md`` was passed to the Dag as-is before, and a marker in it
+    was rejected when the Dag was built. A document of an older version that
+    uses one is rejected with the same error.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(DagDocument).validator(_reject_dag_doc_md_marker).existed,
     )

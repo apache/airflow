@@ -43,7 +43,7 @@ def generate_response(state: str) -> dict[str, Any]:
 
 
 class TestWaiter:
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_wait(self, mock_sleep):
         mock_sleep.return_value = True
         mock_waiter = mock.MagicMock()
@@ -136,7 +136,7 @@ class TestWaiter:
         assert "An error occurred" in str(exc)
         assert mock_waiter.wait.call_count == 1
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_wait_max_attempts_exceeded(self, mock_sleep):
         mock_sleep.return_value = True
         mock_waiter = mock.MagicMock()
@@ -191,7 +191,7 @@ class TestWaiter:
         assert "Waiter error: max attempts reached" in str(exc.value)
         assert mock_waiter.wait.call_count == 2
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_wait_all_attempts_no_credentials(self, mock_sleep):
         mock_waiter = mock.MagicMock()
         error = NoCredentialsError()
@@ -234,7 +234,7 @@ class TestWaiter:
         assert str(error) in str(exc.value)
         assert mock_waiter.wait.call_count == 2
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_wait_mixed_attempts_raise_max_attempts_error(self, mock_sleep):
         mock_waiter = mock.MagicMock()
         error = WaiterError(
@@ -285,7 +285,7 @@ class TestWaiter:
         assert type(exc.value) is WaiterMaxAttemptsError
         assert mock_waiter.wait.call_count == 2
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_wait_zero_attempts_raise_max_attempts_error(self, mock_sleep):
         mock_waiter = mock.MagicMock()
 
@@ -323,7 +323,7 @@ class TestWaiter:
         assert type(exc.value) is WaiterMaxAttemptsError
         mock_waiter.wait.assert_not_called()
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_wait_with_failure(self, mock_sleep):
         mock_sleep.return_value = True
         mock_waiter = mock.MagicMock()
@@ -390,7 +390,7 @@ class TestWaiter:
         assert exc.value.last_response == last_response
         assert mock_waiter.wait.call_count == 3
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_wait_with_unknown_failure(self, mock_sleep):
         mock_sleep.return_value = True
         mock_waiter = mock.MagicMock()
@@ -426,7 +426,7 @@ class TestWaiter:
         )
         assert mock_waiter.wait.call_count == 1
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_wait_with_list_response(self, mock_sleep):
         mock_sleep.return_value = True
         mock_waiter = mock.MagicMock()
@@ -464,7 +464,7 @@ class TestWaiter:
         assert mock_waiter.wait.call_count == 3
         mock_sleep.assert_called_with(123)
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_wait_with_incorrect_args(self, mock_sleep):
         mock_sleep.return_value = True
         mock_waiter = mock.MagicMock()
@@ -502,7 +502,7 @@ class TestWaiter:
         assert mock_waiter.wait.call_count == 3
         mock_sleep.assert_called_with(123)
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_wait_with_multiple_args(self, mock_sleep):
         mock_sleep.return_value = True
         mock_waiter = mock.MagicMock()
@@ -532,7 +532,7 @@ class TestWaiter:
         assert mock_waiter.wait.call_count == 3
         mock_sleep.assert_called_with(123)
 
-    @mock.patch.object(_LazyStatusFormatter, "__str__")
+    @mock.patch.object(_LazyStatusFormatter, "__str__", autospec=True)
     def test_status_formatting_not_done_if_higher_log_level(self, status_format_mock: mock.MagicMock):
         status_format_mock.return_value = "test_status"
         mock_waiter = mock.MagicMock()
@@ -560,7 +560,7 @@ class TestWaiter:
             logger.setLevel(level)
         status_format_mock.assert_not_called()
 
-    @mock.patch("time.sleep")
+    @mock.patch("time.sleep", autospec=True)
     def test_wait_with_retriable_throttling_error(self, mock_sleep):
         mock_sleep.return_value = True
         mock_waiter = mock.MagicMock()

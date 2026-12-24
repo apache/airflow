@@ -64,6 +64,7 @@ dependencies = [
     "psutil>=6.1.0",
     "python-dateutil>=2.7.0",
     "pyyaml>=6.0.3",
+    "referencing>=0.28.4",
     "structlog>=26.1.0",
     "tenacity>=8.3.0",
     "truststore>=0.10.0",

@@ -22,10 +22,10 @@ from airflow.providers.influxdb.operators.influxdb import InfluxDBOperator
 
 
 class TestInfluxDBOperator:
-    @mock.patch("airflow.providers.influxdb.operators.influxdb.InfluxDBHook")
+    @mock.patch("airflow.providers.influxdb.operators.influxdb.InfluxDBHook", autospec=True)
     def test_influxdb_operator_test(self, mock_hook):
         sql = """from(bucket:"test") |> range(start: -10m)"""
         op = InfluxDBOperator(task_id="basic_influxdb", sql=sql, influxdb_conn_id="influxdb_default")
-        op.execute(mock.MagicMock())
+        op.execute(context={})
         mock_hook.assert_called_once_with(conn_id="influxdb_default")
         mock_hook.return_value.query.assert_called_once_with(sql)

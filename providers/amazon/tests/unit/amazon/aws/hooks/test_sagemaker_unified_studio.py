@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 from sagemaker_studio.models.execution import ExecutionClient
@@ -112,7 +112,7 @@ class TestSageMakerNotebookHook:
         assert result == {"executionId": "123456"}
         self.hook._sagemaker_studio.execution_client.start_execution.assert_called_once()
 
-    @patch("time.sleep", return_value=None)  # To avoid actual sleep during tests
+    @patch("time.sleep", return_value=None, autospec=True)  # To avoid actual sleep during tests
     def test_wait_for_execution_completion(self, mock_sleep):
         execution_id = "123456"
         self.hook._sagemaker_studio = MagicMock()
@@ -124,7 +124,7 @@ class TestSageMakerNotebookHook:
         self.hook._sagemaker_studio.execution_client.get_execution.assert_called()
         mock_sleep.assert_called_once()
 
-    @patch("time.sleep", return_value=None)
+    @patch("time.sleep", return_value=None, autospec=True)
     def test_wait_for_execution_completion_failed(self, mock_sleep):
         execution_id = "123456"
         self.hook._sagemaker_studio = MagicMock()
@@ -174,13 +174,14 @@ class TestSageMakerNotebookHook:
 
     @pytest.mark.db_test
     @patch(
-        "airflow.providers.amazon.aws.hooks.sagemaker_unified_studio.SageMakerNotebookHook._set_xcom_files"
+        "airflow.providers.amazon.aws.hooks.sagemaker_unified_studio.SageMakerNotebookHook._set_xcom_files",
+        autospec=True,
     )
     def test_set_xcom_files(self, mock_set_xcom_files):
         with create_session():
             self.hook._set_xcom_files(self.files, self.context)
         expected_call = call(self.files, self.context)
-        mock_set_xcom_files.assert_called_once_with(*expected_call.args, **expected_call.kwargs)
+        mock_set_xcom_files.assert_called_once_with(ANY, *expected_call.args, **expected_call.kwargs)
 
     def test_set_xcom_files_negative_missing_context(self):
         # When context is empty, _set_xcom_files returns early without raising
@@ -188,13 +189,14 @@ class TestSageMakerNotebookHook:
 
     @pytest.mark.db_test
     @patch(
-        "airflow.providers.amazon.aws.hooks.sagemaker_unified_studio.SageMakerNotebookHook._set_xcom_s3_path"
+        "airflow.providers.amazon.aws.hooks.sagemaker_unified_studio.SageMakerNotebookHook._set_xcom_s3_path",
+        autospec=True,
     )
     def test_set_xcom_s3_path(self, mock_set_xcom_s3_path):
         with create_session():
             self.hook._set_xcom_s3_path(self.s3Path, self.context)
         expected_call = call(self.s3Path, self.context)
-        mock_set_xcom_s3_path.assert_called_once_with(*expected_call.args, **expected_call.kwargs)
+        mock_set_xcom_s3_path.assert_called_once_with(ANY, *expected_call.args, **expected_call.kwargs)
 
     def test_set_xcom_s3_path_negative_missing_context(self):
         # When context is empty, _set_xcom_s3_path returns early without raising

@@ -25,6 +25,16 @@ from airflow.models import Connection
 from airflow.providers.influxdb.hooks.influxdb3 import InfluxDB3Hook
 
 
+class FakeInfluxDBClient3:
+    """Stand-in with the client surface the hook uses (the real client is an optional dependency)."""
+
+    def query(self, query, language="sql", mode="pandas"): ...
+
+    async def query_async(self, query, language="sql", mode="pandas"): ...
+
+    def write(self, record=None, **kwargs): ...
+
+
 class TestInfluxDB3Hook:
     def setup_method(self):
         self.influxdb3_hook = InfluxDB3Hook()
@@ -35,11 +45,12 @@ class TestInfluxDB3Hook:
 
         self.connection = Connection(schema="https", host="localhost", port=8086, extra=extra)
 
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb3.InfluxDBClient3")
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb3.InfluxDBClient3", autospec=True)
     def test_get_conn(self, influx_db_client_3):
         """Test connection to InfluxDB 3.x."""
-        self.influxdb3_hook.get_connection = mock.Mock()
-        self.influxdb3_hook.get_connection.return_value = self.connection
+        self.influxdb3_hook.get_connection = mock.create_autospec(
+            self.influxdb3_hook.get_connection, return_value=self.connection
+        )
 
         self.influxdb3_hook.get_conn()
 
@@ -54,8 +65,8 @@ class TestInfluxDB3Hook:
         assert self.influxdb3_hook.get_client is not None
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb3.InfluxDBClient3")
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb3.get_async_connection")
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb3.InfluxDBClient3", autospec=True)
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb3.get_async_connection", autospec=True)
     async def test_aget_conn(self, get_async_connection, influx_db_client_3):
         """Test async connection to InfluxDB 3.x."""
         get_async_connection.return_value = self.connection
@@ -76,18 +87,21 @@ class TestInfluxDB3Hook:
         connection = Connection(schema="https", host="localhost", extra=extra)
         influxdb3_hook = InfluxDB3Hook()
 
-        influxdb3_hook.get_connection = mock.Mock()
-        influxdb3_hook.get_connection.return_value = connection
+        influxdb3_hook.get_connection = mock.create_autospec(
+            influxdb3_hook.get_connection, return_value=connection
+        )
 
         with pytest.raises(ValueError, match="database is required"):
             influxdb3_hook.get_conn()
 
     def test_query(self):
         """Test query with InfluxDB 3.x."""
-        self.influxdb3_hook.client = mock.Mock(spec_set=["query"])
+        self.influxdb3_hook.client = mock.create_autospec(FakeInfluxDBClient3, instance=True)
         mock_df = pd.DataFrame({"col1": [1, 2], "col2": [3, 4]})
-        self.influxdb3_hook.client.query = mock.Mock(return_value=mock_df)
-        self.influxdb3_hook.get_conn = mock.Mock(return_value=self.influxdb3_hook.client)
+        self.influxdb3_hook.client.query.return_value = mock_df
+        self.influxdb3_hook.get_conn = mock.create_autospec(
+            self.influxdb3_hook.get_conn, return_value=self.influxdb3_hook.client
+        )
 
         influxdb_query = 'SELECT "duration" FROM "pyexample"'
         result = self.influxdb3_hook.query(influxdb_query)
@@ -102,10 +116,12 @@ class TestInfluxDB3Hook:
     @pytest.mark.asyncio
     async def test_query_async(self):
         """Test async query with InfluxDB 3.x."""
-        self.influxdb3_hook.client = mock.Mock(spec_set=["query_async"])
+        self.influxdb3_hook.client = mock.create_autospec(FakeInfluxDBClient3, instance=True)
         mock_df = pd.DataFrame({"col1": [1, 2], "col2": [3, 4]})
-        self.influxdb3_hook.client.query_async = mock.AsyncMock(return_value=mock_df)
-        self.influxdb3_hook.aget_conn = mock.AsyncMock(return_value=self.influxdb3_hook.client)
+        self.influxdb3_hook.client.query_async.return_value = mock_df
+        self.influxdb3_hook.aget_conn = mock.create_autospec(
+            self.influxdb3_hook.aget_conn, return_value=self.influxdb3_hook.client
+        )
 
         influxdb_query = 'SELECT "duration" FROM "pyexample"'
         result = await self.influxdb3_hook.query_async(influxdb_query)
@@ -120,18 +136,21 @@ class TestInfluxDB3Hook:
     @pytest.mark.asyncio
     async def test_query_async_requires_dataframe_result(self):
         """Async query results must resolve to a pandas DataFrame."""
-        self.influxdb3_hook.client = mock.Mock(spec_set=["query_async"])
-        self.influxdb3_hook.client.query_async = mock.AsyncMock(return_value=[{"col1": 1}])
-        self.influxdb3_hook.aget_conn = mock.AsyncMock(return_value=self.influxdb3_hook.client)
+        self.influxdb3_hook.client = mock.create_autospec(FakeInfluxDBClient3, instance=True)
+        self.influxdb3_hook.client.query_async.return_value = [{"col1": 1}]
+        self.influxdb3_hook.aget_conn = mock.create_autospec(
+            self.influxdb3_hook.aget_conn, return_value=self.influxdb3_hook.client
+        )
 
         with pytest.raises(ValueError, match="did not return a DataFrame"):
             await self.influxdb3_hook.query_async('SELECT "duration" FROM "pyexample"')
 
     def test_write(self):
         """Test write with InfluxDB 3.x."""
-        self.influxdb3_hook.client = mock.Mock(spec_set=["write"])
-        self.influxdb3_hook.client.write = mock.Mock()
-        self.influxdb3_hook.get_conn = mock.Mock(return_value=self.influxdb3_hook.client)
+        self.influxdb3_hook.client = mock.create_autospec(FakeInfluxDBClient3, instance=True)
+        self.influxdb3_hook.get_conn = mock.create_autospec(
+            self.influxdb3_hook.get_conn, return_value=self.influxdb3_hook.client
+        )
 
         self.influxdb3_hook.write(
             measurement="test_measurement",
@@ -147,10 +166,11 @@ class TestInfluxDB3Hook:
 
     def test_write_no_fields(self):
         """Test that write requires at least one field."""
-        self.influxdb3_hook.get_connection = mock.Mock()
-        self.influxdb3_hook.get_connection.return_value = self.connection
-        self.influxdb3_hook.get_conn = mock.Mock()
-        self.influxdb3_hook.client = mock.Mock()
+        self.influxdb3_hook.get_connection = mock.create_autospec(
+            self.influxdb3_hook.get_connection, return_value=self.connection
+        )
+        self.influxdb3_hook.get_conn = mock.create_autospec(self.influxdb3_hook.get_conn)
+        self.influxdb3_hook.client = mock.create_autospec(FakeInfluxDBClient3, instance=True)
 
         with pytest.raises(ValueError, match="At least one field is required"):
             self.influxdb3_hook.write(measurement="test", tags={"tag": "value"}, fields=None)
@@ -158,8 +178,9 @@ class TestInfluxDB3Hook:
     @mock.patch("airflow.providers.influxdb.hooks.influxdb3.INFLUXDB_CLIENT_3_AVAILABLE", False)
     def test_get_client_missing_library(self):
         """Test that ImportError is raised when influxdb3-python is not installed."""
-        self.influxdb3_hook.get_connection = mock.Mock()
-        self.influxdb3_hook.get_connection.return_value = self.connection
+        self.influxdb3_hook.get_connection = mock.create_autospec(
+            self.influxdb3_hook.get_connection, return_value=self.connection
+        )
 
         with pytest.raises(ImportError, match="influxdb3-python is required"):
             self.influxdb3_hook.get_conn()
