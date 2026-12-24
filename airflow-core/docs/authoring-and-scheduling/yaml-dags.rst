@@ -1018,8 +1018,9 @@ implemented in a future release.
   timetable's arguments.
 * **Template search path.** ``template_searchpath`` is not accepted (see
   `Including template files`_).
-* **Templates in notifier arguments.** ``$t`` cannot be passed to ``$import``,
-  so a notifier's message cannot be marked as a template yet.
+* **Templates in trigger arguments.** ``$t`` cannot be passed to a trigger
+  made by ``$import``. A trigger gets its template fields from its task, after
+  it is built, so none can be marked yet.
 
 A rejected key is reported as an error rather than silently ignored, as is any
 other argument the target operator does not accept.

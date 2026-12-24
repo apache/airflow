@@ -1688,6 +1688,23 @@ def _collection_notifier(item):
     return notifier
 
 
+class _PlainPayload:
+    def __init__(self, body="", template_fields=("body",)):
+        self.body = body
+        self.template_fields = template_fields
+
+
+def _make_payload(body):
+    return _PlainPayload(body=f"{body} {{{{ ds }}}}")
+
+
+def _payload_notifier(payload):
+    notifier = _Notifier()
+    notifier.template_fields = ("payload",)
+    notifier.payload = payload
+    return notifier
+
+
 def _get_channel():
     return "#{{ not_rendered }}"
 
@@ -1840,3 +1857,48 @@ def test_import_templated_object_nested_notifier_unchanged(mock_bundle):
     )
     assert isinstance(callback.text, _Notifier)
     assert callback.text.text == "{{ ds }}"  # The inner object's $t stays a template.
+
+
+def test_import_templated_object_nested_plain_object_is_marked(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._payload_notifier, kwargs: "
+        f"{{payload: {{$import: {M}._PlainPayload, kwargs: {{body: '{{{{ ds }}}}'}}}}}}}}",
+    )
+    assert callback.payload.body == LiteralValue("{{ ds }}")
+
+
+def test_import_templated_object_nested_plain_object_factory_string_renders(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._payload_notifier, kwargs: "
+        f"{{payload: {{$import: {M}._make_payload, kwargs: {{body: x}}}}}}}}",
+    )
+    assert callback.payload.body == "x {{ ds }}"
+
+
+def test_import_templated_object_plain_result_is_not_marked(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{payload: {{$import: {M}._PlainPayload, kwargs: {{body: x}}}}}}}}",
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").payload.body == "x"
+
+
+def test_import_templated_object_nested_without_template_fields_accepted(mock_bundle):
+    notifier = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._payload_notifier, kwargs: "
+        f"{{payload: {{$import: {M}._PlainPayload, kwargs: {{body: x, template_fields: []}}}}}}}}",
+    )
+    assert notifier.payload.body == "x"
+
+
+def test_import_t_anchor_shared_with_plain_value_stays_literal_there(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{channel: &a '{{{{ ds }}}}', text: {{$t: *a}}}}}}",
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("{{ ds }}", "2024-01-01", ())]

@@ -22,7 +22,7 @@ import logging
 import os
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import jinja2
 import jinja2.nativetypes
@@ -56,6 +56,18 @@ class LiteralValue(ResolveMixin):
 
 
 log = logging.getLogger(__name__)
+
+
+@runtime_checkable
+class HasTemplateFields(Protocol):
+    """
+    An object that lists attributes to render in ``template_fields``.
+
+    Rendering walks into any such object, a :class:`Templater` or not. The
+    check only sees the attribute, not what the object does with it.
+    """
+
+    template_fields: Collection[str]
 
 
 def iter_template_leaves(value: Any) -> Iterator[Any]:
