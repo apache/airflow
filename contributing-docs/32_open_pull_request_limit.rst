@@ -62,6 +62,10 @@ How the limit works
 * Marking a draft ready for review makes it count, so GitHub refuses it while you are at the limit -
   also when a maintainer tries to do it for you. Close or finish one of your other open Pull
   Requests first, then mark the draft ready.
+* If a draft is finished but you have no free slot, check "Open this draft for review when I have a free
+  slot" in its description. Once you are below the limit, a workflow that runs every hour marks it ready
+  for review, oldest draft first. It skips drafts with conflicts or failed checks, and drafts that
+  somebody else converted. Uncheck the box if you want the Pull Request to stay a draft.
 * When you have 5 open Pull Requests, GitHub does not let you open another one. A slot frees up when
   one of your Pull Requests is merged or closed.
 * The limit counts Pull Requests you have open at the same time - there is no limit on how many

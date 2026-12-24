@@ -24,6 +24,15 @@ In case of an existing issue, reference it using one of the following:
 
 ---
 
+<!--
+Drafts only: at the limit of open pull requests, you cannot mark a draft ready for review yourself.
+Check the box if this draft is finished, and it is opened for review once you have a free slot.
+-->
+
+- [ ] Open this draft for review when I have a free slot
+
+---
+
 ##### Was generative AI tooling used to co-author this PR?
 
 <!--
