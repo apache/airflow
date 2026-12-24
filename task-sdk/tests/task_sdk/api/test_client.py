@@ -1237,6 +1237,7 @@ class TestXCOMOperations:
     @pytest.mark.parametrize(
         "value",
         [
+            pytest.param(None, id="null-value"),
             pytest.param("value1", id="string-value"),
             pytest.param({"key1": "value1"}, id="dict-value"),
             pytest.param('{"key1": "value1"}', id="dict-str-value"),
@@ -1349,7 +1350,7 @@ class TestXCOMOperations:
         ("slice_values", "expected"),
         [
             pytest.param(["a", "b"], XComSequenceSliceResponse(["a", "b"]), id="mapped"),
-            pytest.param([], XComResponse(key="key", value=None), id="nothing"),
+            pytest.param([], ErrorType.XCOM_NOT_FOUND, id="nothing"),
         ],
     )
     def test_xcom_get_follows_a_redirect_to_the_slice(self, slice_values, expected):
@@ -1367,7 +1368,11 @@ class TestXCOMOperations:
             dag_id="dag_id", run_id="run_id", task_id="task_id", key="key", previous_iteration=True
         )
 
-        assert result == expected
+        if isinstance(expected, ErrorType):
+            assert isinstance(result, ErrorResponse)
+            assert result.error == expected
+        else:
+            assert result == expected
         assert [request.url.path for request in requests] == [
             "/xcoms/dag_id/run_id/task_id/key",
             "/xcoms/dag_id/run_id/task_id/key/slice",
@@ -1397,7 +1402,7 @@ class TestXCOMOperations:
         ("slice_values", "expected"),
         [
             pytest.param(["a", "b"], XComSequenceSliceResponse(["a", "b"]), id="mapped"),
-            pytest.param([], XComResponse(key="key", value=None), id="nothing"),
+            pytest.param([], ErrorType.XCOM_NOT_FOUND, id="nothing"),
         ],
     )
     def test_xcom_get_omitted_map_index_reads_the_slice_when_not_found(self, slice_values, expected):
@@ -1416,7 +1421,11 @@ class TestXCOMOperations:
         client = make_client(transport=httpx2.MockTransport(handle_request))
         result = client.xcoms.get(dag_id="dag_id", run_id="run_id", task_id="task_id", key="key")
 
-        assert result == expected
+        if isinstance(expected, ErrorType):
+            assert isinstance(result, ErrorResponse)
+            assert result.error == expected
+        else:
+            assert result == expected
         assert [request.url.path for request in requests] == [
             "/xcoms/dag_id/run_id/task_id/key",
             "/xcoms/dag_id/run_id/task_id/key/slice",
@@ -1462,7 +1471,8 @@ class TestXCOMOperations:
         client = make_client(transport=httpx2.MockTransport(handle_request))
         result = client.xcoms.get(dag_id="dag_id", run_id="run_id", task_id="task_id", key="key", **kwargs)
 
-        assert result == XComResponse(key="key", value=None)
+        assert isinstance(result, ErrorResponse)
+        assert result.error == ErrorType.XCOM_NOT_FOUND
         assert len(requests) == 1
 
     @pytest.mark.parametrize("status_code", [200, 400, 404])
@@ -1547,7 +1557,7 @@ class TestXCOMOperations:
                     key="key",
                 )
 
-    def test_xcom_get_404_returns_none_value(self):
+    def test_xcom_get_404_returns_not_found_error(self):
         def handle_request(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/xcoms/dag_id/run_id/task_id/key":
                 return httpx2.Response(
@@ -1567,7 +1577,15 @@ class TestXCOMOperations:
             key="key",
         )
 
-        assert result == XComResponse(key="key", value=None)
+        assert isinstance(result, ErrorResponse)
+        assert result.error == ErrorType.XCOM_NOT_FOUND
+        assert result.detail == {
+            "dag_id": "dag_id",
+            "run_id": "run_id",
+            "task_id": "task_id",
+            "key": "key",
+            "map_index": None,
+        }
 
     def test_xcom_get_sequence_item_404_returns_not_found_error(self):
         def handle_request(request: httpx2.Request) -> httpx2.Response:

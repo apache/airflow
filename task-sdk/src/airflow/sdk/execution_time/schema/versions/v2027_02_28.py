@@ -35,7 +35,7 @@ New bodies in this version:
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, ClassVar
 
 from cadwyn_core import (
     RequestInfo,
@@ -46,7 +46,7 @@ from cadwyn_core import (
     enum,
     schema,
 )
-from pydantic import Field, RootModel
+from pydantic import BaseModel, Field, RootModel
 
 from airflow.dag_processing.processor import DagFileParseRequest  # noqa: SDK002
 from airflow.sdk.api.datamodels._generated import (
@@ -58,7 +58,13 @@ from airflow.sdk.api.datamodels._generated import (
     XComArgBinding,
 )
 from airflow.sdk.exceptions import ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable
+from airflow.sdk.execution_time.comms import (
+    ErrorResponse,
+    GetXCom,
+    PutVariable,
+    XComResult,
+    XComSequenceSliceResult,
+)
 
 
 class AddCallbackContextToDagFileParseRequest(VersionChange):
@@ -229,3 +235,30 @@ class AddMappedStubArgBindingsToSupervisorTIRunContext(VersionChange):
         schema(TIRunContext).field("arg_bindings").had(type=list[TaskArgBinding] | None),
         schema(TIRunContext).field("needs_mapped_length").didnt_exist,
     )
+
+
+class GetXComReply(
+    RootModel[Annotated[XComResult | XComSequenceSliceResult | ErrorResponse, Field(discriminator="type")]]
+):
+    """Every reply to ``GetXCom``, so a converter can change a reply to it alone."""
+
+    reply_to: ClassVar[type[BaseModel]] = GetXCom
+
+
+class ReadMissingXComAsNull(VersionChange):
+    """
+    Answer ``GetXCom`` for a missing XCom with ``XCOM_NOT_FOUND``, not a null value.
+
+    A stored null and a missing XCom read alike before this version. Other requests, such as
+    ``GetXComSequenceItem``, answered a missing XCom with ``XCOM_NOT_FOUND`` before too, and keep it.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = ()
+
+    @convert_response_to_previous_version_for(GetXComReply)  # type: ignore[arg-type]
+    def missing_xcom_reads_as_null(response: ResponseInfo = None) -> None:  # type: ignore[assignment]
+        """Answer with a null value, which is all an older runtime reads for a missing XCom."""
+        if response.body.get("error") == ErrorType.XCOM_NOT_FOUND.value:
+            response.body = {"type": "XComResult", "key": response.body["detail"]["key"], "value": None}

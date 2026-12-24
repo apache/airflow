@@ -37,9 +37,10 @@ from airflow.sdk.bases.xcom import (
     is_legacy_xcom_backend,
     is_stored_through_backend,
 )
-from airflow.sdk.exceptions import XComNotFound
+from airflow.sdk.exceptions import ErrorType, XComNotFound
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
+    ErrorResponse,
     GetXCom,
     GetXComSequenceSlice,
     SetXCom,
@@ -52,7 +53,137 @@ from airflow.sdk.serde import deserialize, serialize
 from airflow.sdk.types import TaskInstanceKey
 
 
+def _xcom_not_found() -> ErrorResponse:
+    return ErrorResponse(error=ErrorType.XCOM_NOT_FOUND)
+
+
 class TestBaseXCom:
+    def test_get_one_default_is_compatible_with_legacy_custom_backend(self):
+        class LegacyXCom(BaseXCom):
+            @classmethod
+            def get_one(
+                cls,
+                *,
+                key,
+                dag_id,
+                task_id,
+                run_id,
+                map_index=None,
+                include_prior_dates=False,
+                _previous_iteration=False,
+            ):
+                return None
+
+        result = LegacyXCom._get_one_with_default(
+            key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
+        )
+
+        assert result == "fallback"
+
+    @pytest.mark.asyncio
+    async def test_aget_one_default_is_compatible_with_legacy_custom_backend(self):
+        class LegacyXCom(BaseXCom):
+            @classmethod
+            async def aget_one(
+                cls,
+                *,
+                key,
+                dag_id,
+                task_id,
+                run_id,
+                map_index=None,
+                include_prior_dates=False,
+            ):
+                return None
+
+        result = await LegacyXCom._aget_one_with_default(
+            key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
+        )
+
+        assert result == "fallback"
+
+    def test_get_value_default_is_compatible_with_legacy_custom_backend(self):
+        class LegacyXCom(BaseXCom):
+            @classmethod
+            def get_value(cls, *, ti_key, key):
+                return None
+
+        ti_key = mock.Mock(task_id="task", dag_id="dag", run_id="run", map_index=-1)
+        result = LegacyXCom._get_value_with_default(ti_key=ti_key, key="key", default="fallback")
+
+        assert result == "fallback"
+
+    @pytest.mark.asyncio
+    async def test_aget_value_default_is_compatible_with_legacy_custom_backend(self):
+        class LegacyXCom(BaseXCom):
+            @classmethod
+            async def aget_value(cls, *, ti_key, key):
+                return None
+
+        ti_key = mock.Mock(task_id="task", dag_id="dag", run_id="run", map_index=-1)
+        result = await LegacyXCom._aget_value_with_default(ti_key=ti_key, key="key", default="fallback")
+
+        assert result == "fallback"
+
+    def test_kwargs_legacy_backend_does_not_receive_default(self):
+        calls = []
+
+        class LegacyXCom(BaseXCom):
+            @classmethod
+            def get_one(cls, *, key, dag_id, task_id, run_id, map_index=None, **kwargs):
+                calls.append(("get_one", kwargs.copy()))
+                return None
+
+            @classmethod
+            def get_value(cls, *, ti_key, key, **kwargs):
+                calls.append(("get_value", kwargs.copy()))
+                return cls._legacy_get_one(
+                    key=key, dag_id=ti_key.dag_id, task_id=ti_key.task_id, run_id=ti_key.run_id
+                )
+
+            @classmethod
+            def _legacy_get_one(cls, *, key, dag_id, task_id, run_id):
+                return None
+
+        first = LegacyXCom._get_one_with_default(
+            key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
+        )
+        ti_key = mock.Mock(task_id="task", dag_id="dag", run_id="run", map_index=-1)
+        second = LegacyXCom._get_value_with_default(ti_key=ti_key, key="key", default="fallback")
+
+        assert first == second == "fallback"
+        assert calls == [("get_one", {}), ("get_value", {})]
+
+    @pytest.mark.asyncio
+    async def test_kwargs_legacy_async_backend_does_not_receive_default(self):
+        calls = []
+
+        class LegacyXCom(BaseXCom):
+            @classmethod
+            async def aget_one(cls, *, key, dag_id, task_id, run_id, map_index=None, **kwargs):
+                calls.append(("aget_one", kwargs.copy()))
+                return None
+
+            @classmethod
+            async def aget_value(cls, *, ti_key, key, **kwargs):
+                calls.append(("aget_value", kwargs.copy()))
+                return await cls._legacy_aget_one(
+                    key=key, dag_id=ti_key.dag_id, task_id=ti_key.task_id, run_id=ti_key.run_id
+                )
+
+            @classmethod
+            async def _legacy_aget_one(cls, *, key, dag_id, task_id, run_id):
+                return None
+
+        first = await LegacyXCom._aget_one_with_default(
+            key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
+        )
+        ti_key = mock.Mock(task_id="task", dag_id="dag", run_id="run", map_index=-1)
+        second = await LegacyXCom._aget_value_with_default(ti_key=ti_key, key="key", default="fallback")
+
+        assert first == second == "fallback"
+        assert calls == [("aget_one", {}), ("aget_value", {})]
+
     @pytest.mark.parametrize(
         "map_index",
         [
@@ -114,6 +245,18 @@ class TestBaseXCom:
             mock.call(DeleteXCom(key="key", task_id="task", dag_id="dag", run_id="run")),
         ]
 
+    def test_delete_missing_xcom_does_not_purge(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.side_effect = [_xcom_not_found(), None]
+
+        with mock.patch.object(BaseXCom, "purge", autospec=True) as purge:
+            BaseXCom.delete(key="key", task_id="task", dag_id="dag", run_id="run")
+
+        purge.assert_not_called()
+        assert mock_supervisor_comms.send.call_args_list == [
+            mock.call(GetXCom(key="key", task_id="task", dag_id="dag", run_id="run", map_index=-1)),
+            mock.call(DeleteXCom(key="key", task_id="task", dag_id="dag", run_id="run")),
+        ]
+
     def test_get_one_without_map_index_loads_each_of_a_mapped_tasks_values(self, mock_supervisor_comms):
         """A mapped task's values are answered as a slice, and loaded one by one."""
         mock_supervisor_comms.send.return_value = XComSequenceSliceResult(root=["a", "b"])
@@ -166,7 +309,7 @@ class TestBaseXCom:
     @pytest.mark.asyncio
     async def test_aget_one_returns_none_when_not_found(self, mock_supervisor_comms):
         """aget_one returns None when XCom value is not found."""
-        mock_supervisor_comms.asend = mock.AsyncMock(return_value=XComResult(key="test_key", value=None))
+        mock_supervisor_comms.asend = mock.AsyncMock(return_value=_xcom_not_found())
 
         result = await BaseXCom.aget_one(
             key="test_key",
@@ -176,6 +319,42 @@ class TestBaseXCom:
         )
 
         assert result is None
+
+    @pytest.mark.asyncio
+    async def test_aget_one_returns_stored_none(self, mock_supervisor_comms):
+        mock_supervisor_comms.asend = mock.AsyncMock(return_value=XComResult(key="test_key", value=None))
+
+        result = await BaseXCom.aget_one(key="test_key", dag_id="dag", task_id="task", run_id="run")
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("async_method", [False, True], ids=["sync", "async"])
+    async def test_get_one_applies_default_only_when_response_is_missing(
+        self, mock_supervisor_comms, async_method
+    ):
+        """A present XCom with a JSON null is distinct from a missing XCom response."""
+        if async_method:
+            mock_supervisor_comms.asend = mock.AsyncMock(return_value=XComResult(key="key", value=None))
+            stored = await BaseXCom.aget_one(
+                key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
+            )
+            mock_supervisor_comms.asend.return_value = _xcom_not_found()
+            missing = await BaseXCom.aget_one(
+                key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
+            )
+        else:
+            mock_supervisor_comms.send.return_value = XComResult(key="key", value=None)
+            stored = BaseXCom.get_one(
+                key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
+            )
+            mock_supervisor_comms.send.return_value = _xcom_not_found()
+            missing = BaseXCom.get_one(
+                key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
+            )
+
+        assert stored is None
+        assert missing == "fallback"
 
     @pytest.mark.asyncio
     async def test_aget_one_with_include_prior_dates(self, mock_supervisor_comms):
@@ -259,6 +438,30 @@ class TestBaseXCom:
         )
 
         assert result is None
+
+    def test_get_all_returns_mapped_values_including_none(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = XComSequenceSliceResult(root=[None, "value"])
+
+        result = BaseXCom.get_all(key="key", dag_id="dag", task_id="task", run_id="run")
+
+        assert result == [None, "value"]
+
+    def test_get_all_returns_none_when_empty(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = XComSequenceSliceResult(root=[])
+
+        result = BaseXCom.get_all(key="key", dag_id="dag", task_id="task", run_id="run")
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_aget_all_returns_mapped_values_including_none(self, mock_supervisor_comms):
+        mock_supervisor_comms.asend = mock.AsyncMock(
+            return_value=XComSequenceSliceResult(root=[None, "value"])
+        )
+
+        result = await BaseXCom.aget_all(key="key", dag_id="dag", task_id="task", run_id="run")
+
+        assert result == [None, "value"]
 
     @pytest.mark.asyncio
     async def test_aget_all_with_include_prior_dates(self, mock_supervisor_comms):

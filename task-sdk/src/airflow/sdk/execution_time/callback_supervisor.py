@@ -129,14 +129,15 @@ def _add_xcom_pull_to_context(callback_kwargs: dict) -> None:
     ) -> Any:
         from airflow.sdk.execution_time.xcom import XCom
 
-        value = XCom.get_one(
+        value = XCom._get_one_with_default(
             key=key,
             dag_id=dag_id,
             run_id=run_id,
             task_id=task_id,
             map_index=map_index,
+            default=default,
         )
-        return default if value is None else value
+        return value
 
     context["xcom_pull"] = xcom_pull
 

@@ -59,6 +59,7 @@ def get_bundle() -> VersionBundle:
         AddReturnsDagResultToSupervisorTIRunContext,
         AddXComBackendErrorType,
         MakeSupervisorVariableValueNonNullable,
+        ReadMissingXComAsNull,
     )
 
     return VersionBundle(
@@ -76,6 +77,7 @@ def get_bundle() -> VersionBundle:
             AddMappedStubArgBindingsToSupervisorTIRunContext,
             AddParamsToSupervisorTIRunContext,
             AddReturnsDagResultToSupervisorTIRunContext,
+            ReadMissingXComAsNull,
         ),
         Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(
