@@ -18,6 +18,68 @@
 Edge Worker Deployment
 ======================
 
+Communication outages
+---------------------
+
+An Edge worker pauses new job acquisition when a heartbeat, job fetch, or required
+job-state report fails temporarily. It continues monitoring processes already
+launched. Their concurrency slots remain occupied until process exit, and completion
+reports are retained in memory until the Edge API acknowledges them. Acquisition
+resumes after communication and required state reporting recover.
+
+``[edge] api_request_timeout`` limits each heartbeat and job-state request. For job
+fetches, log uploads and the worker registration it limits only the time to connect.
+``[edge] api_operation_timeout`` limits a worker operation including retry waits, except
+for the registration, which uses all its retries.
+A job fetch is retried only if the Edge API did not process it, because each processed
+fetch can claim a job.
+These settings control communication responsiveness; they do not extend a task's
+lifetime during an outage. ``[edge] api_outage_timeout`` can make an outage longer
+than the configured number of seconds trigger drain. Its default of zero disables
+automatic drain. Once triggered, drain remains active after recovery and follows
+``drain_timeout_sec`` and ``drain_kill_grace_sec``.
+
+The Task SDK independently terminates tasks after too many failed task heartbeats,
+and the scheduler can fail tasks whose heartbeats expire. Configure
+``[workers] min_heartbeat_interval``, ``[workers] max_failed_heartbeats``,
+``[workers] execution_api_timeout``, and
+``[scheduler] task_instance_heartbeat_timeout`` together for the intended outage
+window. Allow time for request deadlines and recovery. Authoritative API responses
+that a task attempt has stopped still terminate that attempt.
+
+Local worker status includes communication failure, outage duration, the last
+successful communication, acquisition pause, and pending report count and age.
+
+A draining worker waits for required reports after its last process exits. When
+``drain_timeout_sec`` is set, it stops waiting once ``drain_timeout_sec`` plus
+``drain_kill_grace_sec`` have passed since the drain started. Without it, a drain during
+an outage lasts until the outage ends. After an external SIGTERM or a permanent API
+error, such as rejected credentials, the worker waits at most ``api_operation_timeout``
+for the reports. The offline announcement that follows can take the same time again, so
+allow for the time your tasks need to stop plus twice ``api_operation_timeout`` in the
+Kubernetes ``terminationGracePeriodSeconds`` or the systemd ``TimeoutStopSec``.
+After a permanent API error the worker fetches no more jobs, but it keeps sending
+heartbeats, logs and reports for the jobs that still run.
+Pending reports are lost if the worker process exits or is forcibly terminated.
+Log upload resumes after an outage from the last part that the Edge API acknowledged, so
+a part whose acknowledgement was lost can appear twice in the task log. It remains best
+effort: a completed job is reported even if the end of its log cannot be uploaded.
+Lost responses to a committed job fetch and
+durable recovery across worker restarts require additional protocol support.
+If the worker cannot start the process of a job, for example because the disk is full,
+it reports that job as failed with the error in the task log and waits longer before
+each further fetch until a launch succeeds. The worker status counts these failures
+separately from communication failures.
+A job that a fetch returns after the worker entered drain or maintenance, or no
+longer has the capacity for it, is handed back to the queue for any worker to fetch.
+The Edge API accepts this only from the worker that holds the claim, and the worker
+fetches no other job until the API has confirmed it.
+A fetched job is still launched while other reports are pending or communication
+is failing.
+
+Deployment requirements
+-----------------------
+
 Edge Workers can be deployed outside of the central Airflow infrastructure. They
 are connected to the Airflow API server via HTTP(s). The Edge Worker is a
 lightweight component that can be deployed on any machine that has outbound

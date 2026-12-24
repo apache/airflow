@@ -16,15 +16,18 @@
 # under the License.
 from __future__ import annotations
 
+import codecs
 import logging
+import math
 import os
+import random
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
-from asyncio import Task, create_task, gather, get_running_loop, sleep
+from asyncio import Event, Task, create_task, gather, get_running_loop, timeout
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import datetime
@@ -43,13 +46,18 @@ from airflow import __version__ as airflow_version
 from airflow.providers.common.compat.sdk import conf, timezone
 from airflow.providers.edge3 import __version__ as edge_provider_version
 from airflow.providers.edge3.cli.api_client import (
+    API_RETRY_WAIT_MAX,
+    API_RETRY_WAIT_MIN,
+    get_client_timeout,
+    is_recoverable_error,
     jobs_fetch,
+    jobs_hand_back,
     jobs_set_state,
     logs_push,
     worker_register,
     worker_set_state,
 )
-from airflow.providers.edge3.cli.dataclasses import Job, MaintenanceMarker, WorkerStatus
+from airflow.providers.edge3.cli.dataclasses import Job, JobReport, MaintenanceMarker, WorkerStatus
 from airflow.providers.edge3.cli.signalling import (
     SIG_STATUS,
     maintenance_marker_file_path,
@@ -66,9 +74,14 @@ from airflow.utils.net import getfqdn
 from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
+    from uuid import UUID
+
     from airflow.configuration import AirflowConfigParser
+    from airflow.providers.common.compat.sdk import TaskInstanceKey
     from airflow.providers.edge3.models.types import ExecuteTypeBody
     from airflow.providers.edge3.worker_api.datamodels import EdgeJobFetched
+
+    JobKey = tuple[TaskInstanceKey, UUID | None]
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +95,14 @@ def _make_task_temp_file(prefix: str) -> tuple[IO[bytes], Path]:
     """Create a named temporary file for task output capture and return the open file and its path."""
     f = tempfile.NamedTemporaryFile(prefix=prefix, suffix=".log", delete=False)
     return f, Path(f.name)
+
+
+def _trim_incomplete_character(data: bytes) -> bytes:
+    """Drop a UTF-8 character that is cut off at the end of ``data``, unless nothing else would remain."""
+    decoder = codecs.getincrementaldecoder("utf-8")("backslashreplace")
+    decoder.decode(data)
+    pending = len(decoder.getstate()[0])
+    return data[: len(data) - pending] or data
 
 
 def _edge_hostname() -> str:
@@ -111,7 +132,7 @@ def _reset_parent_signal_state() -> None:
 class EdgeWorker:
     """Runner instance which executes the Edge Worker."""
 
-    jobs: list[Job] = []
+    jobs: list[Job]
     """List of jobs that the worker is running currently."""
     drain: bool = False
     """Flag if job processing should be completed and no new jobs fetched for a graceful stop/shutdown."""
@@ -125,7 +146,7 @@ class EdgeWorker:
     """Comments for maintenance mode."""
     versions_match: bool = True
     """Whether the worker and the server have matching versions of Airflow and the Edge Provider."""
-    background_tasks: set[Task] = set()
+    background_tasks: set[Task]
 
     def __init__(
         self,
@@ -142,6 +163,31 @@ class EdgeWorker:
         self.concurrency = concurrency
         self.daemon = daemon
         self.team_name = team_name
+        self.jobs = []
+        self.background_tasks = set()
+        self.pending_job_reports: dict[JobKey, JobReport] = {}
+        self._log_tasks: dict[JobKey, Task] = {}
+        self._fetch_task: Task | None = None
+        self._heartbeat_task: Task | None = None
+        self._report_task: Task | None = None
+        self._wakeup = Event()
+        self._heartbeat_requested = True
+        self._api_failures: set[str] = set()
+        self._outage_started_at: float | None = None
+        self._next_api_attempt_at = 0.0
+        self._next_job_poll_at = 0.0
+        self._api_retry_count = 0
+        self._permanent_api_error: BaseException | None = None
+        self._last_successful_communication: datetime | None = None
+        self._force_shutdown = False
+        self._final_report_deadline: float | None = None
+        self._consecutive_launch_failures = 0
+        self.drain = False
+        self.drain_started_at = None
+        self.drain_timed_out = False
+        self.drain_kill_deadline = None
+        self.maintenance_mode = False
+        self.maintenance_comments = None
 
         self.worker_start_time: datetime = datetime.now()
 
@@ -160,6 +206,12 @@ class EdgeWorker:
         self.hb_interval = self.conf.getint("edge", "heartbeat_interval")
         self.drain_timeout_sec = self.conf.getint("edge", "drain_timeout_sec")
         self.drain_kill_grace_sec = self.conf.getint("edge", "drain_kill_grace_sec")
+        self.api_operation_timeout = self._get_timeout_option("api_operation_timeout", "30.0")
+        if self.api_operation_timeout == 0:
+            raise ValueError("[edge] api_operation_timeout must be greater than zero")
+        self.api_outage_timeout = self._get_timeout_option("api_outage_timeout", "0.0")
+        # Reports an invalid [edge] api_request_timeout here instead of at the first request.
+        get_client_timeout(limit_response_time=True)
         self.base_log_folder: str = (
             self.conf.get("logging", "base_log_folder", fallback="NOT AVAILABLE") or ""
         )
@@ -185,6 +237,16 @@ class EdgeWorker:
                     "Failed to import extended sysinfo function %s, skipping it.",
                     extended_sysinfo_func_path,
                 )
+
+    def _get_timeout_option(self, option: str, fallback: str) -> float:
+        value = self.conf.get("edge", option, fallback=fallback)
+        try:
+            seconds = float(value or "")
+        except ValueError:
+            seconds = math.nan
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError(f"[edge] {option} must be a nonnegative number of seconds, not {value!r}")
+        return seconds
 
     @cached_property
     def _execution_api_server_url(self) -> str | None:
@@ -216,9 +278,8 @@ class EdgeWorker:
                 self.maintenance_comments = request.comments
             marker_path.unlink()
             # send heartbeat immediately to update state
-            task = get_running_loop().create_task(self.heartbeat(self.maintenance_comments))
-            self.background_tasks.add(task)
-            task.add_done_callback(self.background_tasks.discard)
+            self._heartbeat_requested = True
+            self._wakeup.set()
         else:
             logger.debug("Request to get status of Edge Worker received.")
         status_path = Path(status_file_path(None))
@@ -230,6 +291,15 @@ class EdgeWorker:
                 maintenance=self.maintenance_mode,
                 maintenance_comments=self.maintenance_comments,
                 drain=self.drain,
+                communication_error=bool(self._api_failures or self._permanent_api_error),
+                outage_duration=self._get_outage_duration(),
+                pending_job_reports=len(self.pending_job_reports),
+                oldest_pending_report_age=self._get_oldest_pending_report_age(),
+                last_successful_communication=self._last_successful_communication.isoformat()
+                if self._last_successful_communication is not None
+                else None,
+                acquisition_paused=self._is_acquisition_paused(),
+                consecutive_launch_failures=self._consecutive_launch_failures,
             ).json
         )
 
@@ -241,21 +311,23 @@ class EdgeWorker:
             )
 
     def shutdown_handler(self):
-        if not self._start_draining():
+        if self._force_shutdown:
             return
+        self._force_shutdown = True
+        self._start_draining()
         logger.info("SIGTERM received. Sending SIGTERM to all jobs and quit")
         try:
             loop = get_running_loop()
         except RuntimeError:
             pass
         else:
-            task = loop.create_task(
-                self._push_drain_notice_to_all_jobs(
-                    "Edge worker received external SIGTERM; terminating task supervisor."
+            self._track_task(
+                loop.create_task(
+                    self._push_drain_notice_to_all_jobs(
+                        "Edge worker received external SIGTERM; terminating task supervisor."
+                    )
                 )
             )
-            self.background_tasks.add(task)
-            task.add_done_callback(self.background_tasks.discard)
         self._terminate_jobs(signal.SIGTERM)
 
     def _start_draining(self) -> bool:
@@ -264,7 +336,196 @@ class EdgeWorker:
             return False
         self.drain = True
         self.drain_started_at = time.monotonic()
+        self._wakeup.set()
         return True
+
+    def _track_task(self, task: Task) -> Task:
+        self.background_tasks.add(task)
+        task.add_done_callback(self._handle_background_task_done)
+        return task
+
+    def _handle_background_task_done(self, task: Task) -> None:
+        self.background_tasks.discard(task)
+        self._wakeup.set()
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.error(
+                "Unexpected error in Edge worker background task",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+        elif task is self._heartbeat_task and task.result():
+            self._heartbeat_requested = True
+
+    def _get_outage_duration(self) -> float:
+        if self._outage_started_at is None:
+            return 0.0
+        return time.monotonic() - self._outage_started_at
+
+    def _get_oldest_pending_report_age(self) -> float:
+        if not self.pending_job_reports:
+            return 0.0
+        return time.monotonic() - min(report.queued_at for report in self.pending_job_reports.values())
+
+    def _is_acquisition_paused(self) -> bool:
+        if self.drain or self.maintenance_mode or self._api_failures or self._permanent_api_error:
+            return True
+        # A repeated hand-back would release the job again if this worker had claimed it anew in the meantime.
+        return any(report.state == TaskInstanceState.QUEUED for report in self.pending_job_reports.values())
+
+    def _handle_api_error(self, operation: str, error: BaseException) -> None:
+        if self._permanent_api_error is None and not is_recoverable_error(error):
+            self._permanent_api_error = error
+            self._start_draining()
+            logger.error(
+                "Edge API operation failed permanently; draining worker",
+                extra={"operation": operation},
+                exc_info=(type(error), error, error.__traceback__),
+            )
+        self._api_failures.add(operation)
+        if self._outage_started_at is None:
+            self._outage_started_at = time.monotonic()
+            logger.warning("Edge API communication interrupted; pausing job acquisition")
+        self._api_retry_count += 1
+        retry_max = max(API_RETRY_WAIT_MIN, min(API_RETRY_WAIT_MAX, 2 ** min(self._api_retry_count, 20)))
+        self._next_api_attempt_at = time.monotonic() + random.uniform(API_RETRY_WAIT_MIN, retry_max)
+        self._heartbeat_requested = True
+        logger.warning("Edge API operation will be retried: %s", error, extra={"operation": operation})
+
+    def _mark_api_recovered(self, operation: str) -> None:
+        self._last_successful_communication = timezone.utcnow()
+        self._api_failures.discard(operation)
+        if operation == "heartbeat":
+            self._api_failures.discard("fetch")
+        if not self._api_failures:
+            if self._outage_started_at is not None:
+                logger.info("Edge API communication recovered after %.1fs", self._get_outage_duration())
+            self._outage_started_at = None
+            self._api_retry_count = 0
+            self._next_api_attempt_at = 0.0
+
+    def _enforce_api_outage_timeout(self) -> None:
+        if (
+            self.api_outage_timeout > 0
+            and self._outage_started_at is not None
+            and self._get_outage_duration() >= self.api_outage_timeout
+            and self._start_draining()
+        ):
+            logger.warning("Edge API outage timeout exceeded; draining worker")
+
+    def _get_job_key(self, edge_job: EdgeJobFetched) -> JobKey:
+        return edge_job.key, edge_job.task_instance_id
+
+    def _collect_completed_jobs(self) -> None:
+        for job in list(self.jobs):
+            if job.is_running:
+                continue
+            state = TaskInstanceState.SUCCESS if job.is_success else TaskInstanceState.FAILED
+            failure_details = None if job.is_success else job.failure_details()
+            self.pending_job_reports[self._get_job_key(job.edge_job)] = JobReport(
+                edge_job=job.edge_job,
+                state=state,
+                job=job,
+                failure_details=failure_details,
+            )
+            if failure_details is None:
+                logger.info("Job completed: %s", job.edge_job.identifier)
+            else:
+                logger.error("Job failed: %s with:\n%s", job.edge_job.identifier, failure_details)
+            self.jobs.remove(job)
+            job.cleanup()
+
+    async def _push_job_logs(self, job: Job) -> None:
+        try:
+            async with timeout(self.api_operation_timeout):
+                await self._push_logs_in_chunks(job)
+        except TimeoutError:
+            logger.warning("Log upload timed out for %s", job.edge_job.identifier)
+
+    async def _push_final_logs(self, report: JobReport) -> bool:
+        """Push the remaining logs and error details. Returns ``False`` if a later attempt can still succeed."""
+        logs_pushed = True
+        if report.job is not None:
+            log_task = self._log_tasks.get(self._get_job_key(report.edge_job))
+            if log_task is not None:
+                await gather(log_task, return_exceptions=True)
+            logs_pushed = await self._push_logs_in_chunks(report.job)
+        if report.failure_details is not None and getattr(report.edge_job.command, "log_path", None):
+            try:
+                await logs_push(
+                    task=report.edge_job.key,
+                    log_chunk_time=timezone.utcnow(),
+                    log_chunk_data=f"Error executing job:\n{report.failure_details}",
+                    task_instance_id=report.edge_job.task_instance_id,
+                )
+            except Exception as error:
+                logger.exception("Failed to push error details for %s", report.edge_job.identifier)
+                if is_recoverable_error(error):
+                    return False
+            report.failure_details = None
+        return logs_pushed
+
+    def _get_final_log_timeout(self) -> float:
+        if self._final_report_deadline is None:
+            return self.api_operation_timeout
+        # Stalled log uploads must leave time to send the state of this job and of the ones after it.
+        return max(0.0, (self._final_report_deadline - time.monotonic()) / 2)
+
+    async def _flush_job_reports(self) -> None:
+        for job_key, report in list(self.pending_job_reports.items()):
+            if self.pending_job_reports.get(job_key) is not report:
+                continue
+            if report.state != TaskInstanceState.RUNNING and not report.logs_pushed:
+                try:
+                    async with timeout(self._get_final_log_timeout()):
+                        report.logs_pushed = await self._push_final_logs(report)
+                except TimeoutError:
+                    logger.warning("Final log upload timed out for %s", report.edge_job.identifier)
+            try:
+                async with timeout(self.api_operation_timeout):
+                    if report.state == TaskInstanceState.QUEUED:
+                        await jobs_hand_back(
+                            self.hostname,
+                            report.edge_job.key,
+                            task_instance_id=report.edge_job.task_instance_id,
+                        )
+                    else:
+                        await jobs_set_state(
+                            report.edge_job.key,
+                            report.state,
+                            task_instance_id=report.edge_job.task_instance_id,
+                        )
+            except Exception as error:
+                self._handle_api_error("state", error)
+                if self.pending_job_reports.get(job_key) is report:
+                    # Retry it last, so that a report the server always rejects cannot block the others.
+                    self.pending_job_reports[job_key] = self.pending_job_reports.pop(job_key)
+                return
+            self._mark_api_recovered("state")
+            if self.pending_job_reports.get(job_key) is report:
+                del self.pending_job_reports[job_key]
+                if report.state != TaskInstanceState.RUNNING:
+                    self._log_tasks.pop(job_key, None)
+
+    def _should_wait_for_reports(self) -> bool:
+        """Decide whether a draining worker without jobs stays up to deliver its pending reports."""
+        if not self.pending_job_reports:
+            return False
+        now = time.monotonic()
+        if (
+            self.drain_timeout_sec > 0
+            and self.drain_started_at is not None
+            and now >= self.drain_started_at + self.drain_timeout_sec + self.drain_kill_grace_sec
+        ):
+            return False
+        if not self._force_shutdown and self._permanent_api_error is None:
+            return True
+        if self._final_report_deadline is None:
+            self._final_report_deadline = now + self.api_operation_timeout
+            # A backoff left from an outage can be longer than the time that remains.
+            self._next_api_attempt_at = 0.0
+        return now < self._final_report_deadline
 
     def _drain_policy_description(self) -> str:
         """One-line description of the configured drain-timeout policy for logging."""
@@ -287,12 +548,13 @@ class EdgeWorker:
 
         async def push_one(job: Job) -> None:
             try:
-                await logs_push(
-                    task=job.edge_job.key,
-                    log_chunk_time=timezone.utcnow(),
-                    log_chunk_data=f"{message}\n",
-                    task_instance_id=job.edge_job.task_instance_id,
-                )
+                async with timeout(self.api_operation_timeout):
+                    await logs_push(
+                        task=job.edge_job.key,
+                        log_chunk_time=timezone.utcnow(),
+                        log_chunk_data=f"{message}\n",
+                        task_instance_id=job.edge_job.task_instance_id,
+                    )
             except Exception:
                 logger.exception("Failed to push drain notice to task log for %s", job.edge_job.identifier)
 
@@ -321,12 +583,16 @@ class EdgeWorker:
                 self.drain_timeout_sec,
                 len(self.jobs),
             )
-            await self._push_drain_notice_to_all_jobs(
-                f"Edge worker drain timeout of {self.drain_timeout_sec}s expired; "
-                f"sending SIGTERM to task supervisor. "
-                f"Will escalate to SIGKILL after {self.drain_kill_grace_sec}s grace."
-            )
             self._terminate_jobs(signal.SIGTERM)
+            self._track_task(
+                create_task(
+                    self._push_drain_notice_to_all_jobs(
+                        f"Edge worker drain timeout of {self.drain_timeout_sec}s expired; "
+                        f"sending SIGTERM to task supervisor. "
+                        f"Will escalate to SIGKILL after {self.drain_kill_grace_sec}s grace."
+                    )
+                )
+            )
             return False
         if self.drain_kill_deadline is not None and now >= self.drain_kill_deadline:
             logger.warning(
@@ -334,11 +600,15 @@ class EdgeWorker:
                 self.drain_kill_grace_sec,
                 len(self.jobs),
             )
-            await self._push_drain_notice_to_all_jobs(
-                f"Edge worker drain kill-grace of {self.drain_kill_grace_sec}s expired; "
-                f"sending SIGKILL and exiting worker."
-            )
             self._terminate_jobs(signal.SIGKILL)
+            self._track_task(
+                create_task(
+                    self._push_drain_notice_to_all_jobs(
+                        f"Edge worker drain kill-grace of {self.drain_kill_grace_sec}s expired; "
+                        f"sending SIGKILL and exiting worker."
+                    )
+                )
+            )
             return True
         return False
 
@@ -394,7 +664,15 @@ class EdgeWorker:
             "worker_start_time": self.worker_start_time,
             "concurrency": self.concurrency,
             "free_concurrency": self.free_concurrency,
+            "communication_error": bool(self._api_failures or self._permanent_api_error),
+            "outage_duration": self._get_outage_duration(),
+            "pending_job_reports": len(self.pending_job_reports),
+            "oldest_pending_report_age": self._get_oldest_pending_report_age(),
+            "acquisition_paused": self._is_acquisition_paused(),
+            "consecutive_launch_failures": self._consecutive_launch_failures,
         }
+        if self._last_successful_communication is not None:
+            sysinfo["last_successful_communication"] = self._last_successful_communication
         if self.extended_sysinfo:
             try:
                 sysinfo.update(await self.extended_sysinfo())
@@ -552,44 +830,58 @@ class EdgeWorker:
         fork_process, error_file_path = self._launch_job_fork(workload)
         return Job(edge_job, fork_process, logfile, stderr_file_path=error_file_path)
 
-    async def _push_logs_in_chunks(self, job: Job):
+    async def _push_logs_in_chunks(self, job: Job) -> bool:
+        """
+        Push the part of the task log that the central site has not acknowledged yet.
+
+        Returns ``False`` if a recoverable error interrupted the upload, so that calling again resumes it.
+        """
         aio_logfile = anyio.Path(job.logfile)
         try:
-            if (
-                self.push_logs
-                and await aio_logfile.exists()
-                and (await aio_logfile.stat()).st_size > job.logsize
-            ):
-                async with aio_open(job.logfile, mode="rb") as logf:
+            if not self.push_logs or not await aio_logfile.exists():
+                return True
+            end = (await aio_logfile.stat()).st_size
+            if end <= job.logsize:
+                return True
+            async with aio_open(job.logfile, mode="rb") as logf:
+                while job.logsize < end:
                     await logf.seek(job.logsize, os.SEEK_SET)
-                    read_data = await logf.read()
-                    job.logsize += len(read_data)
-                    # backslashreplace to keep not decoded characters and not raising exception
-                    # replace null with question mark to fix issue during DB push
-                    log_data = read_data.decode(errors="backslashreplace").replace("\x00", "\ufffd")
-                    while True:
-                        chunk_data = log_data[: self.push_log_chunk_size]
-                        log_data = log_data[self.push_log_chunk_size :]
-                        if not chunk_data:
-                            break
-
-                        await logs_push(
-                            task=job.edge_job.key,
-                            log_chunk_time=timezone.utcnow(),
-                            log_chunk_data=chunk_data,
-                            task_instance_id=job.edge_job.task_instance_id,
-                        )
-        except (FileNotFoundError, OSError):
+                    chunk = await logf.read(self.push_log_chunk_size)
+                    if not chunk:
+                        break
+                    if job.logsize + len(chunk) < end:
+                        chunk = _trim_incomplete_character(chunk)
+                    if not await self._push_log_chunk(job, chunk):
+                        return False
+                    job.logsize += len(chunk)
+        except OSError:
             logger.exception("Log file %s vanished while reading, ignoring.", job.logfile)
             # Swallow the exception; the file may have been removed by log rotation or cleanup while we were reading it.
             # We'll catch up on the next heartbeat/log push or file was uploaded by log integration in parallel.
-        except Exception:
+        return True
+
+    async def _push_log_chunk(self, job: Job, chunk: bytes) -> bool:
+        """Push one chunk of a task log. Returns ``False`` if the same chunk should be sent again later."""
+        try:
+            await logs_push(
+                task=job.edge_job.key,
+                log_chunk_time=timezone.utcnow(),
+                # backslashreplace to keep not decoded characters and not raising exception
+                # replace null with question mark to fix issue during DB push
+                log_chunk_data=chunk.decode(errors="backslashreplace").replace("\x00", "\ufffd"),
+                task_instance_id=job.edge_job.task_instance_id,
+            )
+        except Exception as error:
+            if is_recoverable_error(error):
+                logger.warning("Log upload of %s will be resumed later: %s", job.edge_job.identifier, error)
+                return False
             # Log pushing is best effort. The job state must still reach the central site, or the job
             # stays RUNNING there until [scheduler] task_instance_heartbeat_timeout passes.
             logger.exception(
                 "Failed to push logs of %s to the central site. This part of the log will not be sent again.",
                 job.edge_job.identifier,
             )
+        return True
 
     async def start(self):
         """Start the execution in a loop until terminated."""
@@ -603,6 +895,7 @@ class EdgeWorker:
                 self.team_name,
             )
             self.versions_match = register_result.versions_match
+            self._last_successful_communication = timezone.utcnow()
         except EdgeWorkerVersionException as e:
             logger.info("Version mismatch of Edge worker and Core. Shutting down worker.")
             raise SystemExit(str(e))
@@ -630,65 +923,131 @@ class EdgeWorker:
 
             logger.info("Quitting worker, signal being offline.")
             try:
-                sysinfo = await self._get_sysinfo()
-                sysinfo["status"] = logging.NOTSET
-                if "status_text" in sysinfo:
-                    del sysinfo["status_text"]  # Remove old status text if exists
-                await worker_set_state(
-                    self.hostname,
-                    EdgeWorkerState.OFFLINE_MAINTENANCE if self.maintenance_mode else EdgeWorkerState.OFFLINE,
-                    0,
-                    self.queues,
-                    sysinfo,
-                    team_name=self.team_name,
-                )
+                async with timeout(self.api_operation_timeout):
+                    sysinfo = await self._get_sysinfo()
+                    sysinfo["status"] = logging.NOTSET
+                    if "status_text" in sysinfo:
+                        del sysinfo["status_text"]  # Remove old status text if exists
+                    await worker_set_state(
+                        self.hostname,
+                        EdgeWorkerState.OFFLINE_MAINTENANCE
+                        if self.maintenance_mode
+                        else EdgeWorkerState.OFFLINE,
+                        0,
+                        self.queues,
+                        sysinfo,
+                        team_name=self.team_name,
+                    )
             except EdgeWorkerVersionException:
                 logger.info("Version mismatch of Edge worker and Core. Quitting worker anyway.")
+            except Exception as error:
+                if not is_recoverable_error(error):
+                    raise
+                logger.warning("Unable to announce that Edge worker is offline: %s", error)
+            if self._permanent_api_error is not None:
+                raise self._permanent_api_error
         finally:
             if not self.daemon:
                 remove_existing_pidfile(self.pid_file_path)
 
     async def loop(self):
         """Run a loop of scheduling and monitoring tasks."""
-        last_hb = datetime.now()
-        worker_state_changed = True  # force heartbeat at start
-        previous_jobs = 0
-        while not self.drain or self.jobs:
-            if (
-                self.drain
-                or datetime.now().timestamp() - last_hb.timestamp() > self.hb_interval
-                or worker_state_changed  # send heartbeat immediately if the state is different in db
-                or previous_jobs != len(self.jobs)  # when number of jobs changes
+        last_hb = float("-inf")
+        next_log_push = 0.0
+        previous_jobs = -1
+        try:
+            while (
+                not self.drain
+                or self.jobs
+                or (self._fetch_task is not None and not self._fetch_task.done())
+                or self._should_wait_for_reports()
             ):
-                worker_state_changed = await self.heartbeat()
-                last_hb = datetime.now()
-                previous_jobs = len(self.jobs)
+                self._wakeup.clear()
+                self._collect_completed_jobs()
+                self._enforce_api_outage_timeout()
+                now = time.monotonic()
+                if now >= self._next_api_attempt_at:
+                    if (self._heartbeat_task is None or self._heartbeat_task.done()) and (
+                        self._heartbeat_requested
+                        or now - last_hb >= self.hb_interval
+                        or previous_jobs != len(self.jobs)
+                    ):
+                        self._heartbeat_requested = False
+                        self._heartbeat_task = self._track_task(create_task(self.heartbeat()))
+                        last_hb = now
+                        previous_jobs = len(self.jobs)
+                    if self.pending_job_reports and (self._report_task is None or self._report_task.done()):
+                        self._report_task = self._track_task(create_task(self._flush_job_reports()))
+                    if (
+                        not self._is_acquisition_paused()
+                        and self._heartbeat_task is not None
+                        and self._heartbeat_task.done()
+                        and self.free_concurrency > 0
+                        and now >= self._next_job_poll_at
+                        and (self._fetch_task is None or self._fetch_task.done())
+                    ):
+                        self._fetch_task = self._track_task(create_task(self.fetch_and_run_job()))
+                    if now >= next_log_push:
+                        for job in self.jobs:
+                            job_key = self._get_job_key(job.edge_job)
+                            log_task = self._log_tasks.get(job_key)
+                            if log_task is None or log_task.done():
+                                self._log_tasks[job_key] = self._track_task(
+                                    create_task(self._push_job_logs(job))
+                                )
+                        next_log_push = now + self.job_poll_interval
+                if await self._enforce_drain_timeout():
+                    break
+                await self.interruptible_sleep()
+        finally:
+            tasks = list(self.background_tasks)
+            for task in tasks:
+                task.cancel()
+            await gather(*tasks, return_exceptions=True)
+            self._log_tasks.clear()
+            if self.pending_job_reports:
+                logger.warning(
+                    "Edge worker stops with undelivered job reports: %s",
+                    ", ".join(
+                        f"{report.edge_job.identifier} ({report.state})"
+                        for report in self.pending_job_reports.values()
+                    ),
+                )
 
-            if self.maintenance_mode:
-                logger.info("in maintenance mode%s", f", {len(self.jobs)} draining jobs" if self.jobs else "")
-            elif not self.drain and self.free_concurrency > 0:
-                task = create_task(self.fetch_and_run_job())
-                self.background_tasks.add(task)
-                task.add_done_callback(self.background_tasks.discard)
-            else:
-                logger.info("%i %s running", len(self.jobs), "job is" if len(self.jobs) == 1 else "jobs are")
-
-            if await self._enforce_drain_timeout():
-                break
-
-            await self.interruptible_sleep()
+    def _handle_launch_failure(self, edge_job: EdgeJobFetched) -> None:
+        """Report a job whose process could not be started and slow down fetching more of them."""
+        logger.exception("Unable to launch job: %s", edge_job.identifier)
+        self.pending_job_reports[self._get_job_key(edge_job)] = JobReport(
+            edge_job=edge_job, state=TaskInstanceState.FAILED, failure_details=traceback.format_exc()
+        )
+        self._consecutive_launch_failures += 1
+        # Without a growing delay, a worker with a local fault such as a full disk fails the whole queue.
+        delay_max = max(
+            self.job_poll_interval,
+            min(API_RETRY_WAIT_MAX, self.job_poll_interval * 2 ** min(self._consecutive_launch_failures, 20)),
+        )
+        self._next_job_poll_at = time.monotonic() + random.uniform(self.job_poll_interval, delay_max)
+        self._wakeup.set()
 
     async def fetch_and_run_job(self) -> None:
-        """Fetch, start and monitor a new job."""
+        """Fetch and launch a job while retaining local ownership until its process exits."""
         logger.debug("Attempting to fetch a new job...")
-        edge_job = await jobs_fetch(
-            self.hostname,
-            self.queues,
-            self.free_concurrency,
-            self.team_name,
-            supports_task_instance_uuid=True,
-        )
+        self._next_job_poll_at = time.monotonic() + self.job_poll_interval
+        try:
+            async with timeout(self.api_operation_timeout):
+                edge_job = await jobs_fetch(
+                    self.hostname,
+                    self.queues,
+                    self.free_concurrency,
+                    self.team_name,
+                    supports_task_instance_uuid=True,
+                )
+        except Exception as error:
+            self._handle_api_error("fetch", error)
+            return
+        self._mark_api_recovered("fetch")
         if not edge_job:
+            self._next_job_poll_at = time.monotonic() + self.job_poll_interval
             logger.debug(
                 "No new job to process%s",
                 f", {len(self.jobs)} still running" if self.jobs else "",
@@ -697,78 +1056,50 @@ class EdgeWorker:
 
         logger.info("Received job: %s", edge_job.identifier)
 
-        workload: ExecuteTypeBody = edge_job.command
-        log_path = getattr(workload, "log_path", None) or f"{edge_job.dag_id}/{edge_job.task_id}.log"
-        logfile = Path(self.base_log_folder, log_path)
-        job = self._launch_job(edge_job, workload, logfile)
-        self.jobs.append(job)
-        try:
-            await jobs_set_state(
-                edge_job.key, TaskInstanceState.RUNNING, task_instance_id=edge_job.task_instance_id
+        if self.drain or self.maintenance_mode or edge_job.concurrency_slots > self.free_concurrency:
+            # The fetch already committed the claim; a QUEUED report releases it to any worker.
+            self.pending_job_reports[self._get_job_key(edge_job)] = JobReport(
+                edge_job=edge_job, state=TaskInstanceState.QUEUED
             )
+            logger.warning(
+                "Returning claimed job to the queue because the worker stopped accepting jobs: %s",
+                edge_job.identifier,
+            )
+            return
 
-            # As we got one job, directly fetch another one if possible
-            if self.free_concurrency > 0:
-                task = create_task(self.fetch_and_run_job())
-                self.background_tasks.add(task)
-                task.add_done_callback(self.background_tasks.discard)
-
-            while job.is_running:
-                await self._push_logs_in_chunks(job)
-                for _ in range(0, self.job_poll_interval * 10):
-                    await sleep(0.1)
-                    if not job.is_running:
-                        break
-            await self._push_logs_in_chunks(job)
-
-            if job.is_success:
-                logger.info("Job completed: %s", job.edge_job.identifier)
-                await jobs_set_state(
-                    job.edge_job.key,
-                    TaskInstanceState.SUCCESS,
-                    task_instance_id=job.edge_job.task_instance_id,
-                )
-            else:
-                ex_txt = job.failure_details()
-                logger.error("Job failed: %s with:\n%s", job.edge_job.identifier, ex_txt)
-
-                # Push it upwards to logs for better diagnostic as well
-                if getattr(job.edge_job.command, "log_path", None):
-                    try:
-                        await logs_push(
-                            task=job.edge_job.key,
-                            log_chunk_time=timezone.utcnow(),
-                            log_chunk_data=f"Error executing job:\n{ex_txt}",
-                            task_instance_id=job.edge_job.task_instance_id,
-                        )
-                    except Exception:
-                        logger.exception(
-                            "Failed to push the error message of %s to the central site.",
-                            job.edge_job.identifier,
-                        )
-                await jobs_set_state(
-                    job.edge_job.key, TaskInstanceState.FAILED, task_instance_id=job.edge_job.task_instance_id
-                )
-        finally:
-            self.jobs.remove(job)
-            # Cleanup temp files used for the job
-            job.cleanup()
+        workload: ExecuteTypeBody = edge_job.command
+        try:
+            log_path = getattr(workload, "log_path", None) or f"{edge_job.dag_id}/{edge_job.task_id}.log"
+            logfile = Path(self.base_log_folder, log_path)
+            job = self._launch_job(edge_job, workload, logfile)
+        except Exception:
+            self._handle_launch_failure(edge_job)
+            return
+        self._consecutive_launch_failures = 0
+        self.jobs.append(job)
+        self._next_job_poll_at = 0.0
+        self.pending_job_reports[self._get_job_key(edge_job)] = JobReport(
+            edge_job=edge_job, state=TaskInstanceState.RUNNING, job=job
+        )
+        self._wakeup.set()
 
     async def heartbeat(self, new_maintenance_comments: str | None = None) -> bool:
         """Report liveness state of worker to central site with stats."""
-        sysinfo = await self._get_sysinfo()
-        state = self._get_state()
         worker_state_changed: bool = False
         try:
-            worker_info = await worker_set_state(
-                self.hostname,
-                state,
-                len(self.jobs),
-                self.queues,
-                sysinfo,
-                new_maintenance_comments or self.maintenance_comments,
-                team_name=self.team_name,
-            )
+            async with timeout(self.api_operation_timeout):
+                sysinfo = await self._get_sysinfo()
+                state = self._get_state()
+                worker_info = await worker_set_state(
+                    self.hostname,
+                    state,
+                    len(self.jobs),
+                    self.queues,
+                    sysinfo,
+                    new_maintenance_comments or self.maintenance_comments,
+                    team_name=self.team_name,
+                )
+            self._mark_api_recovered("heartbeat")
             self.versions_match = worker_info.versions_match
             self.queues = worker_info.queues
             if worker_info.concurrency is not None and worker_info.concurrency != self.concurrency:
@@ -793,17 +1124,18 @@ class EdgeWorker:
             if worker_info.state == EdgeWorkerState.SHUTDOWN_REQUEST and self._start_draining():
                 logger.info("Shutdown requested!")
 
-            worker_state_changed = worker_info.state != state
+            # The server repeats a shutdown or maintenance request for as long as a draining worker has jobs, so
+            # comparing with the returned state would request heartbeats back to back.
+            worker_state_changed = self._get_state() != state
         except EdgeWorkerVersionException:
             logger.info("Version mismatch of Edge worker and Core. Shutting down worker.")
             self._start_draining()
+        except Exception as error:
+            self._handle_api_error("heartbeat", error)
         return worker_state_changed
 
     async def interruptible_sleep(self):
-        """Sleeps but stops sleeping if drain is made or some job completed."""
-        drain_before_sleep = self.drain
-        jobcount_before_sleep = len(self.jobs)
-        for _ in range(0, self.job_poll_interval * 10):
-            await sleep(0.1)
-            if drain_before_sleep != self.drain or len(self.jobs) < jobcount_before_sleep:
-                return
+        """Keep local monitoring and deadlines responsive independently of the acquisition interval."""
+        with suppress(TimeoutError):
+            async with timeout(0.1):
+                await self._wakeup.wait()
