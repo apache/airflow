@@ -21,6 +21,8 @@ import jsonpath_ng
 import pytest
 
 from airflow.providers.amazon.aws.utils.sqs import (
+    build_delete_entries,
+    extract_deleted_messages,
     filter_messages,
     filter_messages_jsonpath,
     filter_messages_literal,
@@ -135,3 +137,17 @@ def test_filter_messages_jsonpath_with_empty_messages():
         parse=jsonpath_ng.parse,
     )
     assert filtered_messages == []
+
+
+def test_build_delete_entries():
+    messages = [{"MessageId": "a", "ReceiptHandle": "handle-a", "Body": "x"}]
+
+    assert build_delete_entries(messages) == [{"Id": "a", "ReceiptHandle": "handle-a"}]
+
+
+def test_extract_deleted_messages():
+    messages = [{"MessageId": str(i), "ReceiptHandle": f"handle-{i}"} for i in range(3)]
+    failed = [{"Id": "1", "SenderFault": True, "Code": "ReceiptHandleIsInvalid"}]
+    response = {"Successful": [{"Id": "0"}, {"Id": "2"}], "Failed": failed}
+
+    assert extract_deleted_messages(messages, response) == ([messages[0], messages[2]], failed)

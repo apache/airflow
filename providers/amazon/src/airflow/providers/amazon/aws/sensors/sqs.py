@@ -23,12 +23,17 @@ from collections.abc import Collection, Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+from airflow.providers.amazon.aws.exceptions import SqsDeleteMessagesError
 from airflow.providers.amazon.aws.hooks.sqs import SqsHook
 from airflow.providers.amazon.aws.sensors.base_aws import AwsBaseSensor
 from airflow.providers.amazon.aws.triggers.sqs import SqsSensorTrigger
 from airflow.providers.amazon.aws.utils import validate_execute_complete_event
 from airflow.providers.amazon.aws.utils.mixins import aws_template_fields
-from airflow.providers.amazon.aws.utils.sqs import process_response
+from airflow.providers.amazon.aws.utils.sqs import (
+    build_delete_entries,
+    extract_deleted_messages,
+    process_response,
+)
 from airflow.providers.common.compat.sdk import AirflowException, conf
 
 if TYPE_CHECKING:
@@ -41,8 +46,8 @@ class SqsSensor(AwsBaseSensor[SqsHook]):
     """
     Get messages from an Amazon SQS queue and then delete the messages from the queue.
 
-    If deletion of messages fails, an AirflowException is thrown. Otherwise, the messages
-    are pushed through XCom with the key ``messages``.
+    If none of the received messages can be deleted, an ``SqsDeleteMessagesError`` is raised.
+    Otherwise, the deleted messages are pushed through XCom with the key ``messages``.
 
     By default,the sensor performs one and only one SQS call per poke, which limits the result to
     a maximum of 10 messages. However, the total number of SQS API calls per poke can be controlled
@@ -215,35 +220,35 @@ class SqsSensor(AwsBaseSensor[SqsHook]):
         if self.delete_message_on_reception:
             # Only deleted messages go out: one whose delete failed stays in the queue and comes back later.
             deleted: list[Any] = []
+            delete_error: Exception | None = None
             for start in range(0, len(message_batch), 10):
                 messages = message_batch[start : start + 10]
                 self.log.info("Deleting %d messages", len(messages))
-
-                entries = [
-                    {"Id": message["MessageId"], "ReceiptHandle": message["ReceiptHandle"]}
-                    for message in messages
-                ]
                 try:
-                    response = self.hook.conn.delete_message_batch(QueueUrl=self.sqs_queue, Entries=entries)
-                except Exception:
-                    if not deleted:
-                        raise
+                    response = self.hook.conn.delete_message_batch(
+                        QueueUrl=self.sqs_queue, Entries=build_delete_entries(messages)
+                    )
+                except Exception as e:
+                    delete_error = e
                     self.log.exception(
                         "Could not delete %d message(s); they stay in the queue and are left out",
                         len(messages),
                     )
                     continue
 
-                deleted_ids = {entry["Id"] for entry in response.get("Successful", [])}
-                if not deleted_ids and not deleted:
-                    raise AirflowException(f"Delete SQS Messages failed {response} for messages {messages}")
-                deleted.extend(message for message in messages if message["MessageId"] in deleted_ids)
-                if failed := response.get("Failed"):
+                deleted_messages, failed = extract_deleted_messages(messages, response)
+                deleted.extend(deleted_messages)
+                if failed:
                     self.log.warning(
                         "Could not delete %d message(s); they stay in the queue and are left out: %s",
                         len(failed),
                         failed,
                     )
+            if message_batch and not deleted:
+                raise SqsDeleteMessagesError(
+                    f"Could not delete any of the {len(message_batch)} SQS messages received from "
+                    f"{self.sqs_queue}; they stay in the queue"
+                ) from delete_error
             message_batch = deleted
         if message_batch:
             context["ti"].xcom_push(key="messages", value=message_batch)

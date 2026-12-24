@@ -60,6 +60,24 @@ def process_response(
     return messages
 
 
+def build_delete_entries(messages: list[Any]) -> list[dict[str, str]]:
+    """Build the ``Entries`` of a ``delete_message_batch`` call for received SQS messages."""
+    return [{"Id": message["MessageId"], "ReceiptHandle": message["ReceiptHandle"]} for message in messages]
+
+
+def extract_deleted_messages(messages: list[Any], response: Any) -> tuple[list[Any], list[Any]]:
+    """
+    Split messages by the response of a ``delete_message_batch`` call.
+
+    :param messages: the messages whose delete was requested
+    :param response: the response of ``delete_message_batch``
+    :return: the messages that were deleted, and the ``Failed`` entries of the response
+    """
+    deleted_ids = {entry["Id"] for entry in response.get("Successful", [])}
+    deleted = [message for message in messages if message["MessageId"] in deleted_ids]
+    return deleted, response.get("Failed", [])
+
+
 def filter_messages(
     messages, message_filtering, message_filtering_match_values, message_filtering_config
 ) -> list[Any]:

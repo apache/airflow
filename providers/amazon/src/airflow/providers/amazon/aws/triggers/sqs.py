@@ -20,10 +20,14 @@ import asyncio
 from collections.abc import AsyncIterator, Collection
 from typing import TYPE_CHECKING, Any
 
+from airflow.providers.amazon.aws.exceptions import SqsDeleteMessagesError
 from airflow.providers.amazon.aws.hooks.sqs import SqsHook
-from airflow.providers.amazon.aws.utils.sqs import process_response
+from airflow.providers.amazon.aws.utils.sqs import (
+    build_delete_entries,
+    extract_deleted_messages,
+    process_response,
+)
 from airflow.providers.amazon.version_compat import AIRFLOW_V_3_0_PLUS
-from airflow.providers.common.compat.sdk import AirflowException
 
 if AIRFLOW_V_3_0_PLUS:
     from airflow.triggers.base import BaseEventTrigger, TriggerEvent
@@ -197,19 +201,16 @@ class SqsSensorTrigger(BaseEventTrigger):
         if self.delete_message_on_reception:
             # Only deleted messages go out: one whose delete failed stays in the queue and comes back later.
             deleted: list[Any] = []
+            delete_error: Exception | None = None
             for start in range(0, len(message_batch), 10):
                 messages = message_batch[start : start + 10]
                 self.log.info("Deleting %d messages from queue '%s'", len(messages), self.sqs_queue)
-
-                entries = [
-                    {"Id": message["MessageId"], "ReceiptHandle": message["ReceiptHandle"]}
-                    for message in messages
-                ]
                 try:
-                    response = await client.delete_message_batch(QueueUrl=self.sqs_queue, Entries=entries)
-                except Exception:
-                    if not deleted:
-                        raise
+                    response = await client.delete_message_batch(
+                        QueueUrl=self.sqs_queue, Entries=build_delete_entries(messages)
+                    )
+                except Exception as e:
+                    delete_error = e
                     self.log.exception(
                         "Could not delete %d message(s) from queue '%s'; "
                         "they stay in the queue and are left out",
@@ -218,11 +219,9 @@ class SqsSensorTrigger(BaseEventTrigger):
                     )
                     continue
 
-                deleted_ids = {entry["Id"] for entry in response.get("Successful", [])}
-                if not deleted_ids and not deleted:
-                    raise AirflowException(f"Delete SQS Messages failed {response} for messages {messages}")
-                deleted.extend(message for message in messages if message["MessageId"] in deleted_ids)
-                if failed := response.get("Failed"):
+                deleted_messages, failed = extract_deleted_messages(messages, response)
+                deleted.extend(deleted_messages)
+                if failed:
                     self.log.warning(
                         "Could not delete %d message(s) from queue '%s'; "
                         "they stay in the queue and are left out: %s",
@@ -231,7 +230,12 @@ class SqsSensorTrigger(BaseEventTrigger):
                         failed,
                     )
 
-                self.log.debug("Successfully deleted %d messages", len(deleted_ids))
+                self.log.debug("Successfully deleted %d messages", len(deleted_messages))
+            if message_batch and not deleted:
+                raise SqsDeleteMessagesError(
+                    f"Could not delete any of the {len(message_batch)} SQS messages received from "
+                    f"{self.sqs_queue}; they stay in the queue"
+                ) from delete_error
             message_batch = deleted
 
         if message_batch:

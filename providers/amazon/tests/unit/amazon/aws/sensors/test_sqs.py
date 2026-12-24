@@ -23,6 +23,7 @@ from unittest import mock
 import pytest
 from moto import mock_aws
 
+from airflow.providers.amazon.aws.exceptions import SqsDeleteMessagesError
 from airflow.providers.amazon.aws.hooks.sqs import SqsHook
 from airflow.providers.amazon.aws.sensors.sqs import SqsSensor
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
@@ -133,7 +134,7 @@ class TestSqsSensor:
             "Failed": [{"Id": "22f67273-4dbc-4c19-83b5-aee71bfeb832"}]
         }
 
-        with pytest.raises(AirflowException, match="Delete SQS Messages failed"):
+        with pytest.raises(SqsDeleteMessagesError, match="Could not delete any of the 1 SQS messages"):
             self.sensor.poke({})
 
     def test_poke_receive_raise_exception(self, mocked_client):
@@ -455,23 +456,64 @@ class TestSqsSensor:
         assert "throttled" in caplog.text
 
     @pytest.mark.parametrize(
-        "delete_result",
+        "first_delete",
         [
             pytest.param(RuntimeError("throttled"), id="call-raises"),
             pytest.param(
-                {"Successful": [], "Failed": [{"Id": "0", "SenderFault": True, "Code": "Denied"}]},
+                {
+                    "Successful": [],
+                    "Failed": [
+                        {"Id": str(i), "SenderFault": True, "Code": "ReceiptHandleIsInvalid"}
+                        for i in range(10)
+                    ],
+                },
                 id="every-entry-fails",
             ),
         ],
     )
     @mock.patch("airflow.providers.amazon.aws.sensors.sqs.SqsSensor.poll_sqs", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn", spec=["delete_message_batch"])
-    def test_poke_raises_when_the_first_delete_fails(self, mocked_client, poll_sqs, delete_result):
-        poll_sqs.side_effect = [{"Messages": [{"MessageId": "0", "ReceiptHandle": "handle-0", "Body": "hi"}]}]
-        mocked_client.delete_message_batch.side_effect = [delete_result]
+    def test_poke_still_deletes_later_chunks_when_the_first_delete_fails(
+        self, mocked_client, poll_sqs, first_delete
+    ):
+        messages = [{"MessageId": str(i), "ReceiptHandle": f"handle-{i}", "Body": "hello"} for i in range(11)]
+        poll_sqs.side_effect = [{"Messages": messages[:10]}, {"Messages": messages[10:]}]
+        mocked_client.delete_message_batch.side_effect = [
+            first_delete,
+            {"Successful": [{"Id": "10"}], "Failed": []},
+        ]
+        context = {"ti": mock.MagicMock(spec=["xcom_push"])}
 
-        with pytest.raises((RuntimeError, AirflowException)):
+        assert SqsSensor(**self.default_op_kwargs, num_batches=2).poke(context=context) is True
+        assert mocked_client.delete_message_batch.call_count == 2
+        context["ti"].xcom_push.assert_called_once_with(key="messages", value=messages[10:])
+
+    @pytest.mark.parametrize(
+        ("count", "deletes"),
+        [
+            pytest.param(1, [RuntimeError("throttled")], id="call-raises"),
+            pytest.param(
+                1,
+                [{"Successful": [], "Failed": [{"Id": "0", "SenderFault": True, "Code": "Denied"}]}],
+                id="every-entry-fails",
+            ),
+            pytest.param(
+                11,
+                [RuntimeError("throttled"), {"Successful": [], "Failed": [{"Id": "10", "Code": "Denied"}]}],
+                id="every-chunk-fails",
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.amazon.aws.sensors.sqs.SqsSensor.poll_sqs", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn", spec=["delete_message_batch"])
+    def test_poke_raises_when_no_message_is_deleted(self, mocked_client, poll_sqs, count, deletes):
+        messages = [{"MessageId": str(i), "ReceiptHandle": f"handle-{i}", "Body": "hi"} for i in range(count)]
+        poll_sqs.side_effect = [{"Messages": messages}]
+        mocked_client.delete_message_batch.side_effect = deletes
+
+        with pytest.raises(SqsDeleteMessagesError, match=f"Could not delete any of the {count} SQS messages"):
             SqsSensor(**self.default_op_kwargs).poke(context={})
+        assert mocked_client.delete_message_batch.call_count == len(deletes)
 
     def test_sqs_deferrable(self):
         sensor = SqsSensor(**self.default_op_kwargs, deferrable=True)
@@ -494,8 +536,8 @@ class TestSqsSensor:
         poll_sqs.return_value = response
         process_response.return_value = messages
         mocked_client.delete_message_batch.return_value = response
-        error_message = "Delete SQS Messages failed"
+        error_message = "Could not delete any of the 1 SQS messages"
 
         sensor = SqsSensor(**self.default_op_kwargs)
-        with pytest.raises(AirflowException, match=error_message):
+        with pytest.raises(SqsDeleteMessagesError, match=error_message):
             sensor.poke(context={})
