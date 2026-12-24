@@ -86,7 +86,9 @@ class TestSingularityOperator:
         client_mock.instance.assert_called_once_with(
             "/tmp/busybox_latest.sif", options=[], args=None, start=False
         )
-        client_mock.pull.assert_called_once_with("docker://busybox", stream=True, pull_folder="/tmp")
+        client_mock.pull.assert_called_once_with(
+            "docker://busybox", stream=True, pull_folder="/tmp", force=True
+        )
         # The pull only runs when the streamed output is read, so it must have been consumed
         assert list(pull_lines) == []
         client_mock.execute.assert_called_once_with(mock.ANY, "echo hello", return_result=True)
