@@ -20,6 +20,12 @@
 Changelog
 ---------
 
+.. note::
+    Changing a password with ``PATCH /auth/fab/v1/users/{username}`` now requires ``can edit`` on
+    ``Passwords`` in addition to ``can edit`` on ``Users``, the same permission as the Reset Password
+    page. ``Admin`` has both by default. Add it to custom roles that change passwords through this
+    endpoint.
+
 3.12.1
 ......
 
@@ -33,6 +39,7 @@ Bug Fixes
 Misc
 ~~~~
 
+* ``Bump prettier to 3.10.3 (#79364)``
 * ``Bump eslint to 10.17.0 (#79192)``
 * ``Bump @babel/core and @babel/eslint-parser to 8.1.7 (#79089)``
 * ``Declare the 'msgspec' dependency the provider imports directly (#78925)``
@@ -47,6 +54,7 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-18 (#79320)``
    * ``Sync pnpm to 10.34.9 everywhere it is pinned (#77219)``
    * ``[main] CI: Upgrade important CI environment (#78151)``
 

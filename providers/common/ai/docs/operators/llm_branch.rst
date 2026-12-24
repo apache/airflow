@@ -251,7 +251,8 @@ its return value and the run XComs listed under `Logging`_ (suppressed by
 
 ``proposed`` is what the model picked and ``action`` what ran; they differ when
 a reviewer changed the pick, and ``action`` is ``null`` when a review is still
-open or ended in a rejection. ``confidence`` and ``probabilities`` are keyed by
+open or ended in a rejection, or when the task failed before it could wait for
+the review. ``confidence`` and ``probabilities`` are keyed by
 output field, and a branch pick is the one field ``response``; both are empty
 for a model that reports nothing. ``min_confidence`` is the bar that applied to
 the pick, after any per-branch override. ``review`` is ``null``,
@@ -259,8 +260,10 @@ the pick, after any per-branch override. ``review`` is ``null``,
 ``decided_by`` is ``null`` while a review is open, then ``"model"``,
 ``"human"`` (an approval or a rejection), ``"timeout_default"`` when
 ``on_approval_timeout`` answered the review, ``"timeout"`` when it expired with
-no default and the task failed, or ``"policy"`` when ``on_uncertain="fail"``
-failed the task. ``model`` is the versioned name
+no default and the task failed, ``"policy"`` when ``on_uncertain="fail"``
+failed the task, or ``"error"`` when the review did not open because a notifier
+failed to render after the model call or the review could not be written. ``model``
+is the versioned name
 that answered, so a bar tuned against one release can be tied to it. ``policy``
 is the ``DecisionPolicy`` in force plus any per-branch bars, and
 ``descriptions`` the branch descriptions the model read

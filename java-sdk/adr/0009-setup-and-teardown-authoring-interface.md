@@ -34,15 +34,30 @@ defines setup and teardown for every SDK. This ADR records the Java spelling, on
 
 1. **Annotation surface:** `@Airflow.Setup` and `@Airflow.Teardown` stand where `@Airflow.Task` does, inside a
    `@Airflow.TaskGroup` class too. `@Airflow.Setup` has the attributes of `@Airflow.Task`. `@Airflow.Teardown`
-   has them without `triggerRule`, plus `onFailureFailDagrun`.
+   has them without `triggerRule`, plus `onFailureFailDagrun`. A method under either one that returns a
+   `TriggerDagRun` declares a setup or teardown that triggers a Dag run, as one under `@Airflow.Task` declares a
+   task that does.
 2. **Interface surface:** `setup(id, definition)` and `teardown(id, definition)` stand beside
-   `task(id, definition)` on `DagDef` and `TaskGroupRef`.
+   `task(id, definition)` on `DagDef` and `TaskGroupRef`, and so do `setup(id, trigger)` and
+   `teardown(id, trigger)` beside `task(id, trigger)`. Python's `as_setup` and `as_teardown` give either role to
+   a `TriggerDagRunOperator` too.
 3. **Only a teardown sets `on_failure_fail_dagrun`, and a teardown sets no trigger rule.** On the annotation
    surface either mistake fails to compile, because only `@Airflow.Teardown` has `onFailureFailDagrun` and it has
    no `triggerRule`. On the interface surface `TaskRef.config` throws `IllegalArgumentException` for
-   `on_failure_fail_dagrun` on a task that is not a teardown, and for `trigger_rule` on a teardown.
+   `on_failure_fail_dagrun` set to `true` on a task that is not a teardown, as Python does, and for `trigger_rule`
+   on a teardown. `on_failure_fail_dagrun` set to `false` on a task that is not a teardown is accepted and ignored.
 4. **Pairing uses the edges that already exist.** A teardown bound to a setup's result in `depends()`, or ordered
    `after` it, is paired with it.
+5. **A setup is followed by `all_success` tasks.** As in Python's `DAG.validate_setup_teardown`, `Bundle.register`
+   throws `IllegalArgumentException` when a task right after a setup, other than a teardown, has a trigger rule other
+   than `all_success`, naming the rule `'all_success'` as a Java author sets it. Serialization repeats the check
+   and reports it as an import error. Registration also throws for an edge out of a group whose last tasks are all
+   teardowns that follow only setups, with no task upstream of the group, or of a group that holds it, whatever
+   the edge leads to: Python leaves from the last tasks of the whole Dag there, which fails with a cycle error or
+   draws edges from unrelated tasks. It throws, too, for a setup or a teardown in a loop body. The Dag processor
+   does not make the checks
+   [ADR-0023](../../airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md) gives it, and this
+   change leaves core as it is.
 
 ## Example
 
@@ -113,7 +128,8 @@ public <T> TaskRef<T> teardown(String id, Class<? extends Task> definition);
 ## Consequences
 
 - `on_failure_fail_dagrun`, `is_setup` and `is_teardown` stay in `excludedTaskKeys` in `build.gradle.kts`. The
-  generator adds `onFailureFailDagrun` to `@Airflow.Teardown` only and leaves `triggerRule` off it. The serializer
+  generator adds `onFailureFailDagrun` to `@Airflow.Teardown` only and leaves `triggerRule` off it, and writes the
+  same field as `SchemaFields.ON_FAILURE_FAIL_DAGRUN`, which `TaskDef.config` checks against. The serializer
   writes the three fields from the annotation or the builder method.
 - The processor generates `@Airflow.Setup` and `@Airflow.Teardown` next to `@Airflow.Task`, and the group leaf
   lookup skips teardowns.

@@ -19,7 +19,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from unittest.mock import MagicMock, sentinel
+from unittest.mock import MagicMock
+from uuid import UUID
 
 import pytest
 from fastapi import Request
@@ -30,6 +31,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from airflow import settings
 from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
+from airflow.api_fastapi.core_api.datamodels.backfills import BackfillPostBody
+from airflow.api_fastapi.core_api.datamodels.connections import ConnectionTestRequestBody
+from airflow.api_fastapi.core_api.datamodels.dag_run import (
+    ClearPartitionsBody,
+    TriggerDAGRunPostBody,
+)
+from airflow.api_fastapi.core_api.datamodels.pools import PoolBody
+from airflow.api_fastapi.core_api.datamodels.task_instances import PatchTaskInstanceBody
+from airflow.api_fastapi.core_api.datamodels.variables import VariableBody
 from airflow.api_fastapi.logging.decorators import (
     _mask_connection_fields,
     _mask_variable_fields,
@@ -71,6 +81,42 @@ def _run_log_action(event: str, request: Request) -> None:
             await settings.dispose_async_engine()
 
     asyncio.run(_run())
+
+
+def _route_declaring(body_model) -> APIRoute:
+    """Return a route whose request body is ``body_model``, built by FastAPI as for a real endpoint."""
+
+    async def endpoint(body): ...
+
+    endpoint.__annotations__ = {"body": body_model}
+    return APIRoute("/", endpoint, methods=["POST"])
+
+
+def _request(*, method="POST", query_string=b"", path_params=None, body=None, body_model=None) -> Request:
+    async def receive():
+        return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+
+    return Request(
+        {
+            "type": "http",
+            "method": method,
+            "headers": [(b"content-type", b"application/json")] if body is not None else [],
+            "query_string": query_string,
+            "path_params": path_params or {},
+            "route": _route_declaring(body_model)
+            if body_model
+            else MagicMock(spec=APIRoute, body_field=None),
+        },
+        receive=receive,
+    )
+
+
+def _logged_row(*, event, **request_fields):
+    """Run ``log_action`` for a request, and return the row it adds."""
+    session = MagicMock(spec=AsyncSession)
+    asyncio.run(action_logging(event=event)(request=_request(**request_fields), session=session, user=None))
+    (logged,) = session.add.call_args.args
+    return logged
 
 
 class TestSanitizeForStdlibLog:
@@ -375,37 +421,31 @@ class TestActionLoggingTeamName:
     there is no ``dag_id`` to resolve one through."""
 
     @pytest.mark.parametrize(
-        ("query_string", "expected_team_name"),
+        ("query_string", "body", "expected_team_name"),
         [
-            pytest.param(b"team_name=payments", "payments", id="team-scoped"),
-            pytest.param(b"", None, id="not-team-scoped"),
+            pytest.param(b"", {"team_name": "payments"}, "payments", id="team-scoped"),
+            pytest.param(b"", None, None, id="not-team-scoped"),
+            # The team-scoped audit views filter on this column, so a caller must not pick it.
+            pytest.param(b"team_name=payments", None, None, id="query-param"),
         ],
     )
-    def test_team_name_is_taken_from_the_request(self, query_string, expected_team_name):
-        request = Request({"type": "http", "method": "POST", "headers": [], "query_string": query_string})
-        session = MagicMock(spec=AsyncSession)
+    def test_team_name_is_taken_from_the_request_body(self, query_string, body, expected_team_name):
+        logged = _logged_row(event="post_pool", query_string=query_string, body=body, body_model=PoolBody)
 
-        asyncio.run(action_logging(event="post_pool")(request=request, session=session, user=None))
-
-        (logged,) = session.add.call_args.args
         assert logged.team_name == expected_team_name
 
     @pytest.mark.parametrize(
-        "query_string",
+        "team_name",
         [
-            pytest.param(b"team_name=" + b"a" * 60, id="longer-than-the-column"),
-            pytest.param(b"team_name=Payments", id="not-a-name-a-team-can-have"),
+            pytest.param("a" * 60, id="longer-than-the-column"),
+            pytest.param("Payments", id="not-a-name-a-team-can-have"),
         ],
     )
-    def test_a_name_no_team_can_have_is_not_recorded(self, query_string):
+    def test_a_name_no_team_can_have_is_not_recorded(self, team_name):
         """The row is committed before the endpoint validates the request, so a name the column
         cannot hold would fail the insert instead of the request."""
-        request = Request({"type": "http", "method": "POST", "headers": [], "query_string": query_string})
-        session = MagicMock(spec=AsyncSession)
+        logged = _logged_row(event="post_pool", body={"team_name": team_name}, body_model=PoolBody)
 
-        asyncio.run(action_logging(event="post_pool")(request=request, session=session, user=None))
-
-        (logged,) = session.add.call_args.args
         assert logged.team_name is None
 
 
@@ -511,6 +551,95 @@ class TestActionLoggingResourceTeamName:
         assert log.dag_id is None
         assert log.team_name == "payments"
 
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_a_query_param_resource_does_not_set_the_team(self, session):
+        """``DELETE /variables/x?pool_name=team_pool`` must not file the delete under the pool's team."""
+        self._create_resources_owned_by_a_team(session)
+        request = Request(
+            {
+                "type": "http",
+                "method": "DELETE",
+                "headers": [],
+                "query_string": b"pool_name=team_pool",
+                "path_params": {"variable_key": "untouched"},
+            }
+        )
+
+        _run_log_action("delete_variable", request)
+
+        assert session.scalar(select(Log).order_by(Log.id.desc())).team_name is None
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_a_body_team_name_does_not_override_the_resource_team(self, session):
+        """A patch moving ``team_var`` to another team is filed under the team that owns it."""
+        self._create_resources_owned_by_a_team(session)
+        request = _request(
+            method="PATCH",
+            path_params={"variable_key": "team_var"},
+            body={"key": "team_var", "value": "1", "team_name": "other_team"},
+            body_model=VariableBody,
+        )
+
+        _run_log_action("patch_variable", request)
+
+        assert session.scalar(select(Log).order_by(Log.id.desc())).team_name == "payments"
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_a_body_resource_does_not_set_the_team(self, session):
+        self._create_resources_owned_by_a_team(session)
+        request = _request(
+            path_params={},
+            body={"key": "k", "value": "v", "pool_name": "team_pool"},
+            body_model=VariableBody,
+        )
+
+        _run_log_action("post_variable", request)
+
+        assert session.scalar(select(Log).order_by(Log.id.desc())).team_name is None
+
+    @pytest.mark.parametrize(
+        ("event", "body", "body_model"),
+        [
+            pytest.param(
+                "enqueue_connection_test",
+                {"connection_id": "team_conn", "conn_type": "http"},
+                ConnectionTestRequestBody,
+                id="connection-test",
+            ),
+            pytest.param("post_pool", {"name": "team_pool", "slots": 1}, PoolBody, id="pool"),
+            pytest.param("post_pool", {"pool": "team_pool", "slots": 1}, PoolBody, id="pool-by-field-name"),
+            pytest.param("post_variable", {"key": "team_var", "value": "v"}, VariableBody, id="variable"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "team_name", [pytest.param("other_team", id="other-team"), pytest.param(None, id="no-team")]
+    )
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_a_create_naming_an_existing_resource_takes_its_team(
+        self, session, event, body, body_model, team_name
+    ):
+        """A create naming a resource that already exists acts on it: it conflicts with it, or tests it."""
+        self._create_resources_owned_by_a_team(session)
+        request = _request(path_params={}, body={**body, "team_name": team_name}, body_model=body_model)
+
+        _run_log_action(event, request)
+
+        assert session.scalar(select(Log).order_by(Log.id.desc())).team_name == "payments"
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_a_create_naming_an_existing_resource_without_a_team_takes_no_team(self, session):
+        session.add(Pool(pool="shared_pool", slots=1, include_deferred=False, team_name=None))
+        session.commit()
+        request = _request(
+            path_params={},
+            body={"name": "shared_pool", "slots": 1, "team_name": "other_team"},
+            body_model=PoolBody,
+        )
+
+        _run_log_action("post_pool", request)
+
+        assert session.scalar(select(Log).order_by(Log.id.desc())).team_name is None
+
 
 class TestActionLoggingDagScope:
     """``dag_id``/``task_id``/``run_id`` scope an audit row to a Dag, so a query parameter must not
@@ -522,40 +651,19 @@ class TestActionLoggingDagScope:
     one.
     """
 
-    @staticmethod
-    def _logged_row(*, event, query_string=b"", path_params=None, body=None, route_body_field=None):
-        async def receive():
-            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
-
-        request = Request(
-            {
-                "type": "http",
-                "method": "POST",
-                "headers": [(b"content-type", b"application/json")] if body is not None else [],
-                "query_string": query_string,
-                "path_params": path_params or {},
-                "route": MagicMock(spec=APIRoute, body_field=route_body_field),
-            },
-            receive=receive,
-        )
-        session = MagicMock(spec=AsyncSession)
-        asyncio.run(action_logging(event=event)(request=request, session=session, user=None))
-        (logged,) = session.add.call_args.args
-        return logged
-
     def test_query_param_dag_id_does_not_scope_the_row(self):
         # POST /connections?dag_id=victim_dag must not land the connection write among victim_dag's rows.
-        logged = self._logged_row(event="post_connection", query_string=b"dag_id=victim_dag")
+        logged = _logged_row(event="post_connection", query_string=b"dag_id=victim_dag")
         assert logged.dag_id is None
 
     def test_query_param_task_id_and_run_id_do_not_scope_the_row(self):
-        logged = self._logged_row(event="post_connection", query_string=b"task_id=t1&run_id=r1")
+        logged = _logged_row(event="post_connection", query_string=b"task_id=t1&run_id=r1")
         assert logged.task_id is None
         assert logged.run_id is None
 
     def test_body_does_not_scope_the_row_of_a_route_declaring_no_body(self):
         # DELETE /variables/{variable_key} with a JSON body must not land the delete among a Dag's rows.
-        logged = self._logged_row(
+        logged = _logged_row(
             event="delete_variable",
             path_params={"variable_key": "some_key"},
             body={"dag_id": "victim_dag", "task_id": "t1", "run_id": "r1"},
@@ -563,13 +671,32 @@ class TestActionLoggingDagScope:
         assert (logged.dag_id, logged.task_id, logged.run_id) == (None, None, None)
 
     def test_path_takes_precedence_over_the_body(self):
-        logged = self._logged_row(
+        logged = _logged_row(
             event="patch_dag",
             path_params={"dag_id": "target_dag"},
             body={"dag_id": "victim_dag"},
-            route_body_field=sentinel.body_field,
+            body_model=BackfillPostBody,
         )
         assert logged.dag_id == "target_dag"
+
+    def test_path_dag_run_id_takes_precedence_over_a_body_run_id(self):
+        logged = _logged_row(
+            event="patch_dag_run",
+            path_params={"dag_id": "target_dag", "dag_run_id": "target_run"},
+            body={"run_id": "other_run"},
+            body_model=ClearPartitionsBody,
+        )
+        assert logged.run_id == "target_run"
+
+    def test_a_body_field_the_route_does_not_declare_does_not_scope_the_row(self):
+        # The row is written before the route rejects the field with a 422.
+        logged = _logged_row(
+            event="trigger_dag_run",
+            path_params={"dag_id": "target_dag"},
+            body={"dag_run_id": "target_run", "run_id": "other_run", "task_id": "other_task"},
+            body_model=TriggerDAGRunPostBody,
+        )
+        assert (logged.run_id, logged.task_id) == ("target_run", None)
 
 
 class TestActionLoggingUnparsableBody:
@@ -725,7 +852,16 @@ class TestActionLoggingAddressedAttempt:
         return {(ti.task_id, ti.region_index): ti for ti in dag_run.get_task_instances(session=session)}
 
     @staticmethod
-    def _log_action(session, path_params, query_string=b""):
+    def _route_declaring_the_coordinates() -> APIRoute:
+        """Return a route that reads the coordinates from its query, as the HITL detail update does."""
+
+        async def endpoint(
+            map_index: int = -1, region_id: UUID | None = None, region_index: int | None = None
+        ): ...
+
+        return APIRoute("/", endpoint, methods=["PATCH"])
+
+    def _log_action(self, session, path_params, query_string=b"", route=None):
         request = Request(
             {
                 "type": "http",
@@ -733,6 +869,7 @@ class TestActionLoggingAddressedAttempt:
                 "headers": [],
                 "query_string": query_string,
                 "path_params": {"dag_id": "audit_dag", "dag_run_id": "audit_run", **path_params},
+                "route": route or self._route_declaring_the_coordinates(),
             }
         )
         _run_log_action("patch_task_instance", request)
@@ -770,3 +907,35 @@ class TestActionLoggingAddressedAttempt:
         self, session, task_instances, path_params
     ):
         assert self._log_action(session, path_params).task_instance_id is None
+
+    def test_a_query_param_the_route_does_not_declare_does_not_address_an_attempt(
+        self, session, task_instances
+    ):
+        """The route ignores ``map_index`` here, so it acts on no single attempt of the mapped task."""
+        logged = self._log_action(
+            session, {"task_id": "mapped"}, b"map_index=1", route=_route_declaring(PatchTaskInstanceBody)
+        )
+
+        assert logged.task_instance_id is None
+
+    def test_a_body_field_the_route_does_not_declare_does_not_override_the_path(
+        self, session, task_instances
+    ):
+        request = _request(
+            method="PATCH",
+            path_params={
+                "dag_id": "audit_dag",
+                "dag_run_id": "audit_run",
+                "task_id": "mapped",
+                "map_index": "1",
+            },
+            body={"new_state": "success", "map_index": 0},
+            body_model=PatchTaskInstanceBody,
+        )
+
+        _run_log_action("patch_task_instance", request)
+
+        assert (
+            session.scalar(select(Log).order_by(Log.id.desc())).task_instance_id
+            == task_instances[("mapped", 1)].id
+        )

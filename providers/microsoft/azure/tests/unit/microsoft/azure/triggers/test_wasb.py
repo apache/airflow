@@ -78,7 +78,9 @@ class TestWasbBlobSensorTrigger:
         "blob_exists",
         [True, False],
     )
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_blob_async")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_blob_async", autospec=True
+    )
     async def test_running(self, mock_check_for_blob, blob_exists):
         """
         Test if the task is run in trigger successfully.
@@ -92,7 +94,9 @@ class TestWasbBlobSensorTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_blob_async")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_blob_async", autospec=True
+    )
     async def test_success(self, mock_check_for_blob):
         """Tests the success state for that the WasbBlobSensorTrigger."""
         mock_check_for_blob.return_value = True
@@ -108,13 +112,15 @@ class TestWasbBlobSensorTrigger:
         assert task.result() == TriggerEvent({"status": "success", "message": message})
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_blob_async")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_blob_async", autospec=True
+    )
     async def test_waiting_for_blob(self, mock_check_for_blob, caplog):
         """Tests the WasbBlobSensorTrigger sleeps waiting for the blob to arrive."""
         mock_check_for_blob.side_effect = [False, True]
         caplog.set_level(logging.INFO)
 
-        with mock.patch.object(self.TRIGGER.log, "info"):
+        with mock.patch.object(self.TRIGGER.log, "info", autospec=True):
             task = asyncio.create_task(self.TRIGGER.run().__anext__())
 
         await asyncio.sleep(POKE_INTERVAL + 0.5)
@@ -128,7 +134,9 @@ class TestWasbBlobSensorTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_blob_async")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_blob_async", autospec=True
+    )
     async def test_trigger_exception(self, mock_check_for_blob):
         """Tests the WasbBlobSensorTrigger yields an error event if there is an exception."""
         mock_check_for_blob.side_effect = Exception("Test exception")
@@ -170,7 +178,9 @@ class TestWasbPrefixSensorTrigger:
         "prefix_exists",
         [True, False],
     )
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_prefix_async")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_prefix_async", autospec=True
+    )
     async def test_running(self, mock_check_for_prefix, prefix_exists):
         """Test if the task is run in trigger successfully."""
         mock_check_for_prefix.return_value = prefix_exists
@@ -182,7 +192,9 @@ class TestWasbPrefixSensorTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_prefix_async")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_prefix_async", autospec=True
+    )
     async def test_success(self, mock_check_for_prefix):
         """Tests the success state for that the WasbPrefixSensorTrigger."""
         mock_check_for_prefix.return_value = True
@@ -200,12 +212,14 @@ class TestWasbPrefixSensorTrigger:
         assert task.result() == TriggerEvent({"status": "success", "message": message})
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_prefix_async")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_prefix_async", autospec=True
+    )
     async def test_waiting_for_blob(self, mock_check_for_prefix):
         """Tests the WasbPrefixSensorTrigger sleeps waiting for the blob to arrive."""
         mock_check_for_prefix.side_effect = [False, True]
 
-        with mock.patch.object(self.TRIGGER.log, "info") as mock_log_info:
+        with mock.patch.object(self.TRIGGER.log, "info", autospec=True) as mock_log_info:
             task = asyncio.create_task(self.TRIGGER.run().__anext__())
 
         await asyncio.sleep(POKE_INTERVAL + 0.5)
@@ -219,7 +233,9 @@ class TestWasbPrefixSensorTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_prefix_async")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.wasb.WasbAsyncHook.check_for_prefix_async", autospec=True
+    )
     async def test_trigger_exception(self, mock_check_for_prefix):
         """Tests the WasbPrefixSensorTrigger yields an error event if there is an exception."""
         mock_check_for_prefix.side_effect = Exception("Test exception")

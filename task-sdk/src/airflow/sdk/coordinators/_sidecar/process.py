@@ -50,11 +50,31 @@ from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
     ConnectionResult,
+    DagRunStateResult,
+    DRCount,
     ErrorResponse,
     GetConnection,
+    GetDagRunState,
+    GetDRCount,
+    GetPreviousDagRun,
+    GetPrevSuccessfulDagRun,
+    GetTICount,
     GetVariable,
+    GetVariableKeys,
+    GetXCom,
+    GetXComCount,
+    GetXComSequenceItem,
+    GetXComSequenceSlice,
     MaskSecret,
+    PreviousDagRunResult,
+    PrevSuccessfulDagRunResult,
+    TICount,
+    VariableKeysResult,
     VariableResult,
+    XComCountResponse,
+    XComResult,
+    XComSequenceIndexResult,
+    XComSequenceSliceResult,
 )
 from airflow.sdk.execution_time.supervisor import (
     ResponseSent,
@@ -83,14 +103,69 @@ EXIT_TIMEOUT = 10.0
 STOPPED_ERROR = "The Python sidecar was stopped"
 EXITED_ERROR = "The Python sidecar exited before it answered"
 
-SIDECAR_REQUESTS: tuple[type[BaseModel], ...] = (GetConnection, GetVariable, MaskSecret)
-"""The requests that the sidecar sends the supervisor while it runs a call, such as secrets lookups."""
+SIDECAR_REQUESTS: tuple[type[BaseModel], ...] = (
+    GetConnection,
+    GetDagRunState,
+    GetDRCount,
+    GetPreviousDagRun,
+    GetPrevSuccessfulDagRun,
+    GetTICount,
+    GetVariable,
+    GetVariableKeys,
+    GetXCom,
+    GetXComCount,
+    GetXComSequenceItem,
+    GetXComSequenceSlice,
+    MaskSecret,
+)
+"""
+The requests that the sidecar sends the supervisor while it runs a call, such as secrets lookups.
 
-_SIDECAR_REQUEST_ANSWERS: tuple[type[BaseModel], ...] = (ConnectionResult, VariableResult, ErrorResponse)
+The XCom requests answer with the stored row, which the sidecar reads through its own XCom backend, so
+the supervisor never calls back into a sidecar that is busy.
+"""
+
+_SIDECAR_REQUEST_ANSWERS: tuple[type[BaseModel], ...] = (
+    ConnectionResult,
+    DagRunStateResult,
+    DRCount,
+    ErrorResponse,
+    PreviousDagRunResult,
+    PrevSuccessfulDagRunResult,
+    TICount,
+    VariableKeysResult,
+    VariableResult,
+    XComCountResponse,
+    XComResult,
+    XComSequenceIndexResult,
+    XComSequenceSliceResult,
+)
 """What the supervisor answers ``SIDECAR_REQUESTS`` with. ``MaskSecret`` is not answered."""
 
+_SIDECAR_MESSAGES: tuple[type[BaseModel], ...] = (
+    AwaitSidecarCall,
+    SidecarCallDone,
+    SidecarCallFailed,
+    *SIDECAR_REQUESTS,
+)
+
 _FromSidecar = Annotated[
-    AwaitSidecarCall | SidecarCallDone | SidecarCallFailed | GetConnection | GetVariable | MaskSecret,
+    AwaitSidecarCall
+    | SidecarCallDone
+    | SidecarCallFailed
+    | GetConnection
+    | GetDagRunState
+    | GetDRCount
+    | GetPreviousDagRun
+    | GetPrevSuccessfulDagRun
+    | GetTICount
+    | GetVariable
+    | GetVariableKeys
+    | GetXCom
+    | GetXComCount
+    | GetXComSequenceItem
+    | GetXComSequenceSlice
+    | MaskSecret,
     Field(discriminator="type"),
 ]
 
@@ -189,6 +264,9 @@ class PythonSidecar(WatchedSubprocess):
             logger=logger,
             target=target,
             use_exec=task_process_uses_exec(),
+            # Its own process group, as a task process has, so stopping it also stops what a map() callable
+            # started.
+            new_process_group=True,
             on_ready=on_ready,
             on_exit=on_exit,
         )
@@ -366,6 +444,11 @@ class _SidecarComms(CommsDecoder[Any, _FromSidecar]):
     """The sidecar's channel to the supervisor, whose requests a call's timeout does not interrupt."""
 
     def send(self, msg: _FromSidecar) -> Any:
+        if not isinstance(msg, _SIDECAR_MESSAGES):
+            raise RuntimeError(
+                "The Python sidecar only reads Connections, Variables, XComs and earlier Dag runs, "
+                f"so it cannot send {type(msg).__name__}"
+            )
         # Signal handlers run only in the main thread, so only its requests can be interrupted.
         if threading.current_thread() is not threading.main_thread():
             return super().send(msg)

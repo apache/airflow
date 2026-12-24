@@ -20,7 +20,7 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from botocore.exceptions import ClientError, WaiterError
@@ -212,15 +212,15 @@ class TestEmrCreateJobFlowOperator:
         mocked_hook_client.run_job_flow.return_value = RUN_JOB_FLOW_SUCCESS_RETURN
         assert self.operator.execute(self.mock_context) == JOB_FLOW_ID
 
-    @mock.patch("botocore.waiter.get_service_module_name", return_value="emr")
-    @mock.patch.object(Waiter, "wait")
+    @mock.patch("botocore.waiter.get_service_module_name", return_value="emr", autospec=True)
+    @mock.patch.object(Waiter, "wait", autospec=True)
     def test_execute_with_wait_for_completion(self, mock_waiter, _, mocked_hook_client):
         mocked_hook_client.run_job_flow.return_value = RUN_JOB_FLOW_SUCCESS_RETURN
 
         self.operator.wait_for_completion = True
 
         assert self.operator.execute(self.mock_context) == JOB_FLOW_ID
-        mock_waiter.assert_called_once_with(mock.ANY, ClusterId=JOB_FLOW_ID, WaiterConfig=mock.ANY)
+        mock_waiter.assert_called_once_with(ANY, ClusterId=JOB_FLOW_ID, WaiterConfig=mock.ANY)
         assert_expected_waiter_type(mock_waiter, WAITER_POLICY_NAME_MAPPING[WaitPolicy.WAIT_FOR_COMPLETION])
 
     def test_create_job_flow_deferrable(self, mocked_hook_client):
@@ -302,7 +302,7 @@ class TestEmrCreateJobFlowOperator:
         )
 
         with (
-            patch.object(self.operator.hook, "get_waiter") as mock_get_waiter,
+            patch.object(self.operator.hook, "get_waiter", autospec=True) as mock_get_waiter,
             patch.object(self.operator.hook.conn, "terminate_job_flows") as mock_terminate,
         ):
             mock_get_waiter.return_value.wait.side_effect = waiter_error
@@ -343,7 +343,7 @@ class TestEmrCreateJobFlowOperator:
         )
 
         with (
-            patch.object(self.operator.hook, "get_waiter") as mock_get_waiter,
+            patch.object(self.operator.hook, "get_waiter", autospec=True) as mock_get_waiter,
             patch.object(self.operator.hook.conn, "terminate_job_flows") as mock_terminate,
         ):
             mock_get_waiter.return_value.wait.side_effect = waiter_error
