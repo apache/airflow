@@ -389,19 +389,9 @@ class DagParam(ResolveMixin):
         return cls(current_dag=current_dag, name=data["name"], default=data["default"])
 
 
-def process_params(
-    dag: DAG,
-    task: Operator,
-    dagrun_conf: dict[str, Any] | None,
-    *,
-    suppress_exception: bool,
-    validate: bool = True,
+def merge_conf_and_validate_params(
+    params: ParamsDict, dagrun_conf: dict[str, Any] | None, *, validate: bool = True
 ) -> dict[str, Any]:
-    """Merge, validate params, and convert them into a simple dict."""
-    from airflow.sdk.configuration import conf
-
-    dagrun_conf = dagrun_conf or {}
-def merge_conf_and_validate_params(params: ParamsDict, dagrun_conf: dict[str, Any] | None) -> dict[str, Any]:
     """
     Overlay ``dagrun_conf`` on *params* and validate them, returning the resolved values.
 
@@ -444,6 +434,7 @@ def process_params(
     dagrun_conf: dict[str, Any] | None,
     *,
     suppress_exception: bool,
+    validate: bool = True,
 ) -> dict[str, Any]:
     """Merge, validate params, and convert them into a simple dict."""
     params = ParamsDict(suppress_exception=suppress_exception)
@@ -451,7 +442,7 @@ def process_params(
         params.update(dag.params)
     if task.params:
         params.update(task.params)
-    return merge_conf_and_validate_params(params, dagrun_conf)
+    return merge_conf_and_validate_params(params, dagrun_conf, validate=validate)
 
 
 def _mask_password_values(params: ParamsDict, values: dict[str, Any]) -> None:

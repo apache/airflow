@@ -24,7 +24,12 @@ import pytest
 from jsonschema import FormatChecker
 
 from airflow.sdk import DAG, BaseOperator
-from airflow.sdk.definitions.param import Param, ParamsDict, process_params
+from airflow.sdk.definitions.param import (
+    Param,
+    ParamsDict,
+    merge_conf_and_validate_params,
+    process_params,
+)
 from airflow.sdk.exceptions import ParamValidationError, RemovedInAirflow4Warning
 from airflow.serialization.definitions.param import SerializedParam
 from airflow.serialization.serialized_objects import BaseSerialization
@@ -663,3 +668,13 @@ class TestProcessParams:
         resolved = process_params(dag, task, None, suppress_exception=True, validate=False)
 
         assert resolved == {"shared": "task_val", "dag_only": "d", "task_only": "t"}
+
+    def test_merge_conf_and_validate_params_unvalidated_preserves_invalid_conf(self):
+        params = ParamsDict(
+            {"required_int": Param(type="integer"), "with_default": Param("default_val", type="string")},
+            suppress_exception=True,
+        )
+
+        resolved = merge_conf_and_validate_params(params, {"required_int": "not-an-int"}, validate=False)
+
+        assert resolved == {"required_int": "not-an-int", "with_default": "default_val"}
