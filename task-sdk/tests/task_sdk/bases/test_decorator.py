@@ -24,8 +24,15 @@ from pathlib import Path
 
 import pytest
 
-from airflow.sdk import task
-from airflow.sdk.bases.decorator import KNOWN_CONTEXT_KEYS, DecoratedOperator, is_async_callable
+from airflow.sdk import DAG, TaskGroup, TriggerRule, task, teardown
+from airflow.sdk.bases.decorator import (
+    KNOWN_CONTEXT_KEYS,
+    DecoratedOperator,
+    Task,
+    _TaskDecorator,
+    is_async_callable,
+)
+from airflow.sdk.definitions.iterableoperator import IterableOperator
 
 RAW_CODE = """
 from airflow.sdk import task
@@ -79,6 +86,40 @@ class TestBaseDecorator:
         op = my_task().operator
 
         assert op.doc_md == "Summary line.\n\nBody line indented under the function."
+
+    @pytest.mark.parametrize("use_task_group", [False, True], ids=["task_id", "task_group"])
+    def test_unique_task_id_escapes_regex_metacharacters(self, use_task_group):
+        with DAG("test_dag"):
+
+            @task(task_id="processXdata__99")
+            def unrelated_task():
+                pass
+
+            unrelated_task()
+
+            if use_task_group:
+                with TaskGroup("process"):
+
+                    @task(task_id="data")
+                    def process_data():
+                        pass
+
+                    first = process_data()
+                    second = process_data()
+                    third = process_data()
+            else:
+
+                @task(task_id="process.data")
+                def process_data():
+                    pass
+
+                first = process_data()
+                second = process_data()
+                third = process_data()
+
+        assert first.operator.task_id == "process.data"
+        assert second.operator.task_id == "process.data__1"
+        assert third.operator.task_id == "process.data__2"
 
 
 class DummyDecoratedOperator(DecoratedOperator):
@@ -191,6 +232,25 @@ class TestDefaultFillingLogic:
         f = _make_func(f"def dummy_task({ctx_key}, a): ...")
         with pytest.raises(TypeError, match="missing required argument"):
             make_op(f)
+
+    @pytest.mark.parametrize("name", ["deadline", "callback"])
+    def test_callback_only_context_key_is_a_regular_task_argument(self, name):
+        """Only callbacks have these keys in their context, so tasks can map over and require them."""
+
+        def takes_deadline(deadline):
+            return deadline
+
+        def takes_callback(callback):
+            return callback
+
+        f = task({"deadline": takes_deadline, "callback": takes_callback}[name])
+
+        assert name not in KNOWN_CONTEXT_KEYS
+        with DAG(f"{name}_arg"):
+            f.expand(**{name: [1, 2]})
+            f.partial().expand(**{name: [1, 2]})
+            with pytest.raises(TypeError, match=name):
+                f()
 
     def test_bind_validation_fails_for_missing_required_args(self):
         """Truly required args with no supplied value must still cause a bind failure."""
@@ -425,3 +485,172 @@ class TestAsyncCallable:
             return 42
 
         assert not is_async_callable(sync_task_fn)
+
+
+class TestTaskDecoratorIterationConcurrency:
+    """iteration_concurrency only has meaning for Dynamic Task Iteration (as the indexed task thread count
+    consumed by IterableOperator via .iterate()/.iterate_kwargs()). A plain
+    .expand()/.expand_kwargs() on a @task-decorated function never reaches that code path, so it
+    must be rejected instead of silently accepted as a dead value -- mirroring OperatorPartial."""
+
+    def test_direct_call_rejects_iteration_concurrency(self):
+        """Calling a @task-decorated function directly (no .expand()/.iterate()) constructs the
+        operator right away via BaseOperator.__init__, so iteration_concurrency must be rejected."""
+        with DAG("test_dag"):
+
+            @task(iteration_concurrency=2)
+            def add_one(x):
+                return x + 1
+
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                add_one(1)
+
+    def test_expand_rejects_iteration_concurrency(self):
+        with DAG("test_dag"):
+
+            @task(iteration_concurrency=2)
+            def add_one(x):
+                return x + 1
+
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                add_one.expand(x=[1, 2, 3])
+
+    def test_expand_kwargs_rejects_iteration_concurrency(self):
+        with DAG("test_dag"):
+
+            @task(iteration_concurrency=2)
+            def add_one(x):
+                return x + 1
+
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                add_one.expand_kwargs([{"x": 1}, {"x": 2}])
+
+    def test_iterate_accepts_iteration_concurrency(self):
+        """.iterate() is the one entry point where iteration_concurrency is meaningful: it produces an
+        IterableOperator, which reads iteration_concurrency out of partial_kwargs as max_workers rather
+        than forwarding it to BaseOperator.__init__."""
+
+        with DAG("test_dag"):
+
+            @task(iteration_concurrency=2)
+            def add_one(x):
+                return x + 1
+
+            xcom_arg = add_one.iterate(x=[1, 2, 3])
+
+            assert isinstance(xcom_arg.operator, IterableOperator)
+            assert xcom_arg.operator.max_workers == 2
+
+    def test_iterate_kwargs_accepts_iteration_concurrency(self):
+        """.iterate_kwargs() is the list-of-dicts counterpart to .iterate() and must accept
+        iteration_concurrency the same way."""
+
+        with DAG("test_dag"):
+
+            @task(iteration_concurrency=2)
+            def add_one(x):
+                return x + 1
+
+            xcom_arg = add_one.iterate_kwargs([{"x": 1}, {"x": 2}])
+
+            assert isinstance(xcom_arg.operator, IterableOperator)
+            assert xcom_arg.operator.max_workers == 2
+
+
+def test_iterate_without_arguments_names_iterate_in_the_error():
+    with DAG("test_dag"):
+
+        @task
+        def add_one(x):
+            return x + 1
+
+        with pytest.raises(TypeError, match="no arguments to iterate against"):
+            add_one.iterate()
+
+
+@pytest.mark.parametrize(("method", "noun"), [("expand", "mapping"), ("iterate", "iterating")])
+def test_expand_and_iterate_refuse_upstream_input_under_trigger_rule_always(method, noun):
+    """``expand()`` and ``iterate()`` share their checks: each names itself in the message."""
+    with DAG("test_dag"):
+
+        @task
+        def numbers():
+            return [1, 2]
+
+        @task(trigger_rule="always")
+        def add_one(x):
+            return x + 1
+
+        with pytest.raises(ValueError, match=f"Task-generated {noun} within a task using '{method}'"):
+            getattr(add_one, method)(x=numbers())
+
+
+@pytest.mark.parametrize(("method", "noun"), [("expand_kwargs", "mapping"), ("iterate_kwargs", "iterating")])
+def test_expand_kwargs_and_iterate_kwargs_share_their_checks(method, noun):
+    with DAG("test_dag"):
+
+        @task
+        def number():
+            return 1
+
+        @task
+        def add_one(x):
+            return x + 1
+
+        @task(trigger_rule="always")
+        def add_one_always(x):
+            return x + 1
+
+        with pytest.raises(TypeError, match="expected XComArg or list\\[dict\\], not list"):
+            getattr(add_one, method)([1])
+        with pytest.raises(ValueError, match=f"Task-generated {noun} within a task using '{method}'"):
+            getattr(add_one_always, method)([{"x": number()}])
+
+
+def test_iterate_gives_a_teardown_task_the_teardown_trigger_rule():
+    """The teardown rule ``expand()`` applies holds for ``iterate()`` too."""
+
+    with DAG("test_dag"):
+
+        @teardown
+        def clean_up(x):
+            return x
+
+        xcom_arg = clean_up.iterate(x=[1, 2])
+
+    assert xcom_arg.operator.trigger_rule == TriggerRule.ALL_DONE_SETUP_SUCCESS
+
+
+def test_iterate_ignores_multiple_outputs_inferred_from_return_annotation():
+    with DAG("test_dag"):
+
+        @task
+        def to_dict(x) -> dict:
+            return {"x": x}
+
+        assert to_dict.multiple_outputs is True
+        xcom_arg = to_dict.iterate(x=[1, 2, 3])
+
+        assert xcom_arg.operator.multiple_outputs is False
+
+
+def test_task_protocol_declares_every_method_of_a_decorated_callable():
+    """
+    ``@task`` is typed as returning ``Task``, so a public method ``_TaskDecorator`` has and ``Task``
+    does not declare, such as ``.iterate()``, is an attribute error under a type checker.
+    """
+
+    def public_methods(cls):
+        return {name for name, value in vars(cls).items() if not name.startswith("_") and callable(value)}
+
+    assert public_methods(_TaskDecorator) <= public_methods(Task)
+
+
+@pytest.mark.parametrize("kwargs", [pytest.param(5, id="int"), pytest.param([1, 2], id="list-of-ints")])
+@pytest.mark.parametrize("trigger_rule", [TriggerRule.ALL_SUCCESS, TriggerRule.ALWAYS])
+def test_expand_kwargs_rejects_a_value_that_is_not_xcomarg_or_list_of_dicts(kwargs, trigger_rule):
+    @task(trigger_rule=trigger_rule)
+    def f(x): ...
+
+    with DAG("d"), pytest.raises(TypeError, match="expected XComArg or list\\[dict\\]"):
+        f.expand_kwargs(kwargs)

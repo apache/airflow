@@ -209,6 +209,33 @@ the operator returns before checking exit codes. On Airflow versions supporting
 ``retry_policy``, a matching code raises ``AirflowFailException``, which bypasses
 retry policies, including a policy that would otherwise retry the task.
 
+Control task termination
+""""""""""""""""""""""""
+
+By default, ``EcsRunTaskOperator`` requests that ECS stop the task when Airflow calls
+the operator's ``on_kill()`` callback, for example on an execution timeout while the
+worker is waiting for completion. Set ``cancel_on_kill=False`` to let the ECS task
+continue running independently. Local log fetching is stopped in either case.
+
+In deferrable mode, ``cancel_on_kill`` applies when a user marks the deferred task as
+failed or success, or clears it: the triggerer then stops the ECS task, so its AWS
+credentials need the ``ecs:StopTask`` permission. This requires Airflow 3.4 or later; on
+older versions the ECS task keeps running. A timeout of the deferred task does not stop
+the ECS task.
+
+With ``cancel_on_kill=True``, clearing a deferred task stops its ECS task, so the next
+try usually starts a new ECS task even with ``reattach=True``.
+
+``cancel_on_kill`` does not guarantee cleanup after an abrupt worker failure.
+``stop_task_on_failure`` separately controls cleanup when the ECS waiter fails after
+this execution starts an ECS task. To preserve the external task in both cases, set
+both options to ``False``.
+
+When leaving an ECS task running, arrange for its monitoring and eventual cleanup
+outside the terminated Airflow task. A subsequent Airflow retry can launch another
+ECS task. ``reattach=True`` can reuse a matching running task, but does not recover
+the result of one that has already stopped; the application must handle duplicate work.
+
 Stream logs to AWS CloudWatch
 """""""""""""""""""""""""""""
 

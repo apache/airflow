@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import os
 import subprocess
 from contextlib import nullcontext
 from pathlib import Path
@@ -28,11 +29,14 @@ from click.testing import CliRunner
 from airflow_breeze import global_constants
 from airflow_breeze.commands import release_management_commands
 from airflow_breeze.commands.release_management_commands import (
-    ISSUE_MATCH_IN_BODY,
+    KEEP_EXPLICIT_NONE_FIELDS,
+    _build_local_build_image,
     _ensure_default_python_for_reproducible_client,
+    _insert_after_model_dump,
     _is_initial_provider_release,
     _should_include_provider_in_issue,
-    get_commented_out_prs_from_provider_changelogs,
+    find_linked_issue_numbers,
+    get_linked_issues,
     get_package_version_possibly_from_stable_txt,
     get_prs_for_package,
     get_prs_from_git_log_for_new_provider,
@@ -41,8 +45,28 @@ from airflow_breeze.commands.release_management_commands import (
     publish_docs_to_s3,
 )
 from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION
+from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.utils import shared_options
+from airflow_breeze.utils.confirm import Answer
+from airflow_breeze.utils.path_utils import (
+    SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH,
+)
 from airflow_breeze.utils.publish_docs_to_s3 import S3DocsPublish
+
+
+@mock.patch("airflow_breeze.commands.release_management_commands.execute_command_in_shell", autospec=True)
+def test_generate_constraints_uses_container_lockfile(mock_execute):
+    shell_params = ShellParams(airflow_constraints_mode="constraints-no-providers")
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH) in shell_params.compose_file.split(os.pathsep)
+    mock_execute.return_value.returncode = 0
+
+    release_management_commands.run_generate_constraints(shell_params, output=None)
+
+    container_params = mock_execute.call_args.args[0]
+    compose_files = container_params.compose_file.split(os.pathsep)
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH) not in compose_files
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH) in compose_files
 
 
 @pytest.mark.parametrize(
@@ -112,7 +136,16 @@ def test_get_prs_from_git_log_for_new_provider(monkeypatch):
     assert prs == [68400, 68345, 67999, 67080]
 
 
-def test_get_prs_for_package_extracts_multiple_prs_per_line(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize(
+    "commented_out_marker",
+    [
+        ".. Below changes are excluded from the changelog. Move them to",
+        ".. Review and move the new changes to one of the sections above:",
+    ],
+)
+def test_get_prs_for_package_extracts_multiple_prs_per_line(
+    tmp_path: Path, monkeypatch, commented_out_marker: str
+):
     changelog = tmp_path / "changelog.rst"
     changelog.write_text(
         "\n".join(
@@ -126,8 +159,8 @@ def test_get_prs_for_package_extracts_multiple_prs_per_line(tmp_path: Path, monk
                 "* ``Add Kafka Event Producer publishing DagRun and TaskInstance state-change events (#68082, #70014)``",
                 "* ``Add Amazon MSK IAM (OAUTHBEARER) support to Apache Kafka provider (#69427)``",
                 "",
-                ".. Below changes are excluded from the changelog. Move them to",
-                "   appropriate section above if needed. Do not delete the lines(!):",
+                commented_out_marker,
+                "",
                 "   * ``Release prep commit (#99999)``",
                 "",
                 "1.14.0",
@@ -145,38 +178,65 @@ def test_get_prs_for_package_extracts_multiple_prs_per_line(tmp_path: Path, monk
     assert prs == [68082, 70014, 69427]
 
 
-def test_get_commented_out_prs_extracts_multiple_prs_per_line(tmp_path: Path, monkeypatch):
-    changelog = tmp_path / "changelog.rst"
-    changelog.write_text(
-        "\n".join(
-            [
-                "1.15.0",
-                "......",
-                "",
-                "Features",
-                "~~~~~~~~",
-                "",
-                "* ``Visible change (#11111)``",
-                "",
-                ".. Below changes are excluded from the changelog. Move them to",
-                "   appropriate section above if needed. Do not delete the lines(!):",
-                "   * ``Internal change (#22222, #33333)``",
-                "",
-            ]
-        )
+@mock.patch("github.Github", autospec=True)
+def test_generate_issue_content_providers_excludes_commented_out_pr_only_from_its_own_provider(
+    mock_github, tmp_path: Path, monkeypatch
+):
+    changelogs = {
+        "google": [
+            "1.1.0",
+            ".....",
+            "",
+            "* ``Google change (#11111)``",
+            "",
+            ".. Review and move the new changes to one of the sections above:",
+            "   * ``Change in two providers (#22222)``",
+            "",
+        ],
+        "openlineage": ["1.1.0", ".....", "", "* ``Change in two providers (#22222)``", ""],
+    }
+    for provider_id, lines in changelogs.items():
+        (tmp_path / f"{provider_id}.rst").write_text("\n".join(lines))
+    monkeypatch.setattr(
+        release_management_commands,
+        "get_provider_distributions_metadata",
+        lambda: {
+            provider_id: {
+                "versions": ["1.1.0", "1.0.0"],
+                "package-name": f"apache-airflow-providers-{provider_id}",
+            }
+            for provider_id in changelogs
+        },
     )
     monkeypatch.setattr(
-        "airflow_breeze.commands.release_management_commands.get_provider_distributions_metadata",
-        lambda: {"apache.kafka": {}},
+        release_management_commands,
+        "get_provider_details",
+        lambda provider_id: SimpleNamespace(changelog_path=tmp_path / f"{provider_id}.rst"),
     )
-    monkeypatch.setattr(
-        "airflow_breeze.commands.release_management_commands.get_provider_details",
-        lambda provider_id: SimpleNamespace(changelog_path=changelog),
+    monkeypatch.setattr(release_management_commands, "retrieve_github_token", lambda *args, **kwargs: "token")
+    monkeypatch.setattr(release_management_commands, "user_confirm", lambda *args, **kwargs: Answer.NO)
+    mock_github.return_value.get_repo.return_value.get_pull.side_effect = lambda number: SimpleNamespace(
+        number=number,
+        title=f"PR {number}",
+        html_url=f"https://github.com/apache/airflow/pull/{number}",
+        body=None,
+        user=SimpleNamespace(login="author"),
+    )
+    output_file = tmp_path / "issue.md"
+
+    release_management_commands.generate_issue_content_providers.callback(
+        disable_progress=True,
+        excluded_pr_list="",
+        github_token="token",
+        only_available_in_dist=False,
+        output_file=output_file,
+        provider_distributions=["google", "openlineage"],
     )
 
-    prs = get_commented_out_prs_from_provider_changelogs()
-
-    assert prs == [22222, 33333]
+    _, google_section, openlineage_section = output_file.read_text().split("## Provider ")
+    assert "(#11111)" in google_section
+    assert "(#22222)" not in google_section
+    assert "(#22222)" in openlineage_section
 
 
 @pytest.mark.parametrize(
@@ -213,6 +273,15 @@ def test_get_prs_from_git_log_for_new_provider_returns_empty_on_git_failure(monk
     assert get_prs_from_git_log_for_new_provider("clickhousedb") == []
 
 
+@mock.patch.object(release_management_commands, "AIRFLOW_BUILD_DOCKERFILE_DOCKERIGNORE_PATH", autospec=True)
+@mock.patch.object(release_management_commands, "AIRFLOW_BUILD_DOCKERFILE_PATH", autospec=True)
+@mock.patch("airflow_breeze.commands.release_management_commands.run_command", autospec=True)
+def test_local_build_image_is_labelled_as_an_airflow_image(mock_run_command, _dockerfile, _dockerignore):
+    _build_local_build_image()
+
+    assert mock_run_command.call_args.args[0][-2:] == ["--label", "org.apache.airflow.image=airflow-build"]
+
+
 def _fake_version_info(version: str) -> SimpleNamespace:
     major, minor = (int(part) for part in version.split("."))
     return SimpleNamespace(major=major, minor=minor, micro=0, releaselevel="final", serial=0)
@@ -237,6 +306,83 @@ def test_ensure_default_python_for_reproducible_client_exits_on_mismatch(monkeyp
     with pytest.raises(SystemExit) as exc_info:
         _ensure_default_python_for_reproducible_client()
     assert exc_info.value.code == 1
+
+
+GENERATED_MODEL_SOURCE = """
+from types import SimpleNamespace
+
+
+class Body:
+    model_fields = {
+        "connection_id": SimpleNamespace(alias=None),
+        "host": SimpleNamespace(alias=None),
+        "port": SimpleNamespace(alias=None),
+        "var_schema": SimpleNamespace(alias="schema"),
+        "logical_date": SimpleNamespace(alias=None),
+    }
+
+    excluded = set()
+
+    def __init__(self, **kwargs):
+        self.values = kwargs
+        self.model_fields_set = set(kwargs)
+
+    def __getattr__(self, name):
+        return self.values.get(name)
+
+    def model_dump(self, by_alias, exclude, exclude_none):
+        return {
+            self.model_fields[name].alias or name: value
+            for name, value in self.values.items()
+            if value is not None and name not in exclude
+        }
+
+    def to_dict(self):
+        excluded_fields = set(self.excluded)
+        _dict = self.model_dump(by_alias=True, exclude=excluded_fields, exclude_none=True)
+        return _dict
+"""
+
+
+def _patched_model(statements: str):
+    namespace: dict = {}
+    exec(_insert_after_model_dump(GENERATED_MODEL_SOURCE, statements), namespace)
+    return namespace["Body"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"connection_id": "c"}, {"connection_id": "c"}),
+        (
+            {"connection_id": "c", "host": None, "port": None, "var_schema": None},
+            {"connection_id": "c", "host": None, "port": None, "schema": None},
+        ),
+        (
+            {"connection_id": "c", "host": "h", "var_schema": None},
+            {"connection_id": "c", "host": "h", "schema": None},
+        ),
+    ],
+)
+def test_keep_explicit_none_fields_sends_only_fields_that_were_set(fields, expected):
+    body = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)(**fields)
+    assert body.to_dict() == expected
+
+
+def test_keep_explicit_none_fields_keeps_field_order():
+    body = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)(var_schema=None, connection_id="c", port=None)
+    assert list(body.to_dict()) == ["connection_id", "port", "schema"]
+
+
+def test_keep_explicit_none_fields_leaves_excluded_values_out():
+    model = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)
+    model.excluded = {"host"}
+    assert model(connection_id="c", host="h", port=None).to_dict() == {"connection_id": "c", "port": None}
+
+
+def test_insert_after_model_dump_adds_logical_date():
+    model = _patched_model('if "logical_date" not in _dict:\n    _dict["logical_date"] = None')
+    assert model(connection_id="c").to_dict() == {"connection_id": "c", "logical_date": None}
 
 
 # A short provider id must not be matched as a prefix of a longer one. The classic trap is
@@ -338,14 +484,53 @@ def test_get_package_version_possibly_from_stable_txt_for_ts_sdk(
         ("Some description closes: #12345 and more text", [12345]),
         # reference at the very end of the body (e.g. "Fixes #53843" as the last line)
         ("Generated-by: some agent Fixes #53843", [53843]),
-        ("related: #111, also see #222", [111, 222]),
-        ("adjacent references see #111 #222", [111, 222]),
+        ("related: #111, also see #222", [111]),
+        ("related: #111, #222 and apache/airflow#333", [111, 222, 333]),
+        ("related: #111, #222, and #333", [111, 222, 333]),
+        ("These changes are related\n\n#111 is out of scope", []),
+        ("See tools/fix#111", []),
+        ("closes #222 #111\n#333 is another matter", [111, 222]),
+        ("closes: #111\nrelated: #222", [111, 222]),
+        ("Resolved #111 and solves #222", [111, 222]),
+        ("**Closes:** #111", [111]),
+        ("Related to #111", [111]),
+        ("fixes https://github.com/apache/airflow/issues/111", [111]),
+        ("closes apache/airflow#111", [111]),
+        ("follow-up of #111, same approach as #222", []),
+        ("unrelated #111 and a prefix #222", []),
+        ("closes https://github.com/apache/airflow/pull/111", []),
         ("no references here", []),
         ("PR#123 without space is not a reference", []),
     ],
 )
-def test_issue_match_in_body(body: str, expected: list[int]):
-    assert [int(m.group(1)) for m in ISSUE_MATCH_IN_BODY.finditer(body)] == expected
+def test_find_linked_issue_numbers(body: str, expected: list[int]):
+    assert find_linked_issue_numbers(body) == expected
+
+
+def test_get_linked_issues_keeps_only_existing_issues_outside_code_blocks():
+    from github import UnknownObjectException
+
+    issue = SimpleNamespace(number=111, pull_request=None)
+    pull_request = SimpleNamespace(number=222, pull_request=SimpleNamespace(url="pull/222"))
+
+    def get_issue(number: int):
+        if number == 333:
+            raise UnknownObjectException(404, None, None)
+        return {111: issue, 222: pull_request}[number]
+
+    repo = mock.Mock(spec_set=["get_issue"])
+    repo.get_issue.side_effect = get_issue
+    pr = SimpleNamespace(body="closes: #111\nrelated: #222\nfixes #333\n`closes #444`\n```\nfixes #555\n```")
+
+    assert get_linked_issues(repo, pr) == [issue]
+    assert [call.args[0] for call in repo.get_issue.call_args_list] == [111, 222, 333]
+
+
+def test_get_linked_issues_without_body():
+    repo = mock.Mock(spec_set=["get_issue"])
+
+    assert get_linked_issues(repo, SimpleNamespace(body=None)) == []
+    repo.get_issue.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -557,3 +742,239 @@ def test_release_prod_images_constraints_mode(
     build_args = dict(command[i + 1].split("=", 1) for i, arg in enumerate(command) if arg == "--build-arg")
     assert build_args.get("AIRFLOW_CONSTRAINTS_MODE") == expected_constraints_mode
     assert "AIRFLOW_CONSTRAINTS" not in build_args
+
+
+STABLE_GLOBAL_CONSTANTS = """
+DEFAULT_PYTHON_MAJOR_MINOR_VERSION = ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS[0]
+DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES = (
+    "3.13"  # "highest complete" python version (where all providers are included)
+)
+"""
+
+
+@pytest.fixture
+def clear_default_python_for_images_cache():
+    release_management_commands.get_default_python_for_images.cache_clear()
+    yield
+    release_management_commands.get_default_python_for_images.cache_clear()
+
+
+def test_default_python_for_images_pattern_reads_this_branch_constant():
+    # The stable branches are read with this pattern, so it must keep matching the constant's layout.
+    text = Path(global_constants.__file__).read_text()
+    match = release_management_commands.DEFAULT_PYTHON_FOR_IMAGES_PATTERN.search(text)
+    assert match
+    assert match[1] == global_constants.DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES
+
+
+@pytest.mark.usefixtures("clear_default_python_for_images_cache")
+@mock.patch("requests.get", autospec=True)
+@mock.patch.object(release_management_commands, "get_airflow_version", autospec=True, return_value="3.5.0")
+def test_default_python_for_images_of_this_branch_line_is_its_own(mock_airflow_version, mock_get):
+    assert (
+        release_management_commands.get_default_python_for_images("3.5.1rc1")
+        == global_constants.DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES
+    )
+    mock_get.assert_not_called()
+
+
+@pytest.mark.usefixtures("clear_default_python_for_images_cache")
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+@mock.patch("requests.get", autospec=True)
+@mock.patch.object(release_management_commands, "get_airflow_version", autospec=True, return_value="3.5.0")
+def test_default_python_for_images_of_another_line_comes_from_its_stable_branch(
+    mock_airflow_version, mock_get, mock_console_print
+):
+    mock_get.return_value = SimpleNamespace(status_code=200, text=STABLE_GLOBAL_CONSTANTS)
+
+    assert release_management_commands.get_default_python_for_images("3.4.2") == "3.13"
+    mock_get.assert_called_once_with(
+        "https://raw.githubusercontent.com/apache/airflow/v3-4-stable"
+        "/dev/breeze/src/airflow_breeze/global_constants.py",
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(SimpleNamespace(status_code=404, text="404: Not Found"), id="no-stable-branch"),
+        pytest.param(SimpleNamespace(status_code=200, text="X = 1\n"), id="constant-missing"),
+    ],
+)
+@pytest.mark.usefixtures("clear_default_python_for_images_cache")
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+@mock.patch("requests.get", autospec=True)
+@mock.patch.object(release_management_commands, "get_airflow_version", autospec=True, return_value="3.5.0")
+def test_default_python_for_images_fails_when_the_stable_branch_cannot_be_read(
+    mock_airflow_version, mock_get, mock_console_print, response
+):
+    mock_get.return_value = response
+
+    with pytest.raises(SystemExit):
+        release_management_commands.get_default_python_for_images("3.4.2")
+
+
+@mock.patch.object(release_management_commands, "time", autospec=True)
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+@mock.patch.object(release_management_commands, "alias_image", autospec=True)
+@mock.patch.object(
+    release_management_commands, "get_default_python_for_images", autospec=True, return_value="3.13"
+)
+def test_alias_images_point_plain_and_latest_tags_to_the_line_default_python(
+    mock_default_python, mock_alias_image, mock_console_print, mock_time
+):
+    release_management_commands.alias_images("3.4.1", "apache/airflow", ["3.13", "3.14"], image_prefix="")
+
+    aliases = [call.args for call in mock_alias_image.call_args_list]
+    assert ("apache/airflow:3.4.1-python3.13", "apache/airflow:3.4.1") in aliases
+    assert ("apache/airflow:3.4.1", "apache/airflow:latest") in aliases
+    assert ("apache/airflow:3.4.1-python3.14", "apache/airflow:3.4.1") not in aliases
+    mock_default_python.assert_called_once_with("3.4.1")
+
+
+STAGED_DIGEST = "sha256:" + "a" * 64
+STAGING_REPO = "ghcr.io/apache/airflow/release-staging"
+
+
+@mock.patch.object(release_management_commands, "alias_images", autospec=True)
+@mock.patch.object(release_management_commands, "get_index_annotations_from_labels", autospec=True)
+@mock.patch.object(release_management_commands, "check_regctl_installed", autospec=True)
+@mock.patch.object(release_management_commands, "check_docker_buildx_plugin", autospec=True)
+@mock.patch.object(release_management_commands, "perform_environment_checks", autospec=True)
+@mock.patch.object(release_management_commands, "check_remote_ghcr_io_commands", autospec=True)
+@mock.patch.object(release_management_commands, "run_command", autospec=True)
+def test_merge_prod_images_staged_records_digests_and_skips_aliases(
+    mock_run_command,
+    mock_ghcr,
+    mock_environment,
+    mock_buildx,
+    mock_regctl,
+    mock_annotations,
+    mock_alias_images,
+    tmp_path,
+):
+    mock_annotations.return_value = []
+    mock_run_command.return_value = subprocess.CompletedProcess([], 0, stdout=f"{STAGED_DIGEST}\n")
+    metadata_folder = tmp_path / "dist"
+    metadata_folder.mkdir()
+    (metadata_folder / "metadata-3.4.1-slim-linux_amd64-3.13.json").write_text(
+        '{"containerimage.digest": "sha256:1"}'
+    )
+    staged_folder = tmp_path / "staged"
+
+    result = CliRunner().invoke(
+        release_management_commands.merge_prod_images,
+        [
+            "--airflow-version",
+            "3.4.1",
+            "--python",
+            "3.13",
+            "--slim-images",
+            "--dockerhub-repo",
+            STAGING_REPO,
+            "--metadata-folder",
+            str(metadata_folder),
+            "--staged-digests-folder",
+            str(staged_folder),
+            "--staging-tag-suffix",
+            "run-7-1",
+        ],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0
+    staged_image = f"{STAGING_REPO}:slim-3.4.1-python3.13-run-7-1"
+    assert mock_run_command.call_args_list[0].args[0][-2:] == ["-t", staged_image]
+    mock_run_command.assert_called_with(
+        ["regctl", "image", "digest", staged_image], capture_output=True, text=True
+    )
+    assert (
+        release_management_commands.read_staged_digest(staged_folder, "slim-3.4.1-python3.13")
+        == STAGED_DIGEST
+    )
+    mock_alias_images.assert_not_called()
+
+
+@mock.patch.object(release_management_commands, "run_command", autospec=True)
+def test_merge_prod_images_staged_needs_a_staging_tag_suffix(mock_run_command, tmp_path):
+    result = CliRunner().invoke(
+        release_management_commands.merge_prod_images,
+        [
+            "--airflow-version",
+            "3.4.1",
+            "--metadata-folder",
+            str(tmp_path),
+            "--staged-digests-folder",
+            str(tmp_path / "staged"),
+        ],
+    )
+
+    assert result.exit_code == 1
+    mock_run_command.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("files", "expected_error"),
+    [
+        pytest.param({}, "found 0", id="missing"),
+        pytest.param(
+            {
+                "a/staged-3.4.1-python3.13.json": STAGED_DIGEST,
+                "b/staged-3.4.1-python3.13.json": STAGED_DIGEST,
+            },
+            "found 2",
+            id="ambiguous",
+        ),
+        pytest.param({"a/staged-3.4.1-python3.13.json": "3.4.1"}, "is not valid", id="not-a-digest"),
+    ],
+)
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+def test_read_staged_digest_fails_without_exactly_one_valid_digest(
+    mock_console_print, files, expected_error, tmp_path
+):
+    for name, digest in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(f'{{"tag": "3.4.1-python3.13", "digest": "{digest}"}}')
+
+    with pytest.raises(SystemExit):
+        release_management_commands.read_staged_digest(tmp_path, "3.4.1-python3.13")
+    assert expected_error in mock_console_print.call_args.args[0]
+
+
+@mock.patch.object(release_management_commands, "alias_images", autospec=True)
+@mock.patch.object(release_management_commands, "alias_image", autospec=True)
+@mock.patch.object(release_management_commands, "check_docker_buildx_plugin", autospec=True)
+@mock.patch.object(release_management_commands, "check_regctl_installed", autospec=True)
+@mock.patch.object(release_management_commands, "perform_environment_checks", autospec=True)
+def test_publish_prod_images_copies_the_staged_digests_to_dockerhub(
+    mock_environment, mock_regctl, mock_buildx, mock_alias_image, mock_alias_images, tmp_path
+):
+    (tmp_path / "staged-digests-3.13").mkdir()
+    (tmp_path / "staged-digests-3.13" / "staged-slim-3.4.1-python3.13.json").write_text(
+        f'{{"tag": "slim-3.4.1-python3.13", "digest": "{STAGED_DIGEST}"}}'
+    )
+
+    result = CliRunner().invoke(
+        release_management_commands.publish_prod_images,
+        [
+            "--airflow-version",
+            "3.4.1",
+            "--python",
+            "3.13",
+            "--slim-images",
+            "--staging-repo",
+            STAGING_REPO,
+            "--staged-digests-folder",
+            str(tmp_path),
+        ],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0
+    mock_alias_image.assert_called_once_with(
+        f"{STAGING_REPO}@{STAGED_DIGEST}", "apache/airflow:slim-3.4.1-python3.13"
+    )
+    mock_alias_images.assert_called_once_with(
+        "3.4.1", "apache/airflow", ["3.13"], image_prefix="slim-", skip_latest=False
+    )

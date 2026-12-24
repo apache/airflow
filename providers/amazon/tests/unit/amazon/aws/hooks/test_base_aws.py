@@ -314,10 +314,11 @@ class TestSessionFactory:
     async def test_async_get_credentials_from_role_arn(self, conn_id, conn_extra, region_name):
         """Test RefreshableCredentials with assume_role for async_conn."""
         with mock.patch(
-            "airflow.providers.amazon.aws.hooks.base_aws.BaseSessionFactory._refresh_credentials"
+            "airflow.providers.amazon.aws.hooks.base_aws.BaseSessionFactory._refresh_credentials",
+            autospec=True,
         ) as mock_refresh:
 
-            def side_effect():
+            def side_effect(_self):
                 return {
                     "access_key": "mock-AccessKeyId",
                     "secret_key": "mock-SecretAccessKey",
@@ -479,7 +480,7 @@ class TestAwsBaseHook:
         assert mock_class_name.call_count == len(found_classes)
         assert user_agent_tags["Caller"] == found_classes[-1]
 
-    @mock.patch.object(AwsEcsExecutor, "_load_run_kwargs")
+    @mock.patch.object(AwsEcsExecutor, "_load_run_kwargs", autospec=True)
     def test_user_agent_caller_target_executor_found(self, mock_load_run_kwargs, sdk_connection_not_found):
         with conf_vars(
             {
@@ -505,7 +506,7 @@ class TestAwsBaseHook:
     @pytest.mark.parametrize(
         ("env_var", "expected_version"), [({"AIRFLOW_CTX_DAG_ID": "banana"}, 5), [{}, None]]
     )
-    @mock.patch.object(AwsBaseHook, "_get_caller", return_value="Test")
+    @mock.patch.object(AwsBaseHook, "_get_caller", return_value="Test", autospec=True)
     def test_user_agent_dag_run_key_is_hashed_correctly(
         self, _, env_var, expected_version, mock_supervisor_comms
     ):
@@ -557,7 +558,7 @@ class TestAwsBaseHook:
             pytest.param("https://foo.bar/spam/egg", id="custom"),
         ],
     )
-    @mock.patch.object(AwsBaseHook, "get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @mock_aws
     def test_assume_role(self, mock_get_connection, sts_endpoint):
         aws_conn_id = "aws/test"
@@ -680,13 +681,13 @@ class TestAwsBaseHook:
         )
 
     @mock.patch(
-        "airflow.providers.amazon.aws.hooks.base_aws.botocore.credentials.AssumeRoleWithWebIdentityCredentialFetcher"
+        "airflow.providers.amazon.aws.hooks.base_aws.botocore.credentials.AssumeRoleWithWebIdentityCredentialFetcher",
+        autospec=True,
     )
     @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.botocore.session.Session")
     def test_get_credentials_from_token_file(self, mock_session, mock_credentials_fetcher):
-        with mock.patch.object(
-            AwsBaseHook,
-            "get_connection",
+        with mock.patch(
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection",
             return_value=Connection(
                 conn_id="aws_default",
                 conn_type="aws",
@@ -699,6 +700,7 @@ class TestAwsBaseHook:
                     }
                 ),
             ),
+            autospec=True,
         ):
             mock_open_ = mock_open(read_data="TOKEN")
             with mock.patch(
@@ -715,7 +717,8 @@ class TestAwsBaseHook:
             assert mock_open_.call_args.args[0] == "/my-token-path"
 
     @mock.patch(
-        "airflow.providers.amazon.aws.hooks.base_aws.botocore.credentials.AssumeRoleWithWebIdentityCredentialFetcher"
+        "airflow.providers.amazon.aws.hooks.base_aws.botocore.credentials.AssumeRoleWithWebIdentityCredentialFetcher",
+        autospec=True,
     )
     @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.botocore.session.Session")
     def test_web_identity_credential_fetcher_uses_botocore_config(
@@ -723,9 +726,8 @@ class TestAwsBaseHook:
     ):
         """Test that assume_role_with_web_identity passes botocore config (e.g. proxy) to STS client."""
         proxy_config = {"https": "http://proxy.example.com:8080"}
-        with mock.patch.object(
-            AwsBaseHook,
-            "get_connection",
+        with mock.patch(
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection",
             return_value=Connection(
                 conn_id="aws_default",
                 conn_type="aws",
@@ -739,6 +741,7 @@ class TestAwsBaseHook:
                     }
                 ),
             ),
+            autospec=True,
         ):
             mock_open_ = mock_open(read_data="TOKEN")
             with mock.patch(
@@ -770,7 +773,7 @@ class TestAwsBaseHook:
             pytest.param("https://foo.bar/spam/egg", id="custom"),
         ],
     )
-    @mock.patch.object(AwsBaseHook, "get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @mock_aws
     def test_assume_role_with_saml(self, mock_get_connection, sts_endpoint):
         idp_url = "https://my-idp.local.corp"
@@ -848,17 +851,19 @@ class TestAwsBaseHook:
             mock_get.assert_called_once_with(idp_url, auth=mock_auth)
             mock_xpath.assert_called_once_with(xpath)
 
-        mocked_basic_session.assert_has_calls = [
-            mock.call().client("sts", config=mock.ANY, endpoint_url=sts_endpoint),
-            mock.call()
-            .client()
-            .assume_role_with_saml(
-                DurationSeconds=duration_seconds,
-                PrincipalArn=principal_arn,
-                RoleArn=role_arn,
-                SAMLAssertion=encoded_saml_assertion,
-            ),
-        ]
+        mocked_basic_session.assert_has_calls(
+            [
+                mock.call().client("sts", config=mock.ANY, endpoint_url=sts_endpoint),
+                mock.call()
+                .client()
+                .assume_role_with_saml(
+                    DurationSeconds=duration_seconds,
+                    PrincipalArn=principal_arn,
+                    RoleArn=role_arn,
+                    SAMLAssertion=encoded_saml_assertion,
+                ),
+            ]
+        )
 
     @mock_aws
     def test_expand_role(self):
@@ -875,7 +880,7 @@ class TestAwsBaseHook:
             # should cause no exception
             hook.get_client_type("s3")
 
-    @mock.patch.object(AwsBaseHook, "get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @mock_aws
     def test_refreshable_credentials(self, mock_get_connection):
         role_arn = "arn:aws:iam::123456:role/role_arn"
@@ -886,7 +891,7 @@ class TestAwsBaseHook:
 
         expire_on_calls = []
 
-        def mock_refresh_credentials():
+        def mock_refresh_credentials(_self):
             expiry_datetime = datetime.now(UTC)
             expire_on_call = expire_on_calls.pop()
             if expire_on_call:
@@ -904,7 +909,8 @@ class TestAwsBaseHook:
         # Test with credentials that have not expired
         expire_on_calls = [False]
         with mock.patch(
-            "airflow.providers.amazon.aws.hooks.base_aws.BaseSessionFactory._refresh_credentials"
+            "airflow.providers.amazon.aws.hooks.base_aws.BaseSessionFactory._refresh_credentials",
+            autospec=True,
         ) as mock_refresh:
             mock_refresh.side_effect = mock_refresh_credentials
             client = hook.get_client_type()
@@ -918,7 +924,8 @@ class TestAwsBaseHook:
         # Test with credentials that have expired
         expire_on_calls = [False, True]
         with mock.patch(
-            "airflow.providers.amazon.aws.hooks.base_aws.BaseSessionFactory._refresh_credentials"
+            "airflow.providers.amazon.aws.hooks.base_aws.BaseSessionFactory._refresh_credentials",
+            autospec=True,
         ) as mock_refresh:
             mock_refresh.side_effect = mock_refresh_credentials
             client = hook.get_client_type("sts")
@@ -1018,7 +1025,7 @@ class TestAwsBaseHook:
         assert result
         assert hook.client_type == "s3"  # Same client_type which defined during initialisation
 
-    @mock.patch("boto3.session.Session")
+    @mock.patch("boto3.session.Session", spec=True)
     def test_hook_connection_test_failed(self, mock_boto3_session):
         """Test ``test_connection`` failure."""
         hook = AwsBaseHook(client_type="ec2")
@@ -1054,7 +1061,7 @@ class TestAwsBaseHook:
             pytest.param("https://sts.service:1234", "https://sts.service:1234", id="sts-service-endpoint"),
         ],
     )
-    @mock.patch("boto3.session.Session")
+    @mock.patch("boto3.session.Session", spec=True)
     def test_hook_connection_endpoint_url_valid(
         self, mock_boto3_session, sts_service_endpoint_url, result_url, monkeypatch
     ):
@@ -1093,7 +1100,7 @@ class TestAwsBaseHook:
         assert isinstance(conn_config_empty, AwsConnectionWrapper)
         assert not conn_config_empty
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.SessionFactory")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.SessionFactory", autospec=True)
     @pytest.mark.parametrize("hook_region_name", [None, "eu-west-1"])
     @pytest.mark.parametrize(
         "hook_botocore_config",
@@ -1118,7 +1125,7 @@ class TestAwsBaseHook:
             region_name=method_region_name,
             config=mock.ANY,
         )
-        assert mock_session_factory_instance.create_session.assert_called_once
+        mock_session_factory_instance.create_session.assert_called_once_with(deferrable=False)
         assert session == MOCK_BOTO3_SESSION
 
     @pytest.mark.parametrize("verify", [None, "path/to/cert/hook-bundle.pem", False])
@@ -1135,8 +1142,8 @@ class TestAwsBaseHook:
             expected = verify if verify is not None else conn_verify
             assert hook.verify == expected
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsGenericHook.get_session")
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.mask_secret")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsGenericHook.get_session", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.mask_secret", autospec=True)
     @pytest.mark.parametrize("token", [None, "mock-aws-session-token"])
     @pytest.mark.parametrize("secret_key", ["mock-aws-secret-access-key"])
     @pytest.mark.parametrize("access_key", ["mock-aws-access-key-id"])
@@ -1204,7 +1211,7 @@ class TestRetryDecorator:  # ptlint: disable=invalid-name
         result = _retryable_test(lambda: 42)
         assert result == 42
 
-    @mock.patch("time.sleep", return_value=0)
+    @mock.patch("time.sleep", return_value=0, autospec=True)
     def test_retry_on_exception(self, _):
         quota_retry = {
             "stop_after_delay": 2,
@@ -1307,7 +1314,9 @@ def test_custom_waiter_with_resource_type(waiter_path_mock: MagicMock):
     waiter_path_mock.return_value = TEST_WAITER_CONFIG_LOCATION
     hook = AwsBaseHook(resource_type="dynamodb")  # needs to be a real client type
 
-    with mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.BaseBotoWaiter") as BaseBotoWaiter:
+    with mock.patch(
+        "airflow.providers.amazon.aws.waiters.base_waiter.BaseBotoWaiter", autospec=True
+    ) as BaseBotoWaiter:
         hook.get_waiter("other_wait")
 
     assert isinstance(BaseBotoWaiter.call_args.kwargs["client"], botocore.client.BaseClient)

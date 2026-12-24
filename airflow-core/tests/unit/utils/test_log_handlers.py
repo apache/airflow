@@ -20,6 +20,7 @@ from __future__ import annotations
 import heapq
 import io
 import itertools
+import json
 import logging
 import os
 from http import HTTPStatus
@@ -54,13 +55,13 @@ from airflow.utils.log.file_task_handler import (
     StructuredLogMessage,
     _add_log_from_parsed_log_streams_to_heap,
     _create_sort_key,
-    _fetch_logs_from_service,
     _flush_logs_out_of_heap,
     _interleave_logs,
     _is_logs_stream_like,
     _is_sort_key_with_default_timestamp,
-    _log_stream_to_parsed_log_stream,
     _stream_lines_by_chunk,
+    fetch_logs_from_service,
+    log_stream_to_parsed_log_stream,
 )
 from airflow.utils.log.log_stream_accumulator import LogStreamAccumulator
 from airflow.utils.log.logging_mixin import set_context
@@ -1219,7 +1220,7 @@ def test__stream_lines_by_chunk_error_handling(seekable, closed, unexpected_exce
 
 
 def test__log_stream_to_parsed_log_stream():
-    parsed_log_stream = _log_stream_to_parsed_log_stream(io.StringIO(log_sample))
+    parsed_log_stream = log_stream_to_parsed_log_stream(io.StringIO(log_sample))
 
     actual_timestamps = []
     last_idx = -1
@@ -1643,6 +1644,37 @@ def test_interleave_logs_correct_dedupe():
     assert sample_without_dupe == "\n".join(logs)
 
 
+def _json_lines(events: list[tuple[str, str]]) -> list[str]:
+    return [json.dumps({"timestamp": timestamp, "event": event}) for event, timestamp in events]
+
+
+def test_interleave_logs_drops_the_lines_of_a_copy_that_lacks_lines():
+    # Each burst logs within one millisecond; the copy keeps only the warnings, as a remote copy that keeps only
+    # some levels does, so its lines sort at other positions than the lines they copy.
+    full, copy = [], []
+    for burst in range(3):
+        stamp = f"2026-01-01T00:00:0{burst}.000"
+        full.append((f"info {burst}", f"{stamp}100Z"))
+        for i in range(3):
+            line = (f"warning {burst}.{i}", f"{stamp}{200 + i}Z")
+            full.append(line)
+            copy.append(line)
+
+    logs = extract_events(
+        _interleave_logs(convert_list_to_stream(_json_lines(full)), convert_list_to_stream(_json_lines(copy)))
+    )
+
+    assert sorted(logs) == sorted(event for event, _ in full)
+
+
+def test_interleave_logs_keeps_repeated_lines_of_one_stream():
+    events = [("a", "2026-01-01T00:00:00.000100Z"), ("b", "2026-01-01T00:00:00.000100Z")] * 2
+
+    logs = extract_events(_interleave_logs(convert_list_to_stream(_json_lines(events))))
+
+    assert logs == ["a", "b", "a", "b"]
+
+
 def test_permissions_for_new_directories(tmp_path):
     # Set umask to 0o027: owner rwx, group rx-w, other -rwx
     old_umask = os.umask(0o027)
@@ -1678,7 +1710,7 @@ def test_fetch_logs_from_service_with_not_matched_no_proxy(mock_send, monkeypatc
     response.status_code = HTTPStatus.OK
     mock_send.return_value = response
 
-    _fetch_logs_from_service(log_url, log_location)
+    fetch_logs_from_service(log_url, log_location)
 
     mock_send.assert_called()
     _, kwargs = mock_send.call_args
@@ -1697,7 +1729,7 @@ def test_fetch_logs_from_service_with_cidr_no_proxy(mock_send, monkeypatch):
     response.status_code = HTTPStatus.OK
     mock_send.return_value = response
 
-    _fetch_logs_from_service(log_url, log_location)
+    fetch_logs_from_service(log_url, log_location)
 
     mock_send.assert_called()
     _, kwargs = mock_send.call_args

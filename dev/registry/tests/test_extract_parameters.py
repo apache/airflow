@@ -23,19 +23,23 @@ import builtins
 import json
 import types
 from dataclasses import MISSING, fields
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 import yaml
 from extract_parameters import (
     Module,
+    _find_provider_id,
     _get_source_line,
+    _main_discover,
     _parse_requested_providers,
     _resolve_dotted_path,
     _should_skip_class,
     compare_with_ast,
     discover_classes_from_provider,
     get_category,
+    get_durable_metadata,
     is_durable_capable,
     load_resumable_job_mixin,
     read_guide_docs,
@@ -237,6 +241,27 @@ class ManuallyDurableOperator:
 
     def execute(self, context):
         return None
+
+
+class OptInDurableOperator(ManuallyDurableOperator):
+    """Like AgentOperator and MSGraphAsyncOperator."""
+
+    def __init__(self, durable: bool = False):
+        self.durable = durable
+
+
+class AlwaysDurableOperator(ManuallyDurableOperator):
+    """Like PowerBIDatasetRefreshOperator, which takes `durable` from ResumableJobMixin."""
+
+    def __init__(self, durable: bool = True):
+        self.durable = durable
+
+
+class OnByDefaultDurableOperator(ManuallyDurableOperator):
+    """Like KubernetesPodOperator, which resolves the tri-state in __init__."""
+
+    def __init__(self, durable: bool | None = None):
+        self.durable = True if durable is None else durable
 
 
 class ManuallyDurableSubclass(ManuallyDurableOperator):
@@ -441,6 +466,69 @@ class TestIsDurableCapable:
                 return NoOwnExecuteIntermediate.execute(self, context)
 
         assert is_durable_capable(ExplicitDelegatesToIntermediate, FakeResumableJobMixin) is True
+
+
+class TestDurableMetadata:
+    def test_mixin_reports_its_mechanism(self):
+        meta = get_durable_metadata(FullyImplementedResumableOperator, FakeResumableJobMixin)
+        assert meta["durable_mechanism"] == "resumable_mixin"
+        assert meta["durable_gating_class"].endswith("FullyImplementedResumableOperator")
+
+    def test_marker_reports_its_mechanism(self):
+        meta = get_durable_metadata(ManuallyDurableOperator, None)
+        assert meta["durable_mechanism"] == "marker"
+
+    def test_subclass_is_gated_by_the_class_it_inherits_from(self):
+        meta = get_durable_metadata(ManuallyDurableSubclassNoOverride, FakeResumableJobMixin)
+        assert meta["durable_gating_class"].endswith("ManuallyDurableOperator")
+
+    @patch("extract_parameters._find_source_path_in_repo", autospec=True)
+    def test_subclass_in_another_provider_is_gated_by_the_parents_provider(self, find_source_path_in_repo):
+        """Mirrors EksPodOperator in amazon inheriting durability from KubernetesPodOperator."""
+        find_source_path_in_repo.side_effect = {
+            ManuallyDurableOperator: Path("providers/cncf/kubernetes/src/airflow/providers/x.py"),
+            ManuallyDurableSubclassNoOverride: Path("providers/amazon/src/airflow/providers/y.py"),
+        }.get
+        meta = get_durable_metadata(ManuallyDurableSubclassNoOverride, FakeResumableJobMixin)
+        assert meta["durable_gating_provider"] == "cncf-kubernetes"
+
+    def test_explicit_false_default_is_the_only_opt_in(self):
+        assert get_durable_metadata(OptInDurableOperator, None)["durable_opt_in"] is True
+
+    @pytest.mark.parametrize(
+        "operator_cls",
+        [
+            pytest.param(OnByDefaultDurableOperator, id="tri-state-resolved-in-init"),
+            pytest.param(AlwaysDurableOperator, id="explicit-true"),
+            pytest.param(ManuallyDurableOperator, id="no-durable-parameter"),
+        ],
+    )
+    def test_everything_else_is_on_by_default(self, operator_cls):
+        assert get_durable_metadata(operator_cls, None)["durable_opt_in"] is False
+
+    def test_non_durable_class_reports_nothing(self):
+        assert get_durable_metadata(PlainOperator, FakeResumableJobMixin) == {
+            "supports_durable_execution": False,
+            "durable_mechanism": None,
+            "durable_gating_provider": None,
+            "durable_gating_class": None,
+            "durable_since_version": None,
+            "durable_opt_in": False,
+        }
+
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            (
+                "providers/cncf/kubernetes/src/airflow/providers/cncf/kubernetes/operators/pod.py",
+                "cncf-kubernetes",
+            ),
+            ("providers/amazon/src/airflow/providers/amazon/aws/operators/eks.py", "amazon"),
+            ("task-sdk/src/airflow/sdk/bases/resumablejobmixin.py", None),
+        ],
+    )
+    def test_gating_provider_comes_from_the_source_path(self, path, expected):
+        assert _find_provider_id(Path(path)) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -1876,6 +1964,53 @@ class TestParseRequestedProviders:
 
     def test_duplicate_providers_collapsed(self):
         assert _parse_requested_providers("amazon amazon google") == {"amazon", "google"}
+
+
+class TestMainDiscoverSkipsUnreleasedProviders:
+    """Only providers listed in providers.json may end up in modules.json."""
+
+    @pytest.fixture
+    def discovered(self, tmp_path):
+        """Run ``_main_discover`` over a released and an unreleased provider; return the scanned IDs."""
+        providers_dir = tmp_path / "providers"
+        for pid in ("amazon", "brandnew"):
+            (providers_dir / pid).mkdir(parents=True)
+            (providers_dir / pid / "provider.yaml").write_text(
+                yaml.safe_dump({"package-name": f"apache-airflow-providers-{pid}", "name": pid.title()})
+            )
+        script_dir = tmp_path / "dev" / "registry"
+        script_dir.mkdir(parents=True)
+
+        def run(provider_versions, requested_providers=None):
+            with (
+                patch("extract_parameters.PROVIDERS_DIR", providers_dir),
+                patch("extract_parameters.AIRFLOW_ROOT", tmp_path),
+                patch("extract_parameters.SCRIPT_DIR", script_dir),
+                patch("extract_parameters.OUTPUT_DIRS", [script_dir / "output"]),
+                patch("extract_parameters.load_base_classes", autospec=True, return_value={}),
+                patch("extract_parameters.load_resumable_job_mixin", autospec=True, return_value=None),
+                patch("extract_parameters._fetch_inventories", autospec=True, return_value={}) as fetch,
+                patch(
+                    "extract_parameters.discover_classes_from_provider", autospec=True, return_value=[]
+                ) as discover,
+            ):
+                _main_discover(provider_versions, "2026-01-01T00:00:00", requested_providers)
+            scanned = {call.args[0].parent.name for call in discover.call_args_list}
+            assert fetch.call_args.args[0] == scanned
+            return scanned
+
+        return run
+
+    def test_full_build_skips_provider_missing_from_providers_json(self, discovered, capsys):
+        assert discovered({"amazon": "9.0.0"}) == {"amazon"}
+        assert "Skipping brandnew: not in providers.json" in capsys.readouterr().out
+
+    def test_requested_unreleased_provider_is_skipped(self, discovered):
+        assert discovered({"amazon": "9.0.0"}, {"amazon", "brandnew"}) == {"amazon"}
+
+    def test_provider_listed_in_providers_json_is_kept(self, discovered):
+        """With --allow-unreleased, extract_metadata.py lists the unreleased providers too."""
+        assert discovered({"amazon": "9.0.0", "brandnew": "0.1.0"}) == {"amazon", "brandnew"}
 
 
 class TestResolveDottedPath:

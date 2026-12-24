@@ -142,7 +142,9 @@ class TestSnowflakeSqlApiTrigger:
 
         # TriggerEvent was not returned
         assert task.done() is False
-        asyncio.get_event_loop().stop()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
     @pytest.mark.asyncio
     @mock.patch(f"{MODULE}.triggers.snowflake_trigger.SnowflakeSqlApiTrigger.get_query_status")
@@ -208,6 +210,24 @@ class TestSnowflakeSqlApiTrigger:
 
         assert events == [TriggerEvent(error)]
         assert [c.args[1] for c in mock_get_query_status.call_args_list] == ["q1", "q2"]
+
+    @pytest.mark.asyncio
+    @mock.patch.object(SnowflakeSqlApiTrigger, "get_query_status", autospec=True)
+    @mock.patch(f"{MODULE}.triggers.snowflake_trigger.SnowflakeSqlApiHook", autospec=True)
+    async def test_run_rejects_unexpected_status(self, mock_hook, mock_get_query_status):
+        mock_get_query_status.return_value = {"status": "unknown"}
+
+        events = [event async for event in self.TRIGGER.run()]
+
+        assert events == [
+            TriggerEvent(
+                {
+                    "status": "error",
+                    "message": "Unexpected Snowflake SQL API status for query uuid: 'unknown'",
+                }
+            )
+        ]
+        mock_get_query_status.assert_awaited_once()
 
     @pytest.mark.asyncio
     @mock.patch(f"{MODULE}.hooks.sql_api.SnowflakeSqlApiHook.get_sql_api_query_status_async")

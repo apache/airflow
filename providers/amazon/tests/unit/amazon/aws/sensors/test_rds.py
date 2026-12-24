@@ -254,7 +254,7 @@ class TestRdsExportTaskExistenceSensor:
         assert not op.poke(None)
 
     @mock_aws
-    @patch("airflow.providers.amazon.aws.hooks.rds.RdsHook.get_export_task_state")
+    @patch("airflow.providers.amazon.aws.hooks.rds.RdsHook.get_export_task_state", autospec=True)
     def test_error_statuses(self, mock_describe_export_tasks):
         # Simulate an error condition
         _start_export_task_with_error(self.hook, mock_describe_export_tasks)

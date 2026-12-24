@@ -25,6 +25,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, insert, select, update
 
+from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.models.asset import AssetModel, DagScheduleAssetReference
 from airflow.models.dag import DagModel, DagTag
@@ -832,6 +833,41 @@ class TestGetDags(TestDagEndpoint):
     def test_get_dags_should_response_403(self, unauthorized_test_client):
         response = unauthorized_test_client.get("/dags")
         assert response.status_code == 403
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"last_dag_run_state": "success"},
+            {"dag_run_state": ["success"]},
+            {"dag_run_start_date_gte": "2020-01-01T00:00:00Z"},
+            {"dag_run_end_date_lte": "2020-01-01T00:00:00Z"},
+            {"order_by": "last_run_state"},
+            {"order_by": "-last_run_start_date"},
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+        autospec=True,
+        side_effect=lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.RUN
+        ),
+    )
+    def test_get_dags_by_dag_runs_should_response_403_without_dag_run_access(self, _, test_client, params):
+        response = test_client.get("/dags", params=params)
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize("params", [{}, {"order_by": "dag_id"}, {"paused": False}])
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+        autospec=True,
+        side_effect=lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.RUN
+        ),
+    )
+    def test_get_dags_without_dag_run_params_does_not_need_dag_run_access(self, _, test_client, params):
+        response = test_client.get("/dags", params=params)
+        assert response.status_code == 200
+        assert DAG1_ID in [dag["dag_id"] for dag in response.json()["dags"]]
 
     @pytest.mark.parametrize(
         ("filter_value", "expected_ids"),
@@ -1956,6 +1992,24 @@ class TestDagDetails(TestDagEndpoint):
         response = test_client.get(f"/dags/{deadline_dag_id}/details")
         assert response.status_code == 200
         assert response.json()["dag_id"] == deadline_dag_id
+
+    @pytest.mark.parametrize(
+        ("tz", "expected"),
+        [
+            (pendulum.timezone("America/New_York"), "America/New_York"),
+            (pendulum.fixed_timezone(5 * 3600), "+05:00"),
+        ],
+    )
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    @_ALWAYS_RESERIALIZE
+    def test_dag_details_returns_dag_timezone(self, dag_maker, test_client, tz, expected):
+        with dag_maker("test_details_timezone", schedule=None, start_date=datetime(2021, 6, 15, tzinfo=tz)):
+            EmptyOperator(task_id="task1")
+        dag_maker.sync_dagbag_to_db()
+
+        response = test_client.get("/dags/test_details_timezone/details")
+        assert response.status_code == 200
+        assert response.json()["timezone"] == expected
 
 
 class TestGetDag(TestDagEndpoint):

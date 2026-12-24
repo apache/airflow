@@ -33,7 +33,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
-from sqlalchemy import and_, column, func, inspect, literal, literal_column, or_, select, table, text
+from sqlalchemy import and_, case, column, func, inspect, literal, literal_column, or_, select, table, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import aliased
@@ -47,12 +47,12 @@ from airflow.models.callback import TERMINAL_STATES
 from airflow.utils.db import reflect_tables
 from airflow.utils.helpers import ask_yesno
 from airflow.utils.session import NEW_SESSION, provide_session
-from airflow.utils.state import CallbackState
+from airflow.utils.state import CallbackState, State
 from airflow.utils.types import DagRunType
 
 if TYPE_CHECKING:
     from pendulum import DateTime
-    from sqlalchemy import Select, Table
+    from sqlalchemy import ColumnElement, Select, Table
     from sqlalchemy.engine import CursorResult
     from sqlalchemy.orm import Session
 
@@ -217,6 +217,18 @@ class _TableConfig:
         }
 
 
+def _build_unstarted_dag_run_recency(from_clause) -> ColumnElement[Any]:
+    # Gate on finished states so queued and re-queued runs (start_date and end_date reset to NULL)
+    # stay NULL, while runs finished while queued (end_date set) or failed by cancel_backfill
+    # (end_date NULL; created_at NULL before 3.2) still age out.
+    return case(
+        (
+            from_clause.c.state.in_(sorted(s.value for s in State.finished_dr_states)),
+            func.coalesce(from_clause.c.end_date, from_clause.c.created_at, from_clause.c.run_after),
+        )
+    )
+
+
 config_list: list[_TableConfig] = [
     _TableConfig(table_name="job", recency_column_name="latest_heartbeat", dag_id_column_name="dag_id"),
     _TableConfig(
@@ -229,7 +241,7 @@ config_list: list[_TableConfig] = [
         table_name="dag_run",
         recency_column_name="start_date",
         dag_id_column_name="dag_id",
-        extra_columns=["dag_id", "run_type"],
+        extra_columns=["dag_id", "run_type", "state", "end_date", "created_at", "run_after"],
         keep_last=True,
         keep_last_filters=[column("run_type") != DagRunType.MANUAL],
         keep_last_group_by=["dag_id"],
@@ -253,6 +265,20 @@ config_list: list[_TableConfig] = [
                 select(column("id")).select_from(table("asset_partition_dag_run"))
             )
         ],
+    ),
+    # Keep a manifest while any Dag, Dag run, Dag version or release reference still names its version,
+    # whatever the bundle name (versions are content hashes).
+    _TableConfig(
+        table_name="dag_bundle_manifest",
+        recency_column_name="created_at",
+        extra_columns=["bundle_version"],
+        skip_if_referenced=[
+            ("dag", "bundle_version"),
+            ("dag_run", "bundle_version"),
+            ("dag_version", "bundle_version"),
+            ("dag_bundle_manifest_ref", "bundle_version"),
+        ],
+        referenced_pk_column="bundle_version",
     ),
     _TableConfig(table_name="import_error", recency_column_name="timestamp"),
     _TableConfig(table_name="log", recency_column_name="dttm", dag_id_column_name="dag_id"),
@@ -642,10 +668,9 @@ def _delete_directly(
     dialect_name: str,
 ) -> None:
     pk_cols = list(source_table.primary_key.columns)
-    pk_query = limited_query.with_only_columns(
+    rows_to_delete = limited_query.with_only_columns(
         *[literal_column(f"{_BASE_TABLE_ALIAS}.{col.name}").label(col.name) for col in pk_cols]
-    )
-    rows_to_delete = pk_query.subquery("rows_to_delete")
+    ).subquery("rows_to_delete")
 
     if dialect_name == "mysql":
         delete = source_table.delete().where(
@@ -676,8 +701,18 @@ def _subquery_keep_last(
     keep_last_filters,
     group_by_columns,
     max_date_colname,
+    fallback_column=None,
 ):
-    subquery = select(*group_by_columns, func.max(recency_column).label(max_date_colname))
+    max_primary = func.max(recency_column)
+    aggregates = (
+        [
+            max_primary.label("max_primary_per_group"),
+            func.coalesce(max_primary, func.max(fallback_column)).label(max_date_colname),
+        ]
+        if fallback_column is not None
+        else [max_primary.label(max_date_colname)]
+    )
+    subquery = select(*group_by_columns, *aggregates)
 
     if keep_last_filters is not None:
         for entry in keep_last_filters:
@@ -726,7 +761,19 @@ def _build_query(
     base_table = aliased(orm_model, name=base_table_alias)
     query = select(text(f"{base_table_alias}.*")).select_from(base_table)
     base_table_recency_col = base_table.c[recency_column.name]
-    conditions = [base_table_recency_col < clean_before_timestamp]
+    base_fallback_col = _build_unstarted_dag_run_recency(base_table) if orm_model.name == "dag_run" else None
+    if base_fallback_col is None:
+        conditions = [base_table_recency_col < clean_before_timestamp]
+    else:
+        conditions = [
+            or_(
+                base_table_recency_col < clean_before_timestamp,
+                and_(
+                    base_table_recency_col.is_(None),
+                    base_fallback_col < clean_before_timestamp,
+                ),
+            )
+        ]
 
     if extra_filters:
         conditions.extend(extra_filters)
@@ -783,15 +830,30 @@ def _build_query(
         group_by_columns: list[Any] = [column(x) for x in keep_last_group_by]
         subquery = _subquery_keep_last(
             recency_column=recency_column,
+            fallback_column=_build_unstarted_dag_run_recency(orm_model)
+            if orm_model.name == "dag_run"
+            else None,
             keep_last_filters=keep_last_filters,
             group_by_columns=group_by_columns,
             max_date_colname=max_date_col_name,
+        )
+        is_latest_date = (
+            base_table_recency_col == column(max_date_col_name)
+            if base_fallback_col is None
+            else or_(
+                base_table_recency_col == subquery.c.max_primary_per_group,
+                and_(
+                    subquery.c.max_primary_per_group.is_(None),
+                    base_table_recency_col.is_(None),
+                    base_fallback_col == subquery.c[max_date_col_name],
+                ),
+            )
         )
         query = query.outerjoin(
             subquery,
             and_(
                 *[base_table.c[x] == subquery.c[x] for x in keep_last_group_by],
-                base_table_recency_col == column(max_date_col_name),
+                is_latest_date,
             ),
         )
         conditions.append(column(max_date_col_name).is_(None))

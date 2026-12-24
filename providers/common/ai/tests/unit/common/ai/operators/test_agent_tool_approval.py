@@ -42,6 +42,7 @@ from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.usage import RunUsage
 
 from airflow.providers.common.ai.decorators.agent import _AgentDecoratedOperator
+from airflow.providers.common.ai.durable import AirflowDurability
 from airflow.providers.common.ai.durable.journal import DurableRun
 from airflow.providers.common.ai.exceptions import (
     ToolApprovalAlreadyRequestedError,
@@ -61,6 +62,7 @@ from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY, dum
 from airflow.providers.standard.exceptions import HITLTimeoutError
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
+from unit.common.ai.notifiers import CallbackNotifier, RecordingNotifier
 from unit.common.ai.tool_parts import is_tool_result
 
 pytestmark = pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Per-tool approval needs Airflow 3.3+.")
@@ -305,14 +307,16 @@ class TestPause:
 
         assert _TOOL_APPROVAL_REQUESTED_KEY not in store.data
 
-    def test_a_fresh_run_deletes_a_stale_transcript(self):
+    # On by default with retries: a transcript left by a try before the upgrade turned the default on.
+    @pytest.mark.parametrize("kwargs", [{}, {"retries": 2}], ids=["not-durable", "durable-by-default"])
+    def test_a_fresh_run_deletes_a_stale_transcript(self, kwargs):
         store = _FakeTaskStateStore()
         store.data[_TOOL_APPROVAL_TRANSCRIPT_KEY] = "left over from a try that ended while waiting"
 
         def answer(messages, info):
             return ModelResponse(parts=[TextPart("done")])
 
-        assert _operator(answer, [_Shop().toolset()]).execute(_context(store)) == "done"
+        assert _operator(answer, [_Shop().toolset()], **kwargs).execute(_context(store)) == "done"
         assert _TOOL_APPROVAL_TRANSCRIPT_KEY not in store.data
 
     def test_deny_on_timeout_sets_reject_as_the_timeout_default(self):
@@ -355,6 +359,134 @@ class TestPause:
                 _operator(model, [FunctionToolset(tools=[slow_job])]).execute(_context(_FakeTaskStateStore()))
 
 
+class TestNotifiers:
+    """``tool_approval_notifiers`` tell the reviewer about each request the task writes."""
+
+    def test_a_notifier_is_called_once_the_request_is_written(self):
+        requests_written_when_notified = []
+
+        def record_requests_written(context):
+            requests_written_when_notified.append(upsert.call_count)
+
+        op = _operator(
+            _lookup_and_refund,
+            [_Shop().toolset()],
+            tool_approval_notifiers=CallbackNotifier(record_requests_written),
+        )
+        with patch(UPSERT, autospec=True) as upsert:
+            with pytest.raises(TaskAwaitingInput):
+                op.execute(_context(_FakeTaskStateStore()))
+
+        assert requests_written_when_notified == [1]
+
+    def test_notifier_templates_read_the_request_as_the_reviewer_sees_it(self):
+        notifier = RecordingNotifier()
+        op = _operator(_lookup_and_refund, [_Shop().toolset()], tool_approval_notifiers=[notifier])
+        # Not the operator that runs: Airflow 3.1.0 to 3.1.2 leave the Dag's original in the context.
+        ctx = {**_context(_FakeTaskStateStore()), "task": _operator(_lookup_and_refund, [])}
+
+        with patch(UPSERT, autospec=True) as upsert:
+            with pytest.raises(TaskAwaitingInput):
+                op.execute(ctx)
+
+        request = upsert.call_args.kwargs
+        assert request["subject"] == "Approve refund for task `t` (request 1)"
+        assert notifier.sent == [f"{request['subject']}: {request['body']}"]
+        # The notifier's own template fields are merged into a copy, not into the task's context.
+        assert "message" not in ctx
+
+    @pytest.mark.enable_redact
+    def test_a_notifier_sees_the_tool_arguments_masked_and_as_plain_text(self):
+        def call_api(url: str, api_key: str, note: str) -> str:
+            return "ok"
+
+        def model(messages, info):
+            arguments = {"url": "https://x", "api_key": "s3cr3t", "note": "{{ 7 * 6 }}"}
+            return ModelResponse(parts=[ToolCallPart("call_api", arguments)])
+
+        notifier = RecordingNotifier(message="{{ task.body }}")
+        op = _operator(
+            model, [FunctionToolset(tools=[call_api]).approval_required()], tool_approval_notifiers=notifier
+        )
+
+        _pause(op, {**_context(_FakeTaskStateStore()), "task": op})
+
+        (sent,) = notifier.sent
+        assert "https://x" in sent
+        assert "s3cr3t" not in sent
+        # What the model wrote is text in the message, never a template.
+        assert "{{ 7 * 6 }}" in sent
+
+    @patch(REPEAT_SUPPORTED, True)
+    def test_every_pause_notifies_and_a_resume_that_finishes_does_not(self):
+        shop, store = _Shop(), _FakeTaskStateStore()
+        # Each resume is a fresh process, which loads the Dag's notifier again.
+        notifiers = [RecordingNotifier(message="{{ task.subject }}") for _ in range(3)]
+        ops = [_operator(_two_refunds, [shop.toolset()], tool_approval_notifiers=n) for n in notifiers]
+        contexts = [{**_context(store), "task": op} for op in ops]
+
+        with patch(UPSERT, autospec=True):
+            with pytest.raises(TaskAwaitingInput) as first:
+                ops[0].execute(contexts[0])
+            with pytest.raises(TaskAwaitingInput) as second:
+                ops[1].resume_after_tool_approval(contexts[1], **first.value.kwargs, event=APPROVE)
+            output = ops[2].resume_after_tool_approval(contexts[2], **second.value.kwargs, event=APPROVE)
+
+        assert [notifier.sent for notifier in notifiers] == [
+            ["Approve refund for task `t` (request 1)"],
+            ["Approve refund for task `t` (request 2)"],
+            [],
+        ]
+        assert output == "refunded order 1 | refunded order 2"
+
+    def test_a_notifier_that_fails_does_not_stop_the_others_or_the_pause(self):
+        def fail(context):
+            raise RuntimeError("slack is down")
+
+        delivered = []
+        op = _operator(
+            _lookup_and_refund,
+            [_Shop().toolset()],
+            tool_approval_notifiers=[CallbackNotifier(fail), CallbackNotifier(delivered.append)],
+        )
+
+        paused = _pause(op, _context(_FakeTaskStateStore()))
+
+        assert len(delivered) == 1
+        assert paused.method_name == "resume_after_tool_approval"
+
+    @patch(REPEAT_SUPPORTED, False)
+    def test_a_notifier_template_error_fails_the_task_before_it_asks(self):
+        """Before 3.4 a task instance asks once per Dag run, so a template mistake must not use the request up."""
+        store = _FakeTaskStateStore()
+        # Compiles, so it gets past the check at the start of the task and fails when rendered.
+        notifier = RecordingNotifier(message="{{ 1 // 0 }}")
+        op = _operator(_lookup_and_refund, [_Shop().toolset()], tool_approval_notifiers=notifier)
+
+        with patch(UPSERT, autospec=True) as upsert:
+            with pytest.raises(ZeroDivisionError):
+                op.execute({**_context(store), "task": op})
+
+        upsert.assert_not_called()
+        assert _TOOL_APPROVAL_REQUESTED_KEY not in store.data
+
+    @pytest.mark.parametrize(
+        ("param", "feature"),
+        [("tool_approval_notifiers", {}), ("hitl_notifiers", {"enable_hitl_review": True})],
+    )
+    def test_a_single_notifier_is_accepted(self, param, feature):
+        notifier = RecordingNotifier()
+
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **{param: notifier}, **feature)
+
+        assert getattr(op, param) == [notifier]
+
+    @pytest.mark.parametrize("param", ["tool_approval_notifiers", "hitl_notifiers"])
+    def test_a_value_that_is_not_a_notifier_fails_at_parse_time(self, param):
+        with pytest.raises(TypeError, match=f"{param} must be a BaseNotifier or an iterable"):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **{param: "slack"})
+
+
 class TestResume:
     def test_approve_runs_the_call_once_and_finishes(self):
         shop, store = _Shop(), _FakeTaskStateStore()
@@ -369,6 +501,21 @@ class TestResume:
         assert "refunded order 1" in output
         assert "order 1 costs $10" in output
         assert _TOOL_APPROVAL_TRANSCRIPT_KEY not in store.data
+
+    def test_a_pause_from_before_the_durable_default_resumes_without_a_journal(self):
+        """A task that paused before an upgrade turned durable execution on by default still finishes."""
+        shop, store = _Shop(), _FakeTaskStateStore()
+        paused = _pause(
+            _operator(_lookup_and_refund, [shop.toolset()], retries=2, durable=False), _context(store)
+        )
+
+        resumed = _operator(_lookup_and_refund, [shop.toolset()], retries=2)
+        output = resumed.resume_after_tool_approval(_context(store), **paused.kwargs, event=APPROVE)
+
+        assert shop.calls == [("lookup", 1), ("refund", 1)]
+        assert "refunded order 1" in output
+        capabilities = resumed.llm_hook.create_agent.call_args.kwargs["capabilities"]
+        assert not [c for c in capabilities if isinstance(c, AirflowDurability)]
 
     def test_the_resumed_run_can_be_cancelled_by_on_kill(self):
         shop, store = _Shop(), _FakeTaskStateStore()
@@ -830,8 +977,12 @@ def _fails_once_after_refund(model_fn):
     return model
 
 
+# How the tests of durable approval turn durable execution on; ``TestDurable`` runs each test both ways.
+_DURABLE_ON: dict[str, Any] = {"durable": True}
+
+
 def _durable(model_fn, toolsets, **kwargs) -> AgentOperator:
-    return _operator(model_fn, toolsets, durable=True, **kwargs)
+    return _operator(model_fn, toolsets, **{**_DURABLE_ON, **kwargs})
 
 
 def _durable_pause(op: AgentOperator, ctx: Any) -> TaskAwaitingInput:
@@ -841,7 +992,13 @@ def _durable_pause(op: AgentOperator, ctx: Any) -> TaskAwaitingInput:
 
 
 class TestDurable:
-    """With ``durable=True`` the approval is a step of the journal, and the resume replays up to it."""
+    """Under durable execution the approval is a step of the journal, and the resume replays up to it."""
+
+    @pytest.fixture(
+        autouse=True, params=[{"durable": True}, {"retries": 2}], ids=["durable-true", "default-with-retries"]
+    )
+    def durable_kwargs(self, request, monkeypatch) -> None:
+        monkeypatch.setattr(f"{__name__}._DURABLE_ON", request.param)
 
     def test_pauses_without_saving_a_transcript_or_reporting_a_failed_run(self):
         shop, store = _Shop(), _FakeTaskStateStore()
@@ -874,6 +1031,8 @@ class TestDurable:
         assert shop.calls == [("lookup", 1), ("refund", 1)]
         # One request before the pause, and one after it: the first is replayed on resume.
         assert model.calls == 2
+        # Success deletes the journal and the saved answers; before 3.4 the note that it asked stays.
+        assert set(store.data) <= {_TOOL_APPROVAL_REQUESTED_KEY}
 
     def test_reject_tells_the_agent_why_and_skips_the_call(self):
         shop, store = _Shop(), _FakeTaskStateStore()
@@ -891,19 +1050,46 @@ class TestDurable:
         """On Airflow 3.3 asking again would also fail the task, as it asks once per task instance."""
         shop, store = _Shop(), _FakeTaskStateStore()
         model = _fails_once_after_refund(_lookup_and_refund)
+        first_try, retry = [], []
+        first_notifier, retry_notifier = CallbackNotifier(first_try.append), CallbackNotifier(retry.append)
         with patch(REPEAT_SUPPORTED, repeat_supported):
-            paused = _durable_pause(_durable(model, [shop.toolset()]), _context(store))
+            paused = _durable_pause(
+                _durable(model, [shop.toolset()], tool_approval_notifiers=first_notifier), _context(store)
+            )
             with pytest.raises(RuntimeError, match="model unavailable"):
                 _durable(model, [shop.toolset()]).resume_after_durable_tool_approval(
                     _context(store), **paused.kwargs, event=APPROVE
                 )
 
             with patch(UPSERT, autospec=True) as upsert:
-                output = _durable(model, [shop.toolset()]).execute(_context(store, try_number=2))
+                output = _durable(model, [shop.toolset()], tool_approval_notifiers=retry_notifier).execute(
+                    _context(store, try_number=2)
+                )
 
         upsert.assert_not_called()
+        assert len(first_try) == 1
+        assert retry == []
         assert shop.calls == [("lookup", 1), ("refund", 1)]
         assert output == "order 1 costs $10 | refunded order 1"
+        # Success deletes the journal and the saved answers. Before 3.4 the task instance keeps
+        # the note that it asked, so a later try or clear does not ask again.
+        assert store.data == ({} if repeat_supported else {_TOOL_APPROVAL_REQUESTED_KEY: True})
+
+    def test_a_notifier_that_starts_its_own_event_loop_is_delivered(self):
+        """The durable run asks from inside the agent's event loop, where ``asyncio.run`` cannot start another."""
+        delivered = []
+
+        async def send() -> None:
+            delivered.append("sent")
+
+        notifier = CallbackNotifier(lambda context: asyncio.run(send()))
+
+        _durable_pause(
+            _durable(_lookup_and_refund, [_Shop().toolset()], tool_approval_notifiers=notifier),
+            _context(_FakeTaskStateStore()),
+        )
+
+        assert delivered == ["sent"]
 
     def test_a_tool_that_raises_approval_required_itself_is_not_asked_about_again_on_retry(self):
         refunds = []
@@ -1342,7 +1528,7 @@ class TestDurable:
                 python_callable=lambda: "Refund order 1",
                 llm_conn_id="llm",
                 toolsets=[shop.toolset()],
-                durable=True,
+                **_DURABLE_ON,
             )
             op.llm_hook = MagicMock(spec=["create_agent"])
             op.llm_hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(_lookup_and_refund), **kw)

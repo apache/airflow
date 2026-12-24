@@ -89,7 +89,7 @@ class TestMwaaHook:
         mock_error_log.assert_called_once_with(expected_log)
 
     @pytest.mark.parametrize("generate_local_token", [pytest.param(True), pytest.param(False)])
-    @mock.patch("airflow.providers.amazon.aws.hooks.mwaa.requests.Session")
+    @mock.patch("airflow.providers.amazon.aws.hooks.mwaa.requests.Session", autospec=True)
     def test_invoke_rest_api_local_token_parameter(
         self, mock_create_session, generate_local_token, mock_conn
     ):
@@ -104,7 +104,7 @@ class TestMwaaHook:
         else:
             mock_conn.invoke_rest_api.assert_called_once()
 
-    @mock.patch.object(MwaaHook, "_get_session_conn")
+    @mock.patch.object(MwaaHook, "_get_session_conn", autospec=True)
     def test_invoke_rest_api_fallback_success_when_iam_fails_with_airflow2(
         self, mock_get_session_conn, mock_conn, example_responses
     ):
@@ -138,7 +138,7 @@ class TestMwaaHook:
         mock_response.raise_for_status.assert_called_once()
         assert retval == {k: v for k, v in example_responses["success"].items() if k != "ResponseMetadata"}
 
-    @mock.patch.object(MwaaHook, "_get_session_conn")
+    @mock.patch.object(MwaaHook, "_get_session_conn", autospec=True)
     def test_invoke_rest_api_fallback_success_when_iam_fails_with_airflow3(
         self, mock_get_session_conn, mock_conn, example_responses
     ):
@@ -182,7 +182,7 @@ class TestMwaaHook:
         mock_response.raise_for_status.assert_called_once()
         assert retval == {k: v for k, v in example_responses["success"].items() if k != "ResponseMetadata"}
 
-    @mock.patch.object(MwaaHook, "_get_session_conn")
+    @mock.patch.object(MwaaHook, "_get_session_conn", autospec=True)
     def test_invoke_rest_api_using_local_session_token_failure(
         self, mock_get_session_conn, example_responses
     ):
@@ -212,7 +212,7 @@ class TestMwaaHook:
             pytest.param(b"", id="empty_body"),
         ],
     )
-    @mock.patch.object(MwaaHook, "_get_session_conn")
+    @mock.patch.object(MwaaHook, "_get_session_conn", autospec=True)
     def test_invoke_rest_api_using_local_session_token_failure_non_json_body(
         self, mock_get_session_conn, error_body
     ):
@@ -225,7 +225,7 @@ class TestMwaaHook:
         mock_session.request.return_value = response
         mock_get_session_conn.return_value = (mock_session, HOSTNAME, None)
 
-        mock_error_log = mock.MagicMock()
+        mock_error_log = mock.MagicMock(spec=self.hook.log.error)
         self.hook.log.error = mock_error_log
 
         with pytest.raises(requests.HTTPError) as caught_error:
@@ -237,7 +237,7 @@ class TestMwaaHook:
         assert caught_error.value.response.status_code == 502
         mock_error_log.assert_called_once_with(error_body.decode())
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.mwaa.requests.Session")
+    @mock.patch("airflow.providers.amazon.aws.hooks.mwaa.requests.Session", autospec=True)
     def test_get_session_conn_airflow2(self, mock_create_session, mock_conn):
         token = "token"
         mock_conn.create_web_login_token.return_value = {"WebServerHostname": HOSTNAME, "WebToken": token}
@@ -258,7 +258,7 @@ class TestMwaaHook:
 
         assert retval == (mock_session, HOSTNAME, mock_login_response)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.mwaa.requests.Session")
+    @mock.patch("airflow.providers.amazon.aws.hooks.mwaa.requests.Session", autospec=True)
     def test_get_session_conn_airflow3(self, mock_create_session, mock_conn):
         token = "token"
         mock_conn.create_web_login_token.return_value = {"WebServerHostname": HOSTNAME, "WebToken": token}

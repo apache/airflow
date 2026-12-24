@@ -45,13 +45,13 @@ class TestCustomDynamoDBServiceWaiters:
     @pytest.fixture
     def mock_describe_export(self):
         """Mock ``DynamoDBHook.Client.describe_export`` method."""
-        with mock.patch.object(self.client, "describe_export") as m:
+        with mock.patch.object(self.client, "describe_export", autospec=True) as m:
             yield m
 
     @pytest.fixture
     def mock_describe_import(self):
         """Mock ``DynamoDBHook.Client.describe_import`` method."""
-        with mock.patch.object(self.client, "describe_import") as m:
+        with mock.patch.object(self.client, "describe_import", autospec=True) as m:
             yield m
 
     def test_service_waiters(self):

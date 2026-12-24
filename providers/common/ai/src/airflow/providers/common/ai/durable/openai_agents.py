@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import copy
 import json
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_jsonable_python
@@ -63,19 +63,38 @@ except ImportError as e:
     raise AirflowOptionalProviderFeatureException(e)
 
 from airflow.providers.common.ai.durable.fingerprint import _digest, fingerprint_tool_call
-from airflow.providers.common.ai.durable.journal import _EXECUTING_STEP, current_journal
+from airflow.providers.common.ai.durable.journal import (
+    _EXECUTING_STEP,
+    _get_task_context_and_attempt,
+    current_journal,
+)
 from airflow.providers.common.ai.exceptions import DurableJournalError, UnsupportedToolDeferralError
-from airflow.providers.common.ai.mixins.approval import LLMApprovalMixin
+from airflow.providers.common.ai.mixins.approval import (
+    TOOL_APPROVAL_TIMEOUT_DENIAL,
+    LLMApprovalMixin,
+    normalize_assigned_users,
+    validate_tool_approval_timeout,
+)
 from airflow.providers.common.ai.tools.openai_agents import _REPLAY_RETRY, _RETRY_COUNT, _RetryLimitReached
-from airflow.providers.common.ai.utils.coroutines import run_coroutine_sync
+from airflow.providers.common.ai.utils.coroutines import run_coroutine_on_thread_loop
 from airflow.providers.common.ai.utils.masking import dumps_masked, mask_secrets
+from airflow.providers.common.ai.utils.notifiers import (
+    check_notifier_templates,
+    normalize_notifiers,
+    render_notifiers,
+    send_notifications,
+)
 from airflow.providers.common.ai.utils.task_logger import get_task_logger
 from airflow.providers.common.compat.sdk import Param, get_current_context
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_4_PLUS
 from airflow.providers.standard.operators.python import PythonOperator
 
+if AIRFLOW_V_3_4_PLUS:
+    from airflow.sdk.exceptions import TaskAwaitingInput
+
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Iterable
+    from datetime import timedelta
 
     from agents import (
         AgentOutputSchemaBase,
@@ -92,7 +111,9 @@ if TYPE_CHECKING:
     from agents.tool_context import ToolContext
 
     from airflow.providers.common.ai.durable.journal import DurableRun, JournalStep
-    from airflow.providers.standard.utils.hitl import InputResponse
+    from airflow.providers.common.compat.notifier import BaseNotifier
+    from airflow.providers.standard.utils.hitl import AnswerLog, InputResponse
+    from airflow.sdk.execution_time.hitl import HITLUser
 
 __all__ = ["run_durably", "run_durably_sync"]
 
@@ -132,6 +153,10 @@ async def run_durably(
     input: str | list[TResponseInputItem],
     *,
     run_config: RunConfig | None = None,
+    tool_approval_timeout: timedelta | None = None,
+    on_tool_approval_timeout: Literal["fail", "deny"] = "fail",
+    tool_approval_assigned_users: HITLUser | Iterable[HITLUser] | None = None,
+    tool_approval_notifiers: BaseNotifier | Iterable[BaseNotifier] | None = None,
     **kwargs: Any,
 ) -> RunResult:
     """
@@ -189,15 +214,34 @@ async def run_durably(
     :param starting_agent: The agent to run.
     :param input: The prompt, as for ``Runner.run``.
     :param run_config: As for ``Runner.run``.
+    :param tool_approval_timeout: How long each approval request waits for a decision.
+        ``None`` (default) waits indefinitely. Must be positive.
+    :param on_tool_approval_timeout: What a timed-out request does: ``"fail"`` (default)
+        fails the task, ``"deny"`` rejects the call so the agent carries on without it, and
+        needs a ``tool_approval_timeout``. There is no approve-on-timeout.
+    :param tool_approval_assigned_users: Users allowed to decide, as ``{"id": ..., "name": ...}``
+        dicts. ``None`` (default) leaves it to anyone who can act on the task's Required Actions.
+    :param tool_approval_notifiers: Notifiers called each time the task pauses for an approval,
+        with ``{{ task.subject }}`` and ``{{ task.body }}`` holding the request. A template
+        that does not compile fails the task before the agent runs, and one that does not render
+        fails it before the request is written. A delivery that fails or hangs is only logged.
     :param kwargs: Passed to ``Runner.run``, such as ``max_turns`` or ``context``.
     :raises ValueError: When ``previous_response_id``, ``conversation_id`` or
         ``auto_previous_response_id`` is passed: a replayed call never reaches the
-        conversation OpenAI keeps for them.
+        conversation OpenAI keeps for them. Also when ``on_tool_approval_timeout`` is
+        unknown, or ``"deny"`` without a positive ``tool_approval_timeout``.
+    :raises TypeError: When ``tool_approval_assigned_users`` is not a user dict or an
+        iterable of them, or ``tool_approval_notifiers`` is not a notifier or an iterable of them.
     :raises UnsupportedToolDeferralError: When the run stops for a tool call that needs
         approval and cannot pause for it: before Airflow 3.4 or without a standard provider
         that has ``request_input()``, with a ``session``, or for a call by an agent whose
         model is not recorded. The task fails without retrying.
     """
+    validate_tool_approval_timeout(tool_approval_timeout, on_tool_approval_timeout)
+    assigned_users = normalize_assigned_users(
+        tool_approval_assigned_users, param="tool_approval_assigned_users"
+    )
+    notifiers = normalize_notifiers(tool_approval_notifiers, param="tool_approval_notifiers")
     if (journal := current_journal()) is None:
         return await Runner.run(starting_agent, input, run_config=run_config, **kwargs)
     if stateful := [name for name in _SERVER_SIDE_STATE if kwargs.get(name)]:
@@ -205,6 +249,9 @@ async def run_durably(
             f"run_durably() cannot replay a run that keeps its conversation on OpenAI's servers "
             f"({', '.join(stateful)}): a replayed model call never reaches it."
         )
+    # Without a running task there is no Dag to check the templates against.
+    if notifiers and (task_context := _get_task_context_and_attempt()) is not None:
+        check_notifier_templates(notifiers, dag=task_context[0]["dag"])
     durable_run = journal.start_run()
     config = copy.copy(run_config) if run_config is not None else RunConfig()
     config.model_provider = _DurableModelProvider(config.model_provider, durable_run)
@@ -225,7 +272,16 @@ async def run_durably(
     answered: set[str] = set()
     while result.interruptions:
         result = await run(
-            _answer_approvals(result, durable_run, answered, has_session=kwargs.get("session") is not None)
+            _answer_approvals(
+                result,
+                durable_run,
+                answered,
+                has_session=kwargs.get("session") is not None,
+                timeout=tool_approval_timeout,
+                on_timeout=on_tool_approval_timeout,
+                assigned_users=assigned_users,
+                notifiers=notifiers,
+            )
         )
     if _answer_left_unread(durable_run, answered):
         _did_not_come_back(durable_run)
@@ -242,12 +298,26 @@ def run_durably_sync(
     run_config: RunConfig | None = None,
     **kwargs: Any,
 ) -> RunResult:
-    """Run :func:`run_durably` from synchronous code, such as a plain ``@task``."""
-    return run_coroutine_sync(run_durably(starting_agent, input, run_config=run_config, **kwargs))
+    """
+    Run :func:`run_durably` from synchronous code, such as a plain ``@task``.
+
+    Like ``Runner.run_sync``, it runs on the thread's event loop and leaves it open, so several
+    calls in one task can share a client: the SDK's own shared HTTP client, or one ``AsyncOpenAI``.
+    That holds for calls from synchronous code; in async code, ``await run_durably(...)``.
+    """
+    return run_coroutine_on_thread_loop(run_durably(starting_agent, input, run_config=run_config, **kwargs))
 
 
 def _answer_approvals(
-    result: RunResult, durable_run: DurableRun, answered: set[str], *, has_session: bool
+    result: RunResult,
+    durable_run: DurableRun,
+    answered: set[str],
+    *,
+    has_session: bool,
+    timeout: timedelta | None,
+    on_timeout: Literal["fail", "deny"],
+    assigned_users: list[HITLUser],
+    notifiers: list[BaseNotifier],
 ) -> RunState[Any]:
     """
     Return the run's state with every pending tool call approved or rejected by a person.
@@ -287,10 +357,17 @@ def _answer_approvals(
             # The task resumed with an answer to a call this run never reached; asking about
             # this one instead would never end, and request_input() refuses to.
             _did_not_come_back(durable_run, stopped_at_another_call=True)
-        answer = request_input(
-            subject=f"{item.agent.name} wants to call {item.tool_name}",
+        # Not len(answered), which skips calls that already ran. A replayed question computes a later
+        # number that nobody sees, as request_input() returns its answer without writing a request.
+        answer_log = _get_answer_log()
+        request_number = len(answer_log.answers) + 1 if answer_log is not None else 1
+        answer = _request_and_notify(
+            request_input,
+            notifiers,
+            subject=f"{item.agent.name} wants to call {item.tool_name} (request {request_number})",
             body=_describe_call(item),
             options=[LLMApprovalMixin.APPROVE, LLMApprovalMixin.REJECT],
+            defaults=[LLMApprovalMixin.REJECT] if on_timeout == "deny" else None,
             # An empty default, not None: some UI versions show a null one as "[object Object]".
             params={
                 "reason": Param(
@@ -299,6 +376,8 @@ def _answer_approvals(
                     description="Sent to the agent when you reject the call (optional).",
                 )
             },
+            assigned_users=assigned_users,
+            timeout=timeout,
             key=key,
         )
         answered.add(key)
@@ -307,12 +386,54 @@ def _answer_approvals(
             log.info("Durable: %s approved by %s", item.tool_name, responder)
             state.approve(item)
         else:
+            if answer["timedout"]:
+                log.info(
+                    "Durable: %s denied: nobody answered within tool_approval_timeout=%s",
+                    item.tool_name,
+                    timeout,
+                )
+                state.reject(item, rejection_message=TOOL_APPROVAL_TIMEOUT_DENIAL)
+                continue
             log.info("Durable: %s rejected by %s", item.tool_name, responder)
             # A field left empty comes back as None or "", and some UI versions send the param's spec.
             reason = answer["params_input"].get("reason")
             reason = reason.strip() if isinstance(reason, str) else ""
             state.reject(item, rejection_message=reason or None)
     return state
+
+
+def _request_and_notify(
+    request_input: Callable[..., InputResponse],
+    notifiers: list[BaseNotifier],
+    *,
+    subject: str,
+    body: str,
+    key: str,
+    **request: Any,
+) -> InputResponse:
+    """
+    Ask through ``request_input()``, and run the notifiers when that pauses the task.
+
+    The notifiers are not passed to ``request_input()``: it renders them after writing the request, so
+    a bad template leaves a request behind, and a failed delivery fails the task. It also does not
+    set ``{{ task.subject }}`` or ``{{ task.body }}`` for their templates.
+    """
+    rendered = []
+    if notifiers:
+        answer_log = _get_answer_log()
+        if answer_log is None or key not in answer_log.answers:
+            context = get_current_context()
+            # A copy, so the request's subject and body are not set on the running operator.
+            asking: Any = copy.copy(context["task"])
+            asking.subject, asking.body = subject, body
+            # Before the request exists, so a template that cannot render leaves nothing waiting.
+            rendered = render_notifiers(notifiers, context, task=asking)
+    try:
+        return request_input(subject=subject, body=body, key=key, **request)
+    except TaskAwaitingInput:
+        # The pause is what says the request was written; an answer returns instead.
+        send_notifications(rendered)
+        raise
 
 
 def _answer_left_unread(durable_run: DurableRun, answered: set[str], *, asking: str | None = None) -> bool:
@@ -322,12 +443,7 @@ def _answer_left_unread(durable_run: DurableRun, answered: set[str], *, asking: 
     ``asking`` is the key the run is about to ask for; an answer already given to it is read
     by that call rather than left unread.
     """
-    try:
-        # Optional: the answer log comes with request_input(), newer than the standard provider common.ai requires.
-        from airflow.providers.standard.utils.hitl import answer_log_var
-    except ImportError:
-        return False
-    answer_log = answer_log_var.get()
+    answer_log = _get_answer_log()
     return (
         answer_log is not None
         and answer_log.latest.startswith(f"{durable_run.key}:")
@@ -368,6 +484,16 @@ def _get_request_input() -> Callable[..., InputResponse] | None:
     except ImportError:
         return None
     return request_input
+
+
+def _get_answer_log() -> AnswerLog | None:
+    """Return the answers this try of the task has received, or ``None`` where there are none to read."""
+    try:
+        # Optional: the answer log comes with request_input(), newer than the standard provider common.ai requires.
+        from airflow.providers.standard.utils.hitl import answer_log_var
+    except ImportError:
+        return None
+    return answer_log_var.get()
 
 
 def _cannot_pause(result: RunResult, durable_run: DurableRun, reason: str) -> NoReturn:

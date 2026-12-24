@@ -21,12 +21,14 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 import os
 import sys
 import warnings
 from collections.abc import Sequence
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Literal
+from time import sleep
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from kubernetes.client import BatchV1Api, Configuration, models as k8s
 from kubernetes.client.api_client import ApiClient
@@ -98,8 +100,9 @@ class KubernetesJobOperator(KubernetesPodOperator):
         'Background' - allow the garbage collector to delete the dependents in the background;
         'Foreground' - a cascading policy that deletes all dependents in the foreground.
         Default value is 'Foreground'.
-    :param discover_pods_retry_number: Number of time list_namespaced_pod will be performed to discover
-        already running pods.
+    :param discover_pods_retry_number: Number of retries after the initial pod discovery attempt. Defaults to 3.
+    :param discover_pods_retry_delay: Seconds to wait between pod discovery attempts. Defaults to 2.
+        Set to 0 to retry immediately.
     :param unwrap_single: Unwrap single result from the pod. For example, when set to `True` - if the XCom
         result should be `['res']`, the final result would be `'res'`. Default is True to support backward
         compatibility.
@@ -125,9 +128,12 @@ class KubernetesJobOperator(KubernetesPodOperator):
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         on_kill_propagation_policy: Literal["Foreground", "Background", "Orphan"] = "Foreground",
         discover_pods_retry_number: int = 3,
+        discover_pods_retry_delay: float = 2,
         unwrap_single: bool = True,
         **kwargs,
     ) -> None:
+        if not math.isfinite(discover_pods_retry_delay) or discover_pods_retry_delay < 0:
+            raise ValueError("discover_pods_retry_delay must be finite and non-negative")
         self._pod = None
         super().__init__(**kwargs)
         self.job_template_file = job_template_file
@@ -147,6 +153,7 @@ class KubernetesJobOperator(KubernetesPodOperator):
         self.deferrable = deferrable
         self.on_kill_propagation_policy = on_kill_propagation_policy
         self.discover_pods_retry_number = discover_pods_retry_number
+        self.discover_pods_retry_delay = discover_pods_retry_delay
         self.unwrap_single = unwrap_single
 
     @property
@@ -216,14 +223,15 @@ class KubernetesJobOperator(KubernetesPodOperator):
             job_request_obj=self.job_request_obj
         )
 
+        job_metadata = cast("k8s.V1ObjectMeta", self.job.metadata)
         ti = context["ti"]
-        ti.xcom_push(key="job_name", value=self.job.metadata.name)
-        ti.xcom_push(key="job_namespace", value=self.job.metadata.namespace)
+        ti.xcom_push(key="job_name", value=job_metadata.name)
+        ti.xcom_push(key="job_namespace", value=job_metadata.namespace)
 
         try:
             if self.wait_until_job_complete:
                 self.pods: Sequence[k8s.V1Pod] = self.get_pods(
-                    pod_request_obj=self.pod_request_obj, context=context
+                    pod_request_obj=cast("k8s.V1Pod", self.pod_request_obj), context=context
                 )
 
                 if self.deferrable:
@@ -245,8 +253,8 @@ class KubernetesJobOperator(KubernetesPodOperator):
                         # fail loudly when the sidecar cannot be killed rather than hang.
                         xcom_result.append(self.extract_xcom(pod=pod, ignore_kill_failure=False))
                 self.job = self.hook.wait_until_job_complete(
-                    job_name=self.job.metadata.name,
-                    namespace=self.job.metadata.namespace,
+                    job_name=cast("str", job_metadata.name),
+                    namespace=cast("str", job_metadata.namespace),
                     job_poll_interval=self.job_poll_interval,
                 )
                 if self.get_logs:
@@ -260,8 +268,9 @@ class KubernetesJobOperator(KubernetesPodOperator):
             ti.xcom_push(key="job", value=self.job.to_dict())
             if self.wait_until_job_complete:
                 if error_message := self.hook.is_job_failed(job=self.job):
+                    job_metadata = cast("k8s.V1ObjectMeta", self.job.metadata)
                     raise AirflowException(
-                        f"Kubernetes job '{self.job.metadata.name}' is failed with error '{error_message}'"
+                        f"Kubernetes job '{job_metadata.name}' is failed with error '{error_message}'"
                     )
                 if self.do_xcom_push:
                     return xcom_result[0] if self.unwrap_single and len(xcom_result) == 1 else xcom_result
@@ -384,15 +393,16 @@ class KubernetesJobOperator(KubernetesPodOperator):
             log.warning("Template file %s does not exist", path)
 
         api_client = ApiClient(configuration=Configuration())
-        return api_client._ApiClient__deserialize_model(job, k8s.V1Job)
+        return api_client._ApiClient__deserialize_model(job or {}, k8s.V1Job)  # type: ignore[attr-defined]
 
     def on_kill(self) -> None:
         self._killed = True
         if self.job:
             job = self.job
-            kwargs = {
-                "name": job.metadata.name,
-                "namespace": job.metadata.namespace,
+            job_metadata = cast("k8s.V1ObjectMeta", job.metadata)
+            kwargs: dict[str, Any] = {
+                "name": job_metadata.name,
+                "namespace": job_metadata.namespace,
                 "propagation_policy": self.on_kill_propagation_policy,
             }
             if self.termination_grace_period is not None:
@@ -427,7 +437,7 @@ class KubernetesJobOperator(KubernetesPodOperator):
         # Skip cleanup when control is leaving execute() via TaskDeferred: the
         # deferred trigger still needs the monitoring pods to exist; the pods
         # will be cleaned up by execute_complete() on resume.
-        exc = sys.exc_info()[1]
+        exc = sys.exception()
         if isinstance(exc, TaskDeferred):
             return
         for pod in getattr(self, "pods", None) or []:
@@ -543,26 +553,27 @@ class KubernetesJobOperator(KubernetesPodOperator):
         )
 
         job = self.reconcile_jobs(job_template, job)
+        job_metadata = cast("k8s.V1ObjectMeta", job.metadata)
 
         # Account for job name prefix when generating/truncating the name
         max_base_length = POD_NAME_MAX_LENGTH - len(JOB_NAME_PREFIX)
 
-        if not job.metadata.name:
-            job.metadata.name = create_unique_id(
+        if not job_metadata.name:
+            job_metadata.name = create_unique_id(
                 task_id=self.task_id, unique=self.random_name_suffix, max_length=max_base_length
             )
         elif self.random_name_suffix:
             # user has supplied job name, we're just adding suffix
-            job.metadata.name = add_unique_suffix(name=job.metadata.name, max_len=max_base_length)
+            job_metadata.name = add_unique_suffix(name=job_metadata.name, max_len=max_base_length)
 
-        job.metadata.name = f"{JOB_NAME_PREFIX}{job.metadata.name}"
+        job_metadata.name = f"{JOB_NAME_PREFIX}{job_metadata.name}"
 
-        if not job.metadata.namespace:
+        if not job_metadata.namespace:
             hook_namespace = self.hook.get_namespace()
             job_namespace = self.namespace or hook_namespace or self._incluster_namespace or "default"
-            job.metadata.namespace = job_namespace
+            job_metadata.namespace = job_namespace
 
-        self.log.info("Building job %s ", job.metadata.name)
+        self.log.info("Building job %s ", job_metadata.name)
 
         return job
 
@@ -628,16 +639,19 @@ class KubernetesJobOperator(KubernetesPodOperator):
     def get_pods(
         self, pod_request_obj: k8s.V1Pod, context: Context, *, exclude_checked: bool = True
     ) -> Sequence[k8s.V1Pod]:
-        """Return an already-running pods if exists."""
+        """Discover the pods created for the job."""
         label_selector = self._build_find_pod_label_selector(context, exclude_checked=exclude_checked)
         pod_list: Sequence[k8s.V1Pod] = []
         retry_number: int = 0
+        pod_metadata = cast("k8s.V1ObjectMeta", pod_request_obj.metadata)
 
         while retry_number <= self.discover_pods_retry_number:
             if len(pod_list) == self.parallelism:
                 break
+            if retry_number and self.discover_pods_retry_delay:
+                sleep(self.discover_pods_retry_delay)
             pod_list = self.client.list_namespaced_pod(
-                namespace=pod_request_obj.metadata.namespace,
+                namespace=cast("str", pod_metadata.namespace),
                 label_selector=label_selector,
             ).items
             retry_number += 1
@@ -727,8 +741,7 @@ class KubernetesDeleteJobOperator(BaseOperator):
             if self.delete_on_status not in ("Complete", "Failed", None):
                 raise AirflowException(
                     "The `delete_on_status` parameter must be one of 'Complete', 'Failed' or None. "
-                    "The current value is %s",
-                    str(self.delete_on_status),
+                    f"The current value is {self.delete_on_status}"
                 )
 
             if self.wait_for_completion:
