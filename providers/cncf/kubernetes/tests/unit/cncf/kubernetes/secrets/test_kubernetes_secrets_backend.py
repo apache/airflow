@@ -34,7 +34,9 @@ MODULE_PATH = "airflow.providers.cncf.kubernetes.secrets.kubernetes_secrets_back
 
 def _make_secret(data: dict[str, str], name: str = "some-secret") -> V1Secret:
     """Create a V1Secret with base64-encoded data."""
-    encoded = {k: base64.b64encode(v.encode("utf-8")).decode("utf-8") for k, v in data.items()}
+    encoded: dict[str, str | bytes] = {
+        k: base64.b64encode(v.encode("utf-8")).decode("utf-8") for k, v in data.items()
+    }
     return V1Secret(data=encoded, metadata=V1ObjectMeta(name=name))
 
 

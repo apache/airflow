@@ -48,6 +48,7 @@ class TestKubernetesCliDefinition:
                     SimpleNamespace(
                         name="KubernetesExecutor",
                         module_path="airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor",
+                        connector_source=None,
                     )
                 ]
                 importlib.reload(cli_parser)

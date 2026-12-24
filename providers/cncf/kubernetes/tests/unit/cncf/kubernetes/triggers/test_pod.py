@@ -35,11 +35,22 @@ from airflow.providers.cncf.kubernetes.hooks.kubernetes import AsyncKubernetesHo
 from airflow.providers.cncf.kubernetes.triggers.pod import ContainerState, KubernetesPodTrigger
 from airflow.providers.cncf.kubernetes.utils.pod_manager import PodPhase
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 from airflow.triggers.base import TriggerEvent
 from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_3_PLUS
+
+
+class _RuntimeTaskInstanceFallback:
+    pass
+
+
+_RUNTIME_TASK_INSTANCE_SPEC: type = _RuntimeTaskInstanceFallback
+if AIRFLOW_V_3_0_PLUS:
+    from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
+
+    _RUNTIME_TASK_INSTANCE_SPEC = RuntimeTaskInstance
+
 
 TRIGGER_PATH = "airflow.providers.cncf.kubernetes.triggers.pod.KubernetesPodTrigger"
 HOOK_PATH = "airflow.providers.cncf.kubernetes.hooks.kubernetes.AsyncKubernetesHook"
@@ -1017,7 +1028,7 @@ class TestKubernetesPodTrigger:
             schedule_timeout=STARTUP_TIMEOUT_SECS,
         )
         trigger.task_instance = MagicMock(
-            spec=RuntimeTaskInstance, dag_id="my_dag", task_id="my_task", run_id=run_id, map_index=-1
+            spec=_RUNTIME_TASK_INSTANCE_SPEC, dag_id="my_dag", task_id="my_task", run_id=run_id, map_index=-1
         )
 
         assert await trigger.get_task_state() == TaskInstanceState.SUCCESS
@@ -1045,7 +1056,11 @@ class TestKubernetesPodTrigger:
             schedule_timeout=STARTUP_TIMEOUT_SECS,
         )
         trigger.task_instance = MagicMock(
-            spec=RuntimeTaskInstance, dag_id="my_dag", task_id="map_group.task_a", run_id=run_id, map_index=2
+            spec=_RUNTIME_TASK_INSTANCE_SPEC,
+            dag_id="my_dag",
+            task_id="map_group.task_a",
+            run_id=run_id,
+            map_index=2,
         )
 
         assert await trigger.get_task_state() == TaskInstanceState.FAILED
@@ -1074,7 +1089,11 @@ class TestKubernetesPodTrigger:
             schedule_timeout=STARTUP_TIMEOUT_SECS,
         )
         trigger.task_instance = MagicMock(
-            spec=RuntimeTaskInstance, dag_id="my_dag", task_id="map_group.task_a", run_id=run_id, map_index=2
+            spec=_RUNTIME_TASK_INSTANCE_SPEC,
+            dag_id="my_dag",
+            task_id="map_group.task_a",
+            run_id=run_id,
+            map_index=2,
         )
 
         with pytest.raises(AirflowException) as exc_info:

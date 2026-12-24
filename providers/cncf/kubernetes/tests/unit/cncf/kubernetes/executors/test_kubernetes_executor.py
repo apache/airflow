@@ -363,7 +363,10 @@ class TestAirflowKubernetesScheduler:
             ),
         ],
     )
-    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats",
+        spec=["incr", "timer"],
+    )
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
     @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.client", spec=True)
     @mock.patch(
@@ -434,7 +437,10 @@ class TestAirflowKubernetesScheduler:
             ),
         ],
     )
-    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats",
+        spec=["incr", "timer"],
+    )
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
     @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.client", spec=True)
     @mock.patch(
@@ -504,7 +510,10 @@ class TestAirflowKubernetesScheduler:
             ),
         ],
     )
-    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats",
+        spec=["incr", "timer"],
+    )
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
     @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.client", spec=True)
     @mock.patch(
@@ -571,7 +580,10 @@ class TestAirflowKubernetesScheduler:
             ),
         ],
     )
-    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats",
+        spec=["incr", "timer"],
+    )
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
     @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.client", spec=True)
     @mock.patch(
@@ -631,7 +643,10 @@ class TestAirflowKubernetesScheduler:
             ),
         ],
     )
-    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats",
+        spec=["incr", "timer"],
+    )
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
     @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.client", spec=True)
     @mock.patch(
@@ -694,7 +709,10 @@ class TestAirflowKubernetesScheduler:
             ),
         ],
     )
-    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.Stats",
+        spec=["incr", "timer"],
+    )
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
     @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.client", spec=True)
     @mock.patch(
