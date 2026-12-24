@@ -19,8 +19,9 @@ The tasks and groups of a validated document, as the Dag will hold them.
 
 Each task and group is given the id Python gives it, every reference is
 resolved to such an id, and each ``{$arg: name}`` is replaced by the value
-bound to *name*. The edges between tasks are then known, groups' included, so
-cycles are reported here, before anything is built.
+bound to *name*, or by a :class:`MappedArgRef` if a mapped group binds it. The
+edges between tasks are then known, groups' included, so cycles are reported
+here, before anything is built.
 """
 
 from __future__ import annotations
@@ -34,7 +35,8 @@ from typing import TYPE_CHECKING, Any
 import attrs
 
 from airflow.sdk.importers.yaml_importer.models._document import Group, Task
-from airflow.sdk.importers.yaml_importer.models._values import ArgRef, Literal, XComRef
+from airflow.sdk.importers.yaml_importer.models._mapping import ExpandPlaceholder, ExpandRef
+from airflow.sdk.importers.yaml_importer.models._values import ArgRef, Literal, MappedArgRef, XComRef
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, MutableMapping
@@ -76,6 +78,18 @@ class Node:
     def needs(self) -> list[str]:
         """What this node's ``needs:`` names; nothing for the root group."""
         return [] if self.item is None else self.item.needs
+
+    @property
+    def is_mapped_group(self) -> bool:
+        return isinstance(self.item, Group) and self.item.is_mapped
+
+    @property
+    def is_mapped_task(self) -> bool:
+        if not isinstance(task := self.item, Task):
+            return False
+        return task.expand_kwargs is not None or any(
+            isinstance(v, ExpandRef) for v in task.arguments.values()
+        )
 
     @property
     def depth(self) -> int:
@@ -140,6 +154,8 @@ class DocumentStructure:
     """
     The ``needs:`` edges, in the order the builder applies them.
 
+    A mapped group also needs each task it expands over, as Python makes it.
+
     Each is ``(upstream, downstream)``, a task or group id each. An edge between
     two tasks comes first. An edge to or from a group connects its roots or
     leaves at the time it is applied, as ``>>`` does in Python, so those come
@@ -165,6 +181,7 @@ def build_structure(doc: DagDocument) -> DocumentStructure:
     templates = set(doc.templates)
     for node in root.iter_descendants():
         _resolve_references(node, nodes, templates=templates)
+    _check_mapped_groups(root)
     _bind_arguments(root, scopes=[])
     edges, build_order = _order_edges(root, nodes)
     return DocumentStructure(root=root, nodes=nodes, edges=edges, build_order=build_order)
@@ -254,6 +271,40 @@ def _resolve_references(node: Node, nodes: dict[str, Node], *, templates: set[st
         xcom_ref.target = str(target.dag_id)
 
 
+def _check_mapped_groups(root: Node) -> None:
+    """Reject mapping a task or group inside a mapped group, which is not supported yet."""
+    for node in root.iter_descendants():
+        if not node.is_mapped_group:
+            continue
+        for inner in node.iter_descendants():
+            if inner.is_mapped_group or inner.is_mapped_task:
+                raise ValueError(
+                    f"{inner.describe()} is mapped inside mapped {node.describe()}; "
+                    f"$expand inside a mapped group is not supported yet"
+                )
+
+
+def _get_group_bindings(node: Node) -> dict[str, Any]:
+    """
+    Return the names group *node* binds for the items inside it.
+
+    A mapped argument, ``$expand`` or ``{$: expand}``, has no value until a
+    task reads it, so it binds a :class:`MappedArgRef`.
+    """
+    group = node.group
+    if not group.is_mapped:
+        return group.with_
+    source_refs = tuple(group.iter_expand_xcom_refs())
+    return {
+        name: (
+            MappedArgRef(group_id=str(node.dag_id), name=name, source_refs=source_refs)
+            if isinstance(value, (ExpandRef, ExpandPlaceholder))
+            else value
+        )
+        for name, value in group.with_.items()
+    }
+
+
 def _bind_arguments(node: Node, *, scopes: list[dict[str, Any]]) -> None:
     """
     Replace each ``{$arg: name}`` below *node* with the value bound to *name*.
@@ -265,7 +316,7 @@ def _bind_arguments(node: Node, *, scopes: list[dict[str, Any]]) -> None:
         item = child.item
         if isinstance(item, Group):
             _substitute(item.with_, scopes, where=child.describe())
-            _bind_arguments(child, scopes=[*scopes, item.with_])
+            _bind_arguments(child, scopes=[*scopes, _get_group_bindings(child)])
         elif isinstance(item, Task):
             _substitute(item.with_, scopes, where=child.describe())
             if item.run is not None:
@@ -280,7 +331,15 @@ def _substitute(arguments: MutableMapping[str, Any], scopes: list[dict[str, Any]
         bound = next((scope[value.name] for scope in reversed(scopes) if value.name in scope), None)
         if bound is None:
             raise ValueError(f"{where}: no enclosing group binds {value.name!r}, read by $arg")
-        arguments[name] = _read_at(bound, value, where=where).model_copy(deep=True)
+        if isinstance(bound, MappedArgRef):
+            if value.at:
+                raise ValueError(
+                    f"{where}: cannot read {value.at[0]!r} of $arg {value.name!r}, which is mapped in "
+                    f"group {bound.group_id!r}; its value is known only at run time"
+                )
+            arguments[name] = bound
+        else:
+            arguments[name] = _read_at(bound, value, where=where).model_copy(deep=True)
 
 
 def _read_at(bound: Any, ref: ArgRef, *, where: str) -> Any:
@@ -340,6 +399,19 @@ class _TaskGraph:
         return sorted(t for t in members if self.downstream[t].isdisjoint(members))
 
 
+def _iter_expand_needs(root: Node, nodes: dict[str, Node]) -> Iterator[tuple[Node, Node]]:
+    """Yield an edge from each task a mapped group expands over to the group."""
+    for node in root.iter_descendants():
+        if not node.is_mapped_group:
+            continue
+        for ref in node.group.iter_expand_xcom_refs():
+            if node.contains(upstream := nodes[ref.target]):
+                raise ValueError(
+                    f"{node.describe()} cannot expand over {upstream.describe()}, which it contains"
+                )
+            yield upstream, node
+
+
 def _get_common_group_depth(a: Node, b: Node) -> int:
     ancestors = set()
     node: Node | None = a
@@ -364,6 +436,11 @@ def _order_edges(root: Node, nodes: dict[str, Node]) -> tuple[list[tuple[str, st
             graph.add(xcom_ref.target, str(task.dag_id), via=set())
 
     declared = [(nodes[up], node) for node in root.iter_descendants() for up in node.needs]
+    declared_ids = {(up.dag_id, down.dag_id) for up, down in declared}
+    for up, down in _iter_expand_needs(root, nodes):
+        if (up.dag_id, down.dag_id) not in declared_ids:
+            declared_ids.add((up.dag_id, down.dag_id))
+            declared.append((up, down))
     between_tasks = [(u, d) for u, d in declared if not u.is_group and not d.is_group]
     with_groups = sorted(
         ((u, d) for u, d in declared if u.is_group or d.is_group),
