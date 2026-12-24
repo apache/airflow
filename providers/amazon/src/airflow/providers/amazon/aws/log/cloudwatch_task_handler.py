@@ -24,6 +24,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -159,9 +160,21 @@ def _check_bool(instance: Any, attribute: attrs.Attribute, value: Any) -> None:
         raise ValueError(f"Invalid {attribute.name} {value!r}: expected true or false")
 
 
+def _check_positive_number(instance: Any, attribute: attrs.Attribute, value: Any) -> None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(f"Invalid {attribute.name} {value!r}: expected a positive int or float")
+
+
 # How long, in seconds, a task log's stream listing is reused, and how many listings are kept.
 _STREAM_NAMES_TTL = 60
 _STREAM_NAMES_MAX_ENTRIES = 1024
+# Watchtower defaults to 60 s, which loses up to a minute of logs on an abrupt stop (kill -9 / OOM).
+_DEFAULT_SEND_INTERVAL = 5
 
 
 def _unregister_handler_from_stdlib(handler: logging.Handler) -> None:
@@ -193,6 +206,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
     log_group_arn: str
     log_stream_name: str = ""
+    send_interval: int | float = attrs.field(default=_DEFAULT_SEND_INTERVAL, validator=_check_positive_number)
     log_group: str = attrs.field(init=False, repr=False)
     region_name: str = attrs.field(init=False, repr=False)
     _live_handlers: ClassVar[weakref.WeakSet[watchtower.CloudWatchLogHandler]] = weakref.WeakSet()
@@ -262,6 +276,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             log_group_name=self.log_group,
             log_stream_name=self.log_stream_name,
             use_queues=True,
+            send_interval=self.send_interval,  # type: ignore[arg-type]
             boto3_client=self.hook.get_conn(),
             json_serialize_default=_json_serialize or json_serialize_legacy,
         )
@@ -363,6 +378,13 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             return
 
         handler.flush()
+        with contextlib.suppress(AttributeError, TypeError):
+            for stream, q in list(handler.queues.items()):
+                if q.unfinished_tasks > 0:
+                    self.log.warning(
+                        "Timed out waiting to flush CloudWatch log stream %s; queued items remain",
+                        stream,
+                    )
 
     def _flush_stream(self, path: os.PathLike | str) -> None:
         handler = self._cached_handler
@@ -381,14 +403,23 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
         try:
             queues = handler.queues
+            target_stream = direct
             q = queues.get(direct)
             if q is None and dir_stream is not None:
                 # Rotated and held watcher files share the live file's stream under its producer dir.
+                target_stream = dir_stream
                 q = queues.get(dir_stream)
             if q is not None:
                 q.put(handler.FLUSH)
                 with q.all_tasks_done:
-                    q.all_tasks_done.wait_for(lambda: q.unfinished_tasks == 0, timeout=handler.FLUSH_TIMEOUT)
+                    drained = q.all_tasks_done.wait_for(
+                        lambda: q.unfinished_tasks == 0, timeout=handler.FLUSH_TIMEOUT
+                    )
+                if not drained:
+                    self.log.warning(
+                        "Timed out waiting to flush CloudWatch log stream %s; queued items remain",
+                        target_stream,
+                    )
         except (AttributeError, TypeError):
             if dir_stream is not None:
                 if not self._warned_flush_fallback:
