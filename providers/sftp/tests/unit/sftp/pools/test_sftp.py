@@ -17,9 +17,12 @@
 from __future__ import annotations
 
 import asyncio
+from unittest import mock
 
 import pytest
 from asyncssh import (
+    OPEN_CONNECT_FAILED,
+    ChannelOpenError,
     SFTPBadMessage,
     SFTPConnectionLost,
     SFTPFailure,
@@ -27,8 +30,10 @@ from asyncssh import (
     SFTPNoSuchFile,
     SFTPOpUnsupported,
     SFTPPermissionDenied,
+    SSHClientConnection,
 )
 
+from airflow.providers.sftp.hooks.sftp import SFTPHookAsync
 from airflow.providers.sftp.pools.sftp import SFTPClientPool, _is_connection_faulty
 
 
@@ -444,3 +449,34 @@ class TestSFTPClientPool:
         # Ensure permit is returned after failure so a later acquire can proceed.
         assert state.semaphore is not None
         assert state.semaphore._value == pool.pool_size
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(ChannelOpenError(OPEN_CONNECT_FAILED, "Session refused"), id="sftp-refused"),
+            pytest.param(asyncio.CancelledError(), id="cancelled"),
+        ],
+    )
+    @pytest.mark.asyncio
+    @mock.patch.object(SFTPHookAsync, "_get_conn", autospec=True)
+    async def test_acquire_closes_ssh_connection_when_sftp_fails_to_start(
+        self, mock_get_conn, error, monkeypatch
+    ):
+        ssh_conns = []
+
+        def connect(hook):
+            ssh_conn = mock.create_autospec(SSHClientConnection, instance=True)
+            ssh_conn.start_sftp_client.side_effect = error
+            ssh_conns.append(ssh_conn)
+            return ssh_conn
+
+        mock_get_conn.side_effect = connect
+        pool = SFTPClientPool("sftp_refused_conn", pool_size=1)
+        monkeypatch.setattr(pool, "_create_connection_retry_base_delay", 0)
+
+        with pytest.raises(type(error)):
+            await pool.acquire()
+
+        assert ssh_conns
+        for ssh_conn in ssh_conns:
+            ssh_conn.close.assert_called_once_with()
