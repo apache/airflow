@@ -3896,7 +3896,7 @@ def _get_relevant_map_indexes(
 
 
 def find_relevant_relatives(
-    normal_tasks: Collection[str],
+    normal_tasks: Iterable[str],
     mapped_tasks: Iterable[tuple[str, int]],
     *,
     direction: Literal["upstream", "downstream"],
@@ -3958,7 +3958,7 @@ def find_relevant_relatives(
                 _visit_relevant_relatives_for_mapped(visiting_mapped)
                 visited.update(visiting_mapped, visiting_normal)
 
-    _visit_relevant_relatives_for_normal(normal_tasks)
+    _visit_relevant_relatives_for_normal(set(normal_tasks))
     _visit_relevant_relatives_for_mapped(mapped_tasks)
     return visited
 
