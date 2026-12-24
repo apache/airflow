@@ -18,12 +18,12 @@
     "favorite": {
       "all": "전체",
       "favorite": "즐겨찾기",
-      "unfavorite": "즐겨찾기 해제"
+      "unfavorite": "즐겨찾기 아님"
     },
     "favoriteState": "즐겨찾기 상태",
     "favoriteStatePlaceholder": "즐겨찾기 상태 선택...",
     "hasAssetSchedule": "에셋 기반 스케줄 있음",
-    "hasImportErrors": "가져오기 오류가 있습니다.",
+    "hasImportErrors": "가져오기 오류 있음",
     "noTimetableTypesFound": "타임테이블 유형을 찾을 수 없습니다",
     "paused": {
       "active": "활성",
@@ -32,7 +32,7 @@
     },
     "pausedPlaceholder": "일시 중지 상태 선택...",
     "pausedState": "일시 중지 상태",
-    "requiresHitlAction": "필수 작업",
+    "requiresHitlAction": "필수 작업 대기 중",
     "runIdPatternFilter": "Dag 실행 검색",
     "runState": "실행 상태",
     "runStatePlaceholder": "실행 상태 선택...",

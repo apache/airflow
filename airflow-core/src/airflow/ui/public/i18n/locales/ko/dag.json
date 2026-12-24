@@ -12,7 +12,7 @@
     "hourly": "시간별",
     "legend": {
       "less": "적음",
-      "mixed": "보통",
+      "mixed": "혼합",
       "more": "많음"
     },
     "navigation": {
@@ -26,7 +26,7 @@
     "noRuns": "실행이 없습니다",
     "plannedRunsCapped": "이 Dag는 계획된 실행이 너무 많아 모두 표시할 수 없습니다. 가장 이른 실행만 표시합니다.",
     "totalRuns": "총 실행 수",
-    "week": "주 {{weekNumber}}",
+    "week": "{{weekNumber}}주차",
     "weekdays": {
       "friday": "금",
       "monday": "월",
@@ -91,9 +91,9 @@
   "failingWatcherTriggers_other": "실패 중인 Watcher 트리거 {{count, number}}개",
   "grid": {
     "buttons": {
-      "newerRuns": "최신 실행",
+      "newerRuns": "더 최근 실행",
       "olderRuns": "이전 실행",
-      "resetToLatest": "최신 버전으로 재설정",
+      "resetToLatest": "최신 실행으로 돌아가기",
       "toggleGroup": "그룹 토글",
       "toggleMappedTask": "매핑된 태스크 토글"
     },
@@ -139,7 +139,7 @@
     "info": "정보",
     "noTryNumber": "시도 횟수 없음",
     "search": {
-      "matchCount": "{{total, number}}개 중 {{current, number}}개",
+      "matchCount": "{{current, number}} / {{total, number}}",
       "nextMatch": "다음 일치 항목",
       "noMatches": "일치하는 결과 없음",
       "placeholder": "로그 검색",
@@ -167,7 +167,7 @@
       },
       "title": "실행별 반복 횟수"
     },
-    "iterationLabel": "반복 {{index}}",
+    "iterationLabel": "{{index}}번째 반복",
     "iterations": "반복",
     "outcome": "결과",
     "reason": {
@@ -239,7 +239,7 @@
       "durationGte": "최소 실행 시간(초)",
       "durationGteHint": "매핑된 태스크의 경우 모든 인스턴스에 걸친 총 소요 시간을 기준으로 합니다.",
       "mapIndex": "최소 맵 인덱스",
-      "mapIndexHint": "매핑된 태스크를 해당 인덱스까지 펼쳐 표시합니다.",
+      "mapIndexHint": "맵 인덱스가 이 값 이상까지 있는 매핑된 태스크만 표시합니다.",
       "selectStatus": "상태 선택",
       "selectTaskGroup": "태스크 그룹 선택",
       "title": "태스크 필터"
@@ -254,7 +254,7 @@
       }
     },
     "taskStreamFilter": {
-      "activeFilter": "필터 적용하기",
+      "activeFilter": "활성 필터",
       "clearFilter": "필터 지우기",
       "clickTask": "필터 기준으로 사용할 태스크를 선택하려면 클릭하세요",
       "depth": "깊이",
@@ -317,7 +317,7 @@
     "clearAll": {
       "resource": "모든 태스크 상태 저장소",
       "title": "모든 태스크 상태 저장소 삭제",
-      "warning": "모든 태스크 상태 저장소가 삭제됩니다. 외부 작업을 추적하기 위해 이 저장소를 사용하는 태스크는 처음부터 다시 실행하지 않으면 작업을 재개할 수 없습니다."
+      "warning": "태스크 로그 페이지에 표시되는 작업 재연결 및 재개 기록을 포함해 모든 태스크 상태 저장소가 삭제됩니다. 외부 작업을 추적하기 위해 이 저장소를 사용하는 태스크는 처음부터 다시 실행하지 않으면 작업을 재개할 수 없습니다."
     },
     "delete": "태스크 상태 저장소 삭제",
     "deleteWarning": "태스크가 저장된 메모리를 잃게 됩니다. 태스크가 이 키를 사용하여 외부 작업(예: 외부 작업 ID)을 추적하고 있다면, 해당 작업을 재개할 수 없습니다.",

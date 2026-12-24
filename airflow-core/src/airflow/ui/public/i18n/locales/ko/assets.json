@@ -51,7 +51,7 @@
   "filters": {
     "groupPlaceholder": "그룹 검색",
     "hasEvents": "이벤트 있음",
-    "lastEventDateRange": "마지막 이벤트 기간"
+    "lastEventDateRange": "마지막 이벤트 날짜"
   },
   "group": "그룹",
   "lastAssetEvent": "마지막 에셋 이벤트",
