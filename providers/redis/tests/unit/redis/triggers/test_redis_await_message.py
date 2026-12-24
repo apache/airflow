@@ -111,3 +111,37 @@ class TestAwaitMessageTrigger:
         assert task.done() is False
         task.cancel()
         asyncio.get_event_loop().stop()
+
+    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn")
+    @pytest.mark.asyncio
+    async def test_trigger_run_reads_past_subscribe_confirmations_without_sleeping(self, mock_redis_conn):
+        trigger = AwaitMessageTrigger(channels=["a", "b"], poll_interval=60)
+        mock_redis_conn.return_value.pubsub.return_value.get_message.side_effect = [
+            {"type": "subscribe", "channel": b"a", "data": 1},
+            {"type": "subscribe", "channel": b"b", "data": 2},
+            {"type": "message", "channel": b"a", "data": b"d1"},
+        ]
+
+        event = await asyncio.wait_for(trigger.run().__anext__(), timeout=10)
+
+        assert event.payload["data"] == "d1"
+
+    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn")
+    @pytest.mark.asyncio
+    async def test_trigger_run_yields_every_message_and_keeps_the_subscription(self, mock_redis_conn):
+        trigger = AwaitMessageTrigger(channels="test", poll_interval=60)
+        pubsub = mock_redis_conn.return_value.pubsub.return_value
+        pubsub.get_message.side_effect = [
+            {"type": "subscribe", "channel": b"test", "data": 1},
+            {"type": "message", "channel": b"test", "data": b"d1"},
+            {"type": "message", "channel": b"test", "data": b"d2"},
+            {"type": "message", "channel": b"test", "data": b"d3"},
+        ]
+
+        trigger_gen = trigger.run()
+        events = [await asyncio.wait_for(trigger_gen.__anext__(), timeout=10) for _ in range(3)]
+        await trigger_gen.aclose()
+
+        assert [event.payload["data"] for event in events] == ["d1", "d2", "d3"]
+        pubsub.subscribe.assert_called_once_with("test")
+        pubsub.close.assert_called_once()
