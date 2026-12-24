@@ -20,6 +20,10 @@
 Changelog
 ---------
 
+.. note::
+    The provider now requires ``openai>=3.72.0``, the first release whose Managed Agents API accepts
+    an outcome. The new ``outcome`` argument of ``OpenAIAgentSessionOperator`` needs it.
+
 3.0.1
 .....
 
