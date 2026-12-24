@@ -101,6 +101,19 @@ export class TaskTimeoutError extends Error {
   }
 }
 
+/**
+ * Thrown from a task handler to skip the task.
+ *
+ * The task ends `skipped` and is not retried, as a Python task that raises
+ * `AirflowSkipException` does. The message, if there is one, is logged as the reason.
+ */
+export class SkipError extends Error {
+  constructor(message?: string) {
+    super(message);
+    this.name = "SkipError";
+  }
+}
+
 /** What the runtime puts in scope for the duration of one handler call. */
 export interface TaskScope {
   readonly ctx: TaskContext;

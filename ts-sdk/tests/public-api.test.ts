@@ -71,6 +71,7 @@ import {
   Label,
   NEVER_EXPIRE,
   SUPERVISOR_API_VERSION,
+  SkipError,
   TaskHandler,
   TaskTimeoutError,
   VariableNotFoundError,
@@ -376,6 +377,11 @@ describe("public API", () => {
     expect(timeoutErr).toBeInstanceOf(Error);
     expect(timeoutErr.name).toBe("TaskTimeoutError");
     expect(timeoutErr.timeoutSeconds).toBe(30);
+
+    const skipErr = new SkipError("nothing to load");
+    expect(skipErr).toBeInstanceOf(Error);
+    expect(skipErr.name).toBe("SkipError");
+    expect(skipErr.message).toBe("nothing to load");
   });
 
   it("reaches the runtime only through bundle.serve(), which takes nothing", () => {

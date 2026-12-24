@@ -78,6 +78,7 @@ import type { OperatorContext, OperatorOutcome } from "../sdk/operator.js";
 import { createExecutionTimeout, type ExecutionTimeout } from "./execution-timeout.js";
 import {
   runInTaskScope,
+  SkipError,
   TaskTimeoutError,
   type TaskContext,
   type TaskFunction,
@@ -583,6 +584,13 @@ async function runHandler(
     };
     return response;
   } catch (err) {
+    if (err instanceof SkipError) {
+      logs.info("Skipping task.", {
+        task_id: ctx.taskId,
+        ...(err.message && { reason: err.message }),
+      });
+      return { type: "TaskState", state: "skipped", end_date: new Date().toISOString() };
+    }
     // A handler that destructured a bound argument under a name nothing
     // folds to gets no error of its own, so a failing task says what its
     // call actually delivered.
