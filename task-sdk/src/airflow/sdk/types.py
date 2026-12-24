@@ -168,6 +168,9 @@ class RuntimeTaskInstanceProtocol(Protocol):
     @property
     def expanded_ti_count(self) -> int | None: ...
 
+    @property
+    def first_try_start_date(self) -> AwareDatetime | None: ...
+
     def xcom_pull(
         self,
         task_ids: str | Iterable[str] | None = None,

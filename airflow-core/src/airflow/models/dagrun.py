@@ -2433,6 +2433,7 @@ class DagRun(Base, LoggingMixin):
                 )
                 restored = ti.prepare_db_for_next_try(session) if ti.try_number > 0 else ti
                 restored.state = None
+                restored.first_try_start_date = None
 
         return task_ids
 

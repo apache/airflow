@@ -344,7 +344,7 @@ class TestGoogleCloudStoragePrefixSensor:
         )
         mock_hook.return_value.list.return_value = []
         with pytest.raises(AirflowException):
-            task.execute(mock.MagicMock)
+            task.execute({})
 
     @mock.patch("airflow.providers.google.cloud.sensors.gcs.GCSHook")
     @mock.patch("airflow.providers.google.cloud.sensors.gcs.GCSObjectsWithPrefixExistenceSensor.defer")

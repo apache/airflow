@@ -1,0 +1,5 @@
+A sensor's ``timeout`` now spans its retries in every mode
+
+A retry of a sensor only gets what is left of its ``timeout``, counted from the start of its first try. In Airflow 3 each retry started the ``timeout`` again, although the documentation said otherwise. This applies to sensors in ``reschedule`` and ``poke`` mode, and to deferrable sensors that pass a timeout when they defer. In Airflow 2, only ``reschedule`` mode worked this way.
+
+Clearing the sensor still starts a new ``timeout``. If you relied on each retry getting a full ``timeout``, increase ``timeout`` to cover all the tries.

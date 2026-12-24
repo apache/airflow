@@ -309,9 +309,10 @@ if the task has not stopped within ``[core] killed_task_cleanup_time`` seconds a
 (for example because it is blocked in native code), the supervisor sends it SIGTERM, and SIGKILL after the same
 period again. Tasks run by a language SDK do not raise ``AirflowTaskTimeout`` and are stopped only this way.
 
-In addition, sensors have a ``timeout`` parameter. This only matters for sensors in ``reschedule`` mode. ``timeout`` controls the maximum
-time allowed for the sensor to succeed. If ``timeout`` is breached, ``AirflowSensorTimeout`` will be raised and the sensor fails immediately
-without retrying.
+In addition, sensors have a ``timeout`` parameter. ``timeout`` controls the maximum time allowed for the sensor to succeed,
+counted from the start of its first try, in ``poke`` and ``reschedule`` mode and for a deferrable sensor that passes its
+``timeout`` when it defers. If ``timeout`` is breached, ``AirflowSensorTimeout`` will be raised and the sensor fails immediately
+without retrying. Clearing the sensor starts the count again.
 
 The following ``SFTPSensor`` example illustrates this. The ``sensor`` is in ``reschedule`` mode, meaning it
 is periodically executed and rescheduled until it succeeds.
