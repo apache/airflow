@@ -863,12 +863,15 @@ class MappedOperator(AbstractOperator):
         """Implement DAGNode."""
         return DagAttributeTypes.OP, self.task_id
 
-    def _expand_mapped_kwargs(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def _expand_mapped_kwargs(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
         """
         Get the kwargs to create the unmapped operator.
 
         This exists because taskflow operators expand against op_kwargs, not the
         entire operator kwargs dict.
+
+        :return: The mapped kwargs, and the items among them whose values are
+            already resolved and must not render.
         """
         return self._get_specified_expand_input().resolve(context)
 
@@ -923,6 +926,11 @@ class MappedOperator(AbstractOperator):
         op.is_teardown = is_teardown
         op.on_failure_fail_dagrun = on_failure_fail_dagrun
         op.returns_dag_result = self.returns_dag_result
+        # Only when changed on the mapped operator: __init__ may set its own.
+        if self.template_ext != self.operator_class.template_ext:
+            op.template_ext = self.template_ext
+        if self.template_fields != self.operator_class.template_fields:
+            op.template_fields = self.template_fields
         op.downstream_task_ids = self.downstream_task_ids
         op.upstream_task_ids = self.upstream_task_ids
         return op
@@ -978,17 +986,43 @@ class MappedOperator(AbstractOperator):
         if not jinja_env:
             jinja_env = self.get_template_env()
 
-        mapped_kwargs, seen_oids = self._expand_mapped_kwargs(context)
+        mapped_kwargs, resolved_kwargs = self._expand_mapped_kwargs(context)
         unmapped_task = self.unmap(mapped_kwargs)
         context_update_for_unmapped(context, unmapped_task)
 
-        # Since the operators that extend `BaseOperator` are not subclasses of
-        # `MappedOperator`, we need to call `_do_render_template_fields` from
-        # the unmapped task in order to call the operator method when we override
-        # it to customize the parsing of nested fields.
+        self._render_unmapped_template_fields(
+            unmapped_task,
+            resolved_kwargs=resolved_kwargs,
+            context=context,
+            jinja_env=jinja_env,
+        )
+
+    def _render_unmapped_template_fields(
+        self,
+        unmapped_task: BaseOperator,
+        *,
+        resolved_kwargs: Mapping[str, Any],
+        context: Context,
+        jinja_env: jinja2.Environment,
+    ) -> None:
+        """
+        Render the template fields of the task returned by ``unmap()``.
+
+        :param resolved_kwargs: Items returned by ``_expand_mapped_kwargs``
+            whose values must not render.
+        """
+        # A field still holding its resolved value is skipped, even if a partial
+        # value holds the same object: equal constants in a Dag file are one object.
+        resolved_fields = {f for f, v in resolved_kwargs.items() if getattr(unmapped_task, f, None) is v}
+        # Others are skipped by identity, for an argument stored under another
+        # name, unless a partial value holds the same object.
+        partial_oids = {id(v) for v in self.partial_kwargs.values()}
+        seen_oids = {id(v) for v in resolved_kwargs.values()} - partial_oids
+        # Rendered through the unmapped task in one call for all fields, since
+        # operators override _do_render_template_fields expecting that.
         unmapped_task._do_render_template_fields(
             parent=unmapped_task,
-            template_fields=self.template_fields,
+            template_fields=[f for f in self.template_fields if f not in resolved_fields],
             context=context,
             jinja_env=jinja_env,
             seen_oids=seen_oids,

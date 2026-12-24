@@ -60,7 +60,7 @@ class TestPagerdutyHook:
         hook = PagerdutyHook(token="pagerduty_param_token", pagerduty_conn_id=DEFAULT_CONN_ID)
         assert hook.token == "pagerduty_param_token", "token initialised."
 
-    @patch.object(pagerduty.RestApiV2Client, "rget")
+    @patch.object(pagerduty.RestApiV2Client, "rget", autospec=True)
     def test_get_service(self, rget):
         hook = PagerdutyHook(pagerduty_conn_id=DEFAULT_CONN_ID)
         mock_response_body = {
