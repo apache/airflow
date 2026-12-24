@@ -280,6 +280,15 @@ class TestKafkaSharedStreamProducerIntegration:
         finally:
             verifier.close()
 
+    def _get_committed(self, topic: str) -> int:
+        verifier = Consumer(
+            {"bootstrap.servers": BROKER, "group.id": self.group, "enable.auto.commit": False}
+        )
+        try:
+            return verifier.committed([TopicPartition(topic, 0)], timeout=10)[0].offset
+        finally:
+            verifier.close()
+
     @pytest.mark.asyncio
     async def test_watcher_coming_back_logs_offsets_committed_while_it_was_away(self, caplog):
         topic = f"shared-stream-it-away-{uuid.uuid4().hex[:8]}"
@@ -309,15 +318,16 @@ class TestKafkaSharedStreamProducerIntegration:
 
             _produce(topic, [b"m1", b"m2", b"m3"])
             await _wait_until(lambda: len(staying_values) == 4)
+            await _wait_until(lambda: self._get_committed(topic) == 4)
             manager.subscribe(trigger_id=3, trigger=make_leaving_trigger(), key=key)
 
             missed = [
-                (e["lane"], e["broadcasts"], e["first_position"], e["last_position"])
+                (e["lane"], e["consumed"], e["unresolved"], e["first_position"], e["last_position"])
                 for e in caplog
                 if e["event"]
                 == "Shared stream subscriber missed events the other subscribers consumed while it was away"
             ]
-            assert missed == [((topic, 0), 3, 1, 3)]
+            assert missed == [((topic, 0), 3, 0, 1, 3)]
         finally:
             await _cancel(leaving_task)
             await _cancel(staying_task)
@@ -345,13 +355,7 @@ class TestKafkaSharedStreamProducerIntegration:
             _produce(topic, [b"m0"])
             with pytest.raises(AckTimeout):
                 await asyncio.wait_for(anext(stuck_stream), timeout=30)
-            verifier = Consumer(
-                {"bootstrap.servers": BROKER, "group.id": self.group, "enable.auto.commit": False}
-            )
-            try:
-                assert verifier.committed([TopicPartition(topic, 0)], timeout=10)[0].offset < 0
-            finally:
-                verifier.close()
+            assert self._get_committed(topic) < 0
 
             returned_task = asyncio.create_task(
                 _collect_into(

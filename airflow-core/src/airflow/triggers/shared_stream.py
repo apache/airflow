@@ -136,13 +136,19 @@ stream others still read (its Dag was paused, or its filter raised and
 the trigger is restarted) does not get the events the others consume
 meanwhile. They are committed, and the subscriber comes back at the
 current position like any late subscriber. In ack mode the manager
-records, per lane, how many events were broadcast while it was away
-(a redelivered event counts again) and the lowest and highest
-:meth:`~SharedStreamProducer.get_event_position`, and logs them as a
-warning when a trigger with the same classpath and kwargs subscribes
-again. The record is in memory only: it is lost when the triggerer
-restarts or when the trigger comes back on another triggerer, and only
-the latest 100 subscribers that left a stream are kept.
+records, per lane, how many of the events broadcast while it was away
+the others acknowledged or rejected with no failure (an event the
+broker redelivers after that counts again), and the lowest and highest
+:meth:`~SharedStreamProducer.get_event_position` of them, and logs
+them as a warning when a trigger with the same classpath and kwargs
+subscribes again. Events that failed or that no subscriber
+took are left out: the producer is expected to redeliver them, so the
+subscriber that comes back can still get them. The warning also gives
+how many events broadcast while it was away are still unresolved; they
+are missed too if the others acknowledge them. The record is in memory
+only: it is lost when the triggerer restarts or when the trigger comes
+back on another triggerer, and only the latest 100 subscribers that
+left a stream are kept.
 
 **``shared_stream_subscriber_queue_size`` in ack mode**: the bound is
 still "unprocessed raw events per subscriber". The manager does **not**
@@ -485,11 +491,12 @@ class SharedStreamProducer(ABC):
 
         Used only to log which events a subscriber missed while it was away
         from the stream, so positions in one lane must compare with ``<``
-        (e.g. a Kafka offset). Called synchronously during fan-out while such
-        a subscriber is away, so it must be cheap and must not block. If it
-        raises, or returns positions that do not compare, the error is logged
-        once and the positions are left out. The default returns ``None``, and
-        the log gives only how many events were broadcast.
+        (e.g. a Kafka offset). Called synchronously when an event broadcast
+        while such a subscriber was away is resolved, so it must be cheap and
+        must not block. If it raises, or returns positions that do not
+        compare, the error is logged once and the positions are left out. The
+        default returns ``None``, and the log gives only how many events there
+        were.
         """
         return None
 
@@ -536,14 +543,20 @@ class _OutstandingEntry:
     acked: int = 0
     failed: int = 0
     rejected: int = 0
+    # The records of the subscribers that were away when the event was broadcast.
+    missed_by: list[dict[Hashable, _MissedEvents]] = field(default_factory=list)
+
+    def may_be_missed(self) -> bool:
+        """Whether the producer may commit it: a failed event, or one no subscriber took, is redelivered."""
+        return not self.failed and (bool(self.pending) or self.acked > 0 or self.rejected > 0)
 
 
 @dataclass(slots=True)
 class _MissedEvents:
-    """Events of one lane broadcast to the other subscribers while a subscriber was away."""
+    """Events of one lane the other subscribers resolved while a subscriber was away."""
 
-    # A redelivered event is broadcast, and counted, again.
-    broadcasts: int = 0
+    # Kafka redelivers the events after a held one although they were resolved: they count again.
+    consumed: int = 0
     first_position: Any = None
     last_position: Any = None
     # False once an event of the lane had no position: the range would leave it out.
@@ -711,6 +724,8 @@ class _SharedStreamGroup:
                     while lane_queue and not self._outstanding[lane_queue[0]].pending:
                         head_id = lane_queue.popleft()
                         entry = self._outstanding.pop(head_id)
+                        if entry.missed_by and entry.may_be_missed():
+                            self._record_missed(producer, entry.broker_payload, lane, entry.missed_by)
                         batch.append(
                             AdvanceItem(
                                 entry.broker_payload,
@@ -812,11 +827,9 @@ class _SharedStreamGroup:
                         broker_payload=broker_payload,
                         lane=lane,
                         bindings={trigger_id: _SubscriberBinding() for trigger_id in snapshot},
+                        missed_by=list(self._missed.values()),
                     )
                     lane_queue.append(event_id)
-                    # Also with no subscriber left to ack: the event is then committed at once.
-                    if self._missed:
-                        self._record_missed(ack_producer, broker_payload, lane)
                     if not snapshot:
                         # No subscribers to ack — the entry is born resolved;
                         # route it through the pump so broker advances stay
@@ -888,19 +901,26 @@ class _SharedStreamGroup:
                 except Exception as exc:
                     self.log.warning("Producer aclose failed", key=self.key, exc_info=exc)
 
-    def _record_missed(self, producer: SharedStreamProducer, broker_payload: Any, lane: Hashable) -> None:
-        # Failing the poll here would fail it again for every new group while the record exists.
+    def _record_missed(
+        self,
+        producer: SharedStreamProducer,
+        broker_payload: Any,
+        lane: Hashable,
+        records: list[dict[Hashable, _MissedEvents]],
+    ) -> None:
+        # Failing the stream here would fail it again for every new group while the record exists.
         position = None
         if not self._event_position_failed:
             try:
                 position = producer.get_event_position(broker_payload)
             except Exception as exc:
                 self._stop_event_positions("get_event_position failed", exc)
-        for lanes in self._missed.values():
+        # A record already logged when its subscriber came back is updated with no effect.
+        for lanes in records:
             missed = lanes.get(lane)
             if missed is None:
                 missed = lanes[lane] = _MissedEvents()
-            missed.broadcasts += 1
+            missed.consumed += 1
             if not missed.positions_known:
                 continue
             if position is None:
@@ -1182,9 +1202,9 @@ class _SharedStreamGroup:
         Register ``trigger_id`` as a subscriber and return its raw event stream.
 
         ``identity`` names the subscriber across trigger restarts. In ack mode,
-        the events broadcast while a subscriber with an identity is away are
-        recorded for :meth:`SharedStreamManager.subscribe` to log when it
-        comes back.
+        the events the other subscribers resolve while a subscriber with an
+        identity is away are recorded for :meth:`SharedStreamManager.subscribe`
+        to log when it comes back.
         """
         if trigger_id in self._subscribers:
             raise RuntimeError(f"Trigger {trigger_id} already subscribed to shared stream {self.key!r}")
@@ -1195,6 +1215,14 @@ class _SharedStreamGroup:
         if self._ack_required:
             return self._ack_drain(trigger_id, queue)
         return _drain(queue)
+
+    def count_unresolved_missed(self, record: dict[Hashable, _MissedEvents]) -> dict[Hashable, int]:
+        """Count, per lane, the events not advanced yet that the subscriber of ``record`` may have missed."""
+        unresolved: dict[Hashable, int] = {}
+        for entry in self._outstanding.values():
+            if entry.may_be_missed() and any(lanes is record for lanes in entry.missed_by):
+                unresolved[entry.lane] = unresolved.get(entry.lane, 0) + 1
+        return unresolved
 
     def _start_missed_record_for(self, trigger_id: int) -> None:
         # A force-failed subscriber gets no more events, so its record starts then, not when it unsubscribes.
@@ -1414,7 +1442,7 @@ class SharedStreamManager:
         identity = self._get_subscriber_identity(trigger) if group._ack_required else None
         stream = group.subscribe(trigger_id, identity=identity)
         if identity is not None:
-            self._log_missed(trigger_id=trigger_id, key=key, identity=identity)
+            self._log_missed(trigger_id=trigger_id, group=group, identity=identity)
         return stream
 
     def _get_subscriber_identity(self, trigger: BaseEventTrigger) -> Hashable | None:
@@ -1428,15 +1456,20 @@ class SharedStreamManager:
             )
             return None
 
-    def _log_missed(self, *, trigger_id: int, key: Hashable, identity: Hashable) -> None:
-        lanes = self._missed.get(key, {}).pop(identity, None)
-        for lane, missed in (lanes or {}).items():
+    def _log_missed(self, *, trigger_id: int, group: _SharedStreamGroup, identity: Hashable) -> None:
+        lanes = self._missed.get(group.key, {}).pop(identity, None)
+        if lanes is None:
+            return
+        unresolved = group.count_unresolved_missed(lanes)
+        for lane in [*lanes, *(lane for lane in unresolved if lane not in lanes)]:
+            missed = lanes.get(lane, _MissedEvents())
             self.log.warning(
                 "Shared stream subscriber missed events the other subscribers consumed while it was away",
-                key=key,
+                key=group.key,
                 trigger_id=trigger_id,
                 lane=lane,
-                broadcasts=missed.broadcasts,
+                consumed=missed.consumed,
+                unresolved=unresolved.get(lane, 0),
                 first_position=missed.first_position if missed.positions_known else None,
                 last_position=missed.last_position if missed.positions_known else None,
             )

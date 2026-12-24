@@ -80,6 +80,8 @@ For parameter definitions take a look at :class:`~airflow.providers.apache.kafka
 Triggers that share a consumer also share its committed offsets. When the Dag of one of them is paused, or its
 trigger fails and is restarted, the other triggers keep committing, so that trigger never gets the messages sent in the
 meantime: it comes back at the current offset. The triggerer then logs a warning with the first and last offset it
-missed in each partition. A trigger alone on its topics has no one committing for it, so it gets the messages sent
+missed in each partition, and how many messages the others were still processing. Messages held for redelivery, because
+a trigger failed on them or no trigger was left to take them, are not listed: the trigger gets them when it comes back.
+A trigger alone on its topics has no one committing for it, so it gets the messages sent
 while it was away. To give a Dag that behaviour while other Dags watch the same topics, use a ``kafka_config_id`` of
 its own whose connection sets a different ``group.id``.

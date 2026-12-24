@@ -3519,7 +3519,7 @@ class _FeedProducer(SharedStreamProducer):
         return broker_payload[0]
 
     async def advance(self, batch):
-        pass
+        self._trigger_cls.advanced += len(batch)
 
 
 class _PositionedFeedProducer(_FeedProducer):
@@ -3530,6 +3530,7 @@ class _PositionedFeedProducer(_FeedProducer):
 def _make_feed_trigger_class(producer_cls: type[_FeedProducer] = _PositionedFeedProducer):
     class _FeedTrigger(_ProgrammableSharedStreamTrigger):
         feed: asyncio.Queue = asyncio.Queue()
+        advanced: int = 0
 
         @classmethod
         def create_shared_stream_producer(cls, kwargs):
@@ -3554,8 +3555,16 @@ async def _wait_until_fanned_out(cls) -> None:
         await asyncio.sleep(0)
 
 
+async def _wait_until_advanced(cls, n: int) -> None:
+    for _ in range(1000):
+        if cls.advanced >= n:
+            return
+        await asyncio.sleep(0)
+    raise AssertionError(f"{cls.advanced} of {n} events were advanced")
+
+
 def _get_missed_warnings(caplog) -> list[dict]:
-    fields = ("trigger_id", "lane", "broadcasts", "first_position", "last_position")
+    fields = ("trigger_id", "lane", "consumed", "unresolved", "first_position", "last_position")
     return [{f: e[f] for f in fields} for e in caplog if e["event"] == _MISSED_EVENTS_WARNING]
 
 
@@ -3584,6 +3593,7 @@ async def test_rejoining_subscriber_logs_events_broadcast_while_it_was_away(
             # Held events come back from the broker after later ones, and some come back twice.
             await _feed(cls, 3, 1, 2, 3)
             await c1.wait_for(5)
+            await _wait_until_advanced(cls, 5)
             assert _get_missed_warnings(caplog) == []
 
             manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
@@ -3592,7 +3602,8 @@ async def test_rejoining_subscriber_logs_events_broadcast_while_it_was_away(
                 {
                     "trigger_id": 3,
                     "lane": "p0",
-                    "broadcasts": 4,
+                    "consumed": 4,
+                    "unresolved": 0,
                     "first_position": first_position,
                     "last_position": last_position,
                 }
@@ -3616,10 +3627,18 @@ async def test_events_consumed_after_the_last_subscriber_left_are_logged_on_rejo
         async with _consume_in_background(manager.subscribe(trigger_id=2, trigger=other, key=key)) as c2:
             await _feed(cls, 5, 6)
             await c2.wait_for(2)
+            await _wait_until_advanced(cls, 2)
             manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
 
         assert _get_missed_warnings(caplog) == [
-            {"trigger_id": 3, "lane": "p0", "broadcasts": 2, "first_position": 5, "last_position": 6}
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 2,
+                "unresolved": 0,
+                "first_position": 5,
+                "last_position": 6,
+            }
         ]
     finally:
         await manager.unsubscribe(3, key)
@@ -3741,6 +3760,7 @@ async def test_failing_get_event_position_leaves_positions_out_and_keeps_the_str
             await manager.unsubscribe(2, key)
             await _feed(cls, 1, 2)
             await c1.wait_for(2)
+            await _wait_until_advanced(cls, 2)
             manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
 
             assert c1.error is None
@@ -3748,7 +3768,14 @@ async def test_failing_get_event_position_leaves_positions_out_and_keeps_the_str
             e.get("reason") for e in caplog if e["event"] == "Missed events are logged without positions"
         ] == ["get_event_position failed"]
         assert _get_missed_warnings(caplog) == [
-            {"trigger_id": 3, "lane": "p0", "broadcasts": 2, "first_position": None, "last_position": None}
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 2,
+                "unresolved": 0,
+                "first_position": None,
+                "last_position": None,
+            }
         ]
     finally:
         await manager.unsubscribe(3, key)
@@ -3797,6 +3824,7 @@ async def test_positions_that_do_not_compare_are_left_out_and_keep_the_stream(ca
             await manager.unsubscribe(2, key)
             await _feed(cls, 1, 2, 3)
             await c1.wait_for(3)
+            await _wait_until_advanced(cls, 3)
             manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
 
             assert c1.error is None
@@ -3804,7 +3832,14 @@ async def test_positions_that_do_not_compare_are_left_out_and_keep_the_stream(ca
             e.get("reason") for e in caplog if e["event"] == "Missed events are logged without positions"
         ] == ["Event positions do not compare"]
         assert _get_missed_warnings(caplog) == [
-            {"trigger_id": 3, "lane": "p0", "broadcasts": 3, "first_position": None, "last_position": None}
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 3,
+                "unresolved": 0,
+                "first_position": None,
+                "last_position": None,
+            }
         ]
     finally:
         await manager.unsubscribe(3, key)
@@ -3824,12 +3859,20 @@ async def test_force_failed_subscriber_is_recorded_from_when_it_failed(caplog):
             for position in (1, 2, 3, 4):
                 await _feed(cls, position)
                 await c1.wait_for(position)
+            await _wait_until_advanced(cls, 4)
             # The trigger comes back before the failed one has unsubscribed.
             manager.subscribe(trigger_id=3, trigger=cls(region="failing"), key=key)
             await manager.unsubscribe(2, key)
 
         assert _get_missed_warnings(caplog) == [
-            {"trigger_id": 3, "lane": "p0", "broadcasts": 2, "first_position": 3, "last_position": 4}
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 2,
+                "unresolved": 0,
+                "first_position": 3,
+                "last_position": 4,
+            }
         ]
     finally:
         await manager.unsubscribe(3, key)
@@ -3837,7 +3880,7 @@ async def test_force_failed_subscriber_is_recorded_from_when_it_failed(caplog):
 
 
 @pytest.mark.asyncio
-async def test_events_committed_with_every_subscriber_failed_are_recorded(caplog):
+async def test_events_failed_or_taken_by_no_subscriber_are_not_recorded(caplog):
     cls = _make_feed_trigger_class()
     stuck = cls(region="stuck")
     key = stuck.shared_stream_key()
@@ -3846,13 +3889,43 @@ async def test_events_committed_with_every_subscriber_failed_are_recorded(caplog
         manager.subscribe(trigger_id=1, trigger=stuck, key=key)
         manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
         await manager.unsubscribe(2, key)
-        # The second event overflows the stuck subscriber; the last two have no subscriber left to ack.
+        # The second event overflows the stuck subscriber, which fails the first two; the last two have
+        # no subscriber left to take them. The broker redelivers all four.
         await _feed(cls, 1, 2, 3, 4)
+        await _wait_until_fanned_out(cls)
+        await _wait_until_advanced(cls, 4)
+        manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
+
+        assert _get_missed_warnings(caplog) == []
+    finally:
+        await manager.unsubscribe(3, key)
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_events_still_unresolved_when_the_subscriber_comes_back_are_logged(caplog):
+    cls = _make_feed_trigger_class()
+    staying = cls(region="staying")
+    key = staying.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        # Never read, so the events stay unresolved.
+        manager.subscribe(trigger_id=1, trigger=staying, key=key)
+        manager.subscribe(trigger_id=2, trigger=cls(region="leaving"), key=key)
+        await manager.unsubscribe(2, key)
+        await _feed(cls, 1, 2)
         await _wait_until_fanned_out(cls)
         manager.subscribe(trigger_id=3, trigger=cls(region="leaving"), key=key)
 
         assert _get_missed_warnings(caplog) == [
-            {"trigger_id": 3, "lane": "p0", "broadcasts": 4, "first_position": 1, "last_position": 4}
+            {
+                "trigger_id": 3,
+                "lane": "p0",
+                "consumed": 0,
+                "unresolved": 2,
+                "first_position": None,
+                "last_position": None,
+            }
         ]
     finally:
         await manager.unsubscribe(3, key)
