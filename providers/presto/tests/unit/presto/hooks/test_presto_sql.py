@@ -23,6 +23,8 @@ from unittest import mock
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
+from prestodb.dbapi import Cursor
+from sqlalchemy.engine import Engine
 from sqlalchemy.engine.url import make_url
 
 from airflow.models import Connection
@@ -77,7 +79,7 @@ def mock_get_conn():
 @pytest.fixture
 def mock_cursor(mock_get_conn: MagicMock | mock.AsyncMock):
     """Fixture to mock cursor returned by get_conn."""
-    cursor = MagicMock()
+    cursor = MagicMock(spec=Cursor, nextset=mock.Mock(spec=[]))
     type(cursor).rowcount = PropertyMock(return_value=1)
     cursor.fetchall.return_value = [("1", "row1")]
     cursor.description = get_cursor_descriptions(["id", "value"])
@@ -159,7 +161,7 @@ def test_sqlalchemy_url_property(
     )
     create_connection_without_db(temp_conn)
 
-    with patch.object(presto_hook, "get_connection", return_value=temp_conn):
+    with patch.object(presto_hook, "get_connection", return_value=temp_conn, autospec=True):
         url = presto_hook.sqlalchemy_url
 
         assert url.host == DEFAULT_HOST
@@ -230,10 +232,10 @@ def test_get_sqlalchemy_engine(presto_hook, mock_connection, mocker):
     """Test that get_sqlalchemy_engine returns a SQLAlchemy engine with the correct URL."""
 
     mock_create_engine = mocker.patch("airflow.providers.common.sql.hooks.sql.create_engine", autospec=True)
-    mock_engine = MagicMock()
+    mock_engine = MagicMock(spec=Engine)
     mock_create_engine.return_value = mock_engine
 
-    with patch.object(presto_hook, "get_connection") as mock_get_connection:
+    with patch.object(presto_hook, "get_connection", autospec=True) as mock_get_connection:
         mock_get_connection.return_value = mock_connection
     engine = presto_hook.get_sqlalchemy_engine()
 
@@ -296,7 +298,7 @@ def test_get_uri(presto_hook, mock_connection):
         "presto://test:test_pass@test_host:8080/hive?protocol=https&source=airflow&schema=presto_db"
     )
 
-    with patch.object(presto_hook, "get_connection", return_value=mock_connection):
+    with patch.object(presto_hook, "get_connection", return_value=mock_connection, autospec=True):
         uri = presto_hook.get_uri()
     parsed = make_url(uri)
     expected = make_url(expected_uri)
@@ -364,6 +366,7 @@ def test_execution_timeout_exceeded(presto_hook_with_timeout):
     with patch(
         "airflow.providers.common.sql.hooks.sql.DbApiHook.run",
         side_effect=AirflowException("Query exceeded execution timeout"),
+        autospec=True,
     ) as mock_parent_run:
         with pytest.raises(AirflowException, match="Query exceeded execution timeout"):
             presto_hook_with_timeout.run(sql=test_sql)

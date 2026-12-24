@@ -59,7 +59,7 @@ class TestAzureVirtualMachineStateTrigger:
     @pytest.mark.asyncio
     @mock.patch(
         "airflow.providers.microsoft.azure.hooks.compute.AzureComputeHook.async_get_power_state",
-        new_callable=mock.AsyncMock,
+        autospec=True,
     )
     async def test_run_immediate_success(self, mock_get_power_state):
         mock_get_power_state.return_value = TARGET_STATE
@@ -80,10 +80,10 @@ class TestAzureVirtualMachineStateTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep", return_value=None)
+    @mock.patch("asyncio.sleep", return_value=None, autospec=True)
     @mock.patch(
         "airflow.providers.microsoft.azure.hooks.compute.AzureComputeHook.async_get_power_state",
-        new_callable=mock.AsyncMock,
+        autospec=True,
     )
     async def test_run_polls_until_success(self, mock_get_power_state, mock_sleep):
         mock_get_power_state.side_effect = ["deallocated", TARGET_STATE]
@@ -107,7 +107,7 @@ class TestAzureVirtualMachineStateTrigger:
     @pytest.mark.asyncio
     @mock.patch(
         "airflow.providers.microsoft.azure.hooks.compute.AzureComputeHook.async_get_power_state",
-        new_callable=mock.AsyncMock,
+        autospec=True,
     )
     async def test_run_error(self, mock_get_power_state):
         mock_get_power_state.side_effect = Exception("API error")
