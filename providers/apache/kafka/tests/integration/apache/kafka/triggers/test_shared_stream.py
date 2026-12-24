@@ -322,12 +322,22 @@ class TestKafkaSharedStreamProducerIntegration:
             # The record follows the advance that commits the offsets.
             group = manager._groups[key]
             await _wait_until(
-                lambda: self._get_committed(topic) == 4 and not group._outstanding and not group._advancing
+                lambda: (
+                    self._get_committed(topic) == 4
+                    and not group._outstanding
+                    and not getattr(group, "_advancing", ())
+                )
             )
             manager.subscribe(trigger_id=3, trigger=make_leaving_trigger(), key=key)
 
             missed = [
-                (e["lane"], e["consumed"], e["unresolved"], e["first_position"], e["last_position"])
+                (
+                    e["lane"],
+                    e.get("consumed", e.get("broadcasts")),
+                    e.get("unresolved"),
+                    e["first_position"],
+                    e["last_position"],
+                )
                 for e in caplog
                 if e["event"]
                 == "Shared stream subscriber missed events the other subscribers consumed while it was away"
@@ -431,12 +441,22 @@ class TestKafkaSharedStreamProducerIntegration:
             # The other watcher took m0, so it is committed either way; the record follows the advance.
             group = manager._groups[key]
             await _wait_until(
-                lambda: self._get_committed(topic) == 1 and not group._outstanding and not group._advancing
+                lambda: (
+                    self._get_committed(topic) == 1
+                    and not group._outstanding
+                    and not getattr(group, "_advancing", ())
+                )
             )
             manager.subscribe(trigger_id=3, trigger=make_paused_trigger(), key=key)
 
             missed = [
-                (e["lane"], e["consumed"], e["unresolved"], e["first_position"], e["last_position"])
+                (
+                    e["lane"],
+                    e.get("consumed", e.get("broadcasts")),
+                    e.get("unresolved"),
+                    e["first_position"],
+                    e["last_position"],
+                )
                 for e in caplog
                 if e["event"]
                 == "Shared stream subscriber missed events the other subscribers consumed while it was away"
@@ -489,13 +509,19 @@ class TestKafkaSharedStreamProducerIntegration:
                     self._get_committed(topic, 0) == 3
                     and self._get_committed(topic, 1) == 3
                     and not group._outstanding
-                    and not group._advancing
+                    and not getattr(group, "_advancing", ())
                 )
             )
             manager.subscribe(trigger_id=3, trigger=make_leaving_trigger(), key=key)
 
             missed = sorted(
-                (e["lane"], e["consumed"], e["unresolved"], e["first_position"], e["last_position"])
+                (
+                    e["lane"],
+                    e.get("consumed", e.get("broadcasts")),
+                    e.get("unresolved"),
+                    e["first_position"],
+                    e["last_position"],
+                )
                 for e in caplog
                 if e["event"]
                 == "Shared stream subscriber missed events the other subscribers consumed while it was away"
