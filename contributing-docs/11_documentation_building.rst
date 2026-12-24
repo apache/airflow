@@ -223,8 +223,7 @@ Building documentation in Breeze
 
 The Breeze CI image includes the dependencies for building documentation across all distributions.
 Starting a container is slower than using ``uv`` for repeated edits, but Breeze can help if your local
-environment lacks system dependencies. If a native dependency crashes with ``SIGILL``, see
-`Illegal instruction on older CPUs <../dev/breeze/doc/04_troubleshooting.rst#illegal-instruction-on-older-cpus>`__.
+environment lacks system dependencies.
 
 Basic command is ``breeze build-docs`` which except ``--autobuild`` has very similar options
 as the ``uv run build-docs`` command. Spelling is checked as part of every build. You can also specify a
