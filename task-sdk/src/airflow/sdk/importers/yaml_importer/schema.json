@@ -80,6 +80,21 @@
       "title": "ConstRef",
       "type": "object"
     },
+    "EnvsubRef": {
+      "additionalProperties": false,
+      "description": "A string with environment variables substituted when the Dag is parsed. ${NAME} is the variable's value, and ${NAME:-default} is the default if the variable is unset or empty. The result can be stored in plain text with the Dag, so this must not be used for a secret.",
+      "properties": {
+        "$envsub": {
+          "title": "String with environment variable references",
+          "type": "string"
+        }
+      },
+      "required": [
+        "$envsub"
+      ],
+      "title": "EnvsubRef",
+      "type": "object"
+    },
     "ExpandPlaceholder": {
       "additionalProperties": false,
       "description": "A ``run:`` argument that each ``$expand`` element sets, as ``expand_kwargs()`` does.",
@@ -146,12 +161,26 @@
       ],
       "properties": {
         "$f": {
-          "title": "File path",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            }
+          ],
+          "title": "File path"
         },
         "$file": {
-          "title": "File path",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            }
+          ],
+          "title": "File path"
         }
       },
       "title": "FileRef",
@@ -162,10 +191,20 @@
       "description": "A task group, holding tasks and groups of its own.",
       "properties": {
         "group": {
-          "minLength": 1,
-          "pattern": "^[\\w-]+$",
-          "title": "Group ID",
-          "type": "string"
+          "oneOf": [
+            {
+              "minLength": 1,
+              "pattern": "^[\\w-]+$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Group ID"
         },
         "tasks": {
           "items": {
@@ -183,7 +222,17 @@
         },
         "needs": {
           "items": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
+              },
+              {
+                "$ref": "#/$defs/ConstRef"
+              }
+            ]
           },
           "title": "Needs",
           "type": "array"
@@ -194,8 +243,24 @@
               "type": "string"
             },
             {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            },
+            {
               "items": {
-                "type": "string"
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/EnvsubRef"
+                  },
+                  {
+                    "$ref": "#/$defs/ConstRef"
+                  }
+                ]
               },
               "type": "array"
             }
@@ -210,6 +275,9 @@
               },
               {
                 "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
               },
               {
                 "$ref": "#/$defs/FileRef"
@@ -238,40 +306,96 @@
         },
         "tooltip": {
           "default": "",
-          "title": "Tooltip",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Tooltip"
         },
         "group_display_name": {
           "default": "",
-          "title": "Group Display Name",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Group Display Name"
         },
         "doc_md": {
           "default": "",
           "oneOf": [
             {
-              "$ref": "#/$defs/FileRef"
+              "type": "string"
             },
             {
-              "type": "string"
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            },
+            {
+              "$ref": "#/$defs/FileRef"
             }
           ],
           "title": "Doc Md"
         },
         "ui_color": {
           "default": "CornflowerBlue",
-          "title": "Ui Color",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Ui Color"
         },
         "ui_fgcolor": {
           "default": "#000",
-          "title": "Ui Fgcolor",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Ui Fgcolor"
         },
         "prefix_group_id": {
           "default": true,
-          "title": "Prefix Group Id",
-          "type": "boolean"
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Prefix Group Id"
         }
       },
       "required": [
@@ -301,6 +425,9 @@
                 "$ref": "#/$defs/ConstRef"
               },
               {
+                "$ref": "#/$defs/EnvsubRef"
+              },
+              {
                 "$ref": "#/$defs/ImportRef"
               },
               {
@@ -318,6 +445,9 @@
               },
               {
                 "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
               },
               {
                 "$ref": "#/$defs/ImportRef"
@@ -354,6 +484,9 @@
               "type": "string"
             },
             {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
               "$ref": "#/$defs/ImportRef"
             }
           ],
@@ -369,6 +502,9 @@
                   },
                   {
                     "$ref": "#/$defs/ConstRef"
+                  },
+                  {
+                    "$ref": "#/$defs/EnvsubRef"
                   },
                   {
                     "$ref": "#/$defs/ImportRef"
@@ -396,6 +532,9 @@
                   },
                   {
                     "$ref": "#/$defs/ConstRef"
+                  },
+                  {
+                    "$ref": "#/$defs/EnvsubRef"
                   },
                   {
                     "$ref": "#/$defs/ImportRef"
@@ -437,6 +576,9 @@
             "$ref": "#/$defs/ConstRef"
           },
           {
+            "$ref": "#/$defs/EnvsubRef"
+          },
+          {
             "$ref": "#/$defs/ImportRef"
           },
           {
@@ -474,6 +616,9 @@
                 "$ref": "#/$defs/ConstRef"
               },
               {
+                "$ref": "#/$defs/EnvsubRef"
+              },
+              {
                 "$ref": "#/$defs/ImportRef"
               },
               {
@@ -497,6 +642,9 @@
               },
               {
                 "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
               },
               {
                 "$ref": "#/$defs/ImportRef"
@@ -540,6 +688,9 @@
             "$ref": "#/$defs/ConstRef"
           },
           {
+            "$ref": "#/$defs/EnvsubRef"
+          },
+          {
             "$ref": "#/$defs/ImportRef"
           },
           {
@@ -558,7 +709,10 @@
           {
             "properties": {
               "uses": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "object"
+                ]
               }
             },
             "required": [
@@ -579,14 +733,34 @@
       },
       "properties": {
         "id": {
-          "minLength": 1,
+          "oneOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
           "pattern": "^[^.]",
-          "title": "Task ID",
-          "type": "string"
+          "title": "Task ID"
         },
         "needs": {
           "items": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
+              },
+              {
+                "$ref": "#/$defs/ConstRef"
+              }
+            ]
           },
           "title": "Needs",
           "type": "array"
@@ -597,8 +771,24 @@
               "type": "string"
             },
             {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            },
+            {
               "items": {
-                "type": "string"
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/EnvsubRef"
+                  },
+                  {
+                    "$ref": "#/$defs/ConstRef"
+                  }
+                ]
               },
               "type": "array"
             }
@@ -613,6 +803,9 @@
               },
               {
                 "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
               },
               {
                 "$ref": "#/$defs/ExpandRef"
@@ -668,12 +861,22 @@
           "type": "object"
         },
         "uses": {
-          "minLength": 1,
-          "title": "Operator class",
-          "type": [
-            "string",
-            "null"
-          ]
+          "oneOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Operator class"
         },
         "run": {
           "additionalProperties": {
@@ -683,6 +886,9 @@
               },
               {
                 "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
               },
               {
                 "$ref": "#/$defs/ExpandPlaceholder"
@@ -900,6 +1106,9 @@
               "type": "string"
             },
             {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
               "$ref": "#/$defs/FileRef"
             }
           ],
@@ -909,6 +1118,9 @@
           "oneOf": [
             {
               "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
             },
             {
               "$ref": "#/$defs/FileRef"
@@ -925,9 +1137,19 @@
       "description": "A constructed timetable.",
       "properties": {
         "uses": {
-          "minLength": 1,
-          "title": "Timetable class",
-          "type": "string"
+          "oneOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Timetable class"
         },
         "with": {
           "additionalProperties": true,
@@ -958,17 +1180,38 @@
       ],
       "properties": {
         "$x": {
-          "title": "XCom task ID",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            }
+          ],
+          "title": "XCom task ID"
         },
         "$xcom": {
-          "title": "XCom task ID",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            }
+          ],
+          "title": "XCom task ID"
         },
         "key": {
           "default": "return_value",
-          "title": "XCom key",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            }
+          ],
+          "title": "XCom key"
         }
       },
       "title": "XComRef",
@@ -1015,15 +1258,31 @@
       "type": "string"
     },
     "dag_id": {
-      "minLength": 1,
-      "title": "Dag ID",
-      "type": "string"
+      "oneOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/EnvsubRef"
+        },
+        {
+          "$ref": "#/$defs/ConstRef"
+        }
+      ],
+      "title": "Dag ID"
     },
     "schedule": {
       "default": null,
       "oneOf": [
         {
           "type": "string"
+        },
+        {
+          "$ref": "#/$defs/EnvsubRef"
+        },
+        {
+          "$ref": "#/$defs/ConstRef"
         },
         {
           "$ref": "#/$defs/TimetableSchedule"
@@ -1096,10 +1355,16 @@
         {
           "oneOf": [
             {
-              "$ref": "#/$defs/FileRef"
+              "type": "string"
             },
             {
-              "type": "string"
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            },
+            {
+              "$ref": "#/$defs/FileRef"
             }
           ]
         },

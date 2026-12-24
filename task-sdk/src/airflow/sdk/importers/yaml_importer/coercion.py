@@ -15,30 +15,186 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Coerce YAML scalars into the temporal types a Dag, operator or timetable argument expects."""
+"""Coerce YAML scalars into the types a Dag, operator or timetable argument expects."""
 
 from __future__ import annotations
 
+import ast
 import datetime
 import functools
 import inspect
+import json
 import re
 from typing import TYPE_CHECKING, Any
 
+import attrs
 import pendulum
 from dateutil.relativedelta import relativedelta
 
+from airflow.sdk.importers.yaml_importer.envsub import EnvsubConversionError, EnvsubValue
+
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
 
-def coerce_temporal(mapping: dict[str, Any], target: type) -> dict[str, Any]:
+@attrs.frozen
+class _Annotation:
     """
-    Coerce scalars to datetime or time delta types expected by *target*.
+    What an annotation says about a string given for the argument.
 
-    Coercion follows how each argument is typed in the argument list. A value
-    bound to ``datetime`` is promoted to a datetime. A YAML date becomes
-    midnight. An ISO string is parsed
+    Only the types at its top level count, not those inside a container.
+    """
+
+    text: str
+    converters: tuple[Callable[[str], Any], ...]
+    """
+    What parses a string as each type the annotation names, in the order to try.
+
+    Each returns the string itself if it cannot parse it.
+    """
+    accepts_any: bool
+    accepts_str: bool
+    literals: frozenset[str]
+    """The strings a ``Literal`` lists."""
+
+    def allows_string(self, value: str) -> bool:
+        """
+        Whether *value* can be kept as a string.
+
+        Any can if the annotation names no type to convert it to.
+        """
+        return not self.converters or self.accepts_str or value in self.literals
+
+
+@functools.cache
+def _parse_annotation(annotation: str) -> _Annotation:
+    """
+    Parse the union *annotation* spells.
+
+    An annotation that is not an expression names no type.
+    """
+    names: set[str] = set()  # Unqualified. A generic is its origin.
+    literals: set[str] = set()
+
+    def _visit_text(text: str) -> None:
+        try:
+            node = ast.parse(text.strip(), mode="eval").body
+        except SyntaxError:
+            return
+        _visit(node)
+
+    def _visit(node: ast.expr) -> None:
+        match node:
+            case ast.BinOp(left=left, op=ast.BitOr(), right=right):
+                _visit(left)
+                _visit(right)
+            case ast.Constant(value=str(quoted)):
+                _visit_text(quoted)
+            case ast.Name(id=name) | ast.Attribute(attr=name):
+                names.add(name)
+            case ast.Call(func=ast.Name(id="ForwardRef"), args=[referred, *_]):
+                _visit(referred)
+            case ast.Subscript(value=ast.Name(id=name) | ast.Attribute(attr=name), slice=index):
+                items = index.elts if isinstance(index, ast.Tuple) else [index]
+                match name:
+                    case "Optional" | "Union":
+                        for item in items:
+                            _visit(item)
+                    case "Annotated" | "InitVar":
+                        _visit(items[0])
+                    case "Literal":
+                        literals.update(
+                            item.value
+                            for item in items
+                            if isinstance(item, ast.Constant) and isinstance(item.value, str)
+                        )
+                    case _:
+                        names.add(name)
+
+    _visit_text(annotation)
+    return _Annotation(
+        text=annotation,
+        converters=tuple(FieldCoercer.iter_string_converters(frozenset(names))),
+        accepts_any="Any" in names,
+        accepts_str=not names.isdisjoint(("str", "object")),
+        literals=frozenset(literals),
+    )
+
+
+def _get_usable_annotation(annotation: Any) -> _Annotation | None:
+    """Parse *annotation*, or return None if it is missing or accepts ``Any``."""
+    if annotation is None or annotation is inspect.Parameter.empty:
+        return None
+    text = annotation if isinstance(annotation, str) else inspect.formatannotation(annotation)
+    return None if (parsed := _parse_annotation(text)).accepts_any else parsed
+
+
+def _iter_init_signatures(target: Any) -> Iterator[tuple[Any, inspect.Signature]]:
+    """Yield each class in *target*'s MRO that defines ``__init__``, with the signature of that method."""
+    if not isinstance(target, type):
+        return
+    for cls in target.__mro__:
+        if cls is object or "__init__" not in cls.__dict__:
+            continue
+        try:
+            signature = inspect.signature(cls.__dict__["__init__"])
+        except (TypeError, ValueError):
+            return
+        _, *params = signature.parameters.values()
+        yield cls, signature.replace(parameters=params)
+
+
+def _find_annotations(target: Any, signature: inspect.Signature) -> dict[str, _Annotation]:
+    """
+    Find the annotation of each argument *target* takes.
+
+    An argument a class passes on through ``**kwargs`` is looked up in the next
+    class in the MRO. The closest annotation is used, even if it is narrower or
+    wider than an ancestor's, since that class receives the value first. A
+    missing annotation, or ``Any``, says nothing about the value, so the lookup
+    goes on past it.
+    """
+    found: dict[str, _Annotation] = {}
+    unannotated: set[str] = set()
+    takes_more = True
+    for owner, sig in ((target, signature), *_iter_init_signatures(target)):
+        # An attrs __init__ drops the annotation of a field with a converter that has none.
+        fields = (
+            {field.alias: field.type for field in attrs.fields(owner)}
+            if isinstance(owner, type) and attrs.has(owner)
+            else {}
+        )
+        has_var_keyword = False
+        for name, param in sig.parameters.items():
+            if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+                has_var_keyword |= param.kind is inspect.Parameter.VAR_KEYWORD
+                if owner is not target:
+                    continue
+            if name in found or not (takes_more or name in unannotated):
+                continue
+            annotation = fields.get(name) if param.annotation is param.empty else param.annotation
+            if (usable := _get_usable_annotation(annotation)) is None:
+                unannotated.add(name)
+            else:
+                found[name] = usable
+        takes_more = takes_more and has_var_keyword
+    return found
+
+
+class FieldCoercer(dict):
+    """
+    Maps an argument name to the coercion for its declared type.
+
+    This is built from a Dag or operator's constructor signature. An argument
+    with no known coercion is simply absent, and ``__missing__`` supplies an
+    identity no-op coercion.
+
+    A coercion is chosen by an argument's type annotation (by text matching, not
+    resolved, to reduce calculation cost). This is not theoratically perfect,
+    but should be plenty good enough in practice.
+
+    A value bound to ``datetime`` is promoted to a datetime. A YAML date becomes
+    midnight. An ISO string is parsed.
 
     A value bound to ``date`` is parsed from an ISO string; a YAML date or
     datetime is passed through, so a datetime keeps its time rather than being
@@ -53,23 +209,9 @@ def coerce_temporal(mapping: dict[str, Any], target: type) -> dict[str, Any]:
     datetime passed to a ``date`` argument is the one exception, keeping its
     stdlib type.
 
-    An argument of none of these types is left untouched.
-    """
-    coercer = FieldCoercer.for_class(target)
-    return {key: coercer.coerce(key, value) for key, value in mapping.items()}
-
-
-class FieldCoercer(dict):
-    """
-    Maps an argument name to the coercion for its declared type.
-
-    This is built from a Dag or operator's constructor signature. An argument
-    with no known coercion is simply absent, and ``__missing__`` supplies an
-    identity no-op coercion.
-
-    A coercion is chosen by an argument's type annotation (by text matching, not
-    resolved, to reduce calculation cost). This is not theoratically perfect,
-    but should be plenty good enough in practice.
+    An :class:`EnvsubValue` is also converted to a boolean, integer or float,
+    and must be a value the annotation accepts. An argument of none of these
+    types is left untouched.
     """
 
     _TYPE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
@@ -80,6 +222,8 @@ class FieldCoercer(dict):
     _DATE_TYPE_NAMES = frozenset({"date", "Date"})
     # Time-delta arguments, stdlib timedelta or dateutil relativedelta.
     _DELTA_TYPE_NAMES = frozenset({"timedelta", "relativedelta", "Duration"})
+    # Arguments that take a boolean or a number.
+    _JSON_TYPE_NAMES = frozenset({"bool", "int", "float"})
 
     # ISO 8601 duration format.
     _ISO_DURATION_RE = re.compile(
@@ -92,6 +236,9 @@ class FieldCoercer(dict):
 
     _signature: inspect.Signature | None = None
     """The signature of the target, to bind a call to; None if it has none."""
+
+    _annotations: Mapping[str, _Annotation] = {}
+    """The annotation of each argument that has a usable one."""
 
     @classmethod
     @functools.cache
@@ -117,13 +264,13 @@ class FieldCoercer(dict):
             coercer._signature = inspect.signature(target)
         except (TypeError, ValueError):
             return coercer
-        for name, param in coercer._signature.parameters.items():
-            annotation = str(param.annotation)
-            if allowed := cls._match_datetime_annotation(annotation):
+        coercer._annotations = _find_annotations(target, coercer._signature)
+        for name, annotation in coercer._annotations.items():
+            if allowed := cls._match_datetime_annotation(annotation.text):
                 coercer[name] = functools.partial(cls._to_datetime, allowed=allowed)
-            elif allowed := cls._match_date_annotation(annotation):
+            elif allowed := cls._match_date_annotation(annotation.text):
                 coercer[name] = functools.partial(cls._to_date, allowed=allowed)
-            elif allowed := cls._match_delta_annotation(annotation):
+            elif allowed := cls._match_delta_annotation(annotation.text):
                 coercer[name] = functools.partial(cls._to_delta, allowed=allowed)
         return coercer
 
@@ -132,7 +279,44 @@ class FieldCoercer(dict):
 
     def coerce(self, name: str, value: Any) -> Any:
         """Coerce *value* for argument *name*."""
+        if isinstance(value, EnvsubValue):
+            return self._coerce_envsub(name, value.value)
         return self[name](value)
+
+    def _coerce_envsub(self, name: str, value: str) -> Any:
+        """
+        Convert a string from ``$envsub`` for argument *name*.
+
+        Each type the annotation names is tried, and the first that parses the
+        string wins. If none does, *value* itself is returned if the annotation
+        allows it.
+
+        :raises EnvsubConversionError: if the annotation does not.
+        """
+        if (annotation := self._annotations.get(name)) is None:
+            return value
+        for convert in annotation.converters:
+            if not isinstance(result := convert(value), str):
+                return result
+        if annotation.allows_string(value):
+            return value
+        raise EnvsubConversionError(f"argument {name!r} takes {annotation.text}, but $envsub gave {value!r}")
+
+    @classmethod
+    def iter_string_converters(cls, names: frozenset[str]) -> Iterator[Callable[[str], Any]]:
+        """
+        Yield what parses a string as each type in *names*, in the order to try them.
+
+        Each returns the string itself if it cannot parse it.
+        """
+        for type_names, convert in (
+            (cls._DATETIME_TYPE_NAMES, cls._to_datetime),
+            (cls._DATE_TYPE_NAMES, cls._to_date),
+            (cls._DELTA_TYPE_NAMES, cls._to_delta),
+            (cls._JSON_TYPE_NAMES, cls._to_json_scalar),
+        ):
+            if allowed := names.intersection(type_names):
+                yield functools.partial(convert, allowed=allowed)
 
     def coerce_call(
         self, args: Sequence[Any], kwargs: Mapping[str, Any]
@@ -170,9 +354,26 @@ class FieldCoercer(dict):
             case inspect.Parameter.VAR_POSITIONAL:
                 return tuple(self.coerce(param.name, item) for item in value)
             case inspect.Parameter.VAR_KEYWORD:
-                return {key: self.coerce(param.name, item) for key, item in value.items()}
+                return {
+                    key: self.coerce(key if key in self._annotations else param.name, item)
+                    for key, item in value.items()
+                }
             case _:
                 return self.coerce(param.name, value)
+
+    @classmethod
+    def _to_json_scalar(cls, value: str, allowed: frozenset[str]) -> bool | int | float | str:
+        """
+        Parse a boolean, in any letter case, or a number.
+
+        ``int()`` and ``float()`` accept more than JSON does, such as
+        ``2024_01`` and ``nan``, which may be meant as strings.
+        """
+        try:
+            result = json.loads(value.lower(), parse_int=int if "int" in allowed else float)
+        except ValueError:
+            return value
+        return result if type(result).__name__ in allowed else value
 
     @classmethod
     def _match_datetime_annotation(cls, annotation: str) -> frozenset[str]:

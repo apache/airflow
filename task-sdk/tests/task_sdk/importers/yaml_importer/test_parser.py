@@ -47,7 +47,7 @@ from airflow.sdk.importers.yaml_importer.models._mapping import (
     LiteralListSource,
     ZipRef,
 )
-from airflow.sdk.importers.yaml_importer.models._values import ConstRef, Literal, TemplateRef
+from airflow.sdk.importers.yaml_importer.models._values import ConstRef, EnvsubRef, Literal, TemplateRef
 
 SCHEMA_PATH = pathlib.Path(yaml_importer.__file__).with_name("schema.json")
 
@@ -881,6 +881,35 @@ def test_published_schema_accepts_null_and_empty_bodies(task):
             "  - {id: t, extends: sig, run: {$expand: {$x: up}}}\n  - {id: u, extends: sig, run: {p: x}}",
             id="expand-placeholder-template",
         ),
+        pytest.param(
+            "tasks:\n  - {id: t, uses: X, with: {a: {$envsub: '${NO:-x}'}, b: [{$envsub: '${NO:-x}'}], "
+            "c: {$t: {$envsub: '${NO:-x}'}}, d: {$f: {$envsub: '${NO:-x}'}}, "
+            "e: {$import: {$envsub: '${NO:-x}'}, args: [{$envsub: '${NO:-x}'}]}, "
+            "f: {$expand: [{$envsub: '${NO:-x}'}]}}}\n"
+            "  - {id: u, run: {a: {$envsub: '${NO:-x}'}, b: {$x: {$envsub: '${NO:-t}'}}}}",
+            id="envsub",
+        ),
+        pytest.param(
+            "schedule: {$envsub: '${NO:-@daily}'}\ndoc_md: {$envsub: '${NO:-x}'}\ntemplates: {tp: {}}\n"
+            "tasks:\n  - {id: {$envsub: '${NO:-a}'}, uses: {$envsub: '${NO:-X}'}, extends: {$const: tp}}\n"
+            "  - {id: {$const: b}, uses: {$const: X}, needs: [{$envsub: '${NO:-a}'}], "
+            "extends: [{$envsub: '${NO:-tp}'}]}",
+            id="envsub-document-strings",
+        ),
+        pytest.param(
+            "schedule: {uses: {$envsub: '${NO:-T}'}, with: {a: {$envsub: '${NO:-x}'}}}\n"
+            "doc_md: {$const: x}\ntags: [{$envsub: '${NO:-x}'}]\ntasks: []",
+            id="envsub-timetable",
+        ),
+        pytest.param(
+            "templates: {tp: {tooltip: x}}\ntasks:\n  - id: a\n"
+            "  - {group: {$envsub: '${NO:-g}'}, extends: {$envsub: '${NO:-tp}'}, needs: [{$envsub: '${NO:-a}'}], "
+            "tooltip: {$envsub: '${NO:-x}'}, group_display_name: {$const: x}, doc_md: {$envsub: '${NO:-x}'}, "
+            "ui_color: {$envsub: '${NO:-red}'}, ui_fgcolor: {$const: red}, "
+            "prefix_group_id: {$envsub: '${NO:-false}'}, with: {n: {$envsub: '${NO:-x}'}}, tasks: [{id: b}]}\n"
+            "  - {group: {$const: h}, prefix_group_id: {$const: true}, doc_md: {$const: x}, tasks: [{id: b}]}",
+            id="envsub-group",
+        ),
     ],
 )
 def test_valid_shapes_round_trip(body):
@@ -912,6 +941,10 @@ def test_valid_shapes_round_trip(body):
         pytest.param("{$: other}", id="unknown-keyword"),
         pytest.param("{cfg: {$expand: [1]}}", id="expand-nested"),
         pytest.param("[{$: expand}]", id="placeholder-nested"),
+        pytest.param("{$envsub: 1}", id="envsub-not-a-string"),
+        pytest.param("{$envsub: '${NO:-x}', default: y}", id="envsub-option"),
+        pytest.param("{$envsub: {$const: '${NO:-x}'}}", id="envsub-nested-marker"),
+        pytest.param("{$expand: {$envsub: '${NO:-x}'}}", id="envsub-as-source"),
     ],
 )
 def test_invalid_shapes_rejected_by_both(value):
@@ -1454,10 +1487,12 @@ def test_build_order_keeps_document_order_where_it_can():
         pytest.param(
             "tasks: [{group: g, with: {$x: 1}, tasks: [{id: a}]}]", "unexpected key '\\$x'", id="with-key"
         ),
-        pytest.param("tasks: [{group: g, tooltip: {$t: x}, tasks: [{id: a}]}]", "valid string", id="marker"),
+        pytest.param(
+            "tasks: [{group: g, tooltip: {$t: x}, tasks: [{id: a}]}]", "marker key '\\$t'", id="marker"
+        ),
         pytest.param(
             "tasks: [{group: g, doc_md: {$t: x}, tooltip: 1, tasks: [{id: a}]}]",
-            r"(?s)tasks\.0\.group\.tooltip\n.*tasks\.0\.group\.doc_md\n\s+Value error, doc_md is a string or a \$f, not \$t",
+            r"(?s)tasks\.0\.group\.tooltip\n.*tasks\.0\.group\.doc_md\n\s+Value error, doc_md takes a string, \$f, \$envsub or \$const, not \$t",
             id="doc-md-marker",
         ),
         pytest.param(
@@ -1810,3 +1845,160 @@ def test_published_schema_rejects_invalid_groups(item):
     schema = json.loads(SCHEMA_PATH.read_text())
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({"$schema": HEAD_SCHEMA, "dag_id": "d", "tasks": [item]}, schema)
+
+
+def test_envsub_value(monkeypatch):
+    monkeypatch.setenv("BUCKET", "data")
+    t = _task("- {id: t, uses: X, with: {a: {$envsub: 's3://${BUCKET}'}, c: {$const: {$envsub: '${NO}'}}}}")
+    assert isinstance(t.with_["a"], EnvsubRef)
+    assert t.with_["a"].value == "s3://data"
+    assert t.with_["c"].value == {"$envsub": "${NO}"}
+
+
+def test_envsub_in_document_strings_and_references(monkeypatch):
+    monkeypatch.setenv("ENV", "dev")
+    text = f"""
+        $schema: {HEAD_SCHEMA}
+        dag_id: {{$envsub: "etl_${{ENV}}"}}
+        schedule: {{$envsub: "${{CRON:-@daily}}"}}
+        templates:
+          base_dev: {{uses: my.Op}}
+          mid: {{extends: {{$envsub: "base_${{ENV}}"}}, retries: 1}}
+        tasks:
+          - {{id: {{$envsub: "a_${{ENV}}"}}, extends: [{{$envsub: "${{TP:-mid}}"}}]}}
+          - id: {{$const: b}}
+            uses: {{$envsub: "my.${{OP:-Other}}"}}
+            needs: [{{$envsub: "a_${{ENV}}"}}]
+          - id: c
+            uses: X
+            with:
+              x: {{$x: {{$envsub: "a_${{ENV}}"}}, key: {{$envsub: "k_${{ENV}}"}}}}
+              t: {{$t: {{$envsub: "${{ENV}} {{{{ ds }}}}"}}}}
+              f: {{$f: {{$envsub: "${{ENV}}.sql"}}}}
+              i: {{$import: {{$envsub: "my.${{ENV}}"}}}}
+    """
+    (doc,) = parse_documents(textwrap.dedent(text))
+    assert doc.dag_id == "etl_dev"
+    assert doc.schedule == "@daily"
+    a, b, c = doc.tasks
+    assert (a.id_, a.uses, a.model_extra) == ("a_dev", "my.Op", {"retries": 1})
+    assert (b.id_, b.uses, b.needs) == ("b", "my.Other", ["a_dev"])
+    assert (c.with_["x"].target, c.with_["x"].key) == ("a_dev", "k_dev")
+    assert c.with_["t"].source == "dev {{ ds }}"
+    assert c.with_["f"].path == "dev.sql"
+    assert c.with_["i"].import_path == "my.dev"
+    assert c.get_dependency_ids() == {"a_dev"}
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        pytest.param(
+            "tasks: [{id: t, uses: X, with: {a: {$envsub: '${NO}'}}}]", "'NO' .* is not set", id="with"
+        ),
+        pytest.param("tasks: [{id: {$envsub: '${NO}'}}]", "'NO' .* is not set", id="task-id"),
+        pytest.param("tasks: [{id: {$envsub: '${NO:-}'}}]", "at least 1 character", id="empty-task-id"),
+        pytest.param("tasks: [{id: t, extends: {$envsub: '${NO}'}}]", "'NO' .* is not set", id="extends"),
+        pytest.param("tasks: [{id: {$envsub: '${NO:-x}', y: 1}}]", "it takes no options", id="option"),
+        pytest.param("tasks: [{id: {$const: 5}}]", r"\$const here takes a string, not 5", id="const-type"),
+        pytest.param("tasks: [{id: t, with: {a: {$x: {$const: t}}}}]", "valid string", id="const-operand"),
+        pytest.param("schedule: {$const: {uses: T}}", r"\$const here takes a string", id="const-schedule"),
+        pytest.param("on_failure_callback: {$envsub: '${NO:-x}'}", r"takes an \$import", id="callback"),
+        pytest.param(
+            "tasks: [{id: t, uses: X, with: {a: {$import: {$envsub: '${NO:-}'}}}}]",
+            r"\$import needs an import path",
+            id="empty-import-path",
+        ),
+        pytest.param(
+            "tasks: [{group: {$envsub: '${NO:-a.b}'}, tasks: [{id: a}]}]",
+            "should match pattern",
+            id="group-id",
+        ),
+        pytest.param(
+            "tasks: [{group: g, ui_color: {$envsub: '${NO}'}, tasks: [{id: a}]}]",
+            "'NO' .* is not set",
+            id="group-display-argument",
+        ),
+        pytest.param(
+            "tasks: [{group: g, prefix_group_id: {$envsub: '${NO:-x}'}, tasks: [{id: a}]}]",
+            "argument 'prefix_group_id' takes",
+            id="group-display-argument-type",
+        ),
+        pytest.param(
+            "tasks: [{group: g, tooltip: {$const: 1}, tasks: [{id: a}]}]",
+            "valid string",
+            id="group-display-argument-const-type",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {n: 1}, tasks: [{id: a, run: {v: {$arg: {$envsub: '${NO:-n}'}}}}]}]",
+            "valid string",
+            id="arg-name",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {n: [1]}, tasks: [{id: a, run: {v: {$arg: n, at: {$envsub: '${NO:-0}'}}}}]}]",
+            "valid list",
+            id="arg-at",
+        ),
+    ],
+)
+def test_envsub_rejected(monkeypatch, body, message):
+    monkeypatch.delenv("NO", raising=False)
+    with pytest.raises(YamlDagParseError, match=message):
+        _one(body)
+
+
+def test_envsub_in_group(monkeypatch):
+    monkeypatch.setenv("ENV", "dev")
+    monkeypatch.setenv("PREFIX", "False")
+    doc = _one(
+        """
+        templates:
+          load_dev:
+            tooltip: {$envsub: "Load ${ENV}"}
+            tasks:
+              - {id: {$envsub: "a_${ENV}"}}
+              - {id: b, needs: [{$envsub: ".a_${ENV}"}]}
+        tasks:
+          - id: start
+          - group: {$envsub: "g_${ENV}"}
+            extends: {$envsub: "load_${ENV}"}
+            needs: [{$envsub: "${UPSTREAM:-start}"}]
+            group_display_name: {$const: G}
+          - group: h
+            prefix_group_id: {$envsub: "${PREFIX}"}
+            tasks: [{id: c, needs: [{$envsub: "g_${ENV}.b"}]}]
+        """
+    )
+    assert _ids(doc) == ["start", "g_dev", "g_dev.a_dev", "g_dev.b", "h", "c"]
+    assert doc.tasks[1].get_display_args() == {"tooltip": "Load dev", "group_display_name": "G"}
+    assert doc.structure.edges == [("g_dev.a_dev", "g_dev.b"), ("g_dev.b", "c"), ("start", "g_dev")]
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        pytest.param("{id: a, needs: [{$envsub: '${REF}'}]}", id="needs"),
+        pytest.param("{id: a, run: {v: {$x: {$envsub: '${REF}'}}}}", id="xcom"),
+    ],
+)
+def test_envsub_reference_may_not_leave_group_template(monkeypatch, item):
+    monkeypatch.setenv("REF", "outside")
+    with pytest.raises(YamlDagParseError, match="template 'tp' refers to 'outside' by its id in the Dag"):
+        _one(f"templates: {{tp: {{tasks: [{item}]}}}}\ntasks: [{{id: outside}}, {{group: g, extends: tp}}]")
+
+
+def test_envsub_id_in_extends_is_not_a_template(monkeypatch):
+    monkeypatch.setenv("ENV", "dev")
+    with pytest.raises(YamlDagParseError, match="'a_dev' in 'extends' is a task or group id"):
+        _one("tasks: [{id: {$envsub: 'a_${ENV}'}}, {id: b, extends: a_dev}]")
+
+
+def test_envsub_in_unused_template_is_not_evaluated(monkeypatch):
+    monkeypatch.delenv("NO", raising=False)
+    _one("templates: {tp: {extends: {$envsub: '${NO}'}, with: {a: {$envsub: '${NO}'}}}}\ntasks: [{id: t}]")
+
+
+def test_published_schema_rejects_envsub_uses_with_run():
+    validator = jsonschema.Draft202012Validator(json.loads(SCHEMA_PATH.read_text()))
+    task = {"id": "t", "uses": {"$envsub": "${NO:-X}"}, "run": {}}
+    assert list(validator.iter_errors({"$schema": HEAD_SCHEMA, "dag_id": "d", "tasks": [task]}))

@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar, NamedTuple
 from pydantic import (
     AliasChoices,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Discriminator,
     Field,
@@ -34,16 +35,18 @@ from pydantic import (
     StrictInt,
     StrictStr,
     Tag,
+    ValidationError,
     field_validator,
     model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
 
 from airflow.sdk.bases.xcom import BaseXCom
+from airflow.sdk.importers.yaml_importer.envsub import EnvsubValue, substitute_env
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
-    from typing import Never, Self, TypeAlias
+    from typing import Never, Self, TypeAlias, TypeVar
 
     from pydantic import GetJsonSchemaHandler, ModelWrapValidatorHandler
     from pydantic.json_schema import JsonSchemaValue
@@ -57,10 +60,13 @@ if TYPE_CHECKING:
         ValueNode,
     )
 
+    _MarkerRefT = TypeVar("_MarkerRefT", bound="_MarkerRef")
+
 XCOM_KEYS = ("$x", "$xcom")
 TEMPLATE_KEYS = ("$t", "$template")
 FILE_KEYS = ("$f", "$file")
 CONST_KEY = "$const"
+ENVSUB_KEY = "$envsub"
 EXPAND_KEY = "$expand"
 ZIP_KEY = "$zip"
 CONCAT_KEY = "$concat"
@@ -98,12 +104,17 @@ def _as_exclusive_union(schema: JsonSchemaValue) -> JsonSchemaValue:
     the same values but generates better client code.
 
     Only call this on unions whose branches are provably disjoint; on an
-    overlapping union, ``oneOf`` incorrectly rejects valid values.
+    overlapping union, ``oneOf`` incorrectly rejects valid values. A branch that
+    is itself only a ``oneOf`` is inlined.
 
     This operation is performed in-place. The same modified object is returned.
     """
     with contextlib.suppress(KeyError):
-        schema["oneOf"] = schema.pop("anyOf")
+        schema["oneOf"] = [
+            branch
+            for member in schema.pop("anyOf")
+            for branch in (member["oneOf"] if member.keys() == {"oneOf"} else (member,))
+        ]
     return schema
 
 
@@ -252,18 +263,184 @@ class _CoercedToFieldType:
         return ctx.ensure_literal(value, rendered=rendered)
 
 
+class EnvsubRef(_MarkerRef):
+    """
+    A string with environment variables substituted.
+
+    The variables are read when the document is validated. The value is a
+    literal: one that looks like a template is not rendered.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "description": (
+                "A string with environment variables substituted when the Dag is parsed. "
+                "${NAME} is the variable's value, and ${NAME:-default} is the default if "
+                "the variable is unset or empty. The result can be stored in plain text "
+                "with the Dag, so this must not be used for a secret."
+            ),
+        },
+    )
+
+    _marker_keys = (ENVSUB_KEY,)
+    _operand_field = "template"
+
+    template: StrictStr = Field(
+        serialization_alias=ENVSUB_KEY,
+        validation_alias=AliasChoices(ENVSUB_KEY),
+        title="String with environment variable references",
+    )
+
+    _value: str = PrivateAttr()
+
+    @model_validator(mode="after")
+    def _substitute(self) -> Self:
+        self._value = substitute_env(self.template)
+        return self
+
+    @property
+    def value(self) -> str:
+        """The string after substitution."""
+        return self._value
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return iter(())
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        return None
+
+    def build_marker_flags(self) -> _MarkerFlags:
+        return _MarkerFlags(needs_render=False, has_marker=False)
+
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> str | LiteralValue:
+        return ctx.ensure_literal(self.value, rendered=rendered)
+
+    def as_field_argument(
+        self,
+        ctx: ArgumentContext,
+        coerce: Callable[[Any], Any],
+        *,
+        rendered: bool,
+    ) -> OperatorArgument:
+        return ctx.ensure_literal(coerce(EnvsubValue(self.value)), rendered=rendered)
+
+
+def _validate_marker(cls: type[_MarkerRefT], v: Any) -> _MarkerRefT:
+    """Validate *v* as the marker *cls* where no union does, keeping the reason of a failure."""
+    try:
+        return cls.model_validate(v)
+    except ValidationError as exc:
+        reasons = "; ".join(error["msg"].removeprefix("Value error, ") for error in exc.errors())
+        raise ValueError(f"{cls._marker_keys[0]}: {reasons}") from None
+
+
+def _resolve_envsub(v: Any) -> Any:
+    """Replace *v* with its string if it is an ``$envsub``."""
+    return _validate_marker(EnvsubRef, v).value if _get_marker_key(v) == ENVSUB_KEY else v
+
+
+def _resolve_document_string(v: Any) -> Any:
+    """Replace *v* with its string if it is an ``$envsub``, or a ``$const`` of a string."""
+    if _get_marker_key(v) != CONST_KEY:
+        return _resolve_envsub(v)
+    if not isinstance(value := _validate_marker(ConstRef, v).value, str):
+        raise ValueError(f"$const here takes a string, not {value!r}")
+    return value
+
+
+def resolve_untyped_markers(value: Any, *, reject_others: bool) -> Any:
+    """
+    Resolve each ``$envsub`` and ``$const`` in *value*, at any depth.
+
+    This is for a value outside the value grammar, such as a Dag- or task-level
+    argument. No other marker has a meaning there. One is an error if
+    *reject_others* is set, and a literal mapping otherwise. A ``$`` key that is
+    not a marker, such as a JSON Schema ``$ref`` in a param, is always kept.
+
+    :raises ValueError: if a marker is invalid or rejected.
+    """
+    if isinstance(value, list):
+        return [resolve_untyped_markers(item, reject_others=reject_others) for item in value]
+    if not isinstance(value, dict):
+        return value
+    if ENVSUB_KEY in value or CONST_KEY in value:
+        if len(reserved := [k for k in value if _is_reserved_key(k)]) > 1:
+            raise ValueError(f"a value may carry only one '$' marker, found {reserved}")
+        if ENVSUB_KEY in value:
+            return _resolve_envsub(value)
+        return _validate_marker(ConstRef, value).value
+    # An $import mapping is a literal here. Rejecting it would change what an
+    # existing document means, which needs a format version change (YAML ADR-0002).
+    if reject_others and (marker := next((k for k in value if is_marker_key(k) and k != IMPORT_KEY), None)):
+        raise ValueError(f"marker key {marker!r} may only be used in 'with:' or 'run:'")
+    return {k: resolve_untyped_markers(v, reject_others=reject_others) for k, v in value.items()}
+
+
+def resolve_untyped_argument(value: Any, *, reject_others: bool) -> Any:
+    """
+    Resolve the markers in the whole *value* of an argument.
+
+    As :func:`resolve_untyped_markers`, but an ``$envsub`` gives an
+    :class:`EnvsubValue`, to convert to the argument's type.
+    """
+    resolved = resolve_untyped_markers(value, reject_others=reject_others)
+    return EnvsubValue(resolved) if _get_marker_key(value) == ENVSUB_KEY else resolved
+
+
+class _ExclusiveUnionSchema:
+    """Publish the annotated union as ``oneOf``; see :func:`_as_exclusive_union`."""
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        return _as_exclusive_union(handler(core_schema))
+
+
+OperandString = Annotated[
+    str,
+    BeforeValidator(
+        _resolve_envsub,
+        json_schema_input_type=Annotated["str | EnvsubRef", _ExclusiveUnionSchema],
+    ),
+]
+"""A string operand or option of a marker."""
+
+DocumentString = Annotated[
+    str,
+    BeforeValidator(
+        _resolve_document_string,
+        json_schema_input_type=Annotated["str | EnvsubRef | ConstRef", _ExclusiveUnionSchema],
+    ),
+]
+"""The string value of a key of the document, such as ``dag_id``."""
+
+NonEmptyDocumentString = Annotated[
+    str,
+    Field(min_length=1),
+    BeforeValidator(
+        _resolve_document_string,
+        json_schema_input_type=Annotated[
+            "Annotated[str, Field(min_length=1)] | EnvsubRef | ConstRef", _ExclusiveUnionSchema
+        ],
+    ),
+]
+"""As ``DocumentString``, but it may not be empty, also after substitution."""
+
+
 class XComRef(_BuildsOwnFieldValue, _MarkerRef):
     """An upstream task's XCom output."""
 
     _marker_keys = XCOM_KEYS
     _operand_field = "target"
 
-    target: str = Field(
+    target: OperandString = Field(
         serialization_alias="$x",
         validation_alias=AliasChoices(*XCOM_KEYS),
         title="XCom task ID",
     )
-    key: str = Field(default=BaseXCom.XCOM_RETURN_KEY, title="XCom key")
+    key: OperandString = Field(default=BaseXCom.XCOM_RETURN_KEY, title="XCom key")
 
     @model_validator(mode="before")
     @classmethod
@@ -339,7 +516,7 @@ class TemplateRef(_BuildsOwnFieldValue, _MarkerRef):
     _marker_keys = TEMPLATE_KEYS
     _operand_field = "source"
 
-    source: str | FileRef = Field(
+    source: OperandString | FileRef = Field(
         serialization_alias="$t",
         validation_alias=AliasChoices(*TEMPLATE_KEYS),
         title="Jinja template",
@@ -348,6 +525,11 @@ class TemplateRef(_BuildsOwnFieldValue, _MarkerRef):
     @classmethod
     def _process_value_schema(cls, field_schema: JsonSchemaValue) -> JsonSchemaValue:
         return _as_exclusive_union(field_schema)  # A string and an $f object are disjoint.
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def _resolve_source(cls, v: Any) -> Any:
+        return _resolve_envsub(v)  # Before the union, so an error is reported once.
 
     def iter_dependency_task_ids(self) -> Iterator[str]:
         return iter(())
@@ -381,7 +563,7 @@ class FileRef(_BuildsOwnFieldValue, _MarkerRef):
     _marker_keys = FILE_KEYS
     _operand_field = "path"
 
-    path: str = Field(
+    path: OperandString = Field(
         serialization_alias="$f",
         validation_alias=AliasChoices(*FILE_KEYS),
         title="File path",
@@ -443,7 +625,7 @@ class ImportRef(_BuildsOwnFieldValue, _MarkerRef):
     _operand_field = "target"
     _unset_options = ("args", "kwargs")
 
-    target: str | ImportRef = Field(
+    target: OperandString | ImportRef = Field(
         serialization_alias=IMPORT_KEY,
         validation_alias=AliasChoices(IMPORT_KEY),
         title="Import path, or a nested $import",
@@ -464,7 +646,7 @@ class ImportRef(_BuildsOwnFieldValue, _MarkerRef):
     @field_validator("target", mode="before")
     @classmethod
     def _check_target(cls, v: Any) -> Any:
-        match v:
+        match v := _resolve_envsub(v):
             case "":
                 raise ValueError("$import needs an import path")
             case str():
@@ -632,7 +814,7 @@ def _value_discriminator(v: Any) -> str:
     marker's options, validated by the marker. A mapping with more than one
     ``$`` key is routed to ``literal``, which rejects it.
     """
-    if tag := _get_marker_tag(v, (XComRef, TemplateRef, FileRef, ConstRef, ImportRef)):
+    if tag := _get_marker_tag(v, (XComRef, TemplateRef, FileRef, ConstRef, EnvsubRef, ImportRef)):
         return tag
     if _get_marker_key(v) in _MISPLACED_MARKER_ERRORS:
         return _MISPLACED_TAG
@@ -753,6 +935,7 @@ Value = Annotated[
     | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[EnvsubRef, Tag(EnvsubRef._marker_keys[0])]
     | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[Literal, Tag(_LITERAL_TAG)]
     | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
@@ -766,6 +949,7 @@ def _import_argument_discriminator(v: Any) -> str:
     if (tag := _value_discriminator(v)) in (
         FileRef._marker_keys[0],
         ConstRef._marker_keys[0],
+        EnvsubRef._marker_keys[0],
         ImportRef._marker_keys[0],
         _LITERAL_TAG,
     ):
@@ -803,6 +987,7 @@ else:
 ImportArgumentValue = Annotated[
     Annotated[FileRef, Tag(FileRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[EnvsubRef, Tag(EnvsubRef._marker_keys[0])]
     | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[ImportArgumentLiteral, Tag(_LITERAL_TAG)]
     | Annotated[_MisplacedImportArgument, Tag(_MISPLACED_TAG)],
@@ -816,3 +1001,4 @@ ImportArgumentLiteral.model_rebuild()
 ImportRef.model_rebuild()
 Literal.model_rebuild()
 TemplateRef.model_rebuild()
+XComRef.model_rebuild()
