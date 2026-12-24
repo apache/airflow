@@ -34,6 +34,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     DagDocument,
     ExpandPlaceholder,
     ExpandRef,
+    Group,
     ImportRef,
     Task,
     TimetableSchedule,
@@ -123,7 +124,7 @@ def test_xcom_run_binding_by_key(value, error):
     ],
 )
 def test_marker_operand_error_names_the_marker_once(value, loc):
-    with pytest.raises(YamlDagParseError, match=rf"tasks\.0\.with\.a\.{loc}\b"):
+    with pytest.raises(YamlDagParseError, match=rf"tasks\.0\.task\.with\.a\.{loc}\b"):
         _task(f"- {{id: t, uses: X, with: {{a: {value}}}}}")
 
 
@@ -399,6 +400,13 @@ def test_default_args_rejected():
         _one("default_args: {retries: 1}\ntasks: []")
 
 
+@pytest.mark.parametrize("version", ["2027-02-28", "2026-10-30"])
+def test_template_searchpath_rejected(version):
+    text = f"$schema: https://airflow.apache.org/schemas/dag/{version}.json\ndag_id: d\ntemplate_searchpath: sql\n"
+    with pytest.raises(YamlDagParseError, match="template_searchpath is not supported"):
+        next(iter(parse_documents(text)))
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -563,7 +571,7 @@ def test_unknown_xcom_target_rejected(task):
 
 
 def test_duplicate_task_ids_rejected():
-    with pytest.raises(YamlDagParseError, match="duplicate task id"):
+    with pytest.raises(YamlDagParseError, match="duplicate task or group id"):
         _one("tasks:\n  - {id: a, run: {}}\n  - {id: a, uses: x.Y}")
 
 
@@ -1287,3 +1295,518 @@ def test_import_marker_key_is_literal_elsewhere():
     doc = _one("params: {p: {$import: a.f}}\nschedule: {uses: a.T, with: {x: {$import: a.f}}}\ntasks: []")
     assert doc.model_extra == {"params": {"p": {"$import": "a.f"}}}
     assert doc.schedule.with_ == {"x": {"$import": "a.f"}}
+
+
+def _ids(doc) -> list[str]:
+    return [str(node.dag_id) for node in doc.structure.root.iter_descendants()]
+
+
+def test_group_items_are_nested_and_prefixed():
+    doc = _one(
+        """
+        tasks:
+          - id: start
+          - group: transform
+            tooltip: Transform it
+            tasks:
+              - id: join
+              - group: checks
+                prefix_group_id: false
+                tasks:
+                  - id: row_count
+                  - group: deep
+                    tasks: [{id: leaf}]
+        """
+    )
+    group = doc.tasks[1]
+    assert isinstance(group, Group)
+    assert group.get_display_args() == {"tooltip": "Transform it"}
+    assert isinstance(group.tasks[1], Group)
+    assert _ids(doc) == [
+        "start",
+        "transform",
+        "transform.join",
+        "transform.checks",
+        "row_count",
+        "deep",
+        "deep.leaf",
+    ]
+    assert group.tasks[0].task_id == "transform.join"
+
+
+@pytest.mark.parametrize(
+    ("ref", "target"),
+    [
+        pytest.param("transform.join", "transform.join", id="id-in-dag"),
+        pytest.param(".row_count", "row_count", id="sibling"),
+        pytest.param("..join", "transform.join", id="parent"),
+        pytest.param("...start", "start", id="grandparent"),
+        pytest.param("..checks.row_count", "row_count", id="path-through-unprefixed-group"),
+        pytest.param(".dotted.id", "dotted.id", id="short-id-with-dots"),
+    ],
+)
+def test_references_resolve_to_ids_in_the_dag(ref, target):
+    doc = _one(
+        f"""
+        tasks:
+          - id: start
+          - group: transform
+            tasks:
+              - id: join
+              - group: checks
+                prefix_group_id: false
+                tasks:
+                  - id: row_count
+                  - id: dotted.id
+                  - {{id: t, run: {{v: {{$x: "{ref}"}}}}}}
+        """
+    )
+    assert doc.tasks[1].tasks[1].tasks[2].run["v"].target == target
+
+
+def test_needs_resolve_to_ids_in_the_dag():
+    doc = _one(
+        """
+        tasks:
+          - id: start
+          - group: extract
+            needs: [start]
+            tasks:
+              - id: orders
+              - id: customers
+                needs: [.orders]
+          - id: join
+            needs: [extract, extract.orders]
+        """
+    )
+    assert doc.tasks[1].needs == ["start"]
+    assert doc.tasks[1].tasks[1].needs == ["extract.orders"]
+    assert doc.tasks[2].needs == ["extract", "extract.orders"]
+    assert doc.structure.edges == [
+        ("extract.orders", "extract.customers"),
+        ("extract.orders", "join"),
+        ("start", "extract"),
+        ("extract", "join"),
+    ]
+
+
+def test_group_edges_apply_from_the_innermost_group_out():
+    doc = _one(
+        """
+        tasks:
+          - id: start
+          - group: outer
+            needs: [start]
+            tasks:
+              - id: a
+              - group: inner
+                needs: [.a]
+                tasks: [{id: b}]
+        """
+    )
+    # inner's edge goes first: outer's only root is then outer.a.
+    assert doc.structure.edges == [("outer.a", "outer.inner"), ("start", "outer")]
+
+
+def test_build_order_keeps_document_order_where_it_can():
+    doc = _one(
+        """
+        tasks:
+          - group: g
+            tasks:
+              - id: a
+              - {id: b, run: {v: {$x: c}}}
+          - {id: c, run: {v: {$x: g.a}}}
+          - id: d
+        """
+    )
+    assert [str(n.dag_id) for n in doc.structure.build_order] == ["g.a", "c", "g.b", "d"]
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        pytest.param("tasks: [{id: a, group: g, tasks: [{id: b}]}]", "exactly one of 'id'", id="both"),
+        pytest.param("tasks: [{tasks: [{id: b}]}]", "exactly one of 'id'", id="neither"),
+        pytest.param("tasks: [{group: g}]", "group 'g' has no tasks or groups", id="empty"),
+        pytest.param("tasks: [{group: g, tasks: []}]", "group 'g' has no tasks or groups", id="empty-list"),
+        pytest.param("tasks: [{group: g, run: {}, tasks: [{id: a}]}]", "Extra inputs", id="unknown-key"),
+        pytest.param("tasks: [{group: g, retries: 1, tasks: [{id: a}]}]", "Extra inputs", id="task-arg"),
+        pytest.param(
+            "tasks: [{group: g, default_args: {}, tasks: [{id: a}]}]", "use a template", id="default-args"
+        ),
+        pytest.param(
+            "tasks: [{group: g, add_suffix_on_collision: true, tasks: [{id: a}]}]",
+            "cannot be referenced",
+            id="suffix",
+        ),
+        pytest.param(
+            "tasks: [{group: g, on_failure_callback: x, tasks: [{id: a}]}]",
+            "put callbacks on its tasks",
+            id="callback",
+        ),
+        pytest.param(
+            "tasks: [{group: g, group_id: h, tasks: [{id: a}]}]", "comes from 'group'", id="group-id"
+        ),
+        pytest.param("tasks: [{group: g, parent_group: h, tasks: [{id: a}]}]", "parent group", id="parent"),
+        pytest.param("tasks: [{group: g, dag: d, tasks: [{id: a}]}]", "'dag' is not supported", id="dag"),
+        pytest.param("tasks: [{group: g, $x: a, tasks: [{id: a}]}]", "Extra inputs", id="dollar-key"),
+        pytest.param(
+            "tasks: [{group: g, with: {$x: 1}, tasks: [{id: a}]}]", "unexpected key '\\$x'", id="with-key"
+        ),
+        pytest.param("tasks: [{group: g, tooltip: {$t: x}, tasks: [{id: a}]}]", "valid string", id="marker"),
+        pytest.param(
+            "tasks: [{group: g, doc_md: {$t: x}, tooltip: 1, tasks: [{id: a}]}]",
+            r"(?s)tasks\.0\.group\.tooltip\n.*tasks\.0\.group\.doc_md\n\s+Value error, doc_md is a string or a \$f, not \$t",
+            id="doc-md-marker",
+        ),
+        pytest.param(
+            "tasks: [{group: g, prefix_group_id: 'no', tasks: [{id: a}]}]", "valid boolean", id="bool"
+        ),
+        pytest.param("tasks: [{group: g.h, tasks: [{id: a}]}]", "should match pattern", id="dotted-group-id"),
+        pytest.param("tasks: [{id: .a}]", "may not start with a dot", id="dotted-task-id"),
+        pytest.param(
+            "tasks: [{id: g}, {group: g, tasks: [{id: a}]}]", r"duplicate.*\['g'\]", id="task-and-group"
+        ),
+        pytest.param(
+            "tasks: [{id: a}, {group: g, prefix_group_id: false, tasks: [{id: a}]}]",
+            r"duplicate.*\['a'\]",
+            id="unprefixed",
+        ),
+        pytest.param(
+            "tasks: [{group: extract, tasks: [{id: orders}]}, {id: t, needs: [orders]}]",
+            "unknown task or group 'orders'; did you mean 'extract.orders'",
+            id="short-id-suggests-full-id",
+        ),
+        pytest.param("tasks: [{id: t, needs: [..t]}]", "goes above the Dag's top level", id="above-root"),
+        pytest.param(
+            "tasks: [{group: g, tasks: [{id: a, needs: [.ghost]}]}]",
+            "unknown task or group '.ghost', relative to group 'g'",
+            id="unknown-relative",
+        ),
+        pytest.param(
+            "tasks: [{group: g, tasks: [{id: a}]}, {id: t, run: {v: {$x: g}}}]",
+            "\\$x names a task, but 'g' is a group",
+            id="xcom-group",
+        ),
+        pytest.param(
+            "templates: {tpl: {retries: 1}}\ntasks: [{id: t, needs: [tpl]}]",
+            "it is a template, not a task or group",
+            id="needs-template",
+        ),
+        pytest.param(
+            "tasks: [{id: a}, {id: t, extends: [a]}]",
+            "'a' in 'extends' is a task or group id, not a template",
+            id="extends-id",
+        ),
+        pytest.param(
+            "tasks: [{group: g, needs: [g], tasks: [{id: a}]}]", "depends on itself", id="group-self"
+        ),
+        pytest.param(
+            "tasks: [{group: g, needs: [g.a], tasks: [{id: a}]}]", "which it contains", id="group-member"
+        ),
+        pytest.param(
+            "tasks: [{group: g, tasks: [{group: h, needs: [g], tasks: [{id: a}]}]}]",
+            "which encloses it",
+            id="group-enclosing",
+        ),
+        pytest.param(
+            "tasks: [{group: g, tasks: [{id: a, needs: [..g]}]}]", "which encloses it", id="task-enclosing"
+        ),
+        pytest.param(
+            "tasks: [{group: g, needs: [t], tasks: [{id: a}]}, {id: t, needs: [g]}]",
+            r"dependency cycle among tasks: .*through the needs: of group\(s\) \['g'\]",
+            id="cycle-through-group",
+        ),
+    ],
+)
+def test_group_errors(body, message):
+    with pytest.raises(YamlDagParseError, match=message):
+        _one(body)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        pytest.param(
+            "templates: {tpl: {run: {}}}\ntasks: [{group: g, extends: tpl, tasks: [{id: a}]}]",
+            "group 'g': template 'tpl' gives it 'run', which a group does not take",
+            id="run-into-group",
+        ),
+        pytest.param(
+            "templates: {tpl: {tasks: [{id: a}]}}\ntasks: [{id: t, extends: tpl}]",
+            "task 't': template 'tpl' gives it 'tasks:', which only a group takes",
+            id="tasks-into-task",
+        ),
+        pytest.param(
+            "templates: {tpl: {tasks: [{id: a}]}}\ntasks: [{group: g, extends: tpl, tasks: [{id: b}]}]",
+            "cannot write 'tasks:', since template 'tpl' gives it tasks",
+            id="tasks-on-both",
+        ),
+        pytest.param(
+            "templates: {tpl: {tooltip: t}}\ntasks: [{group: g, extends: tpl}]",
+            "group 'g' has no tasks or groups",
+            id="empty-after-merge",
+        ),
+        pytest.param(
+            "templates: {tpl: {tasks: [{id: a, needs: [start]}]}}\n"
+            "tasks: [{id: start}, {group: g, extends: tpl}]",
+            "template 'tpl' refers to 'start' by its id in the Dag",
+            id="absolute-ref",
+        ),
+        pytest.param(
+            "templates: {tpl: {tasks: [{id: a, run: {v: {$x: ..start}}}]}}\n"
+            "tasks: [{id: start}, {group: g, extends: tpl}]",
+            "reference '..start' leaves group template 'tpl'",
+            id="relative-ref-leaves",
+        ),
+        pytest.param(
+            "templates:\n  step: {needs: [start]}\n  tpl: {tasks: [{id: a, extends: step}]}\n"
+            "tasks: [{id: start}, {group: g, extends: tpl}]",
+            "template 'tpl' refers to 'start'",
+            id="ref-from-task-template",
+        ),
+        pytest.param(
+            "templates: {tpl: {needs: [.start], tasks: [{id: a}]}}\ntasks: [{id: start}, {group: g, extends: tpl}]",
+            "template 'tpl' refers to '.start' from the group itself",
+            id="group-level-needs",
+        ),
+        pytest.param(
+            "templates: {tpl: {tasks: [{group: inner, extends: tpl}]}}\ntasks: [{group: g, extends: tpl}]",
+            "template cycle via 'tpl'",
+            id="nested-cycle",
+        ),
+        pytest.param(
+            "templates: {tpl: {with: {$expand: [{n: 1}]}, tasks: [{id: a}]}}\n"
+            "tasks: [{group: g, extends: tpl}]",
+            "only a task can use \\$expand",
+            id="expand-in-template",
+        ),
+    ],
+)
+def test_group_template_errors(body, message):
+    with pytest.raises(YamlDagParseError, match=message):
+        _one(body)
+
+
+def test_group_template_is_merged_into_the_group():
+    doc = _one(
+        """
+        templates:
+          regional_load:
+            tooltip: Load one region
+            with: {region: eu, size: 1}
+            tasks:
+              - id: extract
+                run: {region: {$arg: region}, size: {$arg: size}}
+              - id: load
+                needs: [.extract]
+                run: {rows: {$x: .extract}}
+        tasks:
+          - group: us
+            extends: [regional_load]
+            with: {region: us}
+          - id: publish
+            needs: [us]
+            run: {rows: {$x: us.load}}
+        """
+    )
+    us = doc.tasks[0]
+    assert us.tooltip == "Load one region"
+    extract, load = us.tasks
+    assert extract.run["region"].root == "us"  # The group's own with: wins, key by key.
+    assert extract.run["size"].root == 1
+    assert load.needs == ["us.extract"]
+    assert load.run["rows"].target == "us.extract"
+
+
+def test_arg_reads_the_innermost_binding():
+    doc = _one(
+        """
+        tasks:
+          - id: up
+          - group: outer
+            with: {n: 1, m: {$x: up}}
+            tasks:
+              - group: inner
+                with: {n: 2, k: {$arg: n}}
+                tasks:
+                  - {id: a, run: {n: {$arg: n}, k: {$arg: k}, m: {$arg: m}}}
+        """
+    )
+    task = doc.tasks[1].tasks[0].tasks[0]
+    assert task.run["n"].root == 2
+    assert task.run["k"].root == 1
+    assert isinstance(m := task.run["m"], XComRef)
+    assert m.target == "up"
+    assert task.get_dependency_ids() == {"up"}
+
+
+def test_arg_bound_to_relative_xcom_resolves_where_the_group_is_written():
+    doc = _one(
+        """
+        tasks:
+          - group: outer
+            tasks:
+              - id: up
+              - group: inner
+                with: {rows: {$x: .up}}
+                tasks:
+                  - {id: a, run: {rows: {$arg: rows}}}
+        """
+    )
+    assert doc.tasks[0].tasks[1].tasks[0].run["rows"].target == "outer.up"
+
+
+def test_arg_at_reads_part_of_the_bound_value():
+    doc = _one(
+        """
+        tasks:
+          - id: up
+          - group: g
+            with:
+              sources: [a, {$x: up}]
+              config: {region: eu, buckets: [raw, clean]}
+            tasks:
+              - id: first
+                run:
+                  name: {$arg: sources, at: 0}
+                  bucket: {$arg: config, at: [buckets, -1]}
+              - id: second
+                run: {tables: {$arg: sources, at: [1]}}
+        """
+    )
+    first, second = doc.tasks[1].tasks
+    assert first.run["name"].root == "a"
+    assert first.run["bucket"].root == "clean"
+    assert first.get_dependency_ids() == set()
+    assert isinstance(tables := second.run["tables"], XComRef)
+    assert second.get_dependency_ids() == {"up"} == {tables.target}
+
+
+def test_arg_at_in_a_group_argument_reads_the_outer_binding():
+    doc = _one(
+        """
+        tasks:
+          - group: outer
+            with: {pairs: [[a, b], [c, d]]}
+            tasks:
+              - group: inner
+                with: {pair: {$arg: pairs, at: 1}}
+                tasks:
+                  - {id: t, run: {v: {$arg: pair, at: 0}}}
+        """
+    )
+    assert doc.tasks[0].tasks[0].tasks[0].run["v"].root == "c"
+
+
+@pytest.mark.parametrize(
+    ("bound", "at", "message"),
+    [
+        pytest.param("{a: 1}", "b", r"\$arg 'n' has no key 'b'", id="missing-key"),
+        pytest.param("[1, 2]", "2", r"\$arg 'n' has no index 2; it has 2 items", id="out-of-range"),
+        pytest.param("[1, 2]", "-3", r"\$arg 'n' has no index -3", id="out-of-range-negative"),
+        pytest.param("{a: 1}", "0", r"\$arg 'n' is a mapping, read with a key, not 0", id="index-on-mapping"),
+        pytest.param("[1]", "a", r"\$arg 'n' is a list, read with an index, not 'a'", id="key-on-list"),
+        pytest.param(
+            "{a: [1]}",
+            "[a, 0, 0]",
+            r"cannot read 0 of \$arg 'n' at \['a', 0\], which is not a list",
+            id="scalar",
+        ),
+        pytest.param(
+            "{$x: up}", "0", r"which is \$x 'up'; its value is known only at run time", id="into-xcom"
+        ),
+        pytest.param("{$const: [1]}", "0", r"which is \$const, not a list or mapping", id="into-marker"),
+        pytest.param("[1]", "[]", "'at' needs at least one key or index", id="empty"),
+        pytest.param("[1]", "true", "valid", id="bool"),
+        pytest.param("[1]", "1.5", "valid", id="float"),
+    ],
+)
+def test_arg_at_errors(bound, at, message):
+    body = f"tasks: [{{id: up}}, {{group: g, with: {{n: {bound}}}, tasks: [{{id: a, run: {{v: {{$arg: n, at: {at}}}}}}}]}}]"
+    with pytest.raises(YamlDagParseError, match=message):
+        _one(body)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        pytest.param(
+            "tasks: [{group: g, with: {n: {$import: os.getcwd}}, tasks: [{id: a, run: {v: {$arg: n}}}]}]",
+            r"task 'g.a': \$import is not supported in a 'run:' task",
+            id="import-into-run",
+        ),
+        pytest.param(
+            "tasks: [{id: a, run: {n: {$arg: n}}}]", "task 'a': no enclosing group binds 'n'", id="unbound"
+        ),
+        pytest.param(
+            "tasks: [{group: g, tasks: [{id: a, with: {n: 1}, run: {m: {$arg: n}}}]}]",
+            "no enclosing group binds 'n'",
+            id="task-with-binds-nothing",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {n: 1}, tasks: [{id: a, run: {v: [{$arg: n}]}}]}]",
+            "\\$arg is only valid as an argument's whole value",
+            id="nested-in-list",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {n: 1}, tasks: [{id: a, uses: X, with: {v: {$expand: {$arg: n}}}}]}]",
+            "\\$arg is only valid as an argument's whole value",
+            id="expand-source",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {n: 1}, tasks: [{id: a, run: {v: {$arg: {$x: b}}}}]}]",
+            "valid string",
+            id="marker-inside",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {n: {$t: x}}, tasks: [{id: a, run: {v: {$arg: n}}}]}]",
+            "task 'g.a': \\$t is not supported in a 'run:' task",
+            id="bound-value-checked-for-run",
+        ),
+    ],
+)
+def test_arg_errors(body, message):
+    with pytest.raises(YamlDagParseError, match=message):
+        _one(body)
+
+
+def test_published_schema_accepts_groups():
+    schema = json.loads(SCHEMA_PATH.read_text())
+    doc = {
+        "$schema": HEAD_SCHEMA,
+        "dag_id": "d",
+        "tasks": [
+            {
+                "group": "g",
+                "tooltip": "t",
+                "with": {"n": 1, "f": {"$import": "os.getcwd"}},
+                "tasks": [
+                    {"id": "a", "run": {"n": {"$arg": "n"}, "m": {"$arg": "n", "at": 0}}},
+                    {"id": "d", "uses": "x.Y", "with": {"f": {"$arg": "f"}}},
+                    {"id": "c", "run": {"n": {"$arg": "n", "at": ["k", 0]}}},
+                    {"group": "h", "tasks": [{"id": "b"}]},
+                ],
+            }
+        ],
+    }
+    jsonschema.validate(doc, schema)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        pytest.param({"id": "a", "group": "g", "tasks": [{"id": "b"}]}, id="both"),
+        pytest.param({"group": "g.h", "tasks": [{"id": "b"}]}, id="dotted-group"),
+        pytest.param({"id": ".a"}, id="dotted-task"),
+        pytest.param({"group": "g", "retries": 1, "tasks": [{"id": "b"}]}, id="unknown-group-key"),
+        pytest.param({"group": "g", "with": {"$x": 1}, "tasks": [{"id": "b"}]}, id="dollar-group-argument"),
+        pytest.param({"id": "a", "run": {"n": {"$arg": "n", "at": []}}}, id="empty-at"),
+        pytest.param({"id": "a", "run": {"n": {"$arg": "n", "at": [1.5]}}}, id="float-at"),
+    ],
+)
+def test_published_schema_rejects_invalid_groups(item):
+    schema = json.loads(SCHEMA_PATH.read_text())
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({"$schema": HEAD_SCHEMA, "dag_id": "d", "tasks": [item]}, schema)

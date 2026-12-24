@@ -123,11 +123,14 @@ def render_notifiers(
 
     The copy matters because a notifier renders in place: a second render of the Dag's own
     object in one process would treat the first message, with whatever the request held, as a
-    template.
+    template. A templated object nested in a field renders in place too, so each template field's
+    value is deep-copied as well.
     """
     rendered = []
     for notifier in notifiers:
         prepared = copy.copy(notifier)
+        for name in prepared.template_fields:
+            setattr(prepared, name, copy.deepcopy(getattr(prepared, name)))
         prepared_context: Context = {**context}
         # The notifier's own fields go in as ``BaseNotifier.__call__`` puts them, before it renders.
         own_fields = {name: getattr(prepared, name) for name in prepared.template_fields}

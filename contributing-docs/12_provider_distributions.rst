@@ -407,7 +407,7 @@ Well documented provider contains those:
 
 You can see for example ``google`` provider which has very comprehensive documentation:
 
-* `Documentation <../../providers/google/docs>`_
+* `Documentation <../providers/google/docs/>`_
 * `System tests/Example Dags <../providers/google/tests/system/google/>`_
 
 Part of the documentation are example dags (placed in the ``providers/<provider>/tests/system`` folder). The reason why
