@@ -31,3 +31,4 @@ every Language SDK, including how YAML `run:` tasks reach a task handler, are in
 - [ADR-0004](0004-templated-objects.md): templated objects — how a `$t` renders in a notifier constructed with `$import`.
 - [ADR-0005](0005-task-groups.md): task groups — `group:` items in `tasks:`, relative references, group templates, and group arguments read with `$arg`.
 - [ADR-0006](0006-mapped-task-groups.md): mapped task groups — ADR-0001's markers in a group's `with:`, and room for mapping inside a mapped group.
+- [ADR-0007](0007-environment-variables.md): environment variables — the `$envsub` marker, which substitutes environment variables into a string when the Dag is built.
