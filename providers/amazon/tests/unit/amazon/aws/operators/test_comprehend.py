@@ -178,7 +178,7 @@ class TestComprehendStartPiiEntitiesDetectionJobOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(ComprehendHook, "get_waiter")
+    @mock.patch.object(ComprehendHook, "get_waiter", autospec=True)
     def test_start_pii_entities_detection_job_wait_combinations(
         self, _, wait_for_completion, deferrable, mock_conn, comprehend_hook
     ):
@@ -282,7 +282,7 @@ class TestComprehendCreateDocumentClassifierOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(ComprehendHook, "get_waiter")
+    @mock.patch.object(ComprehendHook, "get_waiter", autospec=True)
     def test_create_document_classifier_wait_combinations(
         self, _, wait_for_completion, deferrable, mock_conn, comprehend_hook
     ):

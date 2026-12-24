@@ -125,14 +125,14 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `dag-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `timetable` | MAY † | ✗ | – | – | a schedule is a cron expression or preset only |
 | capability: `task-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
-| capability: `dag-params` | MUST † | ✗ | – | – |  |
+| capability: `dag-params` | MUST † | ✓ | 3.5.0 | 1.1.0 | Param.of / Param.required, declared with DagDef.param, TaskRef.param or @Airflow.Params; a task cannot read its params |
 | capability: `dag-callbacks` | MAY † | ✗ | – | – |  |
 | capability: `explicit-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 | before / after, or @Airflow.Deps |
 | capability: `edge-labels` | MAY † | ✓ | 3.4.0 | 1.0.0 | Label.of(text).on(task) |
 | capability: `taskflow-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `task-group` | MAY † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `task-loops` | MAY † | ✓ | 3.5.0 | 1.1.0 | @Airflow.Loop / DagDef.loop |
-| capability: `setup-teardown` | MAY † | ✗ | – | – |  |
+| capability: `setup-teardown` | MAY † | ✓ | 3.5.0 | 1.1.0 | DagDef.setup / DagDef.teardown or @Airflow.Setup / @Airflow.Teardown |
 | capability: `if-else-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagDef.If or @Airflow.If |
 | capability: `switch-case-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagDef.Switch or @Airflow.Switch |
 | capability: `trigger-dag-run` | MAY † | ✓ | 3.4.0 | 1.0.0 | TriggerDagRun |

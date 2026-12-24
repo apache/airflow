@@ -57,6 +57,9 @@
 # - derived_gate_names: the SDK names a gate after its function, as Python does, so the `until` name
 #   of a loop is numbered when a task of the loop has it. An SDK whose author always names the gate
 #   refuses a name that is taken instead, as it refuses any task ID that is.
+# - params: `params` in a Dag's or a task's `spec` is a list of `{name, default, required, description,
+#   schema}`, in the order the trigger form shows. `required: true` leaves out the default, as a Param
+#   with no default. A task also gets the params of its Dag, as Python copies them into each task.
 dags:
   # No schedule and no options: NullTimetable plus the fields Python always emits.
   - dag_id: conformance_minimal
@@ -589,3 +592,35 @@ dags:
       - [start_upstream, work]
       - [work, stop_upstream]
       - [start_upstream, stop_upstream]
+
+  # Params of a Dag and of its tasks: a default with a schema, a description, a param with no default,
+  # a null default and a default that holds a dict. A task takes the params of the Dag, then its own.
+  # A param of the task with the name of one of the Dag replaces it in the same place.
+  - dag_id: conformance_params
+    requires: [params]
+    spec:
+      params:
+        - name: region
+          default: us
+          schema: {type: string, enum: [us, eu]}
+        - name: days
+          default: 7
+          description: Days to report
+          schema: {type: integer, minimum: 1}
+        - name: owner
+          required: true
+          schema: {type: string}
+        - name: note
+        - name: filters
+          default: {tags: [a, b], nested: {limit: 10, ratio: 0.5}}
+    tasks:
+      - task_id: inherits
+      - task_id: adds
+        spec:
+          params:
+            - name: region
+              default: eu
+              schema: {type: string}
+            - name: dry_run
+              default: false
+              schema: {type: boolean}

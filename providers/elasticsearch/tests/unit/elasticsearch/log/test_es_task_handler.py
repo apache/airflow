@@ -58,7 +58,7 @@ from airflow.utils.state import DagRunState, TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_2_PLUS
 
 
 @pytest.mark.parametrize(
@@ -724,6 +724,60 @@ class TestTaskHandlerHelpers:
 
     def test_self_not_valid_arg(self):
         assert "self" not in VALID_ES_CONFIG_KEYS
+
+    @pytest.mark.parametrize(
+        ("section", "option"),
+        [
+            ("elasticsearch", "host"),
+            ("elasticsearch_configs", "api_key"),
+            ("elasticsearch_configs", "basic_auth"),
+            ("elasticsearch_configs", "bearer_auth"),
+            ("elasticsearch_configs", "http_auth"),
+        ],
+    )
+    def test_connection_options_are_sensitive(self, section, option):
+        assert (section, option) in conf.sensitive_config_values
+
+    def test_unset_client_auth_options_are_not_passed_to_client(self):
+        args_from_config = get_es_kwargs_from_config().keys()
+        assert args_from_config.isdisjoint({"api_key", "basic_auth", "bearer_auth", "http_auth"})
+
+    @conf_vars({("elasticsearch_configs", "api_key"): "some_api_key"})
+    def test_configured_api_key_is_passed_to_client(self):
+        assert get_es_kwargs_from_config()["api_key"] == "some_api_key"
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_2_PLUS, reason="Secret-backend lookup on conf exists only in Airflow 3.2+"
+    )
+    def test_api_key_secret_env_var_is_resolved(self, monkeypatch):
+        monkeypatch.setenv("AIRFLOW__ELASTICSEARCH_CONFIGS__API_KEY_SECRET", "es/api_key")
+        with mock.patch.object(
+            conf, "_get_config_value_from_secret_backend", autospec=True, return_value="key-from-backend"
+        ) as mock_backend:
+            kwargs = get_es_kwargs_from_config()
+        mock_backend.assert_any_call("es/api_key")
+        assert kwargs["api_key"] == "key-from-backend"
+        assert "api_key_secret" not in kwargs
+
+    @conf_vars({("elasticsearch_configs", "basic_auth_cmd"): "printf user:pass"})
+    def test_basic_auth_cmd_config_option_is_resolved(self):
+        kwargs = get_es_kwargs_from_config()
+        assert kwargs["basic_auth"] == ("user", "pass")
+        assert "basic_auth_cmd" not in kwargs
+
+    @pytest.mark.parametrize("option", ["basic_auth", "http_auth"])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param("user:pa:ss", id="plain"),
+            pytest.param("dXNlcjpwYTpzcw==", id="base64-encoded"),
+        ],
+    )
+    def test_basic_auth_sends_encoded_credentials(self, option, value):
+        with conf_vars({("elasticsearch_configs", option): value}):
+            client = elasticsearch.Elasticsearch("http://localhost:9200", **get_es_kwargs_from_config())
+
+        assert client._headers["authorization"] == "Basic dXNlcjpwYTpzcw=="
 
 
 class TestElasticsearchRemoteLogIO:

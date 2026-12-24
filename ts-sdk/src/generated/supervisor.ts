@@ -303,6 +303,19 @@ export type NeedsMappedLength = boolean | null;
  * The execution_timeout in seconds set on a task a language SDK runs, from its serialized Dag. Unset when the task sets none. Zero means no timeout and a negative value has already elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, and gets no value here.
  */
 export type ExecutionTimeout = number | null;
+export type TaskParams = {
+  [k: string]: TaskParam;
+} | null;
+export type JsonValue2 = {} | unknown[] | string | number | boolean | null;
+export type Required = boolean;
+export type Description2 = string | null;
+/**
+ * Who declared a param of a stub task.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "TaskParamSource".
+ */
+export type TaskParamSource = "dag" | "task";
 export type MultiTeam = boolean;
 export type Type17 = "TaskCallbackRequest";
 export type Filepath2 = string;
@@ -605,7 +618,7 @@ export type Duration = number | null;
 export type Type65 = "PreviousTIResult";
 export type Key15 = string;
 export type Value1 = string;
-export type Description2 = string | null;
+export type Description3 = string | null;
 export type Type66 = "PutVariable";
 export type State5 = "up_for_reschedule";
 export type RescheduleDate = string;
@@ -1210,6 +1223,7 @@ export interface TIRunContext {
   arg_bindings?: ArgBindings;
   needs_mapped_length?: NeedsMappedLength;
   execution_timeout?: ExecutionTimeout;
+  params?: TaskParams;
   multi_team?: MultiTeam;
 }
 /**
@@ -1297,6 +1311,22 @@ export interface GroupArg {
  */
 export interface KwargsArgBinding {
   kind: Kind5;
+}
+/**
+ * One param of a stub task, as its serialized Dag stores it.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "TaskParam".
+ */
+export interface TaskParam {
+  value?: JsonValue2;
+  required?: Required;
+  description?: Description2;
+  json_schema?: JsonSchema;
+  source?: TaskParamSource | null;
+}
+export interface JsonSchema {
+  [k: string]: JsonValue;
 }
 /**
  * Email notification request for task failures/retries.
@@ -1914,7 +1944,7 @@ export interface PreviousTIResult {
 export interface PutVariable {
   key: Key15;
   value: Value1;
-  description: Description2;
+  description: Description3;
   type?: Type66;
 }
 /**
