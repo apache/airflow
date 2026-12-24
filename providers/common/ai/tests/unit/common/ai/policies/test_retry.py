@@ -26,6 +26,7 @@ import sys
 import traceback
 import warnings
 from datetime import timedelta
+from enum import Enum
 from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
@@ -53,7 +54,6 @@ from airflow.providers.common.ai.policies.retry import (
     LLMRetryPolicy,
     redact_registered_secrets,
 )
-from airflow.providers.common.ai.utils.decision import picked_key
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 from airflow.sdk._shared.secrets_masker import reset_secrets_masker
 from airflow.sdk.definitions.retry_policy import RetryAction, RetryDecision, RetryPolicy, RetryRule
@@ -385,63 +385,35 @@ class TestClassification:
         )
         adapter = TypeAdapter(_output_type(mock_hook_cls))
 
-        # ``Choices`` validates to the key; the Enum fallback to a member. ``picked_key`` reads both.
-        assert picked_key(adapter.validate_python("auth")) == "auth"
+        assert adapter.validate_python("auth") == "auth"
         for bad in ("rate-limit", "RATE_LIMIT", "Rate limit exceeded, should retry", ""):
             with pytest.raises(ValidationError):
                 adapter.validate_python(bad)
 
-    @patch("airflow.providers.common.ai.utils.decision.Choices", None)
-    @patch("airflow.providers.common.ai.utils.decision.Choice", None)
     @patch(HOOK, autospec=True)
-    def test_enum_fallback_emits_the_same_schema_and_acts_on_the_member(self, mock_hook_cls):
-        """On pydantic-ai without ``Choices`` the Enum fallback carries the same anyOf and the pick unwraps."""
+    def test_str_enum_category_keys_are_reported_by_value(self, mock_hook_cls):
+        class Kind(str, Enum):
+            AUTH = "auth"
+            OTHER = "other"
+
         agent = MagicMock(spec=Agent)
 
         def capture(**kwargs):
-            agent.run_sync.return_value = _run_result(kwargs["output_type"]("rate_limit"))
-            return agent
-
-        _stub_hook(mock_hook_cls).create_agent.side_effect = capture
-        policy = ClassifierRetryPolicy(llm_conn_id="test", categories=DEFAULT_CATEGORIES)
-
-        decision = policy.evaluate(RuntimeError("429"), try_number=1, max_tries=3)
-
-        assert _options(_output_type(mock_hook_cls))[0] == (
-            "rate_limit",
-            DEFAULT_CATEGORIES["rate_limit"].description,
-        )
-        assert decision.action == RetryAction.RETRY
-        assert decision.retry_delay == timedelta(seconds=60)
-        assert decision.reason.startswith("category=rate_limit ")
-
-    @pytest.mark.parametrize("name", ["_transient_", "mro", "rate limit", "__weird__"])
-    @patch("airflow.providers.common.ai.utils.decision.Choices", None)
-    @patch("airflow.providers.common.ai.utils.decision.Choice", None)
-    @patch(HOOK, autospec=True)
-    def test_enum_fallback_survives_names_enum_reserves(self, mock_hook_cls, name):
-        """A category name is a value, never an Enum member name: ``_sunder_``, ``mro`` and non-identifiers all work."""
-        agent = MagicMock(spec=Agent)
-
-        def capture(**kwargs):
-            agent.run_sync.return_value = _run_result(kwargs["output_type"](name))
+            agent.run_sync.return_value = _run_result(
+                TypeAdapter(kwargs["output_type"]).validate_python("auth")
+            )
             return agent
 
         _stub_hook(mock_hook_cls).create_agent.side_effect = capture
         policy = ClassifierRetryPolicy(
             llm_conn_id="test",
-            categories={
-                name: ErrorCategory("Odd name.", delay=timedelta(seconds=5)),
-                "other": ErrorCategory("O"),
-            },
+            categories={Kind.AUTH: ErrorCategory("Auth.", retry=False), Kind.OTHER: ErrorCategory("Else.")},
         )
 
-        decision = policy.evaluate(RuntimeError("x"), try_number=1, max_tries=3)
+        decision = policy.evaluate(RuntimeError("401"), try_number=1, max_tries=3)
 
-        assert _options(_output_type(mock_hook_cls)) == [(name, "Odd name."), ("other", "O")]
-        assert decision.action == RetryAction.RETRY
-        assert decision.retry_delay == timedelta(seconds=5)
-        assert decision.reason.startswith(f"category={name} ")
+        assert decision.action == RetryAction.FAIL
+        assert decision.reason.startswith("category=auth ")
 
     @pytest.mark.parametrize(
         ("category", "confidence", "expected"),

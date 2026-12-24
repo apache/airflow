@@ -16,7 +16,6 @@
 # under the License.
 from __future__ import annotations
 
-from enum import Enum
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
@@ -34,10 +33,8 @@ class TestLLMBranchDecoratedOperator:
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_calls_callable_and_branches(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
         """The callable's return value becomes the LLM prompt, LLM output goes through do_branch."""
-        downstream_enum = Enum("DownstreamTasks", {"positive": "positive", "negative": "negative"})
-
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
-        mock_agent.run_sync.return_value = make_mock_run_result(downstream_enum.positive)
+        mock_agent.run_sync.return_value = make_mock_run_result("positive")
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
         mock_do_branch.return_value = "positive"
 
@@ -79,10 +76,8 @@ class TestLLMBranchDecoratedOperator:
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_accepts_sequence_prompt(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
         """A non-empty Sequence[UserContent] return value is forwarded to run_sync as-is."""
-        downstream_enum = Enum("DownstreamTasks", {"positive": "positive"})
-
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
-        mock_agent.run_sync.return_value = make_mock_run_result(downstream_enum.positive)
+        mock_agent.run_sync.return_value = make_mock_run_result("positive")
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
         mock_do_branch.return_value = "positive"
 
@@ -111,10 +106,8 @@ class TestLLMBranchDecoratedOperator:
         self, mock_hook_cls, mock_do_branch, make_mock_run_result
     ):
         """op_kwargs are resolved by the callable to build the prompt."""
-        downstream_enum = Enum("DownstreamTasks", {"task_a": "task_a"})
-
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
-        mock_agent.run_sync.return_value = make_mock_run_result(downstream_enum.task_a)
+        mock_agent.run_sync.return_value = make_mock_run_result("task_a")
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
 
         def my_prompt(ticket_type):

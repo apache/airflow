@@ -552,7 +552,7 @@ providers/common/ai/tests/unit/common/ai/operators/test_document_loader.py::66
 providers/common/ai/tests/unit/common/ai/operators/test_llamaindex_embedding.py::22
 providers/common/ai/tests/unit/common/ai/operators/test_llamaindex_retrieval.py::23
 providers/common/ai/tests/unit/common/ai/operators/test_llm.py::30
-providers/common/ai/tests/unit/common/ai/operators/test_llm_branch.py::66
+providers/common/ai/tests/unit/common/ai/operators/test_llm_branch.py::65
 providers/common/ai/tests/unit/common/ai/operators/test_llm_file_analysis.py::3
 providers/common/ai/tests/unit/common/ai/operators/test_llm_schema_compare.py::53
 providers/common/ai/tests/unit/common/ai/operators/test_llm_sql.py::23

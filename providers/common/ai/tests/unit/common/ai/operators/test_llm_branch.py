@@ -461,40 +461,6 @@ class TestLLMBranchOperator:
         }
         assert "template_fields" not in {f.name for f in __import__("dataclasses").fields(BranchOption)}
 
-    @patch("airflow.providers.common.ai.utils.decision.Choices", None)
-    @patch("airflow.providers.common.ai.utils.decision.Choice", None)
-    @patch.object(LLMBranchOperator, "do_branch")
-    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
-    def test_enum_fallback_emits_the_same_schema_and_branches_on_the_member(
-        self, mock_hook_cls, mock_do_branch, make_mock_run_result
-    ):
-        """On pydantic-ai without ``Choices`` the Enum fallback carries the same anyOf and the pick unwraps."""
-        mock_agent = MagicMock(spec=["run_sync", "instrument"])
-        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
-        op = LLMBranchOperator(
-            task_id="route",
-            prompt="Pick",
-            llm_conn_id="my_llm",
-            branches={"handle_billing": "Invoices, charges, refunds."},
-        )
-        op.downstream_task_ids = {"handle_auth", "handle_billing"}
-
-        def capture(**kwargs):
-            mock_agent.run_sync.return_value = make_mock_run_result(kwargs["output_type"]("handle_billing"))
-            return mock_agent
-
-        mock_hook_cls.get_hook.return_value.create_agent.side_effect = capture
-
-        op.execute(MagicMock(spec=dict))
-
-        output_type = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs["output_type"]
-        schema = TypeAdapter(output_type).json_schema()
-        assert [(o["const"], o.get("description")) for o in schema["anyOf"]] == [
-            ("handle_auth", None),
-            ("handle_billing", "Invoices, charges, refunds."),
-        ]
-        mock_do_branch.assert_called_once_with(mock_do_branch.call_args.args[0], "handle_billing")
-
     def test_branches_must_be_a_mapping(self):
         with pytest.raises(TypeError, match="branches must be a mapping"):
             LLMBranchOperator(
