@@ -838,9 +838,6 @@ class TestSmtpHookAsync:
     ):
         failed_client = mock.create_autospec(aiosmtplib.SMTP, instance=True)
         healthy_client = mock.create_autospec(aiosmtplib.SMTP, instance=True)
-        for client in (failed_client, healthy_client):
-            client.auth_login = AsyncMock()
-            client.auth_xoauth2 = AsyncMock()
         setup_error = setup_error_type("setup failed")
         getattr(failed_client, failed_step).side_effect = setup_error
         if cleanup_fails:
@@ -870,10 +867,11 @@ class TestSmtpHookAsync:
     @pytest.mark.parametrize("failed_step", ["connect", "ehlo"])
     @pytest.mark.parametrize("cleanup_fails", [False, True])
     @pytest.mark.parametrize("setup_error_type", [OSError, asyncio.CancelledError])
+    @patch("airflow.providers.smtp.hooks.smtp.aiosmtplib.SMTP", autospec=True)
     async def test_abuild_client_closes_failed_setup(
-        self, mock_get_connection, failed_step, cleanup_fails, setup_error_type
+        self, smtp, mock_get_connection, failed_step, cleanup_fails, setup_error_type
     ):
-        failed_client = mock.create_autospec(aiosmtplib.SMTP, instance=True)
+        failed_client = smtp.return_value
         setup_error = setup_error_type("setup failed")
         getattr(failed_client, failed_step).side_effect = setup_error
         if cleanup_fails:
@@ -881,9 +879,8 @@ class TestSmtpHookAsync:
         hook = SmtpHook(CONN_ID_NONSSL)
         hook.smtp_connection = await hook.aget_connection(CONN_ID_NONSSL)
 
-        with mock.patch("airflow.providers.smtp.hooks.smtp.aiosmtplib.SMTP", return_value=failed_client):
-            with pytest.raises(setup_error_type, match="setup failed") as exc:
-                await hook._abuild_client()
+        with pytest.raises(setup_error_type, match="setup failed") as exc:
+            await hook._abuild_client()
 
         assert exc.value is setup_error
         assert hook._smtp_client is None
