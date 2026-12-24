@@ -636,15 +636,20 @@ class TestRetrievalOperatorHybridSearch:
         # Newer LlamaIndex releases don't embed a query for a keyword search, and older ones do
         # unless the query already carries its embedding.
         store = _sales_store()
+        retrieve = VectorIndexRetriever.retrieve
+        queries = []
 
-        with patch.object(
-            VectorIndexRetriever, "retrieve", autospec=True, side_effect=VectorIndexRetriever.retrieve
-        ) as retrieve:
+        def record(retriever, query):
+            queries.append(query)
+            # Bound as a method call binds it: LlamaIndex wraps retrieve, and the wrapper needs its instance.
+            return retrieve.__get__(retriever)(query)
+
+        with patch.object(VectorIndexRetriever, "retrieve", record):
             _search(store, hybrid_search=True)
 
-        vector_call, keyword_call = retrieve.call_args_list
-        assert isinstance(vector_call.args[1], QueryBundle)
-        assert keyword_call.args[1] is vector_call.args[1]
+        vector_query, keyword_query = queries
+        assert isinstance(vector_query, QueryBundle)
+        assert keyword_query is vector_query
 
     def test_filters_apply_to_both_searches(self):
         store = _sales_store()
