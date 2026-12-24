@@ -20,6 +20,7 @@ from __future__ import annotations
 from unittest import mock
 from unittest.mock import MagicMock
 
+from airflow.providers.oracle.hooks.oracle import OracleHook
 from airflow.providers.oracle.transfers.oracle_to_oracle import OracleToOracleOperator
 
 
@@ -37,8 +38,8 @@ class TestOracleToOracleTransfer:
         ]
         cursor_rows = [[1, "description 1"], [2, "description 2"]]
 
-        mock_dest_hook = MagicMock()
-        mock_src_hook = MagicMock()
+        mock_dest_hook = MagicMock(spec=OracleHook)
+        mock_src_hook = MagicMock(spec=OracleHook)
         mock_src_conn = mock_src_hook.get_conn.return_value.__enter__.return_value
         mock_cursor = mock_src_conn.cursor.return_value
         mock_cursor.description.__iter__.return_value = cursor_description
