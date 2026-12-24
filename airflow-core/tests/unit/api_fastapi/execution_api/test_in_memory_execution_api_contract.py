@@ -49,8 +49,8 @@ from structlog.testing import CapturingLogger
 
 from airflow.api_fastapi.execution_api.routes import execution_api_router
 from airflow.api_fastapi.execution_api.services.task_instances import (
-    get_arg_bindings,
     get_execution_timeout,
+    get_needs_mapped_length,
     get_params,
 )
 from airflow.executors.workloads.task import ExecuteTask
@@ -652,6 +652,24 @@ def stub_without_arguments():
     return load()
 
 
+def mapped_stub():
+    @task.stub
+    def load(rows: list, country: str, limit: int = 10): ...
+
+    return load.partial(country="tw").expand(rows=[["order"], ["refund"]])
+
+
+def stub_that_a_task_maps_over():
+    @task.stub
+    def extract(): ...
+
+    @task
+    def load(row): ...
+
+    load.expand(row=(op := extract()))
+    return op
+
+
 def read_another_run():
     @task
     def read(ti):
@@ -815,14 +833,18 @@ def get_task_state(ti: TaskInstance, session) -> dict[str, TaskStateStorePutBody
     }
 
 
+STUB_FIELDS = {"arg_bindings", "execution_timeout", "needs_mapped_length", "params"}
+
+
 def get_stub_fields(task: SerializedOperator) -> dict[str, Any]:
     """Return what the run context of a stub task takes from its serialized Dag."""
     if not task.is_stub:
         return {}
     params = get_params(task).items()
     return {
-        "arg_bindings": get_arg_bindings(task),
+        "arg_bindings": task.arg_bindings,
         "execution_timeout": get_execution_timeout(task),
+        "needs_mapped_length": get_needs_mapped_length(task),
         "params": {name: param.model_dump(mode="json", exclude_unset=True) for name, param in params},
     }
 
@@ -974,8 +996,24 @@ def test_in_memory_matches_server(scenario, dag_maker, session, tmp_path, task_s
 @pytest.mark.parametrize(
     ("build", "map_index", "resumed", "stub_fields"),
     [
-        pytest.param(stub_with_arguments, -1, {}, {"arg_bindings", "execution_timeout", "params"}, id="stub"),
-        pytest.param(stub_without_arguments, -1, {}, {"params"}, id="stub-without-arguments"),
+        pytest.param(
+            stub_with_arguments,
+            -1,
+            {},
+            {"arg_bindings", "execution_timeout", "needs_mapped_length", "params"},
+            id="stub",
+        ),
+        pytest.param(
+            stub_without_arguments, -1, {}, {"needs_mapped_length", "params"}, id="stub-without-arguments"
+        ),
+        pytest.param(mapped_stub, 1, {}, {"arg_bindings", "needs_mapped_length", "params"}, id="mapped-stub"),
+        pytest.param(
+            stub_that_a_task_maps_over,
+            -1,
+            {},
+            {"needs_mapped_length", "params"},
+            id="stub-that-a-task-maps-over",
+        ),
         pytest.param(
             start_with_own_xcoms,
             1,
@@ -1003,7 +1041,7 @@ def test_start_response_matches_server(
     )
 
     assert in_memory_start == server_start
-    assert server_start.keys() & {"arg_bindings", "execution_timeout", "params"} == stub_fields
+    assert server_start.keys() & STUB_FIELDS == stub_fields
 
 
 @pytest.mark.parametrize(
