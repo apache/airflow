@@ -1,0 +1,154 @@
+{
+  "airflow.timetables.events.EventsTimetable": {
+    "params": [
+      {
+        "name": "event_dates",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "restrict_to_events",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "presorted",
+        "kind": "keyword",
+        "required": false,
+        "sent": false
+      },
+      {
+        "name": "description",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.interval.CronDataIntervalTimetable": {
+    "params": [
+      {
+        "name": "expression",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "timezone",
+        "kind": "positional",
+        "required": true
+      }
+    ]
+  },
+  "airflow.timetables.interval.DeltaDataIntervalTimetable": {
+    "params": [
+      {
+        "name": "delta",
+        "kind": "positional",
+        "required": true
+      }
+    ]
+  },
+  "airflow.timetables.simple.ContinuousTimetable": {
+    "params": []
+  },
+  "airflow.timetables.simple.NullTimetable": {
+    "params": []
+  },
+  "airflow.timetables.simple.OnceTimetable": {
+    "params": []
+  },
+  "airflow.timetables.simple.PartitionedAtRuntime": {
+    "params": []
+  },
+  "airflow.timetables.trigger.CronPartitionTimetable": {
+    "params": [
+      {
+        "name": "cron",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "timezone",
+        "kind": "keyword",
+        "required": true
+      },
+      {
+        "name": "run_offset",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "run_immediately",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "key_format",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.trigger.CronTriggerTimetable": {
+    "params": [
+      {
+        "name": "expression",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "timezone",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "interval",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "run_immediately",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.trigger.DeltaTriggerTimetable": {
+    "params": [
+      {
+        "name": "delta",
+        "kind": "positional",
+        "required": true
+      },
+      {
+        "name": "interval",
+        "kind": "keyword",
+        "required": false
+      }
+    ]
+  },
+  "airflow.timetables.trigger.MultipleCronTriggerTimetable": {
+    "params": [
+      {
+        "name": "crons",
+        "kind": "varargs",
+        "required": true
+      },
+      {
+        "name": "timezone",
+        "kind": "keyword",
+        "required": true
+      },
+      {
+        "name": "interval",
+        "kind": "keyword",
+        "required": false
+      },
+      {
+        "name": "run_immediately",
+        "kind": "keyword",
+        "required": false
+      }
+    ],
+    "varargsKey": "crons"
+  }
+}
