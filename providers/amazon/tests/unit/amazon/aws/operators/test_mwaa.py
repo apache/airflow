@@ -106,7 +106,7 @@ class TestMwaaTriggerDagRunOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(MwaaHook, "get_waiter")
+    @mock.patch.object(MwaaHook, "get_waiter", autospec=True)
     @mock.patch.object(MwaaTriggerDagRunOperator, "hook")
     def test_execute_wait_combinations(self, mock_hook, _, wait_for_completion, deferrable):
         kwargs = OP_KWARGS

@@ -83,7 +83,9 @@ class TestRedshiftClusterTrigger:
         assert hook._config.read_timeout == 42
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status_async")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status_async", autospec=True
+    )
     async def test_redshift_cluster_sensor_trigger_success(self, mock_cluster_status):
         """
         Test RedshiftClusterTrigger with the success status
@@ -107,7 +109,9 @@ class TestRedshiftClusterTrigger:
         "expected_result",
         ["Resuming"],
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status_async")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status_async", autospec=True
+    )
     async def test_redshift_cluster_sensor_trigger_resuming_status(
         self, mock_cluster_status, expected_result
     ):
@@ -129,7 +133,9 @@ class TestRedshiftClusterTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status_async")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_cluster.RedshiftHook.cluster_status_async", autospec=True
+    )
     async def test_redshift_cluster_sensor_trigger_exception(self, mock_cluster_status):
         """Test RedshiftClusterTrigger with exception"""
         mock_cluster_status.side_effect = Exception("Test exception")
@@ -250,7 +256,7 @@ class TestRedshiftWaiterTriggers:
         ("trigger_cls", "default_delay", "default_max_attempts", "waiter_name"),
         WAITER_TRIGGER_PARAMS,
     )
-    @mock.patch("airflow.providers.amazon.aws.triggers.redshift_cluster.RedshiftHook")
+    @mock.patch("airflow.providers.amazon.aws.triggers.redshift_cluster.RedshiftHook", autospec=True)
     def test_hook_propagates_verify_and_botocore_config(
         self, mock_hook_cls, trigger_cls, default_delay, default_max_attempts, waiter_name
     ):

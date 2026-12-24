@@ -154,7 +154,7 @@ class TestGCSToBigQueryOperator:
         hook.return_value.insert_job.assert_called_once_with(
             configuration={
                 "query": {
-                    "query": f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM {TEST_EXPLICIT_DEST}",
+                    "query": f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM `{TEST_EXPLICIT_DEST}`",
                     "useLegacySql": False,
                     "schemaUpdateOptions": [],
                 }
@@ -224,21 +224,31 @@ class TestGCSToBigQueryOperator:
 
         operator.on_kill()
 
+    @pytest.mark.parametrize(
+        ("destination_project_dataset_table", "table_id"),
+        [
+            pytest.param(TEST_EXPLICIT_DEST, TABLE, id="plain"),
+            pytest.param(f"{TEST_EXPLICIT_DEST}$20240101", f"{TABLE}$20240101", id="partition-decorator"),
+            pytest.param(f"{PROJECT_ID}:{DATASET}.{TABLE}", TABLE, id="colon-separated-project"),
+        ],
+    )
     @mock.patch(GCS_TO_BQ_PATH.format("BigQueryHook"))
-    def test_max_value_without_external_table_should_execute_successfully(self, hook):
+    def test_max_value_without_external_table_should_execute_successfully(
+        self, hook, destination_project_dataset_table, table_id
+    ):
         hook.return_value.insert_job.side_effect = [
             MagicMock(job_id=REAL_JOB_ID, error_result=False),
             REAL_JOB_ID,
         ]
         hook.return_value.generate_job_id.return_value = REAL_JOB_ID
-        hook.return_value.split_tablename.return_value = (PROJECT_ID, DATASET, TABLE)
+        hook.return_value.split_tablename.return_value = (PROJECT_ID, DATASET, table_id)
         hook.return_value.get_job.return_value.result.return_value = ("1",)
 
         operator = GCSToBigQueryOperator(
             task_id=TASK_ID,
             bucket=TEST_BUCKET,
             source_objects=TEST_SOURCE_OBJECTS,
-            destination_project_dataset_table=TEST_EXPLICIT_DEST,
+            destination_project_dataset_table=destination_project_dataset_table,
             schema_fields=SCHEMA_FIELDS,
             max_id_key=MAX_ID_KEY,
             write_disposition=WRITE_DISPOSITION,
@@ -255,7 +265,11 @@ class TestGCSToBigQueryOperator:
                     "load": {
                         "autodetect": True,
                         "createDisposition": "CREATE_IF_NEEDED",
-                        "destinationTable": {"projectId": PROJECT_ID, "datasetId": DATASET, "tableId": TABLE},
+                        "destinationTable": {
+                            "projectId": PROJECT_ID,
+                            "datasetId": DATASET,
+                            "tableId": table_id,
+                        },
                         "sourceFormat": "CSV",
                         "sourceUris": [f"gs://{TEST_BUCKET}/{TEST_SOURCE_OBJECTS}"],
                         "writeDisposition": WRITE_DISPOSITION,
@@ -278,7 +292,7 @@ class TestGCSToBigQueryOperator:
             call(
                 configuration={
                     "query": {
-                        "query": f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM {TEST_EXPLICIT_DEST}",
+                        "query": f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM `{TEST_EXPLICIT_DEST}`",
                         "useLegacySql": False,
                         "schemaUpdateOptions": [],
                     }
@@ -406,7 +420,7 @@ class TestGCSToBigQueryOperator:
             call(
                 configuration={
                     "query": {
-                        "query": f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM {TEST_EXPLICIT_DEST}",
+                        "query": f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM `{TEST_EXPLICIT_DEST}`",
                         "useLegacySql": False,
                         "schemaUpdateOptions": [],
                     }
@@ -1225,7 +1239,7 @@ class TestGCSToBigQueryOperator:
         bq_hook.return_value.insert_job.assert_called_once_with(
             configuration={
                 "query": {
-                    "query": f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM {TEST_EXPLICIT_DEST}",
+                    "query": f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM `{TEST_EXPLICIT_DEST}`",
                     "useLegacySql": False,
                     "schemaUpdateOptions": [],
                 }
@@ -1295,7 +1309,7 @@ class TestGCSToBigQueryOperator:
             call(
                 configuration={
                     "query": {
-                        "query": f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM {TEST_EXPLICIT_DEST}",
+                        "query": f"SELECT MAX({MAX_ID_KEY}) AS max_value FROM `{TEST_EXPLICIT_DEST}`",
                         "useLegacySql": False,
                         "schemaUpdateOptions": [],
                     }

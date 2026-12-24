@@ -276,7 +276,7 @@ class TestRedshiftDataHook:
             Id=STATEMENT_ID,
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.send_sql_hook_lineage", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
     def test_execute_query_hook_lineage(self, mock_conn, mock_send_lineage):
         mock_conn.execute_statement.return_value = {"Id": STATEMENT_ID}
@@ -452,7 +452,9 @@ class TestRedshiftDataHook:
             ({"Status": "ABORTED"}, False),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.get_async_conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.get_async_conn", autospec=True
+    )
     async def test_is_still_running(self, mock_conn, describe_statement_response, expected_result):
         hook = RedshiftDataHook()
         mock_conn.return_value.__aenter__.return_value.describe_statement.return_value = (
@@ -462,8 +464,12 @@ class TestRedshiftDataHook:
         assert response == expected_result
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.get_async_conn")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.is_still_running")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.get_async_conn", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.is_still_running", autospec=True
+    )
     async def test_check_query_is_finished_async(self, mock_is_still_running, mock_conn):
         hook = RedshiftDataHook()
         mock_is_still_running.return_value = False
@@ -486,8 +492,12 @@ class TestRedshiftDataHook:
             ({"Id": "uuid", "Status": "ABORTED"}, RedshiftDataQueryAbortedError),
         ),
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.get_async_conn")
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.is_still_running")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.get_async_conn", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.is_still_running", autospec=True
+    )
     async def test_check_query_is_finished_async_exception(
         self, mock_is_still_running, mock_conn, describe_statement_response, expected_exception
     ):

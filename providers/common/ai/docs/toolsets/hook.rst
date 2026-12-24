@@ -181,7 +181,8 @@ chose. ``headers``, ``data`` and any other request keyword (``**request_kwargs``
 open too. ``HttpHook.run`` also returns a ``requests.Response``, which is not
 JSON-compatible, so the model sees only the string form of the ``Response`` object, not
 the body. Do not expose ``HttpHook.run`` through
-``HookToolset``.
+``HookToolset``; use :ref:`HttpToolset <howto/toolset:http>` to give an agent one fixed
+HTTP ``GET`` endpoint.
 
 Parameters
 ----------

@@ -76,7 +76,7 @@ def get_fs(conn_id: str | None, storage_options: dict[str, str] | None = None) -
 
             properties: Properties = {
                 "uri": uri,
-                "token": uri,
+                "token": token,
             }
             singer_func_with_properties = partial(singer_func, properties)
             register_events["before-sign.s3"] = singer_func_with_properties

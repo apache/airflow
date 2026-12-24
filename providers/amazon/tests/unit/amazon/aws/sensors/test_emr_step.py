@@ -211,7 +211,7 @@ class TestEmrStepSensor:
             deferrable=True,
         )
 
-        with patch.object(EmrStepSensor, "poke", return_value=False):
+        with patch.object(EmrStepSensor, "poke", return_value=False, autospec=True):
             with pytest.raises(TaskDeferred) as exc:
                 sensor.execute(context=None)
         assert isinstance(exc.value.trigger, EmrStepSensorTrigger), "Trigger is not a EmrStepSensorTrigger"

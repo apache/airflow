@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 from asyncio import Future
 from http.cookies import SimpleCookie
 from typing import Any
@@ -139,12 +140,12 @@ class TestHttpTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch(HTTP_PATH.format("HttpAsyncHook"))
+    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
     async def test_trigger_on_success_yield_successfully(self, mock_hook, trigger, client_response):
         """
         Tests the HttpTrigger only fires once the job execution reaches a successful state.
         """
-        mock_hook.return_value.run.return_value = self._mock_run_result(client_response)
+        mock_hook.return_value.run.return_value = client_response
         response = await HttpTrigger._convert_response(client_response)
 
         generator = trigger.run()
@@ -154,7 +155,7 @@ class TestHttpTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(HTTP_PATH.format("HttpAsyncHook"))
+    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
     async def test_trigger_on_exec_yield_successfully(self, mock_hook, trigger):
         """
         Test that HttpTrigger fires the correct event in case of an error.
@@ -197,7 +198,7 @@ class TestHttpTrigger:
         assert dict(response.cookies) == dict(client_response.cookies)
 
     @pytest.mark.asyncio
-    @mock.patch("aiohttp.client.ClientSession.post")
+    @mock.patch("aiohttp.client.ClientSession.post", autospec=True)
     async def test_trigger_on_post_with_data(self, mock_http_post, trigger):
         """
         Test that HttpTrigger fires the correct event in case of an error.
@@ -258,13 +259,15 @@ class TestHttpEventTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch(HTTP_PATH.format("HttpAsyncHook"))
+    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
     async def test_trigger_on_success_yield_successfully(self, mock_hook, event_trigger, client_response):
         """
         Tests the HttpEventTrigger only fires once the job execution reaches a successful state.
         """
-        mock_hook.return_value.run.return_value = self._mock_run_result(client_response)
-        event_trigger._run_response_check = mock.AsyncMock(side_effect=[False, True])
+        mock_hook.return_value.run.return_value = client_response
+        event_trigger._run_response_check = mock.create_autospec(
+            event_trigger._run_response_check, side_effect=[False, True]
+        )
         response = await HttpEventTrigger._convert_response(client_response)
 
         generator = event_trigger.run()
@@ -281,7 +284,7 @@ class TestHttpEventTrigger:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("failing_call", ["request", "response_check"])
     @mock.patch(HTTP_PATH.format("asyncio.sleep"), autospec=True)
-    @mock.patch(HTTP_PATH.format("HttpAsyncHook"))
+    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
     async def test_trigger_keeps_polling_after_an_exception(
         self, mock_hook, mock_sleep, failing_call, event_trigger, client_response, monkeypatch
     ):
@@ -290,12 +293,16 @@ class TestHttpEventTrigger:
         """
         error = HttpErrorException("503:Service Unavailable")
         if failing_call == "request":
-            mock_hook.return_value.run.side_effect = [error, self._mock_run_result(client_response)]
-            event_trigger._run_response_check = mock.AsyncMock(return_value=True)
+            mock_hook.return_value.run.side_effect = [error, client_response]
+            event_trigger._run_response_check = mock.create_autospec(
+                event_trigger._run_response_check, return_value=True
+            )
         else:
-            mock_hook.return_value.run.return_value = self._mock_run_result(client_response)
-            event_trigger._run_response_check = mock.AsyncMock(side_effect=[error, True])
-        mock_logger = mock.Mock()
+            mock_hook.return_value.run.return_value = client_response
+            event_trigger._run_response_check = mock.create_autospec(
+                event_trigger._run_response_check, side_effect=[error, True]
+            )
+        mock_logger = mock.Mock(spec=logging.Logger)
         monkeypatch.setattr(type(event_trigger), "log", mock_logger)
         response = await HttpEventTrigger._convert_response(client_response)
 
@@ -323,11 +330,11 @@ class TestHttpEventTrigger:
 
     @pytest.mark.asyncio
     @mock.patch(HTTP_PATH.format("asyncio.sleep"), autospec=True)
-    @mock.patch(HTTP_PATH.format("HttpAsyncHook"))
+    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
     async def test_trigger_gives_up_after_max_consecutive_failures(self, mock_hook, mock_sleep, monkeypatch):
         trigger = self.build_trigger_with_failure_cap(3)
         mock_hook.return_value.run.side_effect = HttpErrorException("503:Service Unavailable")
-        mock_logger = mock.Mock()
+        mock_logger = mock.Mock(spec=logging.Logger)
         monkeypatch.setattr(type(trigger), "log", mock_logger)
 
         with pytest.raises(HttpErrorException):
@@ -339,7 +346,7 @@ class TestHttpEventTrigger:
 
     @pytest.mark.asyncio
     @mock.patch(HTTP_PATH.format("asyncio.sleep"), autospec=True)
-    @mock.patch(HTTP_PATH.format("HttpAsyncHook"))
+    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
     async def test_trigger_resets_failure_count_after_a_completed_poll(
         self, mock_hook, mock_sleep, client_response
     ):
@@ -352,12 +359,14 @@ class TestHttpEventTrigger:
         mock_hook.return_value.run.side_effect = [
             error,
             error,
-            self._mock_run_result(client_response),
+            client_response,
             error,
             error,
-            self._mock_run_result(client_response),
+            client_response,
         ]
-        trigger._run_response_check = mock.AsyncMock(side_effect=[False, True])
+        trigger._run_response_check = mock.create_autospec(
+            trigger._run_response_check, side_effect=[False, True]
+        )
 
         event = await trigger.run().asend(None)
 
@@ -387,7 +396,7 @@ class TestHttpEventTrigger:
     @pytest.mark.db_test
     @pytest.mark.asyncio
     @mock.patch(HTTP_PATH.format("asyncio.sleep"), autospec=True)
-    @mock.patch("aiohttp.client.ClientSession.post")
+    @mock.patch("aiohttp.client.ClientSession.post", autospec=True)
     async def test_trigger_on_post_with_data(
         self, mock_http_post, mock_sleep, event_trigger, client_response
     ):
@@ -395,7 +404,9 @@ class TestHttpEventTrigger:
         Test that HttpEventTrigger posts the correct payload when a request is made.
         """
         mock_http_post.return_value = self._mock_run_result(client_response)
-        event_trigger._run_response_check = mock.AsyncMock(return_value=True)
+        event_trigger._run_response_check = mock.create_autospec(
+            event_trigger._run_response_check, return_value=True
+        )
 
         generator = event_trigger.run()
         await generator.asend(None)
@@ -450,7 +461,9 @@ class TestHttpEventTriggerResponseCheckCallableShapes:
     )
     async def test_run_response_check_callable_shapes(self, event_trigger, check):
         event_trigger.asset_state_store = "sentinel_store"
-        event_trigger._import_from_response_check_path = mock.AsyncMock(return_value=check)
+        event_trigger._import_from_response_check_path = mock.create_autospec(
+            event_trigger._import_from_response_check_path, return_value=check
+        )
         result = await event_trigger._run_response_check("ok")
         assert result is True
 
@@ -466,7 +479,9 @@ class TestHttpEventTriggerResponseCheckCallableShapes:
         async def check(resp, asset_state_store=None):
             return resp == "ok" and asset_state_store is mock_store
 
-        event_trigger._import_from_response_check_path = mock.AsyncMock(return_value=check)
+        event_trigger._import_from_response_check_path = mock.create_autospec(
+            event_trigger._import_from_response_check_path, return_value=check
+        )
         result = await event_trigger._run_response_check("ok")
         assert result is True
 
@@ -480,6 +495,8 @@ class TestHttpEventTriggerResponseCheckCallableShapes:
         async def mock_check_with_store(response, asset_state_store=None):
             return response == "ok" and asset_state_store is None
 
-        event_trigger._import_from_response_check_path = mock.AsyncMock(return_value=mock_check_with_store)
+        event_trigger._import_from_response_check_path = mock.create_autospec(
+            event_trigger._import_from_response_check_path, return_value=mock_check_with_store
+        )
         result = await event_trigger._run_response_check("ok")
         assert result is True
