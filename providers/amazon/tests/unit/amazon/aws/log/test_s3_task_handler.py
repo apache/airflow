@@ -376,13 +376,15 @@ class TestS3RemoteLogIO:
     def test_stream_reports_a_listing_failure_instead_of_raising(self, caplog):
         error = ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "ListObjectsV2")
 
-        with mock.patch.object(S3Hook, "list_keys", side_effect=error):
+        with mock.patch.object(S3Hook, "list_keys", autospec=True, side_effect=error):
             with caplog.at_level(logging.ERROR):
                 messages, log_streams = self.subject.stream("1.log", self.ti)
 
         assert log_streams == []
         assert len(messages) == 1
-        assert messages[0].startswith(f"Could not list logs in {self.remote_log_location} with error:")
+        assert messages[0].startswith(
+            f"Could not read remote logs: could not list {self.remote_log_location} with error:"
+        )
         assert "ListObjectsV2" in messages[0]
         errors = [record for record in caplog.records if record.levelno == logging.ERROR]
         assert len(errors) == 1
@@ -391,11 +393,13 @@ class TestS3RemoteLogIO:
     def test_read_reports_a_listing_failure_instead_of_raising(self):
         error = ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "ListObjectsV2")
 
-        with mock.patch.object(S3Hook, "list_keys", side_effect=error):
+        with mock.patch.object(S3Hook, "list_keys", autospec=True, side_effect=error):
             messages, logs = self.subject.read("1.log", self.ti)
 
         assert len(messages) == 1
-        assert messages[0].startswith(f"Could not list logs in {self.remote_log_location} with error:")
+        assert messages[0].startswith(
+            f"Could not read remote logs: could not list {self.remote_log_location} with error:"
+        )
         assert logs is None
 
     def test_write(self):
@@ -614,18 +618,21 @@ class TestS3TaskHandler:
     def test_read_shows_the_other_logs_when_s3_refuses_to_list(self):
         error = ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "ListObjectsV2")
         self.s3_task_handler._read_from_logs_server = mock.Mock(
-            return_value=(["http://worker/log"], [iter(["Served line"])])
+            spec=self.s3_task_handler._read_from_logs_server,
+            return_value=(["http://worker/log"], [iter(["Served line"])]),
         )
         ti = copy.copy(self.ti)
         ti.state = TaskInstanceState.SUCCESS
 
-        with mock.patch.object(S3Hook, "list_keys", side_effect=error):
+        with mock.patch.object(S3Hook, "list_keys", autospec=True, side_effect=error):
             log, metadata = self.s3_task_handler.read(ti)
 
         log = list(log)
         texts = [message.event for message in log]
         texts += [source for message in log for source in (getattr(message, "sources", None) or [])]
-        assert any(text.startswith("Could not list logs in s3://bucket/") for text in texts)
+        assert any(
+            text.startswith("Could not read remote logs: could not list s3://bucket/") for text in texts
+        )
         assert "Served line" in texts
         assert metadata["end_of_log"] is True
 

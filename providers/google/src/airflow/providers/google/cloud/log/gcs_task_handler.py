@@ -240,7 +240,8 @@ class GCSRemoteLogIO(LoggingMixin):  # noqa: D101
         except Exception as error:
             # Report the failure as a source message and return no remote streams, so that the
             # caller still shows the local and log server lines instead of failing the whole read.
-            msg = f"Could not list logs in gs://{bucket}/{prefix} with error: {error}"
+            # Airflow's trigger log reader stops reading the store on this "Could not read remote logs" prefix.
+            msg = f"Could not read remote logs: could not list gs://{bucket}/{prefix} with error: {error}"
             self.log.exception(msg)
             return [msg], []
 

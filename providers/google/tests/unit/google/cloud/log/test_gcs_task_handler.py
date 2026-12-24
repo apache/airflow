@@ -424,7 +424,7 @@ class TestGCSRemoteLogIO:
             else:
                 assert logs is None
 
-    @mock.patch("google.cloud.storage.Client")
+    @mock.patch("google.cloud.storage.Client", autospec=True)
     def test_stream_reports_a_listing_failure_instead_of_raising(self, mock_client, mock_creds, caplog):
         mock_client.return_value.list_blobs.side_effect = Forbidden("storage.objects.list denied")
         gcs_remote_log_io = GCSRemoteLogIO(
@@ -439,14 +439,14 @@ class TestGCSRemoteLogIO:
         assert log_streams == []
         assert len(messages) == 1
         assert messages[0].startswith(
-            f"Could not list logs in {self.gcs_log_folder}/task_1/attempt_1.log with error:"
+            f"Could not read remote logs: could not list {self.gcs_log_folder}/task_1/attempt_1.log with error:"
         )
         assert "storage.objects.list denied" in messages[0]
         errors = [record for record in caplog.records if record.levelno == logging.ERROR]
         assert len(errors) == 1
         assert errors[0].exc_info is not None
 
-    @mock.patch("google.cloud.storage.Client")
+    @mock.patch("google.cloud.storage.Client", autospec=True)
     def test_read_reports_a_listing_failure_instead_of_raising(self, mock_client, mock_creds):
         mock_client.return_value.list_blobs.side_effect = Forbidden("storage.objects.list denied")
         gcs_remote_log_io = GCSRemoteLogIO(
@@ -458,11 +458,11 @@ class TestGCSRemoteLogIO:
         messages, logs = gcs_remote_log_io.read("task_1/attempt_1.log", self.ti)
 
         assert len(messages) == 1
-        assert messages[0].startswith("Could not list logs in ")
+        assert messages[0].startswith("Could not read remote logs: could not list ")
         assert logs is None
 
-    @mock.patch("google.cloud.storage.Client")
-    @mock.patch("google.cloud.storage.Blob")
+    @mock.patch("google.cloud.storage.Client", autospec=True)
+    @mock.patch("google.cloud.storage.Blob", autospec=True)
     def test_stream_yields_an_error_line_when_the_object_is_refused_on_read(
         self, mock_blob, mock_client, mock_creds, caplog
     ):
@@ -471,7 +471,7 @@ class TestGCSRemoteLogIO:
             yield "First line\n"
             raise Forbidden("storage.objects.get denied")
 
-        refused_stream = MagicMock()
+        refused_stream = MagicMock(spec=io.TextIOWrapper)
         refused_stream.__iter__.return_value = lines_then_refused()
         readable_stream = io.TextIOWrapper(io.BytesIO(b"Other object\n"), encoding="utf-8")
         patch_mock_client_for_list_blobs(
@@ -651,13 +651,15 @@ class TestGCSTaskHandler:
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Log streams are only read on Airflow 3")
     @mock.patch(
         "airflow.providers.google.cloud.log.gcs_task_handler.get_credentials_and_project_id",
+        autospec=True,
         return_value=("TEST_CREDENTIALS", "TEST_PROJECT_ID"),
     )
-    @mock.patch("google.cloud.storage.Client")
+    @mock.patch("google.cloud.storage.Client", autospec=True)
     def test_read_shows_the_other_logs_when_gcs_refuses_to_list(self, mock_client, mock_creds, session):
         mock_client.return_value.list_blobs.side_effect = Forbidden("storage.objects.list denied")
         self.gcs_task_handler._read_from_logs_server = mock.Mock(
-            return_value=(["http://worker/log"], [iter(["Served line"])])
+            spec=self.gcs_task_handler._read_from_logs_server,
+            return_value=(["http://worker/log"], [iter(["Served line"])]),
         )
         ti = copy.copy(self.ti)
         ti.state = TaskInstanceState.SUCCESS
@@ -667,7 +669,9 @@ class TestGCSTaskHandler:
         log = list(log)
         texts = [message.event for message in log]
         texts += [source for message in log for source in (getattr(message, "sources", None) or [])]
-        assert any(text.startswith("Could not list logs in gs://bucket/") for text in texts)
+        assert any(
+            text.startswith("Could not read remote logs: could not list gs://bucket/") for text in texts
+        )
         assert "Served line" in texts
         assert metadata["end_of_log"] is True
 
