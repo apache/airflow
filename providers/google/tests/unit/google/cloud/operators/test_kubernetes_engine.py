@@ -36,7 +36,7 @@ from airflow.providers.cncf.kubernetes.operators.job import (
 )
 from airflow.providers.cncf.kubernetes.operators.kueue import (
     KubernetesInstallKueueOperator,
-    KubernetesStartKueueJobOperator,
+    KueueJobOperator,
 )
 from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
 from airflow.providers.cncf.kubernetes.operators.pod_exec import KubernetesPodExecOperator
@@ -1939,7 +1939,7 @@ class TestGKEDeleteCustomResourceOperator:
 class TestGKEStartKueueJobOperator:
     def test_template_fields(self):
         assert set(GKEStartKueueJobOperator.template_fields) == set(GKEOperatorMixin.template_fields) | set(
-            KubernetesStartKueueJobOperator.template_fields
+            KueueJobOperator.template_fields
         )
 
 

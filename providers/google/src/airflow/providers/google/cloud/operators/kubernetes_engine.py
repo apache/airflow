@@ -34,7 +34,7 @@ from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.cncf.kubernetes.operators.job import KubernetesJobOperator
 from airflow.providers.cncf.kubernetes.operators.kueue import (
     KubernetesInstallKueueOperator,
-    KubernetesStartKueueJobOperator,
+    KueueJobOperator,
 )
 from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
 from airflow.providers.cncf.kubernetes.operators.resource import (
@@ -1428,7 +1428,7 @@ class GKEDeleteCustomResourceOperator(GKEOperatorMixin, KubernetesDeleteResource
             )
 
 
-class GKEStartKueueJobOperator(GKEOperatorMixin, KubernetesStartKueueJobOperator):
+class GKEStartKueueJobOperator(GKEOperatorMixin, KueueJobOperator):
     """
     Executes a Kubernetes Job in Kueue in the specified Google Kubernetes Engine cluster.
 
@@ -1451,9 +1451,7 @@ class GKEStartKueueJobOperator(GKEOperatorMixin, KubernetesStartKueueJobOperator
         account from the list granting this role to the originating account (templated).
     """
 
-    template_fields = tuple(
-        set(GKEOperatorMixin.template_fields) | set(KubernetesStartKueueJobOperator.template_fields)
-    )
+    template_fields = tuple(set(GKEOperatorMixin.template_fields) | set(KueueJobOperator.template_fields))
 
     def __init__(
         self,
