@@ -1,0 +1,3 @@
+A YAML Dag can no longer set ``template_searchpath``
+
+The experimental YAML Dag importer now rejects ``template_searchpath``. A template includes files only from the directory containing the YAML document.

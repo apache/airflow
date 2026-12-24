@@ -130,6 +130,8 @@ class TestVendorContract:
             ).parameters
         else:
             parameters = inspect.signature(real_modal.Sandbox.create).parameters
+        # The command goes in as positional arguments.
+        assert any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in parameters.values())
         for name in (
             "app",
             "image",
@@ -236,6 +238,12 @@ class TestInit:
         [
             ({"image": ""}, "image"),
             ({"app_name": ""}, "app_name"),
+            ({"command": "sleep infinity"}, "command"),
+            ({"command": []}, "command"),
+            ({"command": iter(())}, "command"),
+            ({"command": [""]}, "command"),
+            ({"command": ("sleep", 5)}, "command"),
+            ({"command": b"sleep"}, "command"),
             ({"sandbox_timeout": 0}, "sandbox_timeout"),
             ({"sandbox_timeout": -5}, "sandbox_timeout"),
             ({"idle_timeout": 0}, "idle_timeout"),
@@ -262,6 +270,27 @@ class TestInit:
         _, sandbox = _created(backend, fake, SandboxSpec())
 
         assert sandbox.create_kwargs["idle_timeout"] is None
+
+    def test_default_command_keeps_the_sandbox_alive(self, backend_class, fake):
+        """Modal ends a sandbox when its command exits, and many images' own command does."""
+        _, sandbox = _created(backend_class(), fake)
+
+        assert sandbox.command == ("sleep", "infinity")
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            pytest.param(["tail", "-f", "/dev/null"], ("tail", "-f", "/dev/null"), id="own-command"),
+            pytest.param(
+                iter(["tail", "-f", "/dev/null"]), ("tail", "-f", "/dev/null"), id="one-shot-iterator"
+            ),
+            pytest.param(None, (), id="image-default"),
+        ],
+    )
+    def test_command_replaces_or_defers_to_the_image_default(self, backend_class, fake, command, expected):
+        _, sandbox = _created(backend_class(command=command), fake)
+
+        assert sandbox.command == expected
 
     def test_construction_touches_nothing_remote(self, backend_class, fake):
         """Constructors run at Dag-parse time, so nothing may be looked up or authenticated."""
@@ -1138,6 +1167,55 @@ class TestRunCommand:
         sandbox.poll_result = 137
 
         with pytest.raises(SandboxTerminalError, match="no longer running"):
+            backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
+
+    @pytest.mark.parametrize(
+        ("error", "exit_code"),
+        [
+            pytest.param("NotFoundError", 2, id="already-gone"),
+            pytest.param("NotFoundError", 0, id="exited-cleanly"),
+            pytest.param("ConflictError", 2, id="shutting-down"),
+            pytest.param("ConnectionError", 2, id="ambiguous"),
+        ],
+    )
+    def test_sandbox_whose_command_exited_names_the_exit_code(self, backend, fake, error, exit_code):
+        handle, sandbox = _created(backend, fake)
+        sandbox.exec_error = getattr(fake.exception, error)("what Modal said")
+        sandbox.poll_result = exit_code
+
+        with pytest.raises(SandboxTerminalError) as caught:
+            backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
+
+        message = str(caught.value)
+        assert f"it stopped with exit code {exit_code}" in message
+        assert "command=None" in message
+        assert "what Modal said" in message
+
+    @pytest.mark.parametrize("poll_result", [None, 124, 137])
+    def test_gone_sandbox_keeps_the_generic_message_when_poll_has_no_exit_code_of_a_command(
+        self, backend, fake, poll_result
+    ):
+        """Still polling as running, or one of the two codes the SDK reports for a timeout or a kill."""
+        handle, sandbox = _created(backend, fake)
+        sandbox.exec_error = fake.exception.NotFoundError("gone")
+        sandbox.poll_result = poll_result
+
+        with pytest.raises(
+            SandboxTerminalError, match="terminated, or it reached its sandbox_timeout"
+        ) as caught:
+            backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
+        assert "stopped with exit code" not in str(caught.value)
+
+    def test_gone_sandbox_keeps_the_generic_message_when_poll_raises(self, backend, fake, monkeypatch):
+        handle, sandbox = _created(backend, fake)
+        sandbox.exec_error = fake.exception.NotFoundError("gone")
+
+        def fail_to_poll():
+            raise fake.exception.ConnectionError("unreachable")
+
+        monkeypatch.setattr(sandbox, "poll", fail_to_poll)
+
+        with pytest.raises(SandboxTerminalError, match="terminated, or it reached its sandbox_timeout"):
             backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
 
     def test_looks_up_a_handle_it_did_not_create(self, backend, backend_class, fake):
