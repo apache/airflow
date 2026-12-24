@@ -96,9 +96,14 @@ class SsmHook(AwsBaseHook):
             - :external+boto3:py:meth:`SSM.Client.list_command_invocations`
 
         :param command_id: The ID of the command.
-        :return: Response from SSM list_command_invocations API.
+        :return: Response from SSM list_command_invocations API, with the invocations of all pages.
         """
-        return self.conn.list_command_invocations(CommandId=command_id)
+        response = self.conn.list_command_invocations(CommandId=command_id)
+        while next_token := response.get("NextToken"):
+            page = self.conn.list_command_invocations(CommandId=command_id, NextToken=next_token)
+            page["CommandInvocations"] = response["CommandInvocations"] + page["CommandInvocations"]
+            response = page
+        return response
 
     @staticmethod
     def is_aws_level_failure(status: str) -> bool:

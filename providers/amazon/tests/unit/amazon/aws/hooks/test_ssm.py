@@ -127,6 +127,23 @@ class TestSsmHook:
         assert result == expected_response
 
     @mock.patch("airflow.providers.amazon.aws.hooks.ssm.SsmHook.conn", new_callable=mock.PropertyMock)
+    def test_list_command_invocations_follows_next_token(self, mock_conn):
+        command_id = "12345678-1234-1234-1234-123456789012"
+        first = {"InstanceId": "i-111", "Status": "Success"}
+        second = {"InstanceId": "i-222", "Status": "Failed"}
+        mock_conn.return_value.list_command_invocations.side_effect = [
+            {"CommandInvocations": [first], "NextToken": "token"},
+            {"CommandInvocations": [second]},
+        ]
+
+        result = self.hook.list_command_invocations(command_id)
+
+        assert result == {"CommandInvocations": [first, second]}
+        mock_conn.return_value.list_command_invocations.assert_called_with(
+            CommandId=command_id, NextToken="token"
+        )
+
+    @mock.patch("airflow.providers.amazon.aws.hooks.ssm.SsmHook.conn", new_callable=mock.PropertyMock)
     def test_list_command_invocations_empty_response(self, mock_conn):
         command_id = "12345678-1234-1234-1234-123456789012"
         expected_response = {}  # No CommandInvocations key
