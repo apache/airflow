@@ -192,6 +192,22 @@ func checkTeardownSpec(isTeardown bool, spec TaskSpec) error {
 	return nil
 }
 
+// checkDagResultSpec rejects a TaskSpec that sets ReturnsDagResult on a condition or a switch. Only
+// a task from Task, Setup or Teardown may return the Dag result.
+func checkDagResultSpec(decider decider, spec TaskSpec) error {
+	if !spec.ReturnsDagResult {
+		return nil
+	}
+	switch decider.(type) {
+	case *IfRef, *SwitchRef:
+		return errors.New(
+			"airflow.TaskSpec.ReturnsDagResult is true, and only a task from Task, Setup or " +
+				"Teardown of a DagRef or a TaskGroupRef may set it",
+		)
+	}
+	return nil
+}
+
 func checkRule[T ~string](field, kind string, value T, valid []T) error {
 	if value == "" || slices.Contains(valid, value) {
 		return nil

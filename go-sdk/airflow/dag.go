@@ -449,6 +449,9 @@ func (d *DagRef) addTask(
 	if err := checkTeardownSpec(isTeardown, cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
 	}
+	if err := checkDagResultSpec(decider, cfg.spec); err != nil {
+		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
+	}
 	if _, exists := d.tasksByID[taskID]; exists {
 		panic(fmt.Sprintf(
 			"%s: Dag %q already has a task %q; "+
