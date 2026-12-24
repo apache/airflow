@@ -1135,6 +1135,25 @@ class TestAttemptLiveness:
             assert client.delete(path).status_code == 410
             assert client.get(path).status_code == 410
 
+    def test_clearing_xcoms_is_limited_to_the_calling_attempt(self, client, caller, session):
+        ti, token = caller
+        old_id = ti.id
+        XComModel.set_for_attempt(task_instance_id=old_id, key="result", value="old", session=session)
+        successor = ti.prepare_db_for_next_try(session)
+        successor.state = TaskInstanceState.RUNNING
+        XComModel.set_for_attempt(task_instance_id=successor.id, key="result", value="new", session=session)
+        successor_id = successor.id
+        session.commit()
+
+        assert client.delete(f"/execution/task-instances/{old_id}/xcoms").status_code == 410
+        token.id = successor_id
+        assert client.delete(f"/execution/task-instances/{old_id}/xcoms").status_code == 403
+        assert client.delete(f"/execution/task-instances/{successor_id}/xcoms").status_code == 204
+
+        session.expire_all()
+        assert XComModelV2.get_for_attempt(old_id, "result", session=session) is not None
+        assert XComModelV2.get_for_attempt(successor_id, "result", session=session) is None
+
     @pytest.mark.parametrize("identity", ["unknown", "asset-watcher"])
     def test_non_ti_identity_cannot_write_xcom(self, client, caller, session, identity):
         ti, token = caller

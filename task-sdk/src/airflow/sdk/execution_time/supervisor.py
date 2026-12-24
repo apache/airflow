@@ -87,6 +87,7 @@ from airflow.sdk.execution_time.comms import (
     ClearAssetStateStoreByName,
     ClearAssetStateStoreByUri,
     ClearTaskStateStore,
+    ClearXComs,
     ConnectionResult,
     CreateHITLDetailPayload,
     DagResult,
@@ -2425,6 +2426,9 @@ class ActivitySubprocess(WatchedSubprocess):
         resp = OKResponse(ok=True)
         return resp, {}
 
+    def _handle_clear_xcoms(self, msg: ClearXComs, log: FilteringBoundLogger, req_id: int) -> RequestResult:
+        return self.client.xcoms.clear(msg.ti_id), {}
+
     def _handle_get_asset_state_store_by_name(
         self, msg: GetAssetStateStoreByName, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
@@ -2518,6 +2522,7 @@ class ActivitySubprocess(WatchedSubprocess):
                 register_request_method(ClearAssetStateStoreByName, _handle_clear_asset_state_store_by_name),
                 register_request_method(ClearAssetStateStoreByUri, _handle_clear_asset_state_store_by_uri),
                 register_request_method(ClearTaskStateStore, _handle_clear_task_state_store),
+                register_request_method(ClearXComs, _handle_clear_xcoms),
                 register_request_method(CreateHITLDetailPayload, _handle_create_hitl_detail_payload),
                 register_request_method(DeferTask, _handle_suspended_task),
                 register_request_method(

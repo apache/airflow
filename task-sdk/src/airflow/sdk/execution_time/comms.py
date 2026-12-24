@@ -1181,6 +1181,13 @@ class DeleteXCom(BaseModel):
     type: Literal["DeleteXCom"] = "DeleteXCom"
 
 
+class ClearXComs(BaseModel):
+    """Delete every XCom of a task instance, without purging them from a custom XCom backend."""
+
+    ti_id: UUID
+    type: Literal["ClearXComs"] = "ClearXComs"
+
+
 class GetTaskStateStore(BaseModel):
     ti_id: UUID
     key: str
@@ -1480,6 +1487,7 @@ ToSupervisor = Annotated[
     | ClearAssetStateStoreByName
     | ClearAssetStateStoreByUri
     | ClearTaskStateStore
+    | ClearXComs
     | DeferTask
     | DeleteAssetStateStoreByName
     | DeleteAssetStateStoreByUri

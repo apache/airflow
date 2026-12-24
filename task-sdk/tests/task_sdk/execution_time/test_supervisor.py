@@ -91,6 +91,7 @@ from airflow.sdk.execution_time.comms import (
     ClearAssetStateStoreByName,
     ClearAssetStateStoreByUri,
     ClearTaskStateStore,
+    ClearXComs,
     CommsDecoder,
     ConnectionResult,
     CreateHITLDetailPayload,
@@ -4072,6 +4073,17 @@ REQUEST_TEST_CASES = [
         test_id="clear_task_store",
         client_mock=ClientMock(
             method_path="task_state_store.clear",
+            args=(TI_ID,),
+            kwargs={},
+            response=OKResponse(ok=True),
+        ),
+        expected_body={"ok": True, "type": "OKResponse"},
+    ),
+    RequestTestCase(
+        message=ClearXComs(ti_id=TI_ID),
+        test_id="clear_xcoms",
+        client_mock=ClientMock(
+            method_path="xcoms.clear",
             args=(TI_ID,),
             kwargs={},
             response=OKResponse(ok=True),

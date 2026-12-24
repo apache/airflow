@@ -627,6 +627,27 @@
       "title": "ClearTaskStateStore",
       "type": "object"
     },
+    "ClearXComs": {
+      "description": "Delete every XCom of a task instance, without purging them from a custom XCom backend.",
+      "properties": {
+        "ti_id": {
+          "format": "uuid",
+          "title": "Ti Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "ClearXComs",
+          "default": "ClearXComs",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ti_id"
+      ],
+      "title": "ClearXComs",
+      "type": "object"
+    },
     "ConnectionResponse": {
       "description": "Connection schema for responses with fields that are needed for Runtime.",
       "properties": {

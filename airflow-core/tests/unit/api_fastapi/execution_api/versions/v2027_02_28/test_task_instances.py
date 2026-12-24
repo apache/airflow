@@ -30,6 +30,7 @@ from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
 )
 from airflow.models import TaskInstance
 from airflow.models.log import Log
+from airflow.models.xcom import XComModel
 from airflow.sdk import Param, result, task, task_group
 from airflow.utils.state import State
 
@@ -425,3 +426,29 @@ class TestReturnsDagResultBackwardCompat:
         response = client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)
         assert response.status_code == 200
         assert response.json()["returns_dag_result"] is True
+
+
+class TestClearXComsVersioning:
+    @pytest.fixture
+    def ti(self, create_task_instance, session):
+        ti = create_task_instance(state=State.RUNNING)
+        for key in ("return_value_0", "return_value_1"):
+            XComModel.set_for_attempt(task_instance_id=ti.id, key=key, value="value", session=session)
+        session.commit()
+        return ti
+
+    @staticmethod
+    def get_keys(ti, session):
+        return set(session.scalars(select(XComModel.key).where(XComModel.dag_id == ti.dag_id)))
+
+    def test_old_version_has_no_endpoint(self, old_ver_client, ti, session):
+        response = old_ver_client.delete(f"/execution/task-instances/{ti.id}/xcoms")
+
+        assert response.status_code == 404
+        assert self.get_keys(ti, session) == {"return_value_0", "return_value_1"}
+
+    def test_head_version_deletes_every_xcom(self, client, ti, session):
+        response = client.delete(f"/execution/task-instances/{ti.id}/xcoms")
+
+        assert response.status_code == 204
+        assert self.get_keys(ti, session) == set()

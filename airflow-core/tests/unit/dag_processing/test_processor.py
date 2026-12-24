@@ -2767,6 +2767,7 @@ class TestDagProcessingMessageTypes:
 
         in_supervisor_but_not_in_manager = {
             "AwaitInputTask",
+            "ClearXComs",
             "DeferTask",
             "DeleteXCom",
             "GetAssetByName",
