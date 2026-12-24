@@ -37,6 +37,7 @@ from uuid6 import uuid7
 
 from airflow.sdk import Connection
 from airflow.sdk.api.client import Client
+from airflow.sdk.api.datamodels._generated import DagRunState
 from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
 from airflow.sdk.coordinators._sidecar.app import SidecarApp, SidecarRouter
 from airflow.sdk.coordinators._sidecar.comms import (
@@ -65,8 +66,19 @@ from airflow.sdk.coordinators._sidecar.task import run_task_sidecar
 from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
+    DagRunStateResult,
+    DRCount,
     GetVariable,
+    PreviousDagRunResult,
+    PrevSuccessfulDagRunResult,
+    PutVariable,
+    TICount,
+    VariableKeysResult,
     VariableResult,
+    XComCountResponse,
+    XComResult,
+    XComSequenceIndexResult,
+    XComSequenceSliceResult,
     _ResponseFrame,
 )
 from airflow.sdk.execution_time.supervisor import ProcessTracker, WatchedSubprocess
@@ -190,6 +202,24 @@ class TestDecoders:
             {"type": "VariableResult", "key": "k", "value": "v"}
         ) == VariableResult(key="k", value="v")
 
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            pytest.param(XComResult(key="return_value", value=1), id="xcom"),
+            pytest.param(XComCountResponse(len=2), id="xcom-count"),
+            pytest.param(XComSequenceIndexResult(root=1), id="xcom-sequence-item"),
+            pytest.param(XComSequenceSliceResult(root=[1]), id="xcom-sequence-slice"),
+            pytest.param(TICount(count=3), id="task-instance-count"),
+            pytest.param(PreviousDagRunResult(), id="previous-dag-run"),
+            pytest.param(PrevSuccessfulDagRunResult(), id="previous-successful-dag-run"),
+            pytest.param(DagRunStateResult(state=DagRunState.SUCCESS), id="dag-run-state"),
+            pytest.param(DRCount(count=2), id="dag-run-count"),
+            pytest.param(VariableKeysResult(keys=["k"], total_entries=1), id="variable-keys"),
+        ],
+    )
+    def test_the_sidecar_decodes_the_answers_to_its_read_requests(self, answer):
+        assert build_decoder(_ECHO_APP).validate_python(answer.model_dump()) == answer
+
     def test_the_sidecar_decodes_no_call_its_app_does_not_take(self):
         with pytest.raises(ValueError, match="OtherCall"):
             build_decoder(_ECHO_APP).validate_python({"type": "OtherCall"})
@@ -274,6 +304,18 @@ def test_serve_sends_requests_through_its_own_comms(mock_serve_calls, mock_comms
     assert isinstance(comms, _SidecarComms)
     assert task_runner.SUPERVISOR_COMMS is comms
     mock_serve_calls.assert_called_once_with(comms, _ECHO_APP, _CTX)
+
+
+def test_a_request_the_supervisor_does_not_take_from_the_sidecar_is_refused():
+    sidecar_end, supervisor_end = socket.socketpair()
+    # With nobody to answer, a send that got past the check fails at once instead of waiting.
+    supervisor_end.close()
+    comms = _SidecarComms(socket=sidecar_end, body_decoder=build_decoder(_ECHO_APP))
+    try:
+        with pytest.raises(RuntimeError, match="so it cannot send PutVariable"):
+            comms.send(PutVariable(key="token", value="v", description=None))
+    finally:
+        sidecar_end.close()
 
 
 def test_failed_call_reports_the_error():
@@ -423,6 +465,7 @@ def test_starts_like_a_task_process(mock_start, uses_exec):
     kwargs = mock_start.call_args.kwargs
     assert kwargs["target"] is run_task_sidecar
     assert kwargs["use_exec"] is uses_exec
+    assert kwargs["new_process_group"] is True
     assert kwargs["id"] == task_id
     assert kwargs["client"] is client
     assert kwargs["selector"] is selector

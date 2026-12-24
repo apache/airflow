@@ -14,3 +14,20 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+from __future__ import annotations
+
+from airflow.sdk import DAG, result, task
+from airflow.serialization.serialized_objects import DagSerialization
+
+
+def serialize_result_dag(dag_id: str = "results", **task_args) -> dict:
+    """Serialize a Dag whose only task, ``total``, is a Dag result; ``task_args`` go to its ``@task``."""
+
+    @result
+    @task(**task_args)
+    def total():
+        return 1
+
+    with DAG(dag_id, schedule=None) as dag:
+        total()
+    return DagSerialization.to_dict(dag)
