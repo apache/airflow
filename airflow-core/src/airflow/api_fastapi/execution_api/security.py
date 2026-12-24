@@ -313,6 +313,16 @@ async def require_auth(
                 detail="Token subject does not match callback ID",
             )
 
+    if (
+        token_scope == "execution"
+        and isinstance(token, TIToken)
+        and token.claims.attempt_id is not None
+        and not request.scope.get(_IN_PROCESS_NON_TI_CALLER)
+        and not request.scope.get(_REQUEST_SCOPE_LIVE_ATTEMPT_KEY)
+    ):
+        await _require_live_callback_attempt(token)
+        request.scope[_REQUEST_SCOPE_LIVE_ATTEMPT_KEY] = True
+
     liveness_exemption = getattr(route, _LIVENESS_EXEMPTION, None)
     if (
         request.method not in {"GET", "HEAD", "OPTIONS"}
@@ -331,6 +341,36 @@ async def require_auth(
             request.scope[_REQUEST_SCOPE_LIVE_ATTEMPT_KEY] = True
 
     return token
+
+
+def _parse_attempt_uuid(raw_attempt_id: object) -> UUID | None:
+    try:
+        return UUID(str(raw_attempt_id))
+    except ValueError:
+        return None
+
+
+def _callback_invalid_token_error() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail={
+            "reason": "invalid_token",
+            "message": "Callback attempt token is no longer valid",
+        },
+    )
+
+
+async def _require_live_callback_attempt(token: TIToken) -> None:
+    """Reject requests from a callback execution token whose attempt_id is no longer current."""
+    attempt_uuid = _parse_attempt_uuid(token.claims.attempt_id)
+    if attempt_uuid is None:
+        raise _callback_invalid_token_error()
+    async with create_session_async() as session:
+        callback_id = await session.scalar(
+            select(Callback.id).where(Callback.id == token.id, Callback.attempt_id == attempt_uuid)
+        )
+    if callback_id is None:
+        raise _callback_invalid_token_error()
 
 
 async def _require_live_attempt(token: ExecutionToken, *, allow_callback: bool) -> None:
@@ -352,12 +392,16 @@ async def _require_live_attempt(token: ExecutionToken, *, allow_callback: bool) 
         if attempt is not None and attempt.working_set:
             return
         # Callback token exchange issues an execution token with the callback UUID.
-        if (
-            attempt is None
-            and allow_callback
-            and await session.scalar(select(Callback.id).where(Callback.id == token.id))
-        ):
-            return
+        if attempt is None and allow_callback:
+            if isinstance(token, TIToken) and token.claims.attempt_id is not None:
+                attempt_uuid = _parse_attempt_uuid(token.claims.attempt_id)
+                if attempt_uuid is not None and await session.scalar(
+                    select(Callback.id).where(Callback.id == token.id, Callback.attempt_id == attempt_uuid)
+                ):
+                    return
+                raise _callback_invalid_token_error()
+            if await session.scalar(select(Callback.id).where(Callback.id == token.id)):
+                return
         archived = attempt is not None
     raise HTTPException(
         status_code=status.HTTP_410_GONE if archived else status.HTTP_404_NOT_FOUND,
@@ -490,10 +534,18 @@ async def require_dag_in_granted_bundle(
 DagInGrantedBundle = Depends(require_dag_in_granted_bundle)
 
 
-def issue_execution_token(services: svcs.Container, response: Response, sub: str) -> None:
+def issue_execution_token(
+    services: svcs.Container,
+    response: Response,
+    sub: str,
+    extra_claims: dict[str, Any] | None = None,
+) -> None:
     """Mint an ``execution``-scoped token and set it on the ``Refreshed-API-Token`` header."""
     generator: JWTGenerator = services.get(JWTGenerator)
-    response.headers["Refreshed-API-Token"] = generator.generate(extras={"sub": sub, "scope": "execution"})
+    extras = {"sub": sub, "scope": "execution"}
+    if extra_claims:
+        extras = {**extra_claims, **extras}
+    response.headers["Refreshed-API-Token"] = generator.generate(extras=extras)
 
 
 class ExecutionAPIRoute(APIRoute):

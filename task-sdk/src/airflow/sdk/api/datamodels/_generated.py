@@ -64,6 +64,14 @@ class AssetProfile(BaseModel):
     type: Annotated[str, Field(title="Type")]
 
 
+class CallbackRunResponse(BaseModel):
+    """
+    Response returned when exchanging a callback token for an execution token.
+    """
+
+    attempt_id: Annotated[UUID, Field(title="Attempt Id")]
+
+
 class CallbackTerminalState(str, Enum):
     """
     Terminal states a callback can transition to from RUNNING.

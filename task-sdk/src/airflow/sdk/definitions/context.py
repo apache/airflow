@@ -22,6 +22,7 @@ import enum
 import os
 from collections.abc import Iterator, Mapping, MutableMapping
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict, cast
+from uuid import UUID
 
 import attrs
 
@@ -41,10 +42,12 @@ class CallbackMeta(NamedTuple):
     Present in the callback context as ``context["callback"]``.
 
     ``source`` tells whether the callback was defined on the Dag, on a task, or on a deadline alert.
+    ``attempt_id`` identifies the execution attempt for deadline callbacks when reported by the API server.
     More fields may be added in the future without breaking existing callbacks.
     """
 
     source: CallbackSource
+    attempt_id: UUID | None = None
 
 
 @attrs.frozen(eq=False, repr=False)

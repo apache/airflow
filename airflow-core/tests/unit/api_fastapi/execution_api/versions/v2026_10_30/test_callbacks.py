@@ -41,3 +41,15 @@ class TestRunCallbackEndpointVersioning:
 
         assert response.status_code == 404
         assert response.json()["detail"]["reason"] == "not_found"
+
+
+class TestStartCallbackEndpointAbsence:
+    """The callbacks/{callback_id}/start endpoint did not exist on 2026-10-30."""
+
+    def test_2026_10_30_returns_404(self, client):
+        client.headers["Airflow-API-Version"] = "2026-10-30"
+
+        response = client.patch("/execution/callbacks/00000000-0000-0000-0000-000000000000/start")
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Not Found"}

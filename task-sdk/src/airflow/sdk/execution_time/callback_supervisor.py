@@ -22,6 +22,7 @@ import inspect
 import os
 import signal
 import sys
+import threading
 import time
 from importlib import import_module
 from importlib.util import module_from_spec, spec_from_file_location
@@ -39,6 +40,7 @@ from airflow.sdk._shared.module_loading import (
     accepts_keyword_args,
     get_unique_dag_module_name,
 )
+from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import CallbackTerminalState
 from airflow.sdk.bases.notifier import BaseNotifier
 from airflow.sdk.exceptions import ErrorType
@@ -327,6 +329,7 @@ class CallbackSubprocess(WatchedSubprocess):
         run_id: str | None = None,
         deadline_id: str | None = None,
         deadline_time: str | None = None,
+        attempt_id: UUID | None = None,
         multi_team: bool = False,
         bundle_info: _BundleInfoLike | None = None,
         client: Client,
@@ -383,6 +386,7 @@ class CallbackSubprocess(WatchedSubprocess):
                         deadline_id=deadline_id,
                         deadline_time=deadline_time,
                         multi_team=multi_team,
+                        attempt_id=attempt_id,
                     )
                 except Exception:
                     _log.exception("Could not build the callback context", dag_id=dag_id, run_id=run_id)
@@ -607,13 +611,15 @@ def supervise_callback(
             logger = structlog.get_logger(logger_name="callback").bind()
 
         # Swap the single-use callback token for an execution token before any context read.
-        # A failure here leaves the row QUEUED; the scheduler's executor-event fallback in
-        # _process_executor_events is what marks it failed, so finish() is deliberately not
-        # reached on this path.
-        client.callbacks.run(UUID(id))
+        # A failure before the server handles /run leaves the row QUEUED for _process_executor_events;
+        # a lost /run response leaves it RUNNING (unstarted) for the scheduler's start-timeout recovery.
+        # finish() is deliberately not reached on this path.
+        callback_uuid = UUID(id)
+        attempt_id = client.callbacks.run(callback_uuid)
 
         terminal_state = CallbackTerminalState.FAILED
         terminal_output: str | None = None
+        start_thread: threading.Thread | None = None
 
         try:
             process = CallbackSubprocess.start(
@@ -626,12 +632,47 @@ def supervise_callback(
                 run_id=run_id,
                 deadline_id=deadline_id,
                 deadline_time=deadline_time,
+                attempt_id=attempt_id,
                 multi_team=multi_team,
                 bundle_info=bundle_info,
                 client=client,
                 logger=logger,
                 subprocess_logs_to_stdout=True,
             )
+
+            # Spawn only after fork() so the child inherits a single-threaded process.
+            if attempt_id is not None:
+
+                def _report_start() -> None:
+                    try:
+                        client.callbacks.start(callback_uuid)
+                    except Exception as err:
+                        if isinstance(err, ServerResponseError) and err.response.status_code == 409:
+                            log.debug(
+                                "Callback start report rejected with 409 (likely already finished)",
+                                workload_id=id,
+                                attempt_id=str(attempt_id),
+                            )
+                        elif isinstance(err, RuntimeError) and client.is_closed is True:
+                            log.debug(
+                                "Callback start report skipped because client is closed (likely already finished)",
+                                workload_id=id,
+                                attempt_id=str(attempt_id),
+                            )
+                        else:
+                            log.warning(
+                                "Failed to report callback start",
+                                workload_id=id,
+                                attempt_id=str(attempt_id),
+                                exc_info=True,
+                            )
+
+                start_thread = threading.Thread(
+                    target=_report_start,
+                    name=f"callback-start-{id}",
+                    daemon=True,
+                )
+                start_thread.start()
 
             exit_code = process.wait()
             end = time.monotonic()
@@ -651,9 +692,12 @@ def supervise_callback(
             raise
         finally:
             try:
-                client.callbacks.finish(UUID(id), state=terminal_state, output=terminal_output)
+                client.callbacks.finish(callback_uuid, state=terminal_state, output=terminal_output)
             except Exception:
                 log.exception("Failed to report final callback state", workload_id=id)
+
+            if start_thread is not None:
+                start_thread.join(timeout=1.0)
 
             if log_path and log_file_descriptor:
                 log_file_descriptor.close()

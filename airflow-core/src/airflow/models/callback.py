@@ -26,7 +26,7 @@ from uuid import UUID
 
 import structlog
 import uuid6
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, Uuid, false, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 # Re-exporting as _accepts_context for backward compatibility
@@ -151,6 +151,13 @@ class Callback(Base, BaseWorkload):
         ForeignKey("job.id", ondelete="SET NULL"), nullable=True, index=True
     )
     processor_claim_id: Mapped[UUID | None] = mapped_column(Uuid(), nullable=True)
+    attempt_id: Mapped[UUID | None] = mapped_column(Uuid(), nullable=True)
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    running_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    reports_start: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     # Return value of the callback if successful, otherwise exception details
     output: Mapped[str | None] = mapped_column(Text, nullable=True)
