@@ -29,7 +29,7 @@ bundle. There are four ``JavaCoordinator``s, so ``[sdk] dag_bundle_to_coordinato
 coordinator runs the same JAR from the Dag's own bundle, whatever its ``task_handler_bundle_name``
 says. ``java_native_e2e`` is declared with the interface API, ``java_native_annotation_e2e`` with
 annotations. Both also exercise a task group, an ``If``, a ``Switch`` and a ``TriggerDagRun`` of
-``java_native_target_e2e``, the third Dag the JAR declares.
+``java_native_target_e2e``, another Dag the JAR declares.
 """
 
 from __future__ import annotations

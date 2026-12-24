@@ -69,7 +69,7 @@ class TestCloudFirestoreExportDatabaseOperator:
             op.execute({})
         mock_firestore_hook.return_value.export_documents.assert_not_called()
 
-    @mock.patch("airflow.providers.google.firebase.operators.firestore.CloudFirestoreHook")
+    @mock.patch("airflow.providers.google.firebase.operators.firestore.CloudFirestoreHook", autospec=True)
     def test_execute_deferrable(self, mock_firestore_hook):
         mock_firestore_hook.return_value.start_export_documents.return_value = {
             "name": "projects/test-project-id/databases/(default)/operations/op-123",
@@ -101,7 +101,7 @@ class TestCloudFirestoreExportDatabaseOperator:
             min_start_time=TEST_START_DATE,
         )
 
-    @mock.patch("airflow.providers.google.firebase.operators.firestore.CloudFirestoreHook")
+    @mock.patch("airflow.providers.google.firebase.operators.firestore.CloudFirestoreHook", autospec=True)
     def test_execute_deferrable_already_done(self, mock_firestore_hook):
         mock_firestore_hook.return_value.start_export_documents.return_value = {
             "name": "projects/test-project-id/databases/(default)/operations/op-123",
@@ -119,7 +119,7 @@ class TestCloudFirestoreExportDatabaseOperator:
 
         assert result is None
 
-    @mock.patch("airflow.providers.google.firebase.operators.firestore.CloudFirestoreHook")
+    @mock.patch("airflow.providers.google.firebase.operators.firestore.CloudFirestoreHook", autospec=True)
     def test_execute_deferrable_already_done_with_error(self, mock_firestore_hook):
         mock_firestore_hook.return_value.start_export_documents.return_value = {
             "name": "projects/test-project-id/databases/(default)/operations/op-123",

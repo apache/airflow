@@ -439,7 +439,7 @@ class TestBedrockSensorDeferral:
             BedrockBatchInferenceSensor.SuccessState.COMPLETED,
         ],
     )
-    @mock.patch.object(BedrockHook, "get_async_conn")
+    @mock.patch.object(BedrockHook, "get_async_conn", autospec=True)
     @mock.patch.object(BedrockHook, "conn")
     async def test_resume_fails_when_trigger_exhausts_attempts(
         self, mock_conn, mock_get_async_conn, success_state

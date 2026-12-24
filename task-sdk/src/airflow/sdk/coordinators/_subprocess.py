@@ -51,6 +51,7 @@ from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstanceState
 from airflow.sdk.bases.xcom import (
+    BaseXCom,
     XComCoordinate,
     build_loop_error,
     build_own_coordinate,
@@ -60,17 +61,30 @@ from airflow.sdk.bases.xcom import (
 )
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
-from airflow.sdk.coordinators._sidecar import PythonSidecar, send_unless_exited
-from airflow.sdk.coordinators._sidecar_comms import ReplyT, SidecarCall, SidecarCallFailed
-from airflow.sdk.coordinators._xcom_backend import (
+from airflow.sdk.coordinators._params import (
+    InvalidTaskParamError,
+    resolve_task_params,
+    runtime_receives_params,
+)
+from airflow.sdk.coordinators._sidecar.client import SidecarClient
+from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
+from airflow.sdk.coordinators._sidecar.jobs.xcom import (
     LoadManyXCom,
     LoadXCom,
     PurgeXCom,
     StoreXCom,
     runs_in_sidecar,
 )
-from airflow.sdk.exceptions import AirflowConfigException, ErrorType
-from airflow.sdk.execution_time.bundles import initialize_pinned_bundle
+from airflow.sdk.coordinators._sidecar.process import send_unless_exited
+from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
+from airflow.sdk.definitions.mappedoperator import is_mappable_value
+from airflow.sdk.exceptions import (
+    AirflowConfigException,
+    ErrorType,
+    UnmappableXComTypePushed,
+    XComForMappingNotPushed,
+)
+from airflow.sdk.execution_time.bundles import get_bundle_importer_registry, initialize_pinned_bundle
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
     ErrorResponse,
@@ -79,6 +93,8 @@ from airflow.sdk.execution_time.comms import (
     GetXComSequenceSlice,
     RetryTask,
     SetXCom,
+    StartupDetails,
+    SucceedTask,
     TaskState,
     XComResult,
     XComSequenceIndexResult,
@@ -113,13 +129,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
     from typing import Self
 
-    from pydantic import BaseModel
+    from pydantic import BaseModel, JsonValue
     from structlog.typing import FilteringBoundLogger
 
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
     from airflow.sdk.api.client import Client
     from airflow.sdk.api.datamodels._generated import TaskInstance, TIRunContext
-    from airflow.sdk.bases.xcom import BaseXCom, _OwnTaskInstance
+    from airflow.sdk.bases.xcom import _OwnTaskInstance
     from airflow.sdk.execution_time.comms import SetTaskStateStore
     from airflow.sdk.execution_time.supervisor import RequestResult
 
@@ -127,7 +143,8 @@ if TYPE_CHECKING:
 
 log: FilteringBoundLogger = structlog.get_logger(logger_name="coordinators.subprocess")
 
-# How long the supervisor waits for a Python sidecar call it cannot service from its request loop.
+# The most that the supervisor waits for a Python sidecar call it cannot service from its request loop,
+# on top of the call's own ``timeout``.
 _SIDECAR_CALL_TIMEOUT = 60.0
 # The default ``xcom_key`` of ``BaseOperatorLink`` starts with this prefix.
 _EXTRA_LINK_XCOM_KEY_PREFIX = "_link_"
@@ -481,6 +498,17 @@ class _ResourceTracker:
         return objects
 
 
+def _create_sidecar_client(proc: _PopenActivitySubprocess) -> SidecarClient:
+    return SidecarClient(
+        id=proc.id,
+        api_client=proc.client,
+        logger=proc.process_log,
+        selector=proc.selector,
+        app=build_task_sidecar_app(),
+        target=run_task_sidecar,
+    )
+
+
 @attrs.define(kw_only=True)
 class _PopenActivitySubprocess(ActivitySubprocess):
     """
@@ -612,7 +640,16 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # If the runtime sends it, the clock restarts from that message.
         self._arm_execution_timeout()
 
-    _sidecar: PythonSidecar | None = attrs.field(default=None, init=False)
+    _sidecar_client: SidecarClient = attrs.field(
+        default=attrs.Factory(_create_sidecar_client, takes_self=True), init=False, repr=False
+    )
+    _task_stopping: bool = attrs.field(default=False, init=False, repr=False)
+
+    # Used only when a mapped task expands over this task's return value (needs_mapped_length).
+    # _map_length_failure starts as XComForMappingNotPushed, is cleared when a measured return value is stored,
+    # and fails the task if it is still set when the task succeeds.
+    _needs_mapped_length: bool = attrs.field(default=False, init=False, repr=False)
+    _map_length_failure: Exception | None = attrs.field(default=None, init=False, repr=False)
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -621,8 +658,27 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         Like ``XCom.delete``, this reads, deletes, then purges each XCom. A failure fails this try, as it
         does for a Python task.
 
-        Also fills in the worker's default ``execution_timeout`` when the task sets none.
+        Also fills in the worker's default ``execution_timeout`` when the task sets none, and resolves
+        ``ti_context.params``: the Dag run conf goes on top when ``[core] dag_run_conf_overrides_params``
+        is on for this worker, then each param is validated. An invalid param or schema fails this try
+        before anything is cleared or started. A runtime on a schema older than ``params`` skips this.
+
+        When ``ti_context.needs_mapped_length`` is set, the supervisor measures the task's return value
+        itself and clears the flag, so the runtime never sees it.
         """
+        # TODO: Split this into one private step per field, such as _prepare_task_params,
+        #  _prepare_task_execution_timeout and _prepare_clear_xcom, each returning its update, and
+        #  apply the collected updates once at the end.
+        resolved_params = None
+        if ti_context.params is not None and runtime_receives_params(self._subprocess_schema_version):
+            try:
+                resolved_params = resolve_task_params(ti_context.params, ti_context.dag_run.conf)
+            except InvalidTaskParamError as e:
+                # The reason never holds the value, which can be a password-format one.
+                reason = f"Invalid params: {e}"
+                self.process_log.error("Invalid params; not running the task", error=reason)
+                self._fail_before_start(ti_context, reason)
+                return None
         # ti_context.execution_timeout is what the API server read from the serialized Dag. A task that
         # sets none gets the worker's default, as a Python task does when the worker parses its Dag.
         # A zero means no timeout, so it does not fall back.
@@ -669,9 +725,32 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # The supervisor has already deleted the listed XComs, so it sends the runtime an empty list.
         # If a runtime also deletes these XComs itself, the empty list keeps the runtime from deleting
         # them a second time.
-        return ti_context.model_copy(
-            update={"xcom_keys_to_clear": [], "execution_timeout": execution_timeout}
-        )
+        update: dict[str, Any] = {
+            "xcom_keys_to_clear": [],
+            "execution_timeout": execution_timeout,
+            "needs_mapped_length": None,
+        }
+        if resolved_params is not None:
+            update["params"] = resolved_params
+        self._needs_mapped_length = bool(ti_context.needs_mapped_length)
+        if self._needs_mapped_length:
+            self._map_length_failure = XComForMappingNotPushed()
+        prepared = ti_context.model_copy(update=update)
+        prepared.model_fields_set.discard("needs_mapped_length")
+        return prepared
+
+    def _serialize_response(self, msg: BaseModel | ErrorResponse, **dump_opts) -> dict[str, Any]:
+        data = super()._serialize_response(msg, **dump_opts)
+        if isinstance(msg, StartupDetails) and (bindings := msg.ti_context.arg_bindings):
+            entries = data["ti_context"]["arg_bindings"]
+            # A param entry's default means something by its presence alone, so its unset keys stay out.
+            for index, (entry, binding) in enumerate(zip(entries, bindings)):
+                model = getattr(binding, "root", binding)
+                if entry.get("kind") == "param":
+                    entries[index] = {
+                        key: value for key, value in entry.items() if key in model.model_fields_set
+                    }
+        return data
 
     def _fail_before_start(self, ti_context: TIRunContext, reason: str) -> None:
         end_date = datetime.now(tz=UTC)
@@ -707,28 +786,29 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         try:
             super()._monitor_subprocess()
         finally:
-            self._stop_sidecar()
+            # Before ``wait()`` closes the selector that the sidecar shares.
+            self._sidecar_client.close()
 
-    def _start_sidecar_call(
-        self, call: SidecarCall[ReplyT], finish: Callable[[ReplyT | SidecarCallFailed], None]
-    ) -> None:
-        """Send ``call`` to the Python sidecar, which starts on the first call it handles."""
-        if self._sidecar is not None and not self._sidecar.can_run_a_call:
-            self._stop_sidecar()
-        if self._sidecar is None:
-            self._sidecar = PythonSidecar.start(
-                id=self.id,
-                client=self.client,
-                logger=self.process_log,
-                selector=self.selector,
-            )
-        self._sidecar.send_call(call, finish)
+    def kill(
+        self,
+        signal_to_send: signal.Signals = signal.SIGINT,
+        escalation_delay: float = 5.0,
+        force: bool = False,
+    ):
+        self._task_stopping = True
+        super().kill(signal_to_send, escalation_delay, force)
 
-    def _stop_sidecar(self) -> None:
-        """Stop the Python sidecar, so that the next call starts one that can answer it."""
-        if (sidecar := self._sidecar) is not None:
-            self._sidecar = None
-            sidecar.stop()
+    def _service_subprocess(
+        self, max_wait_time: float, raise_on_timeout: bool = False, expect_signal: None | int = None
+    ):
+        exit_code = super()._service_subprocess(max_wait_time, raise_on_timeout, expect_signal)
+        # Once the task exits or is being stopped, a restart would run its queued calls after the task is over.
+        if exit_code is None and not self._task_stopping:
+            try:
+                self._sidecar_client.check_deadlines()
+            except Exception:
+                self.process_log.exception("Failed to check the Python sidecar's deadlines")
+        return exit_code
 
     def _call_sidecar(
         self,
@@ -759,34 +839,43 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                     request_id=req_id,
                     call=type(call).__name__,
                 )
-                answer(None, _build_request_error(e))
+                answer(None, _build_request_error(e, call.error_code))
             else:
                 answer(resp, None, **dump_opts)
 
-        self._start_sidecar_call(call, finish)
+        self._sidecar_client.call(call, finish)
         return ResponseSent.ALREADY_SENT
 
     def _run_sidecar_call(self, call: SidecarCall[ReplyT]) -> ReplyT:
         """
         Run ``call`` and wait for its reply, for a caller with no request loop to return to.
 
-        :raises _TaskStoppedError: when the task is stopped before the call returns or as it returns.
+        The wait ends after the call's ``timeout`` plus ``_SIDECAR_CALL_TIMEOUT``. A call with a ``timeout``
+        fails sooner if it gets stuck, when the sidecar client gives up on its process, which counts from when
+        the call is sent.
+
+        :raises _TaskStoppedError: when the task is stopped before it starts, before the call returns or as it
+            returns.
         :raises SidecarCallError: the call's ``error_type``, when the call fails or is not answered in time.
         """
         answer: list[ReplyT | SidecarCallFailed] = []
-        self._start_sidecar_call(call, answer.append)
-        deadline = time.monotonic() + _SIDECAR_CALL_TIMEOUT
-        # The task has not started, so it has no requests to read.
+        self._sidecar_client.call(call, answer.append)
+        deadline = time.monotonic() + (call.get_timeout() or 0.0) + _SIDECAR_CALL_TIMEOUT
         while not answer and not self._is_stopped() and (now := time.monotonic()) < deadline:
+            # The task has not started, so it has no requests to read. This also checks the call's deadline.
             self._service_subprocess(max_wait_time=min(deadline - now, MIN_HEARTBEAT_INTERVAL))
             self._send_heartbeat_if_needed()
-        outcome = (
-            answer[0] if answer else SidecarCallFailed(error="The Python sidecar did not answer in time")
-        )
+        task_stopped = self._is_stopped()
         if not answer:
-            # The process is still running the call.
-            self._stop_sidecar()
-        if self._is_stopped():
+            # This fails the call, or answers it with its fallback.
+            reason = (
+                "The task was stopped before the Python sidecar answered"
+                if task_stopped
+                else "The Python sidecar did not answer in time"
+            )
+            self._sidecar_client.cancel(call, reason)
+        outcome = answer[0] if answer else SidecarCallFailed(error="The Python sidecar did not answer")
+        if task_stopped:
             # The task must not start, even after a call that succeeded.
             raise _TaskStoppedError(outcome.error if isinstance(outcome, SidecarCallFailed) else None)
         if isinstance(outcome, SidecarCallFailed):
@@ -800,9 +889,34 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _handle_set_xcom(
         self, msg: SetXCom, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult | ResponseSent:
+        measures_length = (
+            self._needs_mapped_length
+            and msg.key == BaseXCom.XCOM_RETURN_KEY
+            and is_own_xcom(
+                cast("_OwnTaskInstance", self.ti), msg.dag_id, msg.run_id, msg.task_id, msg.resolved_map_index
+            )
+        )
+        if measures_length:
+            # Measured on the JSON value, before the XCom backend stores it.
+            measured = _measure_map_length(msg.value)
+            if isinstance(measured, Exception):
+                self._map_length_failure = measured
+                self.send_msg(
+                    None, request_id=req_id, error=_build_request_error(measured, ErrorType.GENERIC_ERROR)
+                )
+                return ResponseSent.ALREADY_SENT
+            msg = msg.model_copy(update={"mapped_length": measured})
+
+        def store(msg: SetXCom) -> RequestResult:
+            result = handle_set_xcom(self.client, msg)
+            # Only a stored value clears the failure, so a runtime that ignores a failed store still fails.
+            if measures_length:
+                self._map_length_failure = None
+            return result
+
         xcom = _get_xcom_backend()
         if not (is_stored_through_backend(msg.key) and not _is_extra_link(msg.key) and runs_in_sidecar(xcom)):
-            return handle_set_xcom(self.client, msg)
+            return store(msg)
         ti = cast("_OwnTaskInstance", self.ti)
         if is_own_xcom(ti, msg.dag_id, msg.run_id, msg.task_id, msg.resolved_map_index):
             coordinate = build_own_coordinate(ti)
@@ -811,14 +925,37 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # A loop iteration has map index -1. A mapped task in a loop is not caught here, since the
         # supervisor does not parse the Dag.
         if coordinate.region_id is not None and msg.resolved_map_index == -1 and is_legacy_xcom_backend(xcom):
-            error = _build_request_error(build_loop_error(xcom, f"Task {msg.task_id!r}"))
+            error = _build_request_error(
+                build_loop_error(xcom, f"Task {msg.task_id!r}"), ErrorType.XCOM_BACKEND_ERROR
+            )
             self.send_msg(None, request_id=req_id, error=error)
             return ResponseSent.ALREADY_SENT
         return self._call_sidecar(
             StoreXCom.build(coordinate, msg.resolved_map_index, msg.key, msg.value),
-            lambda stored: handle_set_xcom(self.client, msg.model_copy(update={"value": stored.value})),
+            lambda stored: store(msg.model_copy(update={"value": stored.value})),
             req_id,
         )
+
+    def _handle_finished_task(
+        self, msg: SucceedTask, log: FilteringBoundLogger, req_id: int
+    ) -> RequestResult:
+        # A consumer would otherwise end up upstream_failed with no reason.
+        if self._map_length_failure is None:
+            return super()._handle_finished_task(msg, log, req_id)
+        reason = f"Cannot map over the return value: {self._map_length_failure}"
+        outcome: TaskState | RetryTask
+        if self._should_retry:
+            outcome = RetryTask(
+                end_date=msg.end_date, rendered_map_index=msg.rendered_map_index, retry_reason=reason
+            )
+        else:
+            outcome = TaskState(
+                state=TaskInstanceState.FAILED,
+                end_date=msg.end_date,
+                rendered_map_index=msg.rendered_map_index,
+                retry_reason=reason,
+            )
+        return self._handle_task_state(outcome, log, req_id)
 
     def _handle_get_xcom(
         self, msg: GetXCom, log: FilteringBoundLogger, req_id: int
@@ -911,17 +1048,27 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 register_request_method(GetXComSequenceItem, _handle_get_xcom_sequence_item),
                 register_request_method(GetXComSequenceSlice, _handle_get_xcom_sequence_slice),
                 register_request_method(SetXCom, _handle_set_xcom),
+                register_request_method(SucceedTask, _handle_finished_task),
             ]
         ),
     }
 
 
-def _build_request_error(exc: Exception) -> ErrorResponse:
-    """Report ``exc`` to the runtime as an XCom backend failure, unless the API server rejected the request."""
+def _measure_map_length(value: JsonValue) -> int | Exception:
+    """Return the length a mapped task expands over, or why it cannot, as a Python task reports it."""
+    if value is None:
+        return XComForMappingNotPushed()
+    if not is_mappable_value(value):
+        return UnmappableXComTypePushed(value)
+    return len(value)
+
+
+def _build_request_error(exc: Exception, error_code: ErrorType) -> ErrorResponse:
+    """Report ``exc`` to the runtime as ``error_code``, unless the API server rejected the request."""
     if isinstance(exc, ServerResponseError):
         return ErrorResponse.from_server_error(exc)
     return ErrorResponse(
-        error=ErrorType.XCOM_BACKEND_ERROR,
+        error=error_code,
         detail={"status_code": None, "message": str(exc), "exception_type": type(exc).__name__},
     )
 
@@ -1171,7 +1318,8 @@ class SubprocessCoordinator(BaseCoordinator):
             this coordinator does not run. None of these retries.
         """
         try:
-            importer = find_claiming_importer(rel_path, bundle_name)
+            registry = get_bundle_importer_registry(bundle_name)
+            importer = find_claiming_importer(rel_path, bundle_name, registry=registry)
         except Exception as e:
             raise TaskLaunchError(
                 f"Cannot tell whether {rel_path!r} is a native Dag file, because the Dag importers of "

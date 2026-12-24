@@ -38,11 +38,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import ValidationError
-from sqlalchemy import delete, select, update
+from sqlalchemy import Column, PrimaryKeyConstraint, UniqueConstraint, delete, select, update
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
+from sqlalchemy.sql import visitors
 from sqlalchemy.sql.selectable import Select
 
 from airflow._shared.observability.traces import OverrideableRandomIdGenerator
@@ -75,8 +76,9 @@ from airflow.models.taskinstance import TaskInstance, clear_loop_task_instances,
 from airflow.models.xcom import EXTERNAL_CLEAR_TARGET_XCOM_KEY, XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import Asset, TaskGroup, TriggerRule, task, task_group
+from airflow.sdk import Asset, Param, TaskGroup, TriggerRule, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.serialization.definitions.param import SerializedParam, SerializedParamsDict
 from airflow.state.metastore import MetastoreBackend
 from airflow.utils.state import DagRunState, State, TaskInstanceState, TerminalTIState
 
@@ -130,6 +132,28 @@ def _where_column_keys(statement) -> set[str]:
             keys.add(left.key)
         stack.extend(clause.get_children())
     return keys
+
+
+def _get_indexed_column_names(table) -> set[str]:
+    """Columns read by an index of ``table`` (predicates and INCLUDE columns too), its primary or unique keys."""
+    clauses = []
+    for index in table.indexes:
+        clauses.extend(index.expressions)
+        clauses.extend(index.dialect_kwargs.get(f"{dialect}_where") for dialect in ("postgresql", "sqlite"))
+        clauses.extend(
+            table.c[column] if isinstance(column, str) else column
+            for column in index.dialect_kwargs.get("postgresql_include") or []
+        )
+    for constraint in table.constraints:
+        if isinstance(constraint, (PrimaryKeyConstraint, UniqueConstraint)):
+            clauses.extend(constraint.columns)
+    return {
+        element.name
+        for clause in clauses
+        if clause is not None
+        for element in visitors.iterate(clause)
+        if isinstance(element, Column)
+    }
 
 
 def _is_task_instance_update(statement) -> bool:
@@ -1225,9 +1249,209 @@ class TestTIRunState:
         assert response.status_code == 500
         assert response.json()["detail"]["reason"] == "invalid_arg_bindings"
 
-    def test_ti_run_returns_no_arg_bindings_for_mapped_stub(self, client, dag_maker):
-        """Mapped stubs keep the legacy ignored-args behavior until per-map-index delivery lands."""
-        with dag_maker("test_mapped_stub_ignored_args", serialized=True):
+    def test_ti_run_returns_the_param_bindings_of_a_mapped_stub(self, client, dag_maker):
+        """The stored spec goes out as it is, and the runtime gets this index's values elsewhere."""
+        with dag_maker("test_mapped_stub_param_bindings", serialized=True):
+
+            @task.stub
+            def transform(country: str, limit: int | None = None): ...
+
+            transform.expand(country=["uk", "fr"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {"name": "country", "kind": "param", "value_schema": {"type": "string"}},
+            {
+                "name": "limit",
+                "kind": "param",
+                "value_schema": {"anyOf": [{"type": "integer", "format": "int64"}, {"type": "null"}]},
+                "default": None,
+            },
+        ]
+
+    def test_ti_run_returns_the_param_binding_of_a_group_argument(self, client, dag_maker):
+        with dag_maker("test_group_arg_stub_bindings", serialized=True):
+
+            @task.stub
+            def transform(country: str): ...
+
+            @task_group
+            def group(country):
+                transform(country)
+
+            group.expand(country=["uk", "fr"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "group.transform" and t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {
+                "name": "country",
+                "kind": "param",
+                "group_arg": {"group_id": "group", "key": "country"},
+                "value_schema": {"type": "string"},
+            }
+        ]
+
+    def test_ti_run_returns_the_sequence_binding_of_a_mapped_upstream(self, client, dag_maker):
+        with dag_maker("test_sequence_stub_bindings", serialized=True):
+
+            @task.stub
+            def produce(n: int): ...
+
+            @task.stub
+            def consume(values: list): ...
+
+            consume(produce.expand(n=[1, 2]))
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "consume")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {"name": "values", "kind": "sequence", "task_id": "produce", "value_schema": mock.ANY}
+        ]
+
+    def test_ti_run_returns_the_sequence_binding_of_a_task_in_a_mapped_task_group(self, client, dag_maker):
+        with dag_maker("test_group_reduce_stub_bindings", serialized=True):
+
+            @task
+            def produce(n):
+                return n
+
+            @task_group
+            def group(n):
+                return produce(n)
+
+            @task.stub
+            def consume(values: list[int]): ...
+
+            consume(group.expand(n=[1, 2]))
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "consume")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {"name": "values", "kind": "sequence", "task_id": "group.produce", "value_schema": mock.ANY}
+        ]
+
+    def test_ti_run_sends_no_arg_bindings_for_a_mapped_stub_without_a_spec(self, client, dag_maker):
+        with dag_maker("test_mapped_stub_without_spec", serialized=True):
+
+            @task.stub
+            def transform(): ...
+
+            transform.expand_kwargs([{}, {}])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "arg_bindings" not in response.json()
+
+    @pytest.mark.parametrize(
+        ("has_mapped_dependant", "expected"),
+        [
+            pytest.param(True, True, id="mapped-dependant"),
+            pytest.param(False, False, id="no-mapped-dependant"),
+        ],
+    )
+    def test_ti_run_tells_a_stub_whether_its_return_value_is_mapped_over(
+        self, client, dag_maker, has_mapped_dependant, expected
+    ):
+        with dag_maker("test_needs_mapped_length", serialized=True):
+
+            @task.stub
+            def produce(): ...
+
+            @task.stub
+            def consume(item: str): ...
+
+            if has_mapped_dependant:
+                consume.expand(item=produce())
+            else:
+                consume(produce())
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "produce")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["needs_mapped_length"] is expected
+
+    def test_ti_run_does_not_tell_a_mapped_stub_to_measure_its_return_value(self, client, dag_maker):
+        with dag_maker("test_mapped_needs_mapped_length", serialized=True):
+
+            @task.stub
+            def produce(n: int): ...
+
+            @task.stub
+            def consume(item: str): ...
+
+            consume.expand(item=produce.expand(n=[1, 2]))
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "produce" and t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["needs_mapped_length"] is False
+
+    def test_ti_run_does_not_tell_a_python_task_to_measure_its_return_value(self, client, dag_maker):
+        with dag_maker("test_python_needs_mapped_length", serialized=True):
+
+            @task
+            def produce():
+                return [1, 2]
+
+            @task
+            def consume(item: int): ...
+
+            consume.expand(item=produce())
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "produce")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "needs_mapped_length" not in response.json()
+
+    def test_ti_run_keeps_the_bindings_of_a_running_stub_on_a_duplicate_start(self, client, dag_maker):
+        with dag_maker("test_duplicate_mapped_stub_start", serialized=True):
 
             @task.stub
             def transform(country: str): ...
@@ -1239,9 +1463,13 @@ class TestTIRunState:
         ti.set_state(State.QUEUED)
         dag_maker.session.flush()
 
-        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
-        assert response.status_code == 200
-        assert "arg_bindings" not in response.json()
+        first = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        second = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert first.status_code == second.status_code == 200
+        assert first.json()["arg_bindings"] == second.json()["arg_bindings"]
+        dag_maker.session.expire_all()
+        assert dag_maker.session.get(TaskInstance, ti.id).state == State.RUNNING
 
     @pytest.mark.parametrize(
         ("decorator", "expected"),
@@ -1292,6 +1520,218 @@ class TestTIRunState:
         assert response.status_code == 200
         assert response.json()["execution_timeout"] == 90.0
 
+    def test_ti_run_sends_the_params_of_a_stub_task(self, client, dag_maker):
+        with dag_maker(
+            "test_stub_params_dag",
+            serialized=True,
+            schedule=None,
+            params={
+                "region": Param("us", description="Where", enum=["us", "eu"]),
+                "owner": Param(type="string"),
+                "note": Param(None, type=["string", "null"]),
+                "tags": Param(["a"], type="array"),
+            },
+        ):
+
+            @task.stub(params={"limit": Param(5, type="integer")})
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun(conf={"owner": "jason"}).get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["params"] == {
+            "region": {
+                "value": "us",
+                "required": False,
+                "description": "Where",
+                "json_schema": {"enum": ["us", "eu"]},
+                "source": "dag",
+            },
+            "owner": {
+                "required": True,
+                "description": None,
+                "json_schema": {"type": "string"},
+                "source": "dag",
+            },
+            "note": {
+                "value": None,
+                "required": False,
+                "description": None,
+                "json_schema": {"type": ["string", "null"]},
+                "source": "dag",
+            },
+            "tags": {
+                "value": ["a"],
+                "required": False,
+                "description": None,
+                "json_schema": {"type": "array"},
+                "source": "dag",
+            },
+            "limit": {
+                "value": 5,
+                "required": False,
+                "description": None,
+                "json_schema": {"type": "integer"},
+                "source": "task",
+            },
+        }
+
+    def test_ti_run_sends_the_params_of_a_mapped_stub_task(self, client, dag_maker):
+        with dag_maker("test_mapped_stub_params", serialized=True, params={"region": Param("us")}):
+
+            @task.stub
+            def transform(country: str): ...
+
+            transform.expand(country=["uk", "fr"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.map_index == 1)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["params"] == {
+            "region": {
+                "value": "us",
+                "required": False,
+                "description": None,
+                "json_schema": {},
+                "source": "dag",
+            },
+        }
+
+    def test_ti_run_sends_the_dag_params_to_a_stub_attached_after_it_was_created(self, client, dag_maker):
+        """A stub created outside its Dag gets the Dag's params, as ``process_params`` gives a Python task."""
+
+        @task.stub(params={"limit": Param(5)})
+        def report(): ...
+
+        stub = report()
+        with dag_maker("test_attached_stub_params", serialized=True, params={"region": Param("us")}):
+            EmptyOperator(task_id="start") >> stub
+
+        ti = next(t for t in dag_maker.create_dagrun().get_task_instances() if t.task_id == "report")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        params = response.json()["params"]
+        assert list(params) == ["region", "limit"]
+        assert params["region"]["value"] == "us"
+        assert params["region"]["source"] == "dag"
+        assert params["limit"]["source"] == "task"
+
+    def test_ti_run_sends_empty_params_for_a_stub_task_without_any(self, client, dag_maker):
+        """The worker still applies the Dag run conf, as it does for a Python task."""
+        with dag_maker("test_stub_without_params", serialized=True):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["params"] == {}
+
+    def test_ti_run_sends_a_tuple_default_as_a_list(self, client, dag_maker):
+        with dag_maker("test_stub_tuple_param", serialized=True, params={"window": Param((1, 7))}):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["params"]["window"]["value"] == [1, 7]
+
+    def test_ti_run_sends_a_list_default_that_mixes_dicts_with_other_values(self, client, dag_maker):
+        with dag_maker(
+            "test_stub_mixed_list_param", serialized=True, params={"rows": Param([1, {"val": 3}])}
+        ):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["params"]["rows"]["value"] == [1, {"val": 3}]
+
+    def test_ti_run_sends_no_params_for_a_python_task(self, client, dag_maker):
+        with dag_maker("test_python_task_params", serialized=True, params={"region": Param("us")}):
+
+            @task
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "params" not in response.json()
+
+    def test_ti_run_reports_params_that_are_not_json(self, client, dag_maker):
+        """A stored default that is not JSON, which Dag parsing rejects, fails with a structured error."""
+        with dag_maker("test_unserializable_params", serialized=True):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+        task_with_bad_params = SimpleNamespace(
+            is_stub=True,
+            is_mapped=False,
+            iter_mapped_dependants=lambda: iter(()),
+            arg_bindings=None,
+            execution_timeout=None,
+            dag=None,
+            params=SerializedParamsDict({"when": SerializedParam(object())}),
+        )
+
+        with mock.patch.object(
+            task_instances_route, "get_task", autospec=True, return_value=task_with_bad_params
+        ):
+            response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 500
+        assert response.json()["detail"]["reason"] == "invalid_params"
+
     def test_arg_bindings_adapter_rejects_unknown_kind(self):
         """The discriminated union refuses serialized specs with an unrecognised kind."""
         from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import get_arg_bindings_adapter
@@ -1300,6 +1740,42 @@ class TestTIRunState:
             get_arg_bindings_adapter().validate_python(
                 [{"name": "country", "kind": "template", "value": "x"}]
             )
+
+    def test_arg_bindings_adapter_accepts_every_mapped_kind(self):
+        from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import (
+            KwargsArgBinding,
+            ParamArgBinding,
+            XComSequenceArgBinding,
+            get_arg_bindings_adapter,
+        )
+
+        bindings = get_arg_bindings_adapter().validate_python(
+            [
+                {"name": "totals", "kind": "sequence", "task_id": "transform"},
+                {"name": "row", "kind": "param", "group_arg": {"group_id": "g", "key": "k"}},
+                {"kind": "kwargs"},
+            ]
+        )
+
+        assert [type(b) for b in bindings] == [XComSequenceArgBinding, ParamArgBinding, KwargsArgBinding]
+        assert (bindings[1].group_arg.group_id, bindings[1].group_arg.key) == ("g", "k")
+
+    @pytest.mark.parametrize(
+        ("entry", "is_set"),
+        [
+            pytest.param({"name": "row", "kind": "param"}, False, id="no_default"),
+            pytest.param({"name": "row", "kind": "param", "default": None}, True, id="null_default"),
+            pytest.param({"name": "row", "kind": "param", "default": 0}, True, id="falsy_default"),
+        ],
+    )
+    def test_param_binding_default_is_set_only_when_the_spec_has_one(self, entry, is_set):
+        """A ``null`` default is a default of ``None``, which ``exclude_unset`` must not drop."""
+        from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import get_arg_bindings_adapter
+
+        (binding,) = get_arg_bindings_adapter().validate_python([entry])
+
+        assert ("default" in binding.model_fields_set) is is_set
+        assert binding.model_dump(exclude_unset=True) == entry
 
     def test_arg_bindings_adapter_carries_value_schema_fragments_verbatim(self):
         """The fragment is free-form JSON schema: every keyword the provider generated must
@@ -3916,6 +4392,7 @@ class TestTIUpdateState:
                             unixname=None,
                             pid=None,
                             next_kwargs=None,
+                            is_stub=False,
                             logical_date=timezone.utcnow(),
                             owners="test_owner",
                         )
@@ -5678,6 +6155,52 @@ class TestTIHealthEndpoint:
         assert len(for_update_selects) == 0
         session.refresh(ti)
         assert ti.last_heartbeat_at == new_time
+
+    def test_ti_heartbeat_fast_path_writes_no_indexed_column(
+        self, client, session, create_task_instance, monkeypatch
+    ):
+        """
+        The heartbeat UPDATE changes no column that an index or key of task_instance reads.
+
+        PostgreSQL can then apply it as a heap-only tuple (HOT) update: the new row version goes on the same
+        page and no index gets a new entry. If one of these columns ever needs an index, the cost is that
+        every heartbeat also writes an entry into every index on task_instance.
+        """
+        ti = create_task_instance(
+            task_id="test_ti_heartbeat_fast_path_writes_no_indexed_column",
+            state=State.RUNNING,
+            hostname="random-hostname",
+            pid=1547,
+            session=session,
+        )
+        session.commit()
+
+        original_execute = Session.execute
+        task_instance_updates = []
+
+        def capturing_execute(session_obj, statement, *args, **kwargs):
+            if _is_task_instance_update(statement):
+                task_instance_updates.append(statement)
+            return original_execute(session_obj, statement, *args, **kwargs)
+
+        monkeypatch.setattr(Session, "execute", capturing_execute)
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/heartbeat",
+            json={"hostname": "random-hostname", "pid": 1547},
+        )
+
+        assert response.status_code == 204
+        [heartbeat_update] = task_instance_updates
+        # Columns set from a parameter, including an ``onupdate`` default like updated_at, are in the compiled
+        # params, whose WHERE parameters get suffixed names (id_1, state_1, ...) that match no column. Columns
+        # set to a SQL expression, such as func.now(), are in postfetch.
+        compiled = heartbeat_update.compile(dialect=session.get_bind().dialect)
+        written_columns = set(compiled.params) & set(TaskInstance.__table__.c.keys())
+        written_columns |= {column.name for column in compiled.postfetch}
+        assert written_columns >= {"last_heartbeat_at", "updated_at"}
+        indexed_columns = _get_indexed_column_names(TaskInstance.__table__)
+        assert not written_columns & indexed_columns
 
     def test_ti_heartbeat_fallback_updates_on_fast_path_miss(
         self, client, session, create_task_instance, monkeypatch, time_machine

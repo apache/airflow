@@ -106,31 +106,31 @@ Each tab below declares the same Dag, ``orders_daily``:
 
             // A task group: its task ids are "extract.eu" and "extract.us".
             const extract = dag.taskGroup("extract");
-            const eu = extract.task("eu", async (): Promise<number> => 120)();
-            const us = extract.task("us", async (): Promise<number> => 80)();
+            const eu = extract.task("eu", async (): Promise<number> => 120);
+            const us = extract.task("us", async (): Promise<number> => 80);
 
             // Passing a task's result draws the dependency and delivers the value.
-            const summarize = dag.task("summarize", async ({ eu, us }: { eu: number; us: number }) => eu + us);
-            const total = summarize({ eu, us });
+            const summarize = async ({ eu, us }: { eu: number; us: number }) => eu + us;
+            const total = dag.task("summarize", summarize, { eu, us });
 
-            const load = dag.task("load", async ({ total, table }: { total: number; table: string }) => {
+            const load = async ({ total, table }: { total: number; table: string }) => {
               console.log(`Loading ${total} orders into ${table}`);
-            });
-            const loaded = load({ total, table: "warehouse.orders" });
-            const alerted = dag.task("alert", async () => console.log("No orders today"))();
+            };
+            const loaded = dag.task("load", load, { total, table: "warehouse.orders" });
+            const alerted = dag.task("alert", async () => console.log("No orders today"));
 
-            // if / else: the side not taken is skipped.
+            // if, with whenTrue / whenFalse: the side not taken is skipped.
             const hasOrders = async ({ total }: { total: number }) => total > 0;
-            dag.if(hasOrders, { total }, { taskId: "has_orders" }).then(loaded).else(alerted);
+            dag.if("has_orders", hasOrders, { total }).whenTrue(loaded).whenFalse(alerted);
 
             // switch / case: the decider returns the task to run.
-            const full = dag.task("report_full", async () => console.log("Full report"))();
-            const brief = dag.task("report_brief", async () => console.log("Brief report"))();
+            const full = dag.task("report_full", async () => console.log("Full report"));
+            const brief = dag.task("report_brief", async () => console.log("Brief report"));
             const pickReport = async ({ total }: { total: number }) => (total > 1000 ? full : brief);
-            dag.switch(pickReport, { total }, { taskId: "pick_report" }).case(full).case(brief);
+            dag.switch("pick_report", pickReport, { total }).case(full).case(brief);
 
             // Trigger another Dag after the load, on a labeled edge.
-            const triggered = dag.task("trigger_finance", triggerDagRun({ dagId: "finance_close" }))();
+            const triggered = dag.task("trigger_finance", triggerDagRun({ dagId: "finance_close" }));
             loaded.before(Label.of("hand off").on(triggered));
 
             await new Bundle(dag).serve();
@@ -370,6 +370,10 @@ defined in the Python Dag file. The scheduler treats a stub like any other task.
 The ``queue`` parameter determines which coordinator handles the task. Any other ``@task`` keyword argument is
 stored on the task instance and honored by Airflow's scheduler and worker as usual.
 
+A stub task that sets no ``execution_timeout`` uses the
+:ref:`[core] default_task_execution_timeout <config:core__default_task_execution_timeout>` of the worker that
+runs it, as a Python task does. Set ``execution_timeout=None`` for no timeout.
+
 XCom values produced by a stub task are visible to downstream Python tasks and vice-versa. However, although
 XCom references should be defined inside the Python Dag (they are task dependencies), you still need to
 actually read the values out in the language implementation, and vice versa. See specific language SDK
@@ -501,9 +505,9 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.0.0
      - ✓ 1.0.0
    * - ``dag-params`` (MUST †)
-     - ✗
-     - ✗
-     - ✗
+     - ✓ 1.1.0
+     - ✓ 1.1.0
+     - ✓ 1.1.0
    * - ``dag-callbacks`` (MAY †)
      - ✗
      - ✗
@@ -525,8 +529,12 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.0.0
      - ✓ 1.0.0
    * - ``task-loops`` (MAY †)
-     - ✗
-     - ✗
+     - ✓ 1.1.0
+     - ✓ 1.1.0
+     - ✓ 1.1.0
+   * - ``setup-teardown`` (MAY †)
+     - ✓ 1.1.0
+     - ✓ 1.1.0
      - ✓ 1.1.0
    * - ``if-else-branching`` (SHOULD †)
      - ✓ 1.0.0

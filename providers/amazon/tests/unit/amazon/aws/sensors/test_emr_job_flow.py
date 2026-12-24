@@ -271,7 +271,7 @@ class TestEmrJobFlowSensor:
             deferrable=True,
         )
 
-        with patch.object(EmrJobFlowSensor, "poke", return_value=False):
+        with patch.object(EmrJobFlowSensor, "poke", return_value=False, autospec=True):
             with pytest.raises(TaskDeferred) as exc:
                 sensor.execute(context=None)
 

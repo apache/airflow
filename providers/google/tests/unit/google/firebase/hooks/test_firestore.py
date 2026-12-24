@@ -138,7 +138,9 @@ class TestCloudFirestoreHookWithPassedProjectId:
         with pytest.raises(AirflowException, match="error"):
             self.hook.export_documents(body=EXPORT_DOCUMENT_BODY, project_id=TEST_PROJECT_ID)
 
-    @mock.patch("airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn")
+    @mock.patch(
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn", autospec=True
+    )
     def test_list_operations(self, get_conn_mock):
         service_mock = get_conn_mock.return_value
         mock_list = service_mock.projects.return_value.databases.return_value.operations.return_value.list
@@ -329,7 +331,9 @@ class TestCloudFirestoreHookWithPassedProjectId:
             ),
         ],
     )
-    @mock.patch("airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.list_operations")
+    @mock.patch(
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.list_operations", autospec=True
+    )
     def test_find_matching_export_operation(
         self, mock_list_ops, body, operations, include_completed, min_start_time, expected_name
     ):
@@ -346,7 +350,9 @@ class TestCloudFirestoreHookWithPassedProjectId:
             assert result is not None
             assert result["name"] == expected_name
 
-    @mock.patch("airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.list_operations")
+    @mock.patch(
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.list_operations", autospec=True
+    )
     def test_find_matching_export_operation_handles_http_403(self, mock_list_ops):
         mock_list_ops.side_effect = HttpError(httplib2.Response({"status": 403}), b"Permission denied")
 
@@ -356,7 +362,9 @@ class TestCloudFirestoreHookWithPassedProjectId:
 
         assert result is None
 
-    @mock.patch("airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.list_operations")
+    @mock.patch(
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.list_operations", autospec=True
+    )
     def test_find_matching_export_operation_reraises_non_403_http_error(self, mock_list_ops):
         mock_list_ops.side_effect = HttpError(httplib2.Response({"status": 500}), b"Internal error")
 
@@ -364,9 +372,12 @@ class TestCloudFirestoreHookWithPassedProjectId:
             self.hook.find_matching_export_operation(body=EXPORT_DOCUMENT_BODY, project_id=TEST_PROJECT_ID)
 
     @mock.patch(
-        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.find_matching_export_operation"
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.find_matching_export_operation",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn")
+    @mock.patch(
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn", autospec=True
+    )
     def test_export_documents_reattaches_to_in_progress_operation(self, get_conn_mock, mock_find_op):
         service_mock = get_conn_mock.return_value
         mock_export_documents = service_mock.projects.return_value.databases.return_value.exportDocuments
@@ -382,9 +393,12 @@ class TestCloudFirestoreHookWithPassedProjectId:
         mock_operation_get.assert_called_once_with(name="existing-op")
 
     @mock.patch(
-        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.find_matching_export_operation"
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.find_matching_export_operation",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn")
+    @mock.patch(
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn", autospec=True
+    )
     def test_export_documents_skips_when_already_completed_on_http_400(self, get_conn_mock, mock_find_op):
         service_mock = get_conn_mock.return_value
         mock_export_documents = service_mock.projects.return_value.databases.return_value.exportDocuments
@@ -412,12 +426,14 @@ class TestCloudFirestoreHookWithPassedProjectId:
         mock_operation_get.assert_not_called()
         assert mock_find_op.call_args_list == [
             mock.call(
+                self.hook,
                 body=EXPORT_DOCUMENT_BODY,
                 database_id="(default)",
                 project_id=TEST_PROJECT_ID,
                 include_completed=False,
             ),
             mock.call(
+                self.hook,
                 body=EXPORT_DOCUMENT_BODY,
                 database_id="(default)",
                 project_id=TEST_PROJECT_ID,
@@ -427,9 +443,12 @@ class TestCloudFirestoreHookWithPassedProjectId:
         ]
 
     @mock.patch(
-        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.find_matching_export_operation"
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.find_matching_export_operation",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn")
+    @mock.patch(
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn", autospec=True
+    )
     def test_start_export_documents_recovers_on_http_400_race_in_progress(self, get_conn_mock, mock_find_op):
         service_mock = get_conn_mock.return_value
         mock_export_documents = service_mock.projects.return_value.databases.return_value.exportDocuments
@@ -442,9 +461,12 @@ class TestCloudFirestoreHookWithPassedProjectId:
         assert op == {"name": "race-op", "done": False}
 
     @mock.patch(
-        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.find_matching_export_operation"
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.find_matching_export_operation",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn")
+    @mock.patch(
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn", autospec=True
+    )
     def test_start_export_documents_reraises_http_error_when_no_match(self, get_conn_mock, mock_find_op):
         service_mock = get_conn_mock.return_value
         mock_export_documents = service_mock.projects.return_value.databases.return_value.exportDocuments
@@ -458,9 +480,12 @@ class TestCloudFirestoreHookWithPassedProjectId:
         assert mock_find_op.call_count == 2
 
     @mock.patch(
-        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.find_matching_export_operation"
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.find_matching_export_operation",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn")
+    @mock.patch(
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.get_conn", autospec=True
+    )
     def test_start_export_documents_reattach_disabled(self, get_conn_mock, mock_find_op):
         service_mock = get_conn_mock.return_value
         mock_export_documents = service_mock.projects.return_value.databases.return_value.exportDocuments
@@ -474,7 +499,10 @@ class TestCloudFirestoreHookWithPassedProjectId:
 
         mock_find_op.assert_not_called()
 
-    @mock.patch("airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.start_export_documents")
+    @mock.patch(
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreHook.start_export_documents",
+        autospec=True,
+    )
     def test_export_documents_raises_on_done_operation_with_error(self, mock_start_export):
         mock_start_export.return_value = {"name": "op-err", "done": True, "error": "Export failed"}
         with pytest.raises(RuntimeError, match="Export failed"):
@@ -609,7 +637,10 @@ class TestCloudFirestoreHookWithoutProjectId:
 
 class TestCloudFirestoreAsyncHook:
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.google.firebase.hooks.firestore.CloudFirestoreAsyncHook.get_sync_hook")
+    @mock.patch(
+        "airflow.providers.google.firebase.hooks.firestore.CloudFirestoreAsyncHook.get_sync_hook",
+        autospec=True,
+    )
     async def test_get_operation(self, mock_get_sync_hook):
         sync_hook_mock = mock.MagicMock(spec=CloudFirestoreHook)
         sync_hook_mock.get_operation.return_value = TEST_DONE_OPERATION

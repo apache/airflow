@@ -23,12 +23,12 @@ import hashlib
 import json
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeGuard
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeGuard, cast
 
 from pydantic import TypeAdapter
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
@@ -72,7 +72,13 @@ from airflow.providers.common.ai.exceptions import (
     UnsupportedToolDeferralError,
 )
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
-from airflow.providers.common.ai.mixins.approval import LLMApprovalMixin, normalize_assigned_users
+from airflow.providers.common.ai.mixins.approval import (
+    TOOL_APPROVAL_TIMEOUT_DENIAL,
+    LLMApprovalMixin,
+    normalize_assigned_users,
+    skip_downstream_on_reject,
+    validate_tool_approval_timeout,
+)
 from airflow.providers.common.ai.mixins.cancellable_run import CancellableAgentRunMixin
 from airflow.providers.common.ai.mixins.hitl_review import HITLReviewMixin
 from airflow.providers.common.ai.mixins.usage_budget import UsageBudgetMixin
@@ -81,13 +87,20 @@ from airflow.providers.common.ai.observability import (
     make_task_instance_run_key,
     stamp_identity_on_agent_spans,
 )
+from airflow.providers.common.ai.skills import AgentSkills
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
-from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
+from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, refuse_none_output
 from airflow.providers.common.ai.utils.logging import (
     MODEL_NAME_XCOM_KEY,
     format_usage_for_xcom,
     log_run_summary,
     log_run_usage,
+)
+from airflow.providers.common.ai.utils.notifiers import (
+    check_notifier_templates,
+    normalize_notifiers,
+    render_notifiers,
+    send_notifications,
 )
 from airflow.providers.common.ai.utils.output_type import (
     dump_output_for_xcom,
@@ -107,6 +120,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
     BaseOperatorLink,
+    SkipMixin,
     conf,
     redact,
 )
@@ -145,6 +159,7 @@ if TYPE_CHECKING:
     from airflow.providers.common.ai.durable.base import DurableStorageProtocol
     from airflow.providers.common.ai.durable.capability import _GivenIds
     from airflow.providers.common.ai.utils.hitl_review import AgentSessionData
+    from airflow.providers.common.compat.notifier import BaseNotifier
     from airflow.providers.common.compat.sdk import TaskInstanceKey
     from airflow.sdk import Context
     from airflow.sdk.execution_time.context import TaskStateStoreAccessor
@@ -514,6 +529,30 @@ def _filter_results_to_requests(
     )
 
 
+def _render_to_text(value: str, context: MutableMapping[str, Any], jinja_env: jinja2.Environment) -> str:
+    """
+    Render ``value`` to a string, whether or not the Dag renders natively.
+
+    ``BaseOperator.render_template`` picks native rendering from the Dag, not from the
+    environment, so it cannot be used here. This is the rendering step Airflow itself
+    uses for a non-native Dag, kept so that a lazy ``Context`` is not turned into a ``dict``.
+    """
+    template = jinja_env.from_string(value)
+    # Copied, not turned into a ``dict``: that would resolve the context's lazy items. Jinja types the
+    # context as a ``dict``, but only reads it as a mapping.
+    render_context = cast("dict[str, Any]", copy.copy(context))
+    if template.globals:
+        render_context.update((k, v) for k, v in template.globals.items() if k not in render_context)
+    try:
+        return jinja_env.concat(
+            template.root_render_func(
+                jinja_env.context_class(jinja_env, render_context, template.name, template.blocks)
+            )
+        )
+    except Exception:
+        jinja_env.handle_exception()
+
+
 def _declares_agent_template_fields(toolset: Any) -> bool:
     """Whether *toolset*, or a toolset it wraps or combines, has connection IDs to render."""
     return isinstance(toolset, AbstractToolset) and any(
@@ -524,7 +563,7 @@ def _declares_agent_template_fields(toolset: Any) -> bool:
 # CancellableAgentRunMixin must precede BaseOperator so its on_kill overrides BaseOperator's
 # no-op. The other mixins only add methods, so they can trail BaseOperator. See the MRO guard
 # test in tests/unit/common/ai/mixins/test_cancellable_run.py.
-class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, UsageBudgetMixin):
+class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, UsageBudgetMixin, SkipMixin):
     """
     Run a pydantic-ai Agent with tools and multi-turn reasoning.
 
@@ -569,7 +608,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         cannot be deserialized from XCom.
     :param toolsets: List of pydantic-ai toolsets the agent can use
         (e.g. ``SQLToolset``, ``HookToolset``). The connection IDs of
-        ``SQLToolset``, ``MCPToolset`` and ``HookToolset`` (its hook's
+        ``SQLToolset``, ``MCPToolset``, ``HttpToolset`` and ``HookToolset`` (its hook's
         ``conn_name_attr``) are templated, e.g.
         ``SQLToolset(db_conn_id="warehouse_{{ var.value.environment }}")`` per
         environment, or ``"tenant_{{ task.op_kwargs.customer }}"`` per map index of
@@ -577,9 +616,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         how ``SandboxToolset(attach_to="{{ ti.xcom_pull('provision') }}")``
         receives the sandbox an upstream task created. Each task instance renders
         its own copy and logs the rendered toolset id; the toolset object in the
-        Dag file is not modified. Derive the connection ID from values the Dag
-        controls rather than ``params`` or ``dag_run.conf``, which whoever triggers
-        the Dag controls.
+        Dag file is not modified. ``SQLToolset.hook_params`` is templated the same
+        way and is part of that toolset's id. Derive the connection ID and
+        ``hook_params`` from values the Dag controls rather than ``params`` or
+        ``dag_run.conf``, which whoever triggers the Dag controls.
     :param capabilities: pydantic-ai capabilities for the agent, e.g.
         ``[Thinking(effort="high"), WebSearch()]``. A capability bundles tools,
         instructions, model settings and lifecycle hooks; pydantic-ai wraps their
@@ -714,14 +754,15 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         ``message_history`` so the next run can resume. Persisting that transcript
         under a session key (e.g. in object storage) is the DAG's responsibility.
         The transcript is cumulative and grows each turn; for long sessions use an
-        object-storage XCom backend or trim old turns. Not supported together with
-        ``enable_hitl_review`` (raises) -- the post-review transcript is not yet
-        recoverable.
+        object-storage XCom backend or trim old turns. With ``enable_hitl_review``,
+        the transcript is pushed once the reviewer approves, and includes each
+        feedback turn and the answers to it.
     :param emit_message_history: Push the post-run transcript to XCom under the key
         ``message_history``. Defaults to ``True`` when ``message_history`` is set and ``False``
         otherwise. Set ``True`` to record a single-turn run without seeding it, or ``False``
-        to keep a seeded run from pushing it. Not supported together with
-        ``enable_hitl_review`` (raises).
+        to keep a seeded run from pushing it. With ``enable_hitl_review``, the transcript
+        of the approved output is pushed, and nothing is pushed when the review ends
+        without an approval.
 
     **HITL Review parameters** (requires the ``hitl_review`` plugin):
 
@@ -752,6 +793,28 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     :param hitl_poll_interval: Seconds between XCom polls
         while waiting for a human response on Airflow before 3.3; not used
         on Airflow 3.3+, where the task parks instead.  Default ``10``.
+    :param hitl_notifiers: Notifiers called each time an output starts waiting for a
+        review, so the reviewer learns about it without watching the UI. Their templates
+        can read ``{{ task.subject }}`` and ``{{ task.body }}``, the text of the review's
+        Required Actions form on Airflow 3.3+, which does not contain the output. A template
+        with a syntax error or an unknown filter fails the task when it starts, and one that
+        cannot render fails it before the output is shown; a delivery that raises, or on
+        Airflow 3.2.1+ takes more than 30 seconds, is logged and the review stays open.
+        Only called with ``enable_hitl_review=True``.
+    :param hitl_assigned_users: Users allowed to answer the review, as
+        ``{"id": ..., "name": ...}`` dicts where ``id`` is the auth manager's
+        user id.  ``None`` (default) lets any user with the permission respond.
+        On Airflow 3.3 the list is fixed when the review is first created; on
+        3.4+ a cleared or retried task replaces it.  Needs Airflow 3.3+.
+    :param fail_on_reject: If ``False``, a rejected review skips the direct
+        downstream tasks except teardowns and the task succeeds, as
+        :class:`~airflow.providers.standard.operators.hitl.ApprovalOperator`
+        does.  Only takes effect with ``enable_hitl_review``.  Default ``True``:
+        a rejection fails the task.
+    :param ignore_downstream_trigger_rules: If ``True``, a rejected review that
+        does not fail the task skips every downstream task except teardowns
+        rather than only the direct ones.  Only takes effect with
+        ``enable_hitl_review``.  Default ``False``.
 
     **Per-tool approval** (Airflow 3.3+):
 
@@ -782,6 +845,13 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         approve-on-timeout.
     :param tool_approval_assigned_users: Users allowed to decide. ``None`` (default)
         leaves it to anyone who can act on the task's Required Actions.
+    :param tool_approval_notifiers: Notifiers called each time the task pauses for an
+        approval, so the reviewer learns about it without watching the UI. Their templates
+        can read ``{{ task.subject }}`` and ``{{ task.body }}``, the request as the Required
+        Actions page shows it, with the tool arguments already masked. A template with a
+        syntax error or an unknown filter fails the task when it starts, and one that cannot
+        render fails it before it asks; a delivery that raises, or takes more than 30
+        seconds, is logged and the task keeps waiting.
 
     :param serialize_output: If ``True``, an output that is itself a Pydantic ``BaseModel`` is
         dumped with ``model_dump()`` before being pushed to XCom, so ``date`` and ``Decimal``
@@ -806,6 +876,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         "message_history",
         "usage_limits",
     )
+
+    # A mapped task reads this from the class, so it stays True there; __init__ narrows it per task.
+    _can_skip_downstream = True
 
     # HITL review needs Airflow 3.1. Airflow 2 would also log an error for the unregistered
     # link class every time the webserver loads a Dag with this operator.
@@ -834,10 +907,15 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         max_hitl_iterations: int = 5,
         hitl_timeout: timedelta | None = None,
         hitl_poll_interval: float = 10.0,
+        hitl_notifiers: BaseNotifier | Iterable[BaseNotifier] | None = None,
+        hitl_assigned_users: HITLUser | Iterable[HITLUser] | None = None,
+        fail_on_reject: bool = True,
+        ignore_downstream_trigger_rules: bool = False,
         serialize_output: bool = False,
         tool_approval_timeout: timedelta | None = None,
         on_tool_approval_timeout: Literal["fail", "deny"] = "fail",
         tool_approval_assigned_users: HITLUser | Iterable[HITLUser] | None = None,
+        tool_approval_notifiers: BaseNotifier | Iterable[BaseNotifier] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -895,6 +973,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
 
         # The answer the HITL reviewer is looking at, as the agent returned it.
         self._output_under_review: Any = None
+        # The conversation that ends with that answer.
+        self._messages_under_review: list[ModelMessage] = []
         # The agent _record_review_feedback built for the next regeneration, until it takes it.
         self._regeneration_agent: Agent[object, Any] | None = None
 
@@ -906,6 +986,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "Human in the loop functionality needs Airflow 3.1+."
             )
 
+        self._reject_templated_sandbox_outside_rendering()
+
         if durable:
             if _contains_capability(self._declared_capabilities, AirflowDurability):
                 raise ValueError(
@@ -915,16 +997,6 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             if (problem := self._durable_problem()) is not None:
                 raise ValueError(f"{problem} Or drop durable=True.")
 
-        if message_history is not None and enable_hitl_review:
-            # The post-review transcript is not recoverable today (run_hitl_review
-            # returns only the final string), so emitting the pre-review transcript
-            # would silently drop the human-approved turns. Block until HITL can
-            # surface the final message history.
-            raise ValueError("message_history and enable_hitl_review=True cannot be used together.")
-
-        if emit_message_history and enable_hitl_review:
-            raise ValueError("emit_message_history and enable_hitl_review=True cannot be used together.")
-
         if enable_hitl_review:
             self._reject_sandbox_without_review_continuity()
 
@@ -932,19 +1004,23 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         self.max_hitl_iterations = max_hitl_iterations
         self.hitl_timeout = hitl_timeout
         self.hitl_poll_interval = hitl_poll_interval
+        self.hitl_notifiers = normalize_notifiers(hitl_notifiers, param="hitl_notifiers")
+        assigned_users = normalize_assigned_users(hitl_assigned_users, param="hitl_assigned_users")
+        if assigned_users and not AIRFLOW_V_3_3_PLUS:
+            raise AirflowOptionalProviderFeatureException("hitl_assigned_users needs Airflow 3.3+.")
+        self.hitl_assigned_users: list[HITLUser] = assigned_users
+        self.fail_on_reject = fail_on_reject
+        self.ignore_downstream_trigger_rules = ignore_downstream_trigger_rules
+        self._can_skip_downstream = enable_hitl_review and not fail_on_reject
 
-        if on_tool_approval_timeout not in ("fail", "deny"):
-            raise ValueError(
-                f"on_tool_approval_timeout must be 'fail' or 'deny', got {on_tool_approval_timeout!r}."
-            )
-        if tool_approval_timeout is not None and tool_approval_timeout <= timedelta(0):
-            raise ValueError(f"tool_approval_timeout must be positive, got {tool_approval_timeout!r}.")
-        if on_tool_approval_timeout == "deny" and tool_approval_timeout is None:
-            raise ValueError("on_tool_approval_timeout='deny' needs a tool_approval_timeout to fire.")
+        validate_tool_approval_timeout(tool_approval_timeout, on_tool_approval_timeout)
         self.tool_approval_timeout = tool_approval_timeout
         self.on_tool_approval_timeout = on_tool_approval_timeout
         self.tool_approval_assigned_users = normalize_assigned_users(
             tool_approval_assigned_users, param="tool_approval_assigned_users"
+        )
+        self.tool_approval_notifiers = normalize_notifiers(
+            tool_approval_notifiers, param="tool_approval_notifiers"
         )
 
     def _durable_problem(self) -> str | None:
@@ -1035,6 +1111,60 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "into its own task."
             )
 
+    def _reject_templated_sandbox_outside_rendering(self) -> None:
+        """
+        Refuse a ``SandboxToolset`` that needs rendering where the operator does not render it.
+
+        Only a ``Toolset`` capability at the top level of ``capabilities`` is rendered. A
+        toolset a wrapper or any other capability contributes reaches the sandbox with its
+        ``env`` templates as literal text, which for a credential is a wrong value that looks
+        valid. One whose ``env`` has no templates and whose ``spec`` is not a callable is
+        unaffected.
+
+        This runs when the Dag loads, so it calls ``get_toolset()`` on each capability that
+        overrides it, once per operator: a capability that does not override it contributes no
+        toolset and is not called. The cost is whatever those methods do, which is the same
+        call ``_durable_sandbox_toolsets`` makes under ``durable=True``. A capability whose
+        ``get_toolset()`` fails here, such as one that needs the run context, is skipped with a
+        warning: nothing renders a toolset it contributes, so a template in its ``env`` reaches
+        the sandbox as text. The worker repeats this check when it parses the Dag and skips it
+        the same way.
+        """
+        for capability, top_level in _iter_capabilities(self._declared_capabilities):
+            if top_level and isinstance(capability, Toolset):
+                continue
+            if type(capability).get_toolset is AbstractCapability.get_toolset:
+                continue
+            try:
+                toolset = capability.get_toolset()
+            except Exception as err:
+                # Only the exception type: its message can carry a credential.
+                self.log.warning(
+                    "get_toolset() of the %s capability raised %s, so a SandboxToolset it contributes "
+                    "cannot be checked when the Dag loads. If that toolset's SandboxSpec.env has "
+                    "templates, they are not rendered.",
+                    type(capability).__name__,
+                    type(err).__name__,
+                )
+                continue
+            if not isinstance(toolset, AbstractToolset):
+                continue
+            for sandbox in _sandboxes_in([toolset]):
+                if not sandbox.has_templated_spec:
+                    continue
+                templated_keys = sandbox.get_templated_env_keys()
+                reason = (
+                    f"its SandboxSpec.env values for {templated_keys!r} are templates that would reach the "
+                    "sandbox as text"
+                    if templated_keys
+                    else "its spec is a function, which would not be called"
+                )
+                raise ValueError(
+                    f"A SandboxToolset contributed by a {type(capability).__name__} capability is not "
+                    f"rendered, and {reason}. Pass the toolset in toolsets=... or as a top-level "
+                    "Toolset(...) capability, or write its env values without Jinja markers."
+                )
+
     def _sandbox_toolsets(self) -> list[SandboxToolset]:
         """Every ``SandboxToolset`` the agent was given, looked for inside wrappers and combinations."""
         return _sandboxes_in(self._declared_toolsets())
@@ -1080,9 +1210,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         ``toolsets`` is not itself a template field: serializing it would put each
         toolset's repr -- which for pydantic-ai's dataclass toolsets embeds function
         addresses -- into the Dag hash and the rendered-fields view. Instead, each leaf
-        toolset that opts in (``SQLToolset``, ``MCPToolset``, ``HookToolset``, and
-        ``SandboxToolset`` for the handle it attaches to) is rendered here, found with
-        pydantic-ai's ``visit_and_replace`` inside
+        toolset that opts in (``SQLToolset``, ``MCPToolset``, ``HookToolset``, ``HttpToolset``,
+        and ``SandboxToolset``) is rendered here, found with pydantic-ai's
+        ``visit_and_replace`` inside
         ``.prefixed()`` / ``.filtered()`` wrappers, ``Toolset`` capabilities, and a
         ``toolsets`` list passed through ``agent_params``. A ``Toolset`` capability
         backed by a callable factory is resolved per run and is not rendered.
@@ -1102,6 +1232,18 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 return toolset
             rendered = copy.copy(toolset)
             self._do_render_template_fields(rendered, fields, context, jinja_env, seen_oids)
+            if isinstance(rendered, SandboxToolset):
+                # An env value is always text: a native environment would read ``0x1F`` as 31.
+                dag = self.get_dag()
+                text_jinja_env = (
+                    dag.get_template_env(force_sandboxed=True) if dag else self.get_template_env()
+                )
+                env_jinja_env = text_jinja_env.overlay(finalize=refuse_none_output)
+                rendered.render_env(
+                    lambda value: _render_to_text(
+                        value, cast("MutableMapping[str, Any]", context), env_jinja_env
+                    )
+                )
             # The rendered connection is recorded nowhere else, so this line is the audit trail
             # of which connection this task instance's agent was given.
             if rendered.id != toolset.id:
@@ -1303,7 +1445,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         """Toolsets passed via ``toolsets=``, ``agent_params["toolsets"]`` and concrete ``Toolset`` capabilities."""
         candidates = [
             toolset
-            for toolset in (*(self.toolsets or []), *(self.agent_params.get("toolsets") or []))
+            for toolset in (*(self.toolsets or []), *(self._agent_params_mapping.get("toolsets") or []))
             if isinstance(toolset, AbstractToolset)
         ]
         for capability in self._declared_capabilities:
@@ -1316,21 +1458,34 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         Return the toolsets ``_build_agent`` hands the agent, including functions that build one per run.
 
         Unlike ``_declared_toolsets``, ``agent_params["toolsets"]`` counts only when
-        ``toolsets=`` is empty, because ``_build_agent`` ignores it otherwise.
+        ``toolsets=`` is empty, because ``_build_agent`` ignores it otherwise. It also holds the file
+        toolset of a top-level ``AgentSkills``, which pydantic-ai registers with the other toolsets.
         """
-        candidates = list(self.toolsets or self.agent_params.get("toolsets") or [])
+        candidates = list(self.toolsets or self._agent_params_mapping.get("toolsets") or [])
         for capability in self._declared_capabilities:
             if (toolset := _resolve_capability_toolset(capability)) is not None:
+                candidates.append(toolset)
+            elif isinstance(capability, AgentSkills) and (toolset := capability.get_toolset()) is not None:
                 candidates.append(toolset)
         return candidates
 
     @property
     def _declared_capabilities(self) -> list[AgentCapability[Any]]:
         """Capabilities passed via ``capabilities=`` and ``agent_params["capabilities"]``."""
-        return [*(self.capabilities or ()), *(self.agent_params.get("capabilities") or ())]
+        return [*(self.capabilities or ()), *(self._agent_params_mapping.get("capabilities") or ())]
+
+    @property
+    def _agent_params_mapping(self) -> Mapping[str, Any]:
+        """
+        ``agent_params`` when it is a mapping, else empty.
+
+        ``agent_params`` is a template field, so until the task is rendered it can be a string
+        or an ``XComArg``. Nothing in it can be inspected before then.
+        """
+        return self.agent_params if isinstance(self.agent_params, Mapping) else {}
 
     def _toolset_ids(self) -> list[str]:
-        """Ids of every leaf toolset, which for SQL and MCP toolsets name the connection."""
+        """Ids of every leaf toolset, which for SQL, MCP, Hook and Http toolsets name the connection."""
         # Declared order, not sorted: two toolsets that swapped connections must not compare equal.
         return [
             leaf.id
@@ -1510,11 +1665,16 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         """
         Decide whether this run is durable, and log why when the default turned it off.
 
-        ``durable=True`` and ``durable=False`` decide it themselves. The default turns it on
+        ``durable=True`` and ``durable=False`` decide it themselves; ``durable=True`` is checked again
+        here, since a templated ``agent_params`` is only known once rendered. The default turns it on
         where a retry can replay the journal and every step can be recorded, and off, with the
         reason in the task log, everywhere else.
         """
         if self.durable is not None:
+            # A templated ``agent_params`` hid its toolsets and capabilities from the check made
+            # when the Dag loaded; it is rendered by now.
+            if self.durable and (problem := self._durable_problem()) is not None:
+                raise ValueError(f"{problem} Or drop durable=True.")
             self._is_durable_run = self.durable
             return
         if _contains_capability(self._declared_capabilities, AirflowDurability):
@@ -1589,6 +1749,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     def execute(self, context: Context) -> Any:
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
+        # A notifier template with a syntax error or an unknown filter fails here, before the
+        # agent has run, and not at the first pause.
+        check_notifier_templates([*self.hitl_notifiers, *self.tool_approval_notifiers], dag=self.get_dag())
         self._decide_durable(context)
         self._refuse_live_run_over_journal(context)
 
@@ -1686,21 +1849,28 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         if self._usage_budget and (run_usage := self._run_usage) is not None:
             self._log_cumulative_usage(run_usage)
 
-        if self.emit_message_history:
-            self._emit_message_history(context, result)
+        if self.emit_message_history and not self.enable_hitl_review:
+            self._emit_message_history(context, result.all_messages())
 
         output = result.output
 
         if self.enable_hitl_review:
             self._output_under_review = output
-            with self._durable_review(context):
-                # On Airflow 3.3+ this parks the task, and the review ends in resume_hitl_review.
-                approved = self.run_hitl_review(
-                    context,
-                    output,
-                    message_history=result.all_messages(),
-                )
-                return self.complete_hitl_review(context, approved, state=None)
+            self._messages_under_review = result.all_messages()
+            try:
+                with self._durable_review(context):
+                    # On Airflow 3.3+ this parks the task, and the review ends in resume_hitl_review.
+                    approved = self.run_hitl_review(
+                        context,
+                        output,
+                        message_history=self._messages_under_review,
+                    )
+                    return self.complete_hitl_review(context, approved, state=None)
+            except HITLRejectException as e:
+                if self.fail_on_reject:
+                    raise
+                self._skip_downstream_on_reject(context, e)
+                return None
 
         output = self._convert_output_for_xcom(output)
 
@@ -1793,12 +1963,20 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             for call in calls
         )
         pause_number = self._approval_pause_number + 1
+        # Numbered, so each pause of a run looks different on the Required Actions page.
+        subject = f"Approve {pending_names} for task `{self.task_id}` (request {pause_number})"
+        body = f"The agent wants to run:\n\n{pending}"
+        # What notifier templates read as ``{{ task.subject }}`` and ``{{ task.body }}``.
+        self.subject = subject
+        self.body = body
+        # Before the request exists: on Airflow 3.3 a task instance asks once per Dag run, and a
+        # template mistake found after asking would use that request up.
+        notifications = render_notifiers(self.tool_approval_notifiers, context, task=self)
         upsert_hitl_detail(
             ti_id=context["task_instance"].id,
             options=[LLMApprovalMixin.APPROVE, LLMApprovalMixin.REJECT],
-            # Numbered, so each pause of a run looks different on the Required Actions page.
-            subject=f"Approve {pending_names} for task `{self.task_id}` (request {pause_number})",
-            body=f"The agent wants to run:\n\n{pending}",
+            subject=subject,
+            body=body,
             defaults=[LLMApprovalMixin.REJECT] if self.on_tool_approval_timeout == "deny" else None,
             multiple=False,
             params={
@@ -1823,6 +2001,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         if not _REPEAT_APPROVAL_SUPPORTED:
             # Only once the request exists: a failed request must not block the retry from asking.
             context["task_state_store"].set(_TOOL_APPROVAL_REQUESTED_KEY, True, retention=NEVER_EXPIRE)
+        send_notifications(notifications)
         self.log.info("Waiting for approval of %s", pending_names)
         raise TaskAwaitingInput(
             method_name=resume_with,
@@ -1987,7 +2166,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "Tool calls denied: nobody answered within tool_approval_timeout=%s",
                 self.tool_approval_timeout,
             )
-            return ToolDenied("No reviewer answered within the approval timeout, so this call was not run.")
+            return ToolDenied(TOOL_APPROVAL_TIMEOUT_DENIAL)
         if LLMApprovalMixin.APPROVE in event["chosen_options"]:
             self.log.info("Tool calls approved by %s", LLMApprovalMixin._describe_responder(event))
             return True
@@ -2154,9 +2333,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             return ModelMessagesTypeAdapter.validate_json(raw)
         return ModelMessagesTypeAdapter.validate_python(raw)
 
-    def _emit_message_history(self, context: Context, result: Any) -> None:
+    def _emit_message_history(self, context: Context, messages: list[ModelMessage]) -> None:
         """Push the full post-run transcript to XCom for the next turn to resume."""
-        transcript = ModelMessagesTypeAdapter.dump_json(result.all_messages()).decode()
+        transcript = ModelMessagesTypeAdapter.dump_json(messages).decode()
         context["task_instance"].xcom_push(key="message_history", value=transcript)
 
     def _emit_run_metadata(self, context: Context, result: Any, *, usage: RunUsage) -> None:
@@ -2210,14 +2389,31 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                     self.output_type, saved["output_json"], serialize_output=False, is_edited=False
                 )
             )
+        if self.emit_message_history:
+            messages = (
+                self._messages_under_review
+                if state is None
+                else ModelMessagesTypeAdapter.validate_python(saved["messages"])
+            )
+            self._emit_message_history(context, messages)
+        self._end_review(context)
+        return result
+
+    def _end_review(self, context: Context) -> None:
+        """Delete what the review kept for a retry, once the task ends on the reviewer's answer."""
         if self._durable_journal is not None:
-            # The approved output is the task's result, so nothing replays the review again.
+            # The answer is the task's result, so nothing replays the review again.
             self._durable_journal.cleanup()
             self._delete_review_answers(context)
         elif self._durable_off_reason is not None and "task_state_store" in context:
             self._delete_journal_of_changed_dag(context)
         self._clear_usage_budget(context)
-        return result
+
+    def _skip_downstream_on_reject(self, context: Context, error: HITLRejectException) -> None:
+        self._end_review(context)
+        skip_downstream_on_reject(
+            self, context, error, ignore_downstream_trigger_rules=self.ignore_downstream_trigger_rules
+        )
 
     def _delete_journal_of_changed_dag(self, context: Context) -> None:
         """
@@ -2245,16 +2441,25 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             # The regeneration after round ``iteration`` is the journal's run ``iteration``, in this
             # process as on a retry that replays the rounds before it; run 0 made the first output.
             self._durable_journal = self._open_journal(context, first_run=iteration)
-        with self._durable_review(context):
-            return super().resume_hitl_review(context, iteration, deadline, state_sha256, event)
+        try:
+            with self._durable_review(context):
+                return super().resume_hitl_review(context, iteration, deadline, state_sha256, event)
+        except HITLRejectException as e:
+            if self.fail_on_reject:
+                raise
+            self._skip_downstream_on_reject(context, e)
+            return None
 
     @contextmanager
     def _durable_review(self, context: Context) -> Iterator[None]:
         """Under durable, make a review that ends in a reject or ``max_hitl_iterations`` start over on retry."""
         try:
             yield
-        except (HITLRejectException, HITLMaxIterationsError):
-            if (journal := self._durable_journal) is not None:
+        except (HITLRejectException, HITLMaxIterationsError) as e:
+            # A rejection that skips the downstream tasks ends the task, so no retry starts over.
+            if (journal := self._durable_journal) is not None and (
+                self.fail_on_reject or isinstance(e, HITLMaxIterationsError)
+            ):
                 # Replaying would show the reviewer the outputs of this review again. The retry asks
                 # the model again for the first output, replaying the tool calls before it, and
                 # regenerates from there.
@@ -2381,4 +2586,5 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         log_run_summary(self.log, result, usage=regen_usage)
 
         self._output_under_review = result.output
-        return self._to_string(result.output), result.all_messages()
+        self._messages_under_review = result.all_messages()
+        return self._to_string(result.output), self._messages_under_review

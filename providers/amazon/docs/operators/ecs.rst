@@ -214,12 +214,19 @@ Control task termination
 
 By default, ``EcsRunTaskOperator`` requests that ECS stop the task when Airflow calls
 the operator's ``on_kill()`` callback, for example on an execution timeout while the
-worker is waiting for completion. Set ``stop_task_on_kill=False`` to let the ECS task
+worker is waiting for completion. Set ``cancel_on_kill=False`` to let the ECS task
 continue running independently. Local log fetching is stopped in either case.
 
-This option only controls ``on_kill()``. In deferrable mode, killing the Airflow task
-does not stop the ECS task, regardless of this option. It also does not guarantee
-cleanup after an abrupt worker failure.
+In deferrable mode, ``cancel_on_kill`` applies when a user marks the deferred task as
+failed or success, or clears it: the triggerer then stops the ECS task, so its AWS
+credentials need the ``ecs:StopTask`` permission. This requires Airflow 3.4 or later; on
+older versions the ECS task keeps running. A timeout of the deferred task does not stop
+the ECS task.
+
+With ``cancel_on_kill=True``, clearing a deferred task stops its ECS task, so the next
+try usually starts a new ECS task even with ``reattach=True``.
+
+``cancel_on_kill`` does not guarantee cleanup after an abrupt worker failure.
 ``stop_task_on_failure`` separately controls cleanup when the ECS waiter fails after
 this execution starts an ECS task. To preserve the external task in both cases, set
 both options to ``False``.

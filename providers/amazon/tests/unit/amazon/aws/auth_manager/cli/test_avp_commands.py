@@ -56,7 +56,7 @@ class TestAvpCommands:
         "dry_run",
         [False, True],
     )
-    @patch("airflow.providers.amazon.aws.auth_manager.cli.avp_commands._get_client")
+    @patch("airflow.providers.amazon.aws.auth_manager.cli.avp_commands._get_client", autospec=True)
     def test_init_avp_with_no_existing_resources(self, mock_get_client, dry_run):
         mock_get_client.return_value = mock_boto3
 
@@ -101,7 +101,7 @@ class TestAvpCommands:
         "dry_run",
         [False, True],
     )
-    @patch("airflow.providers.amazon.aws.auth_manager.cli.avp_commands._get_client")
+    @patch("airflow.providers.amazon.aws.auth_manager.cli.avp_commands._get_client", autospec=True)
     def test_init_avp_with_existing_resources(self, mock_get_client, dry_run):
         mock_get_client.return_value = mock_boto3
 
@@ -134,7 +134,7 @@ class TestAvpCommands:
         "dry_run",
         [False, True],
     )
-    @patch("airflow.providers.amazon.aws.auth_manager.cli.avp_commands._get_client")
+    @patch("airflow.providers.amazon.aws.auth_manager.cli.avp_commands._get_client", autospec=True)
     def test_update_schema(self, mock_get_client, dry_run):
         mock_get_client.return_value = mock_boto3
 

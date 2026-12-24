@@ -1,0 +1,16 @@
+Name a TypeScript SDK condition's branches with ``whenTrue`` and ``whenFalse``
+
+The ``then`` and ``else`` methods of the condition ``dag.if`` returns are renamed ``whenTrue`` and
+``whenFalse``. With a ``then`` method a condition was a thenable, so awaiting one was an error; it now
+hands the condition back, and a condition can be returned from an ``async`` function. Both methods
+return the condition, so they can be called in either order; ``whenTrue`` is still required.
+
+**Migration:**
+
+- Replace ``.then(task)`` on a condition with ``.whenTrue(task)``, and ``.else(task)`` with
+  ``.whenFalse(task)``: ``dag.if("has_rows", hasRows, { rows }).then(loaded).else(empty)`` becomes
+  ``dag.if("has_rows", hasRows, { rows }).whenTrue(loaded).whenFalse(empty)``.
+- ``ConditionElse``, the type ``.then`` returned, is removed: a condition's branch methods return the
+  ``Condition`` itself.
+- Code packed without ``tsc`` that still calls ``.then`` on a condition fails when it is packed, with
+  an error ending in ``.then is not a function``.
