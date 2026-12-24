@@ -50,7 +50,7 @@ The 10-K example's spec:
 At the top: the ``domain``, the family of document types, such as ``US Financials`` for the
 10-K and 10-Q; the ``document_type``; the spec's own ``version``; and optionally a
 ``description``. The domain and the document type start every document's ID (see below), so
-neither can hold a ``/``. Every document that passes carries ``spec_document_type``, ``spec_version`` and ``spec_domain``
+neither can be empty or hold a ``/``. Every document that passes carries ``spec_document_type``, ``spec_version`` and ``spec_domain``
 in its metadata, so every chunk records the rules that passed it; the ``spec_`` prefix keeps them
 apart from any key of the document's own. Raise ``version`` when the rules change. Leave these
 keys, and ``language``, out of the text an embedding step embeds, as the LlamaIndex 10-K example
