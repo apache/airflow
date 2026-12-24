@@ -128,7 +128,8 @@ class TestDatabricksPartitionSensor:
 
     @patch(
         "airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor"
-        "._check_table_partitions"
+        "._check_table_partitions",
+        autospec=True,
     )
     @pytest.mark.parametrize("partition_result", [[], None, False])
     def test_poke_returns_false_when_partition_not_found(self, _check_table_partitions, partition_result):
@@ -137,7 +138,8 @@ class TestDatabricksPartitionSensor:
 
     @patch(
         "airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor"
-        "._check_table_partitions"
+        "._check_table_partitions",
+        autospec=True,
     )
     def test_poke_keeps_waiting_until_partition_arrives(self, _check_table_partitions):
         _check_table_partitions.side_effect = [[], [], [[1]]]
