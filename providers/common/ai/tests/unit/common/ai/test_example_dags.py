@@ -23,9 +23,10 @@ from pathlib import Path
 import pytest
 
 from airflow.providers.common.ai import example_dags
+from airflow.providers.common.ai.workspaces.git import GitWorkspaceBackend
 
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_2_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_2_PLUS
 
 if AIRFLOW_V_3_2_PLUS:
     from airflow.dag_processing.dagbag import DagBag
@@ -74,3 +75,17 @@ def test_http_toolset_example_dag_file_loads():
 
     assert dagbag.import_errors == {}
     assert sorted(dagbag.dag_ids) == ["example_http_toolset"]
+
+
+def test_git_memory_example_keeps_its_notes_in_a_git_repository():
+    # Skipped in the test, not for the module: the other examples do not need the harness.
+    memory = pytest.importorskip("pydantic_ai_harness.memory")
+    if not AIRFLOW_V_3_0_PLUS:
+        pytest.skip("The example Dags have no start_date, which Airflow 2 requires")
+    with conf_vars({("core", "load_examples"): "False"}):
+        dagbag = DagBag(dag_folder=str(EXAMPLE_DAGS_DIR / "example_agent_memory.py"))
+
+    assert dagbag.import_errors == {}
+    task = dagbag.dags["example_agent_memory_git"].get_task("triage_failures")
+    (capability,) = [item for item in task.capabilities if isinstance(item, memory.Memory)]
+    assert isinstance(capability.store.workspace, GitWorkspaceBackend)
