@@ -61,15 +61,14 @@ class BaseNotifier(LoggingMixin, Templater):
         self.context = context or {}
         self.resolve_template_files()
 
-    def _update_context(self, context: Context) -> Context:
+    def _update_context(self, context: Context) -> None:
         """
-        Add additional context to the context.
+        Add additional context to the context in place.
 
         :param context: The airflow context
         """
         additional_context = ((f, getattr(self, f)) for f in self.template_fields)
         context_merge(context, additional_context)
-        return context
 
     def _copy_for_render(self) -> BaseNotifier:
         """
@@ -168,3 +167,22 @@ class BaseNotifier(LoggingMixin, Templater):
         except Exception as e:
             self.log.error("Failed to send notification (async): %s", e)
             raise
+
+
+def render_notifier(notifier: BaseNotifier, context: Context) -> tuple[BaseNotifier, Context]:
+    """
+    Render a copy of *notifier* against *context* without sending it.
+
+    This is for code that renders ahead of sending, such as a provider that
+    writes a request first and delivers the notification later. It does what
+    calling the notifier does before it notifies: copy it so the original
+    stays as written, add its own template fields to the context, and render
+    them. The copy and the context it was rendered with are returned, so the
+    caller can pass both to ``notify``.
+
+    Prefer this over calling the notifier's private methods, which may change.
+    """
+    rendered = notifier._copy_for_render()
+    rendered._update_context(rendered_context := copy.copy(context))
+    rendered.render_template_fields(rendered_context)
+    return rendered, rendered_context
