@@ -318,6 +318,18 @@ class TestClickHouseHookGetUri:
         uri = ClickHouseHook(clickhouse_conn_id="ch_secure").get_uri()
         assert uri == "clickhousedb://user:pass@secure-host:8443/db?secure=true"
 
+    @pytest.mark.parametrize("value", ["false", "False", "0"])
+    def test_string_false_extras_are_false(self, monkeypatch, value):
+        """A URI connection passes extras as strings, so "false" must not be read as True."""
+        monkeypatch.setenv("AIRFLOW_CONN_CH_STRINGS", f"clickhouse://host?secure={value}&verify={value}")
+        hook = ClickHouseHook(clickhouse_conn_id="ch_strings")
+
+        kwargs = hook._get_client_kwargs()
+        assert kwargs["secure"] is False
+        assert kwargs["verify"] is False
+        assert "secure=true" not in hook.get_uri()
+        assert "verify=false" in hook.get_uri()
+
     @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_uri_verify_false_adds_query_param(self, mock_get_connection):
         """verify=False must appear as ?verify=false in the URI."""
