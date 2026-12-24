@@ -55,7 +55,9 @@ class TestTransfer:
 
         class Capturer:
             def __enter__(self):
-                self._patch = mock.patch.object(HiveCliHook, "load_file", side_effect=self.capture_file)
+                self._patch = mock.patch.object(
+                    HiveCliHook, "load_file", side_effect=self.capture_file, autospec=True
+                )
                 self.load_file = self._patch.start()
                 return self
 

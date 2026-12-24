@@ -35,6 +35,7 @@ from celery import Celery
 from celery.backends.base import BaseBackend, BaseKeyValueStoreBackend
 from celery.backends.database import DatabaseBackend
 from celery.contrib.testing.worker import start_worker
+from celery.result import AsyncResult
 from kombu.asynchronous import set_event_loop
 from kubernetes.client import models as k8s
 
@@ -103,7 +104,9 @@ def _prepare_app(broker_url=None, execute=None):
 
     patch_execute = mock.patch.object(celery_executor_utils, execute_name, test_execute)
     # Patch factory function so CeleryExecutor instances get the test app.
-    patch_factory = mock.patch.object(celery_executor_utils, "create_celery_app", return_value=test_app)
+    patch_factory = mock.patch.object(
+        celery_executor_utils, "create_celery_app", return_value=test_app, autospec=True
+    )
 
     backend = test_app.backend
 
@@ -387,6 +390,7 @@ class TestBulkStateFetcher:
     @mock.patch(
         "celery.backends.base.BaseKeyValueStoreBackend.mget",
         return_value=[json.dumps({"status": "SUCCESS", "task_id": "123"})],
+        autospec=True,
     )
     def test_should_support_kv_backend(self, mock_mget, caplog):
         from airflow.providers.celery.executors import celery_executor, celery_executor_utils
@@ -401,20 +405,20 @@ class TestBulkStateFetcher:
                 fetcher = celery_executor_utils.BulkStateFetcher(1)
                 result = fetcher.get_many(
                     [
-                        mock.MagicMock(task_id="123"),
-                        mock.MagicMock(task_id="456"),
+                        mock.MagicMock(spec=AsyncResult, task_id="123"),
+                        mock.MagicMock(spec=AsyncResult, task_id="456"),
                     ]
                 )
 
         # Assert called - ignore order.
         mget_args, _ = mock_mget.call_args
-        assert set(mget_args[0]) == {b"celery-task-meta-456", b"celery-task-meta-123"}
-        mock_mget.assert_called_once_with(mock.ANY)
+        assert set(mget_args[1]) == {b"celery-task-meta-456", b"celery-task-meta-123"}
+        mock_mget.assert_called_once_with(mock.ANY, mock.ANY)
 
         assert result == {"123": ("SUCCESS", None), "456": ("PENDING", None)}
         assert caplog.messages == ["Fetched 2 state(s) for 2 task(s)"]
 
-    @mock.patch("celery.backends.database.DatabaseBackend.ResultSession")
+    @mock.patch("celery.backends.database.DatabaseBackend.ResultSession", autospec=True)
     def test_should_support_db_backend(self, mock_session, caplog):
         from airflow.providers.celery.executors import celery_executor, celery_executor_utils
 
@@ -431,15 +435,15 @@ class TestBulkStateFetcher:
                 fetcher = celery_executor_utils.BulkStateFetcher(1)
                 result = fetcher.get_many(
                     [
-                        mock.MagicMock(task_id="123"),
-                        mock.MagicMock(task_id="456"),
+                        mock.MagicMock(spec=AsyncResult, task_id="123"),
+                        mock.MagicMock(spec=AsyncResult, task_id="456"),
                     ]
                 )
 
         assert result == {"123": ("SUCCESS", None), "456": ("PENDING", None)}
         assert caplog.messages == ["Fetched 2 state(s) for 2 task(s)"]
 
-    @mock.patch("celery.backends.database.DatabaseBackend.ResultSession")
+    @mock.patch("celery.backends.database.DatabaseBackend.ResultSession", autospec=True)
     def test_should_retry_db_backend(self, mock_session, caplog):
         from airflow.providers.celery.executors import celery_executor, celery_executor_utils
 
@@ -463,8 +467,8 @@ class TestBulkStateFetcher:
                 fetcher = celery_executor_utils.BulkStateFetcher(1)
                 result = fetcher.get_many(
                     [
-                        mock.MagicMock(task_id="123"),
-                        mock.MagicMock(task_id="456"),
+                        mock.MagicMock(spec=AsyncResult, task_id="123"),
+                        mock.MagicMock(spec=AsyncResult, task_id="456"),
                     ]
                 )
         assert mock_retry_db_result.call_count == 2
@@ -478,7 +482,7 @@ class TestBulkStateFetcher:
 
         caplog.set_level(logging.DEBUG, logger=self.bulk_state_fetcher_logger)
         with _prepare_app():
-            mock_backend = mock.MagicMock(autospec=BaseBackend)
+            mock_backend = mock.MagicMock(spec=BaseBackend)
 
             with mock.patch(
                 "airflow.providers.celery.executors.celery_executor_utils.Celery.backend", mock_backend
