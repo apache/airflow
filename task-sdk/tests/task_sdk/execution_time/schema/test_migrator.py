@@ -89,6 +89,7 @@ from airflow.sdk.execution_time.comms import (
     TaskState,
     VariableResult,
     XComResult,
+    XComSequenceSliceResult,
 )
 from airflow.sdk.execution_time.schema import (
     SchemaVersionMigrator,
@@ -862,6 +863,62 @@ class TestRealBundleXComBackendError:
 
         assert out.error.value == expected.value
         assert out.detail == {"message": "backend refused"}
+
+
+class TestRealBundleMissingXCom:
+    """A runtime whose version has no not-found reply to ``GetXCom`` reads a missing XCom as null."""
+
+    @pytest.fixture
+    def real_migrator(self) -> SchemaVersionMigrator:
+        return get_schema_version_migrator()
+
+    @staticmethod
+    def _not_found() -> ErrorResponse:
+        return ErrorResponse(
+            error=ErrorType.XCOM_NOT_FOUND,
+            detail={"dag_id": "d", "run_id": "r", "task_id": "t", "key": "k", "map_index": -1},
+        )
+
+    @pytest.mark.parametrize("version", ["2026-12-01", "2026-10-30", "2026-06-16"])
+    def test_get_xcom_not_found_reads_as_null_before_2027_02_28(self, real_migrator, version):
+        out = real_migrator.downgrade(self._not_found(), version, request=GetXCom)
+
+        assert out.model_dump(mode="json") == {"type": "XComResult", "key": "k", "value": None}
+
+    def test_get_xcom_not_found_is_kept_at_head(self, real_migrator):
+        out = real_migrator.downgrade(self._not_found(), "2027-02-28", request=GetXCom)
+
+        assert out == self._not_found()
+
+    @pytest.mark.parametrize("request_type", [GetXComSequenceItem, None], ids=["sequence-item", "no-request"])
+    def test_other_not_found_is_kept_before_2027_02_28(self, real_migrator, request_type):
+        out = real_migrator.downgrade(self._not_found(), "2026-12-01", request=request_type)
+
+        assert out.model_dump(mode="json") == self._not_found().model_dump(mode="json")
+
+    @pytest.mark.parametrize(
+        "msg",
+        [
+            pytest.param(XComResult(key="k", value=None), id="stored-null"),
+            pytest.param(XComResult(key="k", value={"a": 1}), id="value"),
+            pytest.param(XComSequenceSliceResult(root=[None, 1]), id="slice"),
+        ],
+    )
+    def test_get_xcom_values_are_kept_before_2027_02_28(self, real_migrator, msg):
+        out = real_migrator.downgrade(msg, "2026-12-01", request=GetXCom)
+
+        assert out.model_dump(mode="json") == msg.model_dump(mode="json")
+
+    def test_get_xcom_other_errors_still_run_their_own_converters(self, real_migrator):
+        msg = ErrorResponse(error=ErrorType.XCOM_BACKEND_ERROR, detail={"message": "backend refused"})
+
+        out = real_migrator.downgrade(msg, "2026-12-01", request=GetXCom)
+
+        assert out.model_dump(mode="json") == {
+            "type": "ErrorResponse",
+            "error": ErrorType.GENERIC_ERROR.value,
+            "detail": {"message": "backend refused"},
+        }
 
 
 class TestRealBundleFirstTaskRescheduleStartDate:

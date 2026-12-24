@@ -52,7 +52,7 @@ from task_sdk.execution_time.schema._mock_version_bundle import (
 from uuid6 import uuid7
 
 from airflow.sdk.exceptions import ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse, _RequestFrame, _ResponseFrame
+from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, _RequestFrame, _ResponseFrame
 from airflow.sdk.execution_time.schema import SchemaVersionMigrator
 from airflow.sdk.execution_time.supervisor import WatchedSubprocess
 
@@ -419,4 +419,44 @@ def test_error_frame_is_not_migrated_as_the_envelope(envelope_migrator):
     ws.send_msg(None, request_id=1, error=ErrorResponse(error=ErrorType.GENERIC_ERROR))
 
     ws.stdin.sendall.assert_called_once()
+    assert ws._pending_request_types == {}
+
+
+@attrs.define(kw_only=True)
+class _GetXComSupervisor(WatchedSubprocess):
+    """A supervisor that decodes ``GetXCom`` with the real bundle and leaves answering to the test."""
+
+    decoder: ClassVar[TypeAdapter] = TypeAdapter(GetXCom)
+
+    def _handle_request(self, msg, log, req_id):
+        pass
+
+
+@pytest.mark.parametrize(
+    ("pinned_version", "expected"),
+    [
+        pytest.param("2026-12-01", {"type": "XComResult", "key": "k", "value": None}, id="before-2027-02-28"),
+        pytest.param(
+            "2027-02-28",
+            {"type": "ErrorResponse", "error": "XCOM_NOT_FOUND", "detail": {"key": "k"}},
+            id="head",
+        ),
+    ],
+)
+def test_get_xcom_not_found_reply_follows_the_runtime_version(pinned_version, expected):
+    """A runtime pinned before 2027-02-28 reads a missing XCom as null, as it did."""
+    ws = _GetXComSupervisor(
+        id=uuid7(),
+        pid=1,
+        stdin=MagicMock(),
+        process=MagicMock(spec=psutil.Process),
+        process_log=structlog.get_logger(),
+    )
+    ws._subprocess_schema_version = pinned_version
+    body = {"type": "GetXCom", "key": "k", "dag_id": "d", "run_id": "r", "task_id": "t"}
+    _decode_requests(ws, _RequestFrame(id=1, body=body))
+
+    ws.send_msg(ErrorResponse(error=ErrorType.XCOM_NOT_FOUND, detail={"key": "k"}), request_id=1)
+
+    ws.stdin.sendall.assert_called_once_with(_WireFrameBody(expected))
     assert ws._pending_request_types == {}
