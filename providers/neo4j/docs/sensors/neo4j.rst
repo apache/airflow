@@ -55,13 +55,14 @@ Example: Wait for at least one ``Person`` node to exist:
 
 .. code-block:: python
 
+   from datetime import datetime
+
    from airflow import DAG
-   from airflow.utils.dates import days_ago
    from airflow.providers.neo4j.sensors.neo4j import Neo4jSensor
 
    with DAG(
        dag_id="example_neo4j_sensor_basic",
-       start_date=days_ago(1),
+       start_date=datetime(2025, 1, 1),
        schedule=None,
        catchup=False,
    ):
