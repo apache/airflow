@@ -750,8 +750,13 @@ class MappedTaskGroup(TaskGroup):
     This doesn't really do anything special, just holds some additional metadata
     for expansion later.
 
-    Don't instantiate this class directly; call *expand* or *expand_kwargs* on
-    a ``@task_group`` function instead.
+    Don't instantiate this class with an expand input of your own; call
+    *expand* or *expand_kwargs* on a ``@task_group`` function, or create it from
+    what ``build_group_expand()`` or ``build_group_expand_kwargs()`` in
+    :mod:`airflow.sdk.definitions.decorators.task_group` returns.
+
+    Created without a ``with`` block, its tasks must be set downstream of the
+    expand input's references by hand, as ``__exit__`` does.
     """
 
     _expand_input: DictOfListsExpandInput | ListOfDictsExpandInput = attrs.field(alias="expand_input")

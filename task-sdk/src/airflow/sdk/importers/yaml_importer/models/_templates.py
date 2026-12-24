@@ -75,7 +75,7 @@ def validate_extends(value: Any, *, where: str) -> list[str]:
 
 def get_placeholder_names(args: dict[str, Any]) -> set[str]:
     """
-    Get the arguments of a raw ``run:`` that are $expand placeholders.
+    Get the arguments of a raw ``run:`` or group ``with:`` that are $expand placeholders.
 
     This does not check for ``{$: expand}`` exactly, but looks up the key-value
     pair ("$", "expand"), since the placeholder may contain additional options.
@@ -177,7 +177,7 @@ class TemplateResolver:
                 if not isinstance(args := spec.get(key), dict):
                     continue
                 if EXPAND_KEY in args or any(_get_marker_key(v) == EXPAND_KEY for v in args.values()):
-                    raise ValueError(f"only a task can use $expand, not template {name!r}")
+                    raise ValueError(f"only a task or group can use $expand, not template {name!r}")
 
     def expand(self, name: str, seen: tuple[str, ...] = ()) -> dict:
         """Return template *name* with the templates it extends merged in."""
@@ -238,8 +238,8 @@ class TemplateResolver:
         for scope in scopes:
             for ref in _iter_raw_references(merged):
                 scope.check_reference(ref, where=where)
+        self._check_inherited_placeholders(merged, extends, key="with" if is_group else "run", where=where)
         if not is_group:
-            self._check_inherited_placeholders(merged, extends, where=where)
             return merged
 
         if isinstance(tasks := merged.get("tasks"), list):
@@ -275,20 +275,25 @@ class TemplateResolver:
                 )
 
     def _check_inherited_placeholders(
-        self, merged: dict[str, Any], extends: list[str], *, where: str
+        self, merged: dict[str, Any], extends: list[str], *, key: str, where: str
     ) -> None:
-        """Reject a ``{$: expand}`` a task inherits without the ``$expand`` key it needs."""
-        if not extends or not isinstance(run := merged.get("run"), dict) or EXPAND_KEY in run:
+        """
+        Reject a ``{$: expand}`` an item inherits without the ``$expand`` key it needs.
+
+        *key* holds the arguments: a task's ``run:``, or a group's ``with:``.
+        """
+        if not extends or not isinstance(args := merged.get(key), dict) or EXPAND_KEY in args:
             return
-        if not (placeholders := get_placeholder_names(run)):
+        if not (placeholders := get_placeholder_names(args)):
             return
         sources = [
             name
             for name in extends
-            if isinstance(value := self.expand(name).get("run"), dict)
+            if isinstance(value := self.expand(name).get(key), dict)
             and placeholders & get_placeholder_names(value)
         ]
         if sources:
             raise ValueError(
-                f"{where} inherits {{$: expand}} from template(s) {sources}, but its 'run:' has no $expand key"
+                f"{where} inherits {{$: expand}} from template(s) {sources}, "
+                f"but its '{key}:' has no $expand key"
             )

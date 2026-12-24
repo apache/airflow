@@ -29,17 +29,23 @@ import pytest
 from dateutil.relativedelta import relativedelta
 
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import DAG, Asset, BaseOperator, TaskGroup, XComArg
-from airflow.sdk.definitions._internal.expandinput import DictOfListsExpandInput, ListOfDictsExpandInput
+from airflow.sdk import DAG, Asset, BaseOperator, TaskGroup, XComArg, task_group
+from airflow.sdk.definitions._internal.expandinput import (
+    DictOfListsExpandInput,
+    ListOfDictsExpandInput,
+    MappedArgument,
+)
 from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.definitions.mappedoperator import MappedOperator
+from airflow.sdk.definitions.taskgroup import MappedTaskGroup
 from airflow.sdk.definitions.timetables.simple import OnceTimetable
 from airflow.sdk.definitions.xcom_arg import ConcatXComArg, LiteralKeysXComArg, PlainXComArg, ZipXComArg
 from airflow.sdk.importers import ZipMemberDagDefinition
 from airflow.sdk.importers.base import FilesystemDagDefinition
 from airflow.sdk.importers.yaml_importer.importer import YamlDagImporter
 from airflow.serialization.serialized_objects import TaskGroupSerialization
+from airflow.serialization.stub_arg_bindings import build_arg_bindings
 
 HEAD_SCHEMA = "https://airflow.apache.org/schemas/dag/2027-02-28.json"
 
@@ -1641,3 +1647,119 @@ def test_import_task_group_argument_points_to_group_items(mock_bundle, where):
     result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
     (error,) = result.errors
     assert "put the task in the 'tasks:' of a 'group:' item" in error.message
+
+
+def test_import_mapped_group_builds_as_in_python(mock_bundle):
+    dag = _import_dag(
+        mock_bundle,
+        f"""
+        - {{id: regions, uses: {OP}, with: {{payload: [eu, us]}}}}
+        - group: load_region
+          with:
+            bucket: raw
+            region: {{$expand: {{$x: regions}}}}
+          tasks:
+            - {{id: extract, uses: {OP}, with: {{payload: {{$arg: region}}, note: {{$arg: bucket}}}}}}
+            - {{id: load, uses: {OP}, with: {{payload: {{$x: .extract}}}}}}
+        - {{id: summarize, uses: {OP}, with: {{payload: {{$x: load_region.load}}}}}}
+        """,
+    )
+
+    with DAG("expected", schedule=None) as expected:
+        regions = _RecordingOperator(task_id="regions", payload=["eu", "us"])
+
+        @task_group
+        def load_region(bucket, region):
+            extract = _RecordingOperator(task_id="extract", payload=region, note=bucket)
+            return _RecordingOperator(task_id="load", payload=extract.output)
+
+        load = load_region.partial(bucket="raw").expand(region=regions.output)
+        _RecordingOperator(task_id="summarize", payload=load.output)
+
+    _assert_same_structure(dag, expected)
+    group = dag.task_group.children["load_region"]
+    assert isinstance(group, MappedTaskGroup)
+    extract = dag.get_task("load_region.extract")
+    assert isinstance(extract.payload, MappedArgument)
+    assert extract.payload._input is group._expand_input
+    assert extract.note == "raw"
+    assert extract.template_fields == ("payload",)
+
+
+def test_import_mapped_group_expand_kwargs(mock_bundle):
+    dag = _import_dag(
+        mock_bundle,
+        f"""
+        - group: copy
+          with:
+            source: {{$: expand}}
+            target: {{$: expand}}
+            mode: append
+            $expand: [{{source: a, target: b}}, {{target: d, extra: 1}}]
+          tasks:
+            - {{id: check, uses: {OP}, with: {{payload: {{$arg: target}}}}}}
+            - {{id: copy, uses: {OP}, with: {{payload: {{$arg: source}}, note: {{$arg: mode}}}}}}
+        """,
+    )
+    group = dag.task_group.children["copy"]
+    assert isinstance(group, MappedTaskGroup)
+    assert isinstance(group._expand_input, ListOfDictsExpandInput)
+    check, copy = dag.get_task("copy.check"), dag.get_task("copy.copy")
+    assert check.payload._input is copy.payload._input is group._expand_input
+    assert copy.note == "append"
+
+    # An element is read only by key, when a task reads it: a missing key fails
+    # only the task reading it, and an extra key is ignored.
+    context = {"ti": SimpleNamespace(map_index=1)}
+    assert check.payload.resolve(context) == "d"
+    with pytest.raises(KeyError, match="source"):
+        copy.payload.resolve(context)
+
+
+def test_import_mapped_group_code_task_binds_group_argument(mock_bundle):
+    dag = _import_dag(
+        mock_bundle,
+        """
+        - group: g
+          with:
+            region: {$expand: [eu, us]}
+            bucket: raw
+          tasks:
+            - {id: a, run: {region: {$arg: region}, bucket: {$arg: bucket}}}
+        """,
+    )
+    assert build_arg_bindings(dag.get_task("g.a")) == [
+        {"name": "region", "kind": "param", "group_arg": {"group_id": "g", "key": "region"}},
+        {"name": "bucket", "kind": "literal", "value": "raw"},
+    ]
+
+
+def test_import_mapped_argument_on_untemplated_field_errors(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"""
+        - group: g
+          with: {{region: {{$expand: [eu, us]}}}}
+          tasks:
+            - {{id: a, uses: {OP}, with: {{note: {{$arg: region}}}}}}
+        """,
+    )
+    assert not result.dags
+    (error,) = result.errors
+    assert "markers are only allowed on templated fields, not ['note']" in error.message
+
+
+def test_import_mapped_group_task_with_trigger_rule_always_fails_the_build(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        """
+        - id: up
+        - group: g
+          with: {region: {$expand: {$x: up}}}
+          tasks:
+            - {id: a, trigger_rule: always}
+        """,
+    )
+    assert not result.dags
+    (error,) = result.errors
+    assert "not allowed with trigger rule 'always'" in error.message

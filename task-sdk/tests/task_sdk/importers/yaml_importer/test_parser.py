@@ -36,6 +36,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     ExpandRef,
     Group,
     ImportRef,
+    MappedArgRef,
     Task,
     TimetableSchedule,
     XComRef,
@@ -1117,7 +1118,7 @@ def test_run_binding_rejected(run, message):
     ],
 )
 def test_template_cannot_map(template):
-    with pytest.raises(YamlDagParseError, match=r"only a task can use \$expand, not template 'tp'"):
+    with pytest.raises(YamlDagParseError, match=r"only a task or group can use \$expand, not template 'tp'"):
         _one(f"templates: {{tp: {template}}}\ntasks:\n  - {{id: t, extends: tp}}")
 
 
@@ -1572,7 +1573,7 @@ def test_group_errors(body, message):
         pytest.param(
             "templates: {tpl: {with: {$expand: [{n: 1}]}, tasks: [{id: a}]}}\n"
             "tasks: [{group: g, extends: tpl}]",
-            "only a task can use \\$expand",
+            "only a task or group can use \\$expand",
             id="expand-in-template",
         ),
     ],
@@ -1803,3 +1804,195 @@ def test_published_schema_rejects_invalid_groups(item):
     schema = json.loads(SCHEMA_PATH.read_text())
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({"$schema": HEAD_SCHEMA, "dag_id": "d", "tasks": [item]}, schema)
+
+
+def test_mapped_group_binds_mapped_arguments_and_substitutes_partial_ones():
+    doc = _one(
+        """
+        tasks:
+          - id: regions
+          - group: g
+            with:
+              bucket: raw
+              region: {$expand: {$x: regions}}
+              size: {$expand: [1, 2]}
+            tasks:
+              - id: a
+                run: {bucket: {$arg: bucket}, region: {$arg: region}}
+              - group: inner
+                with: {r: {$arg: region}}
+                tasks:
+                  - {id: b, run: {r: {$arg: r}}}
+        """
+    )
+    group = doc.tasks[1]
+    assert group.is_mapped
+    a, inner = group.tasks
+    assert a.run["bucket"].root == "raw"
+    assert a.run["region"] == inner.tasks[0].run["r"]
+    assert isinstance(region := a.run["region"], MappedArgRef)
+    assert (region.group_id, region.name) == ("g", "region")
+    assert a.get_dependency_ids() == {"regions"}
+    assert ("regions", "g") in doc.structure.edges
+
+
+def test_mapped_group_by_expand_key_binds_its_placeholders():
+    doc = _one(
+        """
+        tasks:
+          - group: g
+            with:
+              source: {$: expand}
+              mode: append
+              $expand: [{source: a}, {source: b, extra: 1}]
+            tasks:
+              - {id: copy, run: {src: {$arg: source}, mode: {$arg: mode}}}
+        """
+    )
+    group = doc.tasks[0]
+    assert isinstance(group.expand_kwargs, KwargsListSource)
+    copy = group.tasks[0]
+    assert copy.run["src"] == MappedArgRef(group_id="g", name="source", source_refs=())
+    assert copy.run["mode"].root == "append"
+
+
+def test_mapped_group_template_declares_signature():
+    doc = _one(
+        """
+        templates:
+          copy_table:
+            with: {source: {$: expand}, mode: append}
+            tasks:
+              - {id: copy, run: {source: {$arg: source}, mode: {$arg: mode}}}
+        tasks:
+          - id: pairs
+          - group: daily
+            extends: [copy_table]
+            with: {mode: overwrite, $expand: {$x: pairs}}
+        """
+    )
+    group = doc.tasks[1]
+    assert isinstance(group.expand_kwargs, XComRef)
+    assert group.tasks[0].run["mode"].root == "overwrite"
+    assert group.tasks[0].get_dependency_ids() == {"pairs"}
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        pytest.param(
+            "tasks: [{group: g, with: {a: {$expand: [1]}, b: {$: expand}, $expand: [{b: 1}]}, tasks: [{id: t}]}]",
+            r"group 'g' may not use both the \$expand key and \$expand on arguments \['a'\]",
+            id="both-forms",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {b: {$: expand, default: 1}, $expand: [{b: 1}]}, tasks: [{id: t}]}]",
+            r"group 'g': \['b'\] cannot have a default",
+            id="placeholder-default",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {b: {$: expand}}, tasks: [{id: t}]}]",
+            r"\['b'\] are \{\$: expand\}, but 'with:' has no \$expand key",
+            id="placeholder-without-key",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {b: 1, $expand: [{b: 1}]}, tasks: [{id: t}]}]",
+            r"an \$expand key needs at least one \{\$: expand\} argument",
+            id="key-without-placeholder",
+        ),
+        pytest.param(
+            "tasks: [{group: g, $expand: [{b: 1}], tasks: [{id: t}]}]",
+            r"\$expand goes under 'with:', not at group level",
+            id="key-at-group-level",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {$expand: null, b: {$: expand}}, tasks: [{id: t}]}]",
+            "needs a source to expand over",
+            id="key-without-source",
+        ),
+        pytest.param(
+            "tasks: [{id: u}, {group: g, with: {b: {$expand: {$x: u, key: k}}}, tasks: [{id: t}]}]",
+            "cannot expand over a non-return XCom",
+            id="non-return-xcom",
+        ),
+        pytest.param(
+            "tasks: [{id: u}, {group: g, with: {b: {$: expand}, $expand: [{b: {$x: u}}]}, tasks: [{id: t}]}]",
+            r"a literal \$expand row of a group cannot hold \$t or \$x",
+            id="xcom-in-row",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {b: {$expand: {$x: g.t}}}, tasks: [{id: t}]}]",
+            "group 'g' cannot expand over task 'g.t', which it contains",
+            id="expand-over-own-task",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {b: {$expand: [1]}}, tasks: [{id: t, uses: X, with: {v: {$expand: [1]}}}]}]",
+            r"task 'g.t' is mapped inside mapped group 'g'; \$expand inside a mapped group is not supported",
+            id="mapped-task-inside",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {b: {$expand: [1]}}, tasks: [{group: h, tasks: [{id: t, run: "
+            "{v: {$: expand}, $expand: [{v: 1}]}}]}]}]",
+            r"task 'g.h.t' is mapped inside mapped group 'g'",
+            id="mapped-task-nested",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {b: {$expand: [1]}}, tasks: [{group: h, with: {c: {$expand: [1]}}, "
+            "tasks: [{id: t}]}]}]",
+            r"group 'g.h' is mapped inside mapped group 'g'",
+            id="mapped-group-inside",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {b: {$expand: [[1]]}}, tasks: [{id: t, run: {v: {$arg: b, at: 0}}}]}]",
+            r"cannot read 0 of \$arg 'b', which is mapped in group 'g'; its value is known only at run time",
+            id="at-on-mapped-argument",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {b: {$expand: [[1]]}}, tasks: [{group: h, with: {c: {$arg: b}}, "
+            "tasks: [{id: t, run: {v: {$arg: c, at: 0}}}]}]}]",
+            r"cannot read 0 of \$arg 'c', which is mapped in group 'g'",
+            id="at-on-mapped-argument-passed-on",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {b: {$expand: [1]}}, tasks: [{id: t, run: {v: {$: expand}}}]}]",
+            r"but 'run:' has no \$expand key; to read an argument of an enclosing group, use \{\$arg: name\}",
+            id="task-placeholder-suggests-arg",
+        ),
+        pytest.param(
+            "templates: {tpl: {with: {b: {$expand: [1]}}}}\ntasks: [{group: g, extends: tpl, tasks: [{id: t}]}]",
+            r"only a task or group can use \$expand, not template 'tpl'",
+            id="expand-value-in-template",
+        ),
+        pytest.param(
+            "templates: {tpl: {with: {b: {$: expand}, $expand: [{b: 1}]}}}\n"
+            "tasks: [{group: g, extends: tpl, tasks: [{id: t}]}]",
+            r"only a task or group can use \$expand, not template 'tpl'",
+            id="expand-key-in-template",
+        ),
+        pytest.param(
+            "templates: {tpl: {with: {b: {$: expand}}}}\ntasks: [{group: g, extends: tpl, tasks: [{id: t}]}]",
+            r"group 'g' inherits \{\$: expand\} from template\(s\) \['tpl'\], but its 'with:' has no",
+            id="inherited-placeholder-without-key",
+        ),
+    ],
+)
+def test_mapped_group_errors(body, message):
+    with pytest.raises(YamlDagParseError, match=message):
+        _one(body)
+
+
+def test_published_schema_accepts_mapped_groups():
+    schema = json.loads(SCHEMA_PATH.read_text())
+    doc = {
+        "$schema": HEAD_SCHEMA,
+        "dag_id": "d",
+        "tasks": [
+            {"group": "g", "with": {"n": {"$expand": [1, 2]}, "m": 0}, "tasks": [{"id": "a"}]},
+            {
+                "group": "h",
+                "with": {"n": {"$": "expand"}, "$expand": [{"n": 1}]},
+                "tasks": [{"id": "b", "run": {"n": {"$arg": "n"}}}],
+            },
+        ],
+    }
+    jsonschema.validate(doc, schema)

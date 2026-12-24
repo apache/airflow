@@ -53,6 +53,7 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     FileRef,
     ImportRef,
     Literal,
+    MappedArgRef,
     TemplateRef,
     Value,
     XComRef,
@@ -138,13 +139,15 @@ HandlerArgumentValue = Annotated[
 
 
 def _group_argument_discriminator(v: Any) -> str:
-    """Route a group argument's whole value; it may also be ``$arg``."""
-    return _get_marker_tag(v, (ArgRef,)) or _value_discriminator(v)
+    """Route a group argument's whole value; it may also be ``$arg``, ``$expand`` or ``{$: expand}``."""
+    return _get_marker_tag(v, (ArgRef, ExpandRef, ExpandPlaceholder)) or _value_discriminator(v)
 
 
 GroupArgumentValue = Annotated[
     Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[ExpandPlaceholder, Tag(ExpandPlaceholder._marker_keys[0])]
+    | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
     | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
@@ -161,6 +164,14 @@ def _get_arguments_key(task: Mapping[str, Any]) -> str:
     return "run" if task.get("run") is not None else "with"
 
 
+def _move_expand_key(data: dict[str, Any], name: str) -> dict[str, Any]:
+    """Move the ``$expand`` key of *data*'s arguments under *name* to *data* itself."""
+    args = dict(data[name])
+    if (source := args.pop(EXPAND_KEY)) is None:
+        raise ValueError(f"$expand in {name!r} needs a source to expand over")
+    return {**data, EXPAND_KEY: source, name: args}
+
+
 def _extract_expand_kwargs(data: dict[str, Any]) -> dict[str, Any]:
     """Move the ``$expand`` key out of ``with:`` or ``run:``, and reject any other ``$`` key there."""
     if EXPAND_KEY in data:
@@ -175,11 +186,7 @@ def _extract_expand_kwargs(data: dict[str, Any]) -> dict[str, Any]:
         if EXPAND_KEY in args:
             if name != arguments_key:
                 raise ValueError("a 'run:' task takes $expand under 'run:', not 'with:'")
-            if args[EXPAND_KEY] is None:
-                raise ValueError(f"$expand in {name!r} needs a source to expand over")
-            args = dict(args)
-            data[EXPAND_KEY] = args.pop(EXPAND_KEY)
-            data[name] = args
+            data = _move_expand_key(data, name)
     return data
 
 
@@ -279,7 +286,10 @@ class Task(BaseModel):
         if self.run is not None:
             placeholders = [k for k, v in self.run.items() if isinstance(v, ExpandPlaceholder)]
             if placeholders and self.expand_kwargs is None:
-                raise ValueError(f"{placeholders} are {{$: expand}}, but 'run:' has no $expand key")
+                raise ValueError(
+                    f"{placeholders} are {{$: expand}}, but 'run:' has no $expand key; "
+                    f"to read an argument of an enclosing group, use {{$arg: name}}"
+                )
             if self.expand_kwargs is not None and not placeholders:
                 raise ValueError("a 'run:' task with an $expand key needs at least one {$: expand} argument")
         if self.expand_kwargs is not None and (
@@ -349,7 +359,7 @@ class Task(BaseModel):
     def iter_xcom_refs(self) -> Iterator[XComRef]:
         """Yield every XCom reference in the task's arguments, nested and expanded ones included."""
         for value in itertools.chain(self.with_.values(), (self.run or {}).values()):
-            if isinstance(value, ExpandRef):
+            if isinstance(value, (ExpandRef, MappedArgRef)):
                 yield from value.iter_xcom_refs()
             elif isinstance(value, (XComRef, Literal)):
                 yield from _iter_value_xcom_refs(value)
@@ -458,6 +468,13 @@ class Group(BaseModel):
     needs: list[str] = Field(default_factory=list)
     extends: list[str] = Field(default_factory=list, title="Template names")
     with_: dict[str, GroupArgumentValue] = Field(default_factory=dict, alias="with", title="Group arguments")
+    expand_kwargs: KwargsSource | None = Field(
+        default=None,
+        serialization_alias=EXPAND_KEY,
+        validation_alias=AliasChoices(EXPAND_KEY),
+        title="Keyword arguments to expand over",
+    )
+    """The ``$expand`` key of ``with:``, moved here so ``with:`` stays an argument map."""
     tooltip: str = Field(default="", strict=True)
     group_display_name: str = Field(default="", strict=True)
     doc_md: DocMd = ""
@@ -486,11 +503,48 @@ class Group(BaseModel):
             raise ValueError(
                 f"group {data.get('group')!r}: {callbacks} are not supported; put callbacks on its tasks"
             )
-        if isinstance(args := data.get("with"), dict) and (
-            reserved := sorted(k for k in args if _is_reserved_key(k))
-        ):
+        if EXPAND_KEY in data:
+            raise ValueError(f"group {data.get('group')!r}: $expand goes under 'with:', not at group level")
+        if not isinstance(args := data.get("with"), dict):
+            return data
+        if reserved := sorted(k for k in args if _is_reserved_key(k) and k != EXPAND_KEY):
             raise ValueError(f"group {data.get('group')!r}: unexpected key {reserved[0]!r} in 'with:'")
+        if EXPAND_KEY in args:
+            data = _move_expand_key(data, "with")
         return data
+
+    @model_validator(mode="after")
+    def _check_mapping(self):
+        where = f"group {self.group_id!r}"
+        expanded = [k for k, v in self.with_.items() if isinstance(v, ExpandRef)]
+        placeholders = [k for k, v in self.with_.items() if isinstance(v, ExpandPlaceholder)]
+        if self.expand_kwargs is not None and expanded:
+            raise ValueError(f"{where} may not use both the $expand key and $expand on arguments {expanded}")
+        if placeholders and self.expand_kwargs is None:
+            raise ValueError(f"{where}: {placeholders} are {{$: expand}}, but 'with:' has no $expand key")
+        if self.expand_kwargs is not None and not placeholders:
+            raise ValueError(f"{where}: an $expand key needs at least one {{$: expand}} argument in 'with:'")
+        if defaulted := [
+            k for k, v in self.with_.items() if isinstance(v, ExpandPlaceholder) and v.has_default
+        ]:
+            raise ValueError(
+                f"{where}: {defaulted} cannot have a default; "
+                f"each element of the group's $expand fills every {{$: expand}} argument"
+            )
+        if isinstance(self.expand_kwargs, KwargsListSource):
+            for row in self.expand_kwargs.root:
+                # A task reads an element's value as it is, so nothing in a row is rendered or resolved.
+                if isinstance(row, Literal) and any(
+                    v.build_marker_flags().needs_render for v in row.root.values()
+                ):
+                    raise ValueError(
+                        f"{where}: a literal $expand row of a group cannot hold $t or $x; "
+                        f"expand over an $x that returns the rows instead"
+                    )
+        for ref in self.iter_expand_xcom_refs():
+            if ref.key != BaseXCom.XCOM_RETURN_KEY:
+                raise ValueError(f"cannot expand over a non-return XCom ({ref.target!r}, key {ref.key!r})")
+        return self
 
     @model_validator(mode="after")
     def _check_not_empty(self):
@@ -506,11 +560,25 @@ class Group(BaseModel):
     def set_dag_id(self, dag_id: str) -> None:
         self._dag_group_id = dag_id
 
+    @property
+    def is_mapped(self) -> bool:
+        """Whether the group is mapped, by the ``$expand`` key or ``$expand`` on an argument."""
+        return self.expand_kwargs is not None or any(isinstance(v, ExpandRef) for v in self.with_.values())
+
+    def iter_expand_xcom_refs(self) -> Iterator[XComRef]:
+        """Yield every XCom reference the group expands over."""
+        for value in self.with_.values():
+            if isinstance(value, ExpandRef):
+                yield from value.iter_xcom_refs()
+        if (source := self.expand_kwargs) is not None:
+            yield from source.iter_xcom_refs()
+
     def iter_xcom_refs(self) -> Iterator[XComRef]:
-        """Yield every XCom reference in the group's own arguments."""
+        """Yield every XCom reference in the group's own arguments, expanded ones included."""
         for value in self.with_.values():
             if isinstance(value, (XComRef, Literal)):
                 yield from _iter_value_xcom_refs(value)
+        yield from self.iter_expand_xcom_refs()
 
     def get_display_args(self) -> dict[str, Any]:
         """Return the display arguments written on the group, to pass to ``TaskGroup``."""
@@ -523,7 +591,9 @@ class Group(BaseModel):
         schema = handler(core_schema)
         properties = schema["properties"]
         properties["extends"] = _EXTENDS_SCHEMA | {"title": properties["extends"]["title"]}
-        properties["with"]["propertyNames"] = {"not": {"pattern": r"^\$"}}
+        # The $expand key sits beside the arguments in with:.
+        properties["with"]["properties"] = {EXPAND_KEY: properties.pop(EXPAND_KEY)["anyOf"][0]}
+        properties["with"]["propertyNames"] = {"anyOf": [{"const": EXPAND_KEY}, {"not": {"pattern": r"^\$"}}]}
         _as_exclusive_union(properties["tasks"]["items"])
         return schema
 

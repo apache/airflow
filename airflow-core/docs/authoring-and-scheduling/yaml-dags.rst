@@ -196,7 +196,9 @@ takes display arguments, e.g. ``tooltip``, ``group_display_name``, ``doc_md``.
 They are taken as written (see `Values are literal by default`_), except that
 ``doc_md`` may also be read from a file with ``{$f: path}``. Any other key is an
 error, including ``default_args`` and callbacks; put those on the group's tasks,
-or through a template. A group must hold at least one task or group.
+or through a template. A group must hold at least one task or group. A group
+can also be mapped, so its tasks run once per element (see `Mapped task
+groups`_).
 
 Group arguments
 ~~~~~~~~~~~~~~~
@@ -728,7 +730,8 @@ Each element of ``list_files``'s output sets ``path`` and ``size``, and every
 instance shares ``bucket``. An element that leaves ``size`` out gets the
 ``default``; one that leaves out an argument without a default fails its
 instance. A template may carry ``{$: expand}`` arguments, so tasks that extend
-it share one handler signature; ``$expand`` itself is only allowed on a task.
+it share one handler signature; ``$expand`` itself is only allowed on a task or
+a group.
 
 Using the results of a mapped task
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -739,6 +742,80 @@ of every instance of a mapped ``task``, in map-index order.
 Mapped tasks in YAML do not support ``map_index_template``, and cannot
 transform each element of a source before expanding over it yet. Transform the
 elements in an upstream task instead.
+
+Mapped task groups
+~~~~~~~~~~~~~~~~~~
+
+A task group can be mapped too: every task in it runs once per element, and each
+instance of the group reads its own element. Mark the group's arguments in its
+``with:`` exactly as a task's are marked:
+
+.. code-block:: yaml
+
+    - id: list_regions            # returns e.g. ["eu", "us", "apac"]
+      run: {}
+
+    - group: load_region
+      with:
+        bucket: raw
+        region: {$expand: {$x: list_regions}}
+      tasks:
+        - id: extract
+          run:
+            bucket: {$arg: bucket}
+            region: {$arg: region}
+        - id: load
+          run:
+            rows: {$x: .extract}  # this instance's extract
+
+    - id: summarize
+      run:
+        loaded: {$x: load_region.load}  # every instance's result
+
+The tasks read the group's arguments with ``$arg`` (see `Group arguments`_).
+``{$arg: region}`` reads this instance's region, and ``{$arg: bucket}`` the
+value every instance shares. An argument that is mapped has its value only when
+the task runs, so a task cannot read part of it with ``at``. On a ``uses:``
+task, a mapped argument may only be passed to a field the operator templates.
+
+Inside the group, ``$x`` to another of its tasks reads that task's result in the
+same instance. From outside, ``$x`` reads every instance's result, as for a
+mapped task. The group runs after every task it expands over.
+
+To set several arguments from one element, put ``$expand`` as a key of the
+group's ``with:``, and mark each argument the elements set with ``{$: expand}``:
+
+.. code-block:: yaml
+
+    - group: copy_tables
+      with:
+        source: {$: expand}
+        target: {$: expand}
+        mode: append
+        $expand: {$x: list_pairs}   # e.g. [{source: a, target: b}, ...]
+      tasks:
+        - id: check
+          run:
+            table: {$arg: source}
+        - id: copy
+          run:
+            src: {$arg: source}
+            dst: {$arg: target}
+            mode: {$arg: mode}
+
+Each element fills the group's arguments by name, and each task picks the ones
+it needs. An argument is looked up in the element only when a task reads it, so
+an element without a key fails only the task instances that read it, and a key
+that is no argument of the group is ignored. A group's ``{$: expand}`` cannot
+have a ``default``. In a literal list of elements, the values are taken as they
+are: ``$t`` and ``$x`` are not allowed inside an element. A group uses either
+this form or argument-level ``$expand``, not both.
+
+A template may give a group its ``{$: expand}`` arguments, so several groups
+share one signature, but ``$expand`` itself is written on each group. A task or
+group inside a mapped group cannot be mapped yet. A task with ``trigger_rule:
+always`` directly in a mapped group is an error once the group is connected to
+another task, including a task it expands over.
 
 Python objects
 --------------
@@ -957,7 +1034,6 @@ implemented in a future release.
 * **Assets.** A task's ``inlets`` and ``outlets`` can only be given as Python
   objects with ``$import``, and not on a ``run:`` task (see `Inlets and
   outlets`_). A Dag cannot be scheduled on an asset (see `Scheduling`_).
-* **Mapped task groups.** A task group cannot be mapped (see `Task groups`_).
 * **Arguments of a mapped code task.** A ``run:`` task can be mapped (see
   `Mapped tasks`_), but its task handler does not receive the arguments yet.
 * **Python objects on other keys.** ``$import`` is recognized only under

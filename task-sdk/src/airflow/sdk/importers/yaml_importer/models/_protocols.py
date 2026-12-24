@@ -50,12 +50,14 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     ImportArgumentLiteral,
     ImportRef,
     Literal,
+    MappedArgRef,
     TemplateRef,
     XComRef,
 )
 
 if TYPE_CHECKING:
     from airflow.sdk import XComArg
+    from airflow.sdk.definitions._internal.expandinput import MappedArgument
     from airflow.sdk.definitions._internal.templater import LiteralValue
     from airflow.sdk.importers.yaml_importer.models._values import Value, _MarkerFlags
 
@@ -76,6 +78,7 @@ class ArgumentContext(Protocol):
     """What a value model needs from the builder to turn itself into an operator argument."""
 
     def build_xcom_arg(self, ref: XComRef) -> XComArg: ...
+    def build_mapped_argument(self, ref: MappedArgRef) -> MappedArgument: ...
     def read_file(self, path: str) -> str: ...
     def ensure_literal(self, value: _T, *, rendered: bool) -> _T | LiteralValue: ...
     def evaluate_import(self, ref: ImportRef) -> Any: ...
@@ -165,6 +168,7 @@ def _check_node_roles() -> None:
     _: tuple[type[ArgumentNode], ...] = (ExpandRef, ExpandPlaceholder)
     _values: tuple[type[ValueNode], ...] = (
         ArgRef,
+        MappedArgRef,
         XComRef,
         TemplateRef,
         FileRef,
