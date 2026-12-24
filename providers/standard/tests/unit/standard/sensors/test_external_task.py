@@ -79,6 +79,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
 )
+from unit.standard.utils.test_sensor_helper import task_states_or_not_found
 
 
 def _make_dagbag(dag_folder):
@@ -1436,7 +1437,8 @@ class TestExternalTaskSensorV3:
             op.execute(context=self.context)
 
     @pytest.mark.execution_timeout(10)
-    def test_external_task_sensor_deferrable(self, dag_maker):
+    @pytest.mark.parametrize("check_existence", [True, False])
+    def test_external_task_sensor_deferrable(self, dag_maker, check_existence):
         with dag_maker("test_dag_child"):
             op = ExternalTaskSensor(
                 task_id="test_external_task_sensor_check",
@@ -1444,6 +1446,7 @@ class TestExternalTaskSensorV3:
                 external_task_id="test_task",
                 deferrable=True,
                 allowed_states=["success"],
+                check_existence=check_existence,
             )
 
         with pytest.raises(TaskDeferred) as exc:
@@ -1453,6 +1456,7 @@ class TestExternalTaskSensorV3:
         assert exc.value.trigger.external_dag_id == "test_dag_parent"
         assert exc.value.trigger.external_task_ids == ["test_task"]
         assert exc.value.trigger.logical_dates == [DEFAULT_DATE]
+        assert exc.value.trigger.check_existence is check_existence
 
     def test_poke_interval_set_on_init(self):
         """Test that poke_interval is set on init and the deprecated poll_interval attribute mirrors it."""
@@ -1847,6 +1851,48 @@ class TestExternalTaskSensorV3:
         with expectation:
             op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti})
 
+    @pytest.mark.parametrize(
+        ("task_states", "expectation"),
+        [
+            pytest.param({}, contextlib.nullcontext(False), id="no-known-task"),
+            pytest.param({"a": "success"}, contextlib.nullcontext(False), id="known-task-done"),
+            pytest.param({"a": "failed"}, pytest.raises(ExternalTaskFailedError), id="known-task-failed"),
+            pytest.param({"a": "skipped"}, pytest.raises(AirflowSkipException), id="known-task-skipped"),
+            pytest.param({"a": "success", "b": None}, contextlib.nullcontext(False), id="task-added"),
+            pytest.param(
+                {"a": "success", "b": "success"}, contextlib.nullcontext(True), id="added-task-done"
+            ),
+        ],
+    )
+    def test_poke_waits_for_unknown_task_and_acts_on_the_others(self, task_states, expectation):
+        op = ExternalTaskSensor(
+            task_id=TASK_ID,
+            external_dag_id=EXTERNAL_DAG_ID,
+            external_task_ids=["a", "b"],
+            failed_states=[State.FAILED],
+            skipped_states=[State.SKIPPED],
+        )
+        ti = mock.MagicMock(spec=["get_task_states", "xcom_push"])
+        ti.get_task_states.side_effect = task_states_or_not_found(task_states)
+
+        with expectation as expected:
+            assert op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti}) is expected
+
+    def test_poke_with_check_existence_raises_for_unknown_task(self):
+        from airflow.sdk.exceptions import AirflowRuntimeError
+
+        op = ExternalTaskSensor(
+            task_id=TASK_ID,
+            external_dag_id=EXTERNAL_DAG_ID,
+            external_task_ids=["a", "b"],
+            check_existence=True,
+        )
+        ti = mock.MagicMock(spec=["get_task_states", "xcom_push"])
+        ti.get_task_states.side_effect = task_states_or_not_found({"a": "success"})
+
+        with pytest.raises(AirflowRuntimeError, match="Task b not found in DAG"):
+            op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti})
+
     def test_get_logical_date(self):
         """For AF 3, we check for logical date or dag_run.run_after  in context."""
 
@@ -2084,10 +2130,27 @@ class TestExternalTaskAsyncSensor:
         ti.get_task_states.assert_called_once_with(
             dag_id=EXTERNAL_DAG_ID,
             task_ids=[EXTERNAL_TASK_ID],
-            task_group_id=None,
             logical_dates=[DEFAULT_DATE],
         )
         ti.xcom_push.assert_called_once_with(key=XCOM_EXTERNAL_RUN_IDS, value=["run_a", "run_b"])
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Run IDs are looked up through the Task SDK")
+    def test_defer_execute_complete_pushes_external_run_ids_despite_unknown_task(self):
+        sensor = ExternalTaskSensor(
+            task_id=TASK_ID,
+            external_task_ids=[EXTERNAL_TASK_ID, "unknown"],
+            external_dag_id=EXTERNAL_DAG_ID,
+            deferrable=True,
+        )
+        ti = mock.MagicMock(spec=["get_task_states", "xcom_push"])
+        ti.get_task_states.side_effect = task_states_or_not_found({EXTERNAL_TASK_ID: "failed"})
+
+        with pytest.raises(ExternalDagFailedError):
+            sensor.execute_complete(
+                context={"logical_date": DEFAULT_DATE, "ti": ti}, event={"status": "failed"}
+            )
+
+        ti.xcom_push.assert_called_once_with(key=XCOM_EXTERNAL_RUN_IDS, value=["run_id"])
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Run IDs are looked up through the Task SDK")
     @pytest.mark.parametrize(

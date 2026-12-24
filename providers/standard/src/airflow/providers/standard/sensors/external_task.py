@@ -76,6 +76,7 @@ if TYPE_CHECKING:
 
     from airflow.providers.common.compat.sdk import Context, TaskInstanceKey
     from airflow.providers.standard.utils.sensor_helper import StatesByRunAndTask, TaskStatesByRun
+    from airflow.sdk.types import RuntimeTaskInstanceProtocol
 
 XCOM_EXTERNAL_RUN_IDS = "external_run_ids"
 
@@ -196,7 +197,8 @@ class ExternalTaskSensor(BaseSensorOperator):
     :param check_existence: Set to `True` to check if the external task exists (when
         external_task_id is not None) or check if the DAG to wait for exists (when
         external_task_id is None), and immediately cease waiting if the external task
-        or DAG does not exist (default value: False).
+        or DAG does not exist (default value: False). With `False` the sensor keeps waiting for
+        a task that does not exist, and still acts on the states of the other tasks.
     :param poke_interval: polling period in seconds to check for the status
     :param poll_interval: (DEPRECATED) use ``poke_interval`` instead
     :param deferrable: Run sensor in deferrable mode
@@ -378,8 +380,6 @@ class ExternalTaskSensor(BaseSensorOperator):
         from airflow.providers.standard.utils.sensor_helper import (
             _count_runs_by_task_states,
             _get_count_by_matched_states,
-            _states_by_run_and_task,
-            _unambiguous_task_id_groups,
         )
 
         self._has_checked_existence = True
@@ -397,20 +397,9 @@ class ExternalTaskSensor(BaseSensorOperator):
             nonlocal task_states_by_run, group_task_states
             if self.external_task_ids:
                 # States per task instance rather than a count: a mapped task has one task instance per
-                # map index. Read once per poke for the failed, skipped and allowed checks; ids whose state
-                # keys could be confused ("load" and "load_1") are asked for in separate calls.
+                # map index. Read once per poke for the failed, skipped and allowed checks.
                 if task_states_by_run is None:
-                    task_states_by_run = _states_by_run_and_task(
-                        (
-                            group,
-                            ti.get_task_states(
-                                dag_id=self.external_dag_id,
-                                task_ids=group,
-                                logical_dates=list(dttm_filter),
-                            ),
-                        )
-                        for group in _unambiguous_task_id_groups(self.external_task_ids)
-                    )
+                    task_states_by_run = self._read_external_task_states(ti, dttm_filter)
                 return _count_runs_by_task_states(
                     task_states_by_run, self.external_task_ids, states, any_instance=any_instance
                 )
@@ -451,6 +440,19 @@ class ExternalTaskSensor(BaseSensorOperator):
         self._push_external_run_ids(context, dttm_filter, _states_read())
         return True
 
+    def _read_external_task_states(
+        self, ti: RuntimeTaskInstanceProtocol, dttm_filter: Sequence[datetime.datetime]
+    ) -> StatesByRunAndTask:
+        from airflow.providers.standard.utils.sensor_helper import _read_states_by_run_and_task
+
+        return _read_states_by_run_and_task(
+            ti.get_task_states,
+            external_dag_id=self.external_dag_id,
+            external_task_ids=self.external_task_ids or [],
+            check_existence=self.check_existence,
+            logical_dates=list(dttm_filter),
+        )
+
     def _push_external_run_ids(
         self,
         context: Context,
@@ -466,11 +468,13 @@ class ExternalTaskSensor(BaseSensorOperator):
         # Runs before the sensor raises or returns its result, so a failure here must not replace that
         # result. Without the XCom, ExternalDagLink falls back to the external Dag page.
         try:
-            if task_states_by_run is None:
-                # The Execution API has no lookup from logical date to run ID; the task states map is keyed by run ID.
+            # The Execution API has no lookup from logical date to run ID; the task states map is keyed by run ID.
+            if task_states_by_run is None and self.external_task_ids:
+                task_states_by_run = self._read_external_task_states(context["ti"], dttm_filter)
+            elif task_states_by_run is None:
                 task_states_by_run = context["ti"].get_task_states(
                     dag_id=self.external_dag_id,
-                    task_ids=list(self.external_task_ids) if self.external_task_ids else None,
+                    task_ids=None,
                     task_group_id=self.external_task_group_id,
                     logical_dates=list(dttm_filter),
                 )
@@ -575,6 +579,7 @@ class ExternalTaskSensor(BaseSensorOperator):
                         logical_dates=list(dttm_filter),
                         run_ids=None,
                         execution_dates=None,
+                        check_existence=self.check_existence,
                     ),
                     method_name="execute_complete",
                 )
