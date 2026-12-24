@@ -38,7 +38,10 @@ ADR records the Java spelling.
    `org.apache.airflow:airflow-provider-amazon` for option B.
 3. Streams are `InputStream` and `OutputStream`, and failures are `IOException`. The runtime does not interrupt a
    killed task, so in a `StoppableTask` the SDK checks `Context.isCancelled()` between the chunks of a path's streams
-   and throws `IOException`. A plain task's JVM exits on SIGTERM, which ends the transfer.
+   and throws `IOException`. Once the task is cancelled, the write stream's `close()` aborts the upload instead of
+   publishing it and throws `IOException`. A killed task then leaves no truncated object, and a task cancelled just
+   before `close()` cannot return a path to an object that does not exist. A plain task's JVM exits on SIGTERM, which
+   ends the transfer.
 4. The runtime writes a returned or pushed path as the Python envelope, and decodes envelopes in XCom pulls and
    argument bindings.
 
@@ -81,13 +84,21 @@ public final class FileInfo {
   public Optional<Instant> lastModified();
 }
 
+/**
+ * The write stream of a FileSystem. close() publishes the object, abort() drops the upload. Once the task is
+ * cancelled, the stream the SDK returns calls abort() from close() and throws IOException.
+ */
+public abstract class AbortableOutputStream extends OutputStream {
+  public abstract void abort() throws IOException;
+}
+
 /** Paths are container/key, as in fsspec. */
 public interface FileSystem {
   FileInfo stat(String path) throws IOException;
   boolean exists(String path) throws IOException;
   Stream<FileInfo> list(String path) throws IOException;
   InputStream openInputStream(String path) throws IOException;
-  OutputStream openOutputStream(String path) throws IOException;
+  AbortableOutputStream openOutputStream(String path) throws IOException;
   void delete(String path, boolean recursive) throws IOException;
   void mkdir(String path, boolean existOk) throws IOException;
   void copy(String src, String dst) throws IOException;
@@ -161,8 +172,8 @@ artifact to add.
 
 Option A, `org.apache.airflow:airflow-sdk-storage`: one generic backend per OpenDAL service, each listed in
 `META-INF/services/org.apache.airflow.sdk.StorageBackend`. A service lists the connection `extra` keys it maps in
-`extraFields()`. `fileSystem` throws an error that names any other key or any storage option, as core ADR-0031
-requires.
+`extraFields()`. `fileSystem` parses `extra` for `config` and throws an error that names any other key or any storage
+option, as core ADR-0031 requires.
 
 ```java
 /** Maps Airflow connections to one OpenDAL service. */
@@ -172,7 +183,8 @@ public abstract class OpenDalBackend implements StorageBackend {
   protected abstract Set<String> connTypes();
   /** The connection extra keys that config maps. */
   protected abstract Set<String> extraFields();
-  protected abstract Map<String, String> config(Connection conn, String container);
+  protected abstract Map<String, String> config(
+      Connection conn, Map<String, Object> extra, String container);
   @Override
   public final FileSystem fileSystem(Client client, String connId, Map<String, Object> storageOptions) throws IOException;
 }
@@ -197,13 +209,14 @@ public final class S3Backend extends OpenDalBackend {
 
   @Override
   protected Set<String> extraFields() {
-    return Set.of();
+    return Set.of("region_name");
   }
 
   @Override
-  protected Map<String, String> config(Connection conn, String container) {
+  protected Map<String, String> config(Connection conn, Map<String, Object> extra, String container) {
     return Map.of(
         "bucket", container,
+        "region", Objects.toString(extra.get("region_name"), ""),
         "access_key_id", Objects.toString(conn.login, ""),
         "secret_access_key", Objects.toString(conn.password, ""));
   }
@@ -231,7 +244,8 @@ public final class S3StorageBackend implements StorageBackend {
 - Compare OpenDAL (`org.apache.opendal:opendal` with a jar per platform, about 26 MB for `linux-x86_64`) with the NIO
   providers (`aws-java-nio-spi-for-s3`, `google-cloud-nio`, `azure-storage-blob-nio`).
 - Check that the bundle jar and the provider directory both serve `ServiceLoader` lookups.
-- Check that a transfer in a `StoppableTask` stops when `Context.isCancelled()` turns true.
+- Check that a transfer in a `StoppableTask` stops when `Context.isCancelled()` turns true, and that `close()` then
+  throws `IOException` and leaves no object in the store.
 
 ## Consequences
 
