@@ -43,14 +43,16 @@ This ADR records the Go spelling of it. Listeners have no Go API.
    the callback's details in core ADR-0020's shape, which follows ADR-0018. `TaskInstance()`
    returns the task instance and whether there is one, since only a task callback has one; its
    nested `DagRun` is nil when the request has no run context, as for a task that ended in the
-   triggerer. `DagRun()` does the same for a Dag or deadline callback. A returned error or a panic
+   triggerer, and then its `MaxTries` is 0 and its `Params` is empty. `DagRun()` does the same for a
+   Dag or deadline callback. `DagID()` and `RunID()` are always set. A returned error or a panic
    is logged; through `execute_callback` it also fails the run. There the client serves what the
    callback supervisor serves (core ADR-0020 decision 5), and task-scoped calls such as XCom writes
    and the task state store return an error. The missed deadline is `MissedDeadline()`, since
    `Deadline()` belongs to the embedded `context.Context`, and the error message is
    `ErrorMessage()`, so the context does not satisfy `error`.
 3. **`DagSpec.Deadline` takes `[]airflow.DeadlineAlert`.** Built-in references come from the
-   `deadline` package, and a custom reference is `python.DeadlineReferenceRef`. `Interval` is a
+   `deadline` package, and a custom reference is `python.DeadlineReferenceRef`. Each built-in
+   reference stores the `evaluation_timing` of core ADR-0020 decision 8. `Interval` is a
    `time.Duration`. An alert's `CallbackFunc` must be a named function, since the runtime finds it
    by its `runtime.FuncForPC` name, such as `example.com/reports.Escalate` (core ADR-0020 decision
    10). The SDK accepts only a top-level function, whose name after the last `/` is
@@ -60,7 +62,8 @@ This ADR records the Go spelling of it. Listeners have no Go API.
    and `python.AsyncCallbackRef` all implement it. It has one exported method, since a type in
    another package cannot implement an unexported one. The SDK rejects at registration a
    `python.AsyncCallbackRef`, or the `Executor` option of `python.CallbackRef`, outside a deadline
-   alert.
+   alert. It also rejects a `kwargs` value that is not plain JSON, which core ADR-0020 decision 2
+   requires, and writes the stored callback itself.
 5. **`TaskSpec` drops `EmailOnFailure` and `EmailOnRetry`.** Core ADR-0020 adds no task email, so
    the fields would never take effect. A failure or retry email is
    `python.CallbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier", ...)`.
@@ -89,7 +92,9 @@ type CallbackContext struct{ context.Context /* unexported fields */ }
 func (c CallbackContext) Client() sdk.Client
 func (c CallbackContext) Logger() *slog.Logger
 func (c CallbackContext) Source() CallbackSource
-func (c CallbackContext) TaskInstance() (TaskInstance, bool)     // task callbacks: ADR-0018's ti, whose DagRun can be nil
+func (c CallbackContext) DagID() string                          // always set
+func (c CallbackContext) RunID() string                          // always set
+func (c CallbackContext) TaskInstance() (TaskInstance, bool)     // task callbacks: ADR-0018's ti, whose DagRun can be nil, MaxTries 0 and Params empty
 func (c CallbackContext) DagRun() (DagRun, bool)                 // Dag and deadline callbacks
 func (c CallbackContext) ErrorMessage() string                   // failure and retry callbacks
 func (c CallbackContext) Reason() string                         // Dag callbacks
@@ -122,6 +127,7 @@ type DeadlineAlert struct {
 type AverageRuntimeOptions struct{ MaxRuns, MinRuns int }   // 0 takes Python's default
 func DagRunLogicalDate() airflow.DeadlineReference
 func DagRunQueuedAt() airflow.DeadlineReference
+func DagRunExecutionStarted() airflow.DeadlineReference
 func FixedDatetime(at time.Time) airflow.DeadlineReference
 func AverageRuntime(opts ...AverageRuntimeOptions) airflow.DeadlineReference
 
@@ -149,14 +155,12 @@ func notifyTeam(ctx airflow.CallbackContext) error {
     if err != nil {
         return err
     }
-    run, _ := ctx.DagRun()
-    ctx.Logger().Info("succeeded", "dag_id", run.DagID, "run_id", run.RunID, "notify", channel)
+    ctx.Logger().Info("succeeded", "dag_id", ctx.DagID(), "run_id", ctx.RunID(), "notify", channel)
     return nil
 }
 
 func page(ctx airflow.CallbackContext) error {
-    run, _ := ctx.DagRun()
-    ctx.Logger().Error("failed", "dag_id", run.DagID, "reason", ctx.Reason())
+    ctx.Logger().Error("failed", "dag_id", ctx.DagID(), "reason", ctx.Reason())
     return nil
 }
 
@@ -167,9 +171,8 @@ func pageTask(ctx airflow.CallbackContext) error {
 }
 
 func escalate(ctx airflow.CallbackContext) error {
-    run, _ := ctx.DagRun()
     if d, ok := ctx.MissedDeadline(); ok {
-        ctx.Logger().Error("missed deadline", "dag_id", run.DagID, "deadline", d.DeadlineTime)
+        ctx.Logger().Error("missed deadline", "dag_id", ctx.DagID(), "deadline", d.DeadlineTime)
     }
     return nil
 }
@@ -218,7 +221,9 @@ func newDag() *airflow.DagRef {
 
 - `internal/genspec` stops excluding `deadline`, adds the callback fields and leaves out
   `email_on_failure` and `email_on_retry`; the serializer writes `has_on_*_callback` from the
-  callback fields.
+  callback fields. It also writes the Python references to `callback_defs` and the callback types
+  with a function to `sdk_callback_types`, in `partial_kwargs` for a mapped task (core ADR-0020
+  decision 2).
 - The runtime handles the callback startup messages of core ADR-0020 beside `StartupDetails`, and
   sends `TaskStarted`, with the task's metadata, as its first message. `TaskState` and `RetryTask`
   carry the failure message in their new `error`.
@@ -226,4 +231,5 @@ func newDag() *airflow.DagRef {
   `listeners`, through Python listeners, as supported. The `stub-task-handler` entry of
   `task-callbacks` stays unsupported. The new
   `deadline-alerts` capability goes into `CAPABILITY_DIMENSIONS` of the compat matrix script with
-  its group and tier, and is marked supported for Python references only until ADR-0022 lands.
+  its group and tier, and is marked supported for Python references only until ADR-0022 is
+  implemented.

@@ -43,11 +43,12 @@ This ADR records the TypeScript spelling of it. Listeners have no TypeScript API
    task-scoped calls such as XCom writes and the task state store throw. `CallbackContext` follows
    core ADR-0020's shape, which follows ADR-0018: `ti`, with its nested `dagRun`, is set only for a
    task callback, and the top-level `dagRun` only for a Dag or deadline callback. Each is null
-   otherwise, and `ti.dagRun` is null when the request has no run context, as for a task that ended
-   in the triggerer.
+   otherwise. `dagId` and `runId` are always set. When the request has no run context, as for a task
+   that ended in the triggerer, `ti.dagRun` and `ti.maxTries` are null and `ti.params` is empty.
 3. **`DagSpec.deadline` takes `DeadlineAlert` objects.** Built-in references come from the
-   `deadlines` module, and a custom reference is `python.deadlineReferenceRef`. `interval` is
-   seconds. An alert's callback function must be named, since the runtime finds it by its name,
+   `deadlines` module, and a custom reference is `python.deadlineReferenceRef`. Each built-in
+   reference stores the `evaluation_timing` of core ADR-0020 decision 8. `interval` is seconds. An
+   alert's callback function must be named, since the runtime finds it by its name,
    which `airflow-ts-pack` keeps through minification (core ADR-0020 decision 10). The SDK rejects a
    function with an empty name, or with the name `callback` that an inline function takes from the
    alert's key, and two different functions with one name in a Dag. The alert's `name` is optional.
@@ -55,7 +56,9 @@ This ADR records the TypeScript spelling of it. Listeners have no TypeScript API
    types accept `asyncCallbackRef` only in a deadline alert. The `executor` option of `callbackRef`
    is also accepted only there, and the SDK rejects it elsewhere when it builds the Dag. Each ref is
    a plain object with a literal `kind`, so the types tell the refs apart from each other and from a
-   function. The `python` module and `JsonObject` come from ADR-0019, which this ADR extends.
+   function. `kwargs` are a `JsonObject`, the plain JSON core ADR-0020 decision 2 requires, and the SDK
+   writes the stored callback itself. The `python` module and `JsonObject` come from ADR-0019, which
+   this ADR extends.
 5. **`TaskSpec` drops `emailOnFailure` and `emailOnRetry`.** Core ADR-0020 adds no task email, so
    the fields would never take effect. The generator leaves them out of the task fields. A failure
    or retry email is `callbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier", ...)`.
@@ -85,7 +88,9 @@ interface TaskSpec {
 
 interface CallbackContext {
   readonly source: "task" | "dag" | "deadline";
-  readonly ti: TaskInstance | null;      // task callbacks: ADR-0018's ti, whose dagRun can be null
+  readonly dagId: string;                // always set
+  readonly runId: string;                // always set
+  readonly ti: TaskInstance | null;      // task callbacks: ADR-0018's ti, whose dagRun and maxTries can be null
   readonly dagRun: DagRun | null;        // Dag and deadline callbacks
   readonly error: string | null;         // failure and retry callbacks
   readonly reason: string | null;        // Dag callbacks
@@ -107,6 +112,7 @@ interface DeadlineReference { readonly kind: "deadlineReference" }   // built by
 // @apache-airflow/ts-sdk/deadlines
 function dagRunLogicalDate(): DeadlineReference;
 function dagRunQueuedAt(): DeadlineReference;
+function dagRunExecutionStarted(): DeadlineReference;
 function fixedDatetime(at: Date | string): DeadlineReference;   // a string needs an offset
 function averageRuntime(options?: { maxRuns?: number; minRuns?: number }): DeadlineReference;
 
@@ -127,11 +133,11 @@ import { asyncCallbackRef, callbackRef, deadlineReferenceRef } from "@apache-air
 
 async function notifyTeam(ctx: CallbackContext) {
   const channel = await getClient().getVariable("ops_channel");
-  console.log(`${ctx.dagRun?.dagId} ${ctx.dagRun?.runId} succeeded, notifying ${channel}`);
+  console.log(`${ctx.dagId} ${ctx.runId} succeeded, notifying ${channel}`);
 }
-const page = (ctx: CallbackContext) => console.error(`${ctx.dagRun?.dagId} failed: ${ctx.reason}`);
+const page = (ctx: CallbackContext) => console.error(`${ctx.dagId} failed: ${ctx.reason}`);
 const pageTask = (ctx: CallbackContext) => console.error(`${ctx.ti?.taskId} failed: ${ctx.error}`);
-const escalate = (ctx: CallbackContext) => console.error(`${ctx.dagRun?.dagId} missed ${ctx.deadline?.deadlineTime}`);
+const escalate = (ctx: CallbackContext) => console.error(`${ctx.dagId} missed ${ctx.deadline?.deadlineTime}`);
 
 const dag = new Dag("daily_report", {
   queue: "typescript",
@@ -165,7 +171,9 @@ dag.task(async function load() { /* ... */ }, undefined, {
 ## Consequences
 
 - The serializer writes `has_on_*_callback` from these fields and the deadline alerts into
-  `deadline`, which it writes as `null` today.
+  `deadline`, which it writes as `null` today. It also writes the Python references to
+  `callback_defs` and the callback types with a function to `sdk_callback_types`, in `partial_kwargs`
+  for a mapped task (core ADR-0020 decision 2).
 - `DAG_SPEC_KEYS` and `TASK_SPEC_KEYS` gain the new fields, and `TASK_SPEC_KEYS` loses
   `emailOnFailure` and `emailOnRetry` with the generated fields. `package.json` exports the
   `./deadlines` subpath beside ADR-0019's `./python`.
@@ -179,4 +187,5 @@ dag.task(async function load() { /* ... */ }, undefined, {
   `listeners`, through Python listeners, as supported. The `stub-task-handler` entry of
   `task-callbacks` stays unsupported. The new
   `deadline-alerts` capability goes into `CAPABILITY_DIMENSIONS` of the compat matrix script with
-  its group and tier, and is marked supported for Python references only until ADR-0022 lands.
+  its group and tier, and is marked supported for Python references only until ADR-0022 is
+  implemented.
