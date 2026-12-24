@@ -264,6 +264,9 @@ class PythonSidecar(WatchedSubprocess):
             logger=logger,
             target=target,
             use_exec=task_process_uses_exec(),
+            # Its own process group, as a task process has, so stopping it also stops what a map() callable
+            # started.
+            new_process_group=True,
             on_ready=on_ready,
             on_exit=on_exit,
         )

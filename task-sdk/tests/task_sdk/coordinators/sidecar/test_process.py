@@ -465,6 +465,7 @@ def test_starts_like_a_task_process(mock_start, uses_exec):
     kwargs = mock_start.call_args.kwargs
     assert kwargs["target"] is run_task_sidecar
     assert kwargs["use_exec"] is uses_exec
+    assert kwargs["new_process_group"] is True
     assert kwargs["id"] == task_id
     assert kwargs["client"] is client
     assert kwargs["selector"] is selector
