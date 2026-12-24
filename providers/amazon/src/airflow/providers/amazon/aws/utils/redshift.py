@@ -24,6 +24,16 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+# Matches the tables an unqualified name resolves to through the session's search_path.
+VISIBLE_TABLE_FILTER = """exists (
+                select 1
+                from pg_catalog.pg_class c
+                    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+                where n.nspname = kcu.table_schema
+                and c.relname = kcu.table_name
+                and pg_catalog.pg_table_is_visible(c.oid)
+            )"""
+
 
 def build_credentials_block(credentials: ReadOnlyCredentials) -> str:
     """
