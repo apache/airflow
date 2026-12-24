@@ -2271,8 +2271,8 @@ class TriggerRunner:
             # Safety net: cancel any shared-stream poll tasks whose group
             # survived per-trigger cleanup. The normal eviction path is
             # ``SharedStreamManager.unsubscribe`` in ``run_trigger``'s
-            # finally; this call only matters when that path was bypassed
-            # (e.g. the unsubscribe coroutine raised and was swallowed).
+            # finally; for those groups this only waits for broker advances
+            # still running, which would be cut short when the loop closes.
             await self._shared_streams.stop_all()
         # Wait for supporting tasks to complete
         await watchdog
