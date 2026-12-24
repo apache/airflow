@@ -318,7 +318,11 @@ class TestKafkaSharedStreamProducerIntegration:
 
             _produce(topic, [b"m1", b"m2", b"m3"])
             await _wait_until(lambda: len(staying_values) == 4)
-            await _wait_until(lambda: self._get_committed(topic) == 4)
+            # The record follows the advance that commits the offsets.
+            group = manager._groups[key]
+            await _wait_until(
+                lambda: self._get_committed(topic) == 4 and not group._outstanding and not group._advancing
+            )
             manager.subscribe(trigger_id=3, trigger=make_leaving_trigger(), key=key)
 
             missed = [
@@ -381,4 +385,64 @@ class TestKafkaSharedStreamProducerIntegration:
                 await _cancel(returned_task)
             await manager.unsubscribe(3, key)
             await manager.unsubscribe(2, key)
+            await manager.unsubscribe(1, key)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("resolution", "missed_count"),
+        [
+            pytest.param("discard-then-leave", 1, id="discard-then-leave"),
+            pytest.param("leave-then-discard", 1, id="leave-then-discard"),
+            pytest.param("persisted", 0, id="persisted"),
+        ],
+    )
+    async def test_paused_watcher_is_told_of_the_message_whose_event_was_discarded(
+        self, caplog, resolution, missed_count
+    ):
+        topic = f"shared-stream-it-paused-{uuid.uuid4().hex[:8]}"
+        _produce(topic, [b"m0"])
+        staying = KafkaSharedStreamTrigger(topics=[topic], kafka_config_id=self.conn_id, poll_timeout=1)
+        key = staying.shared_stream_key()
+
+        def make_paused_trigger():
+            return KafkaSharedStreamTrigger(topics=[topic], kafka_config_id=self.conn_id, poll_timeout=0.5)
+
+        manager = SharedStreamManager()
+        staying_values: list = []
+        staying_task = asyncio.create_task(
+            _collect_into(manager.subscribe(trigger_id=1, trigger=staying, key=key), staying_values)
+        )
+        try:
+            paused_stream = manager.subscribe(trigger_id=2, trigger=make_paused_trigger(), key=key)
+            assert await asyncio.wait_for(anext(paused_stream), timeout=30) == b"m0"
+            # The watcher derived a trigger event from m0 when its Dag was paused.
+            seq = manager.bind_pending_event(trigger_id=2, key=key)
+            assert seq is not None
+            if resolution == "discard-then-leave":
+                manager.mark_discarded([seq])
+                await manager.unsubscribe(2, key)
+            elif resolution == "leave-then-discard":
+                await manager.unsubscribe(2, key)
+                manager.mark_discarded([seq])
+            else:
+                manager.confirm_persisted([seq])
+                await manager.unsubscribe(2, key)
+            # The other watcher took m0, so it is committed either way; the record follows the advance.
+            group = manager._groups[key]
+            await _wait_until(
+                lambda: self._get_committed(topic) == 1 and not group._outstanding and not group._advancing
+            )
+            manager.subscribe(trigger_id=3, trigger=make_paused_trigger(), key=key)
+
+            missed = [
+                (e["lane"], e["consumed"], e["unresolved"], e["first_position"], e["last_position"])
+                for e in caplog
+                if e["event"]
+                == "Shared stream subscriber missed events the other subscribers consumed while it was away"
+            ]
+            assert missed == [((topic, 0), 1, 0, 0, 0)] * missed_count
+        finally:
+            await _cancel(staying_task)
+            await manager.unsubscribe(2, key)
+            await manager.unsubscribe(3, key)
             await manager.unsubscribe(1, key)
