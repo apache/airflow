@@ -2419,6 +2419,24 @@ class TestWatchedSubprocessKill:
         # Validate that `_check_subprocess_exit` is called
         mock_process.wait.assert_called_once_with(timeout=0)
 
+    def test_service_subprocess_sleeps_when_exit_status_already_collected(
+        self, watched_subprocess, mock_process
+    ):
+        """Sleep via selector.select instead of busy-spinning if wait() returns None."""
+        watched_subprocess.selector.get_map.return_value = {}
+        watched_subprocess.selector.select.return_value = []
+        mock_process.wait.return_value = None
+
+        assert watched_subprocess._service_subprocess(max_wait_time=1.0) is None
+        assert watched_subprocess._process_exit_monotonic is not None
+        watched_subprocess.selector.select.assert_not_called()
+
+        mock_process.wait.reset_mock()
+
+        assert watched_subprocess._service_subprocess(max_wait_time=1.0) is None
+        watched_subprocess.selector.select.assert_called_once_with(timeout=1.0)
+        mock_process.wait.assert_called_once_with(timeout=0)
+
     def test_max_wait_time_prevents_cpu_spike(self, watched_subprocess, mock_process, monkeypatch):
         """Test that max_wait_time calculation prevents CPU spike when heartbeat timeout is reached."""
         # Mock the configuration to reproduce the CPU spike scenario

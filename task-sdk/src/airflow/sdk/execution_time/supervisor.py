@@ -1448,7 +1448,7 @@ class WatchedSubprocess:
         """
         # Ensure minimum timeout to prevent CPU spike with tight loop when timeout is 0 or negative
         timeout = max(0.01, max_wait_time)
-        if self.selector.get_map():
+        if self.selector.get_map() or self._process_exit_monotonic is not None:
             events = self.selector.select(timeout=timeout)
         else:
             events = []
