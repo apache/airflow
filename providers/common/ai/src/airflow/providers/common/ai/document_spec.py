@@ -390,6 +390,8 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
     @model_validator(mode="after")
     def _check(self) -> DocumentSpec:
         for name, part in (("domain", self.domain), ("document_type", self.document_type)):
+            if not part.strip():
+                raise ValueError(f"{name} is empty, and it is part of every document's ID")
             if "/" in part:
                 raise ValueError(
                     f"{name} {part!r} can't hold a '/', which separates the parts of a document's ID"

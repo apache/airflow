@@ -1030,6 +1030,8 @@ def test_a_translation_without_a_language_is_held_back(language):
             "'a' has a default that breaks its own rules: a='Zzz' is not one of ['A', 'B']",
             id="default-outside-allowed",
         ),
+        pytest.param({"domain": ""}, "domain is empty", id="empty-domain"),
+        pytest.param({"document_type": " "}, "document_type is empty", id="blank-type"),
         pytest.param(
             {"domain": "US/Financials"}, "domain 'US/Financials' can't hold a '/'", id="slash-in-domain"
         ),
