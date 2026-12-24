@@ -69,7 +69,8 @@ class TestSingularityOperator:
             },
         )
 
-        client_mock.pull.return_value = "/tmp/busybox_latest.sif"
+        pull_lines = iter(["Pulling base image"])
+        client_mock.pull.return_value = ("/tmp/busybox_latest.sif", pull_lines)
         client_mock.instance.return_value = instance
         client_mock.execute.return_value = {"return_code": 0, "message": "message"}
 
@@ -86,6 +87,8 @@ class TestSingularityOperator:
             "/tmp/busybox_latest.sif", options=[], args=None, start=False
         )
         client_mock.pull.assert_called_once_with("docker://busybox", stream=True, pull_folder="/tmp")
+        # The pull only runs when the streamed output is read, so it must have been consumed
+        assert list(pull_lines) == []
         client_mock.execute.assert_called_once_with(mock.ANY, "echo hello", return_result=True)
 
     @pytest.mark.parametrize(
@@ -122,7 +125,7 @@ class TestSingularityOperator:
                 "stop.return_value": 0,
             },
         )
-        client_mock.pull.return_value = "docker://busybox"
+        client_mock.pull.return_value = ("docker://busybox", iter([]))
         client_mock.instance.return_value = instance
         client_mock.execute.return_value = {"return_code": 0, "message": "message"}
 
@@ -165,7 +168,7 @@ class TestSingularityOperator:
                 "stop.return_value": 0,
             },
         )
-        client_mock.pull.return_value = "docker://busybox"
+        client_mock.pull.return_value = ("docker://busybox", iter([]))
         client_mock.instance.return_value = instance
         client_mock.execute.return_value = {"return_code": 0, "message": "message"}
 
