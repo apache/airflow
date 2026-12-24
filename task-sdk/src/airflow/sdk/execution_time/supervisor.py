@@ -325,6 +325,16 @@ STATES_SENT_DIRECTLY: frozenset[TaskInstanceState | str] = frozenset(
     }
 )
 
+# States a task resumes from in a later run of the same attempt. Ending the task process once the server
+# has accepted one of them must not fail the task or call its on_kill().
+SUSPENDED_STATES: frozenset[TaskInstanceState | str] = frozenset(
+    {
+        TaskInstanceState.DEFERRED,
+        TaskInstanceState.UP_FOR_RESCHEDULE,
+        TaskInstanceState.AWAITING_INPUT,
+    }
+)
+
 # Setting a fair buffer size here to handle most message sizes. Intention is to enforce a buffer size
 # that is big enough to handle small to medium messages while not enforcing hard latency issues
 BUFFER_SIZE = 4096
@@ -2039,16 +2049,18 @@ class ActivitySubprocess(WatchedSubprocess):
         if (time.monotonic() - self._task_end_time_monotonic) <= TASK_OVERTIME_THRESHOLD:
             return
         self._overtime_killed = True
-        if self._terminal_state == TaskInstanceState.AWAITING_INPUT:
+        if self._terminal_state in SUSPENDED_STATES:
             self.process_log.warning(
-                "Task process was still running after the task stopped to wait for input; ending it. "
-                "The task is not affected and resumes once it is answered. "
+                "Task process was still running after the task was suspended; ending it. "
+                "The task is not affected and resumes later. "
                 "Modify `task_success_overtime` setting in [core] section of "
                 "Airflow configuration to change this limit.",
+                suspended_state=self._terminal_state,
                 overtime_seconds=TASK_OVERTIME_THRESHOLD,
             )
             # Not SIGTERM: the task runner answers it by calling the task's on_kill(), which
-            # cancels what the task started before it parked, and then carries on running.
+            # cancels what the task started before it was suspended, such as the work a
+            # deferral's trigger waits on, and then carries on running.
             self.kill(signal.SIGKILL)
         else:
             reported = self._has_reported_state
@@ -2212,18 +2224,22 @@ class ActivitySubprocess(WatchedSubprocess):
     ) -> RequestResult:
         self._rendered_map_index = msg.rendered_map_index
         self._send_terminal_state_msg(msg)
-        if self._terminal_state == TaskInstanceState.AWAITING_INPUT:
-            # The server accepted the park. What still runs in the task process (listeners, extra
-            # links) gets the same overtime limit as after success, so a listener that hangs
-            # cannot hold the worker slot.
-            self._task_end_time_monotonic = time.monotonic()
+        self._start_overtime_if_suspended()
         return None, {}
 
     def _handle_reschedule_task(
         self, msg: RescheduleTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
         self._send_terminal_state_msg(msg)
+        self._start_overtime_if_suspended()
         return None, {}
+
+    def _start_overtime_if_suspended(self) -> None:
+        if self._terminal_state in SUSPENDED_STATES:
+            # The server accepted the suspension. What still runs in the task process (listeners,
+            # extra links) gets the same overtime limit as after success, so a listener that hangs
+            # cannot hold the worker slot.
+            self._task_end_time_monotonic = time.monotonic()
 
     def _handle_skip_downstream_tasks(
         self, msg: SkipDownstreamTasks, log: FilteringBoundLogger, req_id: int
@@ -3285,8 +3301,8 @@ def supervise_task(
     :param client: Optional preconfigured client for communication with the server (Mostly for tests).
     :param sentry_integration: If the executor has a Sentry integration, import
         path to a callable to initialize it (empty means no integration).
-    :return: Exit code of the process, or 0 for a task that stopped to wait for input, whose
-        process may have been ended in overtime.
+    :return: Exit code of the process, or 0 for a task that deferred, was rescheduled or stopped
+        to wait for input, whose process may have been ended in overtime.
     :raises ValueError: If server URL is empty or invalid.
     :raises InvalidCoordinatorError: If the coordinator for the task is not
         configured correctly.
@@ -3380,8 +3396,8 @@ def supervise_task(
                 duration=end - start,
                 final_state=result.final_state,
             )
-            if result.final_state == TaskInstanceState.AWAITING_INPUT:
-                # A parked task did not fail, even when its process was stopped in overtime.
+            if result.final_state in SUSPENDED_STATES:
+                # A suspended task did not fail, even when its process was stopped in overtime.
                 # Executors that read this exit code must not report the task as failed.
                 return 0
             return result.exit_code

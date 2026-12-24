@@ -1,0 +1,13 @@
+A task process still running ``[core] task_success_overtime`` seconds after its task defers or is rescheduled is now ended
+
+Until now, nothing limited how long a task process kept running after its task deferred or was rescheduled.
+Work that still runs in the process at that point, such as ``before_stopping`` listeners, operator extra
+links and the rendered-fields update, could hold the worker slot indefinitely if it hung.
+
+The supervisor now ends the process ``[core] task_success_overtime`` seconds (20 by default) after the server
+accepts the deferral or reschedule, as it already does after a task succeeds or stops to wait for input. A
+warning in the task log records it. The process is ended with ``SIGKILL``, so the task's ``on_kill()`` is not
+called and the work the trigger waits on is not cancelled. The task is not affected and resumes as usual.
+
+If a listener or extra link legitimately needs longer than the limit after a deferral, raise
+``[core] task_success_overtime``.
