@@ -706,9 +706,9 @@ class TestReadStatesByRunAndTask:
         [
             pytest.param(["a", "b"], {"a": ["success"], "b": ["failed"]}, [["a", "b"]], id="all-known"),
             pytest.param(
-                ["a", "unknown", "b"],
-                {"a": ["success"], "b": ["failed"]},
-                [["a", "unknown", "b"], ["a"], ["unknown"], ["b"]],
+                ["a", "b", "unknown", "c"],
+                {"a": ["success"], "b": ["failed"], "c": ["success"]},
+                [["a", "b", "unknown", "c"], ["a", "b"], ["unknown", "c"], ["unknown"], ["c"]],
                 id="one-unknown",
             ),
             pytest.param(
@@ -719,7 +719,7 @@ class TestReadStatesByRunAndTask:
     )
     def test_unknown_task_has_no_states(self, task_ids, expected_states, expected_requests):
         get_task_states = mock.MagicMock(
-            spec=[], side_effect=task_states_or_not_found({"a": "success", "b": "failed"})
+            spec=[], side_effect=task_states_or_not_found({"a": "success", "b": "failed", "c": "success"})
         )
 
         states_by_run = _read_states_by_run_and_task(

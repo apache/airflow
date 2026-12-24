@@ -269,7 +269,9 @@ def _read_states_by_run_and_task(
         if len(task_ids) == 1:
             log.info("Dag %s has no task %s, waiting for it", external_dag_id, task_ids[0])
             return []
-        return [response for task_id in task_ids for response in read([task_id])]
+        # Halves rather than single tasks: a long list with one unknown task then takes few requests per poke.
+        middle = len(task_ids) // 2
+        return read(task_ids[:middle]) + read(task_ids[middle:])
 
     return _states_by_run_and_task(
         response for group in _unambiguous_task_id_groups(external_task_ids) for response in read(group)
