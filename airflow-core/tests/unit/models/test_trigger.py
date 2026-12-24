@@ -2797,3 +2797,26 @@ def test_submit_event_reports_an_event_discarded_by_paused_watchers(
         "log_level": "warning",
     }
     assert (dropped in caplog) is not expected
+
+
+def test_submit_event_reports_an_event_discarded_without_watchers(session, caplog):
+    """An event that is in flight when a paused Dag's watchers are removed is reported, not lost silently."""
+    trigger = _create_watched_trigger(session)
+    trigger.used_by_ref = {"kind": "asset_watcher"}
+    trigger_id = trigger.id
+    session.commit()
+
+    assert Trigger.submit_event(trigger_id=trigger_id, event=TriggerEvent(True), session=session) is False
+    assert {
+        "event": f"Dropped an event of trigger {trigger_id}: no asset watcher uses it any more",
+        "log_level": "warning",
+    } in caplog
+
+    session.delete(trigger)
+    session.commit()
+
+    assert Trigger.submit_event(trigger_id=trigger_id, event=TriggerEvent(True), session=session) is False
+    assert {
+        "event": f"Dropped an event of trigger {trigger_id}: the trigger was already deleted",
+        "log_level": "warning",
+    } in caplog
