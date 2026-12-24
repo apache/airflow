@@ -1006,7 +1006,12 @@ class TestRunSkillScript:
     @pytest.mark.asyncio
     async def test_long_output_is_truncated(self, skill_dir, monkeypatch):
         monkeypatch.setattr(skill_files, "_MAX_SCRIPT_OUTPUT_BYTES", 10)
-        self.write_script(skill_dir, "scripts/long.py", "print('x' * 100)\n")
+        # The script must still be running when the output cap is hit, so it is reported as killed.
+        # If CI fails here with "[output truncated at 10 bytes]" (no "and the script was killed"),
+        # send a PR to make the sleep a bit longer.
+        self.write_script(
+            skill_dir, "scripts/long.py", "import time\nprint('x' * 100, flush=True)\ntime.sleep(1)\n"
+        )
 
         output = await call(
             make_toolset(skill_dir), "run_skill_script", skill_name="demo", script="scripts/long.py"
