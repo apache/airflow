@@ -200,6 +200,18 @@ class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
     instructions_to_migrate_to_previous_version = ()
 
 
+class ReturnNotFoundForTasksUnknownToRuns(VersionChangeWithSideEffects):
+    """
+    Return 404 for a task or task group that the Dag versions of the named runs do not have.
+
+    Older clients get the states of the other tasks. For a task group that only the latest Dag version
+    has, they get its task instances in the named runs, usually none.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
+
+
 class AddRegionToXComFilterParams(VersionChange):
     """Add the `region_id` and `region_index` fields to GetXcomFilterParams, to name the producer's pass."""
 
