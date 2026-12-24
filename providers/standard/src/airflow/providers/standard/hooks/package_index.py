@@ -19,9 +19,11 @@
 
 from __future__ import annotations
 
-import subprocess
+import base64
+import urllib.error
+import urllib.request
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from airflow.providers.common.compat.sdk import BaseHook
 
@@ -77,19 +79,26 @@ class PackageIndexHook(BaseHook):
         return self._get_basic_auth_conn_url(index_url, conn.login, conn.password)
 
     def test_connection(self) -> tuple[bool, str]:
-        """Test connection to package index url."""
-        conn_url = self.get_connection_url()
-        proc = subprocess.run(
-            ["pip", "search", "not-existing-test-package", "--no-input", "--index", conn_url],
-            check=False,
-            capture_output=True,
-        )
-        conn = self.get_connection(self.pi_conn_id)
-        if proc.returncode not in [
-            0,  # executed successfully, found package
-            23,  # executed successfully, didn't find any packages
-            #      (but we do not expect it to find 'not-existing-test-package')
-        ]:
-            return False, f"Connection test to {conn.host} failed. Error: {str(proc.stderr)}"
+        """
+        Test connection to package index url.
 
-        return True, f"Connection to {conn.host} tested successfully!"
+        Fetch the index URL, which every simple repository (PEP 503) serves. ``pip search``
+        is not used: it calls the XML-RPC search API, which simple indexes and PyPI do not offer.
+        """
+        url = urlparse(self.get_connection_url())
+        # urllib does not send credentials embedded in the URL, so move them into a header.
+        index_url = url._replace(netloc=url.netloc.split("@")[-1]).geturl()
+        request = urllib.request.Request(index_url)
+        if url.username:
+            credentials = f"{unquote(url.username)}:{unquote(url.password or '')}"
+            request.add_header("Authorization", f"Basic {base64.b64encode(credentials.encode()).decode()}")
+
+        try:
+            with urllib.request.urlopen(request, timeout=30):
+                pass
+        except urllib.error.HTTPError as e:
+            return False, f"Connection test to {index_url} failed. Error: HTTP {e.code} {e.reason}"
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            return False, f"Connection test to {index_url} failed. Error: {e}"
+
+        return True, f"Connection to {index_url} tested successfully!"
