@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from moto import mock_aws
@@ -64,7 +65,7 @@ class TestGlueDataBrewOperator:
         assert op.hook._config is None
 
     @mock.patch.object(GlueDataBrewHook, "conn")
-    @mock.patch.object(GlueDataBrewHook, "get_waiter")
+    @mock.patch.object(GlueDataBrewHook, "get_waiter", autospec=True)
     def test_start_job_wait_for_completion(self, mock_hook_get_waiter, mock_conn):
         TEST_RUN_ID = "12345"
         operator = GlueDataBrewStartJobOperator(
@@ -72,10 +73,10 @@ class TestGlueDataBrewOperator:
         )
         mock_conn.start_job_run(mock.MagicMock(), return_value=TEST_RUN_ID)
         operator.execute(None)
-        mock_hook_get_waiter.assert_called_once_with("job_complete")
+        mock_hook_get_waiter.assert_called_once_with(ANY, "job_complete")
 
     @mock.patch.object(GlueDataBrewHook, "conn")
-    @mock.patch.object(GlueDataBrewHook, "get_waiter")
+    @mock.patch.object(GlueDataBrewHook, "get_waiter", autospec=True)
     def test_start_job_no_wait(self, mock_hook_get_waiter, mock_conn):
         TEST_RUN_ID = "12345"
         operator = GlueDataBrewStartJobOperator(
@@ -87,7 +88,7 @@ class TestGlueDataBrewOperator:
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
     @mock.patch.object(GlueDataBrewHook, "conn")
-    @mock.patch.object(GlueDataBrewHook, "get_waiter")
+    @mock.patch.object(GlueDataBrewHook, "get_waiter", autospec=True)
     def test_start_job_deferrable(self, mock_hook_get_waiter, mock_conn, wait_for_completion):
         operator = GlueDataBrewStartJobOperator(
             task_id="task_test", job_name=JOB_NAME, wait_for_completion=wait_for_completion, deferrable=True

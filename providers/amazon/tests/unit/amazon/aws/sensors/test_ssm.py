@@ -131,12 +131,12 @@ class TestSsmRunCommandCompletedSensor:
         with pytest.raises(RuntimeError, match=f"SSM command {COMMAND_ID} Cancelled"):
             sensor.poke({})
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.ssm.SsmRunCommandTrigger")
+    @mock.patch("airflow.providers.amazon.aws.sensors.ssm.SsmRunCommandTrigger", autospec=True)
     def test_sensor_passes_parameter_to_trigger(self, mock_trigger_class):
         """Test that fail_on_nonzero_exit parameter is passed correctly to trigger in deferrable mode."""
         sensor = self.SENSOR(**self.default_op_kwarg, fail_on_nonzero_exit=False, deferrable=True)
 
-        with mock.patch.object(sensor, "defer") as mock_defer:
+        with mock.patch.object(sensor, "defer", autospec=True) as mock_defer:
             sensor.execute({})
 
             # Verify defer was called

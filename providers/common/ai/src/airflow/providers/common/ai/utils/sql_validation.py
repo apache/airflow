@@ -27,7 +27,7 @@ from __future__ import annotations
 import string
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import sqlglot
 from sqlglot import exp
@@ -35,6 +35,9 @@ from sqlglot.dialects import Dialects
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel, TokenError
 from sqlglot.tokens import Token, TokenType
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 # Dialect names sqlglot recognizes. Used to drop unknown dialect names so a bad
 # value never breaks parsing (sqlglot raises on an unknown dialect).
@@ -142,7 +145,7 @@ def parse_sql(
 
     try:
         statements = sqlglot.parse(sql, dialect=dialect, error_level=ErrorLevel.RAISE)
-    except sqlglot.errors.ParseError as e:
+    except sqlglot.errors.SqlglotError as e:
         raise SQLSafetyError(f"SQL parse error: {e}") from e
 
     # sqlglot.parse can return [None] for empty input
@@ -183,6 +186,17 @@ class TableScan(NamedTuple):
 
 
 _DML_TYPES: tuple[type[exp.Expr], ...] = (exp.Insert, exp.Update, exp.Delete, exp.Merge)
+
+# Sources under LATERAL / APPLY that can be checked: a subquery (its tables are scanned) and
+# column generators (UNNEST, EXPLODE/FLATTEN, INLINE, OPENJSON) that only expand their
+# arguments, which the scans still walk.
+_CHECKABLE_LATERAL_SOURCES: tuple[type[exp.Expr], ...] = (
+    exp.Subquery,
+    exp.Unnest,
+    exp.Explode,
+    exp.Inline,
+    exp.OpenJSON,
+)
 
 
 def _same_identifier(a: exp.Identifier, b: exp.Identifier) -> bool:
@@ -376,7 +390,8 @@ def collect_table_references(
     - **Catalog-qualified references are reported with their catalog**, so the caller
       rejects ``otherdb.public.orders`` instead of matching it to ``public.orders``.
     - **Unverifiable constructs are listed, not silently dropped:** nameless
-      table-valued functions (``dblink``), ``TABLE('name')`` row sources
+      table-valued functions (``dblink``), including one under ``LATERAL``,
+      ``TABLE('name')`` row sources
       (``exp.TableFromRows``), ``SHOW``, dynamic SQL (``EXEC``/``Command``), the
       ``TABLE <name>`` shorthand (which sqlglot parses incorrectly, leaking the
       ``TABLE`` keyword as a column), ``x IN <name>`` (a table on SQLite and ClickHouse, parsed as
@@ -478,6 +493,14 @@ def collect_table_references(
             unverifiable.append("a TABLE(...) row source")
             continue
 
+        # A function under LATERAL (DuckDB `LATERAL read_parquet('...')`, Postgres
+        # `LATERAL generate_series(...)`) has no exp.Table node, so the table-valued
+        # function check below never sees it. Anything not in _CHECKABLE_LATERAL_SOURCES --
+        # including an allow-listed or schema-qualified function -- is refused.
+        for lateral in stmt.find_all(exp.Lateral):
+            if not isinstance(lateral.this, _CHECKABLE_LATERAL_SOURCES):
+                unverifiable.append(f"table-valued function ({lateral.this.sql()})")
+
         # `TABLE <name>` (Postgres/MySQL shorthand for SELECT * FROM <name>) is not
         # modelled by sqlglot; it parses incorrectly, leaking the reserved word TABLE as an
         # unquoted column identifier. No real query has an unquoted column named TABLE.
@@ -492,6 +515,8 @@ def collect_table_references(
 
         # SQLite and ClickHouse read ``x IN customers`` as a table, but sqlglot
         # models the name as a column in ``exp.In``'s ``field`` arg, with no ``exp.Table``.
+        # A function there (``IN json_each(...)``) is a row source too, even when it is in
+        # allowed_functions.
         if any(node.args.get("field") for node in stmt.find_all(exp.In)):
             unverifiable.append("an IN <table name> form")
             continue
@@ -965,6 +990,97 @@ def narrow_restricted_tables(
         # One fixed sentence: the parser's text would quote the narrowed SQL, not what the agent wrote.
         raise SQLSafetyError(_NOT_NARROWED) from e
     return narrowed
+
+
+def canonical_allowed_tables(
+    allowed_tables: Iterable[str], default_schema: str | None = None
+) -> frozenset[_TableKey]:
+    """
+    Return the comparison keys for ``allowed_tables`` entries (``table`` or ``schema.table``).
+
+    Keys are built with :func:`build_table_key`. Unqualified entries resolve to
+    ``default_schema`` so that ``"orders"`` and ``"<schema>.orders"`` denote the same table.
+    Entries carry no catalog, so any catalog-qualified reference (``otherdb.public.orders``)
+    cannot match -- that closes cross-database access a single-connection allow-list cannot
+    describe.
+
+    :raises TypeError: if ``allowed_tables`` is a string rather than a list of names.
+    :raises ValueError: if an entry is not ``table`` or ``schema.table``.
+    """
+    _reject_bare_string("allowed_tables", allowed_tables)
+    keys: set[_TableKey] = set()
+    for entry in allowed_tables:
+        if not isinstance(entry, str):
+            raise TypeError(f"allowed_tables entries must be strings, got {entry!r}.")
+        parts = entry.split(".")
+        if len(parts) > 2 or not all(parts):
+            raise ValueError(f"allowed_tables entries must be 'table' or 'schema.table', got {entry!r}.")
+        keys.add(build_table_key(None, parts[0] if len(parts) == 2 else default_schema, parts[-1]))
+    return frozenset(keys)
+
+
+def canonical_allowed_functions(allowed_functions: Iterable[str] | None) -> frozenset[str]:
+    """
+    Return the ASCII-case-folded ``allowed_functions`` names compared against a query's functions.
+
+    :raises TypeError: if ``allowed_functions`` is a string rather than a list of names.
+    """
+    if allowed_functions is None:
+        return frozenset()
+    _reject_bare_string("allowed_functions", allowed_functions)
+    return frozenset(fold_ascii_case(name) for name in allowed_functions)
+
+
+def _reject_bare_string(argument: str, value: Iterable[str]) -> None:
+    """Refuse a ``str`` where a list of names is expected; iterating it would yield single characters."""
+    if isinstance(value, str):
+        raise TypeError(f"{argument} must be a list of names, not a string: use [{value!r}].")
+
+
+class AllowedTablesViolations(NamedTuple):
+    """Result of :func:`find_allowed_tables_violations`; both lists are empty when the query complies."""
+
+    #: Constructs that cannot be checked against the allow-list (see :class:`TableScan`).
+    unverifiable_sources: list[str]
+    #: Sorted, de-duplicated names of referenced tables that are not on the allow-list.
+    disallowed_tables: list[str]
+    #: In-scope CTEs whose name differs from a referenced table only in case, for error
+    #: messages only (see :attr:`TableScan.near_miss_ctes`).
+    near_miss_ctes: Mapping[str, tuple[str, ...]]
+
+
+def find_allowed_tables_violations(
+    statements: list[exp.Expr],
+    allowed: frozenset[_TableKey],
+    *,
+    default_schema: str | None = None,
+    allowed_functions: frozenset[str] = frozenset(),
+) -> AllowedTablesViolations:
+    """
+    Report what in parsed ``statements`` an ``allowed_tables`` list does not permit.
+
+    Every table the statements reach (resolved scope-correctly by
+    :func:`collect_table_references`) must match a key in ``allowed``, built with
+    :func:`canonical_allowed_tables`; unqualified references resolve to ``default_schema``.
+    Callers turn a non-empty result into an error worded for their own context.
+
+    :param statements: Parsed statements, e.g. as returned by :func:`validate_sql`.
+    :param allowed: Comparison keys of the allowed tables.
+    :param default_schema: Schema assumed for references that do not name one.
+    :param allowed_functions: ASCII-case-folded names of functions sqlglot cannot type that
+        are still permitted (see :func:`collect_table_references`).
+    """
+    scan = collect_table_references(statements, allowed_functions=allowed_functions)
+    disallowed = {
+        ".".join(part for part in (catalog, schema, table) if part)
+        for catalog, schema, table in scan.tables
+        if build_table_key(catalog, schema or default_schema, table) not in allowed
+    }
+    return AllowedTablesViolations(
+        unverifiable_sources=scan.unverifiable_sources,
+        disallowed_tables=sorted(disallowed),
+        near_miss_ctes=scan.near_miss_ctes,
+    )
 
 
 def validate_sql(
