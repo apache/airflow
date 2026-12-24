@@ -7577,7 +7577,7 @@ docs = [
 requires-dist = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
-    { name = "openai", specifier = ">=3.13.0" },
+    { name = "openai", specifier = ">=3.72.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -19403,7 +19403,7 @@ wheels = [
 
 [[package]]
 name = "openai"
-version = "3.63.0"
+version = "3.74.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -19413,9 +19413,9 @@ dependencies = [
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a3/f9/8cd6cb229260dd80be128079f27c705ffe2e828cad446b73d3b72b3da942/openai-3.63.0.tar.gz", hash = "sha256:d97e2cc745641c855140205671aea7b5d262219764340916ee4d96b94c806ce4", size = 2419406, upload-time = "2026-12-03T05:41:34.297Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a8/82/f4d18754e319b8624270c2203045458900114e8f5c552339c3bb86ed9b88/openai-3.74.1.tar.gz", hash = "sha256:d929e767ec9f855e329778ec1d2b10e6620808d7abe2665a70612ce3c33f63ba", size = 2742555, upload-time = "2026-12-18T21:49:52.577Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/b7/ef0bc74ed9d6d0c79a0b50bb36963a184a4631385eb1354c01630251b534/openai-3.63.0-py3-none-any.whl", hash = "sha256:51dbe5be02a11eb18b8ac35f2e89bdfbed42b40516f371648197bf7c4e721625", size = 2483418, upload-time = "2026-12-03T05:41:32.002Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/a5/1769fc64d784b4678f0d7b385aad5fd2789edcfa3cd4423bdfb2ee64c579/openai-3.74.1-py3-none-any.whl", hash = "sha256:9ec74ea45877387c6eb84c18eeedf2b7ca1327cd164d1a3abe1cb0d36cd28c6a", size = 2793669, upload-time = "2026-12-18T21:49:50.464Z" },
 ]
 
 [[package]]
