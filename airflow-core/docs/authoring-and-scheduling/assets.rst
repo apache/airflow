@@ -467,9 +467,28 @@ Only one asset event is emitted for an added asset, even if it is added to the a
 Conflicts with assets that Dags reference
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Active assets must have a unique name and a unique URI. Airflow skips an asset added through an alias if it has the same name as another active asset but a different URI, or the same URI but a different name, and a Dag references that other asset in its schedule or in a task's inlets or outlets. An asset that only removed Dags reference does not cause a conflict, but one that a paused Dag references still does. An asset that is known only through aliases or ``Asset.ref`` does not cause a conflict, so a task can add an asset with the same name and a new URI on every run.
+Active assets must have a unique name and a unique URI. Airflow skips an asset added through an alias if it has the same name as another active asset but a different URI, or the same URI but a different name, and a Dag references that other asset in its schedule or in a task's inlets or outlets. References from a paused Dag count, but references from a stale Dag do not, for example a Dag that was removed or whose file fails to import. An asset that is known only through aliases or ``Asset.ref`` does not cause a conflict, so a task can add an asset with the same name and a new URI on every run.
 
-When an asset is skipped, the task still succeeds, but Airflow does not create the asset or record an event for it, so it does not trigger Dags scheduled on the alias. The reason is not in the task log. To see it, open the task instance in the UI and select the **Audit Log** tab, or check the API server log.
+A single string, as in ``Asset("s3://bucket/orders")``, is used as both the name and the URI. The following two assets therefore conflict, because they have the same URI but different names:
+
+.. code-block:: python
+
+    from airflow.sdk import DAG, Asset, AssetAlias, task
+
+
+    @task(outlets=[AssetAlias("my-task-outputs")])
+    def produce_orders(*, outlet_events):
+        # The name and the URI are both "s3://bucket/orders"
+        outlet_events[AssetAlias("my-task-outputs")].add(Asset("s3://bucket/orders"))
+
+
+    # The name is "orders" and the URI is "s3://bucket/orders"
+    with DAG(dag_id="consume_orders", schedule=Asset(name="orders", uri="s3://bucket/orders")):
+        ...
+
+To fix this, use the same name and URI in both places. If the two are meant to be different assets, give the asset added through the alias a name and URI that no other asset uses; it then does not trigger ``consume_orders``.
+
+When an asset is skipped, the task still succeeds, but Airflow does not create the asset or record an event for it, so it does not trigger Dags scheduled on the alias. The reason is not in the task log. To see it, open the task instance in the UI and select the **Audit Log** tab, or check the API server log. The audit log event is named ``alias asset event skipped``, which you can filter on. With the default roles of the FAB auth manager, only Admin can read audit logs, so you might see the tab but not the entry. In that case, ask an administrator to look it up.
 
 Fetching information from previously emitted asset events through resolved asset aliases
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
