@@ -23,9 +23,11 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import psutil
@@ -39,6 +41,21 @@ from airflow.jobs.dag_processor_job_runner import DagProcessorJobRunner
 from airflow.jobs.job import most_recent_job
 from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.jobs.triggerer_job_runner import TriggererJobRunner
+from airflow.local_run.exit_codes import EXIT_CONFIG, exit_with_error
+from airflow.local_run.ui import (
+    COMPONENT_LOGGING_LEVEL_VARIABLE,
+    LOGGING_LEVEL_VARIABLE,
+    PROJECT_SERVER_ENVIRONMENT,
+    build_module_command,
+    read_live_ui_url,
+)
+from airflow.sdk.definitions.local_run import (  # noqa: SDK001
+    PROJECT_HOME_NAME,
+    build_child_environment,
+    find_project_root,
+    prepare_project_home,
+)
+from airflow.sdk.exceptions import LocalRunConfigError  # noqa: SDK001
 from airflow.utils import db
 from airflow.utils.providers_configuration_loader import providers_configuration_loaded
 
@@ -49,6 +66,8 @@ FORCE_COLOR = bool(os.environ.get("FORCE_COLOR", ""))
 NO_COLOR = bool(os.environ.get("NO_COLOR", ""))
 
 REFRESH_INTERVAL_ENV_VAR = "AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL"
+
+PROJECT_SERVER_MODULE = "airflow.local_run.ui_server"
 
 
 class StandaloneCommand:
@@ -61,7 +80,12 @@ class StandaloneCommand:
     @classmethod
     def entrypoint(cls, args):
         """CLI entrypoint, called by the main CLI system."""
-        StandaloneCommand().run()
+        if args.project:
+            serve_project_history(args.port)
+        elif args.port is not None:
+            raise SystemExit("--port needs --project; standalone without it serves on [api] port.")
+        else:
+            StandaloneCommand().run()
 
     def __init__(self):
         self.subcommands = {}
@@ -498,6 +522,43 @@ class SubCommand(threading.Thread):
         with self._lock:
             self._stopping.set()
             self._kill_session()
+
+
+def serve_project_history(port: int | None) -> None:
+    """
+    Replace this process with the UI server, configured for the project's history as a run's process is.
+
+    Not wrapped in ``action_cli``: that would log the command to the ambient database, not the project's.
+    """
+    # The project a run of a file in this directory would keep its history in.
+    root = find_project_root(Path.cwd() / PROJECT_HOME_NAME)
+    if not (root / "pyproject.toml").is_file() and not (root / PROJECT_HOME_NAME).is_dir():
+        raise SystemExit(
+            f"No project in {root}: run airflow standalone --project in a folder with a pyproject.toml, or "
+            "one where Dags were run before."
+        )
+    try:
+        home = prepare_project_home(root)
+    except LocalRunConfigError as e:
+        exit_with_error(str(e), EXIT_CONFIG)
+    except OSError as e:
+        exit_with_error(f"Cannot use {root / PROJECT_HOME_NAME} for the project's history: {e}", EXIT_CONFIG)
+    if (url := read_live_ui_url(home)) is not None:
+        print(f"The UI for {root} is already running: {url}" + (" (--port is ignored)" if port else ""))
+        return
+    try:
+        env = build_child_environment(os.environ, home=home, root=root)
+    except LocalRunConfigError as e:
+        exit_with_error(str(e), EXIT_CONFIG)
+    if (logging_level := env.get(LOGGING_LEVEL_VARIABLE)) is not None:
+        env[COMPONENT_LOGGING_LEVEL_VARIABLE] = logging_level
+    env.update(PROJECT_SERVER_ENVIRONMENT)
+    # As in the components the server starts: a deployment's executor is not the project's.
+    env["AIRFLOW__CORE__EXECUTOR"] = executor_constants.LOCAL_EXECUTOR
+    # The Dag processor's logs of each Dag file go with the project's other logs, not where a deployment's are.
+    env["AIRFLOW__LOGGING__DAG_PROCESSOR_CHILD_PROCESS_LOG_DIRECTORY"] = str(home / "logs" / "dag_processor")
+    port_args = [str(port)] if port else []
+    os.execve(sys.executable, build_module_command(PROJECT_SERVER_MODULE, *port_args), env)
 
 
 # Alias for use in the CLI parser

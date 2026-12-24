@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import datetime
+import functools
 import logging
 import os
 import pickle
@@ -2377,12 +2378,8 @@ class TestDag:
         mock_task_object_2.assert_not_called()
 
     @staticmethod
-    def _make_awaiting_input_dag(dag_id, resume_calls, add_tasks=None):
-        """
-        Build a Dag whose task ``ask`` parks in AWAITING_INPUT (Human-in-the-loop).
-
-        ``add_tasks``, if given, is called inside the Dag to add more tasks.
-        """
+    def _make_ask_operator(resume_calls):
+        """Build an operator that parks in AWAITING_INPUT (Human-in-the-loop), and records the answer."""
 
         class AskOperator(BaseOperator):
             def execute(self, context):
@@ -2398,6 +2395,48 @@ class TestDag:
             def execute_complete(self, context, event):
                 resume_calls.append((event["chosen_options"], event["params_input"]))
                 return event["chosen_options"]
+
+        return AskOperator
+
+    @staticmethod
+    def _approve_parked_task(dag_id, task_id):
+        """
+        Record an Approve through an independent session, as the API handler would.
+
+        Return the state the task was in, or None when it was not parked.
+        """
+        with create_session(scoped=False) as external_session:
+            parked_ti = external_session.scalar(
+                select(TI).where(
+                    TI.dag_id == dag_id,
+                    TI.task_id == task_id,
+                    TI.state == TaskInstanceState.AWAITING_INPUT,
+                )
+            )
+            if parked_ti is None:
+                return None
+            parked_state = parked_ti.state
+            detail = external_session.get(HITLDetail, parked_ti.id)
+            detail.chosen_options = ["Approve"]
+            detail.params_input = {}
+            detail.responded_at = timezone.utcnow()
+            detail.responded_by = {"id": "external", "name": "external"}
+            external_session.add(detail)
+            handle_event_submit(
+                TriggerEvent(detail.as_resume_event_payload()),
+                task_instance=parked_ti,
+                session=external_session,
+            )
+            return parked_state
+
+    @staticmethod
+    def _make_awaiting_input_dag(dag_id, resume_calls, add_tasks=None):
+        """
+        Build a Dag whose task ``ask`` parks in AWAITING_INPUT (Human-in-the-loop).
+
+        ``add_tasks``, if given, is called inside the Dag to add more tasks.
+        """
+        AskOperator = TestDag._make_ask_operator(resume_calls)
 
         dag = DAG(dag_id=dag_id, schedule=None, start_date=DEFAULT_DATE)
         with dag:
@@ -2427,29 +2466,8 @@ class TestDag:
         spins = 0
 
         def deliver_external_response():
-            """Record an Approve through an independent session, as the API handler would."""
-            with create_session(scoped=False) as external_session:
-                parked_ti = external_session.scalar(
-                    select(TI).where(
-                        TI.dag_id == "test_dag_test_hitl_external",
-                        TI.task_id == "ask",
-                        TI.state == TaskInstanceState.AWAITING_INPUT,
-                    )
-                )
-                if parked_ti is None:
-                    return
-                parked_states_seen.append(parked_ti.state)
-                detail = external_session.get(HITLDetail, parked_ti.id)
-                detail.chosen_options = ["Approve"]
-                detail.params_input = {}
-                detail.responded_at = timezone.utcnow()
-                detail.responded_by = {"id": "external", "name": "external"}
-                external_session.add(detail)
-                handle_event_submit(
-                    TriggerEvent(detail.as_resume_event_payload()),
-                    task_instance=parked_ti,
-                    session=external_session,
-                )
+            if (parked_state := self._approve_parked_task("test_dag_test_hitl_external", "ask")) is not None:
+                parked_states_seen.append(parked_state)
 
         def respond_once_waiting(seconds):
             # Replaces the loop's real sleep to keep the test fast, and delivers the response
@@ -2476,6 +2494,43 @@ class TestDag:
         assert ti.state == TaskInstanceState.SUCCESS
         assert parked_states_seen == [TaskInstanceState.AWAITING_INPUT]
         assert resume_calls == [(["Approve"], {})]
+
+    @pytest.mark.execution_timeout(60)
+    def test_run_loop_announces_tasks_that_wait_for_input_once_each_wait(
+        self, testing_dag_bundle, monkeypatch
+    ):
+        announced = []
+        monkeypatch.setattr(
+            sdk_dag_module,
+            "_run_dag_run_to_completion",
+            functools.partial(
+                sdk_dag_module._run_dag_run_to_completion,
+                on_awaiting_input=lambda tis: announced.append([ti.task_id for ti in tis]),
+            ),
+        )
+        ask_operator = self._make_ask_operator([])
+        dag = DAG(dag_id="test_run_loop_announces_input_waits", schedule=None, start_date=DEFAULT_DATE)
+        with dag:
+            ask_operator(task_id="first") >> ask_operator(task_id="second")
+        sync_dag_to_db(dag)
+        waiting_passes = 0
+
+        def approve_after_waiting_for_a_while(seconds):
+            # The loop sleeps once in each pass that has nothing to run, so the announcement of the task
+            # that waits is tested against the passes that follow it.
+            nonlocal waiting_passes
+            waiting_passes += 1
+            assert waiting_passes < 50, "the run never ended"
+            if waiting_passes % 4 == 0:
+                waiting_task = "first" if len(announced) == 1 else "second"
+                assert self._approve_parked_task(dag.dag_id, waiting_task) == TaskInstanceState.AWAITING_INPUT
+
+        monkeypatch.setattr(time, "sleep", approve_after_waiting_for_a_while)
+
+        dr = dag.test()
+
+        assert dr.state == DagRunState.SUCCESS
+        assert announced == [["first"], ["second"]]
 
     @pytest.mark.execution_timeout(60)
     def test_dag_test_preserves_defer_kwargs_through_inline_trigger(self, testing_dag_bundle):

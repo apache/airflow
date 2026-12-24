@@ -445,6 +445,26 @@ def test_missing_mapped_index_uses_retained_max_try(dag_maker, session):
     assert removed.working_set is None
 
 
+def test_expand_mapped_task_to_a_given_length_does_not_read_the_upstream_values(dag_maker, session):
+    with dag_maker(session=session, serialized=True) as dag:
+        upstream = BaseOperator(task_id="upstream")
+        MockOperator.partial(task_id="mapped").expand(arg2=upstream.output)
+    dr = dag_maker.create_dagrun()
+    placeholder = dr.get_task_instance("mapped", session=session)
+    placeholder.task = dag.task_dict["mapped"]
+
+    _, max_map_index = placeholder.expand_mapped_task(session=session, length=3)
+
+    assert max_map_index == 2
+    assert sorted(
+        ti.map_index for ti in dr.get_task_instances(session=session) if ti.task_id == "mapped"
+    ) == [
+        0,
+        1,
+        2,
+    ]
+
+
 def test_expand_mapped_task_instance_skipped_on_zero(dag_maker, session):
     with dag_maker(session=session, serialized=True) as dag:
         task1 = BaseOperator(task_id="op1")

@@ -36,7 +36,7 @@ import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Generator
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import aclosing, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from enum import Enum, auto
@@ -77,7 +77,7 @@ from airflow.sdk.api.datamodels._generated import (
     TerminalStateNonSuccess,
 )
 from airflow.sdk.configuration import conf
-from airflow.sdk.exceptions import ErrorType
+from airflow.sdk.exceptions import ErrorType, TaskDeferralTimeout
 from airflow.sdk.execution_time import comms
 from airflow.sdk.execution_time.comms import (
     AssetEventsResult,
@@ -790,6 +790,28 @@ class PsutilTracker(ProcessTracker):
         return self._impl.wait(timeout)
 
 
+class ChildLauncher(Protocol):
+    """
+    Starts a supervised child somewhere other than in a fork of this process, e.g. in a fork server.
+
+    The child runs ``_fork_main`` with copies of these sockets and ``target``, which must be importable by name.
+    The caller closes its own copies once this returns.
+
+    :meta private:
+    """
+
+    def launch(
+        self,
+        target: Callable[[], None],
+        requests: socket,
+        stdout: socket,
+        stderr: socket,
+        logs: socket,
+        *,
+        new_process_group: bool,
+    ) -> ProcessTracker: ...
+
+
 def signal_process_tree(pid: int, sig: signal.Signals, *, fallback: Callable[[signal.Signals], None]) -> None:
     """
     Deliver ``sig`` to *pid*'s process group, so every process it spawned is reached too.
@@ -898,6 +920,9 @@ class WatchedSubprocess:
     subprocess_logs_to_stdout: bool = False
     """Duplicate log messages to stdout, or only send them to ``self.process_log``."""
 
+    tee_stdio: bool = False
+    """Copy the child's raw output to the corresponding terminal stream before log filtering."""
+
     _new_process_group: bool = False
     """Whether the child was placed in its own process group at fork time (see ``start``)."""
 
@@ -912,6 +937,7 @@ class WatchedSubprocess:
         logger: FilteringBoundLogger | None = None,
         use_exec: bool = False,
         new_process_group: bool = False,
+        launcher: ChildLauncher | None = None,
         **constructor_kwargs,
     ) -> Self:
         """
@@ -932,11 +958,14 @@ class WatchedSubprocess:
             can be delivered to the child's whole process tree via
             ``os.killpg``. Task execution opts in; DAG processor and triggerer
             keep the supervisor's process group and are signalled directly.
+        :param launcher: If given, it starts the child instead, and ``use_exec`` is ignored.
         """
-        if use_exec and "<" in getattr(target, "__qualname__", "<"):
+        if (use_exec or launcher is not None) and "<" in getattr(target, "__qualname__", "<"):
             # Closures/lambdas (``<locals>`` / ``<lambda>`` in the qualname) and
             # objects without a qualname can't be named for the spawned child.
-            raise ValueError(f"use_exec=True requires a top-level importable target, got {target!r}")
+            raise ValueError(
+                f"use_exec=True or a launcher requires a top-level importable target, got {target!r}"
+            )
         # Create socketpairs/"pipes" to connect to the stdin and out from the subprocess
         child_stdout, read_stdout = socketpair()
         child_stderr, read_stderr = socketpair()
@@ -947,7 +976,18 @@ class WatchedSubprocess:
         # Open the socketpair before starting the child, so that it is open when we do.
         child_logs, read_logs = socketpair()
 
-        if use_exec:
+        launched: ProcessTracker | None = None
+        if launcher is not None:
+            launched = launcher.launch(
+                target,
+                child_requests,
+                child_stdout,
+                child_stderr,
+                child_logs,
+                new_process_group=new_process_group,
+            )
+            pid = launched.pid
+        elif use_exec:
             # file_actions run as part of the spawn itself -- no forked child to run
             # imperative dup2 code in. All four source FDs here are guaranteed >= 3
             # (0/1/2 are already open in every launch path), so no dup2 target below
@@ -1026,7 +1066,7 @@ class WatchedSubprocess:
         proc = cls(
             pid=pid,
             stdin=read_requests,
-            process=PsutilTracker(psutil.Process(pid)),
+            process=launched or PsutilTracker(psutil.Process(pid)),
             process_log=logger,
             start_time=time.monotonic(),
             new_process_group=new_process_group,
@@ -1123,15 +1163,20 @@ class WatchedSubprocess:
         log_level: int = logging.INFO,
     ) -> Callable[[socket], bool]:
         """Create a socket handler that forwards logs to a logger."""
+        stream = None
+        if self.tee_stdio:
+            stream = sys.stdout if name == "task.stdout" else sys.stderr
+            loggers = (self.process_log,)
         loggers = tuple(
             reconfigure_logger(
                 log,
                 structlog.processors.CallsiteParameterAdder,
+                level_override=logging.NOTSET if self.tee_stdio else None,
             )
             for log in loggers
         )
         return make_buffered_socket_reader(
-            forward_to_log(loggers, logger=name, level=log_level),
+            forward_to_log(loggers, logger=name, level=log_level, stream=stream),
             data=data,
             on_close=self._on_socket_closed,
         )
@@ -2769,9 +2814,22 @@ class InProcessTestSupervisor(ActivitySubprocess):
             )
 
             # Create a socketpair preemptively, in case the task process runs VirtualEnv operator or run_as_user
-            with supervisor._setup_subprocess_socket():
+            # In-process runs skip task_runner.main() and startup(), which open the Pre Execute group that
+            # run() closes and bind these identifiers onto every task log line.
+            with (
+                supervisor._setup_subprocess_socket(),
+                structlog.contextvars.bound_contextvars(
+                    ti_id=str(what.id),
+                    dag_id=what.dag_id,
+                    task_id=what.task_id,
+                    run_id=what.run_id,
+                    try_number=what.try_number,
+                    map_index=what.map_index,
+                ),
+            ):
                 context = ti.get_template_context()
                 log = structlog.get_logger(logger_name="task")
+                log.info("::group::Pre Execute")
 
                 state, msg, error = run(ti, context, log)
                 context["exception"] = error
@@ -2826,7 +2884,7 @@ class InProcessTestSupervisor(ActivitySubprocess):
         sink.append(msg)
 
     @classmethod
-    def run_trigger_in_process(cls, *, trigger, ti):
+    def run_trigger_in_process(cls, *, trigger, ti, timeout: float | None = None):
         """
         Run a trigger in-process for testing, similar to how we run tasks.
 
@@ -2850,7 +2908,27 @@ class InProcessTestSupervisor(ActivitySubprocess):
             import asyncio
 
             async def _run_trigger():
-                return await anext(trigger.run(), None)
+                deadline = asyncio.timeout(timeout)
+                try:
+                    if timeout is not None and timeout <= 0:
+                        raise TaskDeferralTimeout("Trigger deadline expired")
+                    async with deadline, aclosing(trigger.run()) as events:
+                        return await anext(events, None)
+                except TimeoutError as error:
+                    if deadline.expired():
+                        raise TaskDeferralTimeout("Trigger deadline expired") from error
+                    raise
+                except (KeyboardInterrupt, asyncio.CancelledError):
+                    # asyncio.run cancels the pending coroutine when SIGINT interrupts the event loop.
+                    with suppress(Exception, asyncio.CancelledError):
+                        await asyncio.wait_for(
+                            trigger.on_kill(),
+                            timeout=conf.getint("triggerer", "on_kill_timeout", fallback=30),
+                        )
+                    raise
+                finally:
+                    with suppress(Exception):
+                        await trigger.cleanup()
 
             return asyncio.run(_run_trigger())
 
@@ -3072,10 +3150,13 @@ def _log_to_target(target: FilteringBoundLogger, level: int, msg: str, **event) 
 
 
 def forward_to_log(
-    target_loggers: tuple[FilteringBoundLogger, ...], logger: str, level: int
+    target_loggers: tuple[FilteringBoundLogger, ...], logger: str, level: int, *, stream: TextIO | None = None
 ) -> Generator[None, bytes | bytearray, None]:
     while True:
         line = yield
+        if stream is not None:
+            stream.write(line.decode("utf-8", errors="replace"))
+            stream.flush()
         # Strip off new line
         line = line.rstrip()
         try:

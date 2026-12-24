@@ -28,7 +28,8 @@ import sys
 import warnings
 import weakref
 from collections import abc
-from collections.abc import Callable, Collection, Iterable, MutableSet
+from collections.abc import Callable, Collection, Iterable, Mapping, MutableSet, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 from inspect import signature
 from typing import TYPE_CHECKING, Any, ClassVar, TypeGuard, Union, cast, overload
@@ -44,11 +45,22 @@ from airflow.sdk import TaskInstanceState, TriggerRule, XComArg
 from airflow.sdk._shared.dagnode.cycle import detect_cycle
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.timetable import BaseTimetable
+from airflow.sdk.definitions._internal.local_run_args import (
+    RUN_OPTION_DEFAULTS,
+    merge_run_options,
+    read_script_options,
+)
 from airflow.sdk.definitions._internal.node import DAGNode, validate_key
 from airflow.sdk.definitions._internal.types import NOTSET, ArgNotSet, is_arg_set
 from airflow.sdk.definitions.asset import AssetAll, BaseAsset
 from airflow.sdk.definitions.context import Context
 from airflow.sdk.definitions.deadline import DeadlineAlert
+from airflow.sdk.definitions.local_run import (
+    find_dag_source,
+    is_dropped_call_under_main_guard,
+    is_unguarded_module_level_call,
+    run_dag_file,
+)
 from airflow.sdk.definitions.param import DagParam, ParamsDict
 from airflow.sdk.definitions.timetables.assets import AssetTriggeredTimetable
 from airflow.sdk.definitions.timetables.simple import ContinuousTimetable, NullTimetable, OnceTimetable
@@ -56,6 +68,7 @@ from airflow.sdk.exceptions import (
     AirflowDagCycleException,
     DuplicateTaskIdFound,
     FailFastDagInvalidTriggerRule,
+    LocalRunDagFileError,
     NodeNotFound,
     ParamValidationError,
     RemovedInAirflow4Warning,
@@ -76,10 +89,13 @@ if TYPE_CHECKING:
     from airflow.sdk.api.datamodels._generated import DagRunType
     from airflow.sdk.definitions.decorators import TaskDecoratorCollection
     from airflow.sdk.definitions.edges import EdgeInfoType
+    from airflow.sdk.definitions.local_run import DagRunResult
     from airflow.sdk.definitions.mappedoperator import MappedOperator
     from airflow.sdk.definitions.taskgroup import TaskGroup
     from airflow.sdk.definitions.xcom_arg import PlainXComArg
     from airflow.sdk.execution_time.supervisor import TaskRunResult
+    from airflow.serialization.definitions.dag import SerializedDAG
+    from airflow.serialization.definitions.mappedoperator import Operator as SerializedOperator
     from airflow.timetables.base import DataInterval, Timetable as CoreTimetable
 
     Operator: TypeAlias = BaseOperator | MappedOperator
@@ -1430,16 +1446,138 @@ class DAG:
             )
         return dr
 
+    def run(
+        self,
+        *,
+        run_conf: dict[str, Any] | None = None,
+        conn_file_path: str | os.PathLike[str] | None = None,
+        variable_file_path: str | os.PathLike[str] | None = None,
+        task_ids: Sequence[str | tuple[str, int]] | None = None,
+        task_group_ids: Sequence[str] | None = None,
+        include_upstream: bool = False,
+        include_downstream: bool = False,
+        run_id: str | None = None,
+        inputs: Mapping[str, Any] | None = None,
+        keep_task_state: bool = False,
+        debug: bool = False,
+        keep_history: bool = True,
+        retries: bool = True,
+    ) -> DagRunResult:
+        """
+        Run this Dag once in its project's local Airflow environment and return the detached result.
+
+        This method is experimental, as are the options and exit codes of ``airflow run``: they may change
+        until they have stayed the same for two minor releases.
+
+        The run happens in a separate Python process that imports this Dag's file the way Airflow
+        discovers Dags, so the Dag must be defined at module level, and the call belongs under
+        ``if __name__ == "__main__":``. History is kept in ``.airflow/`` next to the project's
+        ``pyproject.toml`` (or next to the file when there is none). Each task try runs in a process
+        of its own, as on a worker.
+
+        When this Dag's file runs as a script, the options ``airflow run`` takes after the file can also
+        be given on the script's command line, e.g. ``python pipeline.py --task total``. Each option may
+        come from either; one given both ways must have the same value, or the run is refused. A keyword
+        argument left at its default counts as not given.
+
+        With ``task_ids`` or ``task_group_ids``, only those tasks run again, as Clear does in the UI:
+        in the latest finished run that has the outputs of their upstream tasks, or in ``run_id``.
+        With ``run_conf``, or when no earlier run has those outputs, a new run runs them and the tasks
+        they need, and records the others as skipped. With ``inputs``, a new run runs them alone, and
+        the inputs stand in for the outputs they read. The result describes the whole run. The rerun
+        tasks start with no task state, as they do after Clear in the UI, unless ``keep_task_state``.
+
+        :param run_conf: configuration for the Dag run
+        :param conn_file_path: connections file (JSON, YAML or env) available to the run
+        :param variable_file_path: variables file (JSON, YAML or env) available to the run
+        :param task_ids: task IDs, or ``(task_id, map_index)`` tuples for one mapped task instance
+        :param task_group_ids: task groups whose tasks to rerun
+        :param include_upstream: also rerun the upstream tasks of the selected ones
+        :param include_downstream: also rerun the downstream tasks of the selected ones
+        :param run_id: the run to rerun the selected tasks in, instead of the latest one with their inputs
+        :param inputs: what each task directly upstream of the selected ones returned, by task ID, e.g.
+            ``{"double": [2, 4]}``; for a mapped task, the list of its map indexes' return values. Those
+            tasks do not run, and every one whose output the selected tasks read must be given.
+        :param keep_task_state: keep what the rerun tasks stored in ``task_state_store`` in their earlier
+            run, so that they resume from it, as Clear's "Keep task state and resume" does. Needs an earlier
+            run to rerun them in, so it is refused with ``run_conf``, ``inputs`` or ``keep_history=False``.
+        :param debug: run every task try inside the run's process instead, so that a terminal debugger such
+            as ``pdb`` reads the terminal at ``breakpoint()``. Module state then carries over from one try to
+            the next. An IDE's debugger needs no change: it follows each try into its own process.
+        :param keep_history: record the run in ``.airflow/``. Otherwise it runs against a database of its
+            own that is deleted when it ends, and selected tasks run in a new run with the tasks they need.
+        :param retries: retry failed tasks as their ``retries`` say. Otherwise each task gets one attempt.
+        :raises DagExecutionError: the run finished in a failed state; ``.result`` holds its outcome.
+        :raises LocalRunUsageError: the run cannot start as asked, e.g. the Dag lacks a selected task.
+        :raises LocalRunDagFileError: the file failed to import, or the Dag is invalid, e.g. a param's default.
+        :raises LocalRunConfigError: the project is not set up for the run, e.g. its secrets backend.
+        :raises LocalRunError: the run's process ended without reporting a result.
+        """
+        from airflow.sdk.definitions._internal.contextmanager import DagContext
+
+        source = find_dag_source(self, self.fileloc)
+        if DagContext.current_autoregister_module_name is not None or is_unguarded_module_level_call(
+            source, sys._getframe(1)
+        ):
+            raise LocalRunDagFileError(
+                f'Call {self.dag_id}.run() under `if __name__ == "__main__":`. The run imports this file '
+                "the way Airflow discovers Dags, and that import must not start another run."
+            )
+        keyword_options = {
+            "run_conf": run_conf,
+            "connections_file": conn_file_path,
+            "variables_file": variable_file_path,
+            "task_ids": task_ids,
+            "task_group_ids": task_group_ids,
+            "include_upstream": include_upstream,
+            "include_downstream": include_downstream,
+            "run_id": run_id,
+            "inputs": inputs,
+            "keep_task_state": keep_task_state,
+            "debug": debug,
+            "keep_history": keep_history,
+            "retries": retries,
+        }
+        # Only the actual boolean defaults are omitted. In particular, 1 is not a valid retries flag.
+        given = {
+            name: value for name, value in keyword_options.items() if value is not RUN_OPTION_DEFAULTS[name]
+        }
+        options = merge_run_options(given, read_script_options(source))
+        return run_dag_file(source, dag_id=self.dag_id, **options)
+
 
 def _run_dag_run_to_completion(
-    dag: DAG,
+    dag: DAG | SerializedDAG,
     dr: DagRun,
     *,
     session: Session,
     use_executor: bool = False,
     mark_success_pattern: Pattern | str | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    on_idle: Callable[[Collection[SchedulerTaskInstance]], bool] | None = None,
+    task_context: Callable[[SchedulerTaskInstance], AbstractContextManager[object]] | None = None,
+    execute_try: Callable[[SchedulerTaskInstance, Operator | SerializedOperator], object] | None = None,
+    on_awaiting_input: Callable[[list[SchedulerTaskInstance]], None] | None = None,
 ) -> None:
-    """Drive a created Dag run until it finishes, running its tasks from the in-memory ``dag``."""
+    """
+    Drive a created Dag run until it finishes, running its tasks from the in-memory ``dag``.
+
+    A serialized ``dag``, such as one parsed by the runtime of another language, runs its tasks through
+    ``execute_try`` or the executor: they cannot run in this process.
+
+    :param should_stop: polled before each loop pass and each task; when it returns True the run
+        stops with ``KeyboardInterrupt``. In-process tasks turn an interrupt into an ordinary task
+        failure, so without this the remaining tasks would still run after Ctrl-C.
+    :param on_idle: resolve waits that normally need a scheduler. Return True to schedule again immediately.
+    :param task_context: entered around each task that runs in-process (not with ``use_executor``),
+        e.g. to capture its log or report progress once it finished.
+    :param execute_try: runs one try of a scheduled task instance in place of ``_run_task``, which
+        runs it in this process; e.g. to run each try in a process of its own. Not used with
+        ``use_executor``.
+    :param on_awaiting_input: called with the tasks that wait for a response, once when the run has nothing
+        else to do but wait for them and again when another task joins them. The response comes from outside
+        the loop, e.g. from the UI.
+    """
     import re
     import time
 
@@ -1460,7 +1598,10 @@ def _run_dag_run_to_completion(
         executor.start()
 
     previous_unfinished: set[tuple[UUID, str | None]] = set()
+    announced_awaiting: set[UUID] = set()
     while dr.state == DagRunState.RUNNING:
+        if should_stop is not None and should_stop():
+            raise KeyboardInterrupt
         session.expire_all()
         schedulable_tis, _ = dr.update_state(session=session)
         for s in schedulable_tis:
@@ -1488,6 +1629,9 @@ def _run_dag_run_to_completion(
         # marks the next tasks upstream_failed, and the pass after marks theirs. Only a pass that changed
         # nothing waits, even while another task waits for input, to retry or to reschedule.
         if not scheduled_tis and unfinished and unfinished == previous_unfinished:
+            if on_idle is not None and on_idle(all_tis):
+                session.commit()
+                continue
             if awaiting_input_tis:
                 # Human-in-the-loop tasks stay parked in AWAITING_INPUT: dag.test() never
                 # resolves them itself. Keep the run alive until a response recorded from
@@ -1497,6 +1641,10 @@ def _run_dag_run_to_completion(
                     "Waiting for Human-in-the-loop input for tasks: %s",
                     sorted(x.task_id for x in awaiting_input_tis),
                 )
+                awaiting_ids = {x.id for x in awaiting_input_tis}
+                if on_awaiting_input is not None and not awaiting_ids <= announced_awaiting:
+                    announced_awaiting = awaiting_ids
+                    on_awaiting_input(sorted(awaiting_input_tis, key=lambda x: (x.task_id, x.map_index)))
             elif any(x.state in _WAITING_TO_RERUN for x in ids_unrunnable):
                 log.debug("Waiting for tasks to retry or reschedule: %s", ids_unrunnable)
             else:
@@ -1505,6 +1653,8 @@ def _run_dag_run_to_completion(
         previous_unfinished = unfinished
 
         for ti in scheduled_tis:
+            if should_stop is not None and should_stop():
+                raise KeyboardInterrupt
             # A task run earlier in this pass can settle this one: in a fail_fast Dag, its failure skips it.
             # A clear can also supersede it meanwhile. refresh_from_db() reads archived tries too, and a
             # superseded try that never started keeps its scheduled state.
@@ -1544,14 +1694,18 @@ def _run_dag_run_to_completion(
                 session.commit()
             else:
                 # Run the task locally
-                try:
-                    if mark_success:
-                        ti.set_state(TaskInstanceState.SUCCESS)
-                        log.info("[DAG TEST] Marking success for %s on %s", task, ti.logical_date)
-                    else:
-                        _run_task(ti=ti, task=task, run_triggerer=True)
-                except Exception:
-                    log.exception("Task failed; ti=%s", ti)
+                with task_context(ti) if task_context is not None else nullcontext():
+                    try:
+                        if mark_success:
+                            ti.set_state(TaskInstanceState.SUCCESS)
+                            log.info("[DAG TEST] Marking success for %s on %s", task, ti.logical_date)
+                        elif execute_try is not None:
+                            execute_try(ti, task)
+                        else:
+                            # Only an SDK Dag gets here: a serialized one comes with execute_try.
+                            _run_task(ti=ti, task=cast("Operator", task), run_triggerer=True)
+                    except Exception:
+                        log.exception("Task failed; ti=%s", ti)
         if use_executor:
             executor.heartbeat()
             session.expire_all()
@@ -1765,6 +1919,12 @@ def dag(dag_id_or_func=None, __DAG_class=DAG, __warnings_stacklevel_delta=2, **d
 
         @functools.wraps(f)
         def factory(*args, **kwargs):
+            back = sys._getframe().f_back
+            if back is not None and is_dropped_call_under_main_guard(back):
+                raise RuntimeError(
+                    f"{f.__name__}() builds the Dag but does not run it. Call .run() on it: "
+                    f"{f.__name__}().run()."
+                )
             # Generate signature for decorated function and bind the arguments when called
             # we do this to extract parameters, so we can annotate them on the DAG object.
             # In addition, this fails if we are missing any args/kwargs with TypeError as expected.
@@ -1785,7 +1945,6 @@ def dag(dag_id_or_func=None, __DAG_class=DAG, __warnings_stacklevel_delta=2, **d
                     f_kwargs[name] = dag_obj.param(name, value)
 
                 # set file location to caller source path
-                back = sys._getframe().f_back
                 dag_obj.fileloc = back.f_code.co_filename if back else ""
 
                 # Invoke function to create operators in the Dag scope.
