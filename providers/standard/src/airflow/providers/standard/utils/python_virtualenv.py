@@ -205,16 +205,24 @@ def prepare_virtualenv(
         venv_cmd = _generate_venv_cmd(venv_directory, python_bin, system_site_packages)
         _execute_in_subprocess(venv_cmd)
 
+    # uv does not read the pip.conf written above, so it needs ``--no-index`` passed explicitly.
+    # uv rejects the flag if it is given twice.
+    uv_install_options = (
+        [*pip_install_options, "--no-index"]
+        if index_urls is not None and not index_urls and "--no-index" not in pip_install_options
+        else pip_install_options
+    )
+
     pip_cmd = None
     if requirements is not None and len(requirements) != 0:
         if _use_uv():
-            pip_cmd = _generate_uv_install_cmd_from_list(venv_directory, requirements, pip_install_options)
+            pip_cmd = _generate_uv_install_cmd_from_list(venv_directory, requirements, uv_install_options)
         else:
             pip_cmd = _generate_pip_install_cmd_from_list(venv_directory, requirements, pip_install_options)
     if requirements_file_path is not None and requirements_file_path:
         if _use_uv():
             pip_cmd = _generate_uv_install_cmd_from_file(
-                venv_directory, requirements_file_path, pip_install_options
+                venv_directory, requirements_file_path, uv_install_options
             )
         else:
             pip_cmd = _generate_pip_install_cmd_from_file(
