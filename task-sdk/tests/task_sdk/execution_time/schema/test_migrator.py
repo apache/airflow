@@ -775,6 +775,16 @@ class TestRealBundleArgBindingsDowngrade:
         else:
             assert "params" not in context
 
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_returns_dag_result_follows_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.returns_dag_result = True
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["returns_dag_result"] is True
+        else:
+            assert "returns_dag_result" not in context
+
     @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
     def test_arg_bindings_kept_from_version_that_added_them(self, real_migrator, startup_details, version):
         out = real_migrator.downgrade(startup_details, version)
