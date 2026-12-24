@@ -296,6 +296,7 @@ repos:
           (?x)
           ^airflow-core/src/airflow/__init__\.py$|
           ^airflow-core/pyproject\.toml$|
+          ^airflow-alias/pyproject\.toml$|
           ^task-sdk/src/airflow/sdk/__init__\.py$|
           ^pyproject\.toml$
         pass_filenames: false

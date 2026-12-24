@@ -39,6 +39,7 @@
 - [Verify the release candidate by PMC members](#verify-the-release-candidate-by-pmc-members)
   - [Reproducible package check](#reproducible-package-check)
   - [SVN check](#svn-check)
+  - [Alias check](#alias-check)
   - [Licence check](#licence-check)
   - [Signature check](#signature-check)
   - [SHA512 sum check](#sha512-sum-check)
@@ -49,6 +50,7 @@
   - [Release or yank the outstanding provider candidates](#release-or-yank-the-outstanding-provider-candidates)
   - [Summarize the voting for the Apache Airflow release](#summarize-the-voting-for-the-apache-airflow-release)
   - [Publish release to SVN](#publish-release-to-svn)
+  - [Publish the `airflow` alias on PyPI](#publish-the-airflow-alias-on-pypi)
   - [Manually prepare production Docker Image](#manually-prepare-production-docker-image)
   - [Verify production images](#verify-production-images)
   - [Publish final documentation](#publish-final-documentation)
@@ -624,7 +626,9 @@ still works but is no longer recommended.
 - Those two steps below are temporary - until we finally split task-sdk and airflow-core:
   - Update the Task SDK version `>=` part in `airflow-core/pyproject.toml` to `==` TASK_SDK_VERSION without RC
   - Update the Task SDK version `>=` part in `pyproject.toml` to `==` TASK_SDK_VERSION without RC
-- Run `git commit` without a message to update versions in `docs`.
+- Run `git commit` without a message to update versions in `docs`. The same hook run keeps the `airflow` alias
+  (`airflow-alias/pyproject.toml`) at the version of `airflow-core` with an exact `apache-airflow-core==` pin;
+  never edit it by hand - the `check-version-consistency` hook fails when the alias drifts from core.
 - Add supported Airflow version to `./scripts/ci/prek/supported_versions.py` and let prek do the job again.
   The `update-supported-versions` hook also rewrites the "Stable version" header and the installation
   `pip install` / constraints pins in `README.md`, and the latest published version constant in
@@ -996,6 +1000,10 @@ https://dist.apache.org/repos/dist/dev/airflow/${VERSION_RC}/
 - *apache_airflow_core-${VERSION}.tar.gz* is the binary Python "sdist" release.
 - *apache_airflow_core-${VERSION}-py3-none-any.whl* is the binary Python wheel "binary" release.
 
+"airflow" alias package (depends only on apache-airflow-core==${VERSION}):
+- *airflow-${VERSION}.tar.gz* is the binary Python "sdist" release.
+- *airflow-${VERSION}-py3-none-any.whl* is the binary Python wheel "binary" release.
+
 Task SDK ${TASK_SDK_VERSION} is available at:
 https://dist.apache.org/repos/dist/dev/airflow/task-sdk/${TASK_SDK_VERSION}/
 
@@ -1116,7 +1124,9 @@ do it before preparing the tarball as preparing packages cleans up dist folder f
 apache-airflow artifacts as it uses hatch's `-c` build flag.
 
 The `prepare-*-distributions` commands (no matter if docker or local hatch is used) should produce the
-reproducible `.whl`, `.tar.gz` packages in the dist folder.
+reproducible `.whl`, `.tar.gz` packages in the dist folder. `prepare-airflow-distributions` builds the
+`airflow` alias (`airflow-X.Y.Z.tar.gz`, `airflow-X.Y.Z-py3-none-any.whl`) together with `apache-airflow` and
+`apache-airflow-core`, so the comparison loop below covers it.
 
 The `prepare-tarball` command should produce reproducible `-source.tar.gz` tarball of sources.
 
@@ -1157,11 +1167,12 @@ Binary files apache_airflow-2.9.0.tar.gz and .../apache_airflow-2.9.0.tar.gz dif
 The files should be present in the sub-folder of
 [Airflow dist](https://dist.apache.org/repos/dist/dev/airflow/)
 
-The following files should be present (9 files):
+The following files should be present (each with its `.asc` and `.sha512`):
 
-* -source.tar.gz + .asc + .sha512
-* .tar.gz + .asc + .sha512
-* -py3-none-any.whl + .asc + .sha512
+* `apache-airflow-X.Y.Z-source.tar.gz`
+* `apache_airflow-X.Y.Z.tar.gz`, `apache_airflow-X.Y.Z-py3-none-any.whl`
+* `apache_airflow_core-X.Y.Z.tar.gz`, `apache_airflow_core-X.Y.Z-py3-none-any.whl`
+* `airflow-X.Y.Z.tar.gz`, `airflow-X.Y.Z-py3-none-any.whl` (the `airflow` alias, from 3.5.0 on)
 
 As a PMC member, you should be able to clone the SVN repository
 or update it if you already checked it out:
@@ -1194,6 +1205,25 @@ breeze release-management check-release-files task-sdk --version ${TASK_SDK_VERS
 ```
 
 You will see commands that you can execute to check installation of the distributions in containers.
+
+## Alias check
+
+The `airflow` alias is a wheel without code that depends on `apache-airflow-core==X.Y.Z` and declares the same
+`airflow` command as core, so that `pip install airflow` and `uvx airflow` work. It is voted on together with
+core. Besides the usual checks (reproducible build, signature, checksum), verify that the artifacts of this
+vote work together. The script builds nothing: it installs the candidate from the release directory in a
+throw-away `uv` environment, runs `uvx airflow bootstrap demo` and checks that `uv run pipeline.py` prints
+`total: 12`, and that `uv run pipeline.py --task total` adds a try to the same Dag run without touching the
+tries of the upstream tasks.
+
+```shell script
+cd ${AIRFLOW_REPO_ROOT}
+uv run dev/verify_airflow_alias.py \
+    --find-links ${PATH_TO_AIRFLOW_SVN}/${VERSION_RC} \
+    --find-links ${PATH_TO_AIRFLOW_SVN}/task-sdk/${TASK_SDK_VERSION_RC}
+```
+
+Everything that is not part of the vote (third-party dependencies, providers) comes from PyPI.
 
 ## Licence check
 
@@ -1696,6 +1726,61 @@ the workflow stops and asks for it to be deleted first.
 4. Make sure to update Airflow version in ``v3-*-test`` branch after cherry-picking to X.Y.1 in
    ``airflow/__init__.py``
 
+
+## Publish the `airflow` alias on PyPI
+
+> [!IMPORTANT]
+> **Pending PMC authorization.** Nothing in this section may be run until the PMC has decided to claim the
+> `airflow` name on PyPI and holds it. Until then, answer **no** to the prompts about the alias in
+> `start-rc-process` and `start-release`: the artifacts are still built, voted on, and copied to SVN, they are
+> just not uploaded.
+>
+> **Pending PMC decision on the uninstall.** The AIP lets the alias ship only after release tests of install,
+> upgrade and uninstall show that the remaining command runs core. The uninstall test does not show that yet:
+> `pip uninstall airflow`, `uv pip uninstall airflow` and `uv sync` in a project that no longer lists `airflow`
+> remove the `airflow` command that core still needs (the strict xfails of
+> `test_command_survives_uninstalling_the_alias` and `test_command_survives_dropping_the_alias_from_a_project`
+> in `airflow-alias/tests/test_lifecycle.py`). The PMC decides whether to accept the recovery described in
+> [airflow-alias/README.md](../airflow-alias/README.md) or to change the alias. Do not upload the alias before
+> that decision.
+
+The `airflow` distribution (`airflow-alias/`) is voted on and released together with `apache-airflow-core` at
+the same version, and it depends on exactly that core version. Do not publish it on its own or at another
+time than core: `pip install airflow` would resolve to an alias whose core does not exist yet.
+
+1. **Obtain the PyPI name** (PMC). `airflow` on PyPI is held by a placeholder from 2018 that the project does
+   not own. The PMC requests the transfer of the name to the Apache Airflow PyPI organization through the
+   PyPI name-transfer process ([PEP 541](https://peps.python.org/pep-0541/)). Do not continue before the
+   project owns the name.
+2. **Publish the alias with core.** `breeze release-management start-release` (and `start-rc-process` for
+   release candidates) asks, in a prompt of its own, whether to upload the `airflow` alias right after it
+   uploaded `apache-airflow` and `apache-airflow-core`. Answer yes only when step 1 is done and the PMC has decided about the uninstall (see the note above). The token must be allowed to upload to the
+   `airflow` project: a project-scoped `apache-airflow` token is not enough, so use the same single-use
+   account-wide token as for the other packages and delete it right after the upload. To upload by hand:
+
+    ```shell script
+    # in the directory that holds the released files
+    twine upload -r pypi airflow-*.whl airflow-${VERSION}.tar.gz
+    ```
+
+3. **Run the smoke test against PyPI**, from a machine that only has `uv`:
+
+    ```shell script
+    cd ${AIRFLOW_REPO_ROOT}
+    uv run dev/verify_airflow_alias.py --pypi --version ${VERSION}
+    ```
+
+    It runs `uvx airflow bootstrap demo`, `uv run pipeline.py` (expects `total: 12`) and
+    `uv run pipeline.py --task total` (expects one more try of `total` in the same Dag run and unchanged
+    tries of the tasks upstream of it). PyPI may need a few minutes to serve the new files.
+4. **Yank the placeholder releases** (PMC, on the project page of `airflow` on PyPI: *Manage* -> *Releases* ->
+   *Options* -> *Yank*, reason: "Superseded by the Apache Airflow `airflow` distribution"). The alias requires
+   Python 3.11+, so without the yank `pip install airflow` on an older Python would still fall back to the
+   placeholder. Do this after step 3 succeeded; a yanked release stays installable through an exact `==` pin.
+
+Users who remove the alias with `pip uninstall airflow`, `uv pip uninstall airflow` or `uv sync` while keeping
+core lose the `airflow` command, because the alias and core install the same script.
+[airflow-alias/README.md](../airflow-alias/README.md) lists the one-line recovery for each.
 
 ## Manually prepare production Docker Image
 

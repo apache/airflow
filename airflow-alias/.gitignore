@@ -1,0 +1,3 @@
+# Created by building the distribution
+dist
+*.iml

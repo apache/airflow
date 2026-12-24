@@ -50,6 +50,7 @@ OPTIONAL_FLAGS = (
     "run_go_sdk_tests",
     "run_ts_sdk_tests",
     "run_ts_sdk_docs",
+    "run_airflow_alias_tests",
     "run_airflow_ctl_tests",
     "run_mypy_providers",
 )
@@ -129,8 +130,19 @@ def test_estimate_basic_checks_only():
             {"run_ts_sdk_docs": True}, ["Basic checks only", "TypeScript SDK docs"], id="ts-sdk docs"
         ),
         pytest.param(
-            {"run_java_sdk_tests": True, "run_go_sdk_tests": True, "run_airflow_ctl_tests": True},
-            ["Basic checks only", "Java SDK tests", "Go SDK tests", "Airflow CTL tests"],
+            {
+                "run_java_sdk_tests": True,
+                "run_go_sdk_tests": True,
+                "run_airflow_alias_tests": True,
+                "run_airflow_ctl_tests": True,
+            },
+            [
+                "Basic checks only",
+                "Java SDK tests",
+                "Go SDK tests",
+                "Airflow alias tests",
+                "Airflow CTL tests",
+            ],
             id="sdk tests",
         ),
     ],

@@ -127,7 +127,9 @@ from airflow_breeze.utils.parallel import (
     run_with_pool,
 )
 from airflow_breeze.utils.path_utils import (
+    AIRFLOW_ALIAS_ROOT_PATH,
     AIRFLOW_CTL_ROOT_PATH,
+    AIRFLOW_DIST_PATH,
     AIRFLOW_ROOT_PATH,
     FILES_PATH,
     cleanup_python_generated_files,
@@ -1212,6 +1214,58 @@ def airflow_ctl_tests(python: str, parallelism: int, extra_pytest_args: tuple):
     if result.returncode != 0:
         console_print(
             f"[error]airflowctl tests failed with return code {result.returncode}.[/]\n"
+            f"Command: {' '.join(test_command)}\n"
+        )
+        sys.exit(result.returncode)
+
+
+@testing_group.command(
+    name="airflow-alias-tests",
+    help="Run the tests of the `airflow` alias distribution: install, run, upgrade and remove it in clean "
+    "environments, from the wheels of the release only.",
+    context_settings=dict(
+        ignore_unknown_options=False,
+        allow_extra_args=False,
+    ),
+)
+@option_python
+@click.option(
+    "--wheels-dir",
+    type=click.Path(file_okay=False, exists=True, path_type=Path),
+    envvar="AIRFLOW_ALIAS_WHEELS_DIR",
+    help="Directory with the wheels to test. Defaults to dist/ when `breeze release-management "
+    "prepare-airflow-distributions` left the `airflow` wheel there; whatever is missing from the directory, "
+    "and everything without it, is built from the sources.",
+)
+@option_dry_run
+@option_verbose
+@click.argument("extra_pytest_args", nargs=-1, type=click.Path(path_type=str))
+def airflow_alias_tests(python: str, wheels_dir: Path | None, extra_pytest_args: tuple):
+    if wheels_dir is None and any(AIRFLOW_DIST_PATH.glob("airflow-*.whl")):
+        wheels_dir = AIRFLOW_DIST_PATH
+    env = {"AIRFLOW_ALIAS_TEST_PYTHON": python}
+    if wheels_dir:
+        console_print(f"[info]Testing the wheels in {wheels_dir}[/]")
+        env["AIRFLOW_ALIAS_WHEELS_DIR"] = str(wheels_dir.resolve())
+    # Not in the workspace and without its environment: the tests build their own, and the root
+    # configuration of pytest does not apply to them.
+    test_command = [
+        "uv",
+        "run",
+        "--isolated",
+        "--no-project",
+        "--python",
+        python,
+        "--with",
+        "pytest",
+        "pytest",
+        "--color=yes",
+        *extra_pytest_args,
+    ]
+    result = run_command(test_command, cwd=AIRFLOW_ALIAS_ROOT_PATH, env=env, check=False)
+    if result.returncode != 0:
+        console_print(
+            f"[error]airflow alias tests failed with return code {result.returncode}.[/]\n"
             f"Command: {' '.join(test_command)}\n"
         )
         sys.exit(result.returncode)

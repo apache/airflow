@@ -159,6 +159,10 @@ TESTING_COMMANDS: list[dict[str, str | list[str]]] = [
         "commands": ["airflow-ctl-tests", "airflow-ctl-integration-tests"],
     },
     {
+        "name": "airflow alias Tests",
+        "commands": ["airflow-alias-tests"],
+    },
+    {
         "name": "Other Tests",
         "commands": [
             "system-tests",
@@ -215,6 +219,15 @@ TESTING_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
             "options": [
                 "--include-success-outputs",
                 "--github-repository",
+            ],
+        },
+    ],
+    "breeze testing airflow-alias-tests": [
+        {
+            "name": "Test environment",
+            "options": [
+                "--python",
+                "--wheels-dir",
             ],
         },
     ],

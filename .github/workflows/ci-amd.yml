@@ -391,6 +391,7 @@ jobs:
       python-versions-list-as-string: ${{ steps.selective-checks.outputs.python-versions-list-as-string }}
       python-versions: ${{ steps.selective-checks.outputs.python-versions }}
       run-agent-framework-tests: ${{ steps.selective-checks.outputs.run-agent-framework-tests }}
+      run-airflow-alias-tests: ${{ steps.selective-checks.outputs.run-airflow-alias-tests }}
       run-airflow-ctl-tests: ${{ steps.selective-checks.outputs.run-airflow-ctl-tests }}
       run-airflow-ctl-integration-tests: ${{ steps.selective-checks.outputs.run-airflow-ctl-integration-tests }}
       run-generic-basic-tests: ${{ steps.selective-checks.outputs.run-generic-basic-tests }}
@@ -1788,6 +1789,29 @@ jobs:
       test-timeout: 20
     if: needs.build-info.outputs.run-airflow-ctl-tests == 'true'
 
+  tests-airflow-alias:
+    name: "Airflow alias tests"
+    uses: ./.github/workflows/airflow-distributions-tests.yml
+    needs: [build-info]
+    permissions:
+      contents: read
+      packages: read
+    with:
+      merge-with: ${{ needs.build-info.outputs.merge-with }}
+      runners: ${{ format(needs.build-info.outputs.runner-type, '4+8', '16+32') }}
+      platform: ${{ needs.build-info.outputs.platform }}
+      default-python-version: "${{ needs.build-info.outputs.default-python-version }}"
+      # One Python is enough: the alias holds no code, and each run downloads the dependencies again.
+      python-versions: ${{ format('["{0}"]', needs.build-info.outputs.default-python-version) }}
+      use-uv: ${{ needs.build-info.outputs.use-uv }}
+      canary-run: ${{ needs.build-info.outputs.canary-run }}
+      distribution-name: "airflow-alias"
+      distribution-cmd-format: "prepare-airflow-distributions"
+      test-type: "airflow-alias-tests"
+      use-local-venv: 'true'
+      test-timeout: 30
+    if: needs.build-info.outputs.run-airflow-alias-tests == 'true'
+
   tests-agent-frameworks:
     name: "Agent framework tests"
     uses: ./.github/workflows/agent-framework-tests.yml
@@ -1853,6 +1877,7 @@ jobs:
       - tests-sqlite-core
       - tests-sqlite-providers
       - tests-task-sdk
+      - tests-airflow-alias
       - tests-airflow-ctl
       - tests-go-sdk
       - tests-java-sdk
@@ -1906,6 +1931,7 @@ jobs:
       - mypy-providers
       - providers
       - tests-agent-frameworks
+      - tests-airflow-alias
       - tests-airflow-ctl
       - tests-go-sdk
       - tests-helm
@@ -1987,6 +2013,7 @@ jobs:
       - mypy-providers
       - providers
       - tests-agent-frameworks
+      - tests-airflow-alias
       - tests-airflow-ctl
       - tests-go-sdk
       - tests-helm
@@ -2197,6 +2224,7 @@ jobs:
       - tests-sqlite-core
       - tests-sqlite-providers
       - tests-task-sdk
+      - tests-airflow-alias
       - tests-airflow-ctl
       - tests-special
       - tests-with-lowest-direct-resolution-core

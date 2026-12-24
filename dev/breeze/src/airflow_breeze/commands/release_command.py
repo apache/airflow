@@ -305,7 +305,35 @@ def verify_pypi_package(version):
         run_command(["twine", "check", "*.whl", f"*{version}.tar.gz"], check=True)
 
 
+def upload_airflow_alias_to_pypi(version):
+    """Upload the `airflow` alias that was voted on with core; only possible once the PMC holds the name."""
+    alias_sdist = f"airflow-{version}.tar.gz"
+    if not os.path.exists(alias_sdist):
+        console_print(f"There is no {alias_sdist} in the release directory: no `airflow` alias to upload")
+        return
+    if confirm_action(
+        "Upload the `airflow` alias to PyPI? Answer no unless the PMC holds the `airflow` name on PyPI "
+        "and has decided about uninstalling the alias while core stays "
+        "(see dev/README_RELEASE_AIRFLOW.md, `Publish the airflow alias`)"
+    ):
+        run_command(
+            ["twine", "upload", "-r", "pypi", "airflow-*.whl", alias_sdist],
+            check=True,
+        )
+        console_print("The airflow alias pushed to production PyPI")
+        console_print(
+            f"Verify it with: uv run dev/verify_airflow_alias.py --pypi --version {version}, "
+            "then yank the 2018 placeholder (see dev/README_RELEASE_AIRFLOW.md)."
+        )
+        confirm_action(
+            "I ran dev/verify_airflow_alias.py --pypi against the alias on PyPI and it passed. "
+            "Do you agree to the above?",
+            abort=True,
+        )
+
+
 def upload_to_pypi(version, task_sdk_version=None):
+    release_dir = os.getcwd()
     if confirm_action("Upload Airflow packages to PyPI?"):
         run_command(
             [
@@ -345,6 +373,10 @@ def upload_to_pypi(version, task_sdk_version=None):
             "Verify that the Task SDK package is available at: "
             "https://pypi.python.org/pypi/apache-airflow-task-sdk"
         )
+
+    # Last, because declining its PyPI check ends the release: core must not be left without its Task SDK.
+    os.chdir(release_dir)
+    upload_airflow_alias_to_pypi(version)
 
 
 def decide_pending_candidates_override() -> bool | None:

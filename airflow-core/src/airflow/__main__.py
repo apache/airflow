@@ -51,7 +51,9 @@ def main():
     # not corrupt that output (e.g. ``airflow ... -o json | jq``).
     if hasattr(args, "output"):
         redirect_stdout_log_handlers_to_stderr()
-    if args.subcommand not in ["lazy_loaded", "version"]:
+    # ``run`` keeps its files in the project's .airflow/, not in AIRFLOW_HOME;
+    # ``bootstrap`` only writes a project.
+    if args.subcommand not in ["lazy_loaded", "version", "bootstrap", "run"]:
         # Here we ensure that the default configuration is written if needed before running any command
         # that might need it. This used to be done during configuration initialization but having it
         # in main ensures that it is not done during tests and other ways airflow imports are used

@@ -1697,7 +1697,7 @@ function install_all_other_distributions_from_docker_context_files() {
     local reinstalling_other_distributions
     # shellcheck disable=SC2010
     reinstalling_other_distributions=$(ls /docker-context-files/*.{whl,tar.gz} 2>/dev/null | \
-        grep -v apache_airflow | grep -v apache-airflow || true)
+        grep -v apache_airflow | grep -v apache-airflow | grep -v -E '^/docker-context-files/airflow-[0-9]' || true)
     if [[ -n "${reinstalling_other_distributions}" ]]; then
         set -x
         ${PACKAGING_TOOL_CMD} install ${EXTRA_INSTALL_FLAGS} ${ADDITIONAL_PIP_INSTALL_FLAGS} \

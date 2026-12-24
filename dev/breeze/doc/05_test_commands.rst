@@ -211,6 +211,34 @@ Here is the detailed set of options for the ``breeze testing airflow-ctl-tests``
   :width: 100%
   :alt: Breeze testing airflow-ctl-tests
 
+Using ``breeze testing airflow-alias-tests`` command
+....................................................
+
+The ``airflow`` distribution (``airflow-alias/``) is released together with ``apache-airflow-core`` so that
+``pip install airflow`` and ``uvx airflow`` work. The ``breeze testing airflow-alias-tests`` command checks it
+in clean environments, from the wheels of the release only (the package index is never used for the
+distributions of Airflow): it installs the alias with ``pip`` and ``uv``, runs it with ``uvx``, upgrades it
+together with core, removes it, and runs the first steps of a new user (``uvx airflow bootstrap demo``).
+It needs ``uv``, no Docker, and downloads the third-party dependencies once.
+
+.. code-block:: bash
+
+   breeze testing airflow-alias-tests
+
+The wheels in ``dist/`` are used when ``breeze release-management prepare-airflow-distributions`` left the
+``airflow`` wheel there; the rest is built from the sources. Without Breeze, the same tests run with:
+
+.. code-block:: bash
+
+   uv run --isolated --no-project --python 3.12 --with pytest pytest airflow-alias/tests
+
+Here is the detailed set of options for the ``breeze testing airflow-alias-tests`` command.
+
+.. image:: ./images/output_testing_airflow-alias-tests.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_testing_airflow-alias-tests.svg
+  :width: 100%
+  :alt: Breeze testing airflow-alias-tests
+
 Running airflowctl integration tests
 ..................................
 

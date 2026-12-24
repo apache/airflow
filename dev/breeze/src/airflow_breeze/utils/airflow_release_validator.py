@@ -23,6 +23,7 @@ import tarfile
 import time
 from pathlib import Path
 
+from airflow_breeze.utils.check_release_files import get_airflow_alias_release_files
 from airflow_breeze.utils.console import console_print
 from airflow_breeze.utils.release_validator import CheckType, ReleaseValidator, ValidationResult
 from airflow_breeze.utils.run_utils import run_command
@@ -61,6 +62,7 @@ class AirflowReleaseValidator(ReleaseValidator):
             f"apache_airflow-{self.version_without_rc}-py3-none-any.whl",
             f"apache_airflow_core-{self.version_without_rc}.tar.gz",
             f"apache_airflow_core-{self.version_without_rc}-py3-none-any.whl",
+            *get_airflow_alias_release_files(self.version_without_rc),
         ]
 
     @property

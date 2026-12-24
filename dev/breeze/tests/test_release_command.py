@@ -17,12 +17,15 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from unittest import mock
 from unittest.mock import patch
 
 import pytest
 
 from airflow_breeze.commands.release_command import find_latest_release_candidate
+from airflow_breeze.utils import confirm
+from airflow_breeze.utils.confirm import Answer
 
 
 def is_ci_environment() -> bool:
@@ -634,3 +637,111 @@ def test_airflow_release_decides_override_before_touching_svn(monkeypatch, relea
         release_cmd.airflow_release.callback("3.4.0", None)
 
     assert calls == ["override", "clone"]
+
+
+def test_upload_airflow_alias_to_pypi_skips_a_release_without_the_alias(monkeypatch, release_cmd, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(release_cmd, "console_print", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        release_cmd, "confirm_action", lambda *args, **kwargs: pytest.fail("no prompt is due without alias")
+    )
+    monkeypatch.setattr(release_cmd, "run_command", lambda *args, **kwargs: pytest.fail("nothing to upload"))
+
+    release_cmd.upload_airflow_alias_to_pypi("3.4.2")
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected_commands"),
+    [
+        pytest.param(False, [], id="declined"),
+        pytest.param(
+            True,
+            [["twine", "upload", "-r", "pypi", "airflow-*.whl", "airflow-3.5.0.tar.gz"]],
+            id="confirmed",
+        ),
+    ],
+)
+def test_upload_airflow_alias_to_pypi_uploads_the_alias_only_when_confirmed(
+    monkeypatch, release_cmd, tmp_path, answer, expected_commands
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "airflow-3.5.0.tar.gz").touch()
+    commands: list[list[str]] = []
+    monkeypatch.setattr(release_cmd, "console_print", lambda *args, **kwargs: None)
+    monkeypatch.setattr(release_cmd, "confirm_action", lambda *args, **kwargs: answer)
+    monkeypatch.setattr(release_cmd, "run_command", lambda cmd, **kwargs: commands.append(cmd))
+
+    release_cmd.upload_airflow_alias_to_pypi("3.5.0")
+
+    assert commands == expected_commands
+
+
+def test_upload_airflow_alias_to_pypi_aborts_when_the_check_against_pypi_is_not_confirmed(
+    monkeypatch, release_cmd, tmp_path
+):
+    answers = iter([Answer.YES, Answer.NO])
+    prompts: list[str] = []
+    commands: list[list[str]] = []
+
+    def fake_user_confirm(message: str, *args, **kwargs):
+        prompts.append(message)
+        return next(answers)
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "airflow-3.5.0.tar.gz").touch()
+    monkeypatch.setattr(confirm, "user_confirm", fake_user_confirm)
+    monkeypatch.setattr(release_cmd, "console_print", lambda *args, **kwargs: None)
+    monkeypatch.setattr(release_cmd, "run_command", lambda cmd, **kwargs: commands.append(cmd))
+
+    with pytest.raises(SystemExit):
+        release_cmd.upload_airflow_alias_to_pypi("3.5.0")
+
+    assert commands == [["twine", "upload", "-r", "pypi", "airflow-*.whl", "airflow-3.5.0.tar.gz"]]
+    assert "decided about uninstalling the alias" in prompts[0]
+    assert "dev/verify_airflow_alias.py --pypi" in prompts[1]
+
+
+def _prepare_release_directories(monkeypatch, tmp_path: Path) -> Path:
+    """The layout of the SVN release directory: `<release>/<version>` next to `<release>/task-sdk/<version>`."""
+    release_dir = tmp_path / "airflow" / "3.5.0"
+    (tmp_path / "airflow" / "task-sdk" / "1.5.0").mkdir(parents=True)
+    release_dir.mkdir()
+    (release_dir / "airflow-3.5.0.tar.gz").touch()
+    monkeypatch.chdir(release_dir)
+    return release_dir
+
+
+def test_upload_to_pypi_uploads_the_alias_after_core_and_the_task_sdk(monkeypatch, release_cmd, tmp_path):
+    release_dir = _prepare_release_directories(monkeypatch, tmp_path)
+    uploads: list[tuple[Path, str]] = []
+    monkeypatch.setattr(release_cmd, "console_print", lambda *args, **kwargs: None)
+    monkeypatch.setattr(release_cmd, "confirm_action", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        release_cmd, "run_command", lambda cmd, **kwargs: uploads.append((Path.cwd(), cmd[-1]))
+    )
+
+    release_cmd.upload_to_pypi("3.5.0", "1.5.0")
+
+    assert uploads == [
+        (release_dir, "apache_airflow_core-*.whl"),
+        (release_dir.parent / "task-sdk" / "1.5.0", "apache_airflow_task_sdk-1.5.0.tar.gz"),
+        (release_dir, "airflow-3.5.0.tar.gz"),
+    ]
+
+
+def test_declining_the_check_of_the_alias_leaves_core_with_its_task_sdk(monkeypatch, release_cmd, tmp_path):
+    _prepare_release_directories(monkeypatch, tmp_path)
+    answers = iter([Answer.YES, Answer.YES, Answer.YES, Answer.NO])
+    uploads: list[str] = []
+    monkeypatch.setattr(confirm, "user_confirm", lambda *args, **kwargs: next(answers))
+    monkeypatch.setattr(release_cmd, "console_print", lambda *args, **kwargs: None)
+    monkeypatch.setattr(release_cmd, "run_command", lambda cmd, **kwargs: uploads.append(cmd[-1]))
+
+    with pytest.raises(SystemExit):
+        release_cmd.upload_to_pypi("3.5.0", "1.5.0")
+
+    assert uploads == [
+        "apache_airflow_core-*.whl",
+        "apache_airflow_task_sdk-1.5.0.tar.gz",
+        "airflow-3.5.0.tar.gz",
+    ]

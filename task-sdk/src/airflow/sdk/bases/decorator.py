@@ -19,6 +19,7 @@ from __future__ import annotations
 import inspect
 import itertools
 import re
+import sys
 import textwrap
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import suppress
@@ -76,6 +77,8 @@ from airflow.sdk.definitions.mappedoperator import (
 from airflow.sdk.definitions.xcom_arg import XComArg
 
 if TYPE_CHECKING:
+    from types import FrameType
+
     from airflow.sdk.definitions._internal.expandinput import (
         ExpandInput,
         OperatorExpandArgument,
@@ -604,7 +607,9 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
         # renders as Markdown rather than an indented code block.
         if self.function.__doc__ and not any(op_doc_attrs):
             op.doc_md = inspect.cleandoc(self.function.__doc__)
-        return XComArg(op)
+        result = XComArg(op)
+        self._refuse_script_call_outside_dag(f"{self.function.__name__}()", sys._getframe(1), result)
+        return result
 
     def _validate_arg_names(self, func: ValidationSource, kwargs: dict[str, Any]):
         # Ensure that context variables are not shadowed.
@@ -625,13 +630,39 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
         self._validate_expand_arguments("expand", "mapping", map_kwargs)
         # Since the input is already checked at parse time, we can set strict
         # to False to skip the checks on execution.
-        return XComArg(operator=self._expand(DictOfListsExpandInput(map_kwargs), strict=False))
+        result = XComArg(operator=self._expand(DictOfListsExpandInput(map_kwargs), strict=False))
+        self._refuse_script_call_outside_dag(f"{self.function.__name__}.expand()", sys._getframe(1), result)
+        return result
 
     def expand_kwargs(self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True) -> XComArg:
         if self.kwargs.get("iteration_concurrency") is not None:
             raise TypeError(ITERATION_CONCURRENCY_REJECTED)
         self._validate_expand_kwargs_argument("expand_kwargs", "mapping", kwargs)
-        return XComArg(operator=self._expand(ListOfDictsExpandInput(kwargs), strict=strict))
+        result = XComArg(operator=self._expand(ListOfDictsExpandInput(kwargs), strict=strict))
+        self._refuse_script_call_outside_dag(
+            f"{self.function.__name__}.expand_kwargs()", sys._getframe(1), result
+        )
+        return result
+
+    def _refuse_script_call_outside_dag(self, call: str, caller: FrameType, result: XComArg) -> None:
+        """
+        Refuse a call from a script's own code that adds the task to no Dag.
+
+        Such a call only returns a reference to an output nothing will produce, while a script calling a task
+        expects it to run. Tests and helper modules build tasks without a Dag to inspect them; they are not
+        ``__main__``, and neither is a Dag file that Airflow imports.
+
+        Check after construction, since XComArg inputs can assign the task to their Dag.
+        """
+        if caller.f_globals.get("__name__") != "__main__" or all(
+            operator.has_dag() for operator in result.roots
+        ):
+            return
+        raise RuntimeError(
+            f"{call} was called outside a Dag, so it did not run: calling a task inside a @dag function adds "
+            f"it to that Dag. Run the Dag with .run(), or call {self.function.__name__}.function(...) to run "
+            "the function itself."
+        )
 
     def _validate_expand_arguments(
         self, name: Literal["expand", "iterate"], noun: str, map_kwargs: dict[str, Any]

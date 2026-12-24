@@ -28,6 +28,8 @@ import ast
 import re
 import sys
 import tomllib
+from pathlib import Path
+from typing import Any
 
 from common_prek_utils import (
     AIRFLOW_CORE_SOURCES_PATH,
@@ -137,6 +139,54 @@ def read_root_task_sdk_dependency_requirement() -> str:
     raise RuntimeError("Couldn't find apache-airflow-task-sdk dependency in pyproject.toml")
 
 
+def read_project_table(pyproject_path: Path) -> dict[str, Any]:
+    """Read the [project] table of a pyproject.toml"""
+    with pyproject_path.open("rb") as f:
+        return tomllib.load(f).get("project", {})
+
+
+def find_alias_inconsistencies(
+    core_version: str, core_project: dict[str, Any], alias_project: dict[str, Any]
+) -> list[str]:
+    """
+    Describe how the `airflow` alias distribution differs from apache-airflow-core.
+
+    The alias is released with core, at the same version, depending on exactly that version, accepting the
+    same Python versions, and installing the same `airflow` console script, so that `uvx airflow` does not
+    warn about a command supplied by a dependency.
+    """
+    errors = []
+    alias_version = alias_project.get("version")
+    if alias_version != core_version:
+        errors.append(
+            f"airflow-alias/pyproject.toml version mismatch:\n"
+            f"  airflow-core/src/airflow/__init__.py: {core_version}\n"
+            f"  airflow-alias/pyproject.toml: {alias_version}"
+        )
+    expected_dependencies = [f"apache-airflow-core=={core_version}"]
+    if alias_project.get("dependencies") != expected_dependencies:
+        errors.append(
+            f"airflow-alias/pyproject.toml dependencies mismatch:\n"
+            f"  Expected: {expected_dependencies}\n"
+            f"  Found: {alias_project.get('dependencies')}"
+        )
+    if alias_project.get("requires-python") != core_project.get("requires-python"):
+        errors.append(
+            f"airflow-alias/pyproject.toml requires-python mismatch:\n"
+            f"  airflow-core/pyproject.toml: {core_project.get('requires-python')}\n"
+            f"  airflow-alias/pyproject.toml: {alias_project.get('requires-python')}"
+        )
+    core_entry_point = core_project.get("scripts", {}).get("airflow")
+    alias_entry_point = alias_project.get("scripts", {}).get("airflow")
+    if core_entry_point is None or alias_entry_point != core_entry_point:
+        errors.append(
+            f"airflow-alias/pyproject.toml `airflow` console script mismatch:\n"
+            f"  airflow-core/pyproject.toml: {core_entry_point}\n"
+            f"  airflow-alias/pyproject.toml: {alias_entry_point}"
+        )
+    return errors
+
+
 def check_version_in_requirement(version: str, requirement: str) -> bool:
     """Check if version satisfies the requirement"""
     try:
@@ -219,6 +269,14 @@ def main():
             f"  Found: apache-airflow-core{root_airflow_core_dep}"
         )
 
+    errors.extend(
+        find_alias_inconsistencies(
+            airflow_version_init,
+            read_project_table(AIRFLOW_ROOT_PATH / "airflow-core" / "pyproject.toml"),
+            read_project_table(AIRFLOW_ROOT_PATH / "airflow-alias" / "pyproject.toml"),
+        )
+    )
+
     # Check Task SDK version is within requirement in airflow-core/pyproject.toml
     if not check_version_in_requirement(task_sdk_version_init, task_sdk_requirement):
         errors.append(
@@ -278,6 +336,8 @@ def main():
             "  2. Set the Airflow version in airflow-core/pyproject.toml\n"
             "  3. Set the Airflow version in pyproject.toml\n"
             "  4. Set apache-airflow-core==<version> in pyproject.toml dependencies\n"
+            "  4a. Set the version and the apache-airflow-core==<version> dependency in "
+            "airflow-alias/pyproject.toml\n"
             "  5. Set the Task SDK version in task-sdk/src/airflow/sdk/__init__.py\n"
             "  6. Update the Task SDK version requirement in airflow-core/pyproject.toml to include the Task SDK version\n"
             "  7. Update the Task SDK version requirement in pyproject.toml to include the Task SDK version[/yellow]"

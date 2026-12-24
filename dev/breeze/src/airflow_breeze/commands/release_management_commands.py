@@ -185,6 +185,8 @@ from airflow_breeze.utils.parallel import (
     run_with_pool,
 )
 from airflow_breeze.utils.path_utils import (
+    AIRFLOW_ALIAS_DIST_PATH,
+    AIRFLOW_ALIAS_ROOT_PATH,
     AIRFLOW_CORE_ROOT_PATH,
     AIRFLOW_CORE_SOURCES_PATH,
     AIRFLOW_CTL_DIST_PATH,
@@ -426,7 +428,8 @@ class DistributionPackageInfo(NamedTuple):
         build_type: DistributionBuildType,
     ) -> tuple[DistributionPackageInfo, ...]:
         if build_type == DistributionBuildType.AIRFLOW:
-            default_glob_patterns = ["apache_airflow-", "apache_airflow_core-"]
+            # "airflow-" is the alias distribution released with core, in the same vote
+            default_glob_patterns = ["apache_airflow-", "apache_airflow_core-", "airflow-"]
         elif build_type == DistributionBuildType.TASK_SDK:
             default_glob_patterns = ["apache_airflow_task_sdk"]
         elif build_type == DistributionBuildType.AIRFLOW_CTL:
@@ -503,6 +506,7 @@ def _build_airflow_packages_with_docker(
         pyproject_toml_paths=[
             AIRFLOW_ROOT_PATH / "pyproject.toml",
             AIRFLOW_CORE_ROOT_PATH / "pyproject.toml",
+            AIRFLOW_ALIAS_ROOT_PATH / "pyproject.toml",
         ],
     ) as pyproject_toml_paths:
         debug_pyproject_tomls(pyproject_toml_paths)
@@ -539,6 +543,7 @@ def _build_airflow_packages_with_docker(
     # Copy all files in the dist directory in container to the host dist directories (note '/.' in SRC)
     run_command(["docker", "cp", f"{container_id}:/opt/airflow/dist/.", "./dist"], check=True)
     run_command(["docker", "cp", f"{container_id}:/opt/airflow/airflow-core/dist/.", "./dist"], check=True)
+    run_command(["docker", "cp", f"{container_id}:/opt/airflow/airflow-alias/dist/.", "./dist"], check=True)
     run_command(["docker", "rm", "--force", container_id], check=False, stderr=DEVNULL, stdout=DEVNULL)
 
 
@@ -581,7 +586,24 @@ def _build_airflow_packages_with_hatch(distribution_format: str, source_date_epo
             env=hatch_env,
             cwd=AIRFLOW_ROOT_PATH,
         )
+    console_print(f"[bright_blue]Building airflow alias distributions: {distribution_format}\n")
+    build_airflow_alias_command = ["hatch", "build", "-c"]
+    apply_distribution_format_to_hatch_command(build_airflow_alias_command, distribution_format)
+    with apply_version_suffix_to_non_provider_pyproject_tomls(
+        version_suffix=version_suffix,
+        init_file_path=AIRFLOW_CORE_SOURCES_PATH / "airflow" / "__init__.py",
+        pyproject_toml_paths=[AIRFLOW_ALIAS_ROOT_PATH / "pyproject.toml"],
+    ) as pyproject_toml_paths:
+        debug_pyproject_tomls(pyproject_toml_paths)
+        run_command(
+            build_airflow_alias_command,
+            check=True,
+            env=hatch_env,
+            cwd=AIRFLOW_ALIAS_ROOT_PATH,
+        )
     for distribution_path in (AIRFLOW_CORE_ROOT_PATH / "dist").glob("apache_airflow_core*"):
+        shutil.move(distribution_path, AIRFLOW_DIST_PATH)
+    for distribution_path in AIRFLOW_ALIAS_DIST_PATH.glob("airflow-*"):
         shutil.move(distribution_path, AIRFLOW_DIST_PATH)
 
 

@@ -39,6 +39,13 @@ FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
     "run_task_sdk_tests": (
         ("unit", f"breeze testing task-sdk-tests --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION}", "breeze"),
     ),
+    "run_airflow_alias_tests": (
+        (
+            "unit",
+            f"breeze testing airflow-alias-tests --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION}",
+            "breeze",
+        ),
+    ),
     "run_airflow_ctl_tests": (
         ("unit", f"breeze testing airflow-ctl-tests --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION}", "breeze"),
     ),

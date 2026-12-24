@@ -978,3 +978,29 @@ def test_publish_prod_images_copies_the_staged_digests_to_dockerhub(
     mock_alias_images.assert_called_once_with(
         "3.4.1", "apache/airflow", ["3.13"], image_prefix="slim-", skip_latest=False
     )
+
+
+def test_airflow_distribution_packages_include_the_airflow_alias(tmp_path):
+    from airflow_breeze.commands.release_management_commands import (
+        DistributionBuildType,
+        DistributionPackageInfo,
+    )
+
+    names = [
+        "apache_airflow-3.5.0-py3-none-any.whl",
+        "apache_airflow-3.5.0.tar.gz",
+        "apache_airflow_core-3.5.0-py3-none-any.whl",
+        "apache_airflow_core-3.5.0.tar.gz",
+        "airflow-3.5.0-py3-none-any.whl",
+        "airflow-3.5.0.tar.gz",
+        "apache-airflow-3.5.0-source.tar.gz",
+        "apache_airflow_task_sdk-1.5.0-py3-none-any.whl",
+    ]
+    for name in names:
+        (tmp_path / name).touch()
+
+    packages = DistributionPackageInfo.dist_packages(
+        distribution_format="both", dist_directory=tmp_path, build_type=DistributionBuildType.AIRFLOW
+    )
+
+    assert sorted(package.filepath.name for package in packages) == sorted(names[:6])

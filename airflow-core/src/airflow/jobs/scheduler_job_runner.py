@@ -128,14 +128,13 @@ from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, TaskCoordinateResolver
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import JobTeam, Team
-from airflow.models.trigger import TRIGGER_FAIL_REPR, Trigger, TriggerFailureReason, handle_event_submit
+from airflow.models.trigger import TRIGGER_FAIL_REPR, Trigger, TriggerFailureReason, resolve_input_timeout
 from airflow.observability.metrics import stats_utils
 from airflow.partition_mappers.base import is_rollup
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
 from airflow.serialization.definitions.notset import NOTSET
 from airflow.ti_deps.dependencies_states import ACTIVE_STATES, EXECUTION_STATES, SCHEDULEABLE_STATES
 from airflow.timetables.base import Timetable, compute_rollup_fingerprint
-from airflow.triggers.base import TriggerEvent
 from airflow.utils.event_scheduler import EventScheduler
 from airflow.utils.helpers import chunks, prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
@@ -5565,46 +5564,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 num_failed = 0
                 num_unresumable = 0
                 for ti in timed_out_tis:
-                    hitl_detail = ti.hitl_detail
-                    resuming = True
-                    if hitl_detail is not None and hitl_detail.responded_at is not None:
-                        # A response landed just before the deadline; resume with it.
-                        handle_event_submit(
-                            TriggerEvent(hitl_detail.as_resume_event_payload(timedout=False)),
-                            task_instance=ti,
-                            session=session,
-                        )
-                    elif hitl_detail is not None and hitl_detail.defaults is not None:
-                        # Apply the configured defaults as the response, then resume to success.
-                        hitl_detail.chosen_options = list(hitl_detail.defaults)
-                        hitl_detail.params_input = {
-                            key: value["value"] if isinstance(value, dict) and "value" in value else value
-                            for key, value in (hitl_detail.params or {}).items()
-                        }
-                        hitl_detail.responded_by = None
-                        hitl_detail.responded_at = now
-                        session.add(hitl_detail)
-                        handle_event_submit(
-                            TriggerEvent(hitl_detail.as_resume_event_payload(timedout=True)),
-                            task_instance=ti,
-                            session=session,
-                        )
-                    else:
-                        # No defaults and no response: resume into execute_complete with a timeout
-                        # failure event so the operator raises HITLTimeoutError (matching the old
-                        # trigger path), rather than a generic deferral-timeout failure.
-                        handle_event_submit(
-                            TriggerEvent(
-                                {
-                                    "error": "The Human-in-the-loop response timeout has passed "
-                                    "without a response.",
-                                    "error_type": "timeout",
-                                }
-                            ),
-                            task_instance=ti,
-                            session=session,
-                        )
-                        resuming = False
+                    resuming = resolve_input_timeout(ti, now=now, session=session)
 
                     # ``handle_event_submit`` routes a task instance it could not process to
                     # ``__fail__`` instead of resuming it. That is neither of the outcomes the
