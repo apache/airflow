@@ -72,6 +72,7 @@ These Dags are declared entirely in TypeScript:
 | `typescript_native_example` | `src/native.ts`      | Task inputs, a task group, `dag.if`, `dag.switch`, and `triggerDagRun`                 |
 | `typescript_params_example` | `src/params.ts`      | Dag and task params, with defaults, schemas, and one that a run has to supply          |
 | `typescript_setup_teardown_*` | `src/setup-teardown.ts` | Setup and teardown tasks, in a Dag and in a task group, and a teardown that fails the Dag run |
+| `typescript_dag_result_example` | `src/dag-result.ts` | Tasks marked with `returnsDagResult`, whose return values are the Dag run's result |
 | `ts_hitl_*`                 | `src/hitl.ts`        | One Dag per human-in-the-loop feature, such as approvals, options, timeouts, and forms |
 | `ts_hitl_ai_approval`       | `src/ai-approval.ts` | An agent that asks a person to review its tool call before it acts                     |
 
@@ -92,8 +93,9 @@ These Dags are declared in Python, and their stub tasks are implemented in TypeS
 | ----------------------------- | -------------------------------------------------------- | ------------------------------------------------------------ |
 | `typescript_example`          | `dags/typescript_example.py`, `src/main.ts`              | Variables, Connections, XComs, and the task state store      |
 | `typescript_taskflow_example` | `dags/typescript_taskflow_example.py`, `src/taskflow.ts` | TaskFlow arguments passed from Python to TypeScript handlers |
+| `typescript_dag_result_stub_example` | `dags/typescript_dag_result_stub_example.py`, `src/dag-result.ts` | A stub task marked with `@result`, whose return value is the Dag run's result |
 
-Copy both files in `dags/` into your Airflow Dags folder, and create the Variable and Connection
+Copy the Dag files you want from `dags/` into your Airflow Dags folder, and create the Variable and Connection
 `typescript_example` reads:
 
 ```bash

@@ -548,6 +548,7 @@ describe("public API", () => {
     // still a plain optional: `undefined` already means "unset".
     expectTypeOf<TaskSpec["retryDelay"]>().toEqualTypeOf<number | undefined>();
     expectTypeOf<TaskSpec["doXcomPush"]>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<TaskSpec["returnsDagResult"]>().toEqualTypeOf<boolean | undefined>();
     // Dag identity is positional, so the spec does not restate it. A task's is
     // not: it is also what an anonymous handler sets instead of being named.
     expectTypeOf<DagSpec>().not.toHaveProperty("dagId");
