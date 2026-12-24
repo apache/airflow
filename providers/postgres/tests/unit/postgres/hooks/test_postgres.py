@@ -652,6 +652,7 @@ class TestPostgresHookConnPPG3:
         ("extra", "hook_kwargs"),
         [
             pytest.param({"client_side_binding": True}, {}, id="extra"),
+            pytest.param({"client_side_binding": "true"}, {}, id="extra-text"),
             pytest.param({}, {"client_side_binding": True}, id="param"),
             pytest.param({"client_side_binding": False}, {"client_side_binding": True}, id="param-wins"),
         ],
@@ -664,10 +665,18 @@ class TestPostgresHookConnPPG3:
         hook.get_conn()
         assert mock_connect.call_args.kwargs["cursor_factory"] is psycopg.ClientCursor
 
-    def test_get_conn_client_side_binding_off(self, mocker):
+    @pytest.mark.parametrize(
+        ("extra", "hook_kwargs"),
+        [
+            pytest.param({"client_side_binding": True}, {"client_side_binding": False}, id="param-off"),
+            pytest.param({"client_side_binding": "false"}, {}, id="extra-text-false"),
+            pytest.param({"client_side_binding": "0"}, {}, id="extra-text-zero"),
+        ],
+    )
+    def test_get_conn_client_side_binding_off(self, mocker, extra, hook_kwargs):
         mock_connect = mocker.patch("psycopg.connection.Connection.connect")
-        self.connection.extra = json.dumps({"client_side_binding": True})
-        hook = PostgresHook(client_side_binding=False)
+        self.connection.extra = json.dumps(extra)
+        hook = PostgresHook(**hook_kwargs)
         hook.get_connection = mock.Mock(return_value=self.connection)
         hook.get_conn()
         assert "cursor_factory" not in mock_connect.call_args.kwargs

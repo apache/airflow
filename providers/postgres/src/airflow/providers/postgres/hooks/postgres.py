@@ -334,6 +334,8 @@ class PostgresHook(DbApiHook):
         client_side_binding = self._client_side_binding
         if client_side_binding is None:
             client_side_binding = conn.extra_dejson.get("client_side_binding", False)
+        if isinstance(client_side_binding, str):
+            client_side_binding = client_side_binding.strip().lower() in ("true", "1", "yes", "on")
         if USE_PSYCOPG3 and client_side_binding:
             from psycopg import ClientCursor
 
