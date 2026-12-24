@@ -444,7 +444,7 @@ repos:
         # The script itself is listed so a change to its paths or report logic re-runs it.
         files: >
           (?x)
-          ^airflow-core/src/airflow/serialization/schema\.json$|
+          ^airflow-core/src/airflow/serialization/(schema|lang_sdk/timetable_params)\.json$|
           ^task-sdk/src/airflow/sdk/execution_time/schema/schema\.json$|
           ^ts-sdk/schema/.*\.json$|
           ^scripts/ci/prek/sync_ts_sdk_schemas\.py$
@@ -562,6 +562,19 @@ repos:
           ^scripts/ci/prek/lang_sdk_compat_matrix\.py$|
           ^scripts/ci/prek/update_lang_sdk_central_matrix\.py$
         additional_dependencies: ['PyYAML>=6.0', 'rich>=13.6.0']
+        pass_filenames: false
+        require_serial: true
+      - id: generate-lang-sdk-timetable-snapshot
+        name: Regenerate the snapshot of built-in timetable parameters for language SDKs
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: uv run -p 3.12 --frozen --no-progress --project airflow-core -s scripts/ci/prek/generate_lang_sdk_timetable_snapshot.py
+        language: python
+        files: >
+          (?x)
+          ^airflow-core/src/airflow/serialization/(encoders\.py|lang_sdk/(encoders\.py|timetable_params\.json))$|
+          ^task-sdk/src/airflow/sdk/definitions/timetables/.*\.py$|
+          ^scripts/ci/prek/generate_lang_sdk_timetable_snapshot\.py$
         pass_filenames: false
         require_serial: true
       - id: check-go-example-mod-tidy

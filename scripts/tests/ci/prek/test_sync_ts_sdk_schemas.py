@@ -19,12 +19,12 @@ from __future__ import annotations
 import pytest
 import sync_ts_sdk_schemas as syncer
 
-DAG_SCHEMA, SUPERVISOR_SCHEMA = syncer.VENDORED_SCHEMAS
+DAG_SCHEMA, SUPERVISOR_SCHEMA, TIMETABLE_PARAMS = syncer.VENDORED_SCHEMAS
 
 
 @pytest.fixture
 def repo(tmp_path):
-    """A checkout holding both sources and both vendored copies, all in step."""
+    """A checkout holding every source and every vendored copy, all in step."""
     for schema in syncer.VENDORED_SCHEMAS:
         for relative_path in (schema.source, schema.vendored):
             path = tmp_path / relative_path
@@ -33,7 +33,7 @@ def repo(tmp_path):
     return tmp_path
 
 
-def test_both_schemas_are_vendored_inside_the_ts_module():
+def test_every_schema_is_vendored_inside_the_ts_module():
     # A copy outside ts-sdk/ would leave `pnpm run generate:*` reaching across the monorepo,
     # which is the coupling vendoring removes.
     for schema in syncer.VENDORED_SCHEMAS:
@@ -91,13 +91,20 @@ ts-sdk/src/generated/supervisor.ts:
     (cd ts-sdk && pnpm run generate:supervisor)"""
 
 
+TIMETABLE_PARAMS_REPORT = """\
+Refreshed ts-sdk/schema/timetable-params.json from \
+airflow-core/src/airflow/serialization/lang_sdk/timetable_params.json.
+
+Review the diff and commit it."""
+
+
 def test_copies_in_step_pass_and_name_what_was_compared():
     exit_code, report = syncer.format_report(())
 
     assert exit_code == 0
     assert report == (
-        "ts-sdk/schema/dag-schema.json, ts-sdk/schema/supervisor-schema.json "
-        "match the schemas they are vendored from."
+        "ts-sdk/schema/dag-schema.json, ts-sdk/schema/supervisor-schema.json, "
+        "ts-sdk/schema/timetable-params.json match the schemas they are vendored from."
     )
 
 
@@ -115,8 +122,16 @@ def test_a_refreshed_supervisor_schema_fails_and_says_what_to_regenerate():
     assert report == SUPERVISOR_SCHEMA_REPORT
 
 
-def test_both_refreshed_reports_each_one_separately():
+def test_a_refreshed_timetable_snapshot_fails_without_a_recipe():
+    # Nothing is generated from the snapshot, so there is no command to run.
+    exit_code, report = syncer.format_report((TIMETABLE_PARAMS,))
+
+    assert exit_code == 1
+    assert report == TIMETABLE_PARAMS_REPORT
+
+
+def test_every_refreshed_report_is_listed_separately():
     exit_code, report = syncer.format_report(syncer.VENDORED_SCHEMAS)
 
     assert exit_code == 1
-    assert report == f"{DAG_SCHEMA_REPORT}\n\n{SUPERVISOR_SCHEMA_REPORT}"
+    assert report == f"{DAG_SCHEMA_REPORT}\n\n{SUPERVISOR_SCHEMA_REPORT}\n\n{TIMETABLE_PARAMS_REPORT}"
