@@ -5,10 +5,7 @@
 
 ## Route errors
 
-Translate expected domain errors to `HTTPException` at the FastAPI route boundary.
-Return 404 for a missing resource and 400 for invalid domain input. Check the domain
-contract before mapping a generic `ValueError`. Preserve FastAPI's request validation
-responses and let unrelated failures surface.
+- Translate domain-layer exceptions to `HTTPException` at FastAPI route boundaries. In `airflow-core/src/airflow/api_fastapi/core_api/` route handlers, catch errors raised by domain code (e.g., `ValueError` from `airflow.state.metastore.MetastoreBackend` for a missing row or invalid input) and re-raise as `HTTPException` with the right status (`404` for not-found, `400` for invalid input). Otherwise they propagate as `500 Internal Server Error`, leaking internals and misleading clients.
 
 ## Runtime verification
 

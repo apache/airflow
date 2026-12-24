@@ -53,11 +53,11 @@ following command (it takes quite a long time even on a multi-processor machine)
 
 .. code-block:: bash
 
-    breeze testing helm-tests --use-xdist
+    breeze testing helm-tests
 
-To select a Kubernetes version, pass the bare version, for example ``--kubernetes-version 1.35.8``.
-Check ``breeze testing helm-tests --help`` for supported versions. The separate ``breeze k8s``
-commands for local clusters require the ``v`` prefix.
+**Run Helm tests with specific K8s version:**
+``breeze testing helm-tests --use-xdist --kubernetes-version <version>`` (bare version, e.g. ``1.35.8``,
+unlike the ``v``-prefixed ``breeze k8s`` versions; allowed versions in ``breeze testing helm-tests --help``)
 
 You can also execute tests from a selected package only. Tests in ``chart/tests/helm_tests`` are grouped
 by packages so rather than running all tests, you can run only tests from a selected package. For example:

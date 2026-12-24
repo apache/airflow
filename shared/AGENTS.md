@@ -3,11 +3,9 @@
 
 # Shared libraries
 
-Each directory here is a separate Python distribution with its own `pyproject.toml`, source and
-tests. Consumers such as Airflow core and the Task SDK link to those sources under `_shared/`.
-Edit the owning distribution. Keep imports between shared libraries relative in source and
-absolute in tests. See [how sharing works](README.md#mechanics-of-sharing).
-
-Run the owning distribution's tests and the affected consumer tests in their respective packages.
-For example, for `shared/logging/`, use `uv run --project shared/logging pytest shared/logging/tests`
-and `prek run mypy-shared-logging --all-files`.
+- shared libraries provide implementation of some common utilities like logging, configuration where the code should be reused in different distributions (potentially in different versions)
+- we have a number of shared libraries that are separate, small Python distributions located under `shared` folder
+- each of the libraries has it's own src, tests, pyproject.toml and dependencies
+- sources of those libraries are symbolically linked to the distributions that are using them (`airflow-core`, `task-sdk` for example)
+- tests for the libraries (internal) are in the shared distribution's test and can be run from the shared distributions
+- tests of the consumers using the shared libraries are present in the distributions that use the libraries and can be run from there

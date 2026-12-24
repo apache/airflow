@@ -366,12 +366,14 @@ Most of our coding style rules are enforced programmatically by ruff and mypy, w
 with static checks and on every Pull Request (PR), but there are some rules that are not yet automated and
 are more Airflow specific or semantic than style.
 
-* Use action verbs for functions and methods, or ``is_`` and ``has_`` for predicates.
-* Use ``time.monotonic()`` to measure elapsed time.
-* Keep imports at module level except for circular imports, lazy loading for worker isolation
-  and type checking. Guard heavy type-only imports with ``TYPE_CHECKING`` in multi-process code.
-* Explain a non-obvious constraint, invariant or tradeoff once, where it matters. Omit comments
-  that repeat the code or give a generic reason such as "for reliability".
+* ``time.monotonic()`` for durations, not ``time.time()``.
+* Imports at top of file. Valid exceptions: circular imports, lazy loading for worker isolation,
+  ``TYPE_CHECKING`` blocks.
+* Guard heavy type-only imports (e.g., ``kubernetes.client``) with ``TYPE_CHECKING`` in multi-process code
+  paths.
+* Name functions and methods with action verbs: ``get_``, ``extract_``, ``find_``, ``compute_``, ``build_``,
+  etc. Avoid noun-only names like ``_serialize_keys`` or ``_base_names`` — they read as attributes, not
+  callables. Predicates (``is_``, ``has_``) are the one exception.
 
 Don't Use Asserts Outside Tests
 ...............................
@@ -591,8 +593,10 @@ Our community has decided to stop adding new ``raise AirflowException`` and to a
 
 The use of points 2 and 3 should only be considered when point 1 is inappropriate, which should be a rare occurrence.
 
-Never add a new direct ``raise AirflowException(...)``. Moving an existing raise verbatim during a
-refactor is allowed. Prefer a more specific exception when touching that code.
+The only acceptable way an ``AirflowException`` line may move is relocating an already-existing one verbatim
+during a refactor (e.g. moving code between files) — that is not a new usage. When you touch code that already
+raises ``AirflowException``, prefer narrowing it to a more specific exception rather than leaving or
+duplicating it.
 
 In other words instead of doing:
 

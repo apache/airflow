@@ -12,13 +12,6 @@
 
 # Breeze
 
-See the [Breeze guide](doc/README.rst) for development and testing commands.
-
 ## Selective checks
 
-When changing a rule in [selective_checks.py](src/airflow_breeze/utils/selective_checks.py),
-update the [tests](tests/test_selective_checks.py) and the [CI guide](doc/ci/04_selective_checks.md)
-in the same PR. This includes file groups, full test and version matrix decisions, provider
-and test selection, and skipped prek hooks.
-
-Keep the affected decision rules, diagrams, output tables and worked examples in sync.
+- **Keep selective-checks behaviour and its documentation in sync.** The CI optimisation logic lives in `dev/breeze/src/airflow_breeze/utils/selective_checks.py` (run-mode decisions, file-group matching, test-type selection, prek-hook skipping). Whenever you change a rule there — add/rename a file group, change what forces `full_tests_needed`/`all_versions`, alter how providers or test types are selected, or change which prek hooks are skipped — update [`dev/breeze/doc/ci/04_selective_checks.md`](doc/ci/04_selective_checks.md) in the same PR (the decision-rules list, the diagrams, the outputs table, and the worked examples as applicable) and add/adjust tests in `dev/breeze/tests/test_selective_checks.py`. The doc is the human-facing explanation of that file; letting them drift makes CI behaviour impossible to reason about.

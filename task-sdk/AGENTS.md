@@ -5,15 +5,8 @@
 
 ## Worker communication
 
-Users author Dags with `airflow.sdk`. A worker must use the Execution API for metadata
-access. Never connect directly to the metadata database. Each task receives a short-lived
-JWT scoped to its task instance. See the [worker architecture](../contributing-docs/31_task_execution_architecture.rst).
-
-- For HTTP messages between workers and the API server, follow
-  [Execution API versioning](../airflow-core/src/airflow/api_fastapi/execution_api/AGENTS.md#versioning).
-- For `ToTask` or `ToSupervisor` messages in [comms.py](src/airflow/sdk/execution_time/comms.py),
-  follow the [Supervisor schema guide](src/airflow/sdk/execution_time/schema/AGENTS.md).
-  The same guide covers the Dag processor's messages in `processor.py`.
+- Users author Dags with the Task SDK (`airflow.sdk`).
+- Workers execute tasks via Task SDK and communicate with the API server through the Execution API — **never access the metadata DB directly**. Each task receives a short-lived JWT token scoped to its task instance ID.
 
 ## Runtime verification
 

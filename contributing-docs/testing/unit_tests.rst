@@ -34,15 +34,30 @@ Follow these guidelines when writing unit tests:
 * For tests, use standard Python "asserts" and ``pytest`` decorators/context managers for testing rather than ``unittest`` ones. See `pytest docs <http://doc.pytest.org/en/latest/assert.html>`__ for details.
 * Use the ``pytest.mark.parametrize`` marker for tests that have variations in parameters. See `pytest docs <https://docs.pytest.org/en/latest/how-to/parametrize.html>`__ for details.
 * Use ``pytest.warns`` to capture warnings instead of the ``recwarn`` fixture. We aim for zero warnings in our tests; therefore, we run pytest with ``--disable-warnings`` and utilize a custom warning capture system.
-* Mirror the source path in the package's tests. Use the shared fixtures in
-  ``devel-common/src/tests_common/pytest_plugin.py`` and mark database tests with ``pytest.mark.db_test``.
-* Exercise the behavior changed by the PR. Avoid testing pre-existing logic, the standard library or
-  third-party functions unless the behavior or integration under test deliberately spans that boundary.
-* Use ``spec`` or ``autospec`` for mocks. Prefer ``@mock.patch`` decorators over patch context managers.
-* Assert on structured log events and fields, for example ``{"event": "task started", "task_id": "test"} in caplog``.
-  Avoid raw log text such as ``caplog.text``.
-* See `Mocking time-related functionality in tests`_ for clocks and concurrency, and
-  `Airflow configuration for unit tests`_ for configuration overrides in synchronous and async tests.
+* Target exactly 100% coverage of what the PR changes — no more, no less. Every changed or added behaviour
+  must have a test; every test must fail without the PR's change. Do not add tests for pre-existing logic that
+  was already present before the PR, and do not test standard-library or third-party functions. The exception
+  is deliberate behaviour or integration tests, which may cross those boundaries by design.
+* Use ``spec``/``autospec`` when mocking.
+* Prefer ``@mock.patch`` decorators over ``with mock.patch(...)`` context managers for patching. Use
+  ``conf_vars`` (from ``tests_common.test_utils.config``) for Airflow config overrides — as a decorator when
+  the value is fixed, as a context manager when it varies via ``@pytest.mark.parametrize`` or is only known at
+  run time. In ``async def`` tests always use it as a context manager inside the body: as a decorator it hides
+  the coroutine from pytest-asyncio and the test fails.
+* Use ``time_machine`` for time-dependent tests. Do not use ``datetime.now()``
+* Do not make a test race the code under test: no ``threading.Timer`` that releases it and no tight
+  elapsed-time bound such as ``time.monotonic() - start < 1``. Both flake on loaded CI runners. Synchronise
+  with ``threading.Event`` or ``threading.Barrier`` and assert order instead, e.g. that an event is still
+  unset when the call returns. A watchdog timer that only stops a hung test, or a coarse bound far from the
+  expected time, is fine. To fake time, patch the module's own reference
+  (``mock.patch("pkg.module.time", autospec=True)``); ``mock.patch("pkg.module.time.monotonic")`` patches the
+  global ``time`` module, same as ``mock.patch("time.monotonic")``, so boto, moto and other libraries see the
+  fake clock too.
+* Test fixtures: ``devel-common/src/tests_common/pytest_plugin.py``.
+* Test location mirrors source: ``airflow/cli/cli_parser.py`` → ``tests/cli/test_cli_parser.py``.
+* Do not assert on raw log text (``caplog.text`` for example), these are legacy string matching APIs planned
+  for removal. Structured assertions via ``caplog`` (which resolves to ``cap_structlog`` under structlog) are
+  fine and preferred: ``"event name" in caplog`` or ``{"event": ..., "field": ...} in caplog``.
 
 Handling warnings
 .................
@@ -76,14 +91,6 @@ To avoid this, ensure that:
 Mocking time-related functionality in tests
 -------------------------------------------
 
-Use ``time_machine`` for time-dependent tests. Avoid ``datetime.now()`` in test code.
-Synchronize threads with ``threading.Event`` or ``threading.Barrier`` and assert their order.
-A timer that releases the code under test or a tight elapsed-time bound can fail on busy CI
-runners. A watchdog that only stops a hung test or a coarse timeout is fine.
-
-To fake a clock, patch the module's own reference with ``mock.patch("pkg.module.time", autospec=True)``.
-Patching ``pkg.module.time.monotonic`` changes the global time module for other libraries too.
-
 Mocking sleep calls
 ...................
 
@@ -95,16 +102,16 @@ How to mock ``sleep()`` depends on how it is imported:
 
 .. code-block:: python
 
-    @mock.patch("path.to.the.module.time", autospec=True)
-    def test_your_test(mock_time):
-        mock_time.sleep.return_value = None
+    @mock.patch("time.sleep", return_value=None)
+    def test_your_test():
+        pass
 
 * If ``sleep`` is imported directly using ``from time import sleep``:
 
 .. code-block:: python
 
-    @mock.patch("path.to.the.module.sleep", autospec=True, return_value=None)
-    def test_your_test(mock_sleep):
+    @mock.patch("path.to.the.module.sleep", return_value=None)
+    def test_your_test():
         pass
 
 For methods that use ``asyncio`` for async sleep calls, the process is identical.
@@ -141,10 +148,8 @@ fixture. This, in turn, makes Airflow load test configuration from the file
 defaults from ``airflow/config_templates/config.yml``. If you want to add some test-only configuration
 as a default for all tests, you should add the value to this file.
 
-Use ``conf_vars`` from ``tests_common.test_utils.config`` to override Airflow settings.
-Use the decorator for fixed values in synchronous tests and a context manager for parameterized
-or runtime values. In ``async def`` tests, always use the context manager inside the test body.
-The decorator hides the coroutine from pytest-asyncio.
+You can also override the values in individual tests by patching environment variables following
+the usual ``AIRFLOW__SECTION__KEY`` pattern or using the ``conf_vars`` context manager.
 
 Airflow unit test types
 -----------------------
@@ -262,7 +267,6 @@ DB tests are run against multiple supported databases, database versions, and Py
 tested, but enough variations are covered to detect potential problems.
 
 By default, DB tests use SQLite and the "airflow.db" database created in the ``${AIRFLOW_HOME}`` folder. You do not need to do anything to create or initialize the database.
-For tests that require a different database, use ``--backend postgres`` or ``--backend mysql`` with Breeze.
 However, if you need to clean and restart the DB, you can run tests with the ``--with-db-init`` flag to re-initialize it. You can also set the ``AIRFLOW__DATABASE__SQL_ALCHEMY_CONN`` environment
 variable to point to a supported database (Postgres, MySQL, etc.), and the tests will use that database. You
 might need to run ``airflow db reset`` to initialize the database in that case.
@@ -1157,21 +1161,20 @@ is slightly different as it runs using providers built using wheel packages, but
 to run it locally and easier to iterate if you need to fix a provider using provider sources mounted
 directly to the container.
 
-1. Choose a Python version supported by both Breeze and the Airflow release you want to test.
-   Build the Breeze CI image for that version:
+1. Make sure to build the latest Breeze CI image:
 
 .. code-block:: bash
 
-   breeze ci-image build --python <PYTHON_VERSION>
+   breeze ci-image build --python 3.9
 
 2. Enter the breeze environment by selecting the appropriate Airflow version and choosing
    the ``providers-and-tests`` option for the ``--mount-sources`` flag.
 
 .. code-block:: bash
 
-   breeze shell --python <PYTHON_VERSION> --use-airflow-version <VERSION> --mount-sources providers-and-tests
+  breeze shell --use-airflow-version 2.9.1 --mount-sources providers-and-tests
 
-3. Run the provider tests inside the Breeze shell:
+3. You can then run tests as usual:
 
 .. code-block:: bash
 

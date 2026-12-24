@@ -11,10 +11,12 @@ links below when a change crosses directories.
 
 | Task | Start here |
 | --- | --- |
-| Scheduling, Dag processing, database access or API routes | [Airflow core](airflow-core/AGENTS.md) |
-| Dag authoring, worker execution or message formats | [Task SDK](task-sdk/AGENTS.md) |
+| Core and database sessions | [Airflow core](airflow-core/AGENTS.md) |
+| Scheduling, triggerer or Dag parsing | [Job runners](airflow-core/src/airflow/jobs/AGENTS.md) · [Scheduler batch writes](airflow-core/src/airflow/jobs/AGENTS.md#batch-writes) · [Dag processing](airflow-core/src/airflow/dag_processing/AGENTS.md) |
+| API routes | [Core API](airflow-core/src/airflow/api_fastapi/core_api/AGENTS.md) · [Execution API versioning](airflow-core/src/airflow/api_fastapi/execution_api/AGENTS.md#versioning) |
+| Dag authoring, worker execution or message formats | [Task SDK](task-sdk/AGENTS.md) · [Supervisor schemas](task-sdk/src/airflow/sdk/execution_time/schema/AGENTS.md) |
 | Shared libraries, including `_shared/` links | [Shared code](shared/AGENTS.md) |
-| Provider changes | [Provider checklist](providers/AGENTS.md#checklist) |
+| Provider changes | [Provider checklist](providers/AGENTS.md#checklist) · [Provider tests](.agents/skills/airflow-provider-tests/SKILL.md) · [Compatibility tests](contributing-docs/testing/unit_tests.rst#running-the-compatibility-tests-locally) |
 | Web UI or CLI | [UI](airflow-core/src/airflow/ui/AGENTS.md) · [CLI guide](contributing-docs/27_cli_implementation_guide.rst) · [Core CLI checks](airflow-core/src/airflow/cli/AGENTS.md) |
 | Helm chart | [Chart development](contributing-docs/29_helm_chart_development.rst) · [Helm tests](contributing-docs/testing/helm_unit_tests.rst) |
 | CI or developer tools | [Workflows](.github/AGENTS.md) · [Breeze](dev/breeze/AGENTS.md) · [prek hooks](scripts/ci/prek/AGENTS.md) |
@@ -70,8 +72,8 @@ Distinguish violations from documented limitations and deployment hardening.
 - Add an Apache license header to new files. Comment only to preserve non-obvious context.
 - Follow the [Python conventions](contributing-docs/05_pull_requests.rst#coding-style-and-best-practices).
   After each Python edit, immediately run `uv run ruff format <file>` and `uv run ruff check --fix <file>`.
-- Omit newsfragments by default. Before adding one, check the [release rules](contributing-docs/18_contribution_workflow.rst#newsfragments)
-  for the affected package. If unsure, leave it out.
+- Omit newsfragments for ordinary features, fixes and documentation changes. Before adding one,
+  check the [release rules](contributing-docs/18_contribution_workflow.rst#newsfragments) for the affected package. If unsure, leave it out.
 
 ## Testing Standards
 

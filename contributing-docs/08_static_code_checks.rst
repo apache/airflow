@@ -308,13 +308,10 @@ Most of the checks we run are configured to run automatically when you commit th
 there are some checks that are not run automatically and you need to run them manually. You can run
 them manually by running ``prek --stage manual <hook-id>``.
 
-To run manual checks before pushing a change targeting ``main``, skip the two hooks that start
-long-running servers and the opt-in Codex environment. For a backport, replace ``main`` with
-the target branch.
-
-.. code-block:: bash
-
-    prek run --from-ref main --stage manual --skip compile-ui-assets-dev --skip view-skill-eval --skip run-skill-eval-codex
+**Run manual (slower) checks:**
+``prek run --from-ref <target_branch> --stage manual --skip compile-ui-assets-dev --skip view-skill-eval --skip run-skill-eval-codex``
+(the skipped hooks start long-running local servers or provision the opt-in Codex environment rather than run
+checks that complete)
 
 Mypy checks
 -----------
@@ -381,7 +378,7 @@ To show unused mypy ignores, run:
   export SHOW_UNUSED_MYPY_WARNINGS=true
   prek mypy-airflow-core --all-files
 
-For **providers**, mypy still runs via breeze (``breeze run mypy path/to/code``) as a separate CI job and requires
+For **providers**, mypy still runs via breeze (``breeze run mypy``) as a separate CI job and requires
 ``breeze ci-image build --python 3.11`` to be built locally. Providers use a separate docker-volume
 (called ``mypy-cache-volume``) that keeps the cache of last MyPy execution.
 
