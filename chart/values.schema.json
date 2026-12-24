@@ -1116,17 +1116,17 @@
                     "additionalProperties": false,
                     "properties": {
                         "repository": {
-                            "description": "The OTel Collector image repository.",
+                            "description": "The OpenTelemetry Collector image repository.",
                             "type": "string",
                             "default": "otel/opentelemetry-collector-contrib"
                         },
                         "tag": {
-                            "description": "The OTel Collector image tag.",
+                            "description": "The OpenTelemetry Collector image tag.",
                             "type": "string",
                             "default": "0.70.0"
                         },
                         "pullPolicy": {
-                            "description": "The OTel Collector image pull policy.",
+                            "description": "The OpenTelemetry Collector image pull policy.",
                             "type": "string",
                             "enum": [
                                 "Always",
@@ -1822,6 +1822,12 @@
                 "celery": {
                     "replicas": 1,
                     "revisionHistoryLimit": null,
+                    "image": {
+                        "repository": null,
+                        "tag": null,
+                        "digest": null,
+                        "pullPolicy": null
+                    },
                     "command": null,
                     "args": [
                         "bash",
@@ -5826,14 +5832,14 @@
             "description": "Airflow job to create a user settings.",
             "type": "object",
             "default": {
-                "enabled": true,
+                "enabled": false,
                 "defaultUser": {
                     "role": "Admin",
-                    "username": "admin",
+                    "username": "",
                     "email": "admin@example.com",
                     "firstName": "admin",
                     "lastName": "user",
-                    "password": "admin"
+                    "password": ""
                 },
                 "ttlSecondsAfterFinished": 300,
                 "command": null,
