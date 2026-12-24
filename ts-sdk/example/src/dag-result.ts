@@ -21,8 +21,8 @@
 //
 // `typescript_dag_result_example` marks `total` and `labels` with `returnsDagResult`, so the Dag
 // run's `/wait` answer holds their values and leaves out `extract` and `audit`. `total` also writes
-// an extra XCom, which is flagged but never returned. `typescript_dag_result_stub_example` in `dags/` is a Python Dag
-// whose `@result` stub task runs `summarizeResult`.
+// an extra XCom, which is flagged but never returned. `typescript_dag_result_stub_example` in
+// `dags/` is a Python Dag whose `@result` stub task runs `summarizeResult`.
 
 import { Dag, getClient } from "@apache-airflow/ts-sdk";
 
