@@ -37,6 +37,7 @@ from uuid6 import uuid7
 from airflow import settings
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleParseContext  # noqa: TC001
+from airflow.dag_processing.dag_result_checks import check_dag_result_tasks
 from airflow.dag_processing.dagbag import _get_bundle_team_name, _validate_executor_fields
 from airflow.dag_processing.importer_routing import get_claiming_importer
 from airflow.dag_processing.loop_checks import normalize_loops
@@ -453,6 +454,7 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
                 self._apply_team_rules(dag.data, deserialized)
                 normalize_loops(dag.data, deserialized)
                 check_mapped_tasks(dag.data, deserialized)
+                check_dag_result_tasks(deserialized)
             except DeserializationError as e:
                 message = f"Cannot load the serialized Dag: {e}"
             except Exception as e:
