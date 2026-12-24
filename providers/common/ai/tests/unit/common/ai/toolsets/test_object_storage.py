@@ -80,10 +80,6 @@ def object_store(monkeypatch):
     fs.rm(bucket, recursive=True)
 
 
-class _PdfError(Exception):
-    pass
-
-
 @pytest.fixture
 def pdf_pages(monkeypatch):
     """Stand in for pypdf: a PDF's pages are the lines of its bytes, and ``corrupt`` cannot be read."""
@@ -99,15 +95,12 @@ def pdf_pages(monkeypatch):
         def __init__(self, stream: io.BytesIO) -> None:
             content = stream.read().decode()
             if content == "corrupt":
-                raise _PdfError("EOF marker not found")
+                raise KeyError("/Root")
             self.pages = [Page(text) for text in content.split("\n")]
 
     pypdf = types.ModuleType("pypdf")
     pypdf.PdfReader = PdfReader  # type: ignore[attr-defined]
-    errors = types.ModuleType("pypdf.errors")
-    errors.PyPdfError = _PdfError  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "pypdf", pypdf)
-    monkeypatch.setitem(sys.modules, "pypdf.errors", errors)
 
 
 def _call(toolset: ObjectStorageToolset, name: str, arguments: dict[str, Any]) -> Any:
@@ -410,13 +403,36 @@ class TestReadFile:
         assert result == "[page 1]\nRevenue up 4%.\n[page 2]\n\n[page 3]\nSee appendix."
         assert window == "[page 3]\nSee appendix."
 
+    def test_reads_a_real_pdf(self, storage):
+        pypdf = pytest.importorskip("pypdf")
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        content = DecodedStreamObject()
+        content.set_data(b"BT /F1 12 Tf 10 100 Td (Revenue up 4%.) Tj ET")
+        font = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }
+        )
+        writer = pypdf.PdfWriter()
+        page = writer.add_blank_page(width=200, height=200)
+        page[NameObject("/Contents")] = content
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        writer.write(storage / "report.pdf")
+
+        result = _call(ObjectStorageToolset(f"file://{storage}"), "read_file", {"path": "report.pdf"})
+
+        assert result == "[page 1]\nRevenue up 4%."
+
     @pytest.mark.parametrize(
         ("content", "match"),
         [
             pytest.param(" \n", "has no text layer", id="scanned"),
-            pytest.param(
-                "corrupt", "cannot be read: ValueError: not a readable PDF: EOF marker", id="corrupt"
-            ),
+            pytest.param("corrupt", "cannot be read: ValueError: not a readable PDF: '/Root'", id="corrupt"),
         ],
     )
     def test_refuses_a_pdf_it_cannot_get_text_from(self, storage, pdf_pages, content, match):

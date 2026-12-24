@@ -363,12 +363,11 @@ def _extract_pdf_pages(data: bytes) -> list[str]:
     """Return the text layer of each page of a PDF."""
     try:
         from pypdf import PdfReader
-        from pypdf.errors import PyPdfError
     except ImportError as e:
         raise AirflowOptionalProviderFeatureException(e)
     try:
         return [page.extract_text() or "" for page in PdfReader(io.BytesIO(data)).pages]
-    except PyPdfError as e:
+    except Exception as e:
         # Corrupt or encrypted: final for this file, so the model is told, as for other unreadable files.
         raise ValueError(f"not a readable PDF: {e}") from e
 
