@@ -20,9 +20,9 @@ Refresh the TypeScript SDK's vendored copies of the schemas Python owns.
 
 ``ts-sdk`` generates its Dag field interfaces from ``airflow-core``'s Dag serialization
 schema and its supervisor wire types from the snapshot the Python Task SDK owns. The snapshot
-of the timetable parameters that ``airflow-core`` generates is for its timetable builders, which
-do not exist yet. It vendors all three under ``ts-sdk/schema/`` so a published npm package can be
-built without the monorepo, the way ``go-sdk`` and ``java-sdk`` already vendor theirs.
+of the timetable and partition mapper parameters that ``airflow-core`` generates is for builders
+that do not exist yet. It vendors all three under ``ts-sdk/schema/`` so a published npm package
+can be built without the monorepo, the way ``go-sdk`` and ``java-sdk`` already vendor theirs.
 
 Vendoring splits the one question ("is the TypeScript behind Python?") into two, and both
 now run on every commit that touches either side:
