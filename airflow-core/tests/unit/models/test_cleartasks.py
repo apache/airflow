@@ -2115,13 +2115,13 @@ class TestClearTasks:
         assert tis_v2["0"].state is None
         assert tis_v2["1"].state == TaskInstanceState.REMOVED
 
-        # v3 adds task "1" back.
+        # v3 adds task "1" back (with distinct content so serialization does not reuse v1's hash).
         with dag_maker(
             dag_id,
             bundle_version="v3",
         ) as dag:
             EmptyOperator(task_id="0")
-            EmptyOperator(task_id="1")
+            EmptyOperator(task_id="1", doc="v3")
 
         v3_dag_version = DagVersion.get_latest_version(dag.dag_id)
 
