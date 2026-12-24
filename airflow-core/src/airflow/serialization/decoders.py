@@ -89,7 +89,7 @@ def decode_interval(value: int | dict) -> datetime.timedelta | dateutil.relative
 
 
 def decode_run_immediately(value: bool | float) -> bool | datetime.timedelta:
-    if isinstance(value, float):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         return datetime.timedelta(seconds=value)
     return value
 

@@ -30,6 +30,8 @@ class Encoding(str, Enum):
 
     TYPE = "__type"
     VAR = "__var"
+    # Constructor arguments that a language SDK sends in place of VAR, for Airflow to construct TYPE from.
+    KWARGS = "__kwargs"
 
 
 def stringify_encoding_keys(d: Any) -> Any:

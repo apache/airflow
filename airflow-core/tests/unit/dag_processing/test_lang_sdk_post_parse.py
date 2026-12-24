@@ -109,7 +109,7 @@ class RecordingStep:
 
 
 def test_the_built_in_steps_run_in_a_fixed_order():
-    assert [type(step).__name__ for step in PRE_VALIDATE_STEPS] == ["FillConfigDefaults"]
+    assert [type(step).__name__ for step in PRE_VALIDATE_STEPS] == ["FillConfigDefaults", "BuildTimetables"]
     assert [type(step).__name__ for step in POST_VALIDATE_STEPS] == [
         "ApplyTeamRules",
         "NormalizeLoops",
