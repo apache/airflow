@@ -70,7 +70,7 @@ class TestSendEmailSendGrid:
 
     # Test the right email is constructed.
     @mock.patch.dict("os.environ", SENDGRID_MAIL_FROM="foo@bar.com")
-    @mock.patch("airflow.providers.sendgrid.utils.emailer._post_sendgrid_mail")
+    @mock.patch("airflow.providers.sendgrid.utils.emailer._post_sendgrid_mail", autospec=True)
     def test_send_email_sendgrid_correct_email(self, mock_post):
         with tempfile.NamedTemporaryFile(mode="wt", suffix=".txt") as f:
             f.write("this is some test data")
@@ -102,7 +102,7 @@ class TestSendEmailSendGrid:
 
     # Test the right email is constructed.
     @mock.patch.dict("os.environ", SENDGRID_MAIL_FROM="foo@bar.com", SENDGRID_MAIL_SENDER="Foo")
-    @mock.patch("airflow.providers.sendgrid.utils.emailer._post_sendgrid_mail")
+    @mock.patch("airflow.providers.sendgrid.utils.emailer._post_sendgrid_mail", autospec=True)
     def test_send_email_sendgrid_correct_email_extras(self, mock_post):
         send_email(
             self.recipients,
@@ -116,7 +116,7 @@ class TestSendEmailSendGrid:
         mock_post.assert_called_once_with(self.expected_mail_data_extras, "sendgrid_default")
 
     @mock.patch.dict("os.environ", clear=True)
-    @mock.patch("airflow.providers.sendgrid.utils.emailer._post_sendgrid_mail")
+    @mock.patch("airflow.providers.sendgrid.utils.emailer._post_sendgrid_mail", autospec=True)
     def test_send_email_sendgrid_sender(self, mock_post):
         send_email(
             self.recipients,

@@ -139,6 +139,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     log_rate_limits,
     mark_older_pilot_pull_request,
     parse_pull_request,
+    parse_workflow_run,
     read_ci_run_at,
     read_failed_jobs,
     read_head_status,
@@ -1892,7 +1893,11 @@ def _finder(
     total_count=None,
     other_pulls=(),
     is_gated_base=lambda base_ref: True,
+    attempt_conclusions=None,
 ):
+    """:param attempt_conclusions: per earlier attempt number, its conclusion; None fails the read."""
+    attempt_conclusions = attempt_conclusions or {}
+
     def rest_get_pages(path):
         event = path.split("event=", 1)[1].split("&", 1)[0]
         event_runs = [run for run in runs if run["event"] == event]
@@ -1905,6 +1910,11 @@ def _finder(
             return {"files": [{"filename": name} for name in compare_files]}
         if "/pulls?head=" in path:
             return [{"number": 42, "closed_at": None}, *other_pulls]
+        if "/attempts/" in path:
+            attempt = int(path.rsplit("/", 1)[1])
+            if attempt_conclusions.get(attempt, "missing") is None:
+                raise GitHubError("gh api failed: HTTP 502")
+            return {"run_attempt": attempt, "conclusion": attempt_conclusions.get(attempt)}
         raise AssertionError(path)
 
     client.rest_get_pages.side_effect = rest_get_pages
@@ -2246,7 +2256,7 @@ def test_is_cancelled_gate_run(jobs, expected):
         pytest.param(
             [_run(7, minutes=1)], GATED_JOBS, (".github/workflows/ci-amd.yml",), [], id="workflows-changed"
         ),
-        pytest.param([_run(7, minutes=1, run_attempt=2)], GATED_JOBS, ("README.md",), [], id="re-run"),
+        pytest.param([_run(7, minutes=1, run_attempt=3)], GATED_JOBS, ("README.md",), [], id="re-run"),
         pytest.param(
             [_run(7, minutes=1)],
             GATED_JOBS,
@@ -2260,6 +2270,34 @@ def test_finder_finds_gated_runs(client, runs, jobs, compare_files, expected_ids
     finder = _finder(client, runs, jobs=jobs, compare_files=compare_files)
 
     assert [run.id for run in finder.find_gated_runs(_pr())] == expected_ids
+
+
+@pytest.mark.parametrize(
+    ("run_attempt", "attempt_conclusions", "expected_ids", "attempts_read"),
+    [
+        pytest.param(2, {1: "action_required"}, [7], [1], id="approved-after-waiting"),
+        pytest.param(2, {1: "failure"}, [], [1], id="earlier-attempt-ran"),
+        pytest.param(2, {1: None}, [], [1], id="earlier-attempt-unreadable"),
+        pytest.param(3, {1: "action_required", 2: "action_required"}, [], [], id="re-run-after-approval"),
+    ],
+)
+def test_finder_finds_gated_runs_approved_after_waiting(
+    client, run_attempt, attempt_conclusions, expected_ids, attempts_read
+):
+    finder = _finder(
+        client,
+        [_run(7, minutes=1, run_attempt=run_attempt)],
+        jobs=GATED_JOBS,
+        compare_files=("README.md",),
+        attempt_conclusions=attempt_conclusions,
+    )
+
+    assert [run.id for run in finder.find_gated_runs(_pr())] == expected_ids
+    assert [
+        int(call.args[0].rsplit("/", 1)[1])
+        for call in client.rest_get.call_args_list
+        if "/attempts/" in call.args[0]
+    ] == attempts_read
 
 
 # ---------------------------------------------------------------------------------------------
@@ -8902,6 +8940,45 @@ def test_find_latest_gated_run_does_not_defer_started_project_ci(client, jobs, d
         assert finder.find_latest_gated_run(_pr(), defer_active=True) is None
 
 
+@pytest.mark.parametrize(
+    ("live_attempt", "deleted"),
+    [pytest.param(2, True, id="approved-attempt"), pytest.param(3, False, id="re-run-since")],
+)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.BypassFinder._get_jobs", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_gated_runs", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+def test_run_reconcile_deletes_gated_run_approved_after_waiting(
+    mock_classify, mock_find_gated_runs, mock_get_jobs, client, tmp_path, live_attempt, deleted
+):
+    mock_classify.return_value = Plan(state=ForkState.GREEN)
+    mock_find_gated_runs.return_value = [parse_workflow_run(_run(77, sha="sha1", minutes=1, run_attempt=2))]
+    mock_get_jobs.return_value = GATED_JOBS
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(_pr_node(1, headRepository={"nameWithOwner": "someone/airflow"})),
+        {"pr0": {"object": None}},
+        _search_result(),
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+    client.rest_get.side_effect = lambda path, **_: (
+        {"run_attempt": live_attempt, "status": "completed", "head_sha": "sha1"}
+        if path.endswith("/actions/runs/77")
+        else {"state": "active"}
+    )
+
+    run_reconcile(
+        client,
+        CONFIG,
+        now=NOW,
+        run_url="https://run",
+        output_file=tmp_path / "s.json",
+        workflows_dir=tmp_path,
+    )
+
+    assert client.delete_run.call_args_list == ([mock.call(1, 77)] if deleted else [])
+
+
 @pytest.mark.parametrize("live_attempt", [1, 2])
 def test_run_reconcile_cleans_up_refused_project_ci_run(client, tmp_path, live_attempt):
     permission = "write"
@@ -8967,7 +9044,13 @@ def test_run_reconcile_cleans_up_refused_project_ci_run(client, tmp_path, live_a
             "airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_latest_gated_run",
             autospec=True,
             return_value=(
-                mock.Mock(spec=["id", "conclusion", "head_sha"], id=77, conclusion=None, head_sha="sha1")
+                mock.Mock(
+                    spec=["id", "conclusion", "head_sha", "run_attempt"],
+                    id=77,
+                    conclusion=None,
+                    head_sha="sha1",
+                    run_attempt=1,
+                )
                 if authorized
                 else None
             ),
