@@ -84,7 +84,7 @@ func (u untilOption) applyLoop(c *loopConfig) error {
 // under the group's prefix. When a task of the Dag already takes that name, the gate gets a
 // numbered one, as Python's get_unique_task_id gives it: check, then check__1, check__2 and so on.
 // The TaskSpec cannot set TriggerRule, DependsOnPast, StartDate or EndDate, which would change when
-// the gate runs.
+// the gate runs, or ReturnsDagResult, since a gate cannot return the Dag result.
 //
 // An error that fn returns fails the gate like any other task, and the gate retries as its
 // retries allow. A decision to continue at the loop's last iteration fails the gate without a
@@ -147,6 +147,7 @@ type LoopRef struct {
 //     (LoopDecision, error) or (bool, error)
 //   - the TaskSpec of Until sets TriggerRule, DependsOnPast, StartDate or EndDate, or a TaskID
 //     that a task of the Dag already has
+//   - the TaskSpec of Until sets ReturnsDagResult
 //   - the Dag is already registered
 func (g *TaskGroupRef) Loop(maxIterations int, opts ...LoopOption) *LoopRef {
 	const method = "airflow.TaskGroupRef.Loop"

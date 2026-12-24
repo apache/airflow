@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestReturnsDagResultPanicsOnAConditionOrASwitch(t *testing.T) {
+func TestReturnsDagResultPanicsOnAConditionASwitchOrAGate(t *testing.T) {
 	spec := TaskSpec{ReturnsDagResult: true}
 	const reason = "airflow.TaskSpec.ReturnsDagResult is true, and only a task from Task, Setup or " +
 		"Teardown of a DagRef or a TaskGroupRef may set it"
@@ -51,6 +51,15 @@ func TestReturnsDagResultPanicsOnAConditionOrASwitch(t *testing.T) {
 			"group Switch",
 			func(d *DagRef) { d.TaskGroup("g").Switch(pickPath, spec) },
 			`task "g.pickPath" of Dag "etl": ` + reason,
+		},
+		{
+			"loop gate",
+			func(d *DagRef) {
+				refine := d.TaskGroup("refine")
+				evaluated := refine.Task(loopEvaluate, Inputs(refine.Task(loopImprove)))
+				refine.Loop(2, Until(loopConverged, spec, Inputs(evaluated)))
+			},
+			`task "refine.loopConverged" of Dag "etl": ` + reason,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
