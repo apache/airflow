@@ -60,6 +60,7 @@ class DagDef(
 ) {
   internal val tasks = linkedMapOf<String, TaskDef>()
   internal val dagConfig = linkedMapOf<String, Any>()
+  internal val params = linkedMapOf<String, Param>()
 
   /** Task groups keyed by their full ID, parents before the groups nested in them. */
   internal val groups = linkedMapOf<String, TaskGroupRef>()
@@ -125,6 +126,37 @@ class DagDef(
     value: Any?,
   ): DagDef {
     dagConfig[key] = checkConfigValue("Dag", SchemaFields.DAG, key, value)
+    return this
+  }
+
+  /**
+   * Declares a param of this Dag: the Airflow UI builds the trigger form from it, and the server validates the
+   * conf of a triggered run against it.
+   *
+   * ```java
+   * dag.param("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))))
+   *    .param("owner", Param.required().schema(Map.of("type", "string")));
+   * ```
+   *
+   * The trigger form lists the params in the order they are declared.
+   *
+   * A Dag with a schedule cannot have a [Param.required] param, as in Python, because a scheduled run has no
+   * conf: the Dag fails with an import error when it is serialized. The SDK does not check a default against its
+   * schema. Airflow does when it creates a run, and the scheduler creates none for a default that fails. See [Param].
+   *
+   * @param name Param name, which is the key of the run's conf that it validates.
+   * @param param Default value, description and schema of the param.
+   * @return This Dag, for chaining.
+   * @throws IllegalArgumentException if [name] is empty, or the Dag already has a param with that name.
+   *
+   * @see Param
+   */
+  fun param(
+    name: String,
+    param: Param,
+  ): DagDef {
+    requireParamName("Dag '$id'", name)
+    require(params.putIfAbsent(name, param) == null) { "Dag '$id' already has a param named: $name" }
     return this
   }
 
@@ -715,6 +747,9 @@ class TaskDef(
   }
 
   internal val configValues = linkedMapOf<String, Any>()
+
+  /** The task's own params, which override the Dag's for this task. */
+  internal val params = linkedMapOf<String, Param>()
   internal val inputs = mutableListOf<Arg<*>>()
 
   /** Name of the task parameter each of [inputs] feeds, in the same order. */
@@ -808,6 +843,29 @@ class TaskDef(
       }
       else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
     }
+    return this
+  }
+
+  /**
+   * Declares a param of this task, which overrides the Dag's param of the same name for this task.
+   *
+   * ```java
+   * dag.addTask(new TaskDef("report", Report.class).param("dry_run", Param.of(false)));
+   * ```
+   *
+   * @param name Param name.
+   * @param param Default value, description and schema of the param.
+   * @return This task definition, for chaining.
+   * @throws IllegalArgumentException if [name] is empty, or the task already has a param with that name.
+   *
+   * @see Param
+   */
+  fun param(
+    name: String,
+    param: Param,
+  ): TaskDef {
+    requireParamName("task '$id'", name)
+    require(params.putIfAbsent(name, param) == null) { "Task '$id' already has a param named: $name" }
     return this
   }
 

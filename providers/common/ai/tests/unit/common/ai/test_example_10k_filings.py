@@ -14,7 +14,12 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""The 10-K examples save each filing from SEC EDGAR as their spec says, load it, and check it against the spec."""
+"""
+The 10-K examples save each filing from SEC EDGAR as their spec says, load it, and check it against the spec.
+
+The LlamaIndex example then adds each filing's chunks to one pgvector table, under an ID per filing,
+and searches only a company's chunks.
+"""
 
 from __future__ import annotations
 
@@ -23,15 +28,21 @@ import importlib
 import inspect
 import io
 import logging
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from llama_index.core import MockEmbedding
 
 from airflow.providers.common.ai.example_dags import sec_edgar
 from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
+from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.compat.sdk import AirflowFailException, ObjectStoragePath
+
+from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
 
 SPEC = DocumentSpec.load(Path(sec_edgar.__file__).parent / "filings_10k.spec.yaml")
 USER_AGENT = "Jane Doe jane@example.com"
@@ -372,6 +383,42 @@ def test_download_filings_sends_the_dags_user_agent(name, example, tmp_path):
     assert get_bytes.call_args.args[1] == module.EDGAR_USER_AGENT
 
 
+def _fake_download(ciks: dict[str, str]):
+    def download(ticker, folder, spec, user_agent):
+        return {
+            "source_path": f"{folder}/{ticker}.htm",
+            "metadata_fields": {"cik": ciks[ticker], "ticker": ticker},
+        }
+
+    return download
+
+
+def test_a_ticker_listed_twice_is_fetched_once():
+    module, dag = _index_dag(EXAMPLES[0])
+    fake = _fake_download({"AAPL": "0000320193", "MSFT": "0000789019"})
+
+    with patch.object(module, "download_filing", autospec=True, side_effect=fake) as download:
+        filings = dag.get_task("download_filings").python_callable(
+            params={"tickers": "AAPL, msft,aapl", "filings_path": "/filings"}
+        )
+
+    assert [call.args[0] for call in download.call_args_list] == ["AAPL", "MSFT"]
+    assert [f["metadata_fields"]["ticker"] for f in filings] == ["AAPL", "MSFT"]
+
+
+def test_two_tickers_of_one_company_fail_without_retrying():
+    module, dag = _index_dag(EXAMPLES[0])
+    fake = _fake_download({"GOOG": "0001652044", "GOOGL": "0001652044", "AAPL": "0000320193"})
+
+    with (
+        patch.object(module, "download_filing", autospec=True, side_effect=fake),
+        pytest.raises(AirflowFailException, match=r"GOOG and GOOGL are one company .*CIK 0001652044"),
+    ):
+        dag.get_task("download_filings").python_callable(
+            params={"tickers": "GOOG,AAPL,GOOGL", "filings_path": "/filings"}
+        )
+
+
 @pytest.mark.parametrize("name", EXAMPLES)
 def test_load_filings_skips_a_file_it_cannot_parse(name, tmp_path):
     # A file the loader can't parse leaves an empty list for check_filings, not a failed task.
@@ -419,3 +466,117 @@ def test_held_back_is_pushed_empty_when_every_filing_passes(name, example, tmp_p
     dag.get_task("check_filings").python_callable(loaded=[_load(example, tmp_path, _filing_html())], ti=ti)
 
     ti.xcom_push.assert_called_once_with(key="held_back", value=[])
+
+
+def _checked_filing(example, folder) -> dict:
+    """The arguments the LlamaIndex index Dag's check_filings gives build_index for one filing."""
+    _, dag = _index_dag(EXAMPLES[0])
+    loaded = _load(example, folder, _filing_html())
+    [kwargs] = dag.get_task("check_filings").python_callable(
+        loaded=[loaded], ti=MagicMock(spec=["xcom_push"])
+    )
+    return kwargs
+
+
+def test_each_item_of_a_filing_carries_the_filings_id_and_fiscal_year(example, tmp_path):
+    kwargs = _checked_filing(example, tmp_path)
+
+    assert list(kwargs) == ["documents"]
+    assert [
+        (doc["metadata"]["document_id"], doc["metadata"]["fiscal_year"]) for doc in kwargs["documents"]
+    ] == [("0000320193/10-K/2025-09-27", 2025)] * len(SPEC.required_sections)
+
+
+def test_indexing_a_filing_again_replaces_its_chunks(example, tmp_path):
+    kwargs = _checked_filing(example, tmp_path)
+    store = MemoryVectorStore()
+
+    def build_index():
+        LlamaIndexEmbeddingOperator(
+            task_id="build_index",
+            embed_model=MockEmbedding(embed_dim=8),
+            vector_store=lambda: store,
+            **kwargs,
+        ).execute(context={})
+        return sorted(row["node_id"] for row in store.rows)
+
+    first, second = build_index(), build_index()
+
+    assert len(second) == len(first)
+    assert set(second).isdisjoint(first)
+    # Each chunk sits under the filing's ID, and keeps the item it came from.
+    assert {row["metadata"]["ref_doc_id"] for row in store.rows} == {"0000320193/10-K/2025-09-27"}
+    assert {row["metadata"]["section"] for row in store.rows} == {
+        section.heading for section in SPEC.required_sections
+    }
+
+
+def test_both_dags_use_the_filings_store():
+    module, index_dag = _index_dag(EXAMPLES[0])
+    analysis_dag = module.example_llamaindex_10k_analysis()
+
+    assert index_dag.get_task("build_index").partial_kwargs["vector_store"] is module.filings_store
+    assert analysis_dag.get_task("retrieve").partial_kwargs["vector_store"] is module.filings_store
+
+
+def test_each_sub_question_searches_only_its_companys_chunks():
+    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{EXAMPLES[0]}")
+    build_retrieval_kwargs = module.example_llamaindex_10k_analysis().get_task("build_retrieval_kwargs")
+
+    kwargs = build_retrieval_kwargs.python_callable(
+        sub_questions=[{"sub_question": "How did revenue change?", "ticker": " aapl"}]
+    )
+
+    assert kwargs == [{"query": "How did revenue change?", "filters": {"ticker": "AAPL"}}]
+
+
+def test_each_passage_says_which_fiscal_year_its_filing_covers():
+    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{EXAMPLES[0]}")
+    collect_results = module.example_llamaindex_10k_analysis().get_task("collect_results")
+
+    context = collect_results.python_callable(
+        sub_questions=[{"sub_question": "How did revenue change?", "ticker": "AAPL"}],
+        results=[
+            {
+                "chunks": [
+                    {"text": "Revenue grew.", "score": 0.91, "metadata": {"fiscal_period_end": "2025-09-27"}},
+                    {"text": "Revenue fell.", "score": 0.85, "metadata": {"fiscal_period_end": "2024-09-28"}},
+                ]
+            }
+        ],
+    )
+
+    assert context.splitlines()[1:] == [
+        "  [1] (fiscal year ended 2025-09-27, score 0.91) Revenue grew.",
+        "  [2] (fiscal year ended 2024-09-28, score 0.85) Revenue fell.",
+    ]
+
+
+def test_the_filings_store_is_a_pgvector_table_with_full_text_search(monkeypatch):
+    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{EXAMPLES[0]}")
+    pg_vector_store = MagicMock(spec=["from_params"])
+    # The store's package is installed by whoever runs the example, so it is stood in for here.
+    monkeypatch.setitem(
+        sys.modules, "llama_index.vector_stores.postgres", SimpleNamespace(PGVectorStore=pg_vector_store)
+    )
+    conn = SimpleNamespace(
+        host="db.example", port=5433, schema="research", login="airflow", password="secret"
+    )
+
+    with patch.object(module.BaseHook, "get_connection", autospec=True, return_value=conn) as get_connection:
+        store = module.filings_store()
+
+    get_connection.assert_called_once_with("pgvector_default")
+    pg_vector_store.from_params.assert_called_once_with(
+        host="db.example",
+        port="5433",
+        database="research",
+        user="airflow",
+        password="",
+        create_engine_kwargs={"connect_args": {"password": "secret"}},
+        table_name="filings_10k",
+        embed_dim=1536,
+        hybrid_search=True,
+        text_search_config="english",
+    )
+    assert store is pg_vector_store.from_params.return_value

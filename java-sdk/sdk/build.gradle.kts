@@ -791,6 +791,54 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  )
             |
             |  /**
+            |   * Marks a static method of the [Dag] class that returns the params of the Dag
+            |   * or of one of its tasks, as a `Map<String, Param>`.
+            |   *
+            |   * Annotation attributes have to be constants, so a map of params cannot be an
+            |   * attribute. The generated builder calls the method instead. The trigger
+            |   * form lists the params in the map's iteration order, and the Dag version's
+            |   * hash depends on that order. A `LinkedHashMap` or a `SortedMap` keeps its
+            |   * order, so use a `LinkedHashMap` to choose it. Any other map is sorted by
+            |   * name, including a wrapper such as `Collections.unmodifiableMap(linked)`,
+            |   * which loses its order. A param name cannot be empty.
+            |   *
+            |   * A Dag with a schedule cannot have a `Param.required()` param, as in Python:
+            |   * serializing it fails, and Airflow shows an import error. The SDK does not
+            |   * check a default against its schema, which Airflow does only when a run is
+            |   * created, so a scheduled Dag with a default that does not match fails every run.
+            |   *
+            |   * ```java
+            |   * @Airflow.Params
+            |   * static Map<String, Param> params() {
+            |   *   var params = new LinkedHashMap<String, Param>();
+            |   *   params.put("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))));
+            |   *   params.put("owner", Param.required().schema(Map.of("type", "string")));
+            |   *   return params;
+            |   * }
+            |   *
+            |   * @Airflow.Params(task = "report")
+            |   * static Map<String, Param> reportParams() {
+            |   *   // One param, so there is no order to choose.
+            |   *   return Map.of("dry_run", Param.of(false));
+            |   * }
+            |   * ```
+            |   *
+            |   * The method takes no parameters, is static and is not private, and its return type
+            |   * is assignable to `Map<String, Param>`, such as `LinkedHashMap<String, Param>`.
+            |   * A Dag class has at most one method for the Dag and one for each task. The
+            |   * compiler reports an error on the method.
+            |   *
+            |   * @param task ID of the task whose own params the method returns, which override
+            |   *    the Dag's for that task. A task inside a task group or a loop is named by its full
+            |   *    dotted ID, such as `extract.load`. Empty means the Dag's params.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Params(
+            |    val task: String = "",
+            |  )
+            |
+            |  /**
             |   * Marks the method that gives a task, or every task of the Dag, its
             |   * [org.apache.airflow.sdk.RetryPolicy], which decides what to do when the task fails.
             |   * Without [task], it is the policy of every task of the Dag that sets none, and goes in

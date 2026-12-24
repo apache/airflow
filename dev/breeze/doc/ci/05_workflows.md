@@ -119,11 +119,13 @@ them, for the contributors the repository's approval setting covers. The
 - the PR targets `main`; PRs to release branches (`v3-4-test`, `airflow-ctl/v0-1-test`, ...) run those
   branches' own workflows and wait for a maintainer, unless a maintainer approved their head commit
   (see below)
-- the PR changes no file the fork CI reconciler counts as CI-defining (`.github/`, `dev/breeze/src/`,
-  `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh` and
-  `scripts/ci/prek/`), which decide which jobs run and on which runners. Changes to the other files
-  CI uses (the rest of `dev/breeze/` and `scripts/ci/`, `scripts/docker/`, `scripts/in_container/`,
-  `Dockerfile*`, `.pre-commit-config.yaml`) are not held, but get a one-time
+- the PR changes no file the fork CI reconciler counts as CI-defining (`.github/` except its
+  exempt files, `dev/breeze/src/`, `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`,
+  `scripts/ci/install_breeze.sh` and `scripts/ci/prek/`), which decide which jobs run and on which
+  runners. Changes to the exempt files of `.github/` (see
+  [Trusting a green fork run](08_fork_ci_for_external_contributors.md#trusting-a-green-fork-run)) and
+  to the other files CI uses (the rest of `dev/breeze/` and `scripts/ci/`, `scripts/docker/`,
+  `scripts/in_container/`, `Dockerfile*`, `.pre-commit-config.yaml`) are not held, but get a one-time
   `<!-- workflow-approval: ci-modification -->` note comment on the PR for the reviewer
 - the PR changes no dependency manifest or lock file (`pyproject.toml`, `uv.lock`, `package.json`,
   `pnpm-lock.yaml`, `go.mod`, Gradle build files, ...) and adds no new provider (selective checks

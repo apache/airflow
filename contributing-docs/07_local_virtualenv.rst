@@ -182,7 +182,7 @@ will install all dependencies needed to run tests for airflow-core.
 
 
 TODO(potiuk): This will not work yet - until we move some remaining provider tests from airflow-core. For
-now you need to add ``--all-package`` to install all providers and their dependencies.
+now you need to add ``--all-packages`` to install all providers and their dependencies.
 
 .. code:: bash
 
@@ -344,5 +344,5 @@ The command will explain what CLI tool is needed for the database you have confi
 
 -----------
 
-As the next step, it is important to learn about `Static code checks <08_static_code_checks.rst>`__.that are
-used to automate code quality checks. Your code must pass the static code checks to get merged.
+Next, read `Static code checks <08_static_code_checks.rst>`__ to learn how to run the automated
+checks your code must pass before it can be merged.

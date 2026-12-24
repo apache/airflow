@@ -63,7 +63,7 @@ digraph lifecycle {
   running -> ready [label="passes on a\ncurrent base"];
   running -> authordraft [label="passes, the author\nmade it a draft"];
   authordraft -> ready [label="author marks it\nready for review"];
-  running -> rebase [label="passes, base 200+ commits\nbehind or changed\nthe same files"];
+  running -> rebase [label="passes, base 300+ commits\nbehind or changed\nthe same files"];
   start -> needs [label="the head commit changes\nCI-defining files,\non any push"];
   failed -> running [label="author pushes a fix"];
   rebase -> running [label="author rebases\nand pushes"];
