@@ -17,14 +17,28 @@
 """
 An Execution API that serves one task instance from dictionaries, without a server or a database.
 
-Its rules repeat those of the airflow-core server. The contract test in airflow-core runs the same tasks
-against both and compares the results.
+A request gets one of these answers:
+
+* A read returns what the caller supplied or what the task stored. If there is no such value, the answer
+  is "not found", and a read of an XCom, a Variable or a Connection is recorded as a miss.
+* A write is stored. The task can read it back, and so can the caller after the run. A heartbeat is
+  accepted and not kept.
+* A request whose answer only the server knows, such as one about another Dag run, is refused and recorded.
+
+Some answers are assumed, because only the server knows better. Every asset counts as active. When the
+caller lets the task trigger Dag runs, every Dag exists and accepts the run, the form of the run id is not
+checked, and a run that is neither the task's own nor one that it triggered counts as absent. That count is
+recorded unless the task then triggers the run.
+
+``InMemoryExecutionAPI`` lists the decisions of the server that this API repeats. The contract test in
+airflow-core compares them with the server.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import threading
 from collections.abc import Mapping, Sequence
 from datetime import UTC
 from functools import cached_property
@@ -74,6 +88,7 @@ _TIStateUpdate = (
 _NOT_FOUND = {"detail": {"reason": "not_found"}}
 
 _EXTERNAL_CLEAR_TARGET_XCOM_KEY = "_airflow_external_clear_target"
+_LOOP_XCOM_PREFIX = "_airflow_loop_"
 
 _READS_PREVIOUS_ITERATION = "reads the result of the previous iteration of a task loop"
 _READS_LOOP_REGION = "reads an XCom of a given iteration of a task loop"
@@ -122,7 +137,6 @@ ROUTES: dict[str, _RouteSpec] = {
     "PATCH /task-instances/{task_instance_id}/skip-downstream": _RouteSpec(
         "_skip_downstream", body=TISkippedDownstreamTasksStatePayload
     ),
-    # Every asset counts as active: only the database knows which ones are not.
     "GET /task-instances/{task_instance_id}/validate-inlets-and-outlets": _RouteSpec("_validate_assets"),
     "GET /task-instances/{task_instance_id}/previous-successful-dagrun": _RouteSpec("_get_previous_success"),
     "GET /task-instances/count": _RouteSpec(
@@ -174,8 +188,6 @@ ROUTES: dict[str, _RouteSpec] = {
     "PUT /store/ti/{task_instance_id}/{key:path}": _RouteSpec("_set_task_state", body=TaskStateStorePutBody),
     "DELETE /store/ti/{task_instance_id}/{key:path}": _RouteSpec("_delete_task_state"),
     "DELETE /store/ti/{task_instance_id}": _RouteSpec("_clear_task_state"),
-    # Every Dag counts as one that accepts the run, the run id is not checked, and no Dag run exists except
-    # the one of the task and those it triggered: only the server knows better.
     "GET /dag-runs/count": _RouteSpec(
         "_count_dag_runs",
         query=("dag_id", "run_ids"),
@@ -222,8 +234,8 @@ _TRIGGER_ROUTES: dict[str, str] = {
 
 
 def get_reserved_xcom_key_error(key: str) -> str | None:
-    """Return the server's error for a reserved XCom key, or None if the caller may write it."""
-    if key.startswith("_airflow_loop_"):
+    """Return why the server rejects a write to a reserved XCom key, or None if the caller may write it."""
+    if key.startswith(_LOOP_XCOM_PREFIX):
         return "Reserved loop XCom key"
     if key == _EXTERNAL_CLEAR_TARGET_XCOM_KEY:
         return "Reserved XCom key"
@@ -280,6 +292,8 @@ class _VariableKeyPage(BaseModel):
 
 
 class _NoRetryClient(Client):
+    """Send each request once. The client retries a 501, which is how this API refuses a request."""
+
     def request(self, *args: Any, **kwargs: Any) -> httpx2.Response:
         kwargs["retry"] = False
         return super().request(*args, **kwargs)
@@ -291,11 +305,13 @@ class InMemoryExecutionAPI:
 
     ``InProcessExecutionAPI`` in airflow-core runs the server routes against a metadata database.
     This class handles requests in the SDK without starting the server or connecting to the database.
-    The contract test checks the rules it repeats against the real routes.
+    It checks no token, and it takes every request to come from the one task instance: the task instance
+    id in a path is not checked.
 
     The caller fills ``variables``, ``connections``, ``task_state``, ``previous_success`` and the ``xcoms`` of
     the Dag run, runs the task with the client of ``build_client``, and then reads what the task stored from
-    the same attributes. The ``dag_result`` flag of an XCom and the description of a Variable are not kept.
+    the same attributes. The values of ``xcoms`` are JSON, in the form that the server stores them.
+    The ``dag_result`` flag of an XCom and the description of a Variable are not kept.
     An entry of ``task_state`` past its ``expires_at`` is still answered, as the server does until a cleanup
     deletes it. Variable prefixes match case-sensitively, regardless of database collation.
     Success reports keep the task's outlet events as sent. This API does not validate them or create
@@ -316,9 +332,38 @@ class InMemoryExecutionAPI:
     Call ``raise_if_unhandled`` after the run to learn about it, and about each Dag run that the task counted
     and did not trigger: a count of 0 is only right for a run that does not exist yet.
 
-    :param run_context: What the server tells the task instance at its start. This API sets
-        ``xcom_keys_to_clear`` and ``multi_team`` itself. It infers ``expanded_ti_count`` from
-        ``map_indexes`` unless supplied. Set it to the live count when the expansion has shrunk.
+    This API repeats the following decisions of the server. For each of them, the contract test runs a task
+    against both:
+
+    * At the start of a task that does not resume a deferral, it tells the task to clear its own XComs.
+    * A report of success, failure or retry stores the label of the map index that it carries. A deferral
+      carries a label too, and it is not stored.
+    * A success stores its ``external_clear_target`` as an XCom of the task, and it clears ``task_state``
+      when ``[state_store] clear_on_success`` is set.
+    * A read of an XCom without a map index is redirected to the slice of the mapped instances when only
+      they hold the key.
+    * It rejects an XCom write or delete with a reserved key, a return value that a downstream task maps
+      over and that has more items than ``[core] max_map_length``, and a write for a task instance that
+      the Dag run does not have.
+    * It rejects a Dag run trigger with reserved serialization keys in ``conf``, and one whose run id or
+      logical date is taken.
+    * It rejects an empty path parameter such as an empty XCom key, an XCom position that is not an
+      integer, and the null that the client sends for a task state value of NaN.
+
+    No contract scenario sends the rest of what this API repeats, so only the tests of the Task SDK cover
+    it. It rejects a ``mapped_length`` for a key other than the return value, an empty label and a page of
+    Variable keys outside its bounds. The Python task runner sends none of them, and the messages of the
+    supervisor allow a task in another language to send them. It rejects a Dag run count without a Dag
+    and a trigger whose ``conf`` is null, which the client does not send. A ``server_terminated`` report
+    and a report without a label keep the stored label, and a slice with a step of 0 uses a step of 1.
+
+    Any other request that the server rejects is accepted.
+
+    :param run_context: What the server tells the task instance at its start. The task receives the
+        fields that are set here, and ``task_reschedule_count`` and ``should_retry``, which the server
+        always sends. This API sets ``xcom_keys_to_clear`` and ``multi_team`` itself. It infers
+        ``expanded_ti_count`` from ``map_indexes`` unless supplied. Set it to the live count when the
+        expansion has shrunk.
         Variables and Connections supplied here seed the lookup dictionaries. The task receives
         empty lists at startup, as it does on the server.
     :param task_id: The task to run.
@@ -338,8 +383,9 @@ class InMemoryExecutionAPI:
         map_indexes: Mapping[str, Sequence[int] | None],
         record_dag_run_triggers: bool = False,
     ) -> None:
-        if task_id not in map_indexes:
-            raise ValueError(f"map_indexes must include the task being run, {task_id!r}")
+        self.map_indexes = map_indexes
+        if not self._has_task_instance(task_id, map_index):
+            raise ValueError(f"map_indexes must include the map index {map_index} of the task {task_id!r}")
         own = map_indexes[task_id]
         expanded_ti_count = run_context.expanded_ti_count
         if expanded_ti_count is None and own is not None and -1 not in own:
@@ -350,17 +396,22 @@ class InMemoryExecutionAPI:
         }
         run_context = run_context.model_copy(
             update={
+                "task_reschedule_count": run_context.task_reschedule_count,
                 "variables": [],
                 "connections": [],
+                "should_retry": run_context.should_retry,
                 "expanded_ti_count": expanded_ti_count,
                 "multi_team": conf.getboolean("core", "multi_team"),
             }
         )
-        # The server omits fields that have no value.
+        # The server sends only the fields that it sets, and it sets none to null.
         self.run_context = TIRunContext.model_construct(
-            **{name: value for name, value in run_context if value is not None}
+            **{
+                name: value
+                for name, value in run_context
+                if name in run_context.model_fields_set and value is not None
+            }
         )
-        self.map_indexes = map_indexes
         self.task_id = task_id
         self.map_index = map_index
         self.xcoms: dict[_XComKey, Any] = {}
@@ -378,6 +429,7 @@ class InMemoryExecutionAPI:
         self.missing_connections: set[str] = set()
         self.unhandled: list[str] = []
         self._unconfirmed_dag_runs: set[tuple[str, str]] = set()
+        self._lock = threading.Lock()
         self._refused_routes = REFUSED_ROUTES if record_dag_run_triggers else REFUSED_ROUTES | _TRIGGER_ROUTES
         self._routes = [
             (route, _compile_path(route.split(" ", 1)[1])) for route in [*self._refused_routes, *ROUTES]
@@ -399,7 +451,12 @@ class InMemoryExecutionAPI:
             raise NotImplementedError("\n".join(sorted(messages)))
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
-        route, path = self._match_route(request)
+        """Answer one request at a time, because a task can send requests from several threads."""
+        with self._lock:
+            return self._answer(request)
+
+    def _answer(self, request: httpx2.Request) -> httpx2.Response:
+        route, path = self.match_route(request)
         if path is None:
             return self._answer_unsupported(route, None, ", a route it does not declare")
         if route in self._refused_routes:
@@ -425,7 +482,7 @@ class InMemoryExecutionAPI:
             return self._answer_unsupported(route, None, f" with a body that its type rejects: {e}")
         return getattr(self, spec.handler)(_Request(route, path, request.url.params, body))
 
-    def _match_route(self, request: httpx2.Request) -> tuple[str, dict[str, str] | None]:
+    def match_route(self, request: httpx2.Request) -> tuple[str, dict[str, str] | None]:
         """Return the first route that matches the request, or its method and path if none does."""
         for route, pattern in self._routes:
             if route.startswith(f"{request.method} ") and (match := pattern.fullmatch(request.url.path)):
@@ -444,7 +501,7 @@ class InMemoryExecutionAPI:
     def _answer_invalid(
         error_type: str, loc: tuple[str, str], message: str, value: Any, **context: Any
     ) -> httpx2.Response:
-        """Answer as the server does for a request that its declared types reject."""
+        """Reject a request that the server's declared types reject, with the status code of the server."""
         error = {"type": error_type, "loc": loc, "msg": message, "input": value, **context}
         return httpx2.Response(422, json={"detail": [error]})
 
@@ -463,7 +520,6 @@ class InMemoryExecutionAPI:
         ):
             return self._answer_unsupported(request.route, "reports the decision of a task loop")
         self.state_updates.append(update)
-        # A deferral carries a label too, which the server does not store.
         if (
             isinstance(update, TITerminalStatePayload | TISuccessStatePayload | TIRetryStatePayload)
             and "rendered_map_index" in update.model_fields_set
@@ -517,12 +573,20 @@ class InMemoryExecutionAPI:
         return httpx2.Response(200, json=len(map_indexes))
 
     def _get_xcom_values(self, request: _Request) -> list[Any]:
-        """Return the XComs of every map index of the task the request names, in map index order."""
+        """
+        Return the XComs of every map index of the task the request names, in map index order.
+
+        Record a miss when no map index has the key.
+        """
         wanted = self._get_xcom_key(request)
         values = [value for key, value in sorted(self.xcoms.items()) if key[:4] == wanted[:4]]
         if not values:
             self.missing_xcoms.add(wanted)
         return values
+
+    def _has_task_instance(self, task_id: str, map_index: int) -> bool:
+        map_indexes = self.map_indexes.get(task_id, ())
+        return map_index >= 0 if map_indexes is None else map_index in map_indexes
 
     def _build_own_xcom_key(self, key: str) -> _XComKey:
         dag_run = self.run_context.dag_run
@@ -602,7 +666,6 @@ class InMemoryExecutionAPI:
         if "map_index" in request.query:
             self.missing_xcoms.add(key)
         elif self._get_xcom_values(request):
-            # The server redirects a read of every instance of a mapped task to its slice.
             segment = quote(request.path["key"], safe="")
             segment = {".": "%2E", "..": "%2E%2E"}.get(segment, segment)
             return httpx2.Response(307, headers={"location": f"{segment}/slice"})
@@ -618,8 +681,7 @@ class InMemoryExecutionAPI:
         if (refused := self._refuse_xcom_write(request)) is not None:
             return refused
         _, run_id, task_id, _, map_index = key = self._get_xcom_key(request)
-        map_indexes = self.map_indexes.get(task_id, ())
-        if not (map_index >= 0 if map_indexes is None else map_index in map_indexes):
+        if not self._has_task_instance(task_id, map_index):
             message = f"Task Instance {task_id!r} not found in {run_id!r}"
             return httpx2.Response(404, json={"detail": {"reason": "not_found", "message": message}})
         self.xcoms[key] = request.body
@@ -713,13 +775,19 @@ class InMemoryExecutionAPI:
             )
         current = self.run_context.dag_run
         logical_date = request.body.logical_date
-        date_taken = logical_date is not None and (
-            (dag_id == current.dag_id and logical_date == current.logical_date)
-            or any(
-                dag_id == triggered_dag_id and logical_date == body.logical_date
-                for triggered_dag_id, _, body in self.triggered_dag_runs
-            )
-        )
+        # In the hour that a clock change repeats, a date in a named time zone equals no date of another zone.
+        taken_dates = {
+            date.astimezone(UTC)
+            for taken_dag_id, date in [
+                (current.dag_id, current.logical_date),
+                *(
+                    (triggered_dag_id, body.logical_date)
+                    for triggered_dag_id, _, body in self.triggered_dag_runs
+                ),
+            ]
+            if taken_dag_id == dag_id and date is not None
+        }
+        date_taken = logical_date is not None and logical_date.astimezone(UTC) in taken_dates
         if (dag_id, run_id) in self._get_dag_runs() or date_taken:
             conflict = f"logical_date '{logical_date}'" if date_taken else f"run_id '{run_id}'"
             message = f"A run already exists for Dag '{dag_id}' with {conflict}"

@@ -17,6 +17,10 @@
 from __future__ import annotations
 
 import re
+import threading
+from datetime import UTC, datetime
+from unittest import mock
+from zoneinfo import ZoneInfo
 
 import httpx2
 import pytest
@@ -32,11 +36,16 @@ PREVIOUS_ITERATION = "reads the result of the previous iteration of a task loop"
 XCOM_ROUTE = "/xcoms/{dag_id}/{run_id}/{task_id}/{key:path}"
 
 
-def build_api(own_task: str = "mapped", **kwargs) -> InMemoryExecutionAPI:
+def build_api(
+    own_task: str = "mapped", map_index: int | None = None, logical_date: datetime | None = None, **kwargs
+) -> InMemoryExecutionAPI:
+    if map_index is None:
+        map_index = -1 if own_task == "single" else 0
+    dag_run = DagRun.model_construct(dag_id="d", run_id="r", logical_date=logical_date)
     return InMemoryExecutionAPI(
-        TIRunContext(dag_run=DagRun.model_construct(dag_id="d", run_id="r", logical_date=None), max_tries=0),
+        TIRunContext(dag_run=dag_run, max_tries=0),
         task_id=own_task,
-        map_index=-1 if own_task == "single" else 0,
+        map_index=map_index,
         map_indexes={"mapped": range(3), "other": range(3), "single": [-1], "unknown": None},
         **kwargs,
     )
@@ -192,9 +201,59 @@ def test_dag_run_counted_and_never_triggered_is_reported():
     ]
 
 
-def test_own_task_must_be_in_map_indexes():
-    with pytest.raises(ValueError, match="map_indexes.*'absent'"):
-        build_api("absent")
+@pytest.mark.parametrize(
+    ("own_task", "map_index"),
+    [("absent", 0), ("mapped", 5), ("single", 0), ("unknown", -1)],
+)
+def test_own_task_instance_must_be_in_map_indexes(own_task, map_index):
+    with pytest.raises(ValueError, match=f"map_indexes.*map index {map_index} of the task '{own_task}'"):
+        build_api(own_task, map_index)
+
+
+def test_start_sends_the_fields_that_are_set_and_those_the_server_always_sends():
+    api = build_api("single")
+    body = {"hostname": "h", "unixname": "u", "pid": 1, "start_date": "2026-03-05T00:00:00Z"}
+
+    started = send(api, "PATCH", "/task-instances/ti/run", json=body)
+
+    assert started.json().keys() == {
+        "dag_run",
+        "task_reschedule_count",
+        "max_tries",
+        "variables",
+        "connections",
+        "xcom_keys_to_clear",
+        "should_retry",
+        "multi_team",
+    }
+
+
+@mock.patch.object(InMemoryExecutionAPI, "_set_variable", autospec=True)
+@mock.patch.object(InMemoryExecutionAPI, "_get_variable", autospec=True)
+def test_requests_from_two_threads_are_answered_one_at_a_time(get_variable, set_variable):
+    api = build_api()
+    reading, writing = threading.Event(), threading.Event()
+    overlapped = []
+
+    def read(*_):
+        reading.set()
+        overlapped.append(writing.wait(timeout=0.5))
+        return httpx2.Response(404)
+
+    def write(*_):
+        writing.set()
+        return httpx2.Response(201)
+
+    get_variable.side_effect = read
+    set_variable.side_effect = write
+    reader = threading.Thread(target=send, args=(api, "GET", "/variables/k"))
+    reader.start()
+    assert reading.wait(timeout=10)
+
+    send(api, "PUT", "/variables/k", json={"val": "v"})
+    reader.join(timeout=10)
+
+    assert overlapped == [False]
 
 
 def test_prior_date_read_of_an_undated_run_cannot_use_the_current_value():
@@ -216,6 +275,17 @@ def test_empty_xcom_slice_records_only_a_missing_key():
         assert client.xcoms.get_sequence_slice("d", "r", "mapped", "k", 1, None, None).root == []
 
     assert api.missing_xcoms == {("d", "r", "other", "k", -1)}
+
+
+def test_xcom_sequence_is_in_map_index_order():
+    api = build_api()
+    api.xcoms["d", "r", "mapped", "k", 1] = "second"
+    api.xcoms["d", "r", "mapped", "k", 0] = "first"
+
+    with api.build_client() as client:
+        values = client.xcoms.get_sequence_slice("d", "r", "mapped", "k", None, None, None).root
+
+    assert values == ["first", "second"]
 
 
 def test_xcom_count_records_only_a_missing_key():
@@ -250,6 +320,28 @@ def test_reads_answered_with_not_found_are_recorded():
     }
     assert api.missing_variables == {"table"}
     assert api.missing_connections == {"warehouse"}
+
+
+def test_read_without_a_map_index_returns_the_value_of_a_task_that_is_not_mapped():
+    api = build_api()
+    api.xcoms["d", "r", "single", "k", -1] = "value"
+
+    response = send(api, "GET", "/xcoms/d/r/single/k")
+
+    assert (response.status_code, response.json()) == (200, {"key": "k", "value": "value"})
+    assert api.missing_xcoms == set()
+
+
+@pytest.mark.parametrize(
+    ("path", "status"),
+    [
+        pytest.param("/xcoms/d/r/single/k", 200, id="xcom"),
+        pytest.param("/variables/table", 204, id="variable"),
+        pytest.param("/store/ti/ti/k", 204, id="task-state"),
+    ],
+)
+def test_delete_of_a_key_that_is_not_stored_is_accepted(path, status):
+    assert send(build_api(), "DELETE", path).status_code == status
 
 
 def test_client_sends_a_refused_request_once():
@@ -305,11 +397,12 @@ def test_runs_without_logical_dates_are_unique_by_run_id():
     ]
 
     assert statuses == [204, 409, 204]
+    assert send(api, "POST", "/dag-runs/another/run", json={}).status_code == 204
     assert send(api, "GET", "/dag-runs/count?dag_id=target&run_ids=run&run_ids=nope").json() == 1
 
 
 def test_trigger_checks_logical_date_within_each_dag():
-    api = build_api(record_dag_run_triggers=True)
+    api = build_api(logical_date=datetime(2026, 3, 5, tzinfo=UTC), record_dag_run_triggers=True)
     body = {"logical_date": "2026-03-05T00:00:00Z"}
 
     assert send(api, "POST", "/dag-runs/target/first", json=body).status_code == 204
@@ -318,8 +411,32 @@ def test_trigger_checks_logical_date_within_each_dag():
     conflict = send(api, "POST", "/dag-runs/target/third", json=body)
     assert conflict.status_code == 409
     assert "logical_date" in conflict.json()["detail"]["message"]
+    assert send(api, "POST", "/dag-runs/d/fourth", json=body).status_code == 409
     api.raise_if_unhandled()
     assert [run_id for _, run_id, _ in api.triggered_dag_runs] == ["first", "second"]
+
+
+@pytest.mark.parametrize(
+    ("logical_date", "status"),
+    [
+        pytest.param("2026-11-01T05:30:00Z", 409, id="same-instant"),
+        pytest.param("2026-11-01T06:30:00Z", 204, id="an-hour-later"),
+    ],
+)
+def test_trigger_compares_logical_dates_in_the_hour_that_a_clock_change_repeats(logical_date, status):
+    own = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/New_York"))
+    api = build_api(logical_date=own, record_dag_run_triggers=True)
+
+    assert send(api, "POST", "/dag-runs/d/other", json={"logical_date": logical_date}).status_code == status
+
+
+def test_heartbeat_is_accepted_and_not_kept():
+    api = build_api()
+
+    response = send(api, "PUT", "/task-instances/ti/heartbeat", json={"hostname": "h", "pid": 1})
+
+    assert response.status_code == 204
+    assert api.state_updates == []
 
 
 @pytest.mark.parametrize("state", ["success", "failed"])

@@ -22,9 +22,13 @@ answers its requests from the in-memory API in one run and from the real API and
 in-memory API starts with what the database holds just before the task starts, so the two runs differ only in
 the API that answers.
 
+The two runs must agree on how the task ends and on what it stored. When both APIs reject a request, they
+must agree on the kind of error and its status code. The text of the error may differ.
+
 If a server change breaks a comparison, update ``airflow.sdk.api._in_memory`` in the same PR. Add a
 ``@scenario`` for new behaviour. If a request needs the database, declare it in ``REFUSED_ROUTES``
-or in the route's ``refused_query`` instead.
+or in the route's ``refused_query`` instead. A request that the server starts to reject needs no change
+there unless a scenario sends it: ``InMemoryExecutionAPI`` lists what it rejects.
 """
 
 from __future__ import annotations
@@ -59,6 +63,7 @@ from airflow.api_fastapi.execution_api.services.task_instances import (
     get_params,
 )
 from airflow.executors.workloads.task import ExecuteTask
+from airflow.models.asset import AssetEvent
 from airflow.models.connection import Connection
 from airflow.models.dagrun import DagRun
 from airflow.models.renderedtifields import RenderedTaskInstanceFields
@@ -82,6 +87,7 @@ from airflow.sdk import (
     Connection as SDKConnection,
     Variable as SDKVariable,
     get_current_context,
+    result,
     task,
     task_group,
 )
@@ -93,6 +99,7 @@ from airflow.sdk.api.datamodels._generated import (
     TIDeferredStatePayload,
     TIRescheduleStatePayload,
     TIRunContext,
+    TISuccessStatePayload,
     VariableResponse,
 )
 from airflow.sdk.exceptions import AirflowRuntimeError, AirflowSkipException, DownstreamTasksSkipped
@@ -120,6 +127,7 @@ NOW = datetime(2026, 3, 5, 8, 30, tzinfo=UTC)
 
 XCOM_ROUTE = "/xcoms/{dag_id}/{run_id}/{task_id}/{key:path}"
 STORE_ROUTE = "/store/ti/{task_instance_id}"
+REJECTED_REQUEST = re.compile(r"(\w+): \{'status_code': (\d+), ")
 
 
 @attrs.frozen
@@ -562,13 +570,20 @@ def write_xcoms():
     return push()
 
 
+def get_comparable_error(text: str) -> str:
+    """Reduce the error of a rejected request to its kind and status code, and keep any other text."""
+    if rejected := REJECTED_REQUEST.match(text):
+        return f"{rejected[1]} {rejected[2]}"
+    return text
+
+
 def get_errors(*requests: Callable[[], Any]) -> list[str]:
-    """Return the text of the error that each request raises in the task."""
+    """Return the comparable error that each request raises in the task."""
     errors = []
     for send in requests:
         with pytest.raises(AirflowRuntimeError) as error:
             send()
-        errors.append(str(error.value))
+        errors.append(get_comparable_error(str(error.value)))
     return errors
 
 
@@ -748,6 +763,14 @@ def stub_that_a_task_maps_over():
     return op
 
 
+def stub_that_returns_the_dag_result():
+    @result
+    @task.stub
+    def load(): ...
+
+    return load()
+
+
 def read_another_run():
     @task
     def read(ti):
@@ -808,9 +831,9 @@ def run_in_task_process(ti: TaskInstance, dag_file: Path, client: Client) -> tup
     """
     Run a task instance as a worker does, with ``client`` answering the requests of the supervisor.
 
-    Return the class name and text of the exception that the task log reports, or None. The task process is
-    forked, also on macOS where a worker starts a new interpreter, so that it keeps the clock and the
-    configuration of the test.
+    Return the class name and comparable text of the exception that the task log reports, or None. The
+    task process is forked, also on macOS where a worker starts a new interpreter, so that it keeps the
+    clock and the configuration of the test.
     """
     client.headers["X-Airflow-In-Process-Attempt-Id"] = str(ti.id)
     bundle = {
@@ -841,7 +864,7 @@ def run_in_task_process(ti: TaskInstance, dag_file: Path, client: Client) -> tup
     for call in task_log.calls:
         if call.kwargs.get("event") == "Task failed with exception":
             error = call.kwargs["error_detail"][0]
-            return error["exc_type"], error["exc_value"]
+            return error["exc_type"], get_comparable_error(error["exc_value"])
     return None
 
 
@@ -931,7 +954,7 @@ def get_task_state(ti: TaskInstance, session) -> dict[str, TaskStateStorePutBody
     }
 
 
-STUB_FIELDS = {"arg_bindings", "execution_timeout", "needs_mapped_length", "params"}
+STUB_FIELDS = {"arg_bindings", "execution_timeout", "needs_mapped_length", "params", "returns_dag_result"}
 
 
 def get_stub_fields(task: SerializedOperator) -> dict[str, Any]:
@@ -944,6 +967,7 @@ def get_stub_fields(task: SerializedOperator) -> dict[str, Any]:
         "execution_timeout": get_execution_timeout(task),
         "needs_mapped_length": get_needs_mapped_length(task),
         "params": {name: param.model_dump(mode="json", exclude_unset=True) for name, param in params},
+        "returns_dag_result": task.returns_dag_result or None,
     }
 
 
@@ -1014,6 +1038,10 @@ def get_in_memory_result(api: InMemoryExecutionAPI) -> dict[str, Any]:
         if isinstance(update, TIDeferredStatePayload)
         else None,
         "reschedule_date": update.reschedule_date if isinstance(update, TIRescheduleStatePayload) else None,
+        "outlet_events": [
+            (event["dest_asset_key"]["uri"], event["extra"])
+            for event in (update.outlet_events if isinstance(update, TISuccessStatePayload) else None) or ()
+        ],
         "triggered_dag_runs": [
             (dag_id, run_id, body.conf, body.logical_date) for dag_id, run_id, body in api.triggered_dag_runs
         ],
@@ -1055,6 +1083,9 @@ def get_server_result(
         "reschedule_date": session.scalar(
             select(TaskReschedule.reschedule_date).where(TaskReschedule.ti_id == attempt_id)
         ),
+        "outlet_events": [
+            (event.uri, event.extra) for event in session.scalars(select(AssetEvent).order_by(AssetEvent.id))
+        ],
         "triggered_dag_runs": [
             (run.dag_id, run.run_id, run.conf, run.logical_date)
             for run in session.scalars(
@@ -1110,7 +1141,7 @@ def test_in_memory_matches_server(scenario, dag_maker, session, tmp_path, task_s
             f"Mismatch for {field} between the in-memory API and the server. {hint}"
         )
     assert server_result["state"] == scenario.state
-    assert set(scenario.routes) <= {api._match_route(request)[0] for request in requests}
+    assert set(scenario.routes) <= {api.match_route(request)[0] for request in requests}
 
 
 @pytest.mark.parametrize(
@@ -1133,6 +1164,13 @@ def test_in_memory_matches_server(scenario, dag_maker, session, tmp_path, task_s
             {},
             {"needs_mapped_length", "params"},
             id="stub-that-a-task-maps-over",
+        ),
+        pytest.param(
+            stub_that_returns_the_dag_result,
+            -1,
+            {},
+            {"needs_mapped_length", "params", "returns_dag_result"},
+            id="stub-that-returns-the-dag-result",
         ),
         pytest.param(
             start_with_own_xcoms,
@@ -1237,6 +1275,8 @@ def test_in_memory_refuses_what_only_the_server_can_answer(
     with pytest.raises(NotImplementedError, match=re.escape(message)):
         api.raise_if_unhandled()
     assert run_in_task_process(ti, dag_file, task_sdk_client) is None
+    session.refresh(ti)
+    assert ti.state == TaskInstanceState.SUCCESS
     assert api.triggered_dag_runs == []
 
 
@@ -1296,7 +1336,7 @@ def test_every_undeclared_route_is_refused():
     for route in get_task_routes().keys() - ROUTES.keys() - REFUSED_ROUTES.keys():
         method, template = route.split(" ", 1)
         request = httpx2.Request(method, f"http://in-memory.invalid{re.sub(r'{[^}]+}', 'x', template)}")
-        if (matched := api._match_route(request)[0]) in ROUTES:
+        if (matched := api.match_route(request)[0]) in ROUTES:
             swallowed[route] = matched
 
     assert swallowed == {}, (
