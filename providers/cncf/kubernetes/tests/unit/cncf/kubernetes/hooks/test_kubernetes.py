@@ -754,21 +754,21 @@ class TestKubernetesHook:
         [
             (None, False),
             ([], False),
-            ([mock.MagicMock(type="Complete", status=True)], False),
-            ([mock.MagicMock(type="Complete", status=False)], False),
-            ([mock.MagicMock(type="Failed", status=False)], False),
-            ([mock.MagicMock(type="Failed", status=True, reason="test reason 1")], "test reason 1"),
+            ([mock.MagicMock(type="Complete", status="True")], False),
+            ([mock.MagicMock(type="Complete", status="False")], False),
+            ([mock.MagicMock(type="Failed", status="False")], False),
+            ([mock.MagicMock(type="Failed", status="True", reason="test reason 1")], "test reason 1"),
             (
                 [
-                    mock.MagicMock(type="Complete", status=False),
-                    mock.MagicMock(type="Failed", status=True, reason="test reason 2"),
+                    mock.MagicMock(type="Complete", status="False"),
+                    mock.MagicMock(type="Failed", status="True", reason="test reason 2"),
                 ],
                 "test reason 2",
             ),
             (
                 [
-                    mock.MagicMock(type="Complete", status=True),
-                    mock.MagicMock(type="Failed", status=True, reason="test reason 3"),
+                    mock.MagicMock(type="Complete", status="True"),
+                    mock.MagicMock(type="Failed", status="True", reason="test reason 3"),
                 ],
                 "test reason 3",
             ),
@@ -799,14 +799,14 @@ class TestKubernetesHook:
     @pytest.mark.parametrize(
         ("condition_type", "status", "expected_result"),
         [
-            ("Complete", False, False),
-            ("Complete", True, True),
-            ("Failed", False, False),
-            ("Failed", True, False),
-            ("Suspended", False, False),
-            ("Suspended", True, False),
-            ("Unknown", False, False),
-            ("Unknown", True, False),
+            ("Complete", "False", False),
+            ("Complete", "True", True),
+            ("Failed", "False", False),
+            ("Failed", "True", False),
+            ("Suspended", "False", False),
+            ("Suspended", "True", False),
+            ("Unknown", "False", False),
+            ("Unknown", "True", False),
         ],
     )
     @patch("kubernetes.config.kube_config.KubeConfigLoader")
@@ -834,14 +834,14 @@ class TestKubernetesHook:
     @pytest.mark.parametrize(
         ("condition_type", "status", "expected_result"),
         [
-            ("Complete", False, False),
-            ("Complete", True, True),
-            ("Failed", False, False),
-            ("Failed", True, True),
-            ("Suspended", False, False),
-            ("Suspended", True, False),
-            ("Unknown", False, False),
-            ("Unknown", True, False),
+            ("Complete", "False", False),
+            ("Complete", "True", True),
+            ("Failed", "False", False),
+            ("Failed", "True", True),
+            ("Suspended", "False", False),
+            ("Suspended", "True", False),
+            ("Unknown", "False", False),
+            ("Unknown", "True", False),
         ],
     )
     @patch("kubernetes.config.kube_config.KubeConfigLoader")
@@ -875,7 +875,7 @@ class TestKubernetesHook:
                 conditions=[
                     mock.MagicMock(type="TestType1"),
                     mock.MagicMock(type="TestType2"),
-                    mock.MagicMock(type="Complete", status=True),
+                    mock.MagicMock(type="Complete", status="True"),
                 ]
             )
         )
@@ -895,7 +895,7 @@ class TestKubernetesHook:
                     conditions=[
                         mock.MagicMock(type="TestType1"),
                         mock.MagicMock(type="TestType2"),
-                        mock.MagicMock(type="Complete", status=False),
+                        mock.MagicMock(type="Complete", status="False"),
                     ]
                 )
             ),
