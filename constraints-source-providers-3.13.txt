@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-23T10:06:41.576979
+# This constraints file was automatically generated on 2026-12-24T10:25:49.870898
 # via `uv sync --resolution highest for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version of both
 # 'apache-airflow' package and all available community provider distributions.
@@ -180,6 +180,7 @@ databricks-sqlalchemy==2.0.10
 dataclasses-json==0.6.7
 datadog==0.56.0
 datafusion==51.0.0
+datalab-python-sdk==0.17.1
 datasets==5.2.0
 db-dtypes==1.9.0
 ddgs==9.16.1
