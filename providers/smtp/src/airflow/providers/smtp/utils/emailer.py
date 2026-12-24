@@ -246,8 +246,7 @@ def send_mime_email(
             smtp_user = airflow_conn.login
             smtp_password = airflow_conn.password
             # A configured connection is more specific than the [smtp] section, so
-            # its transport settings win; anything it does not set keeps the
-            # config value above. The extra keys are the ones SmtpHook reads.
+            # its transport settings win. The extra keys are the ones SmtpHook reads.
             if airflow_conn.host:
                 smtp_host = airflow_conn.host
             if airflow_conn.port:
@@ -256,18 +255,32 @@ def send_mime_email(
                 extra = airflow_conn.extra_dejson or {}
             except (TypeError, ValueError):
                 log.warning("Ignoring unparsable extra for SMTP connection %s", conn_id)
-                extra = {}
+                extra = None
             if isinstance(extra, dict):
                 disable_tls = _extra_bool(extra, "disable_tls")
-                if disable_tls is not None:
-                    smtp_starttls = not disable_tls
                 disable_ssl = _extra_bool(extra, "disable_ssl")
-                if disable_ssl is not None:
+                if airflow_conn.host:
+                    # The transport settings travel as a group: a connection that
+                    # sets a host was made for SmtpHook, where a missing
+                    # disable_tls/disable_ssl means STARTTLS/SSL are on. Falling
+                    # back to the [smtp] values (smtp_ssl defaults to off) would
+                    # send a plain connection to an SSL port, e.g. a port 465
+                    # connection with disable_tls set but no disable_ssl.
+                    smtp_starttls = not disable_tls
                     smtp_ssl = not disable_ssl
-                if extra.get("timeout") is not None:
-                    smtp_timeout = int(extra["timeout"])
-                if extra.get("retry_limit") is not None:
-                    smtp_retry_limit = int(extra["retry_limit"])
+                else:
+                    # A credentials-only connection leaves the [smtp] transport
+                    # settings in place, unless it sets the extras explicitly.
+                    if disable_tls is not None:
+                        smtp_starttls = not disable_tls
+                    if disable_ssl is not None:
+                        smtp_ssl = not disable_ssl
+                timeout = _extra_int(extra, "timeout")
+                if timeout is not None:
+                    smtp_timeout = timeout
+                retry_limit = _extra_int(extra, "retry_limit")
+                if retry_limit is not None:
+                    smtp_retry_limit = retry_limit
     if smtp_user is None or smtp_password is None:
         log.debug("No user/password found for SMTP, so logging in with no authentication.")
 
@@ -325,6 +338,17 @@ def _extra_bool(extra: dict[str, Any], key: str) -> bool | None:
         if normalized in ("false", "0", "no", "off", ""):
             return False
     raise ValueError(f"The connection extra field `{key}` must be a boolean but is '{value}'.")
+
+
+def _extra_int(extra: dict[str, Any], key: str) -> int | None:
+    """Return an integer connection extra, or None when the connection does not set it.
+
+    An empty string counts as unset, as it does for the boolean extras above.
+    """
+    value = extra.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return int(value)
 
 
 def _get_ssl_context() -> ssl.SSLContext | None:

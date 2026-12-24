@@ -239,7 +239,12 @@ connection via **CLI**:
    they take all settings from the Connection. The email backend also prefers the
    Connection: when the connection it resolves sets a host, port, ``disable_tls``,
    ``disable_ssl``, ``timeout`` or ``retry_limit``, those values take precedence over
-   the ``[smtp]`` section, which only supplies the settings the connection leaves unset.
+   the ``[smtp]`` section. A connection that sets a host is treated as a whole, as
+   ``SmtpHook`` treats it: a missing ``disable_tls`` or ``disable_ssl`` then means
+   STARTTLS or SSL is on, rather than falling back to the ``[smtp]`` section, so set
+   ``disable_ssl`` to ``true`` for STARTTLS on port 587. Only a connection without a
+   host (for example, one that only supplies credentials) leaves the ``[smtp]``
+   transport settings in place.
 
 Using ``SmtpHook`` in a Dag
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^

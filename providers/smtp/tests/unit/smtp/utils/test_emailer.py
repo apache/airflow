@@ -362,6 +362,62 @@ class TestEmailerSmtp:
         mock_smtp.assert_called_once_with(host="localhost", port=25, timeout=30)
         assert mock_smtp.return_value.starttls.called
 
+    @mock.patch("smtplib.SMTP_SSL", autospec=True)
+    @mock.patch("smtplib.SMTP", autospec=True)
+    def test_send_mime_connection_host_uses_smtp_hook_ssl_tls_defaults(
+        self, mock_smtp, mock_smtp_ssl, monkeypatch
+    ):
+        # A connection that sets a host was made for SmtpHook, where a missing
+        # disable_ssl/disable_tls means SSL/STARTTLS are on. It must not fall
+        # back to [smtp] smtp_ssl (off by default) and send a plain connection
+        # to an SSL port.
+        conn = SimpleNamespace(
+            login="test-user",
+            password="test-p@$$word",
+            host="smtp.example.com",
+            port=465,
+            extra_dejson={"disable_tls": True},
+        )
+        monkeypatch.setattr(emailer.BaseHook, "get_connection", classmethod(lambda cls, conn_id: conn))
+        with conf_vars({("smtp", "smtp_ssl"): "False", ("smtp", "smtp_starttls"): "True"}):
+            emailer.send_mime_email("from", "to", MIMEMultipart(), dryrun=False, conn_id="smtp_test_conn")
+        assert not mock_smtp.called
+        assert mock_smtp_ssl.call_args.kwargs["host"] == "smtp.example.com"
+        assert mock_smtp_ssl.call_args.kwargs["port"] == 465
+        assert not mock_smtp_ssl.return_value.starttls.called
+
+    @mock.patch("smtplib.SMTP_SSL", autospec=True)
+    @mock.patch("smtplib.SMTP", autospec=True)
+    def test_send_mime_connection_host_without_disable_extras_enables_ssl_and_starttls(
+        self, mock_smtp, mock_smtp_ssl, monkeypatch
+    ):
+        conn = SimpleNamespace(
+            login="test-user",
+            password="test-p@$$word",
+            host="smtp.example.com",
+            port=465,
+            extra_dejson={},
+        )
+        monkeypatch.setattr(emailer.BaseHook, "get_connection", classmethod(lambda cls, conn_id: conn))
+        with conf_vars({("smtp", "smtp_ssl"): "False", ("smtp", "smtp_starttls"): "False"}):
+            emailer.send_mime_email("from", "to", MIMEMultipart(), dryrun=False, conn_id="smtp_test_conn")
+        assert not mock_smtp.called
+        assert mock_smtp_ssl.called
+        assert mock_smtp_ssl.return_value.starttls.called
+
+    @mock.patch("smtplib.SMTP", autospec=True)
+    def test_send_mime_connection_empty_timeout_and_retry_limit_are_unset(self, mock_smtp, monkeypatch):
+        conn = SimpleNamespace(
+            login="test-user",
+            password="test-p@$$word",
+            host="smtp.example.com",
+            port=587,
+            extra_dejson={"disable_ssl": True, "timeout": "", "retry_limit": "  "},
+        )
+        monkeypatch.setattr(emailer.BaseHook, "get_connection", classmethod(lambda cls, conn_id: conn))
+        emailer.send_mime_email("from", "to", MIMEMultipart(), dryrun=False, conn_id="smtp_test_conn")
+        mock_smtp.assert_called_once_with(host="smtp.example.com", port=587, timeout=30)
+
     @mock.patch("smtplib.SMTP", autospec=True)
     def test_send_mime_connection_retry_limit(self, mock_smtp, monkeypatch):
         conn = SimpleNamespace(
@@ -369,7 +425,7 @@ class TestEmailerSmtp:
             password="test-p@$$word",
             host="smtp.example.com",
             port=2525,
-            extra_dejson={"retry_limit": 2},
+            extra_dejson={"disable_ssl": True, "retry_limit": 2},
         )
         mock_smtp.side_effect = SMTPServerDisconnected()
         monkeypatch.setattr(emailer.BaseHook, "get_connection", classmethod(lambda cls, conn_id: conn))
