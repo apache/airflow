@@ -95,9 +95,13 @@ class OpenAIBatchTrigger(BaseTrigger):
         else:
             timeout = max(0.0, self.end_time - time.time())  # type: ignore[operator]
         start_monotonic = time.monotonic()
-        hook = OpenAIHook(conn_id=self.conn_id)
+        client = None
         try:
-            while (batch := hook.get_batch(self.batch_id)) and BatchStatus.is_in_progress(batch.status):
+            # Use the async client: a blocking request here would stall every other trigger on the triggerer.
+            client = await OpenAIHook(conn_id=self.conn_id).aget_conn()
+            while (
+                batch := await client.batches.retrieve(batch_id=self.batch_id)
+            ) and BatchStatus.is_in_progress(batch.status):
                 elapsed = time.monotonic() - start_monotonic
                 if elapsed >= timeout:
                     yield TriggerEvent(
@@ -167,3 +171,6 @@ class OpenAIBatchTrigger(BaseTrigger):
                     "batch_id": self.batch_id,
                 }
             )
+        finally:
+            if client is not None:
+                await client.close()
