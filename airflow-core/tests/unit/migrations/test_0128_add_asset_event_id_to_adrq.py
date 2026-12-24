@@ -179,6 +179,12 @@ def test_upgrade_rebuilds_queued_events_with_and_without_prior_runs(database_bef
         third_after_reference = add_event(third, _get_hours_ago(7))
         add_event(third, _get_hours_ago(0.5))
 
+        # Each asset's floor is its own reference, not that of the Dag's other assets.
+        fourth = add_asset("fourth")
+        queue_asset(fourth, NEVER_RUN_DAG, _get_hours_ago(1), referenced_at=_get_hours_ago(5))
+        add_event(fourth, _get_hours_ago(6))
+        fourth_after_reference = add_event(fourth, _get_hours_ago(4))
+
     upgradedb(to_revision=REVISION)
 
     with database_before_revision.connect() as connection:
@@ -196,6 +202,7 @@ def test_upgrade_rebuilds_queued_events_with_and_without_prior_runs(database_bef
         (RERUN_DAG, first, first_at_trigger),
         (RERUN_DAG, second, second_after_floor),
         (NEVER_RUN_DAG, third, third_after_reference),
+        (NEVER_RUN_DAG, fourth, fourth_after_reference),
         (NO_REFERENCE_DAG, third, third_before_reference),
         (NO_REFERENCE_DAG, third, third_after_reference),
     }
