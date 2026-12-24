@@ -109,7 +109,8 @@ The shape of a document
 
 Dag-level keys
     Dag attributes sit at the top level, such as ``dag_id``, ``schedule``,
-    ``params``. An unknown key is reported as an error.
+    ``params``. Their values can use environment variables (see
+    `Environment variables`_). An unknown key is reported as an error.
 
     ``doc_md`` is the Dag's documentation in Markdown. A string is used as
     written, even one that ends in ``.md``; Airflow 3.4 read such a string from
@@ -122,9 +123,9 @@ Dag-level keys
 
         doc_md: {$f: README.md}
 
-    ``$f`` here needs ``$schema`` version 2027-02-28 or later; in a document
-    pinned to an older version, it is an error. No other marker is accepted
-    here.
+    ``doc_md`` accepts a string, ``$f``, ``$envsub`` or ``$const``; any other
+    marker is an error. ``$f`` here needs ``$schema`` version 2027-02-28 or
+    later, and is an error in a document pinned to an older version.
 
 ``tasks``
     A list of the Dag's tasks and task groups. An item with ``id:`` is a task,
@@ -193,10 +194,13 @@ dot, which marks a relative reference (see `Dependencies`_).
 
 Besides ``group``, ``tasks``, ``needs``, ``extends``, and ``with``, a group
 takes display arguments, e.g. ``tooltip``, ``group_display_name``, ``doc_md``.
-They are taken as written (see `Values are literal by default`_), except that
-``doc_md`` may also be read from a file with ``{$f: path}``. Any other key is an
-error, including ``default_args`` and callbacks; put those on the group's tasks,
-or through a template. A group must hold at least one task or group.
+These and the group's id are plain values, or use ``$envsub`` or ``$const`` (see
+`Environment variables`_). ``doc_md`` can also be read from a file with
+``{$f: path}``. Any other marker is an error.
+
+A group accepts no other keys, including ``default_args`` and callbacks; put
+those on the group's tasks, or through a template. A group must hold at least
+one task or group.
 
 Group arguments
 ~~~~~~~~~~~~~~~
@@ -408,16 +412,25 @@ The following markers opt a value into special handling:
     The value an enclosing group binds to ``name`` in its ``with:``, used as if
     it were written in place (see `Group arguments`_).
 
+``{$envsub: "..."}`` substitutes environment variables
+    A string with the values of environment variables, such as
+    ``{$envsub: "s3://${BUCKET}/raw"}``. Read `Environment variables`_ before
+    using it: the values are stored with the Dag, so it is not for secrets.
+
 ``$import`` gives a Python object, and is described in `Python objects`_.
 
-The ``$t``, ``$x`` and ``$f`` markers may only be used on a field specified by
-the operator as template-able (listed in ``template_fields``), and ``$f`` also
-as the ``doc_md`` of the Dag (see `The shape of a document`_) or of a group
-(see `Task groups`_). Using them on any other field causes an error.
-``$const``, ``$import``, and plain values may be used anywhere.
-For an operator you write yourself, the operator decides which fields may accept
-markers; see `Using your own operators`_. ``$expand`` is not limited this way;
-see `Mapped tasks`_.
+Where a marker may be used depends on the marker:
+
+* ``$t``, ``$x`` and ``$f`` may only be used on a field specified by the
+  operator as template-able (listed in ``template_fields``). Using them on any
+  other field causes an error. For an operator you write yourself, the operator
+  decides which fields these are; see `Using your own operators`_. ``$f`` may
+  also be used for the ``doc_md`` of the Dag (see `The shape of a document`_) or
+  of a group (see `Task groups`_).
+* ``$const``, ``$envsub``, ``$import``, and plain values may be used on any
+  field.
+* ``$arg`` and ``$expand`` have rules of their own; see `Group arguments`_ and
+  `Mapped tasks`_.
 
 A marker object has exactly one ``$`` key, whose value is the marker's operand.
 Any options the marker takes are plain keys beside it, like ``key`` on ``$x``.
@@ -472,7 +485,137 @@ accepted, so a fractional value like ``PT0.5H`` is not recognized; write
 ``PT30M`` instead.
 
 Each conversion applies only to an argument whose **type annotation** names the
-matching type; a value bound to any other argument keeps its original type.
+matching type; a value bound to any other argument keeps its original type. The
+annotation is looked up on the class you name, then on its base classes in turn.
+A class is skipped if it takes the argument through ``**kwargs``, does not
+annotate it, or annotates it as ``Any``. The first annotation found is used.
+
+Environment variables
+---------------------
+
+.. warning::
+
+    **Do not use** ``$envsub`` **for secrets.** The variables are read when the
+    Dag is parsed, and their values become part of the Dag. Assume that they are
+    stored in plain text in the metadata database, kept in the Dag's version
+    history, and visible in the UI and API to anyone who can view the Dag. They
+    are not masked.
+
+    Keep secrets in Connections and Variables, and read them when the task runs.
+    To provide a secret through an environment variable, set it for the workers
+    as an Airflow Variable, such as ``AIRFLOW_VAR_API_KEY``, and read it with a
+    template, which is masked in logs:
+
+    .. code-block:: yaml
+
+        api_key: {$t: "{{ var.value.api_key }}"}
+
+``{$envsub: "..."}`` gives a string with environment variables substituted. Use
+it for a value that differs between deployments, such as a bucket name or the
+Dag id:
+
+.. code-block:: yaml
+
+    dag_id: {$envsub: "etl_${ENV}"}
+    tags: [etl, {$envsub: "${ENV}"}]
+    tasks:
+      - id: load
+        uses: my_company.operators.LoadOperator
+        retries: {$envsub: "${RETRIES:-2}"}
+        with:
+          path: {$envsub: "s3://${BUCKET}/raw"}
+
+* ``${NAME}`` is the value of the variable ``NAME``. It is an error if the
+  variable is not set.
+* ``${NAME:-default}`` is the value of ``NAME``, or ``default`` if the variable
+  is not set or is empty. The default is plain text without ``{`` or ``}``. It
+  can be empty: ``${NAME:-}``.
+
+Any other use of ``${`` is an error. A ``$`` that is not followed by ``{`` is
+kept as it is, so ``$5`` and ``$NAME`` are not substituted. A string that
+references no variable is an error too; write it as a plain string.
+
+The variables are read every time the file is parsed, from the environment of
+the process that parses it. Set the same values for every component that parses
+Dags, including the Dag processor and the workers. Otherwise, a worker can build
+a different Dag from the one that was scheduled, or not find its task.
+
+``$envsub`` needs ``$schema`` version 2027-02-28 or later.
+
+Where ``$envsub`` can be used
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``$envsub`` can be used for any value, at any depth, with these exceptions:
+
+* ``$schema`` and mapping keys cannot use a marker.
+* Callback keys, ``inlets`` and ``outlets`` take only ``$import``. ``$envsub``
+  can be used inside it.
+* The name and ``at`` of an ``$arg`` must be written out.
+* The source of an ``$expand`` cannot be an ``$envsub``, but an item of a
+  literal list or a value in a row can.
+
+Dag- and task-level keys (such as ``dag_id``, ``id``, ``schedule`` or
+``params``), a group's id and display arguments, and a timetable's ``with:``
+recognize only ``$envsub`` and ``$const``, unless this page describes another
+marker for the key. To give one of them a literal mapping that has ``$envsub``
+or ``$const`` as a key, wrap the mapping in ``$const``.
+
+In another marker, ``$envsub`` can be used where a plain string can, such as the
+path of ``$f``, the task id of ``$x``, or the import path of ``$import``.
+
+The result is a literal, and is never parsed as YAML or rendered as a template.
+To render it when the task runs, wrap it in ``$t``. Anything in the variable's
+value that looks like a template is then rendered too:
+
+.. code-block:: yaml
+
+    path: {$t: {$envsub: "s3://${BUCKET}/{{ ds }}"}}
+
+Types
+~~~~~
+
+The result is a string. When it is the whole value of an argument, it is
+converted to the type named by the argument's annotation:
+
+* a date, datetime or delta, as described in `Dates, datetimes, and deltas`_;
+* ``bool``, ``int`` or ``float``, from a JSON boolean or number.
+
+Booleans and numbers are read with JSON syntax, not YAML syntax, except that
+letter case is ignored:
+
+* ``true``, ``True`` and ``FALSE`` are booleans. ``yes``, ``on`` and ``1`` are
+  not.
+* ``3``, ``-0.5`` and ``1.5e-3`` are numbers. ``007``, ``+3``, ``.5``,
+  ``1_000`` and ``nan`` are not.
+* An ``int`` takes only a number without a decimal point or exponent, so ``3``
+  but not ``3.0`` or ``1e3``. A ``float`` takes any number.
+
+For an ``$envsub`` in a group's ``with:``, the annotation is that of the task
+argument that reads it with ``$arg``. Each argument that reads it converts it
+separately.
+
+If the annotation names several types, they are tried in this order: datetime,
+date, delta, ``bool``, ``int``, ``float``. The first that accepts the string is
+used, so for ``timedelta | float``, ``5m`` is a delta and ``300`` is a number.
+If none does, the string is kept if the annotation accepts one, and it is an
+error otherwise.
+
+The string is always kept in these cases, so check the arguments you use it on:
+
+* The argument has no type annotation, or it is ``Any``. For example,
+  ``FileSensor`` does not annotate ``recursive``, so ``false`` from a variable
+  is the string ``"false"``, which counts as true.
+* The annotation names none of the types above.
+* The ``$envsub`` is nested in a list or mapping, such as in ``params``.
+* The argument is under ``run:``. The task handler receives a string.
+
+To convert such a value another way, pass it to a function with ``$import``:
+
+.. code-block:: yaml
+
+    recursive:
+      $import: my_company.config.parse_bool
+      args: [{$envsub: "${RECURSIVE:-false}"}]
 
 Using your own operators
 ------------------------
@@ -617,12 +760,13 @@ Scheduling
 * an object ``{uses: <timetable import path>, with: {...}}`` to construct a
   timetable, the same ``uses`` / ``with`` idea used for operators.
 
-Values under a timetable's ``with:`` receive the same date and delta coercion as
-operator arguments (see `Dates, datetimes, and deltas`_), matched against the
-timetable's constructor annotations. Otherwise they are taken as written, and no
-marker is interpreted there: a timetable cannot resolve ``$t``, ``$x`` or ``$f``
-when a task runs, and cannot take a Python object from ``$import`` yet. A
-mapping with a marker key is passed to the timetable as a plain mapping.
+Values under a timetable's ``with:`` are literal, and can use ``$envsub`` and
+``$const`` (see `Environment variables`_). They receive the same date and delta
+coercion as operator arguments (see `Dates, datetimes, and deltas`_), matched
+against the timetable's constructor annotations. Other markers are not
+interpreted, and a mapping with one is passed to the timetable as a plain
+mapping: a timetable cannot resolve ``$t``, ``$x`` or ``$f`` when a task runs,
+and cannot take a Python object from ``$import`` yet.
 
 Support for asset-triggering is planned for a future release.
 
@@ -647,10 +791,10 @@ appropriate coordinator through ``[sdk] queue_to_coordinator``. For more on
 writing task handlers, see `Task handlers <https://airflow.apache.org/docs/task-sdk/stable/task-handler.html>`__ for Python,
 and :doc:`language-sdks/index` for other languages.
 
-Each argument in ``run:`` is either a JSON-serializable literal, or an upstream
-task's output, in the ``{$x: task}`` form, which also wires the dependency. A
-``{$arg: name}`` must read a group argument that is one of these.
-``$f`` and ``$const`` resolve to literals. Due to restrictions imposed by the
+Each argument in ``run:`` is either a JSON-serializable literal, which can come
+from ``$f``, ``$const`` or ``$envsub``, or an upstream task's output, in the
+``{$x: task}`` form, which also wires the dependency. A ``{$arg: name}`` must
+read a group argument that is one of these. Due to restrictions imposed by the
 cross-language task handler design, the ``run:`` syntax does not support
 a template (``$t``), a Python object (``$import``), a ``$x`` referencing a
 custom XCom key (not the return value), or an ``$x`` nested inside a larger
@@ -798,13 +942,13 @@ what a call returns:
       $import: {$import: my_pkg.make_handler, kwargs: {env: prod}}
       args: []
 
-An argument can be a plain value, ``$const``, ``$f``, or another ``$import``,
-also nested in a list or mapping. ``$x`` and ``$expand`` cannot be passed, since
-the call happens once, when the Dag is parsed, before any task runs. ``$t``
-cannot be passed either. Arguments get the date, datetime and delta conversion
-described in `Dates, datetimes, and deltas`_, matched against the annotations of
-the called object's parameters. The result itself is passed on as it is
-returned, and is not converted again for the operator's argument.
+An argument can be a plain value, ``$const``, ``$envsub``, ``$f``, or another
+``$import``, also nested in a list or mapping. ``$x`` and ``$expand`` cannot be
+passed, since the call happens once, when the Dag is parsed, before any task
+runs. ``$t`` cannot be passed either. Arguments get the date, datetime and delta
+conversion described in `Dates, datetimes, and deltas`_, matched against the
+annotations of the called object's parameters. The result itself is passed on as
+it is returned, and is not converted again for the operator's argument.
 
 .. code-block:: yaml
 
@@ -851,7 +995,7 @@ Where ``$import`` can be used
 * On a task's ``inlets`` and ``outlets``; see `Inlets and outlets`_.
 
 Other Dag- and task-level keys, such as ``params`` or ``executor_config``, and a
-timetable's ``with:``, take their values as written, so an ``$import`` mapping
+timetable's ``with:``, do not recognize ``$import``, so an ``$import`` mapping
 there is a literal mapping. ``$import`` is an error in ``run:``.
 
 A call must not create a task or a task group. The Dag is built inside its own
@@ -963,6 +1107,17 @@ A DagFactory custom object translates directly. A ``__type__`` mapping becomes
 return a callable, such as a notifier; to bind arguments to a plain function,
 call ``functools.partial`` with ``$import``. A ``*_check_lambda`` key becomes a
 function in your bundle, named with ``$import``.
+
+DagFactory substitutes environment variables anywhere in the file. Here, wrap
+each string that uses one in ``$envsub``, and write ``$NAME`` as ``${NAME}``
+(see `Environment variables`_). The result can differ from DagFactory's:
+
+* A variable that is not set is an error. Add a default, such as ``${NAME:-}``
+  for an empty string, if it is optional.
+* The value is not parsed as YAML. It cannot add keys or list items, and its
+  type comes from the argument's annotation.
+* Leave a string as it is if its variable is meant for the task, such as
+  ``$HOME`` in a ``bash_command``.
 
 Current limitations
 -------------------
