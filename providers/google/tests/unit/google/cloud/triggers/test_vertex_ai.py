@@ -1031,11 +1031,12 @@ class TestCustomJobTrigger:
         assert actual_data == expected_data
 
     @pytest.mark.asyncio
-    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"))
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"), autospec=True)
     async def test_on_kill_cancels_the_job(self, mock_cancel_custom_job, custom_job_trigger):
         await custom_job_trigger.on_kill()
 
         mock_cancel_custom_job.assert_awaited_once_with(
+            custom_job_trigger.async_hook,
             project_id=TEST_PROJECT_ID,
             location=TEST_LOCATION,
             job_id=TEST_HPT_JOB_ID,
@@ -1049,7 +1050,7 @@ class TestCustomJobTrigger:
         ],
     )
     @pytest.mark.asyncio
-    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"))
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"), autospec=True)
     async def test_on_kill_does_not_cancel_the_job(
         self, mock_cancel_custom_job, cancel_on_kill, custom_job_id
     ):
@@ -1066,7 +1067,7 @@ class TestCustomJobTrigger:
         mock_cancel_custom_job.assert_not_called()
 
     @pytest.mark.asyncio
-    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"))
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"), autospec=True)
     async def test_on_kill_swallows_cancel_errors(self, mock_cancel_custom_job, custom_job_trigger):
         mock_cancel_custom_job.side_effect = RuntimeError("api down")
 

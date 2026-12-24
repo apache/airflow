@@ -3300,12 +3300,8 @@ class TestVertexAIDeleteRayClusterOperator:
 
 
 class TestVertexAICreateCustomJobOperator:
-    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJob.to_dict"))
-    @mock.patch(VERTEX_AI_PATH.format("custom_job.CreateCustomJobOperator.defer"), autospec=True)
-    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"))
-    def test_deferrable_threads_cancel_on_kill_false_into_trigger(
-        self, mock_hook, mock_defer_method, to_dict_mock
-    ):
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"), autospec=True)
+    def test_deferrable_threads_cancel_on_kill_false_into_trigger(self, mock_hook):
         """cancel_on_kill=False reaches the trigger, so a deferred kill leaves the job running."""
         op = CreateCustomJobOperator(
             task_id=TASK_ID,
@@ -3315,11 +3311,13 @@ class TestVertexAICreateCustomJobOperator:
             deferrable=True,
             cancel_on_kill=False,
         )
-        op.execute(context={"ti": mock.MagicMock(), "task": mock.MagicMock()})
 
-        assert mock_defer_method.call_args.kwargs["trigger"].cancel_on_kill is False
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute(context=mock.MagicMock(spec=dict))
 
-    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"))
+        assert exc.value.trigger.cancel_on_kill is False
+
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"), autospec=True)
     def test_on_kill_cancels_the_job(self, mock_hook):
         op = CreateCustomJobOperator(
             task_id=TASK_ID,
@@ -3343,7 +3341,7 @@ class TestVertexAICreateCustomJobOperator:
             metadata=METADATA,
         )
 
-    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"))
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"), autospec=True)
     def test_on_kill_respects_cancel_on_kill_false(self, mock_hook):
         op = CreateCustomJobOperator(
             task_id=TASK_ID,
