@@ -353,7 +353,7 @@ dag.task("load", async () => {
   they can make a round trip: to fetch a ref, or to normalize the URI of an asset that is not
   declared. They reject on a missing ref.
 - The builders send constructor arguments, so a change to a built-in's `serialize()` needs no SDK
-  change. A new constructor parameter of a timetable in the snapshot fails the argument coverage
+  change. A new constructor parameter of a class in the snapshot fails the argument coverage
   test from core ADR-0019 until the builder has it. `events()` sorts its dates.
 - The SDK release that ships this needs a significant newsfragment about the
   `create_cron_data_intervals` shift in core ADR-0019. The newsfragment shows `schedules.cron(...)`,

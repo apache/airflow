@@ -1,9 +1,410 @@
 {
+  "airflow.partition_mappers.allowed_key.AllowedKeyMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "allowed_keys": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "max_downstream_keys": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "allowed_keys"
+    ],
+    "type": "object"
+  },
+  "airflow.partition_mappers.base.RollupMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "max_downstream_keys": {
+        "type": "integer"
+      },
+      "upstream_mapper": {
+        "description": "A partition mapper envelope",
+        "type": "object"
+      },
+      "window": {
+        "description": "A window envelope",
+        "type": "object"
+      },
+      "wait_policy": {
+        "description": "A wait policy envelope",
+        "type": "object"
+      }
+    },
+    "required": [
+      "upstream_mapper",
+      "window"
+    ],
+    "type": "object"
+  },
+  "airflow.partition_mappers.chain.ChainMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "mappers": {
+        "items": {
+          "description": "A partition mapper envelope",
+          "type": "object"
+        },
+        "minItems": 2,
+        "type": "array"
+      },
+      "max_downstream_keys": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "mappers"
+    ],
+    "type": "object"
+  },
+  "airflow.partition_mappers.fixed_key.FixedKeyMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "downstream_key": {
+        "type": "string"
+      },
+      "max_downstream_keys": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "downstream_key"
+    ],
+    "type": "object"
+  },
+  "airflow.partition_mappers.identity.IdentityMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "max_downstream_keys": {
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.product.ProductMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "mappers": {
+        "items": {
+          "description": "A partition mapper envelope",
+          "type": "object"
+        },
+        "minItems": 2,
+        "type": "array"
+      },
+      "delimiter": {
+        "type": "string"
+      },
+      "max_downstream_keys": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "mappers"
+    ],
+    "type": "object"
+  },
+  "airflow.partition_mappers.temporal.FanOutMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "upstream_mapper": {
+        "description": "A partition mapper envelope",
+        "type": "object"
+      },
+      "window": {
+        "description": "A window envelope",
+        "type": "object"
+      },
+      "downstream_mapper": {
+        "description": "A partition mapper envelope",
+        "type": "object"
+      },
+      "max_downstream_keys": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "upstream_mapper",
+      "window"
+    ],
+    "type": "object"
+  },
+  "airflow.partition_mappers.temporal.StartOfDayMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "max_downstream_keys": {
+        "type": "integer"
+      },
+      "timezone": {
+        "description": "A timezone name",
+        "type": "string"
+      },
+      "input_format": {
+        "type": "string"
+      },
+      "output_format": {
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.temporal.StartOfHourMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "max_downstream_keys": {
+        "type": "integer"
+      },
+      "timezone": {
+        "description": "A timezone name",
+        "type": "string"
+      },
+      "input_format": {
+        "type": "string"
+      },
+      "output_format": {
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.temporal.StartOfMonthMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "max_downstream_keys": {
+        "type": "integer"
+      },
+      "timezone": {
+        "description": "A timezone name",
+        "type": "string"
+      },
+      "input_format": {
+        "type": "string"
+      },
+      "output_format": {
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.temporal.StartOfQuarterMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "max_downstream_keys": {
+        "type": "integer"
+      },
+      "timezone": {
+        "description": "A timezone name",
+        "type": "string"
+      },
+      "input_format": {
+        "type": "string"
+      },
+      "output_format": {
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.temporal.StartOfWeekMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "max_downstream_keys": {
+        "type": "integer"
+      },
+      "timezone": {
+        "description": "A timezone name",
+        "type": "string"
+      },
+      "input_format": {
+        "type": "string"
+      },
+      "output_format": {
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.temporal.StartOfYearMapper": {
+    "additionalProperties": false,
+    "properties": {
+      "max_downstream_keys": {
+        "type": "integer"
+      },
+      "timezone": {
+        "description": "A timezone name",
+        "type": "string"
+      },
+      "input_format": {
+        "type": "string"
+      },
+      "output_format": {
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.wait_policy.MinimumCount": {
+    "additionalProperties": false,
+    "properties": {
+      "n": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "n"
+    ],
+    "type": "object"
+  },
+  "airflow.partition_mappers.wait_policy.WaitForAll": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+  },
+  "airflow.partition_mappers.window.DayWindow": {
+    "$defs": {
+      "Direction": {
+        "description": "Direction of a :class:`Window` fan-out relative to the upstream key.",
+        "enum": [
+          "backward",
+          "forward"
+        ],
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "direction": {
+        "$ref": "#/$defs/Direction"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.window.HourWindow": {
+    "$defs": {
+      "Direction": {
+        "description": "Direction of a :class:`Window` fan-out relative to the upstream key.",
+        "enum": [
+          "backward",
+          "forward"
+        ],
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "direction": {
+        "$ref": "#/$defs/Direction"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.window.MonthWindow": {
+    "$defs": {
+      "Direction": {
+        "description": "Direction of a :class:`Window` fan-out relative to the upstream key.",
+        "enum": [
+          "backward",
+          "forward"
+        ],
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "direction": {
+        "$ref": "#/$defs/Direction"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.window.QuarterWindow": {
+    "$defs": {
+      "Direction": {
+        "description": "Direction of a :class:`Window` fan-out relative to the upstream key.",
+        "enum": [
+          "backward",
+          "forward"
+        ],
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "direction": {
+        "$ref": "#/$defs/Direction"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.window.SegmentWindow": {
+    "additionalProperties": false,
+    "properties": {
+      "segments": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "segments"
+    ],
+    "type": "object"
+  },
+  "airflow.partition_mappers.window.WeekWindow": {
+    "$defs": {
+      "Direction": {
+        "description": "Direction of a :class:`Window` fan-out relative to the upstream key.",
+        "enum": [
+          "backward",
+          "forward"
+        ],
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "direction": {
+        "$ref": "#/$defs/Direction"
+      }
+    },
+    "type": "object"
+  },
+  "airflow.partition_mappers.window.YearWindow": {
+    "$defs": {
+      "Direction": {
+        "description": "Direction of a :class:`Window` fan-out relative to the upstream key.",
+        "enum": [
+          "backward",
+          "forward"
+        ],
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "direction": {
+        "$ref": "#/$defs/Direction"
+      }
+    },
+    "type": "object"
+  },
   "airflow.timetables.assets.AssetAndTimeSchedule": {
     "additionalProperties": false,
     "properties": {
-      "assets": {},
-      "timetable": {}
+      "assets": {
+        "description": "An asset, an alias, a reference or a condition of them",
+        "type": "object"
+      },
+      "timetable": {
+        "description": "A timetable envelope",
+        "type": "object"
+      }
     },
     "required": [
       "assets",
@@ -14,8 +415,14 @@
   "airflow.timetables.assets.AssetOrTimeSchedule": {
     "additionalProperties": false,
     "properties": {
-      "assets": {},
-      "timetable": {},
+      "assets": {
+        "description": "An asset, an alias, a reference or a condition of them",
+        "type": "object"
+      },
+      "timetable": {
+        "description": "A timetable envelope",
+        "type": "object"
+      },
       "batch_asset_events": {
         "type": "boolean"
       }
@@ -81,7 +488,10 @@
   "airflow.timetables.simple.AssetTriggeredTimetable": {
     "additionalProperties": false,
     "properties": {
-      "assets": {},
+      "assets": {
+        "description": "An asset, an alias, a reference or a condition of them",
+        "type": "object"
+      },
       "batch_asset_events": {
         "type": "boolean"
       }
@@ -109,20 +519,32 @@
   "airflow.timetables.simple.PartitionedAssetTimetable": {
     "additionalProperties": false,
     "properties": {
-      "assets": {},
+      "assets": {
+        "description": "An asset, an alias, a reference or a condition of them",
+        "type": "object"
+      },
       "mappers": {
         "items": {
           "maxItems": 2,
           "minItems": 2,
           "prefixItems": [
-            {},
-            {}
+            {
+              "description": "An asset, an alias, a reference or a condition of them",
+              "type": "object"
+            },
+            {
+              "description": "A partition mapper envelope",
+              "type": "object"
+            }
           ],
           "type": "array"
         },
         "type": "array"
       },
-      "default_mapper": {},
+      "default_mapper": {
+        "description": "A partition mapper envelope",
+        "type": "object"
+      },
       "batch_asset_events": {
         "type": "boolean"
       }

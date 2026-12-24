@@ -192,8 +192,18 @@ def _construct_combined_timetable(envelope: Any) -> CoreTimetable:
 _Seconds = Annotated[
     float, Field(allow_inf_nan=False, description="A duration in seconds"), AfterValidator(_to_timedelta)
 ]
-_SentMapper = Annotated[PartitionMapper, PlainValidator(_PARTITION_MAPPERS.construct)]
-_SentAssets = Annotated[SerializedAssetBase, PlainValidator(_decode_asset_condition)]
+_SentMapper = Annotated[
+    PartitionMapper,
+    PlainValidator(_PARTITION_MAPPERS.construct),
+    WithJsonSchema({"type": "object", "description": "A partition mapper envelope"}),
+]
+_SentAssets = Annotated[
+    SerializedAssetBase,
+    PlainValidator(_decode_asset_condition),
+    WithJsonSchema(
+        {"type": "object", "description": "An asset, an alias, a reference or a condition of them"}
+    ),
+]
 
 _SENT_AS: dict[Any, Any] = {
     str | Timezone | FixedTimezone: Annotated[
@@ -209,18 +219,31 @@ _SENT_AS: dict[Any, Any] = {
     ],
     int | datetime.timedelta | relativedelta | None: int,
     str | None: str,
+    int | None: int,
     Iterable[pendulum.DateTime]: list[
         Annotated[str, Field(json_schema_extra={"format": "date-time"}), AfterValidator(_parse_datetime)]
     ],
     Iterable[str]: list[str],
     PartitionMapper: _SentMapper,
     PartitionMapper | None: _SentMapper,
-    Window: Annotated[Window, PlainValidator(_WINDOWS.construct)],
+    Window: Annotated[
+        Window,
+        PlainValidator(_WINDOWS.construct),
+        WithJsonSchema({"type": "object", "description": "A window envelope"}),
+    ],
     Window.Direction: Annotated[Window.Direction, Field(strict=False)],
-    WaitPolicy: Annotated[WaitPolicy, PlainValidator(_WAIT_POLICIES.construct)],
+    WaitPolicy: Annotated[
+        WaitPolicy,
+        PlainValidator(_WAIT_POLICIES.construct),
+        WithJsonSchema({"type": "object", "description": "A wait policy envelope"}),
+    ],
     BaseAsset: _SentAssets,
     Collection[Asset] | BaseAsset: _SentAssets,
-    BaseTimetable: Annotated[CoreTimetable, PlainValidator(_construct_combined_timetable)],
+    BaseTimetable: Annotated[
+        CoreTimetable,
+        PlainValidator(_construct_combined_timetable),
+        WithJsonSchema({"type": "object", "description": "A timetable envelope"}),
+    ],
     # JSON has no objects as keys, so the mapper of each asset is a pair.
     dict[BaseAsset, PartitionMapper]: Annotated[
         list[Annotated[tuple[_SentAssets, _SentMapper], Field(strict=False)]], AfterValidator(dict)
@@ -328,16 +351,23 @@ def _get_envelope_model(cls: type) -> type[_ConstructorEnvelope] | None:
     )
 
 
-def get_timetable_arguments_schemas() -> dict[str, dict[str, Any]]:
+def get_arguments_schemas() -> dict[str, dict[str, Any]]:
     """
-    Return the JSON Schema of the ``__kwargs`` a language SDK can send, for each built-in timetable it can send.
+    Return the JSON Schema of the ``__kwargs`` of each built-in class that a language SDK can send.
 
-    The schemas are keyed by import path, in order.
+    The classes are the built-in timetables, partition mappers, windows and wait policies, keyed by import path
+    and sorted by it.
 
     :meta private:
     """
+    classes = {
+        **_TIMETABLES.classes,
+        **_PARTITION_MAPPERS.classes,
+        **_WINDOWS.classes,
+        **_WAIT_POLICIES.classes,
+    }
     schemas = {}
-    for import_path, cls in sorted(get_builtin_timetable_classes().items()):
+    for import_path, cls in sorted(classes.items()):
         if (model := _get_envelope_model(cls)) is None:
             continue
         arguments = model.model_fields["arguments"].annotation

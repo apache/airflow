@@ -132,9 +132,9 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    timetable, and a constructor error is an import error. Positional varargs are sent as a list
    under a fixed key: `mappers` for `ChainMapper` and `ProductMapper`, which need two or more, and
    `crons` for `MultipleCronTriggerTimetable`. Core commits a generated JSON snapshot that maps the
-   import path of a built-in timetable to the JSON Schema of its `__kwargs`. It lists a timetable
-   only when every constructor argument has a JSON form, which leaves out the timetables that take
-   assets. It does not cover partition mappers yet. A prek hook keeps the snapshot current. Each
+   import path of each built-in timetable, partition mapper, window and wait policy to the JSON
+   Schema of its `__kwargs`. It lists a class only when every constructor argument has a JSON
+   form. A prek hook keeps the snapshot current. Each
    SDK vendors it, as it vendors `dag-schema.json`, and a CI test checks that each builder covers
    every argument in it. The snapshot leaves out `presorted` of `EventsTimetable`, since the events
    builder sorts the dates itself. A duration is sent as seconds, and the Dag processor passes it
@@ -618,7 +618,7 @@ parsing flow writes.
   plugins that have no typed builder.
 - To add a Lang SDK post-parse feature, add a step to `PRE_VALIDATE_STEPS` or
   `POST_VALIDATE_STEPS` instead of editing the Dag processor.
-- Each new built-in timetable or mapper needs a builder in each SDK. For a timetable in the
+- Each new built-in timetable or mapper needs a builder in each SDK. For a class in the
   snapshot, the argument coverage test fails CI until it has one. A change to a built-in's
   `serialize()` needs no SDK change.
 - A Lang SDK's Dag JSON is a parse-time form, not a stored serialized Dag: only the Dag processor

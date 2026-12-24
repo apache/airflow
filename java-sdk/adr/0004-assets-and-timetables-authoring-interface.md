@@ -491,7 +491,7 @@ public class CronReport { /* ... */ }
   `TemporalMapper`, `ProductMapper`, `RollupMapper` and `FanOutMapper`. A new Python option becomes a
   new method on one of them.
 - The builders send constructor arguments, so a change to a built-in's `serialize()` needs no SDK
-  change. A new constructor parameter of a timetable in the snapshot fails the argument coverage
+  change. A new constructor parameter of a class in the snapshot fails the argument coverage
   test from core ADR-0019 until the builder has it. `events` sorts its dates.
 - The SDK release that ships this needs a significant newsfragment about the
   `create_cron_data_intervals` shift in core ADR-0019. The newsfragment shows `Schedules.cron(...)`,

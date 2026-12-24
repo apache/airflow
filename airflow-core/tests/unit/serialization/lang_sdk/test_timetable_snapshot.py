@@ -14,7 +14,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""The snapshot of the arguments a language SDK can send for a built-in timetable."""
+"""The snapshot of the arguments a language SDK can send for a built-in timetable or partition mapper."""
 
 from __future__ import annotations
 
@@ -28,7 +28,13 @@ import jsonschema
 import pytest
 
 from airflow.sdk import Asset
-from airflow.serialization.encoders import encode_asset_like, get_builtin_timetable_classes
+from airflow.serialization.encoders import (
+    encode_asset_like,
+    get_builtin_partition_mapper_classes,
+    get_builtin_timetable_classes,
+    get_builtin_wait_policy_classes,
+    get_builtin_window_classes,
+)
 from airflow.serialization.lang_sdk.encoders import _get_envelope_model, build_timetable
 
 from tests_common.test_utils.paths import AIRFLOW_ROOT_PATH
@@ -37,6 +43,12 @@ GENERATOR = AIRFLOW_ROOT_PATH / "scripts" / "ci" / "prek" / "generate_lang_sdk_t
 SNAPSHOT = AIRFLOW_ROOT_PATH.joinpath(
     "airflow-core", "src", "airflow", "serialization", "lang_sdk", "timetable_params.json"
 )
+
+TIMETABLES = set(get_builtin_timetable_classes())
+MAPPERS = set(get_builtin_partition_mapper_classes())
+WINDOWS = set(get_builtin_window_classes())
+WAIT_POLICIES = set(get_builtin_wait_policy_classes())
+PARTITIONED_ASSET = "airflow.timetables.simple.PartitionedAssetTimetable"
 
 snapshot = json.loads(SNAPSHOT.read_text())
 
@@ -63,8 +75,8 @@ class TestSnapshotFile:
     def test_is_sorted_by_import_path(self):
         assert list(snapshot) == sorted(snapshot)
 
-    def test_lists_every_built_in(self):
-        assert set(snapshot) == set(get_builtin_timetable_classes())
+    def test_lists_every_built_in_and_nothing_else(self):
+        assert set(snapshot) == TIMETABLES | MAPPERS | WINDOWS | WAIT_POLICIES
 
 
 class TestSnapshotShape:
@@ -81,10 +93,29 @@ class TestSnapshotShape:
     def test_no_argument_allows_null(self, path):
         assert '"null"' not in json.dumps(snapshot[path])
 
-    def test_varargs_are_a_non_empty_list_under_the_name_of_the_parameter(self):
-        crons = snapshot["airflow.timetables.trigger.MultipleCronTriggerTimetable"]["properties"]["crons"]
+    @pytest.mark.parametrize(
+        ("path", "name", "min_items"),
+        [
+            ("airflow.partition_mappers.chain.ChainMapper", "mappers", 2),
+            ("airflow.partition_mappers.product.ProductMapper", "mappers", 2),
+            ("airflow.timetables.trigger.MultipleCronTriggerTimetable", "crons", 1),
+        ],
+    )
+    def test_varargs_are_a_non_empty_list_under_the_name_of_the_parameter(self, path, name, min_items):
+        varargs = snapshot[path]["properties"][name]
 
-        assert crons == {"items": {"type": "string"}, "minItems": 1, "type": "array"}
+        assert varargs["type"] == "array"
+        assert varargs["minItems"] == min_items
+
+    def test_the_positional_only_mappers_are_folded_into_the_list(self):
+        properties = snapshot["airflow.partition_mappers.chain.ChainMapper"]["properties"]
+
+        assert list(properties) == ["mappers", "max_downstream_keys"]
+
+    def test_the_partitioned_asset_timetable_takes_the_names_an_sdk_writes(self):
+        properties = snapshot[PARTITIONED_ASSET]["properties"]
+
+        assert list(properties) == ["assets", "mappers", "default_mapper", "batch_asset_events"]
 
     def test_a_value_form_shows_what_the_sdk_sends(self):
         properties = snapshot["airflow.timetables.trigger.CronTriggerTimetable"]["properties"]
@@ -103,6 +134,9 @@ class TestSnapshotShape:
         [
             ("airflow.timetables.trigger.CronTriggerTimetable", ["expression", "timezone"]),
             ("airflow.timetables.trigger.CronPartitionTimetable", ["cron", "timezone"]),
+            ("airflow.timetables.assets.AssetOrTimeSchedule", ["assets", "timetable"]),
+            ("airflow.partition_mappers.base.RollupMapper", ["upstream_mapper", "window"]),
+            ("airflow.partition_mappers.wait_policy.MinimumCount", ["n"]),
             ("airflow.timetables.simple.OnceTimetable", []),
         ],
     )
@@ -130,41 +164,77 @@ class TestClassesWithoutJsonForm:
 
 
 ASSET = encode_asset_like(Asset("orders"))
+ONCE = {"__type": "airflow.timetables.simple.OnceTimetable", "__kwargs": {}}
+DAY_MAPPER = {"__type": "airflow.partition_mappers.temporal.StartOfDayMapper", "__kwargs": {}}
 IDENTITY = {"__type": "airflow.partition_mappers.identity.IdentityMapper", "__kwargs": {}}
+DAY_WINDOW = {"__type": "airflow.partition_mappers.window.DayWindow", "__kwargs": {}}
+MINIMUM_COUNT = {"__type": "airflow.partition_mappers.wait_policy.MinimumCount", "__kwargs": {"n": 1}}
 
 VALUES: dict[str, Any] = {
+    "allowed_keys": ["eu", "us"],
     "assets": ASSET,
     "batch_asset_events": True,
     "cron": "0 3 * * *",
     "crons": ["0 3 * * *", "30 4 * * *"],
     "default_mapper": IDENTITY,
+    "delimiter": "|",
     "delta": 3600,
     "description": "events",
+    "direction": "backward",
+    "downstream_key": "all",
+    "downstream_mapper": IDENTITY,
     "event_dates": ["2026-03-01T00:00:00+00:00"],
     "expression": "0 3 * * *",
+    "input_format": "%Y-%m-%d",
     "interval": 3600,
     "key_format": "%Y-%m-%d",
-    "mappers": [[ASSET, IDENTITY]],
+    "max_downstream_keys": 5,
+    "n": 2,
+    "output_format": "%Y",
     "restrict_to_events": True,
     "run_immediately": True,
     "run_offset": 1,
-    "timetable": {"__type": "airflow.timetables.simple.OnceTimetable", "__kwargs": {}},
+    "segments": ["a", "b"],
+    "timetable": ONCE,
     "timezone": "Europe/Amsterdam",
+    "upstream_mapper": DAY_MAPPER,
+    "wait_policy": MINIMUM_COUNT,
+    "window": DAY_WINDOW,
 }
-"""A value that the builders accept for each argument."""
+"""A value that the builders accept for each argument, except ``mappers``."""
+
+
+def get_value(path: str, name: str) -> Any:
+    """Return a value that the builder of *path* accepts for its argument *name*."""
+    if name == "mappers":
+        return [[ASSET, IDENTITY]] if path == PARTITIONED_ASSET else [IDENTITY, DAY_MAPPER]
+    return VALUES[name]
 
 
 def construct(path: str, kwargs: dict[str, Any]) -> Any:
     """Build the class at *path* from *kwargs* the way the Dag processor does."""
-    return build_timetable({"timetable": {"__type": path, "__kwargs": kwargs}})
+    envelope = {"__type": path, "__kwargs": kwargs}
+    if path in TIMETABLES:
+        return build_timetable({"timetable": envelope})
+    # A partition mapper is only built inside the timetable that takes it, and a window or a wait policy inside
+    # the mapper that takes it. A segment window needs an upstream mapper that decodes to a string.
+    if path not in MAPPERS:
+        rollup = {
+            "upstream_mapper": IDENTITY if path.endswith(".SegmentWindow") else DAY_MAPPER,
+            "window": envelope if path in WINDOWS else DAY_WINDOW,
+        }
+        if path in WAIT_POLICIES:
+            rollup["wait_policy"] = envelope
+        envelope = {"__type": "airflow.partition_mappers.base.RollupMapper", "__kwargs": rollup}
+    return construct(PARTITIONED_ASSET, {"assets": ASSET, "default_mapper": envelope})
 
 
 def build_all_kwargs(path: str) -> dict[str, Any]:
-    return {name: VALUES[name] for name in snapshot[path]["properties"]}
+    return {name: get_value(path, name) for name in snapshot[path]["properties"]}
 
 
 def build_required_kwargs(path: str) -> dict[str, Any]:
-    return {name: VALUES[name] for name in snapshot[path].get("required", [])}
+    return {name: get_value(path, name) for name in snapshot[path].get("required", [])}
 
 
 class TestBuildersMatchTheSnapshot:
@@ -203,7 +273,7 @@ class TestBuildersMatchTheSnapshot:
         kwargs = build_all_kwargs(path)
         del kwargs[name]
 
-        with pytest.raises(ValueError, match=re.escape(f"/timetable/__kwargs/{name}: Field required")):
+        with pytest.raises(ValueError, match=re.escape(f"/__kwargs/{name}: Field required")):
             construct(path, kwargs)
 
     @pytest.mark.parametrize("path", sorted(snapshot))
@@ -211,7 +281,7 @@ class TestBuildersMatchTheSnapshot:
         kwargs = build_required_kwargs(path)
         kwargs["not_a_parameter"] = 1
 
-        with pytest.raises(ValueError, match="/timetable/__kwargs/not_a_parameter: Extra inputs"):
+        with pytest.raises(ValueError, match="/__kwargs/not_a_parameter: Extra inputs"):
             construct(path, kwargs)
 
     def test_events_presorted_is_an_error(self):

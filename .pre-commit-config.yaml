@@ -565,7 +565,7 @@ repos:
         pass_filenames: false
         require_serial: true
       - id: generate-lang-sdk-timetable-snapshot
-        name: Regenerate the snapshot of built-in timetable parameters for language SDKs
+        name: Regenerate the snapshot of built-in timetable and partition mapper parameters for language SDKs
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: uv run -p 3.12 --frozen --no-progress --project airflow-core -s scripts/ci/prek/generate_lang_sdk_timetable_snapshot.py
@@ -573,7 +573,7 @@ repos:
         files: >
           (?x)
           ^airflow-core/src/airflow/serialization/(encoders\.py|lang_sdk/(encoders\.py|timetable_params\.json))$|
-          ^task-sdk/src/airflow/sdk/definitions/timetables/.*\.py$|
+          ^task-sdk/src/airflow/sdk/definitions/(timetables|partition_mappers)/.*\.py$|
           ^scripts/ci/prek/generate_lang_sdk_timetable_snapshot\.py$
         pass_filenames: false
         require_serial: true

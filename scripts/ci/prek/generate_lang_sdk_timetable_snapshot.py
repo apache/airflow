@@ -16,13 +16,12 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-Regenerate the snapshot of the arguments that a language SDK can send for a built-in timetable.
+Regenerate the snapshot of the arguments that a language SDK can send for a built-in class.
 
-A language SDK writes a built-in timetable as ``{"__type": <import path>, "__kwargs": {...}}``, and the Dag
-processor constructs the Python class from it. The snapshot at
-``airflow-core/src/airflow/serialization/lang_sdk/timetable_params.json`` maps each import path to the JSON Schema
-of its ``__kwargs``, for the timetable builders of an SDK to be checked against. A timetable whose arguments have
-no JSON form, such as one that takes assets, is left out.
+A language SDK writes a built-in timetable, partition mapper, window or wait policy as
+``{"__type": <import path>, "__kwargs": {...}}``, and the Dag processor constructs the Python class from it.
+The snapshot at ``airflow-core/src/airflow/serialization/lang_sdk/timetable_params.json`` maps each import path
+to the JSON Schema of its ``__kwargs``, for the builders of an SDK to be checked against.
 
 Run it with the airflow-core environment, from the repo root:
 
@@ -40,7 +39,7 @@ from pathlib import Path
 
 os.environ["_AIRFLOW__AS_LIBRARY"] = "1"
 
-from airflow.serialization.lang_sdk.encoders import get_timetable_arguments_schemas
+from airflow.serialization.lang_sdk.encoders import get_arguments_schemas
 
 SNAPSHOT_PATH = (
     Path(__file__)
@@ -50,7 +49,7 @@ SNAPSHOT_PATH = (
 
 
 def render() -> str:
-    return json.dumps(get_timetable_arguments_schemas(), indent=2) + "\n"
+    return json.dumps(get_arguments_schemas(), indent=2) + "\n"
 
 
 def main() -> int:
