@@ -35,7 +35,7 @@ from airflow.providers.apache.kafka.triggers.shared_stream import (
     KafkaSharedStreamProducer,
     KafkaSharedStreamTrigger,
 )
-from airflow.triggers.shared_stream import AdvanceItem, AdvanceOutcome, SharedStreamManager
+from airflow.triggers.shared_stream import AckTimeout, AdvanceItem, AdvanceOutcome, SharedStreamManager
 
 BROKER = "broker:29092"
 
@@ -323,4 +323,53 @@ class TestKafkaSharedStreamProducerIntegration:
             await _cancel(staying_task)
             await manager.unsubscribe(2, key)
             await manager.unsubscribe(3, key)
+            await manager.unsubscribe(1, key)
+
+    @pytest.mark.asyncio
+    async def test_watcher_coming_back_is_not_told_of_messages_held_for_it(self, caplog):
+        topic = f"shared-stream-it-held-{uuid.uuid4().hex[:8]}"
+        stuck = KafkaSharedStreamTrigger(topics=[topic], kafka_config_id=self.conn_id, poll_timeout=1)
+        key = stuck.shared_stream_key()
+
+        def make_leaving_trigger():
+            return KafkaSharedStreamTrigger(topics=[topic], kafka_config_id=self.conn_id, poll_timeout=0.5)
+
+        manager = SharedStreamManager(ack_timeout=2)
+        # Never read: it times out on m0 and is failed, so no subscriber is left to take m0.
+        stuck_stream = manager.subscribe(trigger_id=1, trigger=stuck, key=key)
+        manager.subscribe(trigger_id=2, trigger=make_leaving_trigger(), key=key)
+        await manager.unsubscribe(2, key)
+        returned_values: list = []
+        returned_task: asyncio.Task | None = None
+        try:
+            _produce(topic, [b"m0"])
+            with pytest.raises(AckTimeout):
+                await asyncio.wait_for(anext(stuck_stream), timeout=30)
+            verifier = Consumer(
+                {"bootstrap.servers": BROKER, "group.id": self.group, "enable.auto.commit": False}
+            )
+            try:
+                assert verifier.committed([TopicPartition(topic, 0)], timeout=10)[0].offset < 0
+            finally:
+                verifier.close()
+
+            returned_task = asyncio.create_task(
+                _collect_into(
+                    manager.subscribe(trigger_id=3, trigger=make_leaving_trigger(), key=key), returned_values
+                )
+            )
+            # Held, not committed: the broker delivers m0 to the watcher that came back.
+            await _wait_until(lambda: b"m0" in returned_values)
+            missed = [
+                e
+                for e in caplog
+                if e["event"]
+                == "Shared stream subscriber missed events the other subscribers consumed while it was away"
+            ]
+            assert missed == []
+        finally:
+            if returned_task is not None:
+                await _cancel(returned_task)
+            await manager.unsubscribe(3, key)
+            await manager.unsubscribe(2, key)
             await manager.unsubscribe(1, key)
