@@ -215,9 +215,10 @@ import errors for files with no registered Dag, reparsing such files, and Dag bu
 ``AdminView`` resource. When the record belongs to a team, such as an import error in a team's Dag bundle,
 the check is made on ``AdminView:<team>`` instead, which ``create-team`` grants to that team's ``Admin``
 role and to ``SuperAdmin`` through the ``AdminViewAccess-<team>`` permission. A team's Dag bundles are
-checked on ``OpView:<team>``, which only ``create-team`` creates, and grants to that team's ``Op`` and
-``Admin`` roles and to ``SuperAdmin`` through the ``OpViewAccess-<team>`` permission, and the ``MenuAccess-Op-<team>`` permission
-gives that team's ``Op`` and ``Admin`` the ``Dag Bundles`` menu item. The global ``AdminView``
+checked on ``OpView:<team>`` instead. Only ``create-team`` creates it, and grants it to that team's ``Op``
+and ``Admin`` roles and to ``SuperAdmin`` through the ``OpViewAccess-<team>`` permission. The
+``MenuAccess-Op-<team>`` permission gives that team's ``Op`` and ``Admin`` the ``Dag Bundles`` menu item.
+The global ``AdminView``
 resource is granted to ``SuperAdmin`` only. The other views are checked against the ``View`` resource,
 which every team role can read.
 
