@@ -31,7 +31,7 @@ import warnings
 from argparse import Namespace
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, overload
 
 from airflow import settings
 from airflow._shared.timezones import timezone
@@ -290,7 +290,7 @@ def _redact_json_argument(value: str) -> str:
     Redact sensitive entries in a JSON command-line argument.
 
     Nested structures are walked, because a secret one level down is still a secret:
-    ``--conn-extra '{"nested": {"password": "..."}}'`` records the password otherwise.
+    ``--conf '{"nested": {"password": "..."}}'`` records the password otherwise.
 
     A value that is not JSON we can parse is redacted whole. These options carry
     connection material, so a value that cannot be inspected is not safe to record.
@@ -313,13 +313,17 @@ def _normalize_url_like_urlsplit(value: str) -> str:
     return value.translate(_URL_BYTES_TO_REMOVE).lstrip(_C0_CONTROL_OR_SPACE)
 
 
-def _redact_uri_argument(value: str) -> str:
+def _redact_uri_argument(value: str, *, mask_all_query_values: bool = False) -> str:
     """
     Redact the secrets a URI command-line argument can carry.
 
     That is the password in the credentials, query parameters with a sensitive name
     (``?api_key=...``) and sensitive entries of the URL-encoded ``__extra__`` JSON that
     connection URIs accept.
+
+    With ``mask_all_query_values`` every query-parameter value is masked whatever its name,
+    ``__extra__`` included: the query parameters of a connection URI become the connection's
+    ``extra``, which is recorded with its keys only, as the REST API audit log does.
     """
     from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
@@ -329,7 +333,7 @@ def _redact_uri_argument(value: str) -> str:
     # ``Connection`` accepts a protocol in the host: ``http://https://user:pass@host``. A ``://``
     # elsewhere (``?next=http://...``) does not make the URI double-scheme.
     if separator and re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", rest):
-        return f"{scheme}{separator}{_redact_uri_argument(rest)}"
+        return f"{scheme}{separator}{_redact_uri_argument(rest, mask_all_query_values=mask_all_query_values)}"
     try:
         parsed_uri = urlparse(value)
         has_password = parsed_uri.password is not None
@@ -355,7 +359,9 @@ def _redact_uri_argument(value: str) -> str:
     if params:
         redacted_params = []
         for key, item in params:
-            if key == "__extra__":
+            if mask_all_query_values:
+                redacted_params.append((key, MASKED_VALUE))
+            elif key == "__extra__":
                 redacted_params.append((key, _redact_json_argument(item)))
             elif _should_hide_key(key):
                 redacted_params.append((key, MASKED_VALUE))
@@ -368,6 +374,79 @@ def _redact_uri_argument(value: str) -> str:
     return urlunparse(
         (parsed_uri.scheme, netloc, parsed_uri.path, parsed_uri.params, query, parsed_uri.fragment)
     )
+
+
+def _redact_connection_extra(extra) -> dict | str:
+    """Keep only the keys of a connection ``extra`` object, as the REST API audit log does."""
+    if isinstance(extra, dict):
+        return {key: MASKED_VALUE for key in extra}
+    return MASKED_VALUE
+
+
+def _redact_conn_extra_argument(value: str) -> str:
+    """
+    Record ``--conn-extra`` with only the keys of its JSON object, as the REST API audit log does.
+
+    ``extra`` can carry values under arbitrary key names, so every value is masked rather than
+    deciding what to mask from the key name. Anything but a JSON object is masked whole.
+    """
+    import json
+
+    try:
+        parsed = json.loads(value)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return MASKED_VALUE
+    if not isinstance(parsed, dict):
+        return MASKED_VALUE
+    return json.dumps(_redact_connection_extra(parsed))
+
+
+def _redact_conn_json_argument(value: str) -> str:
+    """
+    Record ``--conn-json`` the way the REST API audit log records a connection.
+
+    ``extra`` keeps only its keys, whether it is given as an object or as a JSON-encoded
+    string, and ``uri`` has every query-parameter value masked. The other fields are redacted
+    by key name. Anything but a JSON object is masked whole.
+    """
+    import json
+
+    try:
+        parsed = json.loads(value)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return MASKED_VALUE
+    if not isinstance(parsed, dict):
+        return MASKED_VALUE
+    redacted: dict[str, Any] = {}
+    for key, item in parsed.items():
+        if _should_hide_key(key):
+            # A field named in ``sensitive_var_conn_names`` stays masked whole, as before.
+            redacted[key] = MASKED_VALUE
+        elif key == "extra":
+            if isinstance(item, str):
+                try:
+                    extra = json.loads(item)
+                except ValueError:
+                    extra = None
+                redacted[key] = (
+                    json.dumps(_redact_connection_extra(extra)) if isinstance(extra, dict) else MASKED_VALUE
+                )
+            else:
+                redacted[key] = _redact_connection_extra(item)
+        elif key == "uri" and isinstance(item, str):
+            redacted[key] = _redact_uri_argument(item, mask_all_query_values=True)
+        else:
+            redacted[key] = _redact_structure(item)
+    return json.dumps(redacted)
+
+
+# Connection options are recorded the way the REST API audit log records a connection, so they
+# use their own redact functions rather than the generic JSON and URI ones.
+_CONNECTION_REDACTORS: dict[str, Callable[[str], str]] = {
+    "conn_extra": _redact_conn_extra_argument,
+    "conn_json": _redact_conn_json_argument,
+    "conn_uri": functools.partial(_redact_uri_argument, mask_all_query_values=True),
+}
 
 
 def _mask_value_token(argument: str, value: str, redact) -> str:
@@ -417,8 +496,12 @@ def _mask_parsed_arguments(full_command: list[str], namespace) -> list[str]:
                 _mask_value_token(argument, value, lambda _: MASKED_VALUE) for argument in full_command
             ]
 
-    for options, redact in ((_JSON_OPTIONS, _redact_json_argument), (_URI_OPTIONS, _redact_uri_argument)):
+    for options, default_redact in (
+        (_JSON_OPTIONS, _redact_json_argument),
+        (_URI_OPTIONS, _redact_uri_argument),
+    ):
         for dest, option_strings in options.items():
+            redact = _CONNECTION_REDACTORS.get(dest, default_redact)
             value = parsed.get(dest)
             for idx, prefix in _find_option_values(
                 full_command,
