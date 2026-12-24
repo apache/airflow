@@ -510,6 +510,9 @@ A task's own policy replaces the Dag's, and ``airflow.RetryNone()`` opts a task 
   reschedule. ``0`` leaves a bound unset, and it needs at least one. Past a bound, the task's retries apply.
 * ``DecideDefault`` leaves the task to its ``Retries``.
 
+A task that sets no ``Retries`` has none and one that sets no ``RetryDelay`` waits 300 seconds, as Airflow reads
+such a task, whatever ``[core] default_task_retries`` and ``[core] default_task_retry_delay`` say.
+
 The reason of a ``DecideRetry`` or ``DecideFail`` becomes the task instance's retry reason, and so does a
 reschedule past its bound, with a reason that names the bound, such as ``Reschedule limit reached
 (max_reschedules=12)``. The reason of ``DecideDefault`` and of a reschedule within its bounds only goes to the
@@ -526,10 +529,10 @@ policy, such as ``RetryRules: bad credentials (after RetryPolicyFunc: no decisio
 
 A policy is asked about an error or a panic of the task's function, of reading its arguments, of a task from
 ``airflow.TriggerDagRun``, and of the ``Until`` function of a loop's gate, and about a task that ran past its
-``execution_timeout``. It is not asked when Airflow stops the task, as Python's policy is not, or when Airflow
-cannot start the task, such as for a malformed argument binding. Those take the task's ``Retries``. Nor is it
-asked when the gate of a loop fails on its own, which is never retried. A policy that panics, or returns a
-decision that the builders would reject, counts as ``DecideDefault``, and a chain asks its next policy.
+``execution_timeout``. It is not asked when Airflow stops the task, or when Airflow cannot start the task, such
+as for a malformed argument binding. Those take the task's ``Retries``. Nor is it asked when the gate of a loop
+fails on its own, which is never retried. A policy that panics, or returns a decision that the builders would
+reject, counts as ``DecideDefault``, and a chain asks its next policy.
 
 The policy runs under a ``RetryContext`` that gives the ``TryNumber``, ``MaxTries`` and ``TaskInstance`` of the try
 that failed, once the task's function has returned. A function that has not returned when Airflow's SIGTERM arrives

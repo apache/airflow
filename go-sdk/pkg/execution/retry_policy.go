@@ -67,8 +67,8 @@ func (f *failure) fail(ctx context.Context, err error) any {
 	if errors.As(err, &failErr) {
 		return failedTaskState(f.now(), "")
 	}
-	// Python fails a task that Airflow stopped without asking its policy. A timeout is not such a
-	// stop: it reaches the policy, as AirflowTaskTimeout does.
+	// A task that Airflow stopped takes the standard logic without asking its policy. A timeout is
+	// not such a stop: it reaches the policy, as AirflowTaskTimeout does.
 	stopped := ctx.Err() != nil && !errors.Is(context.Cause(ctx), sdk.TaskTimeout)
 	if f.settings.Policy == nil || stopped {
 		return standardFailure(f.details.TIContext.ShouldRetry, f.now(), nil, "")
