@@ -46,10 +46,9 @@ class TestInfluxDB3Operator:
     def test_execute(self, mock_hook_class):
         """Test operator execution."""
 
-        mock_hook = mock.Mock()
+        mock_hook = mock_hook_class.return_value
         mock_df = pd.DataFrame({"col1": [1, 2], "col2": [3, 4]})
         mock_hook.query.return_value = mock_df
-        mock_hook_class.return_value = mock_hook
 
         result = self.operator.execute(context={})
 

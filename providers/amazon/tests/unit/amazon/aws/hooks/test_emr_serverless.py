@@ -87,6 +87,7 @@ class TestEmrServerlessHookSession:
         with patch(
             "airflow.providers.amazon.aws.hooks.emr.get_botocore_version",
             return_value=(1, 43, 0),
+            autospec=True,
         ):
             yield
 
@@ -127,7 +128,7 @@ class TestEmrServerlessHookSession:
         hook = EmrServerlessHook(aws_conn_id="aws_default")
         with patch(
             "airflow.providers.amazon.aws.hooks.emr.get_botocore_version",
-            return_value=(1, 41, 0),
+            new=lambda: (1, 41, 0),
         ):
             with pytest.raises(RuntimeError, match="botocore >= 1.43.0"):
                 hook.start_session(application_id="app", execution_role_arn="role")

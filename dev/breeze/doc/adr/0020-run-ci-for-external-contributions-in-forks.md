@@ -103,8 +103,8 @@ record captures the decisions that shape it and the alternatives rejected.
    closed. A pull request that is gated again after legitimate project CI runs and also edits
    workflows can still be closed while those runs are in the tampering window. A fork run is
    used only when the pull request's head commit does not change the ``build-info`` outputs
-   that decide which jobs run and where (``.github/``, the breeze sources, the breeze
-   installation and ``scripts/ci/prek/``). Otherwise the pull request is labelled
+   that decide which jobs run and where (``.github/`` except files listed as
+   deciding neither, the breeze sources, the breeze installation and ``scripts/ci/prek/``). Otherwise the pull request is labelled
    ``needs project ci`` without waiting for the fork run, because that run executes the
    changed CI files and cannot verify them, and it cannot merge until a maintainer runs
    project CI. A trusted green fork run also
@@ -115,7 +115,7 @@ record captures the decisions that shape it and the alternatives rejected.
    label after review, so that it does not look like CI still running; the label turns it to
    pending until project CI passes. The reconciler also turns ``CI passed`` of an open pull
    request to ``main`` to a failure, asking for a rebase, when its green project CI run tested a
-   ``main`` 200 or more commits behind or older than the merge of the newest pull request a
+   ``main`` 300 or more commits behind or older than the merge of the newest pull request a
    maintainer labelled ``must rebase``, so a result that ``main`` has since invalidated does
    not merge. Commit statuses were chosen over check
    runs because a check run created with the workflow token links to the creating workflow
