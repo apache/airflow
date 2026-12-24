@@ -22,8 +22,7 @@ import { useQuery } from "@tanstack/react-query";
 import axios, { type AxiosError } from "axios";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { OpenAPI } from "openapi/requests/core/OpenAPI";
-
+import { getApiBaseUrl } from "src/basePath";
 import type { TabItem } from "src/hooks/useRequiredActionTabs";
 
 const HITL_REVIEW_PLUGIN_TAB = "plugin/hitl-review";
@@ -65,7 +64,7 @@ export const useHITLReviewTabs = (
     enabled: enabled && hasHitlTab,
     queryFn: () =>
       axios
-        .get(`${OpenAPI.BASE}/hitl-review/sessions/find`, {
+        .get(`${getApiBaseUrl()}/hitl-review/sessions/find`, {
           params: {
             dag_id: dagId,
             map_index: mapIndex,

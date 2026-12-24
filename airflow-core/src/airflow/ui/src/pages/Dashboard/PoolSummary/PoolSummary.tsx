@@ -20,16 +20,15 @@ import { Box, Flex, Heading, HStack, Skeleton, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { BiTargetLock } from "react-icons/bi";
 
-import { type PoolServiceGetPoolsDefaultResponse, useAuthLinksServiceGetAuthMenus } from "openapi/queries";
+import { useAuthLinksServiceGetAuthMenus } from "openapi/queries";
 import { usePoolServiceGetPools } from "openapi/queries/queries";
-import type { ApiError } from "openapi/requests";
 
 import { RouterLink, Tooltip } from "src/system-components";
 
 import { PoolBar, UNLIMITED_SLOTS } from "src/components/PoolBar";
 import { StateIcon } from "src/components/StateIcon";
 
-import { useAutoRefresh } from "src/utils";
+import { getErrorStatus, useAutoRefresh } from "src/utils";
 import { type Slots, slotKeys } from "src/utils/slots";
 
 export const PoolSummary = () => {
@@ -39,19 +38,11 @@ export const PoolSummary = () => {
   const { data: authLinks } = useAuthLinksServiceGetAuthMenus();
   const hasPoolsAccess = authLinks?.authorized_menu_items.includes("Pools");
 
-  const { data, error, isLoading } = usePoolServiceGetPools<PoolServiceGetPoolsDefaultResponse, ApiError>(
-    undefined,
-    undefined,
-    {
-      refetchInterval: (query) => {
-        const apiError = query.state.error;
+  const { data, error, isLoading } = usePoolServiceGetPools(undefined, undefined, {
+    refetchInterval: (query) => getErrorStatus(query.state.error) !== 403 && refetchInterval,
+  });
 
-        return apiError?.status !== 403 && refetchInterval;
-      },
-    },
-  );
-
-  if (error?.status === 403) {
+  if (getErrorStatus(error) === 403) {
     return undefined;
   }
 

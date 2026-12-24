@@ -19,12 +19,12 @@
 import { useState } from "react";
 
 import { Button, ButtonGroup, useDisclosure } from "@chakra-ui/react";
-import type { DagRunType } from "openapi-gen/requests/types.gen";
 import { useTranslation } from "react-i18next";
 import { FiChevronDown, FiPlay } from "react-icons/fi";
 import { useParams } from "react-router-dom";
 
 import { useDagRunServiceGetDagRun } from "openapi/queries";
+import type { DagRunType } from "openapi/requests/types.gen";
 
 import { IconButton, Menu, Tooltip } from "src/system-components";
 

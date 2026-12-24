@@ -27,10 +27,11 @@ import {
   useTaskInstanceServiceGetTaskInstancesKey,
   useTaskInstanceServicePostClearTaskInstances,
 } from "openapi/queries";
-import type { ApiError } from "openapi/requests";
 import type { ClearTaskInstancesBody, TaskInstanceCollectionResponse } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
+
+import { getApiErrorDetail, getErrorMessage, getErrorStatus } from "src/utils";
 
 import { dagListQueryKeys, ganttQueryKey, gridQueryKeys, tiPerAttemptQueryKeys } from "./gridViewQueryKeys";
 import { useClearTaskInstancesDryRunKey } from "./useClearTaskInstancesDryRun";
@@ -47,32 +48,24 @@ export const useClearTaskInstances = ({
   const { t: translate } = useTranslation("dags");
 
   const onError = (error: unknown) => {
-    let detail: string;
-    let description: string;
-
-    // Get status from error
-    const status =
-      (error as { status?: number }).status ?? (error as { response?: { status?: number } }).response?.status;
+    const status = getErrorStatus(error);
 
     // Skip 403 errors as they are handled by MutationCache
     if (status === 403) {
       return;
     }
 
-    // Narrow the type safely
+    let description: string;
+
     if (typeof error === "object" && error !== null) {
-      const apiError = error as ApiError;
-
-      description = typeof apiError.message === "string" ? apiError.message : "";
-      const apiErrorWithDetail = apiError as unknown as { body?: { detail?: unknown } };
-
-      detail = typeof apiErrorWithDetail.body?.detail === "string" ? apiErrorWithDetail.body.detail : "";
+      description = getErrorMessage(error) ?? "";
+      const rawDetail = getApiErrorDetail(error);
+      const detail = typeof rawDetail === "string" ? rawDetail : "";
 
       if (detail.includes("AirflowClearRunningTaskException")) {
         description = detail;
       }
     } else {
-      // Fallback for completely unknown errors
       description = translate("common:error.defaultMessage");
     }
 

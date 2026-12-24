@@ -26,8 +26,8 @@ import {
   useTaskInstanceServiceGetTaskInstancesKey,
 } from "openapi/queries";
 import type { GridTISummaries, TaskInstanceState } from "openapi/requests";
-import { OpenAPI } from "openapi/requests/core/OpenAPI";
 
+import { getApiBaseUrl } from "src/basePath";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 const GRID_MUTATION_WATCHED_KEYS = new Set([
@@ -102,7 +102,7 @@ export const useGridTiSummariesStream = ({
         const params = new URLSearchParams(runIds.map((id) => ["run_ids", id]));
 
         new URLSearchParams(dateFiltersKey).forEach((value, key) => params.set(key, value));
-        const response = await fetch(`${OpenAPI.BASE}/ui/grid/ti_summaries/${dagId}?${params}`, {
+        const response = await fetch(`${getApiBaseUrl()}/ui/grid/ti_summaries/${dagId}?${params}`, {
           signal: abortController.signal,
         });
 

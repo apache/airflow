@@ -42,7 +42,8 @@ vi.mock("openapi/queries/queries", () => ({
   usePoolServiceGetPools: mocks.usePoolServiceGetPools,
 }));
 
-vi.mock("src/utils", () => ({
+vi.mock("src/utils", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   formatNumber: String,
   useAutoRefresh: () => false,
 }));

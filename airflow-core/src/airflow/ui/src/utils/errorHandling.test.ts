@@ -18,11 +18,12 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { shouldListReportError } from "./errorHandling";
+import { getApiErrorDetail, getErrorMessage, getErrorStatus, shouldListReportError } from "./errorHandling";
 
 describe("shouldListReportError", () => {
   it("leaves a missing level to the header that already names it", () => {
     expect(shouldListReportError({ status: 404 }, true)).toBe(false);
+    expect(shouldListReportError({ response: { status: 404 } }, true)).toBe(false);
   });
 
   it("reports a 404 where no header accounts for it", () => {
@@ -33,5 +34,33 @@ describe("shouldListReportError", () => {
   it("reports a failure that is the list's own", () => {
     expect(shouldListReportError({ status: 500 }, true)).toBe(true);
     expect(shouldListReportError(new Error("network"), true)).toBe(true);
+  });
+});
+
+describe("getErrorStatus", () => {
+  it("reads status from top-level and AxiosError response", () => {
+    expect(getErrorStatus({ status: 403 })).toBe(403);
+    expect(getErrorStatus({ response: { status: 404 } })).toBe(404);
+    expect(getErrorStatus(undefined)).toBeUndefined();
+  });
+});
+
+describe("getErrorMessage", () => {
+  it("reads message from Error objects and primitives", () => {
+    expect(getErrorMessage(new Error("boom"))).toBe("boom");
+    expect(getErrorMessage({ status: 500 })).toBeUndefined();
+    expect(getErrorMessage("raw error")).toBe("raw error");
+  });
+});
+
+describe("getApiErrorDetail", () => {
+  it("reads detail from both v1 ApiError body and AxiosError response.data", () => {
+    expect(getApiErrorDetail({ body: { detail: "Not found" } })).toBe("Not found");
+    expect(getApiErrorDetail({ response: { data: { detail: "Forbidden" } } })).toBe("Forbidden");
+    expect(
+      getApiErrorDetail({
+        response: { data: { detail: [{ loc: ["body", "key"], msg: "Field required" }] } },
+      }),
+    ).toEqual(["body.key Field required"]);
   });
 });

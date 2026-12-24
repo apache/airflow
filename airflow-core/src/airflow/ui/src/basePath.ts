@@ -37,3 +37,5 @@ OpenAPI.BASE = baseHref.endsWith("/") ? baseHref.slice(0, -1) : baseHref;
 // generated client otherwise defaults to encodeURI, which leaves "/" untouched.
 // The backend automatically decodes path params.
 OpenAPI.ENCODE_PATH = encodeURIComponent;
+
+export const getApiBaseUrl = () => OpenAPI.BASE;

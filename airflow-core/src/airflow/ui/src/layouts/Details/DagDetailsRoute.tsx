@@ -20,9 +20,10 @@ import { ReactFlowProvider } from "@xyflow/react";
 import { useParams } from "react-router-dom";
 
 import { useDagServiceGetDagDetails } from "openapi/queries";
-import { ApiError } from "openapi/requests/core/ApiError";
 
 import { DagNotFound } from "src/pages/Dag/DagNotFound";
+
+import { getErrorStatus } from "src/utils";
 
 import { DetailsLayout } from "./DetailsLayout";
 
@@ -40,7 +41,7 @@ export const DagDetailsRoute = () => {
 
   // A Dag that isn't there has nothing to show at any of its levels, so the whole screen gives
   // way rather than framing an empty Grid.
-  if (error instanceof ApiError && error.status === 404) {
+  if (getErrorStatus(error) === 404) {
     return <DagNotFound dagId={dagId} />;
   }
 

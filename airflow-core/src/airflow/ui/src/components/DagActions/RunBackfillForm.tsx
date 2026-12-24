@@ -36,10 +36,11 @@ import { useCreateBackfillDryRun } from "src/queries/useCreateBackfillDryRun";
 import { useDagParams } from "src/queries/useDagParams";
 import { useParamStore } from "src/queries/useParamStore";
 import { useTogglePause } from "src/queries/useTogglePause";
+import { getErrorStatus } from "src/utils";
 
 import ConfigForm from "../ConfigForm";
 import { DateTimeInput } from "../DateTimeInput";
-import { ErrorAlert, type ExpandedApiError } from "../ErrorAlert";
+import { ErrorAlert } from "../ErrorAlert";
 import PausedDagOptions from "../TriggerDag/PausedDagOptions";
 import type { DagRunTriggerParams, PausedDagAction } from "../TriggerDag/types";
 import { getInlineMessage } from "./inlineMessage";
@@ -150,8 +151,7 @@ const RunBackfillForm = ({ dag, disabled = false, onClose }: RunBackfillFormProp
   const isPartitioned = dag.timetable_partitioned;
 
   // Check if the dry run error is a permission error (403)
-  const isPermissionError =
-    dryRunError !== undefined && dryRunError !== null && (dryRunError as ExpandedApiError).status === 403;
+  const isPermissionError = getErrorStatus(dryRunError) === 403;
 
   const inlineMessage = getInlineMessage({
     backfills: affectedTasks.backfills,

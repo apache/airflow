@@ -33,11 +33,12 @@ import { useTimezone } from "src/context/timezone";
 import { useDagParams } from "src/queries/useDagParams";
 import { useParamStore } from "src/queries/useParamStore";
 import { useTogglePause } from "src/queries/useTogglePause";
+import { getErrorStatus } from "src/utils";
 import { DATE_FORMAT, DEFAULT_DATETIME_FORMAT, formatDate } from "src/utils/datetimeUtils";
 
 import ConfigForm from "../ConfigForm";
 import { DateTimeInput } from "../DateTimeInput";
-import { ErrorAlert, type ExpandedApiError } from "../ErrorAlert";
+import { ErrorAlert } from "../ErrorAlert";
 import PausedDagOptions from "./PausedDagOptions";
 import RecentConfigSelect from "./RecentConfigSelect";
 import TriggerDAGAdvancedOptions from "./TriggerDAGAdvancedOptions";
@@ -364,7 +365,7 @@ const TriggerDAGForm = ({
               hasInvalidObject ||
               isPending ||
               dataIntervalInvalid ||
-              (Boolean(error) && (error as ExpandedApiError).status === 403)
+              getErrorStatus(error) === 403
             }
             onClick={() => void handleSubmit(onSubmit)()}
           >

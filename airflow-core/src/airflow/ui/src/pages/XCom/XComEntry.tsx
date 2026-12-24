@@ -28,11 +28,12 @@ import type { XComResponseNative } from "openapi/requests/types.gen";
 
 import { ClipboardIconButton, ClipboardRoot, Dialog, IconButton, Modal } from "src/system-components";
 
-import { ErrorAlert, type ExpandedApiError } from "src/components/ErrorAlert";
+import { ErrorAlert } from "src/components/ErrorAlert";
 import { ErrorModal } from "src/components/ErrorModal";
 import RenderedJsonField from "src/components/RenderedJsonField";
 
 import { urlRegex } from "src/constants/urlRegex";
+import { getErrorStatus } from "src/utils";
 
 type XComEntryProps = {
   readonly dagId: string;
@@ -82,7 +83,7 @@ const renderTextWithLinks = (text: string) => {
 const XComError = ({ error }: { readonly error: unknown }) => {
   const { t: translate } = useTranslation("common");
   const [errorOpen, setErrorOpen] = useState(false);
-  const { status } = error as Partial<ExpandedApiError>;
+  const status = getErrorStatus(error);
   const errorTitle = translate("error.title");
 
   return (

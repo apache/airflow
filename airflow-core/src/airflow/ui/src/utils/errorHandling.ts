@@ -17,8 +17,8 @@
  * under the License.
  */
 import type { TFunction } from "i18next";
-import type { ApiError } from "openapi-gen/requests/core/ApiError";
-import type { HTTPExceptionResponse, HTTPValidationError } from "openapi-gen/requests/types.gen";
+
+import type { HTTPExceptionResponse, HTTPValidationError } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -56,13 +56,19 @@ export const getErrorStatus = (error: unknown): number | undefined => {
 export const shouldListReportError = (error: unknown, isScopedToDagLevel: boolean): boolean =>
   !(isScopedToDagLevel && getErrorStatus(error) === 404);
 
-type ApiErrorWithBody = {
-  body?: HTTPExceptionResponse | HTTPValidationError;
-} & Partial<ApiError>;
+type ErrorDetailPayload = HTTPExceptionResponse | HTTPValidationError;
+
+type ErrorWithBody = {
+  body?: ErrorDetailPayload;
+  response?: {
+    data?: ErrorDetailPayload;
+  };
+};
 
 /** The error's own detail, however the API phrased it: a string, validation entries, or a mapping. */
 export const getApiErrorDetail = (error: unknown): Array<string> | string | undefined => {
-  const details = (error as ApiErrorWithBody | undefined)?.body?.detail;
+  const errorObj = error as ErrorWithBody | undefined;
+  const details = errorObj?.body?.detail ?? errorObj?.response?.data?.detail;
 
   if (details === undefined) {
     return undefined;
@@ -80,14 +86,12 @@ export const getApiErrorDetail = (error: unknown): Array<string> | string | unde
 /**
  * Safely extracts the error message from an error object
  */
-const getErrorMessage = (error: unknown): string => {
+export const getErrorMessage = (error: unknown): string | undefined => {
   if (typeof error !== "object" || error === null) {
     return String(error);
   }
 
-  const errorObj = error as ErrorWithStatus;
-
-  return errorObj.message ?? "An error occurred";
+  return (error as ErrorWithStatus).message;
 };
 
 /**
@@ -112,7 +116,7 @@ export const createErrorToaster = (
     return;
   }
 
-  const message = getErrorMessage(error);
+  const message = getErrorMessage(error) ?? "An error occurred";
   const title =
     options.params === undefined ? translate(options.titleKey) : translate(options.titleKey, options.params);
 

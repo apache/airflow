@@ -30,7 +30,7 @@ import { getErrorStatus } from "src/utils";
 const RETRY_COUNT = 3;
 
 const retryFunction = (failureCount: number, error: unknown) => {
-  const { status } = error as { status?: number };
+  const status = getErrorStatus(error);
 
   // Do not retry for client errors (4xx). 429 should be eventually retried though.
   return (

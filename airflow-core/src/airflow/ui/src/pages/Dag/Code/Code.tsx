@@ -29,8 +29,6 @@ import {
   useDagVersionServiceGetDagVersion,
   useDagVersionServiceGetDagVersions,
 } from "openapi/queries";
-import type { ApiError } from "openapi/requests/core/ApiError";
-import type { DAGSourceResponse } from "openapi/requests/types.gen";
 
 import { IconButton, Modal, ProgressBar, LazyClipboard } from "src/system-components";
 
@@ -45,7 +43,7 @@ import { SHORTCUTS } from "src/context/keyboardShortcuts";
 import useSelectedVersion from "src/hooks/useSelectedVersion";
 import { useShortcut } from "src/hooks/useShortcut";
 import { useConfig } from "src/queries/useConfig";
-import { useDurationFormat } from "src/utils";
+import { getErrorStatus, useDurationFormat } from "src/utils";
 
 import { CodeDiffViewer } from "./CodeDiffViewer";
 import { FileLocation } from "./FileLocation";
@@ -91,7 +89,7 @@ export const Code = () => {
     data: code,
     error: codeError,
     isLoading: isCodeLoading,
-  } = useDagSourceServiceGetDagSource<DAGSourceResponse, ApiError | null>({
+  } = useDagSourceServiceGetDagSource({
     dagId: dagId ?? "",
     versionNumber: selectedVersion,
   });
@@ -100,7 +98,7 @@ export const Code = () => {
     data: compareCode,
     error: compareCodeError,
     isLoading: isCompareCodeLoading,
-  } = useDagSourceServiceGetDagSource<DAGSourceResponse, ApiError | null>(
+  } = useDagSourceServiceGetDagSource(
     {
       dagId: dagId ?? "",
       versionNumber: compareVersionNumber,
@@ -155,9 +153,9 @@ export const Code = () => {
 
   // Show an empty state on 404 instead of an error
   const displayedCode =
-    codeError?.status === 404 && !code?.content ? translate("code.noCode") : (code?.content ?? "");
+    getErrorStatus(codeError) === 404 && !code?.content ? translate("code.noCode") : (code?.content ?? "");
   const displayedCompareCode =
-    compareCodeError?.status === 404 && !compareCode?.content
+    getErrorStatus(compareCodeError) === 404 && !compareCode?.content
       ? translate("code.noCode")
       : (compareCode?.content ?? "");
 
@@ -168,8 +166,8 @@ export const Code = () => {
       <ErrorAlert
         error={
           error ??
-          (codeError?.status === 404 ? undefined : codeError) ??
-          (compareCodeError?.status === 404 ? undefined : compareCodeError)
+          (getErrorStatus(codeError) === 404 ? undefined : codeError) ??
+          (getErrorStatus(compareCodeError) === 404 ? undefined : compareCodeError)
         }
       />
       <ProgressBar
