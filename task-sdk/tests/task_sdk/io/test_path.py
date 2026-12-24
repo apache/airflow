@@ -522,3 +522,106 @@ class TestBackwardsCompatibility:
         assert get_fs("file")
         with pytest.raises(AttributeError):
             get_fs("file", storage_options={"foo": "bar"})
+
+
+class TestCopyToLocalDestination:
+    @pytest.fixture(autouse=True)
+    def restore_cache(self):
+        cache = _STORE_CACHE.copy()
+        yield
+        _STORE_CACHE.clear()
+        _STORE_CACHE.update(cache)
+
+    @pytest.fixture
+    def src_dir(self):
+        _FakeRemoteFileSystem.store.clear()
+        _FakeRemoteFileSystem.pseudo_dirs[:] = [""]
+        attach("fake", fs=_FakeRemoteFileSystem())
+        yield ObjectStoragePath("fake://bkt/data")
+        _FakeRemoteFileSystem.store.clear()
+        _FakeRemoteFileSystem.pseudo_dirs[:] = [""]
+
+    @staticmethod
+    def _put(key: str, data: bytes):
+        _FakeRemoteFileSystem().pipe_file(key, data)
+
+    @staticmethod
+    def _copy_dir(src_dir, dst, keys):
+        with mock.patch.object(
+            _FakeRemoteFileSystem, "expand_path", autospec=True, return_value=["bkt/data", *keys]
+        ):
+            src_dir.copy(dst, recursive=True)
+
+    @pytest.mark.parametrize("scheme", ["", "local://"])
+    @pytest.mark.parametrize(
+        ("bad_key", "outside"),
+        [
+            pytest.param("bkt/data/../../escaped.txt", "escaped.txt", id="parent"),
+            pytest.param("bkt/data/../../out2/x.txt", "out2/x.txt", id="sibling-with-same-prefix"),
+        ],
+    )
+    def test_copy_dir_refuses_key_outside_destination(self, tmp_path, src_dir, scheme, bad_key, outside):
+        dst_dir = tmp_path / "out"
+        (dst_dir / "data").mkdir(parents=True)
+        (tmp_path / "out2").mkdir()
+        self._put("bkt/data/ok.txt", b"ok")
+        self._put(bad_key, b"bad")
+
+        with pytest.raises(ValueError, match="resolves outside the destination directory"):
+            self._copy_dir(src_dir, ObjectStoragePath(f"{scheme}{dst_dir}/"), ["bkt/data/ok.txt", bad_key])
+
+        assert not (tmp_path / outside).exists()
+        # Every key is checked before the first write, so the valid key is not copied either.
+        assert not (dst_dir / "data/ok.txt").exists()
+
+    @pytest.mark.parametrize("scheme", ["", "local://"])
+    def test_copy_dir_refuses_key_through_symlink_in_destination(self, tmp_path, src_dir, scheme):
+        dst_dir = tmp_path / "out"
+        elsewhere = tmp_path / "elsewhere"
+        (dst_dir / "data").mkdir(parents=True)
+        elsewhere.mkdir()
+        (dst_dir / "data/link").symlink_to(elsewhere)
+        self._put("bkt/data/link/x.txt", b"bad")
+
+        with pytest.raises(ValueError, match="resolves outside the destination directory"):
+            self._copy_dir(src_dir, ObjectStoragePath(f"{scheme}{dst_dir}/"), ["bkt/data/link/x.txt"])
+
+        assert not (elsewhere / "x.txt").exists()
+
+    @pytest.mark.parametrize("scheme", ["", "local://"])
+    @pytest.mark.parametrize(
+        ("key", "expected"),
+        [
+            pytest.param("bkt/data/sub/ok.txt", "data/sub/ok.txt", id="nested"),
+            pytest.param("bkt/data/sub/../ok.txt", "data/ok.txt", id="dotdot-staying-inside"),
+        ],
+    )
+    def test_copy_dir_copies_keys_inside_destination(self, tmp_path, src_dir, scheme, key, expected):
+        dst_dir = tmp_path / "out"
+        (dst_dir / "data/sub").mkdir(parents=True)
+        self._put(key, b"ok")
+
+        self._copy_dir(src_dir, ObjectStoragePath(f"{scheme}{dst_dir}/"), [key])
+
+        assert (dst_dir / expected).read_bytes() == b"ok"
+
+    @pytest.mark.parametrize("operation", ["copy", "move"])
+    def test_single_file_refuses_key_outside_destination(self, tmp_path, src_dir, operation):
+        dst_dir = tmp_path / "out"
+        dst_dir.mkdir()
+        self._put("bkt/../escaped.txt", b"bad")
+        src = ObjectStoragePath("fake://bkt/../escaped.txt")
+
+        with pytest.raises(ValueError, match="resolves outside the destination directory"):
+            getattr(src, operation)(ObjectStoragePath(f"{dst_dir}/"))
+
+        assert not (tmp_path / "escaped.txt").exists()
+        assert src.exists()
+
+    def test_remote_to_remote_dir_refuses_key_outside_destination(self, src_dir):
+        self._put("bkt/data/../../up.txt", b"bad")
+
+        with pytest.raises(ValueError, match="resolves outside the destination directory"):
+            self._copy_dir(src_dir, ObjectStoragePath("ffs://dst/dir/"), ["bkt/data/../../up.txt"])
+
+        assert not _FakeRemoteFileSystem().exists("dst/up.txt")

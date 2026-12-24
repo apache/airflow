@@ -171,7 +171,8 @@ services:
     command: celery worker
     healthcheck:
       # yamllint disable rule:line-length
-      test: ["CMD-SHELL", 'celery --app airflow.providers.celery.executors.celery_executor.app inspect ping -d "celery@$${HOSTNAME}" || celery --app airflow.executors.celery_executor.app inspect ping -d "celery@$${HOSTNAME}"']
+      # HOSTNAME is not set by every runtime, so derive it with Python
+      test: ["CMD-SHELL", 'hostname="$$(python -c "import socket; print(socket.gethostname())")"; celery --app airflow.providers.celery.executors.celery_executor.app inspect ping -d "celery@$${hostname}" || celery --app airflow.executors.celery_executor.app inspect ping -d "celery@$${hostname}"']
       interval: 30s
       timeout: 10s
       retries: 5

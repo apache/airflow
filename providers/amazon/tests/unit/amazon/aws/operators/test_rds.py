@@ -26,6 +26,7 @@ from unittest.mock import patch
 import pytest
 from botocore.config import Config
 from botocore.exceptions import ConnectionClosedError, ReadTimeoutError, WaiterError
+from botocore.stub import Stubber
 from moto import mock_aws
 
 from airflow.models import DAG
@@ -233,7 +234,7 @@ class TestRdsCreateDbSnapshotOperator:
         assert len(instance_snapshots) == 1
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_snapshot_state")
+    @patch.object(RdsHook, "wait_for_db_snapshot_state", autospec=True)
     def test_create_db_instance_snapshot_no_wait(self, mock_wait):
         _create_db_instance(self.hook)
         instance_snapshot_operator = RdsCreateDbSnapshotOperator(
@@ -276,7 +277,7 @@ class TestRdsCreateDbSnapshotOperator:
         assert len(cluster_snapshots) == 1
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_cluster_snapshot_state")
+    @patch.object(RdsHook, "wait_for_db_cluster_snapshot_state", autospec=True)
     def test_create_db_cluster_snapshot_no_wait(self, mock_wait):
         _create_db_cluster(self.hook)
         cluster_snapshot_operator = RdsCreateDbSnapshotOperator(
@@ -350,7 +351,7 @@ class TestRdsCopyDbSnapshotOperator:
         assert len(instance_snapshots) == 1
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_snapshot_state")
+    @patch.object(RdsHook, "wait_for_db_snapshot_state", autospec=True)
     def test_copy_db_instance_snapshot_no_wait(self, mock_await_status):
         kms_key_arn = _create_kms_key()
         _create_db_instance(self.hook)
@@ -401,7 +402,7 @@ class TestRdsCopyDbSnapshotOperator:
         assert len(cluster_snapshots) == 1
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_snapshot_state")
+    @patch.object(RdsHook, "wait_for_db_snapshot_state", autospec=True)
     def test_copy_db_cluster_snapshot_no_wait(self, mock_await_status):
         kms_key_arn = _create_kms_key()
         _create_db_cluster(self.hook)
@@ -426,6 +427,51 @@ class TestRdsCopyDbSnapshotOperator:
         assert cluster_snapshots
         assert len(cluster_snapshots) == 1
         mock_await_status.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("db_type", "method", "identifier"),
+        [
+            ("instance", "copy_db_snapshot", "DBSnapshotIdentifier"),
+            ("cluster", "copy_db_cluster_snapshot", "DBClusterSnapshotIdentifier"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("operator_kwargs", "expected_optional_params"),
+        [
+            pytest.param({}, {}, id="defaults"),
+            pytest.param({"source_region": "us-west-2"}, {"SourceRegion": "us-west-2"}, id="source-region"),
+        ],
+    )
+    @mock_aws
+    def test_copy_snapshot_omits_unset_optional_params(
+        self, db_type, method, identifier, operator_kwargs, expected_optional_params
+    ):
+        operator = RdsCopyDbSnapshotOperator(
+            task_id="test_copy_snapshot",
+            db_type=db_type,
+            source_db_snapshot_identifier="source",
+            target_db_snapshot_identifier="target",
+            aws_conn_id=AWS_CONN,
+            region_name=REGION,
+            wait_for_completion=False,
+            **operator_kwargs,
+        )
+        _patch_hook_get_connection(operator.hook)
+
+        with Stubber(operator.hook.conn) as stubber:
+            stubber.add_response(
+                method,
+                {},
+                {
+                    f"Source{identifier}": "source",
+                    f"Target{identifier}": "target",
+                    "Tags": [],
+                    "CopyTags": False,
+                    **expected_optional_params,
+                },
+            )
+            operator.execute(None)
+            stubber.assert_no_pending_responses()
 
     def test_template_fields(self):
         operator = RdsCopyDbSnapshotOperator(
@@ -468,7 +514,9 @@ class TestRdsDeleteDbSnapshotOperator:
             dag=self.dag,
         )
         _patch_hook_get_connection(instance_snapshot_operator.hook)
-        with patch.object(instance_snapshot_operator.hook, "wait_for_db_snapshot_state") as mock_wait:
+        with patch.object(
+            instance_snapshot_operator.hook, "wait_for_db_snapshot_state", autospec=True
+        ) as mock_wait:
             instance_snapshot_operator.execute(None)
         mock_wait.assert_called_once_with(DB_INSTANCE_SNAPSHOT, target_state="deleted")
 
@@ -493,7 +541,9 @@ class TestRdsDeleteDbSnapshotOperator:
             wait_for_completion=False,
         )
         _patch_hook_get_connection(instance_snapshot_operator.hook)
-        with patch.object(instance_snapshot_operator.hook, "wait_for_db_snapshot_state") as mock_wait:
+        with patch.object(
+            instance_snapshot_operator.hook, "wait_for_db_snapshot_state", autospec=True
+        ) as mock_wait:
             instance_snapshot_operator.execute(None)
         mock_wait.assert_not_called()
 
@@ -513,7 +563,9 @@ class TestRdsDeleteDbSnapshotOperator:
             dag=self.dag,
         )
         _patch_hook_get_connection(cluster_snapshot_operator.hook)
-        with patch.object(cluster_snapshot_operator.hook, "wait_for_db_cluster_snapshot_state") as mock_wait:
+        with patch.object(
+            cluster_snapshot_operator.hook, "wait_for_db_cluster_snapshot_state", autospec=True
+        ) as mock_wait:
             cluster_snapshot_operator.execute(None)
         mock_wait.assert_called_once_with(DB_CLUSTER_SNAPSHOT, target_state="deleted")
 
@@ -538,7 +590,9 @@ class TestRdsDeleteDbSnapshotOperator:
             wait_for_completion=False,
         )
         _patch_hook_get_connection(cluster_snapshot_operator.hook)
-        with patch.object(cluster_snapshot_operator.hook, "wait_for_db_cluster_snapshot_state") as mock_wait:
+        with patch.object(
+            cluster_snapshot_operator.hook, "wait_for_db_cluster_snapshot_state", autospec=True
+        ) as mock_wait:
             cluster_snapshot_operator.execute(None)
         mock_wait.assert_not_called()
 
@@ -599,7 +653,7 @@ class TestRdsStartExportTaskOperator:
         assert export_tasks[0]["Status"] == "complete"
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_export_task_state")
+    @patch.object(RdsHook, "wait_for_export_task_state", autospec=True)
     def test_start_export_task_no_wait(self, mock_await_status):
         _create_db_instance(self.hook)
         _create_db_instance_snapshot(self.hook)
@@ -680,7 +734,7 @@ class TestRdsCancelExportTaskOperator:
         assert export_tasks[0]["Status"] == "canceled"
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_export_task_state")
+    @patch.object(RdsHook, "wait_for_export_task_state", autospec=True)
     def test_cancel_export_task_no_wait(self, mock_await_status):
         _create_db_instance(self.hook)
         _create_db_instance_snapshot(self.hook)
@@ -754,7 +808,7 @@ class TestRdsCreateEventSubscriptionOperator:
         assert subscriptions[0]["Status"] == "active"
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_event_subscription_state")
+    @patch.object(RdsHook, "wait_for_event_subscription_state", autospec=True)
     def test_create_event_subscription_no_wait(self, mock_await_status):
         _create_db_instance(self.hook)
 
@@ -874,7 +928,7 @@ class TestRdsCreateDbInstanceOperator:
         assert db_instances[0]["DBInstanceStatus"] == "available"
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_instance_state")
+    @patch.object(RdsHook, "wait_for_db_instance_state", autospec=True)
     def test_create_db_instance_no_wait(self, mock_await_status):
         create_db_instance_operator = RdsCreateDbInstanceOperator(
             task_id="test_create_db_instance_no_wait",
@@ -900,7 +954,7 @@ class TestRdsCreateDbInstanceOperator:
         mock_await_status.assert_not_called()
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(RdsCreateDbInstanceOperator, "defer")
+    @mock.patch.object(RdsCreateDbInstanceOperator, "defer", autospec=True)
     @mock.patch.object(RdsHook, "conn")
     def test_deferred(self, conn_mock, defer_mock, wait_for_completion):
         op = RdsCreateDbInstanceOperator(
@@ -970,7 +1024,7 @@ class TestRdsDeleteDbInstanceOperator:
             self.hook.conn.describe_db_instances(DBInstanceIdentifier=DB_INSTANCE_NAME)
 
     @mock_aws
-    @patch.object(RdsHook, "wait_for_db_instance_state")
+    @patch.object(RdsHook, "wait_for_db_instance_state", autospec=True)
     def test_delete_db_instance_no_wait(self, mock_await_status):
         _create_db_instance(self.hook)
 
@@ -992,7 +1046,7 @@ class TestRdsDeleteDbInstanceOperator:
         mock_await_status.assert_not_called()
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(RdsDeleteDbInstanceOperator, "defer")
+    @mock.patch.object(RdsDeleteDbInstanceOperator, "defer", autospec=True)
     @mock.patch.object(RdsHook, "conn")
     def test_deferred(self, conn_mock, defer_mock, wait_for_completion):
         op = RdsDeleteDbInstanceOperator(
@@ -1050,7 +1104,7 @@ class TestRdsStopDbOperator:
         assert status == "stopped"
 
     @mock_aws
-    @patch.object(RdsHook, "get_waiter")
+    @patch.object(RdsHook, "get_waiter", autospec=True)
     def test_stop_db_instance_no_wait(self, mock_get_waiter):
         _create_db_instance(self.hook)
         stop_db_instance = RdsStopDbOperator(

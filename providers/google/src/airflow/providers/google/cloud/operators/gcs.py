@@ -240,7 +240,7 @@ class GCSListObjectsOperator(GoogleCloudBaseOperator):
             warnings.warn(
                 "Usage of 'delimiter' is deprecated, please use 'match_glob' instead. Planned removal date: October 5, 2026.",
                 AirflowProviderDeprecationWarning,
-                stacklevel=2,
+                stacklevel=1,
             )
 
     def execute(self, context: Context) -> list:

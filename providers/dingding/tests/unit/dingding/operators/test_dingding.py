@@ -39,7 +39,7 @@ class TestDingdingOperator:
         args = {"owner": "airflow", "start_date": DEFAULT_DATE}
         self.dag = DAG("test_dag_id", schedule=None, default_args=args)
 
-    @mock.patch("airflow.providers.dingding.operators.dingding.DingdingHook")
+    @mock.patch("airflow.providers.dingding.operators.dingding.DingdingHook", autospec=True)
     def test_execute(self, mock_hook):
         operator = DingdingOperator(task_id="dingding_task", dag=self.dag, **self._config)
 

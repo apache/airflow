@@ -57,7 +57,7 @@ This way you can easily maintain the SQL queries separated from the code.
 
 Your ``dags/create_table.sql`` should look like this:
 
-.. code-block::sql
+.. code-block:: sql
 
       -- create Users table
       CREATE TABLE Users (

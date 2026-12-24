@@ -347,6 +347,15 @@ class ExternalClearTargetPayload(BaseModel):
     recursion_depth: Annotated[int, Field(gt=0, title="Recursion Depth")]
 
 
+class GroupArg(BaseModel):
+    """
+    The expand argument of an enclosing mapped task group that a ``param`` binding reads.
+    """
+
+    group_id: Annotated[str, Field(title="Group Id")]
+    key: Annotated[str, Field(title="Key")]
+
+
 class HITLUser(BaseModel):
     """
     Schema for a Human-in-the-loop users.
@@ -370,20 +379,6 @@ class InactiveAssetsResponse(BaseModel):
     """
 
     inactive_assets: Annotated[list[AssetProfile] | None, Field(title="Inactive Assets")] = None
-
-
-class IntermediateTIState(str, Enum):
-    """
-    States that a Task Instance can be in that indicate it is not yet in a terminal or running state.
-    """
-
-    SCHEDULED = "scheduled"
-    QUEUED = "queued"
-    RESTARTING = "restarting"
-    UP_FOR_RETRY = "up_for_retry"
-    UP_FOR_RESCHEDULE = "up_for_reschedule"
-    DEFERRED = "deferred"
-    AWAITING_INPUT = "awaiting_input"
 
 
 class Unixname(RootModel[str]):
@@ -456,6 +451,16 @@ class JobState(str, Enum):
     SUCCESS = "success"
     RESTARTING = "restarting"
     FAILED = "failed"
+
+
+class KwargsArgBinding(BaseModel):
+    """
+    A Dag definition's own task only: this index's ``expand_kwargs()`` dict, which the runtime spreads.
+
+    Has no name; the binding it resolves to is named ``**``.
+    """
+
+    kind: Annotated[Literal["kwargs"], Field(title="Kind")]
 
 
 class LoopContext(BaseModel):
@@ -697,17 +702,6 @@ class TISuccessStatePayload(BaseModel):
     external_clear_target: ExternalClearTargetPayload | None = None
 
 
-class TITargetStatePayload(BaseModel):
-    """
-    Schema for updating TaskInstance to a target state, excluding terminal and running states.
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    state: IntermediateTIState
-
-
 class TaskBreadcrumbsResponse(BaseModel):
     """
     Response for task breadcrumbs.
@@ -755,6 +749,15 @@ class TaskInstanceState(str, Enum):
     SKIPPED = "skipped"
     DEFERRED = "deferred"
     AWAITING_INPUT = "awaiting_input"
+
+
+class TaskParamSource(str, Enum):
+    """
+    Who declared a param of a stub task.
+    """
+
+    DAG = "dag"
+    TASK = "task"
 
 
 class TaskStateStorePutBody(BaseModel):
@@ -983,6 +986,7 @@ class AssetResponse(BaseModel):
     uri: Annotated[str, Field(title="Uri")]
     group: Annotated[str, Field(title="Group")]
     extra: Annotated[dict[str, JsonValue | None] | None, Field(title="Extra")] = None
+    description: Annotated[str | None, Field(title="Description")] = None
 
 
 class AssetStateStorePutBody(BaseModel):
@@ -1126,6 +1130,18 @@ class LiteralArgBinding(BaseModel):
     from_default: Annotated[bool | None, Field(title="From Default")] = False
 
 
+class ParamArgBinding(BaseModel):
+    """
+    A parameter whose value differs per map index.
+    """
+
+    name: Annotated[str, Field(title="Name")]
+    value_schema: ArgValueSchema | None = None
+    kind: Annotated[Literal["param"], Field(title="Kind")]
+    default: JsonValue | None = None
+    group_arg: GroupArg | None = None
+
+
 class TITerminalStatePayload(BaseModel):
     """
     Report a terminal outcome other than SUCCESS, or acknowledge server-requested termination.
@@ -1143,6 +1159,18 @@ class TITerminalStatePayload(BaseModel):
     loop_decision: LoopDecisionPayload | None = None
 
 
+class TaskParam(BaseModel):
+    """
+    One param of a stub task, as its serialized Dag stores it.
+    """
+
+    value: JsonValue | None = None
+    required: Annotated[bool | None, Field(title="Required")] = False
+    description: Annotated[str | None, Field(title="Description")] = None
+    json_schema: Annotated[dict[str, JsonValue | None] | None, Field(title="Json Schema")] = None
+    source: TaskParamSource | None = None
+
+
 class XComArgBinding(BaseModel):
     """
     One positional stub-task argument pulled from an upstream task's XCom.
@@ -1151,6 +1179,17 @@ class XComArgBinding(BaseModel):
     name: Annotated[str, Field(title="Name")]
     value_schema: ArgValueSchema | None = None
     kind: Annotated[Literal["xcom"], Field(title="Kind")]
+    task_id: Annotated[str, Field(title="Task Id")]
+
+
+class XComSequenceArgBinding(BaseModel):
+    """
+    A mapped producer's whole output, read as a lazy sequence.
+    """
+
+    name: Annotated[str, Field(title="Name")]
+    value_schema: ArgValueSchema | None = None
+    kind: Annotated[Literal["sequence"], Field(title="Kind")]
     task_id: Annotated[str, Field(title="Task Id")]
 
 
@@ -1235,8 +1274,15 @@ class DagRunContext(BaseModel):
     last_ti: TaskInstance | None = None
 
 
-class TaskArgBinding(RootModel[XComArgBinding | LiteralArgBinding]):
-    root: Annotated[XComArgBinding | LiteralArgBinding, Field(discriminator="kind", title="TaskArgBinding")]
+class TaskArgBinding(
+    RootModel[
+        XComArgBinding | LiteralArgBinding | XComSequenceArgBinding | ParamArgBinding | KwargsArgBinding
+    ]
+):
+    root: Annotated[
+        XComArgBinding | LiteralArgBinding | XComSequenceArgBinding | ParamArgBinding | KwargsArgBinding,
+        Field(discriminator="kind", title="TaskArgBinding"),
+    ]
 
 
 class DagCallbackRequest(BaseModel):
@@ -1277,6 +1323,7 @@ class TIRunContext(BaseModel):
     should_retry: Annotated[bool | None, Field(title="Should Retry")] = False
     start_date: Annotated[AwareDatetime | None, Field(title="Start Date")] = None
     arg_bindings: Annotated[list[TaskArgBinding] | None, Field(title="Arg Bindings")] = None
+    needs_mapped_length: Annotated[bool | None, Field(title="Needs Mapped Length")] = None
     execution_timeout: Annotated[
         float | None,
         Field(
@@ -1284,6 +1331,7 @@ class TIRunContext(BaseModel):
             title="Execution Timeout",
         ),
     ] = None
+    params: Annotated[dict[str, TaskParam] | None, Field(title="TaskParams")] = None
     multi_team: Annotated[bool | None, Field(title="Multi Team")] = False
 
 

@@ -17,6 +17,9 @@
 
 from __future__ import annotations
 
+import functools
+from typing import Annotated, Any
+
 from cadwyn import (
     RequestInfo,
     ResponseInfo,
@@ -27,7 +30,14 @@ from cadwyn import (
     endpoint,
     schema,
 )
+from pydantic import Field
+from typing_extensions import TypeAliasType
 
+from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
+from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import (
+    LiteralArgBinding,
+    XComArgBinding,
+)
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
 from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
@@ -67,6 +77,30 @@ class AddExecutionTimeoutToTIRunContext(VersionChange):
     def remove_execution_timeout_field(response: ResponseInfo) -> None:  # type: ignore[misc]
         """Strip ``execution_timeout`` from the run context for older clients."""
         response.body.pop("execution_timeout", None)
+
+
+class AddAssetDescriptionField(VersionChange):
+    """Add ``description`` to the asset a task fetches or receives with an asset event."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(AssetResponse).field("description").didnt_exist,)
+
+
+class AddParamsToTIRunContext(VersionChangeWithSideEffects):
+    """
+    Add ``params`` so a language SDK task gets the params of its serialized Dag.
+
+    The API server builds them only for a client on this version or later.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("params").didnt_exist,)
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_params_field(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``params`` from the run context for older clients."""
+        response.body.pop("params", None)
 
 
 class AddExternalClearTargetField(VersionChange):
@@ -138,3 +172,61 @@ class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
 
     description = __doc__
     instructions_to_migrate_to_previous_version = ()
+
+
+class AddRegionToXComFilterParams(VersionChange):
+    """Add the `region_id` and `region_index` fields to GetXcomFilterParams, to name the producer's pass."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(GetXcomFilterParams).field("region_id").didnt_exist,
+        schema(GetXcomFilterParams).field("region_index").didnt_exist,
+    )
+
+
+TaskArgBinding = TypeAliasType(
+    "TaskArgBinding",
+    Annotated[XComArgBinding | LiteralArgBinding, Field(discriminator="kind", title="TaskArgBinding")],
+)
+"""The ``TaskArgBinding`` union before this version, named alike so older schemas keep the definition name."""
+
+
+class AddMappedStubArgBindings(VersionChangeWithSideEffects):
+    """
+    Add the ``sequence``, ``param`` and ``kwargs`` bindings and ``needs_mapped_length``, for mapped stub tasks.
+
+    An older client gets no ``needs_mapped_length``, and a stub whose bindings need this version is failed at
+    ``ti_run`` rather than sent to it.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("arg_bindings").had(type=list[TaskArgBinding] | None),
+        schema(TIRunContext).field("needs_mapped_length").didnt_exist,
+    )
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_needs_mapped_length(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``needs_mapped_length`` from the run context for older clients."""
+        response.body.pop("needs_mapped_length", None)
+
+
+def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:
+    """
+    Whether a client older than this version cannot read *binding*.
+
+    That is any kind besides ``xcom`` and ``literal``, so a kind a later version adds counts too.
+    """
+    return binding.get("kind") not in ("xcom", "literal")
+
+
+@functools.cache
+def get_mapped_task_need_newer_client_message() -> str:
+    """Return why ``ti_run`` fails a task whose bindings need ``AddMappedStubArgBindings`` on the client."""
+    # Imported here: the versions package imports this module.
+    from airflow.api_fastapi.execution_api.versions import bundle
+
+    version = next(v.value for v in bundle.versions if AddMappedStubArgBindings in v.changes)
+    return f"The task's arguments need a client at Execution API version {version} or later"

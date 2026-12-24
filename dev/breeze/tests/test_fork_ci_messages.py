@@ -22,6 +22,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
+import yaml
 
 from airflow_breeze.utils.fork_ci_messages import (
     CI_CHANGE_MARKER,
@@ -38,6 +39,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     OPEN_PR_LIMIT_URL,
     OVERLAP_LISTED,
     STATUS_STATES,
+    TARGET_BRANCH_FAILURE_URL,
     TURNS,
     BaseCheck,
     FailedJob,
@@ -64,6 +66,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     tamper_close_comment,
     workflow_disabled_comment,
 )
+from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 
 MARKER = Marker(state="awaiting_push", sha="abc123", since=datetime(2026, 10, 15, 10, 0, tzinfo=UTC))
 TURN_PHRASES = ("**Author's turn: ", "**Maintainers' turn: ", "**No action needed: ")
@@ -151,7 +154,7 @@ def test_base_check_is_current(base, current):
             BaseCheck("d", MAX_BEHIND_COMMITS),
             [
                 "**Author's turn: rebase and push**",
-                "the tested base is 200 commits behind",
+                "the tested base is 300 commits behind",
                 "git rebase upstream/v3-1-test",
             ],
             [],
@@ -181,7 +184,7 @@ def test_base_check_is_current(base, current):
         pytest.param(
             "green",
             BaseCheck("d", MAX_BEHIND_COMMITS, None),
-            ["the tested base is 200 commits behind"],
+            ["the tested base is 300 commits behind"],
             ["changed too many files since to check"],
             id="far-behind-unchecked",
         ),
@@ -199,7 +202,7 @@ def test_base_check_is_current(base, current):
         pytest.param(
             "green",
             BaseCheck("d", MAX_BEHIND_COMMITS, merged=True),
-            ["merged with", "the tested base is 200 commits behind", "git rebase upstream/v3-1-test"],
+            ["merged with", "the tested base is 300 commits behind", "git rebase upstream/v3-1-test"],
             [],
             id="merged-far-behind",
         ),
@@ -314,7 +317,7 @@ def test_ci_passed_asks_for_the_rebase_the_comment_asks_for():
 
     description = rebase_needed_description(OLD_BASE)
 
-    assert description == "Author's turn: rebase and push - the tested base is 200 commits behind"
+    assert description == "Author's turn: rebase and push - the tested base is 300 commits behind"
     assert "**Author's turn: rebase and push**" in comment
 
 
@@ -345,13 +348,52 @@ def test_failed_state_comment_gives_the_rerun_command(failed_run, fork, startup_
 @pytest.mark.parametrize("startup_failure", [False, True])
 def test_state_comment_links_the_contributor_documentation(startup_failure):
     text = state_comment(
-        Marker("failed", "a", MARKER.since), fork="u/airflow", run_url=None, startup_failure=startup_failure
+        Marker("failed", "a", MARKER.since),
+        fork="u/airflow",
+        run_url=None,
+        base_ref="v3-4-test",
+        startup_failure=startup_failure,
     )
 
     assert f"How this works: [CI in your fork]({CONTRIBUTING_URL})." in text
     assert CONTRIBUTING_URL.endswith("18_contribution_workflow.rst#ci-in-your-fork")
     assert "08_fork_ci_for_external_contributors" not in text
     assert text.endswith(FOOTER)
+    more = text.split("<summary>More</summary>", 1)[1]
+    link = (
+        f"[When fork CI fails in code you did not change]({TARGET_BRANCH_FAILURE_URL}) shows how to tell "
+        "whether a failure comes from `v3-4-test`."
+    )
+    assert (link in more) is not startup_failure
+
+
+def test_failed_state_comment_offers_the_rerun_for_a_flaky_test_only():
+    marker = Marker("failed", "abc123", MARKER.since, failed_run="123:2")
+
+    comment = state_comment(marker, fork="u/airflow", run_url=None, base_ref="v3-4-test")
+
+    assert (
+        "Re-running the failed jobs helps with a flaky test, but not with a failure from `v3-4-test`, "
+        "because the re-run tests the same commit of `v3-4-test` again: once `v3-4-test` is fixed, "
+        "merge it or rebase on it, and push."
+    ) in comment
+    assert "To re-run only the failed jobs, for a flaky test:\n\n```bash\ngh run rerun 123" in comment
+
+
+def test_target_branch_failure_url_matches_the_doc_section_and_the_run_summary():
+    title = "When fork CI fails in code you did not change"
+    rst = (AIRFLOW_ROOT_PATH / "contributing-docs" / "18_contribution_workflow.rst").read_text()
+    workflow = yaml.safe_load((AIRFLOW_ROOT_PATH / ".github" / "workflows" / "ci-amd.yml").read_text())
+    summary_step = next(
+        step
+        for step in workflow["jobs"]["build-info"]["steps"]
+        if str(step.get("name", "")).startswith("Test merged with")
+    )
+
+    assert f"\n{title}\n{'^' * len(title)}\n" in rst
+    assert TARGET_BRANCH_FAILURE_URL.endswith("#" + re.sub(r"[^a-z0-9]+", "-", title.lower()))
+    assert summary_step["env"]["FAILURE_DOC_URL"] == TARGET_BRANCH_FAILURE_URL
+    assert "(${FAILURE_DOC_URL})" in summary_step["run"]
 
 
 def test_failed_job_list_is_safe_markdown_and_capped():
@@ -574,11 +616,15 @@ def test_status_descriptions_fit_github_limit():
     descriptions = [
         *(status_description(case, JobCounts(99999, 99999)) for case in TURNS if case.state in STATUS_STATES),
         CI_PASSED_REVOKED_DESCRIPTION,
-        ci_passed_description(BaseCheck("d" * 40, 199), base_ref=base_ref),
-        ci_passed_description(BaseCheck("d" * 40, 199, merged=True), base_ref=base_ref),
+        ci_passed_description(BaseCheck("d" * 40, MAX_BEHIND_COMMITS - 1), base_ref=base_ref),
+        ci_passed_description(BaseCheck("d" * 40, MAX_BEHIND_COMMITS - 1, merged=True), base_ref=base_ref),
         *(
             rebase_needed_description(BaseCheck("d" * 40, behind, overlap))
-            for behind, overlap in ((9999, ()), (199, ("a",) * 300), (199, None))
+            for behind, overlap in (
+                (9999, ()),
+                (MAX_BEHIND_COMMITS - 1, ("a",) * 300),
+                (MAX_BEHIND_COMMITS - 1, None),
+            )
         ),
     ]
     assert all(len(description) < 140 for description in descriptions)

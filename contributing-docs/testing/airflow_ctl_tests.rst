@@ -21,10 +21,12 @@ Airflow Ctl (airflowctl) Tests
 This document describes how to run tests for the Airflow Ctl (airflowctl) command-line tool.
 
 Similar to other integration tests, the Airflow Ctl tests are run in the Breeze environment.
-The tests are using the `Docker Compose <../airflow-core/doc/howto/docker-compose/docker-compose.yaml>`__ and running a full working Airflow environment.
+The tests use the `Docker Compose configuration <../../airflow-core/docs/howto/docker-compose/docker-compose.yaml>`__
+to run a complete Airflow environment.
 These tests run on a scheduled basis in CI and can also be run locally using Breeze.
 We have them to ensure the ``airflowctl`` tool is working as expected and interacting with Airflow instances correctly.
-Airflow Ctl integration tests are located in the root directory of Apache Airflow project.
+You can find the ``airflowctl`` integration tests in
+`airflow-ctl-tests/tests/airflowctl_tests <../../airflow-ctl-tests/tests/airflowctl_tests/>`__.
 
 .. note::
 
@@ -45,6 +47,15 @@ Then, you can run the tests using the following command:
 
    The above command runs the integration tests for ``airflowctl`` in the Breeze environment.
    Ensure that the correct tag or branch is checked out before executing the tests.
+
+To check that the current ``airflowctl`` still works with an older Airflow server, add ``--airflow-version``.
+The tests then run against the released ``apache/airflow:<version>-python<python>`` image instead of the
+PROD image built locally, as CI does for the two newest Airflow minor versions in
+``PROVIDERS_COMPATIBILITY_TESTS_MATRIX``:
+
+.. code-block:: bash
+
+   breeze testing airflow-ctl-integration-tests --airflow-version 3.3.2
 
 Waiting for Dag Runs
 --------------------

@@ -53,6 +53,7 @@
   - [Publish documentation](#publish-documentation)
   - [Notify developers of release](#notify-developers-of-release)
   - [Send announcements about security issues fixed in the release](#send-announcements-about-security-issues-fixed-in-the-release)
+  - [Add the security issues to the Airflow website](#add-the-security-issues-to-the-airflow-website)
   - [Announce about the release in social media](#announce-about-the-release-in-social-media)
   - [Announce about the release in Apache Airflow Slack](#announce-about-the-release-in-apache-airflow-slack)
   - [Add Blog post about the release](#add-blog-post-about-the-release)
@@ -754,6 +755,13 @@ The command does the following:
 breeze workflow-run publish-docs --ref airflow-ctl/${VERSION_RC} apache-airflow-ctl
 ```
 
+> [!NOTE]
+> `breeze workflow-run publish-docs` runs the publishing workflows of the ref you pass. Refs created
+> before the docs upload moved to the workflows of `main` (#78517), such as older tags or `-docs` fix
+> branches made from them, have workflows that upload with AWS keys that are being retired. For such a
+> ref, add `--workflow-branch main`. A ref old enough to lack Breeze options or scripts that the workflows
+> of `main` use cannot be built that way: make a `-docs` branch from it with those backported first.
+
 The `--ref` parameter should be the tag of the release candidate you are publishing.
 
 You can also add the `--site-env` parameter should be set to `staging` for pre-release
@@ -763,7 +771,7 @@ publishes to `staging` bucket, otherwise it publishes to `live` bucket.
 One of the interesting features of publishing this way is that you can also rebuild historical version of
 the documentation with patches applied to the documentation (if they can be applied cleanly).
 
-Yoy should specify the `--apply-commits` parameter with the list of commits you want to apply
+You should specify the `--apply-commits` parameter with the list of commits you want to apply
 separated by commas and the workflow will apply those commits to the documentation before
 building it (don't forget to add --skip-write-to-stable-folder if you are publishing
 previous version of the distribution). Example:
@@ -1493,7 +1501,12 @@ The command does the following:
 
 1. Triggers [Publish Docs to S3](https://github.com/apache/airflow/actions/workflows/publish-docs-to-s3.yml).
 2. Triggers workflow in apache/airflow-site to refresh
-3. Triggers S3 to GitHub Sync
+3. Triggers S3 to GitHub Sync. For the `live` bucket, the sync does not push to `main` of
+   [`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) directly: it pushes to
+   the `sync-s3-to-github` branch and opens (or updates) a pull request with auto-merge enabled, and posts
+   its link to the `#release-management` channel of the Airflow Slack. Watch for that message and get the
+   linked [pull request](https://github.com/apache/airflow-site-archive/pulls?q=is%3Apr+is%3Aopen+head%3Async-s3-to-github)
+   approved by a maintainer; it merges itself once approved.
 
 ```shell script
   unset GITHUB_TOKEN
@@ -1585,6 +1598,46 @@ few seconds to be published after the CVE tool sends them.
 
 The ASF Security will be notified and will submit to the CVE project and will set the state to 'PUBLIC'.
 
+
+## Add the security issues to the Airflow website
+
+Every CVE fixed in the release must also be listed on the
+[security pages](https://airflow.apache.org/security/) of the Airflow website.
+Announcing the CVE does not add it there.
+
+Normally you do not need to do this yourself: the security team member who runs the security
+issue sync for the CVE opens the apache/airflow-site pull request once the CVE is published.
+Use the steps below as a fallback, when the sync is delayed or when you want to add the CVEs
+yourself. Before you start, check the
+[apache/airflow-site pull requests](https://github.com/apache/airflow-site/pulls?q=is%3Apr+CVE),
+open and merged, for one that already adds the CVE, so that you do not open a duplicate.
+
+1. Wait until each CVE is published on cve.org. Open `https://www.cve.org/CVERecord?id=<CVE-ID>`:
+   the record must show as published. ASF Security publishes it some time after the announcement.
+
+2. In your clone of [apache/airflow-site](https://github.com/apache/airflow-site), download the
+   record of each CVE from cve.org into `landing-pages/site/data/security/cves/`:
+
+   ```bash
+   cd landing-pages/site/data/security/cves
+   for CVE_ID in CVE-YYYY-NNNNN CVE-YYYY-MMMMM; do
+     curl -sSf "https://cveawg.mitre.org/api/cve/${CVE_ID}" \
+       | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin), indent=2, sort_keys=True, ensure_ascii=False))' \
+       > "${CVE_ID}.json"
+   done
+   ```
+
+   Use the record from cve.org, not the JSON from the CVE management tool or from the security
+   tracker. Those have no publication date (`datePublished`), so the website would show the CVE as
+   published on 0001-01-01 and list it last.
+
+3. Open one pull request in apache/airflow-site with all the new files, for example
+   [apache/airflow-site#1828](https://github.com/apache/airflow-site/pull/1828).
+   You do not need to change any page or template.
+
+4. After the pull request is merged, check that each CVE has its own page at
+   `https://airflow.apache.org/security/<cve-id>/`, with the id in lower case
+   (for example `https://airflow.apache.org/security/cve-2026-140280/`).
 
 ## Announce about the release in social media
 

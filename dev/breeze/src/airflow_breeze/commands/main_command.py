@@ -48,6 +48,7 @@ from airflow_breeze.utils.click_utils import BreezeGroup
 from airflow_breeze.utils.confirm import Answer, user_confirm
 from airflow_breeze.utils.console import console_print
 from airflow_breeze.utils.docker_command_utils import (
+    prune_breeze_containers_and_airflow_images,
     remove_docker_networks,
     remove_docker_volumes,
     remove_stale_worktree_containers,
@@ -272,14 +273,21 @@ def cleanup(all: bool):
     given_answer = user_confirm("Are you sure with the removal of docker networks created by breeze?")
     if given_answer == Answer.YES:
         remove_docker_networks()
-    console_print("Pruning docker images")
-    given_answer = user_confirm("Are you sure with the removal of docker images?")
+    console_print("Removing stopped breeze containers and dangling Airflow images")
+    given_answer = user_confirm(
+        "Are you sure with the removal of stopped breeze containers and dangling Airflow images?"
+    )
     if given_answer == Answer.YES:
-        system_prune_command_to_execute = ["docker", "system", "prune", "-f"]
-        run_command(
-            system_prune_command_to_execute,
-            check=False,
-        )
+        prune_breeze_containers_and_airflow_images()
+    elif given_answer == Answer.QUIT:
+        sys.exit(0)
+    console_print(
+        "Removing dangling Docker build cache, which all projects using this Docker engine share. "
+        "It includes the uv cache that Breeze uses to build images."
+    )
+    given_answer = user_confirm("Are you sure with the removal of dangling Docker build cache?")
+    if given_answer == Answer.YES:
+        run_command(["docker", "builder", "prune", "-f"], check=False)
     elif given_answer == Answer.QUIT:
         sys.exit(0)
     console_print("Removing unused volumes created by breeze across all projects")

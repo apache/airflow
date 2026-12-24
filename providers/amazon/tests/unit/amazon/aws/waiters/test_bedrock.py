@@ -61,7 +61,7 @@ class TestModelCustomizationJobCompleteWaiter(TestBedrockCustomWaitersBase):
 
     @pytest.fixture
     def mock_get_job(self):
-        with mock.patch.object(self.client, "get_model_customization_job") as mock_getter:
+        with mock.patch.object(self.client, "get_model_customization_job", autospec=True) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", BedrockCustomizeModelCompletedSensor.SUCCESS_STATES)
@@ -92,7 +92,7 @@ class TestProvisionedModelThroughputCompleteWaiter(TestBedrockCustomWaitersBase)
 
     @pytest.fixture
     def mock_get_job(self):
-        with mock.patch.object(self.client, "get_provisioned_model_throughput") as mock_getter:
+        with mock.patch.object(self.client, "get_provisioned_model_throughput", autospec=True) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", BedrockProvisionModelThroughputCompletedSensor.SUCCESS_STATES)
@@ -128,7 +128,7 @@ class TestBatchInferenceCompleteWaiter(TestBedrockCustomWaitersBase):
 
     @pytest.fixture
     def mock_get_job(self):
-        with mock.patch.object(self.client, "get_model_invocation_job") as mock_getter:
+        with mock.patch.object(self.client, "get_model_invocation_job", autospec=True) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)
@@ -164,7 +164,7 @@ class TestBatchInferenceScheduledWaiter(TestBedrockCustomWaitersBase):
 
     @pytest.fixture
     def mock_get_job(self):
-        with mock.patch.object(self.client, "get_model_invocation_job") as mock_getter:
+        with mock.patch.object(self.client, "get_model_invocation_job", autospec=True) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)

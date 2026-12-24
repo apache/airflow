@@ -61,6 +61,23 @@ with ``--builder``. For example:
     # or:
     breeze --builder=default --python 3.11 --backend mysql --mysql-version 8.0
 
+Running Breeze behind a restricted Docker daemon
+------------------------------------------------
+
+An agent sandbox can put a policy-enforcing proxy in front of the Docker daemon. The Apache Magpie
+container gateway is one: it refuses added capabilities, bind mounts from outside the checkout, the
+Docker socket itself, volumes that it did not create, and writable mounts of agent configuration.
+Breeze detects that gateway from ``DOCKER_HOST`` and then leaves out:
+
+* the ``SYS_PTRACE`` capability and the ``/dev/urandom`` mount (``host-access.yml``),
+* the Docker socket, so Docker cannot be used from inside the container,
+* the main git directory of a worktree, so ``git`` does not work inside the container there,
+* the shared ``mypy`` and ``__pycache__`` cache volumes.
+
+It also mounts ``.github`` read-only. Set ``BREEZE_RESTRICTED_DOCKER`` to ``true`` or ``false`` to
+override the detection. Building the CI image does not work through the gateway, which refuses
+BuildKit sessions: build the image from a terminal that reaches the daemon directly.
+
 The choices you make are persisted in the ``./.build/`` cache directory so that next time when you use the
 ``breeze`` script, it could use the values that were used previously. This way you do not have to specify
 them when you run the script. You can delete the ``.build/`` directory in case you want to restore the
@@ -299,7 +316,7 @@ easily identify the location the problems with documentation originated from.
 These are all available flags of ``build-docs`` command:
 
 .. image:: ./images/output_build-docs.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_build-docs.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_build-docs.svg
   :width: 100%
   :alt: Breeze build documentation
 
@@ -375,7 +392,7 @@ own repository) are not listed.
 These are all available flags of ``verify`` command:
 
 .. image:: ./images/output_verify.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_verify.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_verify.svg
   :width: 100%
   :alt: Breeze verify
 
@@ -522,7 +539,7 @@ in Airflow 2.7.0+ you need to add ``celery`` extra.
 These are all available flags of ``start-airflow`` command:
 
 .. image:: ./images/output_start-airflow.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_start-airflow.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_start-airflow.svg
   :width: 100%
   :alt: Breeze start-airflow
 
@@ -588,7 +605,7 @@ standard output holds only the output of the command.
 These are all available flags of ``exec`` command:
 
 .. image:: ./images/output_exec.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_exec.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_exec.svg
   :width: 100%
   :alt: Breeze exec
 
@@ -611,12 +628,24 @@ it will not remove the most recent images that you might need to run breeze comm
 can also remove those breeze images to clean-up everything by adding ``--all`` command (note that you will
 need to build the images again from scratch - pulling from the registry might take a while).
 
+Without ``--all``, ``breeze cleanup`` only removes the containers, networks and volumes that Breeze created
+and the dangling (untagged) Airflow images, so the containers of other projects using the same Docker engine
+are kept. The dangling Docker build cache is shared by all of them, so Breeze asks about it in a separate
+step.
+
+Tagged images, such as CI images for other Python versions or branches, are not removed without ``--all``.
+After ``breeze ci-image build`` without ``--run-in-parallel`` or ``--prepare-buildx-cache``, after
+``breeze ci-image pull`` without ``--run-in-parallel``, and after the automatic CI image build of commands
+such as ``breeze shell``, Breeze lists the other tagged Airflow CI images that no container uses when the
+layers that no other image shares add up to more than 20 GB, so you can remove the ones you no longer need
+with ``docker rmi``.
+
 Breeze will ask you to confirm each step, unless you specify ``--answer yes`` flag.
 
 These are all available flags of ``cleanup`` command:
 
 .. image:: ./images/output_cleanup.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_cleanup.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_cleanup.svg
   :width: 100%
   :alt: Breeze cleanup
 
@@ -631,7 +660,7 @@ it will have the data pre-populated.
 These are all available flags of ``down`` command:
 
 .. image:: ./images/output_down.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_down.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_down.svg
   :width: 100%
   :alt: Breeze down
 
@@ -648,7 +677,7 @@ and you can also use it to execute arbitrary commands inside the container.
 Those are all available flags of ``shell`` command:
 
 .. image:: ./images/output_shell.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_shell.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_shell.svg
   :width: 100%
   :alt: Breeze shell
 
@@ -698,7 +727,7 @@ Running with PostgreSQL backend:
 Those are all available flags of ``run`` command:
 
 .. image:: ./images/output_run.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_run.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_run.svg
   :width: 100%
   :alt: Breeze run
 
@@ -856,7 +885,7 @@ or the build caches of existing worktrees unless an explicit cache-cleanup flag 
 These are all available flags of ``down`` command:
 
 .. image:: ./images/output_down.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_down.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_down.svg
   :width: 100%
   :alt: Breeze down
 
@@ -911,7 +940,7 @@ This command will generate a migration file in the ``airflow/migrations/versions
 These are all available flags of ``generate-migration-file`` command:
 
 .. image:: ./images/output_generate-migration-file.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_generate-migration-file.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_generate-migration-file.svg
   :width: 100%
   :alt: Breeze generate-migration-file
 

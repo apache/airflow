@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import os
 from unittest import mock
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -305,36 +305,37 @@ class TestSalesforceHook:
         mock_salesforce.return_value.query_all.assert_called_once_with(query, include_deleted=True)
         assert query_results == mock_salesforce.return_value.query_all.return_value
 
-    @patch("airflow.providers.salesforce.hooks.salesforce.Salesforce")
-    def test_describe_object(self, mock_salesforce):
+    def test_describe_object(self):
         obj = "obj_name"
-        mock_salesforce.return_value.__setattr__(obj, Mock(spec=Salesforce))
-        self.salesforce_hook.conn = mock_salesforce.return_value
+        mock_conn = Mock(spec=[obj])
+        mock_sftype = mock_conn.__getattr__(obj)
+        self.salesforce_hook.conn = mock_conn
 
         obj_description = self.salesforce_hook.describe_object(obj)
 
-        mock_salesforce.return_value.__getattr__(obj).describe.assert_called_once_with()
-        assert obj_description == mock_salesforce.return_value.__getattr__(obj).describe.return_value
+        mock_sftype.describe.assert_called_once_with()
+        assert obj_description == mock_sftype.describe.return_value
 
     @patch(
         "airflow.providers.salesforce.hooks.salesforce.SalesforceHook.describe_object",
         return_value={"fields": [{"name": "field_1"}, {"name": "field_2"}]},
+        autospec=True,
     )
     def test_get_available_fields(self, mock_describe_object):
         obj = "obj_name"
 
         available_fields = self.salesforce_hook.get_available_fields(obj)
 
-        mock_describe_object.assert_called_once_with(obj)
+        mock_describe_object.assert_called_once_with(ANY, obj)
         assert available_fields == ["field_1", "field_2"]
 
-    @patch("airflow.providers.salesforce.hooks.salesforce.SalesforceHook.make_query")
+    @patch("airflow.providers.salesforce.hooks.salesforce.SalesforceHook.make_query", autospec=True)
     def test_get_object_from_salesforce(self, mock_make_query):
         salesforce_objects = self.salesforce_hook.get_object_from_salesforce(
             obj="obj_name", fields=["field_1", "field_2"]
         )
 
-        mock_make_query.assert_called_once_with("SELECT field_1,field_2 FROM obj_name")
+        mock_make_query.assert_called_once_with(ANY, "SELECT field_1,field_2 FROM obj_name")
         assert salesforce_objects == mock_make_query.return_value
 
     def test_write_object_to_file_invalid_format(self):
@@ -344,9 +345,10 @@ class TestSalesforceHook:
     @patch(
         "pandas.DataFrame.from_records",
         return_value=pd.DataFrame({"test": [1, 2, 3], "dict": [np.nan, np.nan, {"foo": "bar"}]}),
+        autospec=True,
     )
     def test_write_object_to_file_csv(self, mock_data_frame):
-        mock_data_frame.return_value.to_csv = Mock()
+        mock_data_frame.return_value.to_csv = mock.create_autospec(mock_data_frame.return_value.to_csv)
         filename = "test"
 
         data_frame = self.salesforce_hook.write_object_to_file(query_results=[], filename=filename, fmt="csv")
@@ -364,13 +366,15 @@ class TestSalesforceHook:
     @patch(
         "airflow.providers.salesforce.hooks.salesforce.SalesforceHook.describe_object",
         return_value={"fields": [{"name": "field_1", "type": "date"}]},
+        autospec=True,
     )
     @patch(
         "pandas.DataFrame.from_records",
         return_value=pd.DataFrame({"test": [1, 2, 3], "field_1": ["2019-01-01", "2019-01-02", "2019-01-03"]}),
+        autospec=True,
     )
     def test_write_object_to_file_json_with_timestamp_conversion(self, mock_data_frame, mock_describe_object):
-        mock_data_frame.return_value.to_json = Mock()
+        mock_data_frame.return_value.to_json = mock.create_autospec(mock_data_frame.return_value.to_json)
         filename = "test"
         obj_name = "obj_name"
 
@@ -381,7 +385,7 @@ class TestSalesforceHook:
             coerce_to_timestamp=True,
         )
 
-        mock_describe_object.assert_called_once_with(obj_name)
+        mock_describe_object.assert_called_once_with(ANY, obj_name)
         mock_data_frame.return_value.to_json.assert_called_once_with(
             filename, orient="records", date_unit="s"
         )
@@ -389,13 +393,14 @@ class TestSalesforceHook:
             data_frame, pd.DataFrame({"test": [1, 2, 3], "field_1": [1.546301e09, 1.546387e09, 1.546474e09]})
         )
 
-    @patch("airflow.providers.salesforce.hooks.salesforce.time.time", return_value=1.23)
+    @patch("airflow.providers.salesforce.hooks.salesforce.time.time", return_value=1.23, autospec=True)
     @patch(
         "pandas.DataFrame.from_records",
         return_value=pd.DataFrame({"test": [1, 2, 3]}),
+        autospec=True,
     )
     def test_write_object_to_file_ndjson_with_record_time(self, mock_data_frame, mock_time):
-        mock_data_frame.return_value.to_json = Mock()
+        mock_data_frame.return_value.to_json = mock.create_autospec(mock_data_frame.return_value.to_json)
         filename = "test"
 
         data_frame = self.salesforce_hook.write_object_to_file(
@@ -422,12 +427,14 @@ class TestSalesforceHook:
     @patch(
         "airflow.providers.salesforce.hooks.salesforce.SalesforceHook.describe_object",
         return_value={"fields": [{"name": "field_1", "type": "date"}]},
+        autospec=True,
     )
     @patch(
         "pandas.DataFrame.from_records",
         return_value=pd.DataFrame(
             {"test": [1, 2, 3, 4], "field_1": ["2019-01-01", "2019-01-02", "2019-01-03", "NaT"]}
         ),
+        autospec=True,
     )
     def test_object_to_df_with_timestamp_conversion(self, mock_data_frame, mock_describe_object):
         obj_name = "obj_name"
@@ -437,16 +444,17 @@ class TestSalesforceHook:
             coerce_to_timestamp=True,
         )
 
-        mock_describe_object.assert_called_once_with(obj_name)
+        mock_describe_object.assert_called_once_with(ANY, obj_name)
         pd.testing.assert_frame_equal(
             data_frame,
             pd.DataFrame({"test": [1, 2, 3, 4], "field_1": [1.546301e09, 1.546387e09, 1.546474e09, np.nan]}),
         )
 
-    @patch("airflow.providers.salesforce.hooks.salesforce.time.time", return_value=1.23)
+    @patch("airflow.providers.salesforce.hooks.salesforce.time.time", return_value=1.23, autospec=True)
     @patch(
         "pandas.DataFrame.from_records",
         return_value=pd.DataFrame({"test": [1, 2, 3]}),
+        autospec=True,
     )
     def test_object_to_df_with_record_time(self, mock_data_frame, mock_time):
         data_frame = self.salesforce_hook.object_to_df(query_results=[], record_time_added=True)
@@ -532,6 +540,7 @@ class TestSalesforceHook:
     @patch(
         "airflow.providers.salesforce.hooks.salesforce.SalesforceHook.describe_object",
         return_value={"fields": [{"name": "field_1"}, {"name": "field_2"}]},
+        autospec=True,
     )
     def test_connection_success(self, mock_describe_object):
         hook = SalesforceHook("my_conn")
@@ -542,6 +551,7 @@ class TestSalesforceHook:
     @patch(
         "airflow.providers.salesforce.hooks.salesforce.SalesforceHook.describe_object",
         side_effect=Exception("Test"),
+        autospec=True,
     )
     def test_connection_failure(self, mock_describe_object):
         hook = SalesforceHook("my_conn")

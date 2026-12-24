@@ -24,6 +24,7 @@
     "noData": "데이터가 없습니다",
     "noFailedRuns": "실패한 실행이 없습니다",
     "noRuns": "실행이 없습니다",
+    "plannedRunsCapped": "이 Dag는 계획된 실행이 너무 많아 모두 표시할 수 없습니다. 가장 이른 실행만 표시합니다.",
     "totalRuns": "총 실행 수",
     "week": "주 {{weekNumber}}",
     "weekdays": {
@@ -64,6 +65,7 @@
     "count_other": "데드라인 {{count, number}}건",
     "referenceType": {
       "AverageRuntimeDeadline": "평균 실행 시간",
+      "DagRunExecutionStartedDeadline": "실행 시작 시각",
       "DagRunLogicalDateDeadline": "논리적 날짜",
       "DagRunQueuedAtDeadline": "대기열에 등록된 시각"
     }
@@ -92,7 +94,8 @@
       "newerRuns": "최신 실행",
       "olderRuns": "이전 실행",
       "resetToLatest": "최신 버전으로 재설정",
-      "toggleGroup": "그룹 토글"
+      "toggleGroup": "그룹 토글",
+      "toggleMappedTask": "매핑된 태스크 토글"
     },
     "runTypeLegend": "실행 유형 범례"
   },

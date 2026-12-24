@@ -32,6 +32,7 @@ from pydantic import BaseModel, RootModel, ValidationError, create_model
 from pydantic.fields import FieldInfo
 
 from airflowctl.api.datamodels.auth_generated import LoginBody, LoginResponse
+from airflowctl.api.datamodels.device_authorization import DEVICE_CODE_GRANT_TYPE, DeviceAuthorization
 from airflowctl.api.datamodels.generated import (
     AssetAliasCollectionResponse,
     AssetAliasResponse,
@@ -145,6 +146,10 @@ def _parse_json_or_str(value: str) -> Any:
         return json.loads(value)
     except (ValueError, TypeError):
         return value
+
+
+def _cap_timeout(default: float | None, cap: float) -> float:
+    return cap if default is None else min(default, cap)
 
 
 # Generic Server Response Error
@@ -402,6 +407,32 @@ class LoginOperations:
                 "code_verifier": code_verifier,
                 "redirect_uri": redirect_uri,
             },
+        )
+        return LoginResponse.model_validate_json(response.content)
+
+    def start_device_authorization(self, device_authorization_url: str) -> DeviceAuthorization:
+        """Start a device code login and return the code the user must approve."""
+        return DeviceAuthorization.model_validate_json(self.client.post(device_authorization_url).content)
+
+    def login_with_device_code(self, token_url: str, device_code: str, *, timeout: float) -> LoginResponse:
+        """
+        Redeem an approved device code for a CLI token.
+
+        The request is not retried, and each of its phases (connect, write, read) waits at most
+        ``timeout`` seconds.
+        """
+        default = self.client.timeout
+        response = self.client.post(
+            token_url,
+            json={"grant_type": DEVICE_CODE_GRANT_TYPE, "device_code": device_code},
+            timeout=httpx.Timeout(
+                connect=_cap_timeout(default.connect, timeout),
+                read=_cap_timeout(default.read, timeout),
+                write=_cap_timeout(default.write, timeout),
+                pool=_cap_timeout(default.pool, timeout),
+            ),
+            # Polling gets a 400 until the user approves the login.
+            extensions={"airflowctl_suppress_error_log": True, "airflowctl_no_retry": True},
         )
         return LoginResponse.model_validate_json(response.content)
 

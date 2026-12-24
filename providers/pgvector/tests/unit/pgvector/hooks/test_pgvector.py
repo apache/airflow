@@ -16,12 +16,23 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, Mock, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 
 from airflow.models import Connection
 from airflow.providers.pgvector.hooks.pgvector import PgVectorHook
+from airflow.providers.postgres.hooks.postgres import USE_PSYCOPG3
+
+if USE_PSYCOPG3:
+    import psycopg
+
+    CursorSpec, ConnectionSpec = psycopg.Cursor, psycopg.Connection
+else:
+    import psycopg2.extensions
+
+    CursorSpec, ConnectionSpec = psycopg2.extensions.cursor, psycopg2.extensions.connection
 
 
 @pytest.fixture
@@ -32,8 +43,8 @@ def pg_vector_hook():
 @pytest.fixture
 def pgvector_hook_setup():
     """Set up mock PgVectorHook for testing (follows the postgres test pattern)."""
-    cur = MagicMock(rowcount=0)
-    conn = MagicMock()
+    cur = MagicMock(spec=CursorSpec, rowcount=0)
+    conn = MagicMock(spec=ConnectionSpec)
     conn.cursor.return_value = cur
 
     class UnitTestPgVectorHook(PgVectorHook):
@@ -43,12 +54,14 @@ def pgvector_hook_setup():
             return conn
 
     db_hook = UnitTestPgVectorHook()
-    db_hook.get_connection = MagicMock(return_value=Connection(conn_type="postgres"))
-    return MagicMock(cur=cur, conn=conn, db_hook=db_hook)
+    db_hook.get_connection = create_autospec(
+        db_hook.get_connection, return_value=Connection(conn_type="postgres")
+    )
+    return SimpleNamespace(cur=cur, conn=conn, db_hook=db_hook)
 
 
 def test_create_table(pg_vector_hook):
-    pg_vector_hook.run = Mock()
+    pg_vector_hook.run = create_autospec(pg_vector_hook.run)
     table_name = "my_table"
     columns = ["id SERIAL PRIMARY KEY", "name VARCHAR(255)", "value INTEGER"]
     pg_vector_hook.create_table(table_name, columns, if_not_exists=True)
@@ -58,27 +71,27 @@ def test_create_table(pg_vector_hook):
 
 
 def test_create_extension(pg_vector_hook):
-    pg_vector_hook.run = Mock()
+    pg_vector_hook.run = create_autospec(pg_vector_hook.run)
     extension_name = "timescaledb"
     pg_vector_hook.create_extension(extension_name, if_not_exists=True)
     pg_vector_hook.run.assert_called_with("CREATE EXTENSION IF NOT EXISTS timescaledb")
 
 
 def test_drop_table(pg_vector_hook):
-    pg_vector_hook.run = Mock()
+    pg_vector_hook.run = create_autospec(pg_vector_hook.run)
     table_name = "my_table"
     pg_vector_hook.drop_table(table_name, if_exists=True)
     pg_vector_hook.run.assert_called_with("DROP TABLE IF EXISTS my_table")
 
 
 def test_truncate_table(pg_vector_hook):
-    pg_vector_hook.run = Mock()
+    pg_vector_hook.run = create_autospec(pg_vector_hook.run)
     table_name = "my_table"
     pg_vector_hook.truncate_table(table_name, restart_identity=True)
     pg_vector_hook.run.assert_called_with("TRUNCATE TABLE my_table RESTART IDENTITY")
 
 
-@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
 def test_run_hook_lineage(mock_send_lineage, pgvector_hook_setup):
     setup = pgvector_hook_setup
     sql = "SELECT 1"
@@ -92,8 +105,8 @@ def test_run_hook_lineage(mock_send_lineage, pgvector_hook_setup):
     assert call_kw["cur"] is setup.cur
 
 
-@patch("airflow.providers.postgres.hooks.postgres.send_sql_hook_lineage")
-@patch("airflow.providers.postgres.hooks.postgres.PostgresHook._get_polars_df")
+@patch("airflow.providers.postgres.hooks.postgres.send_sql_hook_lineage", autospec=True)
+@patch("airflow.providers.postgres.hooks.postgres.PostgresHook._get_polars_df", autospec=True)
 def test_get_df_hook_lineage(mock_get_polars_df, mock_send_lineage, pgvector_hook_setup):
     setup = pgvector_hook_setup
     sql = "SELECT 1"
@@ -107,8 +120,8 @@ def test_get_df_hook_lineage(mock_get_polars_df, mock_send_lineage, pgvector_hoo
     assert call_kw["sql_parameters"] == parameters
 
 
-@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-@patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+@patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
 def test_get_df_by_chunks_hook_lineage(mock_get_pandas_df_by_chunks, mock_send_lineage, pgvector_hook_setup):
     setup = pgvector_hook_setup
     sql = "SELECT 1"
@@ -122,7 +135,7 @@ def test_get_df_by_chunks_hook_lineage(mock_get_pandas_df_by_chunks, mock_send_l
     assert call_kw["sql_parameters"] == parameters
 
 
-@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+@patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
 def test_insert_rows_hook_lineage(mock_send_lineage, pgvector_hook_setup):
     setup = pgvector_hook_setup
     table = "table"

@@ -41,7 +41,7 @@ type Props = {
   readonly groupTaskInstance?: LightGridTaskInstanceSummary;
   readonly isHotkeyEnabled?: boolean;
   // Optional: allow parent to handle opening a stable, page-level dialog
-  readonly onOpen?: (ti: LightGridTaskInstanceSummary | TaskInstanceResponse) => void;
+  readonly onOpen?: (taskInstance: LightGridTaskInstanceSummary | TaskInstanceResponse) => void;
   readonly taskId?: string;
   readonly taskInstance?: TaskInstanceResponse;
 } & ButtonProps;
@@ -60,7 +60,7 @@ export const ClearTaskInstanceButton = ({
   const { onClose, onOpen: onOpenInternal, open } = useDisclosure();
   const { t: translate } = useTranslation();
   const isGroup = groupTaskInstance && !taskInstance;
-  const useInternalDialog = !Boolean(onOpen);
+  const useInternalDialog = !onOpen;
 
   const selectedInstance = taskInstance ?? groupTaskInstance;
 
