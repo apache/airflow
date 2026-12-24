@@ -16,7 +16,8 @@
 # under the License.
 #
 # Opens drafts whose authors ticked "Open this draft for review when I have a free slot" in the pull
-# request description, once the author is below the limit on open pull requests.
+# request description, once the author is below the limit on open pull requests. Drafts with the box
+# "This is a bug fix" ticked go first.
 #
 # It runs on a schedule and not on `pull_request_target`, so that no event from a fork starts a job
 # whose token can write. The job checks out nothing and runs only `gh` and `jq`.
@@ -48,6 +49,7 @@ jobs:
           # Keep in sync with `creation_cap.max_open_pull_requests` in .asf.yaml.
           MAX_OPEN: 5
           CHECKBOX: "Open this draft for review when I have a free slot"
+          BUG_FIX_CHECKBOX: "This is a bug fix"
         run: |
           set -euo pipefail
           # Left alone: drafts somebody other than the author converted (e.g. in triage), drafts with
@@ -64,15 +66,18 @@ jobs:
                   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
                   timelineItems(last: 1, itemTypes: CONVERT_TO_DRAFT_EVENT) {
                     nodes { ... on ConvertToDraftEvent { actor { login } } } } } } } }' \
-            | jq -r --arg box "${CHECKBOX}" '.data.search.nodes[]
+            | jq -rs --arg box "${CHECKBOX}" --arg bug_fix "${BUG_FIX_CHECKBOX}" '
+              def checked($text): .body | split("\n") | any(ascii_downcase
+                | startswith("- [x] " + ($text | ascii_downcase)));
+              [.[].data.search.nodes[]
               | select(.author != null)
-              | select(.body | split("\n") | any(ascii_downcase | rtrimstr("\r")
-                  | startswith("- [x] " + ($box | ascii_downcase))))
+              | select(checked($box))
               | select(.mergeable != "CONFLICTING")
               | select(.commits.nodes[0].commit.statusCheckRollup.state | IN("FAILURE", "ERROR") | not)
               | select(all(.labels.nodes[]; .name != "fork ci required"))
               | select(.author.login as $author
-                  | all(.timelineItems.nodes[]; .actor.login == $author))
+                  | all(.timelineItems.nodes[]; .actor.login == $author))]
+              | sort_by((checked($bug_fix) | not), .number)[]
               | [.number, .id, .author.login] | @tsv')
           declare -A slots
           while IFS=$'\t' read -r number node_id author; do
