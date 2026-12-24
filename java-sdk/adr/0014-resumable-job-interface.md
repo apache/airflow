@@ -35,7 +35,8 @@ ADR records the Java spelling.
 1. A job implements `ResumableJob<I, R>`. `resumeFailedJob` is a default method that returns `null`, which submits a
    new job.
 2. `ResumableJobs.execute(context, client, job, idType)` runs it and returns the job result. An overload takes
-   `ResumableOptions` last, built with `ResumableOptions.builder()`.
+   `ResumableOptions` last. It is immutable, as `Param` is: it starts from `ResumableOptions.defaults()`, and
+   each setter returns a copy.
 3. `I` must serialize to JSON. `idType` is its `Class<I>`, because `I` is erased at run time. The helper decodes the
    stored ID into `idType`, as the typed `Client.getXCom` does ([code](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/java-sdk/sdk/src/main/kotlin/org/apache/airflow/sdk/Client.kt#L188-L215)). A `ResumableJob<Integer, R>` then gets an
    `Integer` on a retry, not the `Long` the store returns.
@@ -66,7 +67,7 @@ import org.apache.airflow.sdk.*;
 public class SparkAnnotationDag {
   @Airflow.Task(id = "run_spark")
   public void runSpark(Context context, Client client) throws Exception {
-    var options = ResumableOptions.builder().externalIdKey("spark_app_id").build();
+    var options = ResumableOptions.defaults().externalIdKey("spark_app_id");
     ResumableJobs.execute(context, client, new SparkJob(), String.class, options);
   }
 }
@@ -81,7 +82,7 @@ public class SparkInterfaceDag {
   public static class RunSpark implements Task {
     @Override
     public void execute(Context context, Client client) throws Exception {
-      var options = ResumableOptions.builder().externalIdKey("spark_app_id").build();
+      var options = ResumableOptions.defaults().externalIdKey("spark_app_id");
       ResumableJobs.execute(context, client, new SparkJob(), String.class, options);
     }
   }
@@ -108,7 +109,7 @@ import org.apache.airflow.sdk.provider.ProviderOperator;
 public class SparkSubmitOperatorImpl implements Operator<Void> {
   @Override
   public Void execute(Context context, Client client) throws Exception {
-    var options = ResumableOptions.builder().externalIdKey("spark_app_id").build();
+    var options = ResumableOptions.defaults().externalIdKey("spark_app_id");
     return ResumableJobs.execute(context, client, new SparkJob(), String.class, options);
   }
 }
@@ -136,32 +137,19 @@ public interface ResumableJob<I, R> {
   }
 }
 
+/** Every setter returns a copy. */
 public final class ResumableOptions {
-  public static Builder builder();
+  public static ResumableOptions defaults();
 
-  public String externalIdKey(); // default "remote_job_id"
+  public ResumableOptions externalIdKey(String key); // default "remote_job_id"
 
-  public boolean durable(); // default true
+  public ResumableOptions durable(boolean durable); // default true
 
-  public boolean resumeOnRetry(); // default true
+  public ResumableOptions resumeOnRetry(boolean resumeOnRetry); // default true
 
-  public int resumeStatusChecks(); // default 3
+  public ResumableOptions resumeStatusChecks(int checks); // default 3
 
-  public Duration resumeStatusCheckInterval(); // default 10 seconds
-
-  public static final class Builder {
-    public Builder externalIdKey(String key);
-
-    public Builder durable(boolean durable);
-
-    public Builder resumeOnRetry(boolean resumeOnRetry);
-
-    public Builder resumeStatusChecks(int checks);
-
-    public Builder resumeStatusCheckInterval(Duration interval);
-
-    public ResumableOptions build();
-  }
+  public ResumableOptions resumeStatusCheckInterval(Duration interval); // default 10 seconds
 }
 
 public final class ResumableJobs {
