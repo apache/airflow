@@ -323,12 +323,15 @@ at 00:00 UTC:
    [pilot]
    "your-login" = YYYY-MM-DDT00:00:00Z
 
+In the same pull request, add your login to ``bypass_users`` in ``.asf.yaml``. This exempts you from the
+`limit on open Pull Requests <32_open_pull_request_limit.rst>`__ while you are in the pilot.
+
 Every pull request you open after that instant uses fork CI. Your earlier pull requests keep project
 CI until you push to them, rebase them or close and reopen them after that instant, and use fork CI
 from then on. A pilot entry gates your pull requests whatever your role, so a committer in the pilot
 also enables the workflow; ``breeze ci audit`` tells you which applies to you.
 
-To leave, open a pull request that removes your line. Pull requests already labelled
+To leave, open a pull request that removes your login from both files. Pull requests already labelled
 ``fork ci required`` stay on fork CI until a maintainer adds ``use project ci`` to them.
 
 The design, for maintainers, is described in `Fork CI for external contributors
