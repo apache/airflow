@@ -291,7 +291,14 @@ def example_langchain_10k_index():
                 # Any of these may be what is missing, which is a reason to hold the filing back.
                 reasons = [problem.message for problem in filing.problems if problem.holds_back]
                 log.warning("Held back %s 10-K (%s): %s", whose, filing.file_name, "; ".join(reasons))
-                held_back.append({"ticker": ticker, "file_name": filing.file_name, "reasons": reasons})
+                held_back.append(
+                    {
+                        "ticker": ticker,
+                        "accession_number": documents[0]["metadata"].get("accession_number"),
+                        "file_name": filing.file_name,
+                        "reasons": reasons,
+                    }
+                )
             if check.passed:
                 result.append({"ticker": ticker, "documents": check.passed})
         # Why each filing was held back, and what was noted in the ones that weren't, to read

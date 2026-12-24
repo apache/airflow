@@ -24,6 +24,7 @@ and searches only a company's chunks.
 from __future__ import annotations
 
 import copy
+import csv
 import importlib
 import inspect
 import io
@@ -142,7 +143,7 @@ ITEMS = {
     "1A": ("Risk Factors", "The Company&#8217;s results depend on global and regional economic conditions. "),
     "7": (
         "Management&#8217;s Discussion and Analysis of Financial Condition and Results of Operations",
-        "Total net sales increased, driven by higher net sales of Services and iPhone. ",
+        "Total net sales were $416,161 million, $391,035 million and $383,285 million in the last three years. ",
     ),
     "8": (
         "Financial Statements and Supplementary Data",
@@ -318,6 +319,7 @@ def test_a_filing_with_an_item_only_in_its_table_of_contents_is_held_back(exampl
     assert held_back == [
         {
             "ticker": "AAPL",
+            "accession_number": "0000320193-25-000079",
             "file_name": "aapl-20250927.htm",
             "reasons": ["Item 1A. Risk Factors has 31 characters, fewer than 2000"],
         }
@@ -482,7 +484,14 @@ def test_a_filing_without_a_ticker_is_held_back_with_the_reason(example, tmp_pat
         result, held_back = _check_filings(example, [loaded])
 
     assert result == []
-    assert held_back == [{"ticker": None, "file_name": "aapl-20250927.htm", "reasons": ["missing ticker"]}]
+    assert held_back == [
+        {
+            "ticker": None,
+            "accession_number": "0000320193-25-000079",
+            "file_name": "aapl-20250927.htm",
+            "reasons": ["missing ticker"],
+        }
+    ]
     assert [message for message in caplog.messages if message.startswith("Held back")] == [
         "Held back a 10-K (aapl-20250927.htm): missing ticker"
     ]
@@ -833,6 +842,7 @@ def test_check_filings_leaves_out_skipped_and_held_back_filings(name, example, t
         "held_back": [
             {
                 "ticker": "AAPL",
+                "accession_number": "0000320193-25-000079",
                 "file_name": "aapl-20250927.htm",
                 "reasons": ["Item 1A. Risk Factors has 31 characters, fewer than 2000"],
             }
@@ -1384,3 +1394,290 @@ def test_the_filings_store_is_a_pgvector_table_with_full_text_search(monkeypatch
         text_search_config="english",
     )
     assert store is pg_vector_store.from_params.return_value
+
+
+def test_a_filing_whose_item_7_does_not_hold_its_revenue_is_held_back(example, tmp_path):
+    # The text and the number could be about different years, or Item 7 cut in the wrong place.
+    html = _filing_html().replace("416,161", "411,661")
+
+    result, held_back = _check_filings(example, [_load(example, tmp_path, html)])
+
+    assert result == []
+    assert [(filing["accession_number"], filing["reasons"]) for filing in held_back] == [
+        (
+            "0000320193-25-000079",
+            ["its revenue in SEC's company facts, $416,161,000,000, is not in Item 7"],
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("section", "text", "matches"),
+    [
+        pytest.param("Item 7. MD&A", "Revenue | $ | 6,316 |", True, id="millions"),
+        pytest.param("Item 7. MD&A", "Revenue was $6,316.3 million.", True, id="millions-one-decimal"),
+        pytest.param("Item 7. MD&A", "Revenue | $ | 6,316,261 |", True, id="thousands"),
+        pytest.param("Item 7. MD&A", "Revenue was $6,316,261,000.", True, id="in-full"),
+        pytest.param("Item 7. MD&A", "Revenue was $16,316 million.", False, id="end-of-another-number"),
+        pytest.param("Item 7. MD&A", "Revenue | $ | 6,316,999 |", False, id="start-of-another-number"),
+        pytest.param("Item 7. MD&A", "Revenue was $6,316.9 million.", False, id="another-decimal"),
+        pytest.param("Item 7A. Market Risk", "Revenue | $ | 6,316 |", False, id="another-item"),
+    ],
+)
+def test_revenue_is_matched_as_a_whole_number_in_item_7(section, text, matches):
+    documents = [{"text": text, "metadata": {"section": section, "revenue": 6_316_261_000}}]
+
+    assert (filings_10k.get_revenue_mismatch(documents) is None) == matches
+
+
+def test_a_filing_without_a_revenue_has_nothing_to_compare_with_its_text():
+    documents = [{"text": "Revenue rose.", "metadata": {"section": "Item 7. MD&A"}}]
+
+    assert filings_10k.get_revenue_mismatch(documents) is None
+
+
+@pytest.mark.parametrize(
+    ("period_end", "year_end_month", "expected"),
+    [
+        pytest.param("2025-12-27", 9, (2026, 1), id="apple-first-quarter"),
+        pytest.param("2025-09-27", 9, (2025, 4), id="apple-fourth-quarter"),
+        pytest.param("2025-11-02", 10, (2025, 4), id="broadcom-ends-in-the-next-month"),
+        pytest.param("2026-01-03", 12, (2025, 4), id="ends-in-the-next-year"),
+        pytest.param("2026-01-25", 1, (2026, 4), id="nvidia-fourth-quarter"),
+        pytest.param("2025-04-27", 1, (2026, 1), id="nvidia-first-quarter"),
+        pytest.param("2025-09-06", 12, (2025, 3), id="pepsico-third-quarter"),
+    ],
+)
+def test_a_fiscal_quarter_comes_from_its_last_day(period_end, year_end_month, expected):
+    assert sec_edgar.fiscal_quarter(period_end, year_end_month) == expected
+    if expected[1] == 4:
+        assert sec_edgar.fiscal_year(period_end) == expected[0]
+
+
+def _fact(value, start, end, filed, form="10-Q", accn=None):
+    return {"val": value, "start": start, "end": end, "filed": filed, "form": form, "accn": accn or filed}
+
+
+# A calendar-year company's 2024, and the first quarter of 2025.
+_YEAR = [
+    _fact(10, "2024-01-01", "2024-03-31", "2024-05-01"),
+    _fact(20, "2024-04-01", "2024-06-30", "2024-08-01"),
+    _fact(30, "2024-07-01", "2024-09-30", "2024-11-01"),
+    _fact(100, "2024-01-01", "2024-12-31", "2025-02-01", form="10-K"),
+    _fact(15, "2025-01-01", "2025-03-31", "2025-05-01"),
+]
+
+
+def _quarterly(facts: dict[str, list[dict]], count: int = 12) -> dict:
+    """The quarters worked out for a revenue reported under A, its total, or B."""
+    company_facts = {"facts": {"us-gaap": {tag: {"units": {"USD": rows}} for tag, rows in facts.items()}}}
+    numbers = sec_edgar.quarterly_numbers(
+        company_facts, EdgarSource(forms=["10-K"], numbers={"revenue": ["A", "B"]}, totals=["revenue"]), count
+    )
+    return {(row["fiscal_year"], row["fiscal_quarter"]): row for row in numbers}
+
+
+def test_the_fourth_quarter_is_the_year_minus_the_first_three():
+    quarters = _quarterly({"A": _YEAR})
+
+    assert {quarter: (row["value"], row["derived"]) for quarter, row in quarters.items()} == {
+        (2024, 1): (10, False),
+        (2024, 2): (20, False),
+        (2024, 3): (30, False),
+        (2024, 4): (40, True),
+        (2025, 1): (15, False),
+    }
+    assert quarters[2024, 4] == {
+        "fiscal_year": 2024,
+        "fiscal_quarter": 4,
+        "period_start": "2024-10-01",
+        "period_end": "2024-12-31",
+        "metric": "revenue",
+        "value": 40,
+        "derived": True,
+        "xbrl_tag": "A",
+        "form_type": "10-K",
+        "accession_number": "2025-02-01",
+        "filing_date": "2025-02-01",
+    }
+    assert list(_quarterly({"A": _YEAR}, count=2)) == [(2024, 4), (2025, 1)]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        # Restated a year later, with its start a day off.
+        pytest.param(_fact(11, "2023-12-31", "2024-03-31", "2025-05-01"), id="restated-quarter"),
+        pytest.param(_fact(101, "2024-01-01", "2024-12-31", "2026-02-01", form="10-K"), id="restated-year"),
+        # Amazon's 10-Qs give the twelve months to the end of the quarter.
+        pytest.param(_fact(90, "2024-04-01", "2025-03-31", "2025-05-01"), id="trailing-twelve-months"),
+        pytest.param(_fact(30, "2024-01-01", "2024-06-30", "2024-08-01"), id="year-to-date"),
+        pytest.param(_fact(9, "2024-01-01", "2024-03-31", "2024-04-01", form="S-1"), id="prospectus"),
+        pytest.param({"val": 5, "end": "2024-03-31", "filed": "2024-05-01", "form": "10-Q"}, id="one-date"),
+    ],
+)
+def test_quarters_are_as_first_reported_in_a_10q_or_a_10k(extra):
+    assert _quarterly({"A": [*_YEAR, extra]}) == _quarterly({"A": _YEAR})
+
+
+def test_a_second_tag_fills_quarters_and_is_never_mixed_into_a_fourth():
+    third = _YEAR[2]
+    without_third = [row for row in _YEAR if row is not third]
+
+    # B is another total: its third quarter fills the gap, but A's year minus it would mean nothing.
+    quarters = _quarterly({"A": without_third, "B": [{**third, "val": 31}]})
+
+    assert {quarter: (row["value"], row["xbrl_tag"]) for quarter, row in quarters.items()} == {
+        (2024, 1): (10, "A"),
+        (2024, 2): (20, "A"),
+        (2024, 3): (31, "B"),
+        (2025, 1): (15, "A"),
+    }
+    assert sec_edgar.fiscal_calendar(list(quarters.values()), ["revenue"]) == {
+        "q1_months": "Jan-Mar",
+        "q2_months": "Apr-Jun",
+        "q3_months": "Jul-Sep",
+        "first_quarter": "FY2024 Q1",
+        "latest_quarter": "FY2025 Q1",
+        "missing": "FY2024 Q4 revenue",
+    }
+
+
+def test_a_quarter_whose_tags_disagree_on_the_total_is_left_out():
+    # Only the first quarter of B is more than A's.
+    part = [{**_YEAR[0], "val": 11}, {**_YEAR[1], "val": 19}]
+
+    assert list(_quarterly({"A": _YEAR, "B": part})) == [(2024, 2), (2024, 3), (2024, 4), (2025, 1)]
+
+
+def test_a_company_that_has_filed_no_10k_has_no_quarters():
+    # Without a fiscal year there is nothing to number the quarters by.
+    assert _quarterly({"A": _YEAR[:3]}) == {}
+
+
+def _index_task(task_id: str):
+    _, dag = _index_dag(EXAMPLES[0])
+    return dag.get_task(task_id)
+
+
+def test_every_filing_that_passes_is_asked_every_question(example, tmp_path):
+    module, _ = _index_dag(EXAMPLES[0])
+
+    asked = _index_task("build_questions").python_callable([_checked_filing(example, tmp_path)])
+
+    assert [row["question"] for row in asked] == module.QUESTIONS
+    assert {row["document_id"] for row in asked} == {"US Financials/10-K/0000320193/2025-09-27"}
+
+
+def test_passages_are_retrieved_after_the_filings_are_indexed():
+    task = _index_task("retrieve_passages")
+
+    assert {"build_index", "build_questions"} <= task.upstream_task_ids
+    assert task.partial_kwargs["hybrid_search"] is True
+    assert task.partial_kwargs["vector_store"] is filings_10k.filings_store
+
+
+_ASKED = {
+    "ticker": "AAPL",
+    "fiscal_year": 2025,
+    "accession_number": "0000320193-25-000079",
+    "document_id": "apple-2025",
+    "question": "What drove revenue growth this fiscal year?",
+}
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        pytest.param(
+            {"answerable": True, "finding": "Services grew 14%.", "sources": ["S1"]},
+            {"status": "published", "answer": "Services grew 14%.", "reason": None},
+            id="supported",
+        ),
+        pytest.param(
+            {"answerable": True, "finding": "Services grew 18%.", "sources": ["S1"]},
+            {
+                "status": "held_back",
+                "answer": None,
+                "reason": "states figures that are not in the passages it cites: 18%",
+            },
+            id="another-figure",
+        ),
+        pytest.param(
+            {"answerable": False, "finding": "", "sources": [], "quote": ""},
+            {"status": "held_back", "answer": None, "reason": "the passages don't answer the question"},
+            id="not-answerable",
+        ),
+    ],
+)
+def test_an_answer_is_published_only_when_its_passages_support_it(answer, expected):
+    text = "Services net sales rose 14% in 2025."
+    [asked] = _index_task("label_sources").python_callable(
+        [_ASKED], [{"chunks": [_chunk(text, "AAPL", "Item 7. MD&A")]}]
+    )
+    assert asked["passages"] == [f"[S1] (AAPL fiscal 2025 10-K, Item 7. MD&A) {text}"]
+
+    [row] = _index_task("check_answers").python_callable([asked], [{"quote": text, **answer}])
+
+    assert {key: row[key] for key in expected} == expected
+    assert {key: row[key] for key in _ASKED} == _ASKED
+    assert list(row) == filings_10k.TABLES["findings"]
+
+
+def _read_tables(folder: Path) -> dict[str, list[dict[str, str]]]:
+    return {path.stem: list(csv.DictReader(path.open())) for path in folder.iterdir()}
+
+
+def test_the_tables_say_what_became_of_every_filing_and_replace_the_last_runs(example, tmp_path):
+    filings = [
+        {
+            "source_path": f"/filings/{ticker}.htm",
+            "metadata_fields": {"cik": "1", "ticker": ticker, "accession_number": ticker, "revenue": 1},
+        }
+        for ticker in ("AAPL", "INTC", "UBER")
+    ]
+    example._edgar_get_json.company_facts = {
+        "facts": {
+            "us-gaap": {
+                tag: {"units": {"USD": _YEAR}} for tag in ("Revenues", "OperatingIncomeLoss", "NetIncomeLoss")
+            }
+        }
+    }
+    apple = {**filings[0]["metadata_fields"], "company": "Apple Inc."}
+    financials = _index_task("collect_financials").python_callable([{"metadata_fields": apple}])
+    write_tables = _index_task("write_tables").python_callable
+    settings = {"filings": filings, "financials": financials, "params": {"tables_path": str(tmp_path)}}
+    intel = {"accession_number": "INTC", "reasons": ["Item 1 is short", "Item 7 is short"]}
+
+    write_tables(
+        checked=[{"documents": [{"metadata": {"accession_number": "AAPL"}}]}],
+        held_back=[intel],
+        findings=[dict.fromkeys(filings_10k.TABLES["findings"], "x")],
+        **settings,
+    )
+    first = _read_tables(tmp_path)
+
+    assert [(row["ticker"], row["status"], row["reason"]) for row in first["filing_status"]] == [
+        ("AAPL", "passed", ""),
+        ("INTC", "held_back", "Item 1 is short; Item 7 is short"),
+        ("UBER", "skipped", "could not be parsed; load_filings says why"),
+    ]
+    assert len(first["financials"]) == 15
+    assert first["financials"][0]["company"] == "Apple Inc."
+    assert first["fiscal_calendars"][0]["q1_months"] == "Jan-Mar"
+    assert len(first["findings"]) == 1
+
+    # Nothing passes: the findings table is written with its columns and no rows.
+    write_tables(checked=[], held_back=[intel], findings=[], **settings)
+
+    assert _read_tables(tmp_path)["findings"] == []
+    assert (tmp_path / "findings.csv").read_text() == ",".join(filings_10k.TABLES["findings"]) + "\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        f"{name}.csv" for name in filings_10k.TABLES
+    )
+
+
+def test_the_tables_are_written_even_when_every_filing_is_held_back():
+    # The mapped tasks between them are then skipped, having nothing to map over.
+    for task_id in ("label_sources", "check_answers", "write_tables"):
+        assert _index_task(task_id).trigger_rule == "none_failed"
