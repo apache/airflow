@@ -31,6 +31,8 @@ New bodies in this version:
 - ``ArgBindingsResult``: the supervisor's reply to ``ResolveArgBindings``, with the resolved arguments.
 - ``ArgBindingsFailed``: the supervisor's reply to ``ResolveArgBindings`` when they cannot be resolved,
   with how to end the task.
+- ``ClearXComs``: the Python task runner deletes every XCom of its task instance's earlier try in one
+  request. A language SDK runtime does not need it, because its supervisor clears them before it starts.
 """
 
 from __future__ import annotations

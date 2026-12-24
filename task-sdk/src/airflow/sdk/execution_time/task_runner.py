@@ -111,6 +111,7 @@ from airflow.sdk.execution_time.bundles import get_bundle_importer_registry, ini
 from airflow.sdk.execution_time.callback_runner import create_executable_runner
 from airflow.sdk.execution_time.comms import (
     AwaitInputTask,
+    ClearXComs,
     CommsDecoder,
     DagResult,
     DagRunStateResult,
@@ -2486,6 +2487,24 @@ def _await_input_task(
     return msg, state
 
 
+def _clear_xcoms(ti: RuntimeTaskInstance, keys: list[str], log: Logger) -> None:
+    """Delete the XComs that the earlier try of ``ti`` left, before this one runs."""
+    if XCom is BaseXCom:
+        # Nothing to purge from a backend, so one request deletes them all, however many there are.
+        log.debug("Clearing XComs", count=len(keys))
+        SUPERVISOR_COMMS.send(ClearXComs(ti_id=ti.id))
+        return
+    for key in keys:
+        log.debug("Clearing XCom with key", key=key)
+        XCom.delete(
+            key=key,
+            dag_id=ti.dag_id,
+            task_id=ti.task_id,
+            run_id=ti.run_id,
+            map_index=ti.map_index,
+        )
+
+
 def _run_task_and_map_outcome(
     ti: RuntimeTaskInstance,
     context: Context,
@@ -2525,15 +2544,7 @@ def _run_task_and_map_outcome(
     try:
         # First, clear the xcom data sent from server
         if ti._ti_context_from_server and (keys_to_delete := ti._ti_context_from_server.xcom_keys_to_clear):
-            for x in keys_to_delete:
-                log.debug("Clearing XCom with key", key=x)
-                XCom.delete(
-                    key=x,
-                    dag_id=ti.dag_id,
-                    task_id=ti.task_id,
-                    run_id=ti.run_id,
-                    map_index=ti.map_index,
-                )
+            _clear_xcoms(ti, keys_to_delete, log)
 
         with set_current_context(context):
             # This is the earliest that we can render templates -- as if it excepts for any reason we need to

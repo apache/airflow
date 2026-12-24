@@ -1559,6 +1559,19 @@ def ti_patch_rendered_map_index(
         )
 
 
+@ti_id_router.delete("/{task_instance_id}/xcoms", status_code=status.HTTP_204_NO_CONTENT)
+def clear_ti_xcoms(task_instance_id: UUID, session: SessionDep) -> None:
+    """
+    Delete every XCom of this task instance.
+
+    This deletes only the rows. A worker with a custom XCom backend deletes the XComs one by one
+    instead, because it needs each stored value to purge the data it refers to.
+    """
+    XComModel.delete_for_attempts(
+        producer_ids=select(TI.id).where(TI.id == task_instance_id), key=None, session=session
+    )
+
+
 @ti_id_router.get(
     "/{task_instance_id}/previous-successful-dagrun",
     status_code=status.HTTP_200_OK,

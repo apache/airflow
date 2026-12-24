@@ -6628,6 +6628,8 @@ class TestTriggererMessageTypes:
             "SetTaskStateStore",
             "DeleteTaskStateStore",
             "ClearTaskStateStore",
+            # Sent by the task runner before the task starts, which a trigger never does.
+            "ClearXComs",
             "UpdateDagRunNote",
             # A language SDK runtime asks its supervisor's Python sidecar to resolve a mapped task.
             "ResolveArgBindings",

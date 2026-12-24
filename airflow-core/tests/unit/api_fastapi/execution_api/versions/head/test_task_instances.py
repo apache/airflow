@@ -768,6 +768,13 @@ class TestTIRunState:
         assert response.status_code == 200
         assert response.json()["xcom_keys_to_clear"] == ["own"]
 
+        response = client.delete(f"/execution/task-instances/{ti.id}/xcoms")
+
+        assert response.status_code == 204
+        assert session.execute(select(XComModel.task_instance_id, XComModel.key)).all() == [
+            (sibling.id, "sibling")
+        ]
+
     @pytest.mark.parametrize("matching_worker", [True, False])
     def test_restarting_start_distinguishes_original_worker(
         self, client, session, create_task_instance, matching_worker

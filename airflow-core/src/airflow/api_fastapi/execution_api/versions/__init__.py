@@ -72,6 +72,7 @@ from airflow.api_fastapi.execution_api.versions.v2026_12_01 import RemoveStringT
 from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
     AddAssetDescriptionField,
     AddCallbackStateEndpoint,
+    AddClearTaskInstanceXComsEndpoint,
     AddDagProcessorJobEndpoints,
     AddExecutionTimeoutToTIRunContext,
     AddExternalClearTargetField,
@@ -100,6 +101,7 @@ bundle = VersionBundle(
         AddMappedStubArgBindings,
         AddParamsToTIRunContext,
         AddReturnsDagResultToTIRunContext,
+        AddClearTaskInstanceXComsEndpoint,
     ),
     Version("2026-12-01", RemoveStringTriggerKwargs),
     Version(

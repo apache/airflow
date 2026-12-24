@@ -133,12 +133,14 @@ from airflow.sdk.execution_time.comms import (
     BundleInfo,
     ClearAssetStateStoreByName,
     ClearTaskStateStore,
+    ClearXComs,
     ConnectionResult,
     DagResult,
     DagRunStateResult,
     DeferTask,
     DeleteAssetStateStoreByName,
     DeleteTaskStateStore,
+    DeleteXCom,
     DRCount,
     ErrorResponse,
     GetAssetByName,
@@ -5617,7 +5619,9 @@ class TestRuntimeTaskInstance:
             pytest.param(5, id="map_index_positive"),
         ],
     )
-    def test_xcom_clearing_includes_map_index(self, create_runtime_ti, mock_supervisor_comms, map_index):
+    def test_xcom_clearing_with_a_custom_backend_includes_map_index(
+        self, create_runtime_ti, mock_supervisor_comms, monkeypatch, map_index
+    ):
         """Test that XCom clearing during task execution properly passes map_index."""
 
         task = BaseOperator(task_id="test_task")
@@ -5632,7 +5636,11 @@ class TestRuntimeTaskInstance:
             xcom_keys_to_clear=["key1", "key2", "key3"],
         )
 
-        with mock.patch.object(XCom, "delete") as mock_delete:
+        class CustomXCom(BaseXCom):
+            pass
+
+        monkeypatch.setattr("airflow.sdk.execution_time.task_runner.XCom", CustomXCom)
+        with mock.patch.object(CustomXCom, "delete", autospec=True) as mock_delete:
             run(runtime_ti, context=runtime_ti.get_template_context(), log=mock.MagicMock())
 
             # Verify that XCom.delete was called for each key with the correct map_index
@@ -5661,6 +5669,27 @@ class TestRuntimeTaskInstance:
             ]
             mock_delete.assert_has_calls(expected_calls)
 
+    def test_xcom_clearing_sends_one_request(self, create_runtime_ti, mock_supervisor_comms):
+        """With the default backend, the XComs of the earlier try take one request, however many there are."""
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="test_task"))
+        runtime_ti._ti_context_from_server = TIRunContext(
+            dag_run=runtime_ti._ti_context_from_server.dag_run,
+            task_reschedule_count=0,
+            max_tries=1,
+            should_retry=False,
+            xcom_keys_to_clear=[f"return_value_{index}" for index in range(100)],
+        )
+
+        run(runtime_ti, context=runtime_ti.get_template_context(), log=structlog.get_logger())
+
+        messages = [
+            call.args[0] if call.args else call.kwargs["msg"]
+            for call in mock_supervisor_comms.send.call_args_list
+        ]
+        assert [msg for msg in messages if isinstance(msg, (ClearXComs, DeleteXCom, GetXCom))] == [
+            ClearXComs(ti_id=runtime_ti.id)
+        ]
+
     def test_xcom_clearing_without_keys_to_clear(self, create_runtime_ti, mock_supervisor_comms):
         """Test that no XCom clearing occurs when xcom_keys_to_clear is empty."""
         task = BaseOperator(task_id="test_task")
@@ -5672,6 +5701,11 @@ class TestRuntimeTaskInstance:
             run(runtime_ti, context=runtime_ti.get_template_context(), log=mock.MagicMock())
 
             mock_delete.assert_not_called()
+        assert not any(
+            isinstance(arg, ClearXComs)
+            for call in mock_supervisor_comms.send.call_args_list
+            for arg in (*call.args, *call.kwargs.values())
+        )
 
     def test_xcom_push_pull_with_slash_in_key(self, create_runtime_ti, mock_supervisor_comms):
         """

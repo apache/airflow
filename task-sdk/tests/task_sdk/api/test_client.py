@@ -1234,6 +1234,19 @@ class TestXCOMOperations:
     response parsing.
     """
 
+    def test_clear(self):
+        ti_id = uuid6.uuid7()
+        requests = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            requests.append((request.method, request.url.path))
+            return httpx2.Response(status_code=204)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        assert client.xcoms.clear(ti_id) == OKResponse(ok=True)
+        assert requests == [("DELETE", f"/task-instances/{ti_id}/xcoms")]
+
     @pytest.mark.parametrize(
         "value",
         [

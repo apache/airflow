@@ -655,8 +655,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         """
         Delete the XComs in ``ti_context.xcom_keys_to_clear`` so the launched runtime does not have to.
 
-        Like ``XCom.delete``, this reads, deletes, then purges each XCom. A failure fails this try, as it
-        does for a Python task.
+        With the default XCom backend, one request deletes them all. With a custom one, this reads, deletes,
+        then purges each XCom, like ``XCom.delete``. A failure fails this try, as it does for a Python task.
 
         Also fills in the worker's default ``execution_timeout`` when the task sets none, and resolves
         ``ti_context.params``: the Dag run conf goes on top when ``[core] dag_run_conf_overrides_params``
@@ -686,7 +686,18 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         if execution_timeout is None:
             execution_timeout = self._default_execution_timeout
         self._execution_timeout_seconds = execution_timeout
-        for key in ti_context.xcom_keys_to_clear or ():
+        keys_to_clear = ti_context.xcom_keys_to_clear or []
+        if keys_to_clear and not runs_in_sidecar(_get_xcom_backend()):
+            # Nothing to purge from a backend, so one request deletes them all.
+            self.process_log.debug("Clearing XComs", count=len(keys_to_clear))
+            try:
+                self.client.xcoms.clear(ti.id)
+            except Exception as e:
+                self.process_log.exception("Failed to clear XComs; not running the task")
+                self._fail_before_start(ti_context, f"Failed to clear XComs: {e}")
+                return None
+            keys_to_clear = []
+        for key in keys_to_clear:
             self.process_log.debug("Clearing XCom with key", key=key)
             try:
                 _, purge = self._delete_xcom(

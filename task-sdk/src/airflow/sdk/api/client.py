@@ -852,6 +852,11 @@ class XComOperations:
         # decouple from the server response string
         return OKResponse(ok=True)
 
+    def clear(self, ti_id: uuid.UUID) -> OKResponse:
+        """Delete every XCom of a task instance via the API server."""
+        self.client.delete(f"{_path('task-instances', ti_id)}/xcoms")
+        return OKResponse(ok=True)
+
     def get_sequence_item(
         self,
         dag_id: str,

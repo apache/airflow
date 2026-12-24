@@ -1109,20 +1109,13 @@ except TimeoutError:
 
 
 class TestPopenActivitySubprocessClearXComs:
-    @pytest.mark.parametrize(
-        ("map_index", "query"),
-        [
-            pytest.param(-1, "", id="unmapped"),
-            pytest.param(0, "map_index=0", id="map-index-0"),
-            pytest.param(2, "map_index=2", id="map-index-2"),
-        ],
-    )
+    @pytest.mark.parametrize("map_index", [pytest.param(-1, id="unmapped"), pytest.param(2, id="mapped")])
     @pytest.mark.log_level(logging.DEBUG)
     @patch.object(ActivitySubprocess, "_register_pipe_readers", autospec=True)
     @patch("airflow.sdk.coordinators._subprocess._accept_connections", autospec=True)
     @patch("airflow.sdk.coordinators._subprocess.subprocess.Popen", autospec=True)
-    def test_deletes_listed_xcoms_before_the_runtime_gets_the_task(
-        self, mock_popen, mock_accept, mock_register, make_ti_context_dict, captured_logs, map_index, query
+    def test_deletes_the_xcoms_in_one_request_before_the_runtime_gets_the_task(
+        self, mock_popen, mock_accept, mock_register, make_ti_context_dict, captured_logs, map_index
     ):
         ti = _make_ti(map_index=map_index)
         ti_context = {
@@ -1133,15 +1126,15 @@ class TestPopenActivitySubprocessClearXComs:
         }
         events: list = []
 
-        def logged_keys() -> list[tuple[str, str, str]]:
+        def logged_counts() -> list[tuple[str, str, int]]:
             return [
-                (log["logger"], log["level"], log["key"])
+                (log["logger"], log["level"], log["count"])
                 for log in captured_logs
-                if log.get("event") == "Clearing XCom with key"
+                if log.get("event") == "Clearing XComs"
             ]
 
         def handle_request(request: httpx2.Request) -> httpx2.Response:
-            events.append((request.method, request.url.path, request.url.query.decode(), logged_keys()))
+            events.append((request.method, request.url.path, logged_counts()))
             if request.url.path.endswith("/run"):
                 return httpx2.Response(200, json=ti_context)
             return httpx2.Response(200, json={})
@@ -1167,12 +1160,9 @@ class TestPopenActivitySubprocessClearXComs:
             subprocess_logs_to_stdout=False,
         )
 
-        first = ("task", "debug", "return_value")
-        second = ("task", "debug", "skipmixin_key")
         assert events == [
-            ("PATCH", f"/task-instances/{ti.id}/run", "", []),
-            ("DELETE", "/xcoms/tutorial_dag/run_1/task_1/return_value", query, [first]),
-            ("DELETE", "/xcoms/tutorial_dag/run_1/task_1/skipmixin_key", query, [first, second]),
+            ("PATCH", f"/task-instances/{ti.id}/run", []),
+            ("DELETE", f"/task-instances/{ti.id}/xcoms", [("task", "debug", 2)]),
             ("StartupDetails", TIRunContext.model_validate({**ti_context, "xcom_keys_to_clear": []})),
         ]
 
@@ -1188,7 +1178,7 @@ class TestPopenActivitySubprocessClearXComs:
     # unreachable fails at once instead of after the client's retries and their waits.
     @patch.object(Client, "_request_with_retry", Client._request_without_retry)
     @patch.object(ActivitySubprocess, "send_msg", autospec=True)
-    def test_fails_the_try_without_starting_the_task_when_an_xcom_cannot_be_deleted(
+    def test_fails_the_try_without_starting_the_task_when_the_xcoms_cannot_be_deleted(
         self,
         mock_send_msg,
         make_ti_context_dict,
@@ -1214,8 +1204,6 @@ class TestPopenActivitySubprocessClearXComs:
             if request.url.path.endswith("/run"):
                 return httpx2.Response(200, json=ti_context)
             if request.method == "DELETE":
-                if not request.url.path.endswith("/skipmixin_key"):
-                    return httpx2.Response(200, json={})
                 if delete_error == "unreachable":
                     raise httpx2.ConnectError("Connection refused", request=request)
                 return httpx2.Response(403, json={"detail": "Forbidden"})
@@ -1236,17 +1224,15 @@ class TestPopenActivitySubprocessClearXComs:
         mock_send_msg.assert_not_called()
         assert requests == [
             ("PATCH", f"/task-instances/{ti.id}/run"),
-            ("DELETE", "/xcoms/tutorial_dag/run_1/task_1/return_value"),
-            ("DELETE", "/xcoms/tutorial_dag/run_1/task_1/skipmixin_key"),
+            ("DELETE", f"/task-instances/{ti.id}/xcoms"),
             ("PATCH", f"/task-instances/{ti.id}/state"),
         ]
         assert reports == [
-            (state, "2026-01-02T03:04:05Z", f"Failed to clear XCom 'skipmixin_key': {error_text}"),
+            (state, "2026-01-02T03:04:05Z", f"Failed to clear XComs: {error_text}"),
         ]
         assert proc.final_state == state
         assert {
-            "event": "Failed to clear XCom; not running the task",
-            "key": "skipmixin_key",
+            "event": "Failed to clear XComs; not running the task",
             "level": "error",
             "logger": "task",
             "timestamp": ANY,

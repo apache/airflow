@@ -159,6 +159,16 @@ class AddCallbackStateEndpoint(VersionChange):
     )
 
 
+class AddClearTaskInstanceXComsEndpoint(VersionChange):
+    """Add the endpoint that deletes every XCom of a task instance in one request."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        endpoint("/task-instances/{task_instance_id}/xcoms", ["DELETE"]).didnt_exist,
+    )
+
+
 class ResolveOmittedXComMapIndexByTaskDefinition(VersionChangeWithSideEffects):
     """
     Resolve an omitted XCom ``map_index`` by the producing task's definition.

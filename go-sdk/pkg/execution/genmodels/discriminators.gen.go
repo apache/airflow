@@ -34,6 +34,7 @@ const (
 	TypeClearAssetStateStoreByName  = "ClearAssetStateStoreByName"
 	TypeClearAssetStateStoreByURI   = "ClearAssetStateStoreByUri"
 	TypeClearTaskStateStore         = "ClearTaskStateStore"
+	TypeClearXComs                  = "ClearXComs"
 	TypeConnectionResult            = "ConnectionResult"
 	TypeCreateHITLDetailPayload     = "CreateHITLDetailPayload"
 	TypeDRCount                     = "DRCount"
@@ -158,6 +159,9 @@ func EnsureType(m any) any {
 		return b
 	case ClearTaskStateStore:
 		b.Type = TypeClearTaskStateStore
+		return b
+	case ClearXComs:
+		b.Type = TypeClearXComs
 		return b
 	case ConnectionResult:
 		b.Type = TypeConnectionResult
