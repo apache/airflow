@@ -239,7 +239,7 @@
       "durationGte": "최소 실행 시간(초)",
       "durationGteHint": "매핑된 태스크의 경우 모든 인스턴스에 걸친 총 소요 시간을 기준으로 합니다.",
       "mapIndex": "최소 맵 인덱스",
-      "mapIndexHint": "맵 인덱스가 이 값 이상까지 있는 매핑된 태스크만 표시합니다.",
+      "mapIndexHint": "이 값 이상의 맵 인덱스가 있는 매핑된 태스크만 표시합니다.",
       "selectStatus": "상태 선택",
       "selectTaskGroup": "태스크 그룹 선택",
       "title": "태스크 필터"
