@@ -1,4 +1,3 @@
-#
 # Licensed to the Apache Software Foundation (ASF) under one
 # or more contributor license agreements.  See the NOTICE file
 # distributed with this work for additional information
@@ -17,12 +16,11 @@
 # under the License.
 
 """
-Add is_pause_locked to DagModel.
+Add is_paused to asset_watcher.
 
-Revision ID: a7d3c5e19b24
+Revision ID: c0d0fcb49ef0
 Revises: 4ab694e831b7
-Create Date: 2026-12-10 09:00:00.000000
-
+Create Date: 2026-11-22 07:15:00.000000
 """
 
 from __future__ import annotations
@@ -30,9 +28,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-from airflow.migrations.utils import disable_sqlite_fkeys
-
-revision = "a7d3c5e19b24"
+revision = "c0d0fcb49ef0"
 down_revision = "4ab694e831b7"
 branch_labels = None
 depends_on = None
@@ -40,16 +36,12 @@ airflow_version = "3.5.0"
 
 
 def upgrade():
-    """Add the Dag is_pause_locked column."""
-    with disable_sqlite_fkeys(op):
-        with op.batch_alter_table("dag", schema=None) as batch_op:
-            batch_op.add_column(
-                sa.Column("is_pause_locked", sa.Boolean(), nullable=False, server_default="0")
-            )
+    """Add is_paused to asset_watcher table."""
+    with op.batch_alter_table("asset_watcher", schema=None) as batch_op:
+        batch_op.add_column(sa.Column("is_paused", sa.Boolean(), nullable=False, server_default=sa.false()))
 
 
 def downgrade():
-    """Remove the Dag is_pause_locked column."""
-    with disable_sqlite_fkeys(op):
-        with op.batch_alter_table("dag", schema=None) as batch_op:
-            batch_op.drop_column("is_pause_locked")
+    """Remove is_paused from asset_watcher table."""
+    with op.batch_alter_table("asset_watcher", schema=None) as batch_op:
+        batch_op.drop_column("is_paused")

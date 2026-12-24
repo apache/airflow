@@ -26,6 +26,8 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.orm import selectinload
 
 from airflow.api.common import delete_dag as delete_dag_module
+from airflow.api_fastapi.app import get_auth_manager
+from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity, DagDetails
 from airflow.api_fastapi.common.asset_expression import redact_asset_expression
 from airflow.api_fastapi.common.dagbag import DagBagDep, get_latest_version_of_dag
 from airflow.api_fastapi.common.db.common import SessionDep, apply_filters_to_select, paginated_select
@@ -95,6 +97,9 @@ from airflow.utils.state import DagRunState, DagSchedulingState
 dags_router = AirflowRouter(tags=["DAG"], prefix="/dags")
 
 
+_DAG_RUN_ORDER_BY_KEYS = {"last_run_state", "last_run_start_date"}
+
+
 @dags_router.get("", dependencies=[Depends(requires_access_dag(method="GET"))])
 def get_dags(
     limit: QueryLimit,
@@ -143,6 +148,7 @@ def get_dags(
         ),
     ],
     readable_dags_filter: ReadableDagsFilterDep,
+    user: GetUserDep,
     session: SessionDep,
     is_favorite: QueryFavoriteFilter,
     timetable_type: Annotated[
@@ -155,6 +161,21 @@ def get_dags(
     ] = None,
 ) -> DAGCollectionResponse:
     """Get all Dags."""
+    filters_on_dag_runs = (
+        dag_run_start_date_range.is_active()
+        or dag_run_end_date_range.is_active()
+        or bool(dag_run_state.value)
+        or last_dag_run_state.value is not None
+        or any(key.lstrip("-") in _DAG_RUN_ORDER_BY_KEYS for key in order_by.value or [])
+    )
+    # The response carries no run, but which Dags match a run filter or come first in a run sort
+    # reveals run states and times, so these need the same permission as listing the runs.
+    if filters_on_dag_runs and not get_auth_manager().is_authorized_dag(
+        method="GET", access_entity=DagAccessEntity.RUN, details=DagDetails(id=None), user=user
+    ):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Filtering or sorting Dags by their runs requires Dag run read access"
+        )
     query = generate_dag_with_latest_run_query(
         max_run_filters=[
             dag_run_start_date_range,
