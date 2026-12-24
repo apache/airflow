@@ -1177,6 +1177,31 @@ class TestSnowflakeNotebookOperatorSQL:
             "EXECUTE NOTEBOOK MY_DB.MY_SCHEMA.NB('O''Brien', 'plain')"
         )
 
+    def test_rendering_parameter_with_quotes_in_jinja_expression(self):
+        """Only the rendered value is escaped for Snowflake, not the quotes of the Jinja expression."""
+        operator = SnowflakeNotebookOperator(
+            task_id=TASK_ID,
+            notebook=NOTEBOOK,
+            notebook_parameters=["{{ params['name'] }}"],
+        )
+        operator.render_template_fields({"params": {"name": "O'Brien"}})
+        assert operator.sql == "EXECUTE NOTEBOOK MY_DB.MY_SCHEMA.MY_NOTEBOOK('O''Brien')"
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="create_runtime_ti needs the Task SDK")
+    def test_sql_of_mapped_task_keeps_upstream_values(self, create_runtime_ti):
+        """Upstream values stay as they are in the SQL, next to rendered arguments of the Dag author."""
+        with DAG(TEST_DAG_ID, schedule=None, start_date=DEFAULT_DATE):
+            upstream = SnowflakeNotebookOperator(task_id="upstream", notebook=NOTEBOOK).output
+            mapped = SnowflakeNotebookOperator.partial(task_id=TASK_ID, notebook="NB_{{ ds_nodash }}").expand(
+                notebook_parameters=upstream
+            )
+        ti = create_runtime_ti(task=mapped, map_index=0)
+
+        with mock.patch.object(type(upstream), "resolve", autospec=True, return_value=[["{{ 1 / 0 }}"]]):
+            ti.render_templates(context=ti.get_template_context())
+
+        assert ti.task.sql == "EXECUTE NOTEBOOK NB_20241201('{{ 1 / 0 }}')"
+
     def test_build_sql_empty_params(self):
         operator = SnowflakeNotebookOperator(
             task_id=TASK_ID,

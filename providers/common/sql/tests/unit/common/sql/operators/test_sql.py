@@ -1043,6 +1043,151 @@ class TestIntervalCheckOperator:
             operator.execute(context=MagicMock())
 
 
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="create_runtime_ti needs the Task SDK")
+class TestGeneratedSqlOfMappedCheckOperators:
+    """Upstream values stay as they are in the generated SQL, next to rendered arguments of the Dag author."""
+
+    @staticmethod
+    def _render_mapped(
+        create_runtime_ti, operator_class, partial_kwargs, mapped_argument, upstream_value, **dag_kwargs
+    ):
+        # Native rendering would strip the quotes of a quoted name that is rendered on its own.
+        with DAG(
+            "test_dag",
+            schedule=None,
+            start_date=datetime.datetime(2017, 1, 1),
+            render_template_as_native_obj=True,
+            **dag_kwargs,
+        ):
+            upstream = EmptyOperator(task_id="upstream").output
+            mapped = operator_class.partial(task_id="check", conn_id="conn", **partial_kwargs).expand(
+                **{mapped_argument: upstream}
+            )
+        ti = create_runtime_ti(task=mapped, map_index=0)
+        with mock.patch.object(type(upstream), "resolve", autospec=True, return_value=[upstream_value]):
+            ti.render_templates(context=ti.get_template_context())
+        return ti.task
+
+    @pytest.mark.parametrize(
+        ("operator_class", "partial_kwargs", "mapped_argument", "upstream_value", "expected"),
+        [
+            pytest.param(
+                SQLTableCheckOperator,
+                {"checks": {"c": {"check_statement": "day = '{{ ds }}'"}}},
+                "table",
+                "{{ 1 / 0 }}",
+                "CASE WHEN day = '2024-12-01' THEN 1 ELSE 0 END AS c FROM {{ 1 / 0 }} )",
+                id="table-check-table",
+            ),
+            pytest.param(
+                SQLTableCheckOperator,
+                {"table": '"t_{{ ds_nodash }}"'},
+                "checks",
+                {"c": {"check_statement": "{{ 1 / 0 }}"}},
+                'CASE WHEN {{ 1 / 0 }} THEN 1 ELSE 0 END AS c FROM "t_20241201" )',
+                id="table-check-checks",
+            ),
+            pytest.param(
+                SQLTableCheckOperator,
+                {"table": "t_{{ ds_nodash }}", "checks": {"c": {"check_statement": "x > 0"}}},
+                "partition_clause",
+                "{{ 1 / 0 }}",
+                "FROM t_20241201 WHERE {{ 1 / 0 }})",
+                id="table-check-partition_clause",
+            ),
+            pytest.param(
+                SQLColumnCheckOperator,
+                {
+                    "column_mapping": {
+                        "x": {"min": {"equal_to": 0, "partition_clause": '"p_{{ ds_nodash }}"'}}
+                    }
+                },
+                "table",
+                "{{ 1 / 0 }}",
+                'SELECT MIN(x) AS x_min FROM {{ 1 / 0 }} WHERE "p_20241201")',
+                id="column-check-table",
+            ),
+            pytest.param(
+                SQLColumnCheckOperator,
+                {"table": "t_{{ ds_nodash }}"},
+                "column_mapping",
+                {"{{ 1 / 0 }}": {"min": {"equal_to": 0}}},
+                "SELECT MIN({{ 1 / 0 }}) AS {{ 1 / 0 }}_min FROM t_20241201 )",
+                id="column-check-column_mapping",
+            ),
+            pytest.param(
+                SQLColumnCheckOperator,
+                {"table": "t_{{ ds_nodash }}", "column_mapping": {"x": {"min": {"equal_to": 0}}}},
+                "partition_clause",
+                "{{ 1 / 0 }}",
+                "FROM t_20241201 WHERE {{ 1 / 0 }})",
+                id="column-check-partition_clause",
+            ),
+        ],
+    )
+    def test_table_and_column_check(
+        self, create_runtime_ti, operator_class, partial_kwargs, mapped_argument, upstream_value, expected
+    ):
+        task = self._render_mapped(
+            create_runtime_ti, operator_class, partial_kwargs, mapped_argument, upstream_value
+        )
+
+        assert expected in " ".join(task.sql.split())
+
+    def test_custom_jinja_delimiters(self, create_runtime_ti):
+        task = self._render_mapped(
+            create_runtime_ti,
+            SQLTableCheckOperator,
+            {"checks": {"c": {"check_statement": "day = '[[ ds ]]'"}}},
+            "table",
+            "[[ 1 / 0 ]]",
+            jinja_environment_kwargs={"variable_start_string": "[[", "variable_end_string": "]]"},
+        )
+
+        assert "CASE WHEN day = '2024-12-01' THEN 1 ELSE 0 END AS c FROM [[ 1 / 0 ]] )" in " ".join(
+            task.sql.split()
+        )
+
+    @pytest.mark.parametrize(
+        ("partial_kwargs", "mapped_argument", "upstream_value", "expected"),
+        [
+            pytest.param(
+                {
+                    "metrics_thresholds": {"MAX(c_{{ ds_nodash }})": 1},
+                    "date_filter_column": "d_{{ ds_nodash }}",
+                },
+                "table",
+                "{{ 1 / 0 }}",
+                "SELECT MAX(c_20241201) FROM {{ 1 / 0 }} WHERE d_20241201=",
+                id="table",
+            ),
+            pytest.param(
+                {"table": "s_{{ ds_nodash }}.sql"},
+                "metrics_thresholds",
+                {"{{ 1 / 0 }}": 1},
+                "SELECT {{ 1 / 0 }} FROM s_20241201.sql WHERE ds=",
+                id="metrics_thresholds",
+            ),
+            pytest.param(
+                {"table": "t_{{ ds_nodash }}", "metrics_thresholds": {"MAX(c)": 1}},
+                "date_filter_column",
+                "{{ 1 / 0 }}",
+                "SELECT MAX(c) FROM t_20241201 WHERE {{ 1 / 0 }}=",
+                id="date_filter_column",
+            ),
+        ],
+    )
+    def test_interval_check(
+        self, create_runtime_ti, partial_kwargs, mapped_argument, upstream_value, expected
+    ):
+        task = self._render_mapped(
+            create_runtime_ti, SQLIntervalCheckOperator, partial_kwargs, mapped_argument, upstream_value
+        )
+
+        assert task.sql1 == f"{expected}'2024-12-01'"
+        assert task.sql2 == f"{expected}'2024-11-24'"
+
+
 class TestThresholdCheckOperator:
     def _construct_operator(self, sql, min_threshold, max_threshold):
         dag = DAG("test_dag", schedule=None, start_date=datetime.datetime(2017, 1, 1))

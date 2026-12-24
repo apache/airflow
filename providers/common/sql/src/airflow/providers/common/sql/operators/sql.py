@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -40,6 +41,8 @@ from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.utils.helpers import merge_dicts
 
 if TYPE_CHECKING:
+    import jinja2
+
     from airflow.providers.common.compat.sdk import Context
     from airflow.providers.openlineage.extractors import OperatorLineage
 
@@ -168,6 +171,46 @@ class SQLCheckResult:
 
     params: dict | None = None
     """Arbitrary key-value pairs with check-specific context, e.g. accept_none or partition_clause."""
+
+
+def _escape_jinja(value: Any, jinja_env: jinja2.Environment) -> Any:
+    """Escape upstream data so that rendering a query that contains it gives the data back unchanged."""
+    if isinstance(value, dict):
+        return {_escape_jinja(k, jinja_env): _escape_jinja(v, jinja_env) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_escape_jinja(v, jinja_env) for v in value]
+    if not isinstance(value, str):
+        return value
+    markers = (
+        jinja_env.variable_start_string,
+        jinja_env.block_start_string,
+        jinja_env.comment_start_string,
+        jinja_env.line_statement_prefix,
+        jinja_env.line_comment_prefix,
+    )
+    # Escape each "{" rather than each "{{": two values without a marker can still form one where they
+    # meet in the query, such as "orders{" followed by "{ ds }}".
+    first_characters = re.escape("".join({marker[0] for marker in markers if marker}))
+    start, end = jinja_env.variable_start_string, jinja_env.variable_end_string
+    return re.sub(f"[{first_characters}]", lambda match: f"{start} {match[0]!r} {end}", value)
+
+
+def _copy_with_escaped_upstream_values(
+    operator: Any, arguments: Iterable[str], jinja_env: jinja2.Environment, seen_oids: set[int]
+) -> Any:
+    """
+    Copy a check operator to build its SQL from, with the values that came from upstream escaped.
+
+    Rendering that SQL turns the escaped values back into the original text. Arguments such as ``checks``
+    are not rendered, and ``execute()`` matches them with the query results, so the operator itself keeps
+    the original values.
+    """
+    escaped = copy.copy(operator)
+    for name in arguments:
+        value = getattr(operator, name)
+        if id(value) in seen_oids:
+            setattr(escaped, name, _escape_jinja(value, jinja_env))
+    return escaped
 
 
 class BaseSQLOperator(BaseOperator):
@@ -694,15 +737,31 @@ class SQLColumnCheckOperator(BaseSQLOperator):
         self.partition_clause = _initialize_partition_clause(partition_clause)
         self.accept_none = accept_none
 
-        def _build_checks_sql():
-            for column, checks in self.column_mapping.items():
-                for check, check_values in checks.items():
-                    self._column_mapping_validation(check, check_values)
-                yield self._generate_sql_query(column, checks)
+        for checks in self.column_mapping.values():
+            for check, check_values in checks.items():
+                self._column_mapping_validation(check, check_values)
 
-        checks_sql = "UNION ALL".join(_build_checks_sql())
+        self.sql = self._build_sql()
 
-        self.sql = f"SELECT col_name, check_type, check_result FROM ({checks_sql}) AS check_columns"
+    def _build_sql(self) -> str:
+        checks_sql = "UNION ALL".join(
+            self._generate_sql_query(column, checks) for column, checks in self.column_mapping.items()
+        )
+        return f"SELECT col_name, check_type, check_result FROM ({checks_sql}) AS check_columns"
+
+    def _do_render_template_fields(
+        self,
+        parent: Any,
+        template_fields: Iterable[str],
+        context: Context,
+        jinja_env: jinja2.Environment,
+        seen_oids: set[int],
+    ) -> None:
+        # seen_oids holds the ids of upstream values, which stay as they are when sql is rendered.
+        if parent is self and seen_oids and self.sql == self._build_sql():
+            arguments = ("table", "partition_clause", "column_mapping")
+            self.sql = _copy_with_escaped_upstream_values(self, arguments, jinja_env, seen_oids)._build_sql()
+        super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
 
     def execute(self, context: Context):
         hook = self.get_db_hook()
@@ -1014,7 +1073,24 @@ class SQLTableCheckOperator(BaseSQLOperator):
         self.checks = checks
         self.partition_clause = _initialize_partition_clause(partition_clause)
         self.accept_none = accept_none
-        self.sql = f"SELECT check_name, check_result FROM ({self._generate_sql_query()}) AS check_table"
+        self.sql = self._build_sql()
+
+    def _build_sql(self) -> str:
+        return f"SELECT check_name, check_result FROM ({self._generate_sql_query()}) AS check_table"
+
+    def _do_render_template_fields(
+        self,
+        parent: Any,
+        template_fields: Iterable[str],
+        context: Context,
+        jinja_env: jinja2.Environment,
+        seen_oids: set[int],
+    ) -> None:
+        # seen_oids holds the ids of upstream values, which stay as they are when sql is rendered.
+        if parent is self and seen_oids and self.sql == self._build_sql():
+            arguments = ("table", "partition_clause", "checks")
+            self.sql = _copy_with_escaped_upstream_values(self, arguments, jinja_env, seen_oids)._build_sql()
+        super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
 
     def execute(self, context: Context):
         hook = self.get_db_hook()
@@ -1425,13 +1501,31 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
         self.metrics_sorted = sorted(metrics_thresholds.keys())
         self.date_filter_column = date_filter_column
         self.days_back = -abs(days_back)
-        sqlexp = ", ".join(self.metrics_sorted)
-        sqlt = f"SELECT {sqlexp} FROM {table} WHERE {date_filter_column}="
-
-        self.sql1 = f"{sqlt}'{{{{ ds }}}}'"
-        self.sql2 = f"{sqlt}'{{{{ macros.ds_add(ds, {self.days_back}) }}}}'"
         # Save all queries as `sql` attr - similar to other sql operators (to be used by listeners).
-        self.sql: list[str] = [self.sql1, self.sql2]
+        self.sql: list[str] = self._build_sql()
+        self.sql1 = self.sql[0]
+        self.sql2 = self.sql[1]
+
+    def _build_sql(self) -> list[str]:
+        select = f"SELECT {', '.join(self.metrics_sorted)} FROM {self.table} WHERE {self.date_filter_column}="
+        return [f"{select}'{{{{ ds }}}}'", f"{select}'{{{{ macros.ds_add(ds, {self.days_back}) }}}}'"]
+
+    def _do_render_template_fields(
+        self,
+        parent: Any,
+        template_fields: Iterable[str],
+        context: Context,
+        jinja_env: jinja2.Environment,
+        seen_oids: set[int],
+    ) -> None:
+        # As in SQLTableCheckOperator, for the two queries of this operator.
+        if parent is self and seen_oids and [self.sql1, self.sql2] == self._build_sql():
+            arguments = ("table", "date_filter_column")
+            escaped = _copy_with_escaped_upstream_values(self, arguments, jinja_env, seen_oids)
+            if id(self.metrics_thresholds) in seen_oids:
+                escaped.metrics_sorted = _escape_jinja(self.metrics_sorted, jinja_env)
+            self.sql1, self.sql2 = escaped._build_sql()
+        super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
 
     def execute(self, context: Context):
         # Re-set with templated queries
