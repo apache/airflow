@@ -195,6 +195,17 @@ class TestGetConnection:
             "extra": '{"headers": "header"}',
         }
 
+    @mock.patch(
+        "airflow.api_fastapi.execution_api.routes.connections.resolve_connection",
+        autospec=True,
+    )
+    def test_connection_get_rejects_dot_segments(self, resolve_connection, client):
+        # Percent-encoded, as the Task SDK client sends it, so the client does not collapse the dot segments.
+        response = client.get("/execution/connections/..%2Fconfig%2Fdb")
+
+        assert response.status_code == 422
+        resolve_connection.assert_not_awaited()
+
     def test_connection_get_not_found(self, client):
         response = client.get("/execution/connections/non_existent_test_conn")
 

@@ -36,6 +36,15 @@ from tests_common.test_utils.db import clear_db_variables
 pytestmark = pytest.mark.db_test
 
 
+# Sent percent-encoded, as the Task SDK client does, so the client does not collapse the dot segments.
+DOT_SEGMENT_KEYS = [
+    pytest.param("..%2Fconfig%2Fsecret", id="parent"),
+    pytest.param("a%2F..%2F..%2Fconfig", id="parent-after-a-segment"),
+    pytest.param("%2E%2Fkey", id="current"),
+    pytest.param("%2E%2E", id="parent-alone"),
+]
+
+
 @pytest.fixture(autouse=True)
 def setup_method():
     clear_db_variables()
@@ -155,6 +164,17 @@ class TestGetVariable:
                 "reason": "not_found",
             }
         }
+
+    @pytest.mark.parametrize("encoded_key", DOT_SEGMENT_KEYS)
+    @mock.patch(
+        "airflow.api_fastapi.execution_api.routes.variables.resolve_variable",
+        autospec=True,
+    )
+    def test_variable_get_rejects_dot_segments(self, resolve_variable, client, encoded_key):
+        response = client.get(f"/execution/variables/{encoded_key}")
+
+        assert response.status_code == 422
+        resolve_variable.assert_not_awaited()
 
     @pytest.mark.usefixtures("access_denied")
     def test_variable_get_access_denied(self, client, caplog):
@@ -305,6 +325,12 @@ class TestPutVariable:
         }
         assert any(msg.startswith("Checking write access for task instance") for msg in caplog.messages)
 
+    def test_variable_put_rejects_dot_segments(self, client, session):
+        response = client.put("/execution/variables/..%2Fescaped", json={"value": "value"})
+
+        assert response.status_code == 422
+        assert session.scalars(select(Variable)).all() == []
+
 
 class TestGetVariableKeys:
     @pytest.mark.parametrize(
@@ -391,6 +417,14 @@ class TestDeleteVariable:
 
         vars = session.scalars(select(Variable)).all()
         assert len(vars) == len(keys_to_create) - 1
+
+    def test_should_not_delete_variable_with_dot_segments(self, client, session):
+        Variable.set(key="../escaped", value="value")
+
+        response = client.delete("/execution/variables/..%2Fescaped")
+
+        assert response.status_code == 422
+        assert [var.key for var in session.scalars(select(Variable))] == ["../escaped"]
 
     def test_should_not_delete_variable(self, client, session):
         Variable.set(key="key", value="value")
