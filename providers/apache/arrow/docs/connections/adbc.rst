@@ -110,7 +110,7 @@ Extra (JSON)
            * - ``adbc.connection.autocommit``
              - string
              - Configure the initial connection mode and the default mode for
-               ``get_records()``. Use ``"true"`` for autocommit-only drivers.
+               ``get_records()`` and ``get_first()``. Use ``"true"`` for autocommit-only drivers.
                The default is ``"false"`` to preserve transactional behavior.
            * - ``adbc.connection.read_only``
              - string
@@ -125,7 +125,8 @@ Extra (JSON)
         All other keys are driver-specific.
 
         To override this connection setting for a particular read, pass
-        ``autocommit=True`` or ``autocommit=False`` to ``get_records()``.
+        ``autocommit=True`` or ``autocommit=False`` to ``get_records()`` or ``get_first()``.
+        The connection test also uses the configured mode through ``get_first()``.
         For ``run()`` and ``insert_rows()``, pass ``autocommit=True``
         explicitly when using an autocommit-only driver. Unsupported explicit
         transaction requests raise the driver error.

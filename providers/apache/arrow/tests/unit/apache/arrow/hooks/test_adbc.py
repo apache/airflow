@@ -666,3 +666,61 @@ class TestAdbcHook:
         kw = mock_connect.call_args.kwargs
         assert kw["conn_kwargs"] == {}
         assert kw["entrypoint"] is None
+
+    @pytest.mark.parametrize("operation", ["get_first", "test_connection"])
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect", autospec=True)
+    def test_autocommit_only_driver_first_row_and_connection_test(self, mock_connect, operation):
+        connection = Connection(
+            conn_id="adbc_default",
+            conn_type="adbc",
+            extra=json.dumps(
+                {"driver": "adbc_driver_sqlite", "conn_kwargs": {"adbc.connection.autocommit": "true"}}
+            ),
+        )
+        hook = self._make_real_conn_hook(connection)
+        hook.__dict__["_driver_path"] = "adbc_driver_sqlite"
+        self.cur.fetchone.return_value = (1,)
+
+        def connect_autocommit_only(*, autocommit, **kwargs):
+            if not autocommit:
+                raise dbapi.NotSupportedError("autocommit only")
+            return self.conn
+
+        def reject_transaction(autocommit):
+            if not autocommit:
+                raise dbapi.NotSupportedError("autocommit only")
+
+        mock_connect.side_effect = connect_autocommit_only
+        self.conn.adbc_connection.set_autocommit.side_effect = reject_transaction
+
+        if operation == "get_first":
+            assert hook.get_first("SELECT 1") == (1,)
+        else:
+            assert hook.test_connection() == (True, "Connection successfully tested")
+
+        assert mock_connect.call_args.kwargs["autocommit"] is True
+        self.conn.adbc_connection.set_autocommit.assert_called_once_with(True)
+        self.conn.commit.assert_not_called()
+        self.conn.close.assert_called_once()
+
+    @pytest.mark.parametrize(("configured", "autocommit"), [("false", True), ("true", False)])
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect", autospec=True)
+    def test_get_first_autocommit_override(self, mock_connect, configured, autocommit):
+        connection = Connection(
+            conn_id="adbc_default",
+            conn_type="adbc",
+            extra=json.dumps(
+                {
+                    "driver": "adbc_driver_sqlite",
+                    "conn_kwargs": {"adbc.connection.autocommit": configured},
+                }
+            ),
+        )
+        hook = self._make_real_conn_hook(connection)
+        hook.__dict__["_driver_path"] = "adbc_driver_sqlite"
+        mock_connect.return_value = self.conn
+        self.cur.fetchone.return_value = (42,)
+
+        assert hook.get_first("SELECT ?", parameters=(42,), autocommit=autocommit) == (42,)
+        self.conn.adbc_connection.set_autocommit.assert_called_once_with(autocommit)
+        assert self.conn.commit.call_count == (0 if autocommit else 1)

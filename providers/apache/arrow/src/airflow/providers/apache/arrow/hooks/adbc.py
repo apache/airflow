@@ -32,6 +32,7 @@ from more_itertools import chunked
 from pyarrow import RecordBatch, Schema, array, schema
 
 from airflow.providers.common.sql.dialects.dialect import Dialect
+from airflow.providers.common.sql.hooks.handlers import fetch_one_handler
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 
 if TYPE_CHECKING:
@@ -97,7 +98,7 @@ class AdbcHook(DbApiHook):
           ``"adbc.connection.current_catalog": "my_catalog"``,
           ``"adbc.connection.current_db_schema": "my_schema"``.
           The hook uses ``adbc.connection.autocommit`` to select the DBAPI connection's
-          initial mode and the default for ``get_records()`` (default: ``"false"``).
+          initial mode and the default for ``get_records()`` and ``get_first()`` (default: ``"false"``).
           Short names such as ``autocommit`` or ``read_only`` are **not**
           recognized by ADBC drivers and will raise ``NotSupportedError``.
         - dialect: SQL dialect name (default: "default").
@@ -275,6 +276,27 @@ class AdbcHook(DbApiHook):
             autocommit=self._default_autocommit if autocommit is None else autocommit,
             parameters=parameters,
             handler=fetch_all_handler,
+        )
+
+    def get_first(
+        self,
+        sql: str | list[str],
+        parameters: Iterable | Mapping[str, Any] | None = None,
+        *,
+        autocommit: bool | None = None,
+    ) -> Any:
+        """
+        Execute the sql and return the first resulting row.
+
+        :param sql: the sql statement to be executed (str) or a list of sql statements to execute
+        :param parameters: The parameters to render the SQL query with.
+        :param autocommit: Override the connection's configured autocommit mode, if provided.
+        """
+        return self.run(
+            sql=sql,
+            autocommit=self._default_autocommit if autocommit is None else autocommit,
+            parameters=parameters,
+            handler=fetch_one_handler,
         )
 
     def _run_command(self, cur, sql_statement, parameters):
