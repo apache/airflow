@@ -28,16 +28,20 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from fastapi import Request
 from sqlalchemy import delete
 
 import airflow.sdk.api.client as client_module
 from airflow._shared.timezones import timezone
+from airflow.api_fastapi.execution_api.datamodels.token import TIClaims, TIToken
+from airflow.api_fastapi.execution_api.security import _jwt_bearer
 from airflow.models.asset import AssetActive, AssetModel
 from airflow.models.asset_state_store import AssetStateStoreModel
 from airflow.models.connection import Connection
+from airflow.models.connection_test import ConnectionTestRequest
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.variable import Variable
 from airflow.models.xcom import XCOM_RETURN_KEY, XComModelV2
@@ -54,12 +58,17 @@ from airflow.sdk.api.datamodels._generated import (
     XComSequenceIndexResponse,
     XComSequenceSliceResponse,
 )
-from airflow.sdk.exceptions import ErrorType, TaskAlreadyRunningError
+from airflow.sdk.exceptions import ConnectionTestAlreadyStartedError, ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time.comms import ErrorResponse, OKResponse, XComCountResponse
 from airflow.utils.session import create_session
 from airflow.utils.state import TaskInstanceState
 
-from tests_common.test_utils.db import clear_db_assets, clear_db_connections, clear_db_variables
+from tests_common.test_utils.db import (
+    clear_db_assets,
+    clear_db_connection_tests,
+    clear_db_connections,
+    clear_db_variables,
+)
 
 pytestmark = pytest.mark.db_test
 
@@ -292,6 +301,37 @@ class TestTaskInstanceOperations:
         session.commit()
         with pytest.raises(ServerResponseError):
             task_sdk_client.task_instances.start(ti.id, 1, timezone.utcnow())
+
+
+class TestConnectionTestOperations:
+    @pytest.fixture(autouse=True)
+    def _clear_connection_tests(self):
+        clear_db_connection_tests()
+        yield
+        clear_db_connection_tests()
+
+    @pytest.fixture(autouse=True)
+    def _use_workload_token(self, in_process_execution_api):
+        """The in-process client is given an execution token, which these routes refuse."""
+
+        async def issue_workload_token(request: Request) -> TIToken:
+            return TIToken(
+                id=UUID(request.path_params["connection_test_id"]), claims=TIClaims(scope="workload")
+            )
+
+        overrides = in_process_execution_api.app.dependency_overrides
+        original = overrides[_jwt_bearer]
+        overrides[_jwt_bearer] = issue_workload_token
+        yield
+        overrides[_jwt_bearer] = original
+
+    def test_get_connection_twice(self, task_sdk_client, session):
+        connection_test = ConnectionTestRequest(connection_id="test_conn", conn_type="postgres")
+        session.add(connection_test)
+        session.commit()
+        assert task_sdk_client.connection_tests.get_connection(connection_test.id).conn_id == "test_conn"
+        with pytest.raises(ConnectionTestAlreadyStartedError):
+            task_sdk_client.connection_tests.get_connection(connection_test.id)
 
 
 class TestDagRunOperations:
