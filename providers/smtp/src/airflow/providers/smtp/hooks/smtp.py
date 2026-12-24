@@ -303,14 +303,16 @@ class SmtpHook(BaseHook):
     def test_connection(self) -> tuple[bool, str]:
         """Test SMTP connectivity from UI."""
         try:
-            if self._smtp_client is not None:
+            if isinstance(self._smtp_client, smtplib.SMTP):
                 # Reuse the already open connection; entering a nested context
                 # would close it on exit and break the outer context.
-                existing_smtp_client = cast("smtplib.SMTP_SSL | smtplib.SMTP", self._smtp_client)
-                status = existing_smtp_client.noop()
+                status = self._smtp_client.noop()
                 if status[0] == 250:
                     return True, "Connection successfully tested"
                 return False, "Failed to establish connection"
+            if self._smtp_client is not None:
+                # An async client is already open; do not disturb it.
+                return False, "An async SMTP connection is already open; use atest_connection() to test it"
             with self as smtp_hook:
                 smtp_client = smtp_hook._smtp_client
                 if smtp_client is not None:
@@ -332,6 +334,9 @@ class SmtpHook(BaseHook):
                 if response.code == 250:
                     return True, "Async connection successfully tested"
                 return False, f"Connection test failed with code: {response.code}"
+            if self._smtp_client is not None:
+                # A sync client is already open; do not disturb it.
+                return False, "A sync SMTP connection is already open; use test_connection() to test it"
             async with self as smtp_hook:
                 smtp_client = smtp_hook._smtp_client
                 if smtp_client is None:

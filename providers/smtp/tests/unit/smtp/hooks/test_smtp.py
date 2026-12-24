@@ -655,6 +655,18 @@ class TestSmtpHook:
         mock_conn.close.assert_called_once_with()
         assert hook._smtp_client is None
 
+    def test_test_connection_does_not_disturb_open_async_connection(self):
+        client = mock.create_autospec(aiosmtplib.SMTP, instance=True)
+        hook = SmtpHook()
+        hook._smtp_client = client
+
+        assert hook.test_connection() == (
+            False,
+            "An async SMTP connection is already open; use atest_connection() to test it",
+        )
+        client.noop.assert_not_called()
+        assert hook._smtp_client is client
+
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="Async support was added to BaseNotifier in 3.1.0")
@@ -702,6 +714,18 @@ class TestSmtpHookAsync:
         client.noop.assert_awaited_once_with()
         client.quit.assert_awaited_once_with()
         assert hook._smtp_client is None
+
+    async def test_atest_connection_does_not_disturb_open_sync_connection(self):
+        client = Mock(spec=smtplib.SMTP)
+        hook = SmtpHook()
+        hook._smtp_client = client
+
+        assert await hook.atest_connection() == (
+            False,
+            "A sync SMTP connection is already open; use test_connection() to test it",
+        )
+        client.noop.assert_not_called()
+        assert hook._smtp_client is client
 
     @pytest.mark.parametrize("quit_fails", [False, True])
     async def test_reconnect_after_context_exit(self, mock_get_connection, mocker, quit_fails):
