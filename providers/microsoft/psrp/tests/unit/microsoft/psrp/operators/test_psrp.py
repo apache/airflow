@@ -22,7 +22,8 @@ from unittest.mock import Mock, call, patch
 
 import pytest
 from jinja2.nativetypes import NativeEnvironment
-from pypsrp.powershell import Command, PowerShell
+from pypsrp.host import PSHost
+from pypsrp.powershell import Command, PowerShell, RunspacePool
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseOperator
 from airflow.providers.microsoft.psrp.operators.psrp import PsrpOperator
@@ -72,15 +73,16 @@ class TestPsrpOperator:
         with pytest.raises(TypeError, match="task_id"):
             PsrpOperator(cmdlet="Invoke-Foo", psrp_conn_id=CONNECTION_ID)
 
-    @patch(f"{PsrpOperator.__module__}.PsrpHook")
+    @patch(f"{PsrpOperator.__module__}.PsrpHook", autospec=True)
     def test_command_rendering_to_empty_dispatches_as_command(self, hook_impl):
         op = PsrpOperator(task_id="test", psrp_conn_id=CONNECTION_ID, command="{{ '' }}")
         op.render_template_fields({})
         assert op.command == ""
-        ps = Mock(spec=PowerShell, output=[], had_errors=False, runspace_pool=Mock(host=Mock(rc=0)))
-        hook_impl.configure_mock(
-            **{"return_value.__enter__.return_value.invoke.return_value.__enter__.return_value": ps}
-        )
+        runspace_pool = Mock(spec=RunspacePool, host=Mock(spec=PSHost, rc=0))
+        ps = Mock(spec=PowerShell, output=[], had_errors=False, runspace_pool=runspace_pool)
+        hook = hook_impl.return_value
+        hook.__enter__.return_value = hook
+        hook.invoke.return_value.__enter__.return_value = ps
         op.execute(None)
         ps.add_script.assert_called_once_with("cmd.exe /c @'\n\n'@")
 
@@ -102,7 +104,7 @@ class TestPsrpOperator:
             ),
         ],
     )
-    @patch(f"{PsrpOperator.__module__}.PsrpHook")
+    @patch(f"{PsrpOperator.__module__}.PsrpHook", autospec=True)
     def test_execute(self, hook_impl, parameter, had_errors, rc, do_xcom_push):
         kwargs = {parameter.name: "foo"}
         if parameter.expected_arguments:
@@ -117,17 +119,16 @@ class TestPsrpOperator:
             do_xcom_push=do_xcom_push,
             **kwargs,
         )
-        runspace_pool = Mock()
-        runspace_pool.host.rc = rc
+        runspace_pool = Mock(spec=RunspacePool, host=Mock(spec=PSHost, rc=rc))
         ps = Mock(
             spec=PowerShell,
             output=[json.dumps("<output>")],
             had_errors=had_errors,
             runspace_pool=runspace_pool,
         )
-        hook_impl.configure_mock(
-            **{"return_value.__enter__.return_value.invoke.return_value.__enter__.return_value": ps}
-        )
+        hook = hook_impl.return_value
+        hook.__enter__.return_value = hook
+        hook.invoke.return_value.__enter__.return_value = ps
         if had_errors or rc:
             exception_msg = "Process failed" if had_errors else "Process exited with non-zero status code: 1"
             with pytest.raises(AirflowException, match=exception_msg):
@@ -157,7 +158,7 @@ class TestPsrpOperator:
         with pytest.raises(AirflowException):
             template.render()
 
-    @patch.object(BaseOperator, "get_template_env")
+    @patch.object(BaseOperator, "get_template_env", autospec=True)
     def test_securestring_native(self, get_template_env):
         op = PsrpOperator(task_id="test", psrp_conn_id=CONNECTION_ID, cmdlet="test")
         get_template_env.return_value = NativeEnvironment()

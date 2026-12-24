@@ -157,15 +157,17 @@ class TestWasbTaskHandler:
         )
 
     @conf_vars({("logging", "remote_log_conn_id"): "wasb_default"})
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.BlobServiceClient")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.BlobServiceClient", autospec=True)
     def test_hook(self, mock_service):
         assert isinstance(self.wasb_task_handler.io.hook, WasbHook)
 
     @conf_vars({("logging", "remote_log_conn_id"): "wasb_default"})
     def test_hook_warns(self):
         handler = self.wasb_task_handler
-        with mock.patch.object(handler.io.log, "exception") as mock_exc:
-            with mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook") as mock_hook:
+        with mock.patch.object(handler.io.log, "exception", autospec=True) as mock_exc:
+            with mock.patch(
+                "airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True
+            ) as mock_hook:
                 mock_hook.side_effect = AzureHttpError("failed to connect", 404)
                 # Initialize the hook
                 handler.io.hook
@@ -181,7 +183,7 @@ class TestWasbTaskHandler:
         self.wasb_task_handler.set_context(ti)
         assert self.wasb_task_handler.upload_on_close is True
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
     def test_wasb_log_exists(self, mock_hook):
         instance = mock_hook.return_value
         instance.check_for_blob.return_value = True
@@ -190,7 +192,7 @@ class TestWasbTaskHandler:
             self.container_name, self.remote_log_location
         )
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
     def test_wasb_read(self, mock_hook_cls, ti):
         mock_hook = mock_hook_cls.return_value
         mock_hook.blob_service_client.primary_endpoint = "https://storage-account.blob.core.windows.net/"
@@ -234,7 +236,7 @@ class TestWasbTaskHandler:
                 "log_pos": 8,
             }
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
     def test_wasb_read_of_a_directory_reads_the_blobs_in_its_folders(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         mock_hook.blob_service_client.primary_endpoint = "https://storage-account.blob.core.windows.net/"
@@ -259,7 +261,7 @@ class TestWasbTaskHandler:
         assert not any(message.startswith("Unable to read remote blob") for message in messages)
 
     def test_log_source_url_keeps_endpoint_path_and_removes_query_string(self):
-        mock_hook = mock.MagicMock()
+        mock_hook = mock.MagicMock(spec=WasbHook)
         mock_hook.blob_service_client.primary_endpoint = "http://127.0.0.1:10000/devstoreaccount1?sastoken"
         mock_hook.blob_service_client.account_name = "devstoreaccount1"
 
@@ -270,7 +272,7 @@ class TestWasbTaskHandler:
             )
 
     def test_log_source_url_removes_query_and_fragment_from_primary_endpoint(self):
-        mock_hook = mock.MagicMock()
+        mock_hook = mock.MagicMock(spec=WasbHook)
         mock_hook.blob_service_client.primary_endpoint = (
             "https://storage-account.blob.core.windows.net/?sv=2020&sig=secret#fragment"
         )
@@ -283,7 +285,7 @@ class TestWasbTaskHandler:
             )
 
     def test_log_source_url_removes_sas_token_from_endpoint_path(self):
-        mock_hook = mock.MagicMock()
+        mock_hook = mock.MagicMock(spec=WasbHook)
         mock_hook.blob_service_client.primary_endpoint = (
             "https://storage-account.blob.core.windows.net/SAStoken/"
         )
@@ -296,7 +298,7 @@ class TestWasbTaskHandler:
             )
 
     def test_log_source_url_uses_account_name_when_primary_endpoint_is_unavailable(self):
-        mock_hook = mock.MagicMock()
+        mock_hook = mock.MagicMock(spec=WasbHook)
         mock_hook.blob_service_client.primary_endpoint = None
         mock_hook.blob_service_client.account_name = "storage-account"
 
@@ -307,7 +309,7 @@ class TestWasbTaskHandler:
             )
 
     def test_log_source_url_uses_legacy_url_when_endpoint_and_account_name_are_unavailable(self):
-        mock_hook = mock.MagicMock()
+        mock_hook = mock.MagicMock(spec=WasbHook)
         mock_hook.blob_service_client.primary_endpoint = None
         mock_hook.blob_service_client.account_name = None
 
@@ -324,11 +326,9 @@ class TestWasbTaskHandler:
                 == "https://wasb-container.blob.core.windows.net/abc/hello.log"
             )
 
-    @mock.patch(
-        "airflow.providers.microsoft.azure.hooks.wasb.WasbHook",
-        **{"return_value.read_file.side_effect": AzureHttpError("failed to connect", 404)},
-    )
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
     def test_wasb_read_raises(self, mock_hook, caplog):
+        mock_hook.return_value.read_file.side_effect = AzureHttpError("failed to connect", 404)
         handler = self.wasb_task_handler
         with caplog.at_level(logging.ERROR):
             handler.io.wasb_read(self.remote_log_location, return_error=True)
@@ -470,7 +470,7 @@ class TestWasbTaskHandler:
         ("has_uploaded", "expected_local_content"),
         [(True, ""), (False, "some log\n")],
     )
-    @mock.patch.object(WasbRemoteLogIO, "write")
+    @mock.patch.object(WasbRemoteLogIO, "write", autospec=True)
     def test_upload_truncates_local_log_only_after_successful_write(
         self, mock_write, tmp_path, has_uploaded, expected_local_content
     ):
@@ -489,7 +489,7 @@ class TestWasbTaskHandler:
 
         assert local_log.read_text() == expected_local_content
 
-    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
     def test_write_when_append_is_false(self, mock_hook):
         self.wasb_task_handler.io.write("text", self.remote_log_location, False)
         mock_hook.return_value.load_string.assert_called_once_with(
@@ -499,7 +499,9 @@ class TestWasbTaskHandler:
     def test_write_raises(self, caplog):
         handler = self.wasb_task_handler
         with caplog.at_level(logging.ERROR):
-            with mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook") as mock_hook:
+            with mock.patch(
+                "airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True
+            ) as mock_hook:
                 mock_hook.return_value.load_string.side_effect = AzureHttpError("failed to connect", 404)
 
                 handler.io.write("text", self.remote_log_location, append=False)
@@ -514,7 +516,7 @@ class TestWasbTaskHandler:
         ("delete_local_copy", "expected_existence_of_local_copy"),
         [(True, False), (False, True)],
     )
-    @mock.patch.object(WasbRemoteLogIO, "write")
+    @mock.patch.object(WasbRemoteLogIO, "write", autospec=True)
     def test_close_with_delete_local_logs_conf(
         self,
         wasb_write_mock,
