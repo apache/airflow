@@ -26,6 +26,7 @@ from packaging.version import Version
 
 weaviate = pytest.importorskip("weaviate")
 from weaviate import ObjectAlreadyExistsException  # noqa: E402
+from weaviate.collections.classes.batch import ErrorObject  # noqa: E402
 
 from airflow.models import Connection  # noqa: E402
 from airflow.providers.weaviate.hooks.weaviate import WeaviateHook  # noqa: E402
@@ -589,6 +590,7 @@ def test_batch_data(data, expected_length, weaviate_hook):
     """
     # Mock the Weaviate Collection
     mock_collection = MagicMock()
+    mock_collection.batch.failed_objects = []
     weaviate_hook.get_collection = MagicMock(return_value=mock_collection)
 
     # Define test data
@@ -604,6 +606,7 @@ def test_batch_data(data, expected_length, weaviate_hook):
 def test_batch_data_uses_tenant_collection(weaviate_hook):
     mock_collection = MagicMock()
     mock_tenant_collection = MagicMock()
+    mock_tenant_collection.batch.failed_objects = []
     mock_collection.with_tenant.return_value = mock_tenant_collection
     weaviate_hook.get_collection = MagicMock(return_value=mock_collection)
 
@@ -619,10 +622,36 @@ def test_batch_data_uses_tenant_collection(weaviate_hook):
     )
 
 
+@pytest.mark.parametrize("tenant", [None, "tenant-a"])
+@pytest.mark.parametrize(
+    ("data", "rejected"),
+    [
+        pytest.param([{"name": "John"}, {"name": "Jane"}], 2, id="all rejected"),
+        pytest.param(pd.DataFrame({"name": ["John", "Jane"]}), 1, id="some rejected, dataframe"),
+    ],
+)
+@mock.patch.object(WeaviateHook, "get_collection", autospec=True)
+def test_batch_data_raises_if_objects_are_rejected(
+    mock_get_collection, data, rejected, tenant, weaviate_hook, caplog
+):
+    mock_collection = mock_get_collection.return_value
+    mock_collection.batch.failed_objects = []
+    used_collection = mock_collection.with_tenant.return_value if tenant else mock_collection
+    used_collection.batch.failed_objects = [
+        ErrorObject(message="invalid date", object_=mock.sentinel.rejected_object) for _ in range(rejected)
+    ]
+
+    with pytest.raises(RuntimeError, match=f"rejected {rejected} of 2 objects for collection TestCollection"):
+        weaviate_hook.batch_data("TestCollection", data, tenant=tenant)
+
+    assert f"Weaviate rejected {rejected} of 2 objects. First reasons: ['invalid date']" in caplog.messages
+
+
 def test_batch_data_retry(weaviate_hook):
     """Test to ensure retrying working as expected"""
     # Mock the Weaviate Collection
     mock_collection = MagicMock()
+    mock_collection.batch.failed_objects = []
     weaviate_hook.get_collection = MagicMock(return_value=mock_collection)
 
     data = [{"name": "chandler"}, {"name": "joey"}, {"name": "ross"}]

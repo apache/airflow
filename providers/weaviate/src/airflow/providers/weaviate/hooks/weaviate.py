@@ -419,6 +419,8 @@ class WeaviateHook(BaseHook):
         """
         Add multiple objects or object references at once into weaviate.
 
+        Raises a ``RuntimeError`` if Weaviate rejects any object. The accepted objects stay stored.
+
         :param collection_name: The name of the collection that objects belongs to.
         :param data: list or dataframe of objects we want to add.
         :param vector_col: name of the column containing the vector.
@@ -457,6 +459,20 @@ class WeaviateHook(BaseHook):
                             vector=vector,
                         )
                         self.log.debug("Inserted object with uuid: %s into batch", uuid)
+
+        failed_objects = collection.batch.failed_objects
+        if failed_objects:
+            reasons = list(dict.fromkeys(failed_object.message for failed_object in failed_objects))
+            self.log.error(
+                "Weaviate rejected %s of %s objects. First reasons: %s",
+                len(failed_objects),
+                len(converted_data),
+                reasons[:5],
+            )
+            raise RuntimeError(
+                f"Weaviate rejected {len(failed_objects)} of {len(converted_data)} objects "
+                f"for collection {collection_name}"
+            )
 
     def query_with_vector(
         self,
