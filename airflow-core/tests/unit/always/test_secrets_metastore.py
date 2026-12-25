@@ -221,6 +221,22 @@ class TestMetastoreBackendErrors:
 
     @pytest.mark.parametrize("error", DATABASE_ERRORS)
     @mock.patch.dict("sys.modules", {"airflow.sdk.execution_time.task_runner": None})
+    @mock.patch("airflow.models.variable.ensure_secrets_loaded", autospec=True)
+    def test_variable_default_is_not_returned_on_database_error(
+        self, load: mock.Mock, error: Exception
+    ) -> None:
+        environment = mock.create_autospec(EnvironmentVariablesBackend, instance=True)
+        environment.get_variable.return_value = None
+        failed = mock.create_autospec(MetastoreBackend, instance=True)
+        failed.get_variable.side_effect = error
+        load.return_value = [environment, failed]
+
+        with pytest.raises(type(error)) as raised:
+            Variable.get("target", default_var="fallback")
+        assert raised.value is error
+
+    @pytest.mark.parametrize("error", DATABASE_ERRORS)
+    @mock.patch.dict("sys.modules", {"airflow.sdk.execution_time.task_runner": None})
     @mock.patch("airflow.configuration.ensure_secrets_loaded", autospec=True)
     def test_connection_database_error_from_another_backend_is_a_miss(
         self, load: mock.Mock, error: Exception
