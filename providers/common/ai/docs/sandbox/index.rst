@@ -299,7 +299,8 @@ Without ``SandboxToolset``, you give up what it adds for Airflow:
   container can belong to a running task, to a run waiting for tool approval or HITL
   review, or to a conversation a later run continues from ``message_history``. Check when
   it was created, and remove it only when none of these can still need it. A run that
-  comes back for a removed container fails with ``WorkspaceUnavailableError``.
+  comes back for a removed container fails with ``WorkspaceUnavailableError`` when it next
+  uses the sandbox.
 - **Network refusals.** A ``SandboxSpec`` blocks egress by default, and a backend that cannot
   enforce that refuses to run. ``DockerContainer`` and ``E2BSandbox``, among others, leave the
   network open unless you pass ``allow_internet_access=False``, and an open
