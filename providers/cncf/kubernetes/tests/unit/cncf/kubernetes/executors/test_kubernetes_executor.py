@@ -4209,6 +4209,7 @@ class TestKubernetesJobWatcher:
                 self.watcher.run()
 
             assert mock_underscore_run.call_count == 1
+            assert len(mock_underscore_run.call_args.args) == 4
             assert mock_underscore_run.call_args.args[1] == "0"
 
     @pytest.mark.parametrize(

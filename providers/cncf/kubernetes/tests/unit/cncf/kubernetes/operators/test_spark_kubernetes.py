@@ -253,7 +253,7 @@ def create_context(task):
         task_instance = TaskInstance(task=task)
     task_instance.dag_run = dag_run
     task_instance.dag_id = dag.dag_id
-    task_instance.xcom_push = mock.Mock(spec=TaskInstance)
+    task_instance.xcom_push = mock.create_autospec(task_instance.xcom_push)
     return {
         "dag": dag,
         "run_id": dag_run.run_id,
@@ -271,7 +271,7 @@ def create_context(task):
 @patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.create_pod", autospec=True)
 @patch(
     "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client",
-    new_callable=lambda **kwargs: mock.PropertyMock(spec=CoreV1Api, **kwargs),
+    new_callable=lambda **kwargs: mock.PropertyMock(return_value=mock.MagicMock(spec=CoreV1Api), **kwargs),
 )
 @patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.cleanup", autospec=True)
 @patch(
@@ -555,7 +555,7 @@ class TestSparkKubernetesOperatorCreateApplication:
 @patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.create_pod", autospec=True)
 @patch(
     "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client",
-    new_callable=lambda **kwargs: mock.PropertyMock(spec=CoreV1Api, **kwargs),
+    new_callable=lambda **kwargs: mock.PropertyMock(return_value=mock.MagicMock(spec=CoreV1Api), **kwargs),
 )
 @patch(
     "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.create_job_name",
@@ -578,7 +578,8 @@ class TestSparkKubernetesOperatorCreateApplication:
 )
 @patch(
     "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.is_in_cluster",
-    new_callable=lambda **kwargs: mock.PropertyMock(spec=bool, **kwargs),
+    new_callable=mock.PropertyMock,
+    spec=bool,
     return_value=False,
 )
 class TestSparkKubernetesOperator:
@@ -1651,7 +1652,9 @@ class TestSparkKubernetesLifecycle:
 
     @patch(
         "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client",
-        new_callable=lambda **kwargs: mock.PropertyMock(spec=CoreV1Api, **kwargs),
+        new_callable=lambda **kwargs: mock.PropertyMock(
+            return_value=mock.MagicMock(spec=CoreV1Api), **kwargs
+        ),
     )
     def test_spark_application_name_env_injected(self, mock_client):
         op = SparkKubernetesOperator(
@@ -1687,7 +1690,9 @@ class TestSparkKubernetesLifecycle:
 
     @patch(
         "airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client",
-        new_callable=lambda **kwargs: mock.PropertyMock(spec=CoreV1Api, **kwargs),
+        new_callable=lambda **kwargs: mock.PropertyMock(
+            return_value=mock.MagicMock(spec=CoreV1Api), **kwargs
+        ),
     )
     def test_spark_application_name_env_not_duplicated(self, mock_client):
         op = SparkKubernetesOperator(

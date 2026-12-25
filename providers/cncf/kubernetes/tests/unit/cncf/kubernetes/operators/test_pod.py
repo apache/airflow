@@ -1401,7 +1401,7 @@ class TestKubernetesPodOperator:
         k = KubernetesPodOperator(task_id="task", **task_kwargs)
 
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock(spec=lambda key, value: None)
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
         if base_container_fail:
             self.await_pod_mock.side_effect = AirflowException("fake failure")
@@ -1474,7 +1474,7 @@ class TestKubernetesPodOperator:
         )
 
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock(spec=lambda key, value: None)
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
         if expect_failure:
             with pytest.raises(AirflowException, match="task failed"):
@@ -1508,7 +1508,7 @@ class TestKubernetesPodOperator:
         k = KubernetesPodOperator(task_id="task", **task_kwargs)
         self.await_pod_mock.side_effect = AirflowException("fake failure")
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock(spec=TaskInstance)
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
         with pytest.raises(AirflowException, match="my-failure"):
             k.execute(context=context)
         if should_be_deleted:
@@ -1528,7 +1528,7 @@ class TestKubernetesPodOperator:
         self.await_start_mock.side_effect = PodLaunchTimeoutException("Pod took too long to start")
         k = KubernetesPodOperator(task_id="task", init_container_logs=["init-container"])
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock(spec=TaskInstance)
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
         with pytest.raises(PodLaunchTimeoutException, match="too long to start"):
             k.execute(context=context)
@@ -2252,7 +2252,7 @@ class TestKubernetesPodOperator:
         self.await_pod_mock.return_value.metadata.namespace = "default"
         mock_extract_xcom.return_value = '{"Test key": "Test value"}'
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock(spec=TaskInstance)
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
         with pytest.raises(AirflowException):
             k.execute(context=context)
@@ -2276,7 +2276,7 @@ class TestKubernetesPodOperator:
         sidecar_output = {"export_arn": "arn:aws:dynamodb:::export/x", "s3_uri": "s3://b/p"}
         mock_extract_xcom.return_value = json.dumps(sidecar_output)
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock(spec=TaskInstance)
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
         with pytest.raises(AirflowException):
             k.execute(context=context)
@@ -4882,7 +4882,7 @@ def test_async_kpo_wait_termination_before_cleanup_on_success(
 
     k = KubernetesPodOperator(task_id="task", deferrable=True, do_xcom_push=do_xcom_push)
     context = create_context(k)
-    context["ti"].xcom_push = MagicMock(spec=TaskInstance)
+    context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
     result = k.trigger_reentry(context, success_event)
 
@@ -4985,7 +4985,7 @@ def test_async_trigger_reentry_returns_sidecar_output_for_multiple_outputs(
 
     k = KubernetesPodOperator(task_id="task", deferrable=True, do_xcom_push=True, multiple_outputs=True)
     context = create_context(k)
-    context["ti"].xcom_push = MagicMock(spec=TaskInstance)
+    context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
     success_event = {
         "status": "success",

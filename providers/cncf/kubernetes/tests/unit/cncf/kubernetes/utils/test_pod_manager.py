@@ -561,7 +561,7 @@ class TestPodManager:
             ),
             mock.patch(
                 "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.log",
-                new_callable=lambda: PropertyMock(spec=logging.Logger),
+                new_callable=lambda: PropertyMock(return_value=MagicMock(spec=logging.Logger)),
             ) as log_mock,
         ):
             await self.pod_manager.watch_pod_events(pod=None, check_interval=startup_check_interval)
@@ -1640,56 +1640,50 @@ class TestPodManager:
 
     def test_await_xcom_sidecar_container_timeout(self):
         mock_pod = MagicMock(spec=V1Pod)
-        mock_container_is_running = mock.Mock(spec=PodManager.container_is_running)
-        mock_container_is_terminated = mock.Mock(spec=PodManager.container_is_terminated)
-        self.pod_manager.container_is_running = mock_container_is_running
-        self.pod_manager.container_is_terminated = mock_container_is_terminated
-        mock_container_is_running.return_value = False
-        mock_container_is_terminated.return_value = False
-        with pytest.raises(AirflowException), mock.patch("time.sleep", autospec=True):
-            self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod, timeout=0, log_interval=5)
-        assert any(
-            call.args == (mock_pod, "airflow-xcom-sidecar")
-            for call in mock_container_is_running.call_args_list
-        )
-        assert any(
-            call.args == (mock_pod, "airflow-xcom-sidecar")
-            for call in mock_container_is_terminated.call_args_list
-        )
+        with (
+            mock.patch.object(
+                self.pod_manager, "container_is_running", autospec=True
+            ) as mock_container_is_running,
+            mock.patch.object(
+                self.pod_manager, "container_is_terminated", autospec=True
+            ) as mock_container_is_terminated,
+            mock.patch("time.sleep", autospec=True),
+        ):
+            mock_container_is_running.return_value = False
+            mock_container_is_terminated.return_value = False
+            with pytest.raises(AirflowException):
+                self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod, timeout=0, log_interval=5)
+        mock_container_is_running.assert_any_call(mock_pod, "airflow-xcom-sidecar")
+        mock_container_is_terminated.assert_any_call(mock_pod, "airflow-xcom-sidecar")
 
     def test_await_xcom_sidecar_container_terminated(self):
         mock_pod = MagicMock(spec=V1Pod)
-        mock_container_is_running = mock.Mock(spec=PodManager.container_is_running)
-        mock_container_is_terminated = mock.Mock(spec=PodManager.container_is_terminated)
-        self.pod_manager.container_is_running = mock_container_is_running
-        self.pod_manager.container_is_terminated = mock_container_is_terminated
-        mock_container_is_running.return_value = False
-        mock_container_is_terminated.return_value = True
         match_error = (
             "Xcom sidecar container is already terminated! Not possible to read xcom output of task."
         )
-        with pytest.raises(AirflowException, match=match_error):
-            self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod, timeout=10, log_interval=5)
-
-        assert any(
-            call.args == (mock_pod, "airflow-xcom-sidecar")
-            for call in mock_container_is_running.call_args_list
-        )
-        assert any(
-            call.args == (mock_pod, "airflow-xcom-sidecar")
-            for call in mock_container_is_terminated.call_args_list
-        )
+        with (
+            mock.patch.object(
+                self.pod_manager, "container_is_running", autospec=True
+            ) as mock_container_is_running,
+            mock.patch.object(
+                self.pod_manager, "container_is_terminated", autospec=True
+            ) as mock_container_is_terminated,
+        ):
+            mock_container_is_running.return_value = False
+            mock_container_is_terminated.return_value = True
+            with pytest.raises(AirflowException, match=match_error):
+                self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod, timeout=10, log_interval=5)
+        mock_container_is_running.assert_any_call(mock_pod, "airflow-xcom-sidecar")
+        mock_container_is_terminated.assert_any_call(mock_pod, "airflow-xcom-sidecar")
 
     def test_await_xcom_sidecar_container_starts(self):
         mock_pod = MagicMock(spec=V1Pod)
-        mock_container_is_running = mock.Mock(spec=PodManager.container_is_running)
-        self.pod_manager.container_is_running = mock_container_is_running
-        mock_container_is_running.return_value = True
-        self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod)
-        assert any(
-            call.args == (mock_pod, "airflow-xcom-sidecar")
-            for call in mock_container_is_running.call_args_list
-        )
+        with mock.patch.object(
+            self.pod_manager, "container_is_running", autospec=True
+        ) as mock_container_is_running:
+            mock_container_is_running.return_value = True
+            self.pod_manager.await_xcom_sidecar_container_start(pod=mock_pod)
+        mock_container_is_running.assert_any_call(mock_pod, "airflow-xcom-sidecar")
 
     @mock.patch("time.sleep", autospec=True)
     def test_await_pod_completion_breaks_on_terminal_phase(self, mock_sleep, pod_factory):
