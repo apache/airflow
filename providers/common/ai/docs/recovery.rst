@@ -204,5 +204,6 @@ What is not covered
   ``LLMBatchOperator`` re-attaches to its running batch (:ref:`llm-batch-reattach`).
 - A ``ManagedAgentToolset`` runs again on every attempt unless it is built with
   ``replayable=True``. Durable execution cannot be combined with a
-  ``SandboxToolset``: by default the operator turns it off for that task and logs why,
-  and ``durable=True`` raises; see the limitations in :doc:`durable_execution`.
+  ``SandboxToolset``, or with a capability that creates a sandbox for each run: by default
+  the operator turns it off for that task and logs why, and ``durable=True`` raises; see
+  the limitations in :doc:`durable_execution`.
