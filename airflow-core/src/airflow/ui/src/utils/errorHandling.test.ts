@@ -16,9 +16,22 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { describe, expect, it } from "vitest";
+import type { TFunction } from "i18next";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { shouldListReportError } from "./errorHandling";
+import { toaster } from "src/system-components";
+
+import { createErrorToaster, shouldListReportError } from "./errorHandling";
+
+const translate = ((key: string) => key) as unknown as TFunction;
+
+const showToast = (error: unknown) => {
+  const createToast = vi.spyOn(toaster, "create").mockImplementation(() => "toast-id");
+
+  createErrorToaster(error, { titleKey: "dags:runAndTaskActions.delete.error" }, translate);
+
+  return createToast;
+};
 
 describe("shouldListReportError", () => {
   it("leaves a missing level to the header that already names it", () => {
@@ -33,5 +46,60 @@ describe("shouldListReportError", () => {
   it("reports a failure that is the list's own", () => {
     expect(shouldListReportError({ status: 500 }, true)).toBe(true);
     expect(shouldListReportError(new Error("network"), true)).toBe(true);
+  });
+});
+
+describe("createErrorToaster", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    {
+      detail: "The DagRun with dag_id: `dag` and run_id: `run` cannot be deleted in running state",
+      expected: "The DagRun with dag_id: `dag` and run_id: `run` cannot be deleted in running state",
+      name: "a string",
+    },
+    {
+      detail: [{ loc: ["body", "note"], msg: "Field required", type: "missing" }],
+      expected: "body.note Field required",
+      name: "validation entries",
+    },
+    {
+      detail: {
+        message: "Serious error when handling your request. Check logs for more details - look for ID abc123",
+        orig_error: "hidden",
+        reason: "Unique constraint violation",
+        statement: "hidden",
+      },
+      expected:
+        "message: Serious error when handling your request. Check logs for more details - look for ID abc123, " +
+        "orig_error: hidden, reason: Unique constraint violation, statement: hidden",
+      name: "a database error mapping",
+    },
+  ])("shows the API detail given as $name instead of the bare status text", ({ detail, expected }) => {
+    const createToast = showToast({ body: { detail }, message: "Conflict", status: 409 });
+
+    expect(createToast).toHaveBeenCalledWith({
+      description: expected,
+      title: "dags:runAndTaskActions.delete.error",
+      type: "error",
+    });
+  });
+
+  it.each([
+    { error: { message: "Internal Server Error", status: 500 }, expected: "Internal Server Error" },
+    { error: { body: "Bad Gateway", message: "Bad Gateway", status: 502 }, expected: "Bad Gateway" },
+    { error: new Error("Network Error"), expected: "Network Error" },
+  ])("falls back to the error message without an API detail: $expected", ({ error, expected }) => {
+    const createToast = showToast(error);
+
+    expect(createToast).toHaveBeenCalledWith(expect.objectContaining({ description: expected }));
+  });
+
+  it("leaves a 403 to the MutationCache handler", () => {
+    const createToast = showToast({ body: { detail: "Forbidden" }, message: "Forbidden", status: 403 });
+
+    expect(createToast).not.toHaveBeenCalled();
   });
 });
