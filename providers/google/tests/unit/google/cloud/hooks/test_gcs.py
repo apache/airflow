@@ -98,6 +98,7 @@ class TestGCSHookHelperFunctions:
             ("gs://bucket/what?.csv", "what?.csv"),
             ("gs://bucket/trailing?", "trailing?"),
             ("gs://bucket/folder#1/", "folder#1/"),
+            ("gs://bucket/file.csv#1712345678901234", "file.csv#1712345678901234"),
             ("gs://bucket/path/to/blob\n", "path/to/blob"),
         ],
     )
