@@ -55,11 +55,11 @@ class TestConsumerHook:
         )
         self.hook = KafkaConsumerHook(["test_1"], kafka_config_id="kafka_d")
 
-    @patch("airflow.providers.apache.kafka.hooks.consume.Consumer")
+    @patch("airflow.providers.apache.kafka.hooks.consume.Consumer", autospec=True)
     def test_get_consumer(self, mock_consumer):
         assert self.hook.get_consumer() == self.hook.get_conn
 
-    @patch("airflow.providers.apache.kafka.hooks.consume.Consumer")
+    @patch("airflow.providers.apache.kafka.hooks.consume.Consumer", autospec=True)
     def test_default_error_cb(self, mock_consumer):
         consumer = self.hook.get_consumer()
         config = mock_consumer.call_args.args[0]
@@ -68,7 +68,7 @@ class TestConsumerHook:
         mock_consumer.return_value.subscribe.assert_called_once_with(["test_1"])
 
     @conf_vars({("apache_kafka", "callback_allowlist"): "json.loads"})
-    @patch("airflow.providers.apache.kafka.hooks.consume.Consumer")
+    @patch("airflow.providers.apache.kafka.hooks.consume.Consumer", autospec=True)
     def test_user_error_cb_from_connection_resolved_and_not_overridden_by_default(
         self, mock_consumer, create_connection_without_db
     ):

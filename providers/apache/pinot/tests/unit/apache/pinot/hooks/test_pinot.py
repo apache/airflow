@@ -23,19 +23,16 @@ from io import BytesIO
 from unittest import mock
 
 import pytest
+from pinotdb.db import Connection as PinotConnection, Cursor
 
+from airflow.models import Connection
 from airflow.providers.apache.pinot.hooks.pinot import PinotAdminHook, PinotDbApiHook
 from airflow.providers.common.compat.sdk import AirflowException
 
 
 class TestPinotAdminHook:
     def setup_method(self):
-        self.conn = conn = mock.MagicMock()
-        self.conn.host = "host"
-        self.conn.port = "1000"
-        self.conn.login = ""
-        self.conn.password = ""
-        self.conn.extra_dejson = {}
+        self.conn = conn = Connection(conn_type="pinot_admin", host="host", port=1000, login="", password="")
 
         class PinotAdminHookTest(PinotAdminHook):
             def get_connection(self, conn_id):
@@ -43,39 +40,41 @@ class TestPinotAdminHook:
 
         self.db_hook = PinotAdminHookTest()
 
-    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli")
+    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_add_schema(self, mock_run_cli):
         params = ["schema_file", False]
         self.db_hook.add_schema(*params)
         mock_run_cli.assert_called_once_with(
+            mock.ANY,
             [
                 "AddSchema",
                 "-controllerHost",
                 self.conn.host,
                 "-controllerPort",
-                self.conn.port,
+                str(self.conn.port),
                 "-schemaFile",
                 params[0],
-            ]
+            ],
         )
 
-    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli")
+    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_add_table(self, mock_run_cli):
         params = ["config_file", False]
         self.db_hook.add_table(*params)
         mock_run_cli.assert_called_once_with(
+            mock.ANY,
             [
                 "AddTable",
                 "-controllerHost",
                 self.conn.host,
                 "-controllerPort",
-                self.conn.port,
+                str(self.conn.port),
                 "-filePath",
                 params[0],
-            ]
+            ],
         )
 
-    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli")
+    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_create_segment(self, mock_run_cli):
         params = {
             "generator_config_file": "a",
@@ -101,6 +100,7 @@ class TestPinotAdminHook:
         self.db_hook.create_segment(**params)
 
         mock_run_cli.assert_called_once_with(
+            mock.ANY,
             [
                 "CreateSegment",
                 "-generatorConfigFile",
@@ -137,31 +137,31 @@ class TestPinotAdminHook:
                 params["post_creation_verification"],
                 "-retry",
                 params["retry"],
-            ]
+            ],
         )
 
-    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli")
+    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_upload_segment(self, mock_run_cli):
         params = ["segment_dir", False]
         self.db_hook.upload_segment(*params)
         mock_run_cli.assert_called_once_with(
+            mock.ANY,
             [
                 "UploadSegment",
                 "-controllerHost",
                 self.conn.host,
                 "-controllerPort",
-                self.conn.port,
+                str(self.conn.port),
                 "-segmentDir",
                 params[0],
-            ]
+            ],
         )
 
-    @mock.patch("subprocess.Popen")
+    @mock.patch("subprocess.Popen", autospec=True)
     def test_run_cli_success(self, mock_popen):
-        mock_proc = mock.MagicMock()
+        mock_proc = mock_popen.return_value.__enter__.return_value
         mock_proc.returncode = 0
         mock_proc.stdout = BytesIO(b"")
-        mock_popen.return_value.__enter__.return_value = mock_proc
 
         params = ["foo", "bar", "baz"]
         self.db_hook.run_cli(params)
@@ -170,13 +170,12 @@ class TestPinotAdminHook:
             params, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, close_fds=True, env=None
         )
 
-    @mock.patch("subprocess.Popen")
+    @mock.patch("subprocess.Popen", autospec=True)
     def test_run_cli_failure_error_message(self, mock_popen):
         msg = b"Exception caught"
-        mock_proc = mock.MagicMock()
+        mock_proc = mock_popen.return_value.__enter__.return_value
         mock_proc.returncode = 0
         mock_proc.stdout = BytesIO(msg)
-        mock_popen.return_value.__enter__.return_value = mock_proc
         params = ["foo", "bar", "baz"]
         with pytest.raises(AirflowException):
             self.db_hook.run_cli(params)
@@ -185,12 +184,11 @@ class TestPinotAdminHook:
             params, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, close_fds=True, env=None
         )
 
-    @mock.patch("subprocess.Popen")
+    @mock.patch("subprocess.Popen", autospec=True)
     def test_run_cli_failure_status_code(self, mock_popen):
-        mock_proc = mock.MagicMock()
+        mock_proc = mock_popen.return_value.__enter__.return_value
         mock_proc.returncode = 1
         mock_proc.stdout = BytesIO(b"")
-        mock_popen.return_value.__enter__.return_value = mock_proc
 
         self.db_hook.pinot_admin_system_exit = True
         params = ["foo", "bar", "baz"]
@@ -216,14 +214,14 @@ class TestPinotAdminHookCreation:
 
 class TestPinotDbApiHook:
     def setup_method(self):
-        self.conn = conn = mock.MagicMock()
+        self.conn = conn = mock.MagicMock(spec=PinotConnection)
         self.conn.host = "host"
         self.conn.port = "1000"
         self.conn.login = ""
         self.conn.password = ""
         self.conn.conn_type = "http"
         self.conn.extra_dejson = {"endpoint": "query/sql"}
-        self.cur = mock.MagicMock(rowcount=0)
+        self.cur = mock.MagicMock(spec=Cursor, rowcount=0, description=None)
         self.conn.cursor.return_value = self.cur
         self.conn.__enter__.return_value = self.cur
         self.conn.__exit__.return_value = None
@@ -260,7 +258,7 @@ class TestPinotDbApiHook:
         self.cur.fetchall.return_value = result_sets
         assert result_sets == self.db_hook().get_records(statement)
 
-    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.send_sql_hook_lineage", autospec=True)
     def test_get_records_hook_lineage(self, mock_send_lineage):
         statement = "SQL"
         hook = self.db_hook()
@@ -279,7 +277,7 @@ class TestPinotDbApiHook:
         self.cur.fetchone.return_value = result_sets[0]
         assert result_sets[0] == self.db_hook().get_first(statement)
 
-    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.send_sql_hook_lineage", autospec=True)
     def test_get_first_hook_lineage(self, mock_send_lineage):
         statement = "SQL"
         hook = self.db_hook()
@@ -292,7 +290,7 @@ class TestPinotDbApiHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_run_hook_lineage(self, mock_send_lineage):
         statement = "SELECT 1"
         hook = self.db_hook()
@@ -307,8 +305,8 @@ class TestPinotDbApiHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
     def test_get_df_hook_lineage(self, mock_get_pandas_df, mock_send_lineage):
         statement = "SELECT 1"
         parameters = ("x",)
@@ -321,8 +319,8 @@ class TestPinotDbApiHook:
         assert call_kw["sql"] == statement
         assert call_kw["sql_parameters"] == parameters
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
     def test_get_df_by_chunks_hook_lineage(self, mock_get_pandas_df_by_chunks, mock_send_lineage):
         statement = "SELECT 1"
         parameters = ("x",)
@@ -350,7 +348,7 @@ class TestPinotDbApiHook:
         statement = "SQL"
         column = "col"
         result_sets = [("row1",), ("row2",)]
-        mock_execute = mock.MagicMock()
+        mock_execute = mock.MagicMock(spec=Cursor)
         mock_execute.description = [(column, None, None, None, None, None, None)]
         mock_execute.fetchall.return_value = result_sets
         self.cur.execute.return_value = mock_execute
@@ -362,12 +360,9 @@ class TestPinotDbApiHook:
 
 class TestPinotAdminHookWithAuth:
     def setup_method(self):
-        self.conn = conn = mock.MagicMock()
-        self.conn.host = "host"
-        self.conn.port = "1000"
-        self.conn.login = "user"
-        self.conn.password = "pwd"
-        self.conn.extra_dejson = {}
+        self.conn = conn = Connection(
+            conn_type="pinot_admin", host="host", port=1000, login="user", password="pwd"
+        )
 
         class PinotAdminHookTest(PinotAdminHook):
             def get_connection(self, conn_id):
@@ -375,11 +370,12 @@ class TestPinotAdminHookWithAuth:
 
         self.db_hook = PinotAdminHookTest()
 
-    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli")
+    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_add_schema_with_auth(self, mock_run_cli):
         params = ["schema_file", False]
         self.db_hook.add_schema(*params)
         mock_run_cli.assert_called_once_with(
+            mock.ANY,
             [
                 "AddSchema",
                 "-user",
@@ -389,17 +385,18 @@ class TestPinotAdminHookWithAuth:
                 "-controllerHost",
                 self.conn.host,
                 "-controllerPort",
-                self.conn.port,
+                str(self.conn.port),
                 "-schemaFile",
                 params[0],
-            ]
+            ],
         )
 
-    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli")
+    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_add_table_with_auth(self, mock_run_cli):
         params = ["config_file", False]
         self.db_hook.add_table(*params)
         mock_run_cli.assert_called_once_with(
+            mock.ANY,
             [
                 "AddTable",
                 "-user",
@@ -409,13 +406,13 @@ class TestPinotAdminHookWithAuth:
                 "-controllerHost",
                 self.conn.host,
                 "-controllerPort",
-                self.conn.port,
+                str(self.conn.port),
                 "-filePath",
                 params[0],
-            ]
+            ],
         )
 
-    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli")
+    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_create_segment_with_auth(self, mock_run_cli):
         params = {
             "generator_config_file": "a",
@@ -441,6 +438,7 @@ class TestPinotAdminHookWithAuth:
         self.db_hook.create_segment(**params)
 
         mock_run_cli.assert_called_once_with(
+            mock.ANY,
             [
                 "CreateSegment",
                 "-user",
@@ -481,14 +479,15 @@ class TestPinotAdminHookWithAuth:
                 params["post_creation_verification"],
                 "-retry",
                 params["retry"],
-            ]
+            ],
         )
 
-    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli")
+    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_upload_segment_with_auth(self, mock_run_cli):
         params = ["segment_dir", False]
         self.db_hook.upload_segment(*params)
         mock_run_cli.assert_called_once_with(
+            mock.ANY,
             [
                 "UploadSegment",
                 "-user",
@@ -498,23 +497,23 @@ class TestPinotAdminHookWithAuth:
                 "-controllerHost",
                 self.conn.host,
                 "-controllerPort",
-                self.conn.port,
+                str(self.conn.port),
                 "-segmentDir",
                 params[0],
-            ]
+            ],
         )
 
 
 class TestPinotDbApiHookWithAuth:
     def setup_method(self):
-        self.conn = conn = mock.MagicMock()
+        self.conn = conn = mock.MagicMock(spec=PinotConnection)
         self.conn.host = "host"
         self.conn.port = "1000"
         self.conn.conn_type = "http"
         self.conn.login = "user"
         self.conn.password = "pwd"
         self.conn.extra_dejson = {"endpoint": "query/sql"}
-        self.cur = mock.MagicMock(rowcount=0)
+        self.cur = mock.MagicMock(spec=Cursor, rowcount=0, description=None)
         self.conn.cursor.return_value = self.cur
         self.conn.__enter__.return_value = self.cur
         self.conn.__exit__.return_value = None

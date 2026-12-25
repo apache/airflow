@@ -78,7 +78,7 @@ class TestFileTaskLogHandler:
             reload(executor_loader)
             fth = FileTaskHandler("")
 
-            fth._read_from_logs_server = mock.Mock()
+            fth._read_from_logs_server = mock.create_autospec(fth._read_from_logs_server)
 
             # compat with 2.x and 3.x
             if AIRFLOW_V_3_0_PLUS:

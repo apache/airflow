@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +28,7 @@ from llama_index.core.vector_stores.types import (
     FilterOperator,
     MetadataFilter,
     VectorStoreQuery,
+    VectorStoreQueryMode,
     VectorStoreQueryResult,
 )
 from llama_index.core.vector_stores.utils import (
@@ -57,6 +59,7 @@ class MemoryVectorStore(BasePydanticVectorStore):
     _list_operators: list[FilterOperator] = PrivateAttr(default_factory=list)
     _deleted_chunks: list[list[str]] = PrivateAttr(default_factory=list)
     _delete_calls: list[str] = PrivateAttr(default_factory=list)
+    _queries: list[VectorStoreQuery] = PrivateAttr(default_factory=list)
 
     @property
     def client(self) -> None:
@@ -90,6 +93,11 @@ class MemoryVectorStore(BasePydanticVectorStore):
     def delete_calls(self) -> list[str]:
         """The document ID each call to ``delete`` was given."""
         return self._delete_calls
+
+    @property
+    def queries(self) -> list[VectorStoreQuery]:
+        """Every query the store was given, in order."""
+        return self._queries
 
     def add(self, nodes: Sequence[BaseNode], **kwargs: Any) -> list[str]:
         self._add_calls.append(len(nodes))
@@ -139,19 +147,30 @@ class MemoryVectorStore(BasePydanticVectorStore):
         self._rows = [row for row in self._rows if row["metadata"]["ref_doc_id"] != ref_doc_id]
 
     def query(self, query: VectorStoreQuery, **kwargs: Any) -> VectorStoreQueryResult:
+        self._queries.append(query)
         rows = {row["node_id"]: row for row in self._rows}
         # The same filter function LlamaIndex's own file store uses.
         matches = build_metadata_filter_fn(lambda node_id: rows[node_id]["metadata"], query.filters)
+        candidates = [row for row in self._rows if matches(row["node_id"])]
+        query_words = set(re.findall(r"\w+", (query.query_str or "").lower()))
 
-        def similarity(row: dict[str, Any]) -> float:
+        def vector_similarity(row: dict[str, Any]) -> float:
             a, b = query.query_embedding or [], row["embedding"]
             norms = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
             return sum(x * y for x, y in zip(a, b)) / norms if norms else 0.0
 
-        candidates = [row for row in self._rows if matches(row["node_id"])]
-        best = sorted(candidates, key=similarity, reverse=True)[: query.similarity_top_k]
+        def keyword_rank(row: dict[str, Any]) -> float:
+            # How many times the chunk uses one of the query's words, like a full-text rank.
+            return float(sum(word in query_words for word in re.findall(r"\w+", row["text"].lower())))
+
+        if query.mode in (VectorStoreQueryMode.TEXT_SEARCH, VectorStoreQueryMode.SPARSE):
+            score, top_k = keyword_rank, query.sparse_top_k or query.similarity_top_k
+            candidates = [row for row in candidates if keyword_rank(row) > 0]
+        else:
+            score, top_k = vector_similarity, query.similarity_top_k
+        best = sorted(candidates, key=score, reverse=True)[:top_k]
         return VectorStoreQueryResult(
             nodes=[metadata_dict_to_node(row["metadata"], text=row["text"]) for row in best],
-            similarities=[similarity(row) for row in best],
+            similarities=[score(row) for row in best],
             ids=[row["node_id"] for row in best],
         )

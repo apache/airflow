@@ -29,7 +29,7 @@ TEST_HDFS_PATH = os.path.join(TEST_HDFS_DIRECTORY, TEST_HDFS_FILENAMES[0])
 
 
 class TestWebHdfsSensor:
-    @mock.patch("airflow.providers.apache.hdfs.hooks.webhdfs.WebHDFSHook")
+    @mock.patch("airflow.providers.apache.hdfs.hooks.webhdfs.WebHDFSHook", autospec=True)
     def test_poke(self, mock_hook):
         sensor = WebHdfsSensor(
             task_id="test_task",
@@ -43,7 +43,7 @@ class TestWebHdfsSensor:
         mock_hook.return_value.check_for_path.assert_called_once_with(hdfs_path=TEST_HDFS_PATH)
         mock_hook.assert_called_once_with(TEST_HDFS_CONN)
 
-    @mock.patch("airflow.providers.apache.hdfs.hooks.webhdfs.WebHDFSHook")
+    @mock.patch("airflow.providers.apache.hdfs.hooks.webhdfs.WebHDFSHook", autospec=True)
     def test_poke_should_return_false_for_non_existing_table(self, mock_hook):
         mock_hook.return_value.check_for_path.return_value = False
 
@@ -61,7 +61,7 @@ class TestWebHdfsSensor:
 
 
 class TestMultipleFilesWebHdfsSensor:
-    @mock.patch("airflow.providers.apache.hdfs.hooks.webhdfs.WebHDFSHook")
+    @mock.patch("airflow.providers.apache.hdfs.hooks.webhdfs.WebHDFSHook", autospec=True)
     def test_poke(self, mock_hook):
         mock_hook.return_value.get_conn.return_value.list.return_value = TEST_HDFS_FILENAMES
 
@@ -80,7 +80,7 @@ class TestMultipleFilesWebHdfsSensor:
         mock_hook.return_value.get_conn.assert_called_once()
         mock_hook.assert_called_once_with(TEST_HDFS_CONN)
 
-    @mock.patch("airflow.providers.apache.hdfs.hooks.webhdfs.WebHDFSHook")
+    @mock.patch("airflow.providers.apache.hdfs.hooks.webhdfs.WebHDFSHook", autospec=True)
     def test_poke_should_return_false_for_missing_file(self, mock_hook):
         mock_hook.return_value.get_conn.return_value.list.return_value = TEST_HDFS_FILENAMES[0]
 
