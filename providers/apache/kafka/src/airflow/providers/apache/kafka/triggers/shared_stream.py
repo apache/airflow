@@ -50,7 +50,7 @@ from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 from airflow.triggers.shared_stream import AdvanceItem, SharedStreamProducer
 
 if TYPE_CHECKING:
-    from confluent_kafka import Consumer, Producer
+    from confluent_kafka import Consumer, KafkaError, Message, Producer
 
 log = logging.getLogger(__name__)
 
@@ -203,9 +203,12 @@ class KafkaSharedStreamProducer(SharedStreamProducer):
 
         The batch's rejected messages are produced to the DLQ together and
         flushed once, before the offset is committed, so a crash cannot commit
-        past a message that never reached the DLQ. If the commit later fails the
-        batch is redelivered, which may re-send an already-dead-lettered message
-        -- DLQ consumers should tolerate duplicates.
+        past a message that never reached the DLQ. If the broker refuses any of
+        them, or one is still queued after the flush, ``advance`` raises without
+        committing, like any other failed advance: the group stops and the
+        batch is redelivered from the last committed offset. If the commit later
+        fails the batch is redelivered too. Either way an already-dead-lettered
+        message may be re-sent -- DLQ consumers should tolerate duplicates.
         """
         first = batch[0].broker_payload
         lane = self.get_advance_lane(first)
@@ -294,10 +297,24 @@ class KafkaSharedStreamProducer(SharedStreamProducer):
         if self._dlq_producer is None:
             self._dlq_producer = KafkaProducerHook(kafka_config_id=self.kafka_config_id).get_producer()
         producer = self._dlq_producer
+        errors: list[KafkaError] = []
+
+        def on_delivery(err: KafkaError | None, _msg: Message) -> None:
+            if err is not None:
+                errors.append(err)
+
         for payload in payloads:
-            producer.produce(topic, value=payload.value, key=payload.key)
-        # Flush once so the whole dead-letter batch is durable before we commit past it.
-        producer.flush()
+            producer.produce(topic, value=payload.value, key=payload.key, on_delivery=on_delivery)
+        # Flush once so the whole dead-letter batch is durable before we commit past it. A message the
+        # broker refused, or one still queued after the flush, fails the advance instead, so the batch
+        # is redelivered rather than committed past.
+        remaining = producer.flush()
+        if errors or remaining:
+            detail = f"first error: {errors[0]}" if errors else "still queued after the flush"
+            raise RuntimeError(
+                f"{len(errors) + remaining} of {len(payloads)} rejected messages did not reach "
+                f"dead-letter topic {topic!r} ({detail})"
+            )
 
     async def aclose(self) -> None:
         """Flush the DLQ producer and close the consumer when the poll ends; best-effort."""
