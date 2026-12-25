@@ -24,6 +24,10 @@ Changelog
     The provider now requires ``openai>=3.72.0``, the first release whose Managed Agents API accepts
     an outcome. The new ``outcome`` argument of ``OpenAIAgentSessionOperator`` needs it.
 
+    ``OpenAIAgentSessionOperator`` now raises ``ValueError`` when ``session_kwargs["events"]`` contains
+    a ``set_outcome`` event. The event used to be passed through, and the task could succeed before
+    the verdict. Use the ``outcome`` argument instead.
+
 3.0.1
 .....
 
