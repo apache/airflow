@@ -189,7 +189,8 @@ class IcebergHook(BaseHook):
         contains nulls raises ``ValueError``, on every supported pyiceberg and
         pyarrow version. Keys (or columns) that are not in the table schema also raise
         ``ValueError`` unless ``drop_unknown_columns`` is set, in which case they are
-        dropped and logged. This name check also applies inside structs, lists and maps.
+        dropped and logged. This name check also applies inside
+        ``struct``, ``list`` and ``map`` columns.
         A float or ``Decimal`` with a fractional part for an integer column raises instead of being
         truncated, for both input types.
 
