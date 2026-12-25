@@ -118,6 +118,7 @@ class CustomTrainingJobBaseOperator(GoogleCloudBaseOperator):
         psc_interface_config: PscInterfaceConfig | None = None,
         gcp_conn_id: str = "google_cloud_default",
         impersonation_chain: str | Sequence[str] | None = None,
+        cancel_on_kill: bool = True,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -176,6 +177,7 @@ class CustomTrainingJobBaseOperator(GoogleCloudBaseOperator):
         # END Run param
         self.gcp_conn_id = gcp_conn_id
         self.impersonation_chain = impersonation_chain
+        self.cancel_on_kill = cancel_on_kill
 
     @property
     def extra_links_params(self) -> dict[str, Any]:
@@ -214,7 +216,9 @@ class CustomTrainingJobBaseOperator(GoogleCloudBaseOperator):
         )
 
     def on_kill(self) -> None:
-        """Act as a callback called when the operator is killed; cancel any running job."""
+        """Cancel the running job; a kill of a deferred task cancels through the trigger instead."""
+        if not self.cancel_on_kill:
+            return
         if self.hook:
             self.hook.cancel_job()
 
@@ -494,6 +498,9 @@ class CreateCustomContainerTrainingJobOperator(CustomTrainingJobBaseOperator):
     :param deferrable:  If True, run the task in the deferrable mode.
     :param poll_interval: Time (seconds) to wait between two consecutive calls to check the job.
         The default is 60 seconds.
+    :param cancel_on_kill: If True (default), cancel the training pipeline when the task is killed,
+        both while the operator is running and, for a deferred task, while it waits in the
+        triggerer (Airflow 3.3+).
     """
 
     template_fields: Sequence[str] = (
@@ -679,6 +686,7 @@ class CreateCustomContainerTrainingJobOperator(CustomTrainingJobBaseOperator):
                 job_id=training_pipeline_id,
                 poll_interval=self.poll_interval,
                 impersonation_chain=self.impersonation_chain,
+                cancel_on_kill=self.cancel_on_kill,
             ),
             method_name="execute_complete",
         )
@@ -959,6 +967,9 @@ class CreateCustomPythonPackageTrainingJobOperator(CustomTrainingJobBaseOperator
     :param deferrable:  If True, run the task in the deferrable mode.
     :param poll_interval: Time (seconds) to wait between two consecutive calls to check the job.
         The default is 60 seconds.
+    :param cancel_on_kill: If True (default), cancel the training pipeline when the task is killed,
+        both while the operator is running and, for a deferred task, while it waits in the
+        triggerer (Airflow 3.3+).
     """
 
     template_fields = (
@@ -1144,6 +1155,7 @@ class CreateCustomPythonPackageTrainingJobOperator(CustomTrainingJobBaseOperator
                 job_id=training_pipeline_id,
                 poll_interval=self.poll_interval,
                 impersonation_chain=self.impersonation_chain,
+                cancel_on_kill=self.cancel_on_kill,
             ),
             method_name="execute_complete",
         )
@@ -1424,6 +1436,9 @@ class CreateCustomTrainingJobOperator(CustomTrainingJobBaseOperator):
     :param deferrable:  If True, run the task in the deferrable mode.
     :param poll_interval: Time (seconds) to wait between two consecutive calls to check the job.
         The default is 60 seconds.
+    :param cancel_on_kill: If True (default), cancel the training pipeline when the task is killed,
+        both while the operator is running and, for a deferred task, while it waits in the
+        triggerer (Airflow 3.3+).
     """
 
     template_fields = (
@@ -1614,6 +1629,7 @@ class CreateCustomTrainingJobOperator(CustomTrainingJobBaseOperator):
                 job_id=training_pipeline_id,
                 poll_interval=self.poll_interval,
                 impersonation_chain=self.impersonation_chain,
+                cancel_on_kill=self.cancel_on_kill,
             ),
             method_name="execute_complete",
         )
