@@ -8021,6 +8021,9 @@ amazon = [
 asyncpg = [
     { name = "asyncpg" },
 ]
+google = [
+    { name = "apache-airflow-providers-google" },
+]
 microsoft-azure = [
     { name = "apache-airflow-providers-microsoft-azure" },
 ]
@@ -8048,6 +8051,7 @@ dev = [
     { name = "apache-airflow-providers-amazon" },
     { name = "apache-airflow-providers-common-compat" },
     { name = "apache-airflow-providers-common-sql", extra = ["pandas", "polars"] },
+    { name = "apache-airflow-providers-google" },
     { name = "apache-airflow-providers-microsoft-azure" },
     { name = "apache-airflow-providers-openlineage" },
     { name = "apache-airflow-providers-postgres", extra = ["asyncpg", "sqlalchemy"] },
@@ -8063,6 +8067,7 @@ requires-dist = [
     { name = "apache-airflow-providers-amazon", marker = "extra == 'amazon'", editable = "providers/amazon" },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
     { name = "apache-airflow-providers-common-sql", editable = "providers/common/sql" },
+    { name = "apache-airflow-providers-google", marker = "extra == 'google'", editable = "providers/google" },
     { name = "apache-airflow-providers-microsoft-azure", marker = "extra == 'microsoft-azure'", editable = "providers/microsoft/azure" },
     { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
     { name = "asyncpg", specifier = ">=0.30.0" },
@@ -8079,7 +8084,7 @@ requires-dist = [
     { name = "psycopg2-binary", marker = "python_full_version < '3.13' and extra == 'psycopg2'", specifier = ">=2.9.9" },
     { name = "sqlalchemy", marker = "extra == 'sqlalchemy'", specifier = ">=1.4.54,!=2.1.0" },
 ]
-provides-extras = ["amazon", "asyncpg", "microsoft-azure", "openlineage", "pandas", "polars", "psycopg2", "sqlalchemy"]
+provides-extras = ["amazon", "asyncpg", "google", "microsoft-azure", "openlineage", "pandas", "polars", "psycopg2", "sqlalchemy"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -8090,6 +8095,7 @@ dev = [
     { name = "apache-airflow-providers-common-sql", editable = "providers/common/sql" },
     { name = "apache-airflow-providers-common-sql", extras = ["pandas"], editable = "providers/common/sql" },
     { name = "apache-airflow-providers-common-sql", extras = ["polars"], editable = "providers/common/sql" },
+    { name = "apache-airflow-providers-google", editable = "providers/google" },
     { name = "apache-airflow-providers-microsoft-azure", editable = "providers/microsoft/azure" },
     { name = "apache-airflow-providers-openlineage", editable = "providers/openlineage" },
     { name = "apache-airflow-providers-postgres", extras = ["asyncpg"], editable = "providers/postgres" },
