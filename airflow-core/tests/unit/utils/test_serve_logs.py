@@ -16,8 +16,10 @@
 # under the License.
 from __future__ import annotations
 
+import sys
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import jwt
 import pytest
@@ -28,6 +30,7 @@ from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.tokens import JWTGenerator
 from airflow.config_templates.airflow_local_settings import DEFAULT_LOGGING_CONFIG
 from airflow.utils.serve_logs import create_app
+from airflow.utils.serve_logs.core import serve_logs
 
 from tests_common.test_utils.config import conf_vars
 
@@ -252,3 +255,20 @@ class TestServeLogs:
             ).status_code
             == 403
         )
+
+
+def test_serve_logs_passes_factory_to_uvicorn(monkeypatch):
+    """get_app is a factory, so uvicorn must be told explicitly.
+
+    Without ``factory=True`` uvicorn logs "ASGI app factory detected" on
+    every log-server start (scheduler and triggerer).
+    """
+    monkeypatch.setattr(sys, "platform", "darwin")  # skip setproctitle
+    with patch("airflow.utils.serve_logs.core.uvicorn.run", autospec=True) as mock_run:
+        serve_logs(port=8793)
+
+    mock_run.assert_called_once()
+    args, kwargs = mock_run.call_args
+    assert args == ("airflow.utils.serve_logs.log_server:get_app",)
+    assert kwargs["factory"] is True
+    assert kwargs["port"] == 8793
