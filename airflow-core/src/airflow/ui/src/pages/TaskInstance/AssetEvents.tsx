@@ -30,7 +30,7 @@ import { SearchBar } from "src/components/SearchBar";
 
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
 import { useAdvancedSearch } from "src/hooks/useAdvancedSearch";
-import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionOptions, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 export const AssetEvents = () => {
@@ -46,7 +46,6 @@ export const AssetEvents = () => {
 
   const parsedMapIndex = parseInt(mapIndex, 10);
 
-  const regionQuery = getRegionQueryParams(coordinates);
   const { data: taskInstance } = useGetMappedTaskInstance(
     {
       path: {
@@ -55,7 +54,7 @@ export const AssetEvents = () => {
         map_index: parsedMapIndex,
         task_id: taskId,
       },
-      ...(regionQuery === undefined ? {} : { query: regionQuery }),
+      ...getRegionOptions(coordinates),
     },
     undefined,
     {

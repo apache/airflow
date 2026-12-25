@@ -26,7 +26,7 @@ import type { ReactAppResponse } from "openapi/requests/types.gen";
 
 import { PluginBoundary } from "src/components/PluginBoundary";
 
-import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionOptions, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 
 import { loadPlugin, type PluginComponentType, type PluginProps } from "./loadPlugin";
 
@@ -57,7 +57,6 @@ export const ReactPlugin = ({ reactApp }: { readonly reactApp: ReactAppResponse 
     { enabled: Boolean(dagId) && Boolean(runId) },
   );
 
-  const regionQuery = getRegionQueryParams(coordinates);
   const { data: taskInstance } = useGetMappedTaskInstance(
     {
       path: {
@@ -66,7 +65,7 @@ export const ReactPlugin = ({ reactApp }: { readonly reactApp: ReactAppResponse 
         map_index: mapIndex === undefined ? -1 : parseInt(mapIndex, 10),
         task_id: taskId ?? "",
       },
-      ...(regionQuery === undefined ? {} : { query: regionQuery }),
+      ...getRegionOptions(coordinates),
     },
     undefined,
     { enabled: Boolean(dagId) && Boolean(runId) && Boolean(taskId) },

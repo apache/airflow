@@ -21,7 +21,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { useGetMappedTaskInstance, useGetTaskInstanceTryDetails } from "openapi/queries";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
-import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionOptions, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 export const isExactTryView = (searchParams: URLSearchParams) =>
@@ -37,11 +37,11 @@ export const useTaskInstanceView = () => {
   const exactTry = isExactTryView(searchParams);
   const refetchInterval = useAutoRefresh({ dagId });
   const parsedMapIndex = Number(mapIndex);
-  const query = getRegionQueryParams(coordinates);
+  const regionOptions = getRegionOptions(coordinates);
   const live = useGetMappedTaskInstance(
     {
       path: { dag_id: dagId, dag_run_id: runId, map_index: parsedMapIndex, task_id: taskId },
-      ...(query === undefined ? {} : { query }),
+      ...regionOptions,
     },
     undefined,
     {
@@ -59,7 +59,7 @@ export const useTaskInstanceView = () => {
         task_id: taskId,
         task_try_number: Number(tryParameter),
       },
-      query: { map_index: parsedMapIndex, ...query },
+      query: { map_index: parsedMapIndex, ...regionOptions.query },
     },
     undefined,
     { enabled: exactTry },

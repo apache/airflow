@@ -20,7 +20,7 @@ import { useParams } from "react-router-dom";
 
 import { useGetAsset, useGetDagRun, useGetDag, useGetMappedTaskInstance, useGetTask } from "openapi/queries";
 
-import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionOptions, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import type { AppliesToContext } from "src/utils/pluginAppliesTo";
 
 /**
@@ -67,12 +67,10 @@ export const usePluginAppliesToContext = (enabled: boolean): AppliesToContext =>
     groupId === undefined &&
     !isNaN(parsedMapIndex);
 
-  const taskInstanceQuery = getRegionQueryParams(coordinates);
-
   const { data: taskInstance, isLoading: isTaskInstanceLoading } = useGetMappedTaskInstance(
     {
       path: { dag_id: dagId, dag_run_id: runId, map_index: parsedMapIndex, task_id: taskId },
-      ...(taskInstanceQuery === undefined ? {} : { query: taskInstanceQuery }),
+      ...getRegionOptions(coordinates),
     },
     undefined,
     { enabled: hasTaskInstance },

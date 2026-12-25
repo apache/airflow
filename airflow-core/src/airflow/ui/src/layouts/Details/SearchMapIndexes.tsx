@@ -25,8 +25,7 @@ import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 
-import { UseGetMappedTaskInstancesKeyFn } from "openapi/queries";
-import { getMappedTaskInstances } from "openapi/requests/sdk.gen";
+import { getMappedTaskInstancesOptions } from "openapi/queries";
 import type { TaskInstanceCollectionResponse } from "openapi/requests/types.gen";
 
 import { SearchSelect } from "src/components/SearchSelect";
@@ -130,9 +129,7 @@ export const SearchMapIndexes = ({
 
     void queryClient
       .query({
-        queryFn: ({ signal }) =>
-          getMappedTaskInstances({ ...params, signal, throwOnError: true }).then((res) => res.data),
-        queryKey: UseGetMappedTaskInstancesKeyFn(params),
+        ...getMappedTaskInstancesOptions(params),
         staleTime: 0,
       })
       .then((matched: TaskInstanceCollectionResponse) =>

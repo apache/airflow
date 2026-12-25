@@ -31,7 +31,7 @@ import type { TaskInstanceState } from "openapi/requests/types.gen";
 import { BreadcrumbRow, CrumbLink, CrumbStack, CrumbText, type CrumbShape } from "src/components/Breadcrumb";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
-import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionOptions, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { selectActivePass, useLoopFilterOptions, type LoopOption } from "src/queries/useLoopFilterOptions";
 import { isStatePending, useAutoRefresh } from "src/utils";
@@ -176,7 +176,6 @@ export const DagBreadcrumb = () => {
       ? undefined
       : summariesByRunId.get(runId)?.task_instances.find((summary) => summary.task_id === groupId);
 
-  const regionQuery = getRegionQueryParams(coordinates);
   const { data: mappedTaskInstance } = useGetMappedTaskInstance(
     {
       path: {
@@ -185,7 +184,7 @@ export const DagBreadcrumb = () => {
         map_index: parsedMapIndex,
         task_id: taskId ?? "",
       },
-      ...(regionQuery === undefined ? {} : { query: regionQuery }),
+      ...getRegionOptions(coordinates),
     },
     undefined,
     { enabled: Boolean(runId) && Boolean(taskId) && mapIndex !== "-1" && !isNaN(parsedMapIndex) },

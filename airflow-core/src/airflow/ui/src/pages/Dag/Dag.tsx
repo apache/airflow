@@ -86,19 +86,24 @@ export const Dag = () => {
   const { data: latestRun, error: runsError } = useGetLatestRunInfo({ path: { dag_id: dagId } }, undefined, {
     enabled: Boolean(dagId),
     refetchInterval: ({ state: { data } }) => {
-      if (data) {
-        const { run_id: runId, state } = data;
-        const runIdChanged =
-          previousLatestRunIdRef.current !== "" && previousLatestRunIdRef.current !== runId;
-
-        if (runIdChanged || isStatePending(state)) {
-          setHasPendingRuns(true);
+      // The generated client turns a successful null response for a never-run Dag into {}.
+      if (data?.run_id === undefined) {
+        previousLatestRunIdRef.current = "";
+        if (data !== undefined && hasPendingRuns) {
+          setHasPendingRuns(false);
         }
 
-        previousLatestRunIdRef.current = runId;
-      } else {
-        previousLatestRunIdRef.current = "";
+        return false;
       }
+
+      const { run_id: runId, state } = data;
+      const runIdChanged = previousLatestRunIdRef.current !== "" && previousLatestRunIdRef.current !== runId;
+
+      if (runIdChanged || isStatePending(state)) {
+        setHasPendingRuns(true);
+      }
+
+      previousLatestRunIdRef.current = runId;
 
       return hasPendingRuns ? refetchInterval : false;
     },

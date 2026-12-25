@@ -19,10 +19,12 @@
 // oxlint-disable typescript/no-deprecated -- `UIMatch` still requires its deprecated `data` field
 import type { ReactNode } from "react";
 
+import { QueryClient } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation, useMatches, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { UseGetDagsUiKeyFn } from "openapi/queries";
 import { getDagsUi } from "openapi/requests/sdk.gen";
 import type { DagWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
 
@@ -31,6 +33,7 @@ import { BaseWrapper } from "src/utils/Wrapper";
 import type { DagSearchOption } from "src/utils/option";
 
 import { SearchDags } from "./SearchDags";
+import { SEARCH_LIMIT } from "./searchOptions";
 
 vi.mock("openapi/requests/sdk.gen", { spy: true });
 
@@ -136,43 +139,22 @@ describe("SearchDags", () => {
     vi.restoreAllMocks();
   });
 
-  it("matches the start of the name by default", async () => {
+  it.each([
+    { filter: "dag_display_name_prefix_pattern", url: "/dags/old_dag" },
+    { filter: "dag_display_name_pattern", url: "/dags/old_dag?advanced_search=breadcrumb-dags" },
+  ])("uses the same $filter and limits for the request and cache key", async ({ filter, url }) => {
+    const query = vi.spyOn(QueryClient.prototype, "query");
     const getDagsUiMock = vi.mocked(getDagsUi).mockResolvedValue({
       data: { dags: [], total_entries: 0 },
     } as unknown as Awaited<ReturnType<typeof getDagsUi>>);
+    const params = { query: { dag_runs_limit: 1, [filter]: "cons", limit: SEARCH_LIMIT } };
 
-    renderSearch({ initialEntry: "/dags/old_dag" });
-
+    renderSearch({ initialEntry: url });
     typeSearch("cons");
 
-    await waitFor(() =>
-      expect(getDagsUiMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          query: expect.objectContaining({ dag_display_name_prefix_pattern: "cons" }) as unknown,
-        }),
-      ),
-    );
-    expect(getDagsUiMock.mock.calls[0]?.[0]?.query).not.toHaveProperty("dag_display_name_pattern");
-  });
-
-  it("matches anywhere in the name once the option is on", async () => {
-    const getDagsUiMock = vi.mocked(getDagsUi).mockResolvedValue({
-      data: { dags: [], total_entries: 0 },
-    } as unknown as Awaited<ReturnType<typeof getDagsUi>>);
-
-    // The toggle mirrors its choice into the URL, which is also how a shared link carries it.
-    renderSearch({ initialEntry: "/dags/old_dag?advanced_search=breadcrumb-dags" });
-
-    typeSearch("cons");
-
-    await waitFor(() =>
-      expect(getDagsUiMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          query: expect.objectContaining({ dag_display_name_pattern: "cons" }) as unknown,
-        }),
-      ),
-    );
-    expect(getDagsUiMock.mock.calls[0]?.[0]?.query).not.toHaveProperty("dag_display_name_prefix_pattern");
+    await waitFor(() => expect(getDagsUiMock).toHaveBeenCalledOnce());
+    expect(getDagsUiMock.mock.calls[0]?.[0]?.query).toStrictEqual(params.query);
+    expect(query.mock.lastCall?.[0].queryKey).toStrictEqual(UseGetDagsUiKeyFn(params));
   });
 
   it("re-runs the search it is showing when match-anywhere is turned on", async () => {

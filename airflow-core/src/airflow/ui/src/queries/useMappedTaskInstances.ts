@@ -18,8 +18,7 @@
  */
 import { useQueries } from "@tanstack/react-query";
 
-import { UseGetMappedTaskInstancesKeyFn } from "openapi/queries/common";
-import { getMappedTaskInstances } from "openapi/requests/sdk.gen";
+import { getMappedTaskInstancesOptions } from "openapi/queries";
 import type { DagRunState, TaskInstanceCollectionResponse } from "openapi/requests/types.gen";
 
 import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
@@ -65,10 +64,8 @@ export const useMappedTaskInstances = ({
       };
 
       return {
+        ...getMappedTaskInstancesOptions(params),
         placeholderData: (previous: TaskInstanceCollectionResponse | undefined) => previous,
-        queryFn: ({ signal }: { signal: AbortSignal }) =>
-          getMappedTaskInstances({ ...params, signal, throwOnError: true }).then((res) => res.data),
-        queryKey: UseGetMappedTaskInstancesKeyFn(params),
         // A finished run's map indexes only change when cleared, and clearing invalidates them.
         refetchInterval: (query: { state: { data?: TaskInstanceCollectionResponse } }) =>
           isStatePending(runState) ||

@@ -54,6 +54,16 @@ describe("getErrorMessage", () => {
 });
 
 describe("getApiErrorDetail", () => {
+  it.each([
+    { detail: null },
+    { detail: ["bad"] },
+    { detail: [{ msg: "Missing location" }] },
+    { detail: [null] },
+    { detail: [{ loc: ["body", "key"] }] },
+  ])("ignores malformed Axios error detail $detail", ({ detail }) => {
+    expect(getApiErrorDetail({ response: { data: { detail } } })).toBeUndefined();
+  });
+
   it("reads detail from both v1 ApiError body and AxiosError response.data", () => {
     expect(getApiErrorDetail({ body: { detail: "Not found" } })).toBe("Not found");
     expect(getApiErrorDetail({ response: { data: { detail: "Forbidden" } } })).toBe("Forbidden");

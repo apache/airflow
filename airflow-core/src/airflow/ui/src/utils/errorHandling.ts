@@ -18,7 +18,7 @@
  */
 import type { TFunction } from "i18next";
 
-import type { HttpExceptionResponse, HttpValidationError } from "openapi/requests/types.gen";
+import type { HttpExceptionResponse, ValidationError } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
@@ -56,7 +56,9 @@ export const getErrorStatus = (error: unknown): number | undefined => {
 export const shouldListReportError = (error: unknown, isScopedToDagLevel: boolean): boolean =>
   !(isScopedToDagLevel && getErrorStatus(error) === 404);
 
-type ErrorDetailPayload = HttpExceptionResponse | HttpValidationError;
+type ErrorDetailPayload = {
+  detail?: Array<Partial<ValidationError> | null> | HttpExceptionResponse["detail"] | null;
+};
 
 type ErrorWithBody = {
   body?: ErrorDetailPayload;
@@ -70,17 +72,28 @@ export const getApiErrorDetail = (error: unknown): Array<string> | string | unde
   const errorObj = error as ErrorWithBody | undefined;
   const details = errorObj?.body?.detail ?? errorObj?.response?.data?.detail;
 
-  if (details === undefined) {
-    return undefined;
-  }
-
   if (typeof details === "string") {
     return details;
   }
 
-  return Array.isArray(details)
-    ? details.map((detail) => `${detail.loc.join(".")} ${detail.msg}`)
-    : Object.keys(details).map((key) => `${key}: ${(details as Record<string, string>)[key]}`);
+  if (typeof details !== "object" || details === null) {
+    return undefined;
+  }
+
+  if (Array.isArray(details)) {
+    const messages: Array<string> = [];
+
+    for (const detail of details) {
+      if (detail === null || !Array.isArray(detail.loc) || typeof detail.msg !== "string") {
+        return undefined;
+      }
+      messages.push(`${detail.loc.join(".")} ${detail.msg}`);
+    }
+
+    return messages;
+  }
+
+  return Object.keys(details).map((key) => `${key}: ${(details as Record<string, string>)[key]}`);
 };
 
 /**

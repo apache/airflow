@@ -21,7 +21,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { useGetDagRun, useGetDagDetails, useStructureData, useGetMappedTaskInstance } from "openapi/queries";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
-import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionOptions, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 
 const useSelectedVersion = (): number | undefined => {
   const [searchParams] = useSearchParams();
@@ -53,7 +53,6 @@ const useSelectedVersion = (): number | undefined => {
   const isMapped = taskNode?.is_mapped;
   const parsedMapIndex = parseInt(mapIndex, 10);
 
-  const regionQuery = getRegionQueryParams(coordinates);
   const { data: mappedTaskInstanceData } = useGetMappedTaskInstance(
     {
       path: {
@@ -62,7 +61,7 @@ const useSelectedVersion = (): number | undefined => {
         map_index: parsedMapIndex,
         task_id: taskId,
       },
-      ...(regionQuery === undefined ? {} : { query: regionQuery }),
+      ...getRegionOptions(coordinates),
     },
     undefined,
     // Do not enable on a task instance summary. (mapped task but no mapIndex defined)

@@ -18,9 +18,7 @@
  */
 import { useQueries } from "@tanstack/react-query";
 
-import { useGetDagRun } from "openapi/queries";
-import { UseGetLoopSummaryKeyFn } from "openapi/queries/common";
-import { getLoopSummary } from "openapi/requests/sdk.gen";
+import { getLoopSummaryOptions, useGetDagRun } from "openapi/queries";
 import type { TaskInstanceState } from "openapi/requests/types.gen";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
@@ -164,13 +162,7 @@ export const useLoopFilterOptions = ({
     // ``options.length`` -- the breadcrumb's iteration level among them -- would show it anyway.
     queries: (enabled ? loopGroupIds : []).map((loopId) => ({
       enabled,
-      queryFn: ({ signal }) =>
-        getLoopSummary({
-          path: { dag_id: dagId ?? "", group_id: loopId, run_id: runId ?? "" },
-          signal,
-          throwOnError: true,
-        }).then((res) => res.data),
-      queryKey: UseGetLoopSummaryKeyFn({
+      ...getLoopSummaryOptions({
         path: { dag_id: dagId ?? "", group_id: loopId, run_id: runId ?? "" },
       }),
       // A running loop gains passes and changes their states, so the switcher, breadcrumb and

@@ -26,7 +26,7 @@ import { ClipboardRoot, ClipboardIconButton } from "src/system-components";
 import { SqlParserProvider } from "src/components/SqlParserProvider";
 
 import { useColorMode } from "src/context/colorMode";
-import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionOptions, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { detectLanguage } from "src/utils/detectLanguage";
 import { oneDark, oneLight, SyntaxHighlighter } from "src/utils/syntaxHighlighter";
 
@@ -35,7 +35,6 @@ const RenderedTemplatesContent = () => {
   const { colorMode } = useColorMode();
   const coordinates = useTaskInstanceCoordinates();
 
-  const regionQuery = getRegionQueryParams(coordinates);
   const { data: taskInstance } = useGetMappedTaskInstance({
     path: {
       dag_id: dagId,
@@ -43,7 +42,7 @@ const RenderedTemplatesContent = () => {
       map_index: parseInt(mapIndex, 10),
       task_id: taskId,
     },
-    ...(regionQuery === undefined ? {} : { query: regionQuery }),
+    ...getRegionOptions(coordinates),
   });
 
   const style = colorMode === "dark" ? oneDark : oneLight;

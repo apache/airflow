@@ -25,8 +25,7 @@ import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 
-import { UseGetDagRunsKeyFn } from "openapi/queries";
-import { getDagRuns } from "openapi/requests/sdk.gen";
+import { getDagRunsOptions } from "openapi/queries";
 import type { DagRunCollectionResponse } from "openapi/requests/types.gen";
 
 import { SearchSelect } from "src/components/SearchSelect";
@@ -97,9 +96,7 @@ export const SearchDagRuns = ({
 
     void queryClient
       .query({
-        queryFn: ({ signal }) =>
-          getDagRuns({ ...params, signal, throwOnError: true }).then((res) => res.data),
-        queryKey: UseGetDagRunsKeyFn(params),
+        ...getDagRunsOptions(params),
         staleTime: 0,
       })
       .then((matched: DagRunCollectionResponse) => setFound(matched.dag_runs.map(buildDagRunOption)));

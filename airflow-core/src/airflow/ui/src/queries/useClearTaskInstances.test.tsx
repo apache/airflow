@@ -25,11 +25,40 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useGetExecutionKey, UseGetGanttDataKeyFn, UseGetMappedTaskInstancesKeyFn } from "openapi/queries";
 import { postClearTaskInstances } from "openapi/requests/sdk.gen";
 
+import { toaster } from "src/system-components";
+
+import { BaseWrapper } from "src/utils/Wrapper";
+
 import { useClearTaskInstances } from "./useClearTaskInstances";
 
 vi.mock("openapi/requests/sdk.gen", { spy: true });
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each([{ detail: null }, { detail: [{ msg: "Missing location" }] }])(
+  "shows the original error when the clear response has malformed detail $detail",
+  async ({ detail }) => {
+    const error = { message: "Clear failed", response: { data: { detail }, status: 422 } };
+    const notify = vi.spyOn(toaster, "create").mockReturnValue("error");
+    const onSuccessConfirm = vi.fn();
+
+    vi.mocked(postClearTaskInstances).mockRejectedValueOnce(error);
+    const { result } = renderHook(() => useClearTaskInstances({ dagRunId: "run", onSuccessConfirm }), {
+      wrapper: BaseWrapper,
+    });
+
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({ body: { dag_run_id: "run" }, path: { dag_id: "dag" } }),
+      ).rejects.toBe(error);
+    });
+
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ description: error.message, type: "error" }),
+    );
+    expect(onSuccessConfirm).not.toHaveBeenCalled();
+  },
+);
 
 it("invalidates the run named in the request rather than the run the hook was opened on", async () => {
   vi.mocked(postClearTaskInstances).mockResolvedValue({

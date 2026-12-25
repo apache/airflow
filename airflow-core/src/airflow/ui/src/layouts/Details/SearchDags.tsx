@@ -25,8 +25,7 @@ import { useTranslation } from "react-i18next";
 import { useMatches, useNavigate } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 
-import { UseGetDagsUiKeyFn } from "openapi/queries";
-import { getDagsUi } from "openapi/requests/sdk.gen";
+import { getDagsUiOptions } from "openapi/queries";
 import type { DagWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
 
 import { AdvancedSearchToggle } from "src/components/AdvancedSearchToggle";
@@ -86,21 +85,8 @@ export const SearchDags = ({
   const search = useDebouncedCallback((value: string, anywhere: boolean) => {
     void queryClient
       .query({
-        queryFn: ({ signal }) =>
-          getDagsUi({
-            query: {
-              ...buildNameArg(value, anywhere),
-              dag_runs_limit: 1,
-              limit: SEARCH_LIMIT,
-            },
-            signal,
-            throwOnError: true,
-          }).then((res) => res.data),
-        queryKey: UseGetDagsUiKeyFn({
-          query: {
-            ...buildNameArg(value, anywhere),
-            dag_runs_limit: 1,
-          },
+        ...getDagsUiOptions({
+          query: { ...buildNameArg(value, anywhere), dag_runs_limit: 1, limit: SEARCH_LIMIT },
         }),
         staleTime: 0,
       })

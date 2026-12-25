@@ -31,7 +31,7 @@ import { ErrorAlert } from "src/components/ErrorAlert";
 import { StoreValueCell } from "src/components/StoreValueCell";
 import Time from "src/components/Time";
 
-import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionOptions, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 import { AddTaskStateStoreButton } from "./AddTaskStateStoreButton";
@@ -119,7 +119,6 @@ export const TaskStateStore = () => {
   const coordinates = useTaskInstanceCoordinates();
   const refetchInterval = useAutoRefresh({ dagId });
 
-  const regionQuery = getRegionQueryParams(coordinates);
   const { data: taskInstance } = useGetMappedTaskInstance({
     path: {
       dag_id: dagId,
@@ -127,7 +126,7 @@ export const TaskStateStore = () => {
       map_index: mapIndex,
       task_id: taskId,
     },
-    ...(regionQuery === undefined ? {} : { query: regionQuery }),
+    ...getRegionOptions(coordinates),
   });
 
   const { t: translate } = useTranslation(["dag", "common"]);

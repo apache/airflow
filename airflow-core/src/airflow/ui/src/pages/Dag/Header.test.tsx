@@ -18,12 +18,15 @@
  */
 import "@testing-library/jest-dom/vitest";
 import { render, screen } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { getLatestRunInfo } from "openapi/requests/sdk.gen";
 import type { DagDetailsResponse } from "openapi/requests/types.gen";
 
 import i18n from "src/i18n/config";
 import { MOCK_DAG } from "src/mocks/handlers/dag";
+import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { Header } from "./Header";
@@ -59,6 +62,19 @@ const mockDag = {
 describe("Header", () => {
   afterEach(() => {
     mockConfig.multi_team = false;
+  });
+
+  it("does not link to a run when the latest-run endpoint returns null", async () => {
+    server.use(http.get("/ui/dags/:dagId/latest_run", () => HttpResponse.json(null)));
+    const { data } = await getLatestRunInfo({ path: { dag_id: mockDag.dag_id }, throwOnError: true });
+
+    const { container } = render(
+      <Wrapper>
+        <Header dag={mockDag} latestRunInfo={data ?? undefined} />
+      </Wrapper>,
+    );
+
+    expect(container.querySelector('a[href*="/runs/"]')).not.toBeInTheDocument();
   });
 
   it("shows a deactivated badge and hides stale-only next actions for stale dags", () => {

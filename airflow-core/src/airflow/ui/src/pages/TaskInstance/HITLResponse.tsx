@@ -26,7 +26,7 @@ import { ProgressBar } from "src/system-components";
 import { TaskTrySelect } from "src/components/TaskTrySelect";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
-import { getRegionQueryParams, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
+import { getRegionOptions, useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 import { HITLResponseForm } from "../HITLTaskInstances/HITLResponseForm";
@@ -41,7 +41,6 @@ export const HITLResponse = () => {
 
   const parsedMapIndex = Number(mapIndex ?? -1);
 
-  const regionQuery = getRegionQueryParams(coordinates);
   const { data: taskInstance } = useGetMappedTaskInstance(
     {
       path: {
@@ -50,7 +49,7 @@ export const HITLResponse = () => {
         map_index: parsedMapIndex,
         task_id: taskId ?? "",
       },
-      ...(regionQuery === undefined ? {} : { query: regionQuery }),
+      ...getRegionOptions(coordinates),
     },
     undefined,
     {

@@ -106,7 +106,7 @@ export const Header = ({
     {
       label: translate("dagDetails.latestRun"),
       value:
-        Boolean(latestRunInfo) && latestRunInfo !== undefined ? (
+        latestRunInfo?.run_id === undefined ? undefined : (
           <RouterLink to={`/dags/${latestRunInfo.dag_id}/runs/${latestRunInfo.run_id}`}>
             <DagRunInfo
               endDate={latestRunInfo.end_date}
@@ -116,7 +116,7 @@ export const Header = ({
               state={latestRunInfo.state}
             />
           </RouterLink>
-        ) : undefined,
+        ),
     },
     ...nextRunStat,
     {
