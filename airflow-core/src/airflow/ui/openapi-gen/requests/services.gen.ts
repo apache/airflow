@@ -5871,7 +5871,8 @@ export class DeadlinesService {
             errors: {
                 400: 'Bad Request',
                 404: 'Not Found',
-                422: 'Validation Error'
+                422: 'Validation Error',
+                429: 'Too Many Requests'
             }
         });
     }
