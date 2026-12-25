@@ -28,6 +28,7 @@ from google.cloud.dataplex_v1.services.catalog_service.pagers import (
     SearchEntriesPager,
 )
 from google.cloud.dataplex_v1.types import (
+    Lake,
     ListAspectTypesRequest,
     ListAspectTypesResponse,
     ListEntriesRequest,
@@ -38,9 +39,11 @@ from google.cloud.dataplex_v1.types import (
     ListEntryTypesResponse,
     SearchEntriesRequest,
     SearchEntriesResponse,
+    Task,
 )
 
 from airflow.providers.common.compat.sdk import TaskDeferred
+from airflow.providers.google.cloud.links.dataplex import DataplexLakeLink, DataplexTaskLink
 from airflow.providers.google.cloud.operators.dataplex import (
     DataplexCatalogCreateAspectTypeOperator,
     DataplexCatalogCreateEntryGroupOperator,
@@ -317,6 +320,80 @@ class TestDataplexCreateLakeOperator:
             timeout=None,
             metadata=(),
         )
+
+
+@pytest.mark.parametrize(
+    ("operator_class", "extra_kwargs", "hook_method", "resource", "link"),
+    [
+        pytest.param(
+            DataplexCreateTaskOperator,
+            {"body": BODY, "dataplex_task_id": DATAPLEX_TASK_ID},
+            "create_task",
+            Task(name="created"),
+            DataplexTaskLink(),
+            id="task",
+        ),
+        pytest.param(
+            DataplexCreateLakeOperator,
+            {"body": BODY_LAKE},
+            "create_lake",
+            Lake(name="created"),
+            DataplexLakeLink(),
+            id="lake",
+        ),
+    ],
+)
+@mock.patch("airflow.providers.google.cloud.links.base.XCom", autospec=True)
+@mock.patch(HOOK_STR, autospec=True)
+class TestDataplexCreateValidateOnly:
+    @staticmethod
+    def _execute(operator_class, extra_kwargs, resource, hook_mock, xcom_mock, validate_only):
+        hook_mock.return_value.wait_for_operation.return_value = resource
+        xcom_mock.get_value.return_value = None
+        op = operator_class(
+            task_id=TASK_ID,
+            project_id=PROJECT_ID,
+            region=REGION,
+            lake_id=LAKE_ID,
+            validate_only=validate_only,
+            **extra_kwargs,
+        )
+        return op, op.execute(context=mock.MagicMock(spec=dict))
+
+    @pytest.mark.parametrize("validate_only", [True, "True"])
+    def test_dry_run_reports_no_resource(
+        self,
+        hook_mock,
+        xcom_mock,
+        operator_class,
+        extra_kwargs,
+        hook_method,
+        resource,
+        link,
+        validate_only,
+        caplog,
+    ):
+        op, result = self._execute(
+            operator_class, extra_kwargs, resource, hook_mock, xcom_mock, validate_only
+        )
+
+        assert getattr(hook_mock.return_value, hook_method).call_args.kwargs["validate_only"] is True
+        assert result is None
+        assert link.get_link(operator=op, ti_key=mock.sentinel.ti_key) == ""
+        resource_id = extra_kwargs.get("dataplex_task_id", LAKE_ID)
+        assert (
+            f"Request to create Dataplex {type(resource).__name__.lower()} {resource_id} is valid, nothing was created"
+            in caplog
+        )
+
+    def test_templated_false_creates_the_resource(
+        self, hook_mock, xcom_mock, operator_class, extra_kwargs, hook_method, resource, link
+    ):
+        op, result = self._execute(operator_class, extra_kwargs, resource, hook_mock, xcom_mock, "False")
+
+        assert getattr(hook_mock.return_value, hook_method).call_args.kwargs["validate_only"] is False
+        assert result["name"] == "created"
+        assert LAKE_ID in link.get_link(operator=op, ti_key=mock.sentinel.ti_key)
 
 
 class TestDataplexRunDataQualityScanOperator:
