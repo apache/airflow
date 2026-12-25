@@ -64,6 +64,7 @@ It also moves per-map-index resolution, which 0007 placed at `ti_run`, to the wo
    No SDK re-implements element selection or cross-product arithmetic, and `ti_run` neither resolves a binding nor reads an XCom value.
 6. **Only a Dag definition's `map()` callables run outside the sidecar, applied to the element the sidecar picked.** Python keeps selection and transformation apart: [`_MapResult`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/task-sdk/src/airflow/sdk/definitions/xcom_arg.py#L392) indexes first, then applies the callables.
    In a Python Dag with stub TaskHandler the callables are Python, so the sidecar applies them while it resolves, as a Python task does.
+   They see a running Python task's context, and can read Connections, Variables, XComs and earlier Dag runs, but cannot write any of them.
    A Dag definition's callables are its runtime's, so the sidecar leaves the outermost `map()` to the runtime, which applies its own closures.
    No language reads another's callable.
 7. **The map-index label is a runtime call, not a template.** `map_index_template` is Jinja and no other language renders it; an SDK sends `SetRenderedMapIndex` instead.
@@ -373,7 +374,8 @@ In either mode, a task whose parameters disagree with the stored bindings, such 
 A mapped instance with no `_arg_bindings`, such as one serialized before this change, keeps ignoring its arguments and starts no sidecar to resolve them.
 
 Resolving is a new job on the sidecar protocol of #75184, beside the XCom backend calls.
-That protocol widens: today the sidecar can send only its XCom backend call handshake and results, `GetConnection`, `GetVariable` and `MaskSecret`, and resolving adds the four requests above.
+That protocol widens: today the sidecar can send only its XCom backend call handshake and results, `GetConnection`, `GetVariable` and `MaskSecret`, and resolving adds the four requests above and the other reads a `map()` callable can make: `GetXComSequenceSlice`, `GetVariableKeys`, `GetPreviousDagRun`, `GetPrevSuccessfulDagRun`, `GetDagRunState` and `GetDRCount`.
+A write, such as `SetXCom` or `PutVariable`, is refused.
 The supervisor sends `ResolveTaskArgs`, and the sidecar answers `ArgBindingsResult` or `ArgBindingsFailed`:
 
 ```python
@@ -408,6 +410,7 @@ So the order of a multi-key `expand()` and of a literal dict is the order the SD
 Two instances that saw different orders could otherwise pick the same combination of a cross product.
 
 The sidecar turns each resolved value into a binding with the JSON rules of a `literal`: a tuple becomes an array, and a `LazyXComSequence` becomes a `sequence` binding.
+A `sequence` names only its producer, so a `LazyXComSequence` of another XCom key or of the previous loop iteration is sent as an array instead.
 A value that is not JSON-serializable fails the task.
 
 ### A Python Dag with stub TaskHandler
@@ -626,11 +629,11 @@ With `.expandKwargs(…)`, each key of this index's dict follows *Which signatur
 | Process | What it does |
 |---|---|
 | API server | Counts the live instances in this instance's region, so inside a loop it counts one iteration. |
-| Supervisor | Forwards it, and gives it to the sidecar for resolution. |
+| Supervisor | Forwards it. |
 | SDK runtime | Exposes it to the handler read-only, so a handler can say "index 3 of 10". It is **not** used to resolve arguments. |
 
-Python also uses it to pick which upstream map indexes a mapped-task-group member pulls. The sidecar
-runs that same code for a Lang-SDK task, so no SDK implements it.
+Python picks which upstream map indexes a mapped-task-group member pulls from `GetTICount`, which also counts removed instances, not from this count.
+The sidecar runs that same code for a Lang-SDK task, so no SDK implements it.
 
 ### map()
 

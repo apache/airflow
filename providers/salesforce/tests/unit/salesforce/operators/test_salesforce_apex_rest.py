@@ -26,7 +26,9 @@ class TestSalesforceApexRestOperator:
     Test class for SalesforceApexRestOperator
     """
 
-    @patch("airflow.providers.salesforce.operators.salesforce_apex_rest.SalesforceHook.get_conn")
+    @patch(
+        "airflow.providers.salesforce.operators.salesforce_apex_rest.SalesforceHook.get_conn", autospec=True
+    )
     def test_execute_salesforce_apex_rest(self, mock_get_conn):
         """
         Test execute apex rest
@@ -36,7 +38,7 @@ class TestSalesforceApexRestOperator:
         method = "POST"
         payload = {"activity": [{"user": "12345", "action": "update page", "time": "2014-04-21T13:00:15Z"}]}
 
-        mock_get_conn.return_value.apexecute = Mock()
+        mock_get_conn.return_value.apexecute = Mock(spec=[])
 
         operator = SalesforceApexRestOperator(
             task_id="task", endpoint=endpoint, method=method, payload=payload

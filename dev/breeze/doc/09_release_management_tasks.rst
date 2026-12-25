@@ -214,9 +214,9 @@ When we prepare final release, we automate some of the steps we need to do.
      breeze release-management start-release
 
 .. image:: ./images/output_release-management_start-release.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_release-management_start-rc-process.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_release-management_start-release.svg
   :width: 100%
-  :alt: Breeze release-management start-rc-process
+  :alt: Breeze release-management start-release
 
 Generating Airflow core Issue
 """""""""""""""""""""""""
@@ -900,7 +900,7 @@ information is written directly to ``docs-archive`` in airflow-site repository.
 These are all of the available flags for the ``update-sbom-information`` command:
 
 .. image:: ./images/output_sbom_update-sbom-information.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_sbomt_update-sbom-information.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_sbom_update-sbom-information.svg
   :width: 100%
   :alt: Breeze update sbom information
 
@@ -1093,7 +1093,7 @@ publishes can sync side by side.
 
 These are all available flags of ``release-management publish-docs-to-s3`` command:
 
-.. image:: ./images/output_release-management_publish-docs.svg
+.. image:: ./images/output_release-management_publish-docs-to-s3.svg
   :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_release-management_publish-docs-to-s3.svg
   :width: 100%
   :alt: Breeze Publish documentation to S3

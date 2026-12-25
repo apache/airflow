@@ -598,8 +598,30 @@ def test_submit_event_passes_watcher_info_to_asset_listener(session, listener_ma
         assert asset_event.source_trigger_classpath == "airflow.triggers.testing.SuccessTrigger"
 
 
+@patch("airflow.models.trigger.asset_manager", autospec=True)
+def test_submit_event_notifies_the_configured_asset_manager(mock_asset_manager, session):
+    """A deployment's own ``[core] asset_manager_class`` must see trigger-produced events."""
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(trigger)
+    session.flush()
+    asset = AssetModel("configured-manager-asset")
+    asset.add_trigger(trigger, "configured_manager_watcher")
+    session.add(asset)
+    session.flush()
+    trigger_id = trigger.id
+
+    # ``asset_manager`` is the singleton ``resolve_asset_manager()`` builds from that config,
+    # so patching it stands in for a deployment that configured a manager of its own.
+    Trigger.submit_event(trigger_id, TriggerEvent("payload"), session=session)
+
+    mock_asset_manager.register_asset_change.assert_called_once()
+    _, kwargs = mock_asset_manager.register_asset_change.call_args
+    assert kwargs["extra"] == {"from_trigger": True, "payload": "payload"}
+    assert kwargs["source_asset_watcher"].name == "configured_manager_watcher"
+
+
 @pytest.mark.parametrize(("asset_count", "expected_query_count"), [(1, 6), (5, 6)])
-@patch("airflow.models.trigger.AssetManager.register_asset_change")
+@patch("airflow.models.trigger.asset_manager.register_asset_change")
 def test_submit_event_no_n_plus_one_for_assets(_, session, asset_count, expected_query_count):
     """Ensure asset notifications do not trigger per-asset lazy-load queries."""
     trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
