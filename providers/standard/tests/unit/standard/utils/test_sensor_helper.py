@@ -32,6 +32,7 @@ from airflow.providers.standard.utils.sensor_helper import (
     _count_stmt,
     _get_count,
     _get_external_task_group_task_ids,
+    _read_states_by_run_and_task,
     _states_by_run_and_task,
     _task_id_of_state_key,
     _unambiguous_task_id_groups,
@@ -666,3 +667,94 @@ def test_states_by_run_and_task_keeps_ids_of_one_key_apart():
     )
 
     assert states_by_run == {"run": {"load": ["success", "success"], "load_1": ["running"]}}
+
+
+def api_server_error(status_code, body):
+    """Build the error a task or trigger gets when the Execution API answers with ``status_code``."""
+    from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
+    from airflow.sdk.execution_time.comms import ErrorResponse
+
+    return AirflowRuntimeError(
+        ErrorResponse(
+            error=ErrorType.API_SERVER_ERROR,
+            detail={"status_code": status_code, "message": "Server returned error", "detail": body},
+        )
+    )
+
+
+def task_states_or_not_found(states):
+    """
+    Side effect for get_task_states of a run "run_id" whose Dag has only the tasks in ``states``.
+
+    Like the Execution API, it answers 404 for the whole request when one of the tasks is not in the Dag. A
+    task whose state is None has no task instance yet.
+    """
+
+    def get_task_states(*, dag_id, task_ids, **_):
+        if missing := [task_id for task_id in task_ids if task_id not in states]:
+            message = f"Task {', '.join(missing)} not found in DAG {dag_id}"
+            raise api_server_error(404, {"detail": {"reason": "not_found", "message": message}})
+        return {"run_id": {task_id: states[task_id] for task_id in task_ids if states[task_id]}}
+
+    return get_task_states
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Reads the states through the Task SDK")
+class TestReadStatesByRunAndTask:
+    @pytest.mark.parametrize(
+        ("task_ids", "expected_states", "expected_requests"),
+        [
+            pytest.param(["a", "b"], {"a": ["success"], "b": ["failed"]}, [["a", "b"]], id="all-known"),
+            pytest.param(
+                ["a", "b", "unknown", "c"],
+                {"a": ["success"], "b": ["failed"], "c": ["success"]},
+                [["a", "b", "unknown", "c"], ["a", "b"], ["unknown", "c"], ["unknown"], ["c"]],
+                id="one-unknown",
+            ),
+            pytest.param(
+                ["a", "a_1"], {"a": ["success"]}, [["a"], ["a_1"]], id="unknown-asked-for-separately-anyway"
+            ),
+            pytest.param(["unknown"], None, [["unknown"]], id="only-unknown"),
+        ],
+    )
+    def test_unknown_task_has_no_states(self, task_ids, expected_states, expected_requests):
+        get_task_states = mock.MagicMock(
+            spec=[], side_effect=task_states_or_not_found({"a": "success", "b": "failed", "c": "success"})
+        )
+
+        states_by_run = _read_states_by_run_and_task(
+            get_task_states,
+            external_dag_id="dag",
+            external_task_ids=task_ids,
+            check_existence=False,
+            run_ids=["run_id"],
+        )
+
+        assert states_by_run == ({"run_id": expected_states} if expected_states else {})
+        assert get_task_states.call_args_list == [
+            mock.call(dag_id="dag", task_ids=requested, run_ids=["run_id"]) for requested in expected_requests
+        ]
+
+    @pytest.mark.parametrize(
+        ("status_code", "body", "check_existence"),
+        [
+            pytest.param(404, {"detail": {"reason": "not_found", "message": ""}}, True, id="check-existence"),
+            pytest.param(404, {"detail": "Not Found"}, False, id="api-server-without-the-endpoint"),
+            pytest.param(409, {"detail": {"reason": "conflict", "message": ""}}, False, id="conflict"),
+            pytest.param(500, None, False, id="server-error"),
+        ],
+    )
+    def test_other_errors_are_raised(self, status_code, body, check_existence):
+        from airflow.sdk.exceptions import AirflowRuntimeError
+
+        get_task_states = mock.MagicMock(spec=[], side_effect=api_server_error(status_code, body))
+
+        with pytest.raises(AirflowRuntimeError):
+            _read_states_by_run_and_task(
+                get_task_states,
+                external_dag_id="dag",
+                external_task_ids=["a", "b"],
+                check_existence=check_existence,
+            )
+
+        get_task_states.assert_called_once_with(dag_id="dag", task_ids=["a", "b"])

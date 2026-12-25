@@ -52,6 +52,8 @@ class WorkflowTrigger(BaseTrigger):
     :param poke_interval: The interval (in seconds) for poking the external tasks.
     :param soft_fail: If True, the trigger will not fail the entire dag on external task failure.
     :param logical_dates: A list of logical dates for the external dag.
+    :param check_existence: If True, fail when the external dag does not have one of ``external_task_ids``,
+        otherwise keep waiting for that task. Airflow 3 only.
     """
 
     def __init__(
@@ -67,6 +69,7 @@ class WorkflowTrigger(BaseTrigger):
         allowed_states: Collection[str] | None = None,
         poke_interval: float = 2.0,
         soft_fail: bool = False,
+        check_existence: bool = False,
         **kwargs,
     ):
         self.external_dag_id = external_dag_id
@@ -80,6 +83,7 @@ class WorkflowTrigger(BaseTrigger):
         self.soft_fail = soft_fail
         self.execution_dates = execution_dates
         self.logical_dates = logical_dates
+        self.check_existence = check_existence
         super().__init__(**kwargs)
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
@@ -97,6 +101,7 @@ class WorkflowTrigger(BaseTrigger):
         if AIRFLOW_V_3_0_PLUS:
             data["run_ids"] = self.run_ids
             data["logical_dates"] = self.logical_dates
+            data["check_existence"] = self.check_existence
         else:
             data["execution_dates"] = self.execution_dates
 
@@ -148,27 +153,21 @@ class WorkflowTrigger(BaseTrigger):
 
         With ``external_task_ids`` the result is a ``StatesByRunAndTask``,
         ``{run_id: {task_id: [state of each task instance]}}``: states per task instance rather than a count,
-        as a mapped task has one task instance per map index. Ids whose state keys could be confused
-        (``load`` and ``load_1``) are asked for in separate calls. With ``external_task_group_id`` it is the
+        as a mapped task has one task instance per map index. With ``external_task_group_id`` it is the
         ``get_task_states`` response as is, a ``TaskStatesByRun``, ``{run_id: {key: state}}``.
         """
-        from airflow.providers.standard.utils.sensor_helper import (
-            _states_by_run_and_task,
-            _unambiguous_task_id_groups,
-        )
+        from airflow.providers.standard.utils.sensor_helper import _read_states_by_run_and_task
         from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 
         if self.external_task_ids:
-            responses = []
-            for group in _unambiguous_task_id_groups(self.external_task_ids):
-                response = await sync_to_async(RuntimeTaskInstance.get_task_states)(
-                    dag_id=self.external_dag_id,
-                    task_ids=group,
-                    logical_dates=self.logical_dates,
-                    run_ids=self.run_ids,
-                )
-                responses.append((group, response))
-            return _states_by_run_and_task(responses)
+            return await sync_to_async(_read_states_by_run_and_task)(
+                RuntimeTaskInstance.get_task_states,
+                external_dag_id=self.external_dag_id,
+                external_task_ids=self.external_task_ids,
+                check_existence=self.check_existence,
+                logical_dates=self.logical_dates,
+                run_ids=self.run_ids,
+            )
         if self.external_task_group_id:
             return await sync_to_async(RuntimeTaskInstance.get_task_states)(
                 dag_id=self.external_dag_id,

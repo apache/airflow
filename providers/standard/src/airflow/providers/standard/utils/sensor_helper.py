@@ -16,7 +16,9 @@
 # under the License.
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+import logging
+from collections.abc import Callable, Collection, Iterable
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from sqlalchemy import func, select, tuple_
@@ -30,6 +32,10 @@ from airflow.utils.state import TaskInstanceState
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import Select
+
+    from airflow.sdk.exceptions import AirflowRuntimeError
+
+log = logging.getLogger(__name__)
 
 TaskStatesByRun: TypeAlias = dict[str, dict[str, Any]]
 """
@@ -217,6 +223,59 @@ def _states_by_run_and_task(
                 if task_id is not None:
                     states_by_task.setdefault(task_id, []).append(state)
     return states_by_run
+
+
+def _is_not_found(error: AirflowRuntimeError) -> bool:
+    """Whether the Execution API answered 404 because the Dag does not have what was asked for."""
+    response = error.error.detail or {}
+    if response.get("status_code") != HTTPStatus.NOT_FOUND:
+        return False
+    # The body of the response. The 404 of an API server without the endpoint has no reason in it.
+    body = response.get("detail")
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return isinstance(detail, dict) and detail.get("reason") == "not_found"
+
+
+def _read_states_by_run_and_task(
+    get_task_states: Callable[..., TaskStatesByRun],
+    *,
+    external_dag_id: str,
+    external_task_ids: Collection[str],
+    check_existence: bool,
+    **run_filter: Any,
+) -> StatesByRunAndTask:
+    """
+    Read the states of the external tasks, by run, through the Execution API.
+
+    The API answers 404 for the whole list when the Dag does not have one of the tasks. Unless
+    ``check_existence`` is set, that task counts as one without task instances: it keeps the sensor waiting,
+    while the states of the other tasks still end the wait.
+
+    :param get_task_states: ``get_task_states`` of the running task instance or of ``RuntimeTaskInstance``.
+    :param external_dag_id: The ID of the external Dag.
+    :param external_task_ids: the external task ids; ids whose state keys could be confused (``load`` and
+        ``load_1``) are asked for in separate calls.
+    :param check_existence: raise the API's error for a task the Dag does not have.
+    :param run_filter: ``logical_dates`` and ``run_ids`` of the external Dag runs.
+    """
+    from airflow.sdk.exceptions import AirflowRuntimeError
+
+    def read(task_ids: list[str]) -> list[tuple[list[str], TaskStatesByRun]]:
+        try:
+            return [(task_ids, get_task_states(dag_id=external_dag_id, task_ids=task_ids, **run_filter))]
+        except AirflowRuntimeError as e:
+            if check_existence or not _is_not_found(e):
+                raise
+        if len(task_ids) == 1:
+            log.info("Dag %s has no task %s, waiting for it", external_dag_id, task_ids[0])
+            return []
+        # Halves rather than single tasks: a long list with one unknown task then takes few requests per poke.
+        middle = len(task_ids) // 2
+        return read(task_ids[:middle]) + read(task_ids[middle:])
+
+    return _states_by_run_and_task(
+        response for group in _unambiguous_task_id_groups(external_task_ids) for response in read(group)
+    )
 
 
 def _count_runs_by_task_states(
