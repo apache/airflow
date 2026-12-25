@@ -29,6 +29,7 @@ from sqlalchemy.orm import joinedload
 from airflow.api.common.trigger_dag import trigger_dag
 from airflow.api_fastapi.common.dagbag import DagBagDep, get_dag_for_run, resolve_run_on_latest_version
 from airflow.api_fastapi.common.db.common import AsyncSessionDep, SessionDep
+from airflow.api_fastapi.common.db.dags import eager_load_teams
 from airflow.api_fastapi.common.types import UtcDateTime
 from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
 from airflow.api_fastapi.execution_api.datamodels.dagrun import DagRunStateResponse, TriggerDAGRunPayload
@@ -55,10 +56,10 @@ log = logging.getLogger(__name__)
 
 @router.only_exists_in_older_versions
 @router.get("/{dag_id}/previous")
-def get_previous_dagrun_compat(
+async def get_previous_dagrun_compat(
     dag_id: str,
     logical_date: UtcDateTime,
-    session: SessionDep,
+    session: AsyncSessionDep,
     state: DagRunState | None = None,
 ):
     """
@@ -68,7 +69,7 @@ def get_previous_dagrun_compat(
     Newer client versions would not see this endpoint, and be routed to
     ``get_dag_run`` below instead.
     """
-    return get_previous_dagrun(dag_id, logical_date, session, state)
+    return await get_previous_dagrun(dag_id, logical_date, session, state)
 
 
 @router.get(
@@ -277,10 +278,10 @@ async def get_dr_count(
     status_code=status.HTTP_200_OK,
     dependencies=[ExecutionOrDagParseToken, DagInGrantedBundle],
 )
-def get_previous_dagrun(
+async def get_previous_dagrun(
     dag_id: str,
     logical_date: UtcDateTime,
-    session: SessionDep,
+    session: AsyncSessionDep,
     state: Annotated[DagRunState | None, Query()] = None,
 ) -> DagRun | None:
     """Get the previous Dag run before the given logical date, optionally filtered by state."""
@@ -289,9 +290,11 @@ def get_previous_dagrun(
         .where(DagRunModel.dag_id == dag_id, DagRunModel.logical_date < logical_date)
         .order_by(DagRunModel.logical_date.desc())
         .limit(1)
+        # team_name reads dag_model, which an async session cannot lazy load.
+        .options(*eager_load_teams(DagRunModel.dag_model))
     )
     if state:
         stmt = stmt.where(DagRunModel.state == state)
-    if not (dag_run := session.scalar(stmt)):
+    if not (dag_run := await session.scalar(stmt)):
         return None
     return DagRun.model_validate(dag_run)
