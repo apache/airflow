@@ -19,9 +19,10 @@ from __future__ import annotations
 
 from base64 import b64encode
 from unittest import mock
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
+from winrm.protocol import Protocol
 
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.microsoft.winrm.hooks.winrm import WinRMHook
@@ -45,8 +46,8 @@ class TestWinRMOperator:
         with pytest.raises(AirflowException, match=exception_msg):
             op.execute(None)
 
-    @mock.patch("airflow.providers.microsoft.winrm.operators.winrm.WinRMHook")
-    def test_default_returning_0_command(self, mock_hook):
+    def test_default_returning_0_command(self):
+        mock_hook = mock.create_autospec(WinRMHook, instance=True)
         stdout = [b"O", b"K"]
         command = "not_empty"
         working_dir = "c:\\temp"
@@ -64,8 +65,8 @@ class TestWinRMOperator:
             working_directory=working_dir,
         )
 
-    @mock.patch("airflow.providers.microsoft.winrm.operators.winrm.WinRMHook")
-    def test_default_returning_1_command(self, mock_hook):
+    def test_default_returning_1_command(self):
+        mock_hook = mock.create_autospec(WinRMHook, instance=True)
         stderr = [b"K", b"O"]
         command = "not_empty"
         mock_hook.run.return_value = (1, [], stderr)
@@ -74,10 +75,10 @@ class TestWinRMOperator:
         with pytest.raises(AirflowException, match=exception_msg):
             op.execute(None)
 
-    @mock.patch("airflow.providers.microsoft.winrm.operators.winrm.WinRMHook")
     @pytest.mark.parametrize("expected_return_code", [1, [1, 2], range(1, 3)])
     @pytest.mark.parametrize("real_return_code", [0, 1, 2])
-    def test_expected_return_code_command(self, mock_hook, expected_return_code, real_return_code):
+    def test_expected_return_code_command(self, expected_return_code, real_return_code):
+        mock_hook = mock.create_autospec(WinRMHook, instance=True)
         stdout = [b"O", b"K"]
         stderr = [b"K", b"O"]
         command = "not_empty"
@@ -106,15 +107,15 @@ class TestWinRMOperator:
             with pytest.raises(AirflowException, match=exception_msg):
                 op.execute(None)
 
-    @mock.patch("airflow.providers.microsoft.winrm.operators.winrm.WinRMHook")
-    @mock.patch("airflow.providers.microsoft.winrm.triggers.winrm.WinRMHook")
+    @mock.patch("airflow.providers.microsoft.winrm.operators.winrm.WinRMHook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.winrm.triggers.winrm.WinRMHook", autospec=True)
     def test_execute_deferrable_success(self, mock_operator_hook, mock_trigger_hook):
         mock_hook_instance = MagicMock(spec=WinRMHook)
         mock_hook_instance.ssh_conn_id = "winrm_default"
         mock_operator_hook.return_value = mock_hook_instance
         mock_trigger_hook.return_value = mock_hook_instance
-        mock_conn = MagicMock()
-        mock_hook_instance.get_async_conn = AsyncMock(return_value=mock_conn)
+        mock_conn = MagicMock(spec=Protocol)
+        mock_hook_instance.get_async_conn.return_value = mock_conn
         mock_hook_instance.get_conn.return_value = mock_conn
         mock_hook_instance.get_command_output.return_value = (b"hello", b"", 0, True)
         mock_hook_instance.run_command.return_value = (
@@ -143,16 +144,16 @@ class TestWinRMOperator:
         }
         assert result == "aGVsbG8="
 
-    @mock.patch("airflow.providers.microsoft.winrm.operators.winrm.WinRMHook")
-    @mock.patch("airflow.providers.microsoft.winrm.triggers.winrm.WinRMHook")
+    @mock.patch("airflow.providers.microsoft.winrm.operators.winrm.WinRMHook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.winrm.triggers.winrm.WinRMHook", autospec=True)
     def test_execute_deferrable_with_utf16le_output(self, mock_operator_hook, mock_trigger_hook):
         # Simulate a command that produces UTF-16-LE encoded output (e.g., PowerShell)
         mock_hook_instance = MagicMock(spec=WinRMHook)
         mock_hook_instance.ssh_conn_id = "winrm_default"
         mock_operator_hook.return_value = mock_hook_instance
         mock_trigger_hook.return_value = mock_hook_instance
-        mock_conn = MagicMock()
-        mock_hook_instance.get_async_conn = AsyncMock(return_value=mock_conn)
+        mock_conn = MagicMock(spec=Protocol)
+        mock_hook_instance.get_async_conn.return_value = mock_conn
         mock_hook_instance.get_conn.return_value = mock_conn
 
         original_text = "Hello, 世界"

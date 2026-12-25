@@ -23,13 +23,15 @@ import pytest
 from airflow.providers.amazon.aws.exceptions import EcsOperatorError
 from airflow.providers.amazon.aws.hooks.ecs import EcsHook, should_retry
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 DEFAULT_CONN_ID: str = "aws_default"
 REGION: str = "us-east-1"
 
 
 @pytest.fixture
 def mock_conn():
-    with mock.patch.object(EcsHook, "conn") as _conn:
+    with mock.patch.object(EcsHook, "conn", spec=get_client_class("ecs")) as _conn:
         yield _conn
 
 

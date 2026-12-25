@@ -34,7 +34,9 @@ from airflow.providers.apache.spark.hooks.spark_jdbc_script import (
 
 @pytest.fixture
 def mock_spark_session():
-    with mock.patch("airflow.providers.apache.spark.hooks.spark_jdbc_script.SparkSession") as mok:
+    with mock.patch(
+        "airflow.providers.apache.spark.hooks.spark_jdbc_script.SparkSession", autospec=True
+    ) as mok:
         yield mok
 
 
@@ -107,7 +109,7 @@ class TestSparkJDBCScrip:
         for argument_name, argument_value in self.default_arguments.items():
             assert getattr(parsed_arguments, argument_name) == argument_value
 
-    @mock.patch("airflow.providers.apache.spark.hooks.spark_jdbc_script.spark_write_to_jdbc")
+    @mock.patch("airflow.providers.apache.spark.hooks.spark_jdbc_script.spark_write_to_jdbc", autospec=True)
     def test_run_spark_write_to_jdbc(self, mock_spark_write_to_jdbc, mock_spark_session):
         # Given
         arguments = _parse_arguments(["-cmdType", SPARK_WRITE_TO_JDBC] + self.jdbc_arguments[2:])
@@ -132,7 +134,7 @@ class TestSparkJDBCScrip:
             arguments.create_table_column_types,
         )
 
-    @mock.patch("airflow.providers.apache.spark.hooks.spark_jdbc_script.spark_read_from_jdbc")
+    @mock.patch("airflow.providers.apache.spark.hooks.spark_jdbc_script.spark_read_from_jdbc", autospec=True)
     def test_run_spark_read_from_jdbc(self, mock_spark_read_from_jdbc, mock_spark_session):
         # Given
         arguments = _parse_arguments(["-cmdType", SPARK_READ_FROM_JDBC] + self.jdbc_arguments[2:])
@@ -160,7 +162,7 @@ class TestSparkJDBCScrip:
         )
 
     @pytest.mark.system
-    @mock.patch.object(DataFrameWriter, "save")
+    @mock.patch.object(DataFrameWriter, "save", autospec=True)
     def test_spark_write_to_jdbc(self, mock_writer_save):
         # Given
         arguments = _parse_arguments(self.jdbc_arguments)
@@ -185,10 +187,10 @@ class TestSparkJDBCScrip:
         )
 
         # Then
-        mock_writer_save.assert_called_once_with(mode=arguments.save_mode)
+        mock_writer_save.assert_called_once_with(mock.ANY, mode=arguments.save_mode)
 
     @pytest.mark.system
-    @mock.patch.object(DataFrameReader, "load")
+    @mock.patch.object(DataFrameReader, "load", autospec=True)
     def test_spark_read_from_jdbc(self, mock_reader_load):
         # Given
         arguments = _parse_arguments(self.jdbc_arguments)

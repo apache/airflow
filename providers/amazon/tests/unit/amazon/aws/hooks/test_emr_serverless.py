@@ -16,11 +16,13 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 
 from airflow.providers.amazon.aws.hooks.emr import EmrServerlessHook
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 task_id = "test_emr_serverless_create_application_operator"
 application_id = "test_application_id"
@@ -39,44 +41,44 @@ class TestEmrServerlessHook:
         conn2 = hook.conn
         assert conn is conn2
 
-    @patch.object(EmrServerlessHook, "conn", new_callable=PropertyMock)
+    @patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_cancel_jobs(self, conn_mock: MagicMock):
-        conn_mock().get_paginator().paginate.return_value = [{"jobRuns": [{"id": "job1"}, {"id": "job2"}]}]
+        conn_mock.get_paginator().paginate.return_value = [{"jobRuns": [{"id": "job1"}, {"id": "job2"}]}]
         hook = EmrServerlessHook(aws_conn_id="aws_default")
-        waiter_mock = MagicMock()
+        waiter_mock = create_autospec(hook.get_waiter)
         hook.get_waiter = waiter_mock  # type:ignore[method-assign]
 
         hook.cancel_running_jobs("app")
 
-        assert conn_mock().cancel_job_run.call_count == 2
-        conn_mock().cancel_job_run.assert_any_call(applicationId="app", jobRunId="job1")
-        conn_mock().cancel_job_run.assert_any_call(applicationId="app", jobRunId="job2")
+        assert conn_mock.cancel_job_run.call_count == 2
+        conn_mock.cancel_job_run.assert_any_call(applicationId="app", jobRunId="job1")
+        conn_mock.cancel_job_run.assert_any_call(applicationId="app", jobRunId="job2")
         waiter_mock.assert_called_with("no_job_running")
 
-    @patch.object(EmrServerlessHook, "conn", new_callable=PropertyMock)
+    @patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_cancel_jobs_several_calls(self, conn_mock: MagicMock):
-        conn_mock().get_paginator().paginate.return_value = [
+        conn_mock.get_paginator().paginate.return_value = [
             {"jobRuns": [{"id": "job1"}, {"id": "job2"}]},
             {"jobRuns": [{"id": "job3"}, {"id": "job4"}]},
         ]
         hook = EmrServerlessHook(aws_conn_id="aws_default")
-        waiter_mock = MagicMock()
+        waiter_mock = create_autospec(hook.get_waiter)
         hook.get_waiter = waiter_mock  # type:ignore[method-assign]
 
         hook.cancel_running_jobs("app")
 
-        assert conn_mock().cancel_job_run.call_count == 4
+        assert conn_mock.cancel_job_run.call_count == 4
         waiter_mock.assert_called_once()  # we should wait once for all jobs, not once per page
 
-    @patch.object(EmrServerlessHook, "conn", new_callable=PropertyMock)
+    @patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_cancel_jobs_but_no_jobs(self, conn_mock: MagicMock):
-        conn_mock.return_value.list_job_runs.return_value = {"jobRuns": []}
+        conn_mock.get_paginator.return_value.paginate.return_value = [{"jobRuns": []}]
         hook = EmrServerlessHook(aws_conn_id="aws_default")
 
         hook.cancel_running_jobs("app")
 
-        # nothing very interesting should happen
-        conn_mock.assert_called_once()
+        conn_mock.get_paginator.assert_called_once_with("list_job_runs")
+        conn_mock.cancel_job_run.assert_not_called()
 
 
 class TestEmrServerlessHookSession:
@@ -91,19 +93,19 @@ class TestEmrServerlessHookSession:
         ):
             yield
 
-    @patch.object(EmrServerlessHook, "conn", new_callable=PropertyMock)
+    @patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_start_session_minimal(self, conn_mock: MagicMock):
-        conn_mock().start_session.return_value = {"sessionId": "sess-1"}
+        conn_mock.start_session.return_value = {"sessionId": "sess-1"}
         hook = EmrServerlessHook(aws_conn_id="aws_default")
 
         session_id = hook.start_session(application_id="app", execution_role_arn="role")
 
         assert session_id == "sess-1"
-        conn_mock().start_session.assert_called_once_with(applicationId="app", executionRoleArn="role")
+        conn_mock.start_session.assert_called_once_with(applicationId="app", executionRoleArn="role")
 
-    @patch.object(EmrServerlessHook, "conn", new_callable=PropertyMock)
+    @patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_start_session_with_optional_params(self, conn_mock: MagicMock):
-        conn_mock().start_session.return_value = {"sessionId": "sess-2"}
+        conn_mock.start_session.return_value = {"sessionId": "sess-2"}
         hook = EmrServerlessHook(aws_conn_id="aws_default")
 
         session_id = hook.start_session(
@@ -115,7 +117,7 @@ class TestEmrServerlessHookSession:
         )
 
         assert session_id == "sess-2"
-        conn_mock().start_session.assert_called_once_with(
+        conn_mock.start_session.assert_called_once_with(
             applicationId="app",
             executionRoleArn="role",
             name="my-session",
@@ -123,7 +125,7 @@ class TestEmrServerlessHookSession:
             configurationOverrides={"applicationConfiguration": []},
         )
 
-    @patch.object(EmrServerlessHook, "conn", new_callable=PropertyMock)
+    @patch.object(EmrServerlessHook, "conn", spec=get_client_class("emr-serverless"))
     def test_start_session_gates_on_old_botocore(self, conn_mock: MagicMock):
         hook = EmrServerlessHook(aws_conn_id="aws_default")
         with patch(
@@ -132,4 +134,4 @@ class TestEmrServerlessHookSession:
         ):
             with pytest.raises(RuntimeError, match="botocore >= 1.43.0"):
                 hook.start_session(application_id="app", execution_role_arn="role")
-        conn_mock().start_session.assert_not_called()
+        conn_mock.start_session.assert_not_called()

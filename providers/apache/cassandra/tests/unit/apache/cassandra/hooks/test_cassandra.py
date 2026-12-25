@@ -17,36 +17,41 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from unittest.mock import Mock, patch
 
 import pytest
 from cassandra.auth import PlainTextAuthProvider
-from cassandra.cluster import Cluster, DCAwareRoundRobinPolicy, TokenAwarePolicy
+from cassandra.cluster import Cluster, DCAwareRoundRobinPolicy, ResultSet, Session, TokenAwarePolicy
+from cassandra.metadata import KeyspaceMetadata, Metadata
 
+from airflow.models import Connection
 from airflow.providers.apache.cassandra.hooks.cassandra import CassandraHook
 
 
 @pytest.fixture
-@patch("airflow.providers.apache.cassandra.hooks.cassandra.BaseHook.get_connection")
+@patch("airflow.providers.apache.cassandra.hooks.cassandra.BaseHook.get_connection", autospec=True)
 def mock_cassandra_hook(mock_get_connection):
-    conn = Mock()
-    conn.host = "127.0.0.1,127.0.0.2"
-    conn.port = "9042"
-    conn.login = "user"
-    conn.password = "pass"
-    conn.schema = "test_keyspace"
-    conn.extra_dejson = {
-        "load_balancing_policy": "DCAwareRoundRobinPolicy",
-        "load_balancing_policy_args": {
-            "local_dc": "dc1",
-            "used_hosts_per_remote_dc": 2,
-        },
-        "cql_version": "3.4.4",
-        "ssl_options": {"ca_certs": "/path/to/certs"},
-        "protocol_version": 4,
-    }
-
-    mock_get_connection.return_value = conn
+    mock_get_connection.return_value = Connection(
+        conn_type="cassandra",
+        host="127.0.0.1,127.0.0.2",
+        port=9042,
+        login="user",
+        password="pass",
+        schema="test_keyspace",
+        extra=json.dumps(
+            {
+                "load_balancing_policy": "DCAwareRoundRobinPolicy",
+                "load_balancing_policy_args": {
+                    "local_dc": "dc1",
+                    "used_hosts_per_remote_dc": 2,
+                },
+                "cql_version": "3.4.4",
+                "ssl_options": {"ca_certs": "/path/to/certs"},
+                "protocol_version": 4,
+            }
+        ),
+    )
     return CassandraHook("test_conn_id")
 
 
@@ -65,7 +70,7 @@ class TestCassandraHook:
         assert mock_cassandra_hook.keyspace == "test_keyspace"
 
     def test_get_conn_session_exist(self, mock_cassandra_hook):
-        mock_cassandra_hook.session = Mock()
+        mock_cassandra_hook.session = Mock(spec=Session)
         mock_cassandra_hook.session.is_shutdown = False
         hook_session = mock_cassandra_hook.get_conn()
 
@@ -73,9 +78,13 @@ class TestCassandraHook:
         assert not hook_session.is_shutdown
 
     def test_get_conn_session_not_exist(self, mock_cassandra_hook):
-        mock_cassandra_hook.cluster.connect = Mock()
-        hook_session = mock_cassandra_hook.get_conn()
-        assert isinstance(hook_session, Mock)
+        session = Mock(spec=Session)
+        with patch.object(
+            mock_cassandra_hook.cluster, "connect", autospec=True, return_value=session
+        ) as mock_connect:
+            hook_session = mock_cassandra_hook.get_conn()
+        assert hook_session is session
+        mock_connect.assert_called_once_with("test_keyspace")
 
     def test_get_cluster(self, mock_cassandra_hook):
         cluster = mock_cassandra_hook.get_cluster()
@@ -89,7 +98,7 @@ class TestCassandraHook:
         assert mock_cassandra_hook.keyspace == "test_keyspace"
 
     def test_shutdown_cluster(self, mock_cassandra_hook):
-        mock_cassandra_hook.cluster = Mock()
+        mock_cassandra_hook.cluster = Mock(spec=Cluster)
         mock_cassandra_hook.cluster.is_shutdown = False
         mock_cassandra_hook.cluster.shutdown.return_value = None
         mock_cassandra_hook.shutdown_cluster()
@@ -120,10 +129,10 @@ class TestCassandraHook:
         assert lb_policy._child_policy.local_dc == "dc1"
         assert lb_policy._child_policy.used_hosts_per_remote_dc == 3
 
-    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook.get_conn")
+    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook.get_conn", autospec=True)
     def test_table_exists(self, mock_get_conn, mock_cassandra_hook):
-        mock_cluster_metadata = Mock()
-        mock_cluster_metadata.keyspaces = {"test_keyspace": Mock(tables={"test_table": None})}
+        keyspace = Mock(spec=KeyspaceMetadata, tables={"test_table": None})
+        mock_cluster_metadata = Mock(spec=Metadata, keyspaces={"test_keyspace": keyspace})
         mock_get_conn.return_value.cluster.metadata = mock_cluster_metadata
 
         result = mock_cassandra_hook.table_exists("test_keyspace.test_table")
@@ -139,13 +148,13 @@ class TestCassandraHook:
         with pytest.raises(ValueError, match=r"Invalid input: invalid_table_name_with_%_characters"):
             mock_cassandra_hook._sanitize_input("invalid_table_name_with_%_characters")
 
-    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook.get_conn")
-    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook._sanitize_input")
+    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook.get_conn", autospec=True)
+    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook._sanitize_input", autospec=True)
     def test_record_exists_table(self, mock_sanitize_input, mock_get_conn, mock_cassandra_hook):
         table = "test_table"
         keys = {"key1": "value1", "key2": "value2"}
         mock_sanitize_input.return_value = table
-        mock_get_conn.return_value.execute.return_value.one = Mock()
+        mock_get_conn.return_value.execute.return_value = Mock(spec=ResultSet)
         result = mock_cassandra_hook.record_exists(table, keys)
         assert result
         mock_sanitize_input.assert_called_with(table)
@@ -155,13 +164,13 @@ class TestCassandraHook:
             {"key1": "value1", "key2": "value2"},
         )
 
-    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook.get_conn")
-    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook._sanitize_input")
+    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook.get_conn", autospec=True)
+    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook._sanitize_input", autospec=True)
     def test_record_exists_keyspace_table(self, mock_sanitize_input, mock_get_conn, mock_cassandra_hook):
         table = "test_keyspace.test_table"
         keys = {"key1": "value1", "key2": "value2"}
         mock_sanitize_input.return_value = "test_table"
-        mock_get_conn.return_value.execute.return_value.one = Mock()
+        mock_get_conn.return_value.execute.return_value = Mock(spec=ResultSet)
         result = mock_cassandra_hook.record_exists(table, keys)
         assert result
         mock_sanitize_input.assert_called_with("test_table")
@@ -171,8 +180,8 @@ class TestCassandraHook:
             {"key1": "value1", "key2": "value2"},
         )
 
-    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook.get_conn")
-    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook._sanitize_input")
+    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook.get_conn", autospec=True)
+    @patch("airflow.providers.apache.cassandra.hooks.cassandra.CassandraHook._sanitize_input", autospec=True)
     def test_record_exists_exception(self, mock_sanitize_input, mock_get_conn, mock_cassandra_hook):
         table = "test_keyspace.test_table"
         keys = {"key1": "value1", "key2": "value2"}

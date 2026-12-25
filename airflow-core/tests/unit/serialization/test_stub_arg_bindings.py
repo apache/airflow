@@ -25,7 +25,8 @@ import pendulum
 import pytest
 
 from airflow.providers.standard.decorators.stub import stub
-from airflow.sdk import DAG, task_group
+from airflow.sdk import DAG, TaskGroup, task_group
+from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy
 from airflow.serialization.stub_arg_bindings import (
     _infer_value_schema,
     build_arg_bindings,
@@ -276,6 +277,28 @@ class TestMappedStubArgBindings:
 
         params = self.get_hook_fields(result.operator)["_arg_bindings"]
         assert [p["name"] for p in params] == ["country", "extracted", "retries_num"]
+
+    @pytest.mark.parametrize("source", ["decorator", "override", "dag-default-args", "group-default-args"])
+    def test_a_retry_policy_is_rejected(self, source):
+        """The sidecar builds the unmapped stub, which rejects a retry_policy, so the Dag fails at import."""
+        policy = {"retry_policy": ExceptionRetryPolicy(rules=[])}
+        dag_kwargs = {"default_args": policy} if source == "dag-default-args" else {}
+        group_kwargs = {"default_args": policy} if source == "group-default-args" else {}
+        with DAG(dag_id="d", **dag_kwargs), TaskGroup("g", **group_kwargs):
+            decorated = stub(fn_transform, **(policy if source == "decorator" else {}))
+            if source == "override":
+                decorated = decorated.override(**policy)
+            result = decorated.partial(extracted={}).expand(country=["uk"])
+
+        with pytest.raises(ValueError, match="does not support `retry_policy`"):
+            self.get_hook_fields(result.operator)
+
+    def test_a_retry_policy_on_a_stub_without_parameters_is_ignored(self):
+        """A stub without parameters is never built in the sidecar, as before."""
+        with DAG(dag_id="d", default_args={"retry_policy": ExceptionRetryPolicy(rules=[])}):
+            result = stub(fn_extract).expand_kwargs([{}])
+
+        assert self.get_hook_fields(result.operator) == {}
 
     def test_expand_kwargs_over_upstream_output_captures_params(self):
         with DAG(dag_id="d"):

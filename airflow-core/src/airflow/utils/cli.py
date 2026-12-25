@@ -732,22 +732,52 @@ def sigint_handler(sig, frame):
     sys.exit(0)
 
 
+def _write_all_to_fd(fd: int, data: bytes) -> None:
+    """Write bytes directly to a file descriptor without using buffered Python streams."""
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        try:
+            bytes_written = os.write(fd, view[written:])
+        except OSError:
+            return
+        if bytes_written <= 0:
+            return
+        written += bytes_written
+
+
 def sigquit_handler(sig, frame):
     """
     Help debug deadlocks by printing stacktraces when this gets a SIGQUIT.
 
     e.g. kill -s QUIT <PID> or CTRL+
     """
-    print(f"Dumping stack traces for all threads in PID {os.getpid()}")
+    lines = [f"Dumping stack traces for all threads in PID {os.getpid()}"]
     id_to_name = {th.ident: th.name for th in threading.enumerate()}
-    code = []
     for thread_id, stack in sys._current_frames().items():
-        code.append(f"\n# Thread: {id_to_name.get(thread_id, '')}({thread_id})")
+        lines.append(f"\n# Thread: {id_to_name.get(thread_id, '')}({thread_id})")
         for filename, line_number, name, line in traceback.extract_stack(stack):
-            code.append(f'File: "{filename}", line {line_number}, in {name}')
+            lines.append(f'File: "{filename}", line {line_number}, in {name}')
             if line:
-                code.append(f"  {line.strip()}")
-    print("\n".join(code))
+                lines.append(f"  {line.strip()}")
+    output = "\n".join(lines) + "\n"
+
+    stream = sys.stdout
+    if stream is None:
+        return
+    try:
+        fd = stream.fileno()
+    except (AttributeError, ValueError):
+        try:
+            stream.write(output)
+            stream.flush()
+        except (OSError, RuntimeError, ValueError):
+            return
+        return
+
+    # Write directly to the OS file descriptor so a SIGQUIT interrupting an
+    # active stdout write does not re-enter BufferedWriter and crash.
+    _write_all_to_fd(fd, output.encode("utf-8", errors="replace"))
 
 
 class ColorMode:

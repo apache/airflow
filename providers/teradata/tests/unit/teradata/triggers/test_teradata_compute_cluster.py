@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 import pytest
 
@@ -37,7 +37,7 @@ async def test_run_suspend_success():
         operation_type=Constants.CC_SUSPEND_OPR,
         poll_interval=1,
     )
-    with patch.object(trigger, "get_status") as mock_get_status:
+    with patch.object(trigger, "get_status", autospec=True) as mock_get_status:
         mock_get_status.return_value = Constants.CC_SUSPEND_DB_STATUS
         async for event in trigger.run():
             assert event == TriggerEvent(
@@ -58,7 +58,7 @@ async def test_run_suspend_failure():
         operation_type=Constants.CC_SUSPEND_OPR,
         poll_interval=1,
     )
-    with patch.object(trigger, "get_status") as mock_get_status:
+    with patch.object(trigger, "get_status", autospec=True) as mock_get_status:
         mock_get_status.return_value = None
         async for event in trigger.run():
             assert event == TriggerEvent(
@@ -75,7 +75,7 @@ async def test_run_resume_success():
         operation_type=Constants.CC_RESUME_OPR,
         poll_interval=1,
     )
-    with patch.object(trigger, "get_status") as mock_get_status:
+    with patch.object(trigger, "get_status", autospec=True) as mock_get_status:
         mock_get_status.return_value = Constants.CC_RESUME_DB_STATUS
         async for event in trigger.run():
             assert event == TriggerEvent(
@@ -96,7 +96,7 @@ async def test_run_resume_failure():
         operation_type=Constants.CC_RESUME_OPR,
         poll_interval=1,
     )
-    with patch.object(trigger, "get_status") as mock_get_status:
+    with patch.object(trigger, "get_status", autospec=True) as mock_get_status:
         mock_get_status.return_value = None
         async for event in trigger.run():
             assert event == TriggerEvent(
@@ -150,7 +150,7 @@ async def test_run_create_success(operation_type, db_status):
 
 @pytest.fixture
 def mock_teradata_hook_run():
-    with patch.object(TeradataHook, "run") as mock_run:
+    with patch.object(TeradataHook, "run", autospec=True) as mock_run:
         yield mock_run
 
 
@@ -169,6 +169,7 @@ async def test_get_status(mock_teradata_hook_run):
     mock_teradata_hook_run.assert_has_calls(
         [
             call(
+                ANY,
                 "SEL ComputeProfileState FROM DBC.ComputeProfilesVX WHERE UPPER(ComputeProfileName) = "
                 "UPPER('test_profile')",
                 handler=fetch_one_handler,
@@ -193,6 +194,7 @@ async def test_get_status_cg(mock_teradata_hook_run):
     mock_teradata_hook_run.assert_has_calls(
         [
             call(
+                ANY,
                 "SEL ComputeProfileState FROM DBC.ComputeProfilesVX WHERE UPPER(ComputeProfileName) = "
                 "UPPER('test_profile') AND UPPER(ComputeGroupName) = UPPER('test_group')",
                 handler=fetch_one_handler,

@@ -54,7 +54,7 @@ class TestAzureBatchTrigger:
         }
 
     def test_build_trigger_event_success(self):
-        completed_task = mock.MagicMock()
+        completed_task = mock.MagicMock(spec=batch_models.BatchTask)
         completed_task.id = "task1"
         completed_task.state = batch_models.BatchTaskState.COMPLETED
         completed_task.execution_info.result = batch_models.BatchTaskExecutionResult.SUCCESS
@@ -70,7 +70,7 @@ class TestAzureBatchTrigger:
         }
 
     def test_build_trigger_event_failure(self):
-        failed_task = mock.MagicMock()
+        failed_task = mock.MagicMock(spec=batch_models.BatchTask)
         failed_task.id = "task1"
         failed_task.state = batch_models.BatchTaskState.COMPLETED
         failed_task.execution_info.result = batch_models.BatchTaskExecutionResult.FAILURE
@@ -87,12 +87,12 @@ class TestAzureBatchTrigger:
         }
 
     def test_build_trigger_event_mixed_states(self):
-        completed_task = mock.MagicMock()
+        completed_task = mock.MagicMock(spec=batch_models.BatchTask)
         completed_task.id = "task1"
         completed_task.state = batch_models.BatchTaskState.COMPLETED
         completed_task.execution_info.result = batch_models.BatchTaskExecutionResult.SUCCESS
 
-        running_task = mock.MagicMock()
+        running_task = mock.MagicMock(spec=batch_models.BatchTask)
         running_task.id = "task2"
         running_task.state = batch_models.BatchTaskState.RUNNING
 
@@ -112,18 +112,18 @@ class TestAzureBatchTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.triggers.batch.asyncio.sleep")
-    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread")
+    @mock.patch(f"{MODULE}.triggers.batch.asyncio.sleep", autospec=True)
+    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread", autospec=True)
     async def test_trigger_run_non_terminal_sleeps(
         self,
         mock_to_thread,
         mock_sleep,
     ):
-        running_task = mock.MagicMock()
+        running_task = mock.MagicMock(spec=batch_models.BatchTask)
         running_task.id = "task1"
         running_task.state = batch_models.BatchTaskState.RUNNING
 
-        completed_task = mock.MagicMock()
+        completed_task = mock.MagicMock(spec=batch_models.BatchTask)
         completed_task.id = "task1"
         completed_task.state = batch_models.BatchTaskState.COMPLETED
         completed_task.execution_info.result = batch_models.BatchTaskExecutionResult.SUCCESS
@@ -148,7 +148,7 @@ class TestAzureBatchTrigger:
         mock_sleep.assert_awaited_once_with(POKE_INTERVAL)
 
     def test_build_trigger_event_non_terminal(self):
-        running_task = mock.MagicMock()
+        running_task = mock.MagicMock(spec=batch_models.BatchTask)
         running_task.id = "task1"
         running_task.state = batch_models.BatchTaskState.RUNNING
 
@@ -157,9 +157,9 @@ class TestAzureBatchTrigger:
         assert event is None
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread")
+    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread", autospec=True)
     async def test_trigger_run_success(self, mock_to_thread):
-        completed_task = mock.MagicMock()
+        completed_task = mock.MagicMock(spec=batch_models.BatchTask)
         completed_task.id = "task1"
         completed_task.state = batch_models.BatchTaskState.COMPLETED
         completed_task.execution_info.result = batch_models.BatchTaskExecutionResult.SUCCESS
@@ -178,9 +178,9 @@ class TestAzureBatchTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread")
+    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread", autospec=True)
     async def test_trigger_run_failure(self, mock_to_thread):
-        failed_task = mock.MagicMock()
+        failed_task = mock.MagicMock(spec=batch_models.BatchTask)
         failed_task.id = "task1"
         failed_task.state = batch_models.BatchTaskState.COMPLETED
         failed_task.execution_info.result = batch_models.BatchTaskExecutionResult.FAILURE
@@ -200,7 +200,7 @@ class TestAzureBatchTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread")
+    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread", autospec=True)
     async def test_trigger_exception(self, mock_to_thread):
         mock_to_thread.side_effect = Exception("API failure")
 
@@ -217,7 +217,7 @@ class TestAzureBatchTrigger:
         ]
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread")
+    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread", autospec=True)
     async def test_trigger_run_empty_tasks(self, mock_to_thread):
         mock_to_thread.return_value = []
 
@@ -234,14 +234,14 @@ class TestAzureBatchTrigger:
         ]
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.triggers.batch.time")
-    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread")
+    @mock.patch(f"{MODULE}.triggers.batch.time", autospec=True)
+    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread", autospec=True)
     async def test_trigger_timeout_job_already_succeeded(
         self,
         mock_to_thread,
         mock_time,
     ):
-        completed_task = mock.MagicMock()
+        completed_task = mock.MagicMock(spec=batch_models.BatchTask)
         completed_task.id = "task1"
         completed_task.state = batch_models.BatchTaskState.COMPLETED
         completed_task.execution_info.result = batch_models.BatchTaskExecutionResult.SUCCESS
@@ -263,10 +263,10 @@ class TestAzureBatchTrigger:
         ]
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.triggers.batch.time")
-    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread")
+    @mock.patch(f"{MODULE}.triggers.batch.time", autospec=True)
+    @mock.patch(f"{MODULE}.triggers.batch.asyncio.to_thread", autospec=True)
     async def test_trigger_timeout(self, mock_to_thread, mock_time):
-        running_task = mock.MagicMock()
+        running_task = mock.MagicMock(spec=batch_models.BatchTask)
         running_task.id = "task1"
         running_task.state = batch_models.BatchTaskState.RUNNING
 
