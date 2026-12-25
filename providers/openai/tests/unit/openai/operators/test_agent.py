@@ -23,10 +23,14 @@ from datetime import timedelta
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
+import httpx2
 import pytest
 from openai import OpenAI
-from openai.types.beta.agent_session import Outcome
+from openai.pagination import SyncCursorPage
+from openai.types.beta.agent_session import AgentSession, Outcome
 from openai.types.beta.agents.sessions.outcome_evaluation import Error, OutcomeEvaluation
+from openai.types.beta.agents.sessions.turn import Turn
+from openai.types.beta.session_turn_error import SessionTurnError
 from openai.types.beta.token_usage import TokenUsage
 
 from airflow.providers.common.compat.sdk import DAG, AirflowException, TaskDeferred
@@ -35,11 +39,6 @@ from airflow.providers.openai.hooks.openai import OpenAIHook
 from airflow.providers.openai.operators.agent import OpenAIAgentSessionOperator
 from airflow.providers.openai.triggers.agent import OpenAIAgentSessionTrigger
 from airflow.serialization.helpers import serialize_template_field
-
-httpx2 = pytest.importorskip("httpx2")
-AgentSession = pytest.importorskip("openai.types.beta.agent_session").AgentSession
-Turn = pytest.importorskip("openai.types.beta.agents.sessions.turn").Turn
-SessionTurnError = pytest.importorskip("openai.types.beta.session_turn_error").SessionTurnError
 
 
 @pytest.fixture
@@ -359,7 +358,9 @@ def _mock_outcome_session(hook, *, turns, evaluations=(), outcome=None, usage=No
     sessions.retrieve.return_value = AgentSession.model_construct(
         status="idle", required_actions=[], error=None, outcome=outcome, usage=usage
     )
-    sessions.turns.list.return_value.data = turns
+    page = MagicMock(spec=SyncCursorPage)
+    page.__iter__.return_value = turns
+    sessions.turns.list.return_value = page
     sessions.outcome_evaluations.list.return_value.data = list(evaluations)
     return sessions
 
@@ -372,6 +373,12 @@ def _poll_outcome(hook, **kwargs):
     ("evaluations", "expected_status", "expected_fragments"),
     [
         pytest.param([_evaluation(verdict="pass")], "success", [], id="pass"),
+        pytest.param(
+            [_evaluation(verdict="pass")] + [_evaluation(verdict="needs_revision")] * 2,
+            "success",
+            [],
+            id="pass-after-revisions",
+        ),
         pytest.param(
             [_evaluation("failed", error=Error.model_construct(code="bad_model", message="No model."))],
             "error",
@@ -716,3 +723,37 @@ def test_real_sdk_outcome_contract():
     evaluation_request = requests[-1]
     assert evaluation_request.url.path.endswith("/agents/sessions/session/outcomes/outc/evaluations")
     assert dict(evaluation_request.url.params) == {"order": "desc", "limit": "100"}
+
+
+def test_poll_outcome_finds_root_turn_on_second_page():
+    turn_requests = []
+    subagent_turns = [
+        {"id": f"sub-{index}", "session_id": "session", "status": "completed", "subagent_id": "sub"}
+        for index in range(100)
+    ]
+    root_turn = {"id": "root", "session_id": "session", "status": "completed"}
+
+    def respond(request):
+        if request.url.path.endswith("/turns"):
+            turn_requests.append(request)
+            data = subagent_turns if "after" not in request.url.params else [root_turn]
+            # More pages stay on offer after the root turn, so reading past it shows up as a third request.
+            has_more = request.url.params.get("after") != "root"
+            return httpx2.Response(200, json={"object": "list", "has_more": has_more, "data": data})
+        if request.url.path.endswith("/evaluations"):
+            evaluation = {"outcome_id": "outc", "status": "completed", "verdict": "pass"}
+            return httpx2.Response(200, json={"object": "list", "has_more": False, "data": [evaluation]})
+        return httpx2.Response(
+            200, json={"id": "session", "status": "idle", "required_actions": [], "error": None}
+        )
+
+    with OpenAI(api_key="test", http_client=httpx2.Client(transport=httpx2.MockTransport(respond))) as client:
+        hook = OpenAIHook()
+        hook.conn = client
+        result = _poll_outcome(hook, outcome_id="outc")
+
+    assert (result["status"], result["turn_id"]) == ("success", "root")
+    assert [dict(request.url.params) for request in turn_requests] == [
+        {"order": "desc", "limit": "100"},
+        {"order": "desc", "limit": "100", "after": "sub-99"},
+    ]
