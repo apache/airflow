@@ -157,8 +157,8 @@ async def test_datetime_trigger_timing_airflow_2_10_plus(tz, end_from_trigger):
     assert result.payload == expected_payload
 
 
-@mock.patch("airflow.providers.standard.triggers.temporal.timezone.utcnow")
-@mock.patch("airflow.providers.standard.triggers.temporal.asyncio.sleep")
+@mock.patch("airflow.providers.standard.triggers.temporal.timezone.utcnow", autospec=True)
+@mock.patch("airflow.providers.standard.triggers.temporal.asyncio.sleep", autospec=True)
 @pytest.mark.asyncio
 async def test_datetime_trigger_mocked(mock_sleep, mock_utcnow):
     """

@@ -21,6 +21,8 @@ import json
 from datetime import datetime
 from unittest import mock
 
+from teradatasql import TeradataConnection, TeradataCursor
+
 from airflow.models import Connection
 from airflow.providers.teradata.hooks.teradata import TeradataHook, _handle_user_query_band_text
 
@@ -36,18 +38,14 @@ class TestTeradataHook:
             schema="schema",
         )
         self.db_hook = TeradataHook(teradata_conn_id="teradata_conn_id", database="test_db")
-        self.db_hook.get_connection = mock.Mock()
-        self.db_hook.get_connection.return_value = self.connection
-        self.cur = mock.MagicMock(rowcount=0)
-        self.conn = mock.MagicMock()
-        self.conn.login = "mock_login"
-        self.conn.password = "mock_password"
-        self.conn.host = "mock_host"
-        self.conn.schema = "mock_schema"
-        self.conn.port = 1025
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection, return_value=self.connection
+        )
+        self.cur = mock.MagicMock(spec=TeradataCursor, rowcount=0, description=[("col",)])
+        self.conn = mock.MagicMock(spec=TeradataConnection)
         self.conn.cursor.return_value = self.cur
-        self.conn.extra_dejson = {}
         conn = self.conn
+        connection = self.connection
 
         class UnitTestTeradataHook(TeradataHook):
             def get_conn(self):
@@ -55,12 +53,12 @@ class TestTeradataHook:
 
             @classmethod
             def get_connection(cls, conn_id: str) -> Connection:
-                return conn
+                return connection
 
         self.test_db_hook = UnitTestTeradataHook(teradata_conn_id="teradata_conn_id")
-        self.test_db_hook.get_uri = mock.Mock(return_value="sqlite://")
+        self.test_db_hook.get_uri = mock.create_autospec(self.test_db_hook.get_uri, return_value="sqlite://")
 
-    @mock.patch("teradatasql.connect")
+    @mock.patch("teradatasql.connect", autospec=True)
     def test_get_conn(self, mock_connect):
         self.db_hook.get_conn()
         assert mock_connect.call_count == 1
@@ -72,7 +70,7 @@ class TestTeradataHook:
         assert kwargs["user"] == "login"
         assert kwargs["password"] == "password"
 
-    @mock.patch("teradatasql.connect")
+    @mock.patch("teradatasql.connect", autospec=True)
     def test_get_tmode_conn(self, mock_connect):
         tmode_name = {"tmode": "tera"}
         self.connection.extra = json.dumps(tmode_name)
@@ -87,7 +85,7 @@ class TestTeradataHook:
         assert kwargs["password"] == "password"
         assert kwargs["tmode"] == "tera"
 
-    @mock.patch("teradatasql.connect")
+    @mock.patch("teradatasql.connect", autospec=True)
     def test_get_sslmode_conn(self, mock_connect):
         tmode_name = {"sslmode": "require"}
         self.connection.extra = json.dumps(tmode_name)
@@ -102,7 +100,7 @@ class TestTeradataHook:
         assert kwargs["password"] == "password"
         assert kwargs["sslmode"] == "require"
 
-    @mock.patch("teradatasql.connect")
+    @mock.patch("teradatasql.connect", autospec=True)
     def test_get_sslverifyca_conn(self, mock_connect):
         extravalues = {"sslmode": "verify-ca", "sslca": "/tmp/cert"}
         self.connection.extra = json.dumps(extravalues)
@@ -118,7 +116,7 @@ class TestTeradataHook:
         assert kwargs["sslmode"] == "verify-ca"
         assert kwargs["sslca"] == "/tmp/cert"
 
-    @mock.patch("teradatasql.connect")
+    @mock.patch("teradatasql.connect", autospec=True)
     def test_get_sslverifyfull_conn(self, mock_connect):
         extravalues = {"sslmode": "verify-full", "sslca": "/tmp/cert"}
         self.connection.extra = json.dumps(extravalues)
@@ -134,7 +132,7 @@ class TestTeradataHook:
         assert kwargs["sslmode"] == "verify-full"
         assert kwargs["sslca"] == "/tmp/cert"
 
-    @mock.patch("teradatasql.connect")
+    @mock.patch("teradatasql.connect", autospec=True)
     def test_get_sslcrc_conn(self, mock_connect):
         extravalues = {"sslcrc": "sslcrc"}
         self.connection.extra = json.dumps(extravalues)
@@ -149,7 +147,7 @@ class TestTeradataHook:
         assert kwargs["password"] == "password"
         assert kwargs["sslcrc"] == "sslcrc"
 
-    @mock.patch("teradatasql.connect")
+    @mock.patch("teradatasql.connect", autospec=True)
     def test_get_sslprotocol_conn(self, mock_connect):
         extravalues = {"sslprotocol": "protocol"}
         self.connection.extra = json.dumps(extravalues)
@@ -164,7 +162,7 @@ class TestTeradataHook:
         assert kwargs["password"] == "password"
         assert kwargs["sslprotocol"] == "protocol"
 
-    @mock.patch("teradatasql.connect")
+    @mock.patch("teradatasql.connect", autospec=True)
     def test_get_sslcipher_conn(self, mock_connect):
         extravalues = {"sslcipher": "cipher"}
         self.connection.extra = json.dumps(extravalues)
@@ -250,7 +248,7 @@ class TestTeradataHook:
         result = self.test_db_hook.callproc("proc", True, parameters)
         assert result == parameters
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_run_hook_lineage(self, mock_send_lineage):
         sql = "SELECT 1"
         self.test_db_hook.run(sql)
@@ -262,7 +260,7 @@ class TestTeradataHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_insert_rows_hook_lineage(self, mock_send_lineage):
         table = "table"
         rows = [("hello",), ("world",)]
@@ -274,8 +272,8 @@ class TestTeradataHook:
         assert call_kw["sql"] == "INSERT INTO table  VALUES (?)"
         assert call_kw["row_count"] == 2
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
     def test_get_df_hook_lineage(self, mock_get_pandas_df, mock_send_lineage):
         sql = "SELECT 1"
         self.test_db_hook.get_df(sql, df_type="pandas")
@@ -286,8 +284,8 @@ class TestTeradataHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] is None
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
     def test_get_df_by_chunks_hook_lineage(self, mock_get_pandas_df_by_chunks, mock_send_lineage):
         sql = "SELECT 1"
         parameters = ("x",)
@@ -305,7 +303,7 @@ class TestTeradataHook:
         self.test_db_hook.set_query_band(query_band_text, self.conn)
         self.conn.cursor.assert_called_once()
 
-    @mock.patch("teradatasql.connect")
+    @mock.patch("teradatasql.connect", autospec=True)
     def test_query_band_not_in_conn_config(self, mock_connect):
         extravalues = {"query_band": "appname=airflow;org=test;"}
         self.connection.extra = json.dumps(extravalues)

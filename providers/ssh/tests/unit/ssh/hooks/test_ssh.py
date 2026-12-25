@@ -412,7 +412,7 @@ class TestSSHHook:
             )
         )
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_password(self, ssh_mock):
         hook = SSHHook(
             remote_host="remote_host",
@@ -438,7 +438,7 @@ class TestSSHHook:
                 auth_timeout=None,
             )
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_without_password(self, ssh_mock):
         hook = SSHHook(
             remote_host="remote_host", port="port", username="username", conn_timeout=10, key_file="fake.file"
@@ -459,7 +459,7 @@ class TestSSHHook:
             )
 
     @mock.patch("airflow.providers.ssh.hooks.ssh.SSHTunnel", autospec=True)
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_tunnel_with_password(self, ssh_client_mock, tunnel_mock):
         hook = SSHHook(
             remote_host="remote_host",
@@ -480,7 +480,7 @@ class TestSSHHook:
             )
 
     @mock.patch("airflow.providers.ssh.hooks.ssh.SSHTunnel", autospec=True)
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_tunnel_without_password(self, ssh_client_mock, tunnel_mock):
         hook = SSHHook(
             remote_host="remote_host", port="port", username="username", conn_timeout=10, key_file="fake.file"
@@ -507,7 +507,7 @@ class TestSSHHook:
         assert ssh_hook.look_for_keys is False
 
     @mock.patch("airflow.providers.ssh.hooks.ssh.SSHTunnel", autospec=True)
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_tunnel_with_private_key(self, ssh_client_mock, tunnel_mock):
         hook = SSHHook(
             ssh_conn_id=self.CONN_SSH_WITH_PRIVATE_KEY_EXTRA,
@@ -527,7 +527,7 @@ class TestSSHHook:
             )
 
     @mock.patch("airflow.providers.ssh.hooks.ssh.SSHTunnel", autospec=True)
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_tunnel_with_private_key_passphrase(self, ssh_client_mock, tunnel_mock):
         hook = SSHHook(
             ssh_conn_id=self.CONN_SSH_WITH_PRIVATE_KEY_PASSPHRASE_EXTRA,
@@ -547,7 +547,7 @@ class TestSSHHook:
             )
 
     @mock.patch("airflow.providers.ssh.hooks.ssh.SSHTunnel", autospec=True)
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_tunnel_with_private_key_ecdsa(self, ssh_client_mock, tunnel_mock):
         hook = SSHHook(
             ssh_conn_id=self.CONN_SSH_WITH_PRIVATE_KEY_ECDSA_EXTRA,
@@ -608,7 +608,7 @@ class TestSSHHook:
             server_handle.communicate()
             assert server_handle.returncode == 0
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_private_key_extra(self, ssh_mock):
         hook = SSHHook(
             ssh_conn_id=self.CONN_SSH_WITH_PRIVATE_KEY_EXTRA,
@@ -632,7 +632,7 @@ class TestSSHHook:
                 auth_timeout=None,
             )
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_private_key_passphrase_extra(self, ssh_mock):
         hook = SSHHook(
             ssh_conn_id=self.CONN_SSH_WITH_PRIVATE_KEY_PASSPHRASE_EXTRA,
@@ -656,7 +656,7 @@ class TestSSHHook:
                 auth_timeout=None,
             )
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_host_key_extra(self, ssh_client):
         hook = SSHHook(ssh_conn_id=self.CONN_SSH_WITH_HOST_KEY_EXTRA)
         assert hook.host_key is not None
@@ -667,7 +667,7 @@ class TestSSHHook:
                 hook.remote_host, "ssh-rsa", hook.host_key
             )
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_host_key_extra_with_type(self, ssh_client):
         hook = SSHHook(ssh_conn_id=self.CONN_SSH_WITH_HOST_KEY_EXTRA_WITH_TYPE)
         assert hook.host_key is not None
@@ -694,7 +694,7 @@ class TestSSHHook:
             ),
         ],
     )
-    @mock.patch.object(SSHHook, "get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_typed_host_key_in_connection_extra_is_supported(
         self, mock_get_connection, key_type, host_key, expected_cls, expected_name
     ):
@@ -723,7 +723,7 @@ class TestSSHHook:
             (f"ssh-ecdsa\t{TEST_HOST_KEY_ECDSA}", "ecdsa-sha2-nistp256"),
         ],
     )
-    @mock.patch.object(SSHHook, "get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_host_key_extra_accepts_legacy_and_copy_paste_whitespace(
         self, mock_get_connection, host_key, expected_name
     ):
@@ -739,7 +739,7 @@ class TestSSHHook:
         assert hook.host_key is not None
         assert hook.host_key.get_name() == expected_name
 
-    @mock.patch.object(SSHHook, "get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_dss_host_key_in_connection_extra_raises(self, mock_get_connection):
         mock_get_connection.return_value = Connection(
             conn_id="ssh_dss_host_key",
@@ -751,7 +751,7 @@ class TestSSHHook:
         with pytest.raises(ValueError, match="DSA/DSS host keys"):
             SSHHook(ssh_conn_id="ssh_dss_host_key")
 
-    @mock.patch.object(SSHHook, "get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_dss_host_key_with_tab_in_connection_extra_raises(self, mock_get_connection):
         mock_get_connection.return_value = Connection(
             conn_id="ssh_dss_host_key",
@@ -764,7 +764,7 @@ class TestSSHHook:
             SSHHook(ssh_conn_id="ssh_dss_host_key")
 
     @pytest.mark.parametrize("key_type", ["ssh-fake", "ecdsa-sha2-nistp999"])
-    @mock.patch.object(SSHHook, "get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_unsupported_host_key_algorithm_raises(self, mock_get_connection, key_type):
         mock_get_connection.return_value = Connection(
             conn_id="ssh_fake_alg",
@@ -778,7 +778,7 @@ class TestSSHHook:
         with pytest.raises(ValueError, match=rf"Unsupported SSH host key algorithm '{key_type}'"):
             SSHHook(ssh_conn_id="ssh_fake_alg")
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_no_host_key_where_no_host_key_check_is_false(self, ssh_client):
         hook = SSHHook(ssh_conn_id=self.CONN_SSH_WITH_NO_HOST_KEY_AND_NO_HOST_KEY_CHECK_FALSE)
         assert hook.host_key is None
@@ -790,7 +790,7 @@ class TestSSHHook:
         with pytest.raises(ValueError, match="Must check host key when provided"):
             SSHHook(ssh_conn_id=self.CONN_SSH_WITH_HOST_KEY_AND_NO_HOST_KEY_CHECK_TRUE)
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_no_host_key_where_no_host_key_check_is_true(self, ssh_client):
         hook = SSHHook(ssh_conn_id=self.CONN_SSH_WITH_NO_HOST_KEY_AND_NO_HOST_KEY_CHECK_TRUE)
         assert hook.host_key is None
@@ -803,7 +803,7 @@ class TestSSHHook:
         hook = SSHHook(ssh_conn_id=self.CONN_SSH_WITH_PRIVATE_KEY_EXTRA, no_host_key_check=True)
         assert hook.no_host_key_check is True
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.SSHHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_constructor_no_host_key_check_overrides_empty_extras(self, get_connection):
         """An empty ``extra`` must not discard the constructor value."""
         get_connection.return_value = Connection(
@@ -832,7 +832,7 @@ class TestSSHHook:
                 ssh_conn_id=self.CONN_SSH_WITH_HOST_KEY_AND_NO_HOST_KEY_CHECK_FALSE, no_host_key_check=True
             )
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_no_host_key_check_defaults_to_false(self, ssh_client):
         """A connection that does not set ``no_host_key_check`` still verifies the host key."""
         hook = SSHHook(ssh_conn_id=self.CONN_SSH_WITH_NO_EXTRA)
@@ -846,13 +846,13 @@ class TestSSHHook:
             ]
             assert not any(isinstance(policy, paramiko.AutoAddPolicy) for policy in installed)
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_conn_retry_attempts_defaults_to_three(self, ssh_client):
         hook = SSHHook(ssh_conn_id="ssh_default")
         assert hook.conn_retry_attempts == 3
 
-    @mock.patch("time.sleep")
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("time.sleep", autospec=True)
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_conn_retry_attempts_retries_until_limit(self, ssh_client, _mock_sleep):
         """get_conn retries the configured number of times before re-raising."""
         ssh_client.return_value.connect.side_effect = paramiko.ssh_exception.SSHException(
@@ -866,7 +866,7 @@ class TestSSHHook:
 
         assert ssh_client.return_value.connect.call_count == 4
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_host_key_where_allow_host_key_change_is_true(self, ssh_client):
         hook = SSHHook(ssh_conn_id=self.CONN_SSH_WITH_HOST_KEY_AND_ALLOW_HOST_KEY_CHANGES_TRUE)
         assert hook.host_key is not None
@@ -875,7 +875,7 @@ class TestSSHHook:
             assert ssh_client.return_value.load_system_host_keys.called is False
             assert ssh_client.return_value.set_missing_host_key_policy.called is True
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_conn_timeout(self, ssh_mock):
         hook = SSHHook(
             remote_host="remote_host",
@@ -944,7 +944,7 @@ class TestSSHHook:
             )
         assert hook.cmd_timeout == expected_value
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_with_extra_disabled_algorithms(self, ssh_mock):
         hook = SSHHook(
             ssh_conn_id=self.CONN_SSH_WITH_EXTRA_DISABLED_ALGORITHMS,
@@ -968,7 +968,7 @@ class TestSSHHook:
                 auth_timeout=None,
             )
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_with_extra_ciphers(self, ssh_mock):
         hook = SSHHook(
             ssh_conn_id=self.CONN_SSH_WITH_EXTRA_CIPHERS,
@@ -1094,7 +1094,9 @@ class TestSSHHook:
         mock_selector.select.return_value = []
 
         with mock.patch(
-            "airflow.providers.ssh.hooks.ssh.selectors.DefaultSelector", return_value=mock_selector
+            "airflow.providers.ssh.hooks.ssh.selectors.DefaultSelector",
+            return_value=mock_selector,
+            autospec=True,
         ):
             with pytest.raises(AirflowException, match="SSH command timed out"):
                 hook.exec_ssh_client_command(mock_client, "sleep 1", False, None)
@@ -1141,7 +1143,7 @@ class TestSSHHook:
                 get_pty=None,
             )
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_no_host_key_check_true_and_allow_host_key_changes_true(self, ssh_mock):
         hook = SSHHook(ssh_conn_id=self.CONN_SSH_WITH_NO_HOST_KEY_CHECK_TRUE_AND_ALLOW_HOST_KEY_CHANGES_TRUE)
         with hook.get_conn():
@@ -1151,11 +1153,11 @@ class TestSSHHook:
             )
             assert ssh_mock.return_value.load_host_keys.called is False
 
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_no_host_key_check_true_and_allow_host_key_changes_false(self, ssh_mock):
         hook = SSHHook(ssh_conn_id=self.CONN_SSH_WITH_NO_HOST_KEY_CHECK_TRUE_AND_ALLOW_HOST_KEY_CHANGES_FALSE)
 
-        with mock.patch("os.path.isfile", return_value=True):
+        with mock.patch("os.path.isfile", return_value=True, autospec=True):
             with hook.get_conn():
                 assert ssh_mock.return_value.set_missing_host_key_policy.called is True
                 assert isinstance(
@@ -1165,7 +1167,7 @@ class TestSSHHook:
                 assert ssh_mock.return_value.load_host_keys.called is True
 
         ssh_mock.reset_mock()
-        with mock.patch("os.path.isfile", return_value=False):
+        with mock.patch("os.path.isfile", return_value=False, autospec=True):
             # Reset ssh hook to initial state
             hook = SSHHook(
                 ssh_conn_id=self.CONN_SSH_WITH_NO_HOST_KEY_CHECK_TRUE_AND_ALLOW_HOST_KEY_CHANGES_FALSE
@@ -1186,7 +1188,7 @@ class TestSSHHook:
 
     def test_connection_failure(self):
         hook = SSHHook(ssh_conn_id="ssh_default")
-        hook.get_conn = mock.MagicMock(name="mock_conn", side_effect=Exception("Test failure case"))
+        hook.get_conn = mock.create_autospec(hook.get_conn, side_effect=Exception("Test failure case"))
         status, msg = hook.test_connection()
         assert status is False
         assert msg == "Test failure case"
@@ -1214,13 +1216,12 @@ class TestSSHHook:
         assert client1 is not client2
         assert client2.get_transport().is_active()
 
-    @mock.patch("paramiko.SSHClient")
-    @mock.patch("paramiko.ProxyCommand")
+    @mock.patch("paramiko.SSHClient", autospec=True)
+    @mock.patch("paramiko.ProxyCommand", autospec=True)
     def test_ssh_hook_with_proxy_command(self, mock_proxy_command, mock_ssh_client):
         # Mock transport and proxy command behavior
-        mock_transport = mock.MagicMock()
+        mock_transport = mock.MagicMock(spec=paramiko.Transport)
         mock_ssh_client.return_value.get_transport.return_value = mock_transport
-        mock_proxy_command.return_value = mock.MagicMock()
 
         # Create the SSHHook with the proxy command
         host_proxy_cmd = "ncat --proxy-auth proxy_user:**** --proxy proxy_host:port %h %p"
@@ -1245,7 +1246,7 @@ class TestSSHHook:
         )
 
     @mock.patch("airflow.providers.ssh.hooks.ssh.SSHTunnel", autospec=True)
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_tunnel_with_local_port(self, ssh_client_mock, tunnel_mock):
         hook = SSHHook(
             remote_host="remote_host",
@@ -1265,7 +1266,7 @@ class TestSSHHook:
             )
 
     @mock.patch("airflow.providers.ssh.hooks.ssh.SSHTunnel", autospec=True)
-    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient")
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_tunnel_with_remote_host(self, ssh_client_mock, tunnel_mock):
         hook = SSHHook(
             remote_host="remote_host",

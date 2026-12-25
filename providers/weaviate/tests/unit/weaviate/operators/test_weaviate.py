@@ -16,7 +16,8 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+import logging
+from unittest.mock import create_autospec, patch
 
 import pytest
 
@@ -46,9 +47,9 @@ class TestWeaviateIngestOperator:
         assert operator.input_data == [{"data": "sample_data"}]
         assert operator.hook_params == {}
 
-    @patch("airflow.providers.weaviate.operators.weaviate.WeaviateIngestOperator.log")
+    @patch("airflow.providers.weaviate.operators.weaviate.WeaviateIngestOperator.log", spec=logging.Logger)
     def test_execute_with_input_data(self, mock_log, operator):
-        operator.hook.batch_data = MagicMock()
+        operator.hook.batch_data = create_autospec(operator.hook.batch_data)
 
         operator.execute(context=None)
 
@@ -69,7 +70,7 @@ class TestWeaviateIngestOperator:
             input_data=[{"data": "sample_data"}],
             tenant="tenant-a",
         )
-        operator.hook.batch_data = MagicMock()
+        operator.hook.batch_data = create_autospec(operator.hook.batch_data)
 
         operator.execute(context=None)
 
@@ -151,9 +152,14 @@ class TestWeaviateDocumentIngestOperator:
         assert operator.vector_col == "vector"
         assert operator.hook_params == {}
 
-    @patch("airflow.providers.weaviate.operators.weaviate.WeaviateDocumentIngestOperator.log")
+    @patch(
+        "airflow.providers.weaviate.operators.weaviate.WeaviateDocumentIngestOperator.log",
+        spec=logging.Logger,
+    )
     def test_execute_with_input_json(self, mock_log, operator):
-        operator.hook.create_or_replace_document_objects = MagicMock()
+        operator.hook.create_or_replace_document_objects = create_autospec(
+            operator.hook.create_or_replace_document_objects
+        )
 
         operator.execute(context=None)
 
@@ -178,7 +184,9 @@ class TestWeaviateDocumentIngestOperator:
             document_column="docLink",
             tenant="tenant-a",
         )
-        operator.hook.create_or_replace_document_objects = MagicMock()
+        operator.hook.create_or_replace_document_objects = create_autospec(
+            operator.hook.create_or_replace_document_objects
+        )
 
         operator.execute(context=None)
 
