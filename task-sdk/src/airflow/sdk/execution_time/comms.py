@@ -941,6 +941,20 @@ class ErrorResponse(BaseModel):
             },
         )
 
+    @classmethod
+    def from_request_error(
+        cls, error: Exception, error_code: ErrorType = ErrorType.API_SERVER_ERROR
+    ) -> ErrorResponse:
+        """Report a failed request, preserving the response body if the API server rejected it."""
+        from airflow.sdk.api.client import ServerResponseError
+
+        if isinstance(error, ServerResponseError):
+            return cls.from_server_error(error)
+        return cls(
+            error=error_code,
+            detail={"status_code": None, "message": str(error), "exception_type": type(error).__name__},
+        )
+
 
 class OKResponse(BaseModel):
     ok: bool
