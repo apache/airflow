@@ -283,6 +283,39 @@ describe("DateRangeFilter", () => {
     });
   });
 
+  it("moves the start to the earlier end day in the selected timezone", async () => {
+    const onChange = vi.fn();
+    const startDate = "2024-01-14T15:00:00.000Z";
+
+    renderFilter(
+      { ...defaultProps, filter: { ...mockFilter, value: { endDate: undefined, startDate } }, onChange },
+      "Asia/Tokyo",
+    );
+    await openPicker();
+    focusInput(getInputs().endDateInput);
+    fireEvent.click(screen.getByText("14"));
+
+    expect(onChange).toHaveBeenLastCalledWith({
+      endDate: "2024-01-14T14:59:59.999Z",
+      startDate: "2024-01-13T15:00:00.000Z",
+    });
+  });
+
+  it("clears the end when the selected start falls on a later day in the selected timezone", async () => {
+    const onChange = vi.fn();
+    const endDate = "2024-01-15T04:59:59.999Z";
+
+    renderFilter(
+      { ...defaultProps, filter: { ...mockFilter, value: { endDate, startDate: undefined } }, onChange },
+      "America/New_York",
+    );
+    await openPicker();
+    focusInput(getInputs().startDateInput);
+    fireEvent.click(screen.getByText("15"));
+
+    expect(onChange).toHaveBeenLastCalledWith({ endDate: undefined, startDate: "2024-01-15T05:00:00.000Z" });
+  });
+
   it("does not re-commit a parent-synced range when the picker closes", async () => {
     const onChange = vi.fn();
     const StatefulFilter = () => {
@@ -379,6 +412,16 @@ describe("DateRangeFilter", () => {
 
       renderFilter(props);
       expect(screen.getByText(/Jan 15, 2024/u)).toBeInTheDocument();
+    });
+
+    it("shows both dates when the range crosses midnight in the selected timezone", () => {
+      const value = { endDate: "2024-01-15T15:30:00Z", startDate: "2024-01-15T14:30:00Z" };
+
+      renderFilter({ ...defaultProps, filter: { ...mockFilter, value } }, "Asia/Tokyo");
+
+      expect(screen.getByTestId("dateRange-pill")).toHaveTextContent(
+        "Jan 15, 2024 23:30 - Jan 16, 2024 00:30",
+      );
     });
 
     it("displays 'From' when only start date is set", () => {
