@@ -881,6 +881,53 @@ class TestDatabricksHook:
         assert "next_page_token" not in run
         assert run["state"] == GET_RUN_RESPONSE["state"]
 
+    @pytest.mark.parametrize("field", ["repair_history", "job_parameters"])
+    @mock.patch("airflow.providers.databricks.hooks.databricks_base.requests", autospec=True)
+    def test_get_run_collects_every_page_of(self, mock_requests, field):
+        mock_requests.codes.ok = 200
+        mock_requests.get.side_effect = [
+            create_successful_response_mock(
+                {**GET_RUN_RESPONSE, field: [{"name": "first"}], "next_page_token": "PAGETOKEN"}
+            ),
+            create_successful_response_mock({**GET_RUN_RESPONSE, field: [{"name": "second"}]}),
+        ]
+
+        run = self.hook.get_run(RUN_ID)
+
+        assert run[field] == [{"name": "first"}, {"name": "second"}]
+
+    @mock.patch("airflow.providers.databricks.hooks.databricks_base.requests", autospec=True)
+    def test_get_latest_repair_id_reads_every_page(self, mock_requests):
+        mock_requests.codes.ok = 200
+        mock_requests.get.side_effect = [
+            create_successful_response_mock(
+                {"repair_history": [{"type": "ORIGINAL"}, {"id": 1}], "next_page_token": "PAGETOKEN"}
+            ),
+            create_successful_response_mock({"repair_history": [{"id": 2}]}),
+        ]
+
+        assert self.hook.get_latest_repair_id(RUN_ID) == 2
+        assert mock_requests.get.call_args.kwargs["params"] == {
+            "run_id": RUN_ID,
+            "include_history": "true",
+            "page_token": "PAGETOKEN",
+        }
+
+    @mock.patch("airflow.providers.databricks.hooks.databricks_base.requests", autospec=True)
+    def test_get_latest_repair_id_when_last_page_has_no_history(self, mock_requests):
+        """Tasks can have more pages than the repair history."""
+        mock_requests.codes.ok = 200
+        mock_requests.get.side_effect = [
+            create_successful_response_mock(
+                {"repair_history": [{"type": "ORIGINAL"}, {"id": 1}], "next_page_token": "PAGE2"}
+            ),
+            create_successful_response_mock({"repair_history": [{"id": 2}], "next_page_token": "PAGE3"}),
+            create_successful_response_mock({"repair_history": []}),
+        ]
+
+        assert self.hook.get_latest_repair_id(RUN_ID) == 2
+        assert mock_requests.get.call_count == 3
+
     @mock.patch("airflow.providers.databricks.hooks.databricks_base.requests")
     def test_cancel_run(self, mock_requests):
         mock_requests.post.return_value.json.return_value = GET_RUN_RESPONSE
