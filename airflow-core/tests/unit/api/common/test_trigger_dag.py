@@ -25,6 +25,7 @@ from airflow.api.common.trigger_dag import trigger_dag
 from airflow.exceptions import InvalidPartitionKeyError
 from airflow.models import DagModel
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.timetables.interval import CronDataIntervalTimetable
 from airflow.timetables.simple import PartitionedAtRuntime
 from airflow.timetables.trigger import CronPartitionTimetable
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
@@ -85,6 +86,28 @@ def test_trigger_dag_with_custom_run_type(dag_maker, session):
     )
 
     assert dag_run.run_type == DagRunType.ASSET_MATERIALIZATION
+
+
+def test_trigger_dag_infers_data_interval_from_logical_date(dag_maker, session):
+    with dag_maker(
+        session=session,
+        dag_id="TEST_DAG_WITH_LOGICAL_DATE",
+        schedule=CronDataIntervalTimetable("@monthly", timezone="UTC"),
+        start_date=datetime(2026, 1, 1, tzinfo=UTC),
+    ):
+        EmptyOperator(task_id="mytask")
+    session.commit()
+
+    dag_run = trigger_dag(
+        dag_id="TEST_DAG_WITH_LOGICAL_DATE",
+        triggered_by=DagRunTriggeredByType.CLI,
+        logical_date=datetime(2026, 2, 15, tzinfo=UTC),
+        run_after=datetime(2026, 11, 30, tzinfo=UTC),
+        session=session,
+    )
+
+    assert dag_run.data_interval_start == datetime(2026, 1, 1, tzinfo=UTC)
+    assert dag_run.data_interval_end == datetime(2026, 2, 1, tzinfo=UTC)
 
 
 def test_trigger_dag_populates_partition_date_for_cron_partition_timetable(dag_maker, session):

@@ -100,7 +100,7 @@ def _trigger_dag(
                 )
         coerced_logical_date = timezone.coerce_datetime(logical_date)
         data_interval: DataInterval | None = dag.timetable.infer_manual_data_interval(
-            run_after=timezone.coerce_datetime(run_after)
+            run_after=coerced_logical_date
         )
     else:
         data_interval = None
