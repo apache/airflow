@@ -236,3 +236,14 @@ class TestSdkCategoricalRollupGuard:
         else:
             with pytest.raises(TypeError, match=match):
                 RollupMapper(upstream_mapper=upstream_mapper_factory(), window=window_factory())
+
+
+class TestSdkPartitionMapperTzinfo:
+    def test_base_mapper_tzinfo_is_none(self):
+        assert FixedKeyMapper("all").tzinfo is None
+        assert IdentityMapper().tzinfo is None
+
+    def test_temporal_mapper_exposes_configured_tzinfo(self):
+        mapper = StartOfDayMapper(timezone="America/New_York")
+        assert mapper.tzinfo is not None
+        assert str(mapper.tzinfo) == "America/New_York"
