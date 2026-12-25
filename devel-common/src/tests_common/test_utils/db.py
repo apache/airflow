@@ -70,6 +70,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
     AIRFLOW_V_3_4_PLUS,
+    AIRFLOW_V_3_5_PLUS,
 )
 
 log = logging.getLogger(__name__)
@@ -308,6 +309,10 @@ def clear_db_assets():
 @_retry_db
 def clear_db_triggers():
     with create_session() as session:
+        if AIRFLOW_V_3_5_PLUS:
+            from airflow.models.asset import AssetWatcherDeclarationModel
+
+            session.execute(delete(AssetWatcherDeclarationModel))
         if AIRFLOW_V_3_2_PLUS:
             from airflow.models.asset import AssetWatcherModel
 

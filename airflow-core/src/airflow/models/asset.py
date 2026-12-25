@@ -175,6 +175,62 @@ class AssetWatcherModel(Base):
         )
 
 
+class AssetWatcherDeclarationModel(Base):
+    """
+    A watcher that one Dag declares on an asset.
+
+    An asset's watchers (``asset_watcher``) are the ones its Dags declare, combined, so a Dag file
+    that uses the asset without declaring a watcher does not remove a watcher another file declares.
+    """
+
+    name: Mapped[str] = mapped_column(
+        String(length=1500).with_variant(
+            String(
+                length=1500,
+                # latin1 allows for more indexed length in mysql
+                # and this field should only be ascii chars
+                collation="latin1_general_cs",
+            ),
+            "mysql",
+        ),
+        nullable=False,
+    )
+    asset_id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False)
+    trigger_id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False)
+    dag_id: Mapped[str] = mapped_column(StringID(), primary_key=True, nullable=False)
+
+    __tablename__ = "asset_watcher_declaration"
+    __table_args__ = (
+        PrimaryKeyConstraint(asset_id, trigger_id, dag_id, name="asset_watcher_declaration_pkey"),
+        ForeignKeyConstraint(
+            columns=(asset_id,),
+            refcolumns=["asset.id"],
+            name="awd_asset_id_fkey",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            columns=(trigger_id,),
+            refcolumns=["trigger.id"],
+            name="awd_trigger_id_fkey",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            columns=(dag_id,),
+            refcolumns=["dag.dag_id"],
+            name="awd_dag_id_fkey",
+            ondelete="CASCADE",
+        ),
+        Index("idx_awd_trigger_id", trigger_id),
+        Index("idx_awd_dag_id", dag_id),
+    )
+
+    def __repr__(self):
+        return (
+            f"{self.__class__.__name__}"
+            f"(name={self.name!r}, asset_id={self.asset_id!r}, trigger_id={self.trigger_id!r}, dag_id={self.dag_id!r})"
+        )
+
+
 class AssetAliasModel(Base):
     """
     A table to store asset alias.
