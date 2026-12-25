@@ -31,6 +31,7 @@ from pydantic import (
     NonNegativeInt,
     StringConstraints,
     field_validator,
+    model_validator,
 )
 
 from airflow._shared.secrets_masker import redact, should_hide_value_for_key
@@ -322,3 +323,116 @@ class MaterializeAssetBody(TriggerDAGRunPostBody):
         return params
 
     model_config = ConfigDict(extra="forbid")
+
+
+_VARIABLE_INTERVAL_CLASSNAMES = frozenset(
+    {
+        "airflow.sdk.definitions.deadline.VariableInterval",
+        "airflow.serialization.definitions.deadline.SerializedVariableInterval",
+    }
+)
+
+
+def _extract_variable_interval_key(raw_interval: Any) -> str | None:
+    """Extract the Variable key from a serialized VariableInterval payload, if present."""
+    if not isinstance(raw_interval, dict):
+        return None
+    classname = raw_interval.get("__classname__") or raw_interval.get("__type__")
+    if classname not in _VARIABLE_INTERVAL_CLASSNAMES:
+        return None
+    data = raw_interval.get("__data__")
+    if data is None:
+        data = raw_interval.get("__var__")
+    if isinstance(data, dict):
+        key = data.get("key")
+        if isinstance(key, str):
+            return key
+    return None
+
+
+class AssetDeadlineAlertResponse(BaseModel):
+    """Configured AssetDeadline rule serializer for responses."""
+
+    id: UUID
+    name: str | None = None
+    cron: str | None = None
+    interval: float | None = Field(
+        default=None,
+        description=(
+            "Interval in seconds between the reference time and the deadline. "
+            "Null for a dynamic interval (e.g. a VariableInterval) whose value is "
+            "only resolved at scheduler evaluation time."
+        ),
+    )
+    interval_variable_key: str | None = Field(
+        default=None,
+        description=(
+            "Airflow Variable key when the deadline interval is configured as a dynamic VariableInterval."
+        ),
+    )
+    is_producer: bool = False
+    created_at: datetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def extract_interval_variable_key(cls, data: Any) -> Any:
+        """Populate ``interval_variable_key`` from a serialized ``VariableInterval`` payload."""
+        if isinstance(data, cls):
+            return data
+        if isinstance(data, dict):
+            if data.get("interval_variable_key") is None:
+                var_key = _extract_variable_interval_key(data.get("interval"))
+                if var_key is not None:
+                    return {**data, "interval_variable_key": var_key}
+            return data
+
+        raw_interval = getattr(data, "interval", None)
+        var_key = _extract_variable_interval_key(raw_interval)
+        if var_key is None:
+            return data
+        payload = {
+            field_name: getattr(data, field_name)
+            for field_name in ("id", "name", "cron", "interval", "is_producer", "created_at")
+            if hasattr(data, field_name)
+        }
+        payload["interval_variable_key"] = var_key
+        return payload
+
+    @field_validator("interval", mode="before")
+    @classmethod
+    def coerce_interval_to_seconds(cls, value: Any) -> float | None:
+        """
+        Coerce the stored ``interval`` into seconds.
+
+        ``interval`` is the Airflow-serialized SDK interval: a dict
+        ``{"__classname__": ..., "__data__": <seconds|dict>}``, not a plain number.
+        Return the seconds for a fixed ``timedelta``, or ``None`` for a dynamic
+        interval (resolved later by the scheduler). Without this, Pydantic 500s on the dict.
+        """
+        if value is None or isinstance(value, (int, float)):
+            return value
+        if isinstance(value, dict):
+            data = value.get("__data__")
+            if isinstance(data, (int, float)):
+                return float(data)
+        return None
+
+
+class AssetDeadlineInstanceResponse(BaseModel):
+    """Scheduled, late, or resolved Asset Deadline instance serializer for responses."""
+
+    id: UUID
+    deadline_time: datetime
+    missed: bool
+    resolved_at: datetime | None = None
+    is_late: bool = False
+    partition_key: str | None = None
+    deadline_alert_id: UUID | None = None
+    created_at: datetime
+
+
+class AssetDeadlinesResponse(BaseModel):
+    """Combined AssetDeadline rules and scheduled/missed instances for an asset."""
+
+    alerts: list[AssetDeadlineAlertResponse]
+    deadlines: list[AssetDeadlineInstanceResponse]
