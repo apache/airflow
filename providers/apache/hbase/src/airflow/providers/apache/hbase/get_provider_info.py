@@ -77,7 +77,7 @@ def get_provider_info():
                 "ui-field-behaviour": {
                     "hidden-fields": ["schema", "host", "port", "login", "password"],
                     "placeholders": {
-                        "extra": '{\n  "java_home": "/usr/lib/jvm/java-8-openjdk-amd64",\n  "hbase_home": "/usr/lib/hbase"\n}\n',
+                        "extra": '{\n  "java_home": "/usr/lib/jvm/java-8-openjdk-amd64",\n  "hbase_home": "/usr/lib/hbase"\n}\n'
                     },
                 },
             },
