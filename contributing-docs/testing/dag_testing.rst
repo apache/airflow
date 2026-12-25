@@ -18,8 +18,7 @@
 Dag Testing
 ===========
 
-To ease and speed up the process of developing Dags, you can use
-py:meth:`~airflow.models.dag.DAG.test`, which will run a Dag in a single process.
+Use ``dag.test()`` to run and debug a Dag locally. By default, it runs the Dag in a single process.
 
 To set up the IDE:
 

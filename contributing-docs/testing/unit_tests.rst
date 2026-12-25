@@ -117,12 +117,10 @@ If you want time to progress from a fixed starting point, you can set ``tick=Tru
 Airflow configuration for unit tests
 ------------------------------------
 
-Some unit tests require special configuration set as the ``default``. This is done automatically by
-adding ``AIRFLOW__CORE__UNIT_TEST_MODE=True`` to the environment variables in a Pytest auto-use
-fixture. This, in turn, makes Airflow load test configuration from the file
-``airflow/config_templates/unit_tests.cfg``. Test configuration from there replaces the original
-defaults from ``airflow/config_templates/config.yml``. If you want to add some test-only configuration
-as a default for all tests, you should add the value to this file.
+The Airflow pytest plugin sets ``AIRFLOW__CORE__UNIT_TEST_MODE=True``. In this mode, settings in
+``airflow-core/src/airflow/config_templates/unit_tests.cfg`` override the corresponding defaults in
+``airflow-core/src/airflow/config_templates/config.yml``. To set a test-only default for all tests,
+add it to ``unit_tests.cfg``.
 
 You can also override the values in individual tests by patching environment variables following
 the usual ``AIRFLOW__SECTION__KEY`` pattern or using the ``conf_vars`` context manager.
@@ -130,29 +128,29 @@ the usual ``AIRFLOW__SECTION__KEY`` pattern or using the ``conf_vars`` context m
 Airflow unit test types
 -----------------------
 
-Airflow tests in the CI environment are split into several test types. You can narrow down which
-test types you want to use in various ``breeze testing`` sub-commands in three ways:
+Use ``breeze testing core-tests`` for Airflow core tests and ``breeze testing providers-tests``
+for provider tests. To narrow down which tests to run, use the following options:
 
-* By specifying the ``--test-type`` when running a single test type in ``breeze testing core-tests``, ``breeze testing providers-tests``, or ``breeze testing core-integration-tests`` commands.
-* By specifying a space-separated list of test types via the ``--parallel-test-types`` or ``--excluded-parallel-test-types`` options when running tests in parallel.
+* Use ``--test-type`` to select a single test type.
+* For parallel runs, pass a space-separated list of test types to ``--parallel-test-types``
+  or ``--excluded-parallel-test-types``.
 
-The defined test types are:
+The following test types select core tests by directory. Paths are relative to ``airflow-core/tests/unit/``.
 
-* ``Always`` - Tests that should always be executed (always sub-folder).
-* ``API`` - Tests for the Airflow API (api, api_internal, api_fastapi sub-folders).
-* ``CLI`` - Tests for the Airflow CLI (cli folder).
-* ``Core`` - Tests for core Airflow functionality (core, executors, jobs, models, ti_deps, utils sub-folders).
-* ``Operators`` - Tests for operators (operators folder).
-* ``WWW`` - Tests for the Airflow webserver (www folder).
-* ``Providers`` - Tests for all Airflow Providers (providers folder).
-* ``Other`` - All other tests remaining after the above tests are selected.
+* ``Always`` - Tests in ``always``.
+* ``API`` - Tests in ``api`` and ``api_fastapi``.
+* ``CLI`` - Tests in ``cli``.
+* ``Core`` - Tests in ``core``, ``executors``, ``jobs``, ``models``, ``ti_deps`` and ``utils``.
+* ``Serialization`` - Tests in ``serialization``.
+* ``Other`` - Remaining unit tests outside the directories listed above.
 
-We also have types that run "all" tests (ignoring folders, but looking at ``pytest`` markers with filters applied):
+The following suites select tests across directories:
 
+* ``All-Long`` - Tests marked with ``long_running``.
 * ``All-Postgres`` - Tests that require a Postgres database. Only run when the backend is Postgres (``backend("postgres")`` marker).
 * ``All-MySQL`` - Tests that require a MySQL database. Only run when the backend is MySQL (``backend("mysql")`` marker).
 * ``All-Quarantined`` - Tests that are flaky and need to be fixed (``quarantined`` marker).
-* ``All`` - All tests are run (this is the default).
+* ``All`` - Run the default test suite.
 
 We also have ``Integration`` tests that run with external software via the ``--integration`` flag in the ``breeze`` environment (via ``breeze testing core-integration-tests`` and ``breeze testing providers-integration-tests``).
 
@@ -885,10 +883,10 @@ Running Unit Tests in local virtualenv
 To run unit, integration, and system tests from Breeze and your
 virtualenv, you can use the `pytest <http://doc.pytest.org/en/latest/>`_ framework.
 
-The custom ``pytest`` plugin runs ``airflow db init`` and ``airflow db reset`` the first
-time you launch them. So, you can count on the database being initialized. Currently,
-when you run tests that are not supported **in the local virtualenv, they may either fail
-or provide an error message**.
+The Airflow pytest plugin initializes the test database when needed. To force reinitialization,
+pass ``--with-db-init`` to ``pytest``.
+
+Tests that require the Breeze environment may fail in a local virtual environment.
 
 There are many available options for selecting a specific test in ``pytest``. Details can be found
 in the official documentation, but here are a few basic examples:
@@ -1549,7 +1547,7 @@ to prevent it from running on an unsupported platform.
 Warnings capture system
 .......................
 
-By default, all warnings captured during the test runs are saved into ``tests/warnings.txt``.
+By default, captured warnings are saved to ``warnings.txt`` in the current working directory.
 
 If required, you can change the path by providing ``--warning-output-path`` as a pytest CLI argument
 or by setting the environment variable ``CAPTURE_WARNINGS_OUTPUT``.
